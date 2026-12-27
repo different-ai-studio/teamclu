@@ -10534,7 +10534,9 @@ paths:
         release must confirm the exact method, path, target and caller set
         for applied, or absence of the disabled route for disabled.
         Default access always returns preparationState and effectiveCallerAppIds.
-        A partial result confirms only the listed callers. Legacy responses
+        A partial result confirms only the listed callers. preparationErrorCode
+        may identify a provider failure or report a generic caller failure
+        even when other callers are effective. Legacy responses
         may omit both fields. Never infer effective callers from the desired
         list, generation or missing evidence.
         Historical releases without route evidence remain pending until a
@@ -10574,7 +10576,8 @@ paths:
         Requires current provider App admin, rechecked transactionally. Only
         same-team callers are allowed. Enabling prepares missing identities in
         default access mode. Each App admin must confirm their own deployment.
-        Explicit shutdown permits only revocation. Exceeding provider
+        Explicit shutdown permits only revocation. A missing direct controller
+        binding rejects new grants with 503 but permits revocation. Exceeding provider
         capacity returns 409. environmentId must equal
         trusted APP_API_GATEWAY_ENVIRONMENT_ID. Maximum JSON body 65536 bytes.
         expectedVersion=0 creates; updates require current version. Route
@@ -13728,6 +13731,10 @@ components:
           maxItems: 100
           uniqueItems: true
           items: { type: string, format: uuid }
+        preparationErrorCode:
+          type: [string, "null"]
+          enum: [projection_pending, projection_timeout, origin_unreachable, guard_unverified, key_mismatch, KEY_CONFLICT, KEY_CAPACITY, KEY_WRITE_FAILED, KEY_UNPROVEN, caller_failed, null]
+          description: Safe preparation reason. Caller-specific diagnostics are never disclosed.
         preparationState:
           type: string
           enum: [waiting_key, waiting_deploy, verifying, publishing, failed, suspended, partial, ready, disabled]

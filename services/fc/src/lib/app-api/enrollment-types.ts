@@ -1,3 +1,4 @@
+import { enrollmentErrorCodes } from './stage-one-types.js';
 import { ApiError } from '../http-utils.js';
 import { registryGatewayHost, stageOneEnvironment, stageOneUuid, type StageOneManagementConfig } from './stage-one.js';
 
@@ -65,8 +66,6 @@ export function parseEnrollment(raw: Buffer, config: StageOneManagementConfig, a
   return { ...scope, role, action, expectedVersion };
 }
 
-const errorCodes = new Set(['projection_pending', 'projection_timeout', 'origin_unreachable', 'guard_unverified',
-  'key_mismatch', 'KEY_CONFLICT', 'KEY_CAPACITY', 'KEY_WRITE_FAILED', 'KEY_UNPROVEN']);
 const commonStates = ['waiting_deploy', 'ready', 'failed', 'suspended'];
 
 function roleView(value: any, provider: boolean) {
@@ -75,7 +74,7 @@ function roleView(value: any, provider: boolean) {
       (deployedRevision !== null && deployedRevision !== 1) ||
       (!commonStates.includes(state) && !(provider && ['provisioning_key', 'waiting_projection', 'verifying'].includes(state))) ||
       !Array.isArray(riskCodes) || riskCodes.some(code => code !== 'guard_unverified') ||
-      (errorCode !== null && !errorCodes.has(errorCode)) ||
+      (errorCode !== null && !enrollmentErrorCodes.includes(errorCode)) ||
       typeof updatedAt !== 'string' || !Number.isFinite(Date.parse(updatedAt))) throw Error();
   if (attemptId !== null) stageOneUuid(attemptId);
   return { version, state, revision, deployedRevision, attemptId, riskCodes, errorCode, updatedAt };

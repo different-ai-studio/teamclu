@@ -70,7 +70,8 @@ test('registry scope never widens through missing or malformed configuration', a
 });
 
 test('a configured environment defaults to registry without lists, explicit legacy scopes stay isolated', async () => {
-  const env = { APP_API_GATEWAY_ENVIRONMENT_ID: environmentId };
+  const env = { APP_API_GATEWAY_ENVIRONMENT_ID: environmentId, APP_API_DIRECT_KONG_ENABLED: 'true',
+    APP_API_DIRECT_KONG_ADMIN_ORIGIN: 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001' };
   assert.equal(readStageOneManagementConfig({}), null);
   for (const mode of [undefined, 'registry']) {
     assert.deepEqual(readStageOneManagementConfig({ ...env, APP_API_KONG_MODE: mode }), { environmentId, defaultAccess: true });
@@ -89,6 +90,10 @@ test('route contract distinguishes optional GET evidence from a pending PUT rece
   assert.deepEqual(new Set(route.properties.preparationState.enum),
     new Set(['waiting_key','waiting_deploy','verifying','publishing','failed','suspended','partial','ready','disabled']));
   assert.ok(!route.required.includes('effectiveCallerAppIds'));
+  assert.ok(!route.required.includes('preparationErrorCode'));
+  assert.ok(route.properties.preparationErrorCode.enum.includes('caller_failed'));
+  assert.ok(route.properties.preparationErrorCode.enum.includes('KEY_CAPACITY'));
+  assert.ok(route.properties.preparationErrorCode.enum.includes(null));
   const put = spec.paths['/v1/apps/{appId}/internal-api/routes/{routeId}'].put;
   assert.equal(put.responses['200'].content['application/json'].schema.allOf[1].properties.state.const, 'pending');
 });

@@ -18,6 +18,7 @@ export function registerAppApiStageOne(router, config: StageOneManagementConfig 
   const scope = registry ? [registry] as const : [] as const;
   const requireEnabled = () => {
     if (config.disabled) throw new ApiError(403, 'forbidden', 'Internal API access is disabled');
+    if (config.controllerUnavailable) throw new ApiError(503, 'unavailable', 'Internal API controller is unavailable');
   };
   const queryEnvironment = (rawQueryString: string) => {
     const query = new URLSearchParams(rawQueryString);

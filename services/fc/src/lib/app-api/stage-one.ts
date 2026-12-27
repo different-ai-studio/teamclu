@@ -1,12 +1,14 @@
 import { normalizeAppCode } from '../apps-public-host.js';
 import { ApiError } from '../http-utils.js';
-import { preparationStates, type StageOnePutReceipt, type StageOneRouteInput, type StageOneRouteView } from './stage-one-types.js';
+import { DEV_KONG_ADMIN_ORIGIN } from './direct-kong-admin.js';
+import { enrollmentErrorCodes, preparationStates, type StageOnePutReceipt, type StageOneRouteInput, type StageOneRouteView } from './stage-one-types.js';
 
 export const STAGE_ONE_MAX_BODY_BYTES = 65536;
 export type StageOneManagementConfig = {
   environmentId: string;
   defaultAccess?: boolean;
   disabled?: boolean;
+  controllerUnavailable?: boolean;
   appAllowlist?: ReadonlySet<string>;
   teamAllowlist?: ReadonlySet<string>;
 };
@@ -32,7 +34,10 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
   // scope or an explicitly empty list must never become unrestricted access.
   const mode = env.APP_API_KONG_MODE ?? (hasApps && !hasTeams ? 'static' : 'registry');
   if (mode === 'registry' && !hasApps && !hasTeams) {
-    return { environmentId, defaultAccess: true, ...(enabled === 'false' && { disabled: true }) };
+    const controllerUnavailable = env.APP_API_DIRECT_KONG_ENABLED !== 'true' ||
+      env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN;
+    return { environmentId, defaultAccess: true, ...(enabled === 'false' && { disabled: true }),
+      ...(controllerUnavailable && { controllerUnavailable: true }) };
   }
   if (enabled === 'false') return null;
   if (mode !== 'static' && mode !== 'registry') throw Error('Invalid APP_API_KONG_MODE');
@@ -123,17 +128,20 @@ export function stageOneRouteCollection(value: unknown, defaultTarget?: string):
   return value.map(row => {
     const route = stageOneRouteView(row);
     if (!defaultTarget) return route;
-    const { preparationState, effectiveCallerAppIds: ids } = row;
+    const { preparationState, preparationErrorCode, effectiveCallerAppIds: ids } = row;
     const invalidEvidence = () => new ApiError(503, 'unavailable', 'Internal API authorization evidence is unavailable');
     if (route.targetAppId !== defaultTarget || !preparationStates.includes(preparationState) ||
         !Array.isArray(ids) || ids.length > route.callerAppIds.length || new Set(ids).size !== ids.length ||
         ids.some(id => !route.callerAppIds.includes(id))) throw invalidEvidence();
+    if (preparationErrorCode !== undefined && preparationErrorCode !== null &&
+        preparationErrorCode !== 'caller_failed' && !enrollmentErrorCodes.includes(preparationErrorCode)) throw invalidEvidence();
     const complete = route.enabled && ids.length === route.callerAppIds.length;
     const partial = route.enabled && ids.length > 0 && !complete;
     if ((!route.enabled && ids.length > 0) || complete !== (route.state === 'applied') ||
         complete !== (preparationState === 'ready') || partial !== (preparationState === 'partial') ||
         (route.state === 'failed') !== (preparationState === 'failed') ||
         (route.state === 'disabled') !== (preparationState === 'disabled')) throw invalidEvidence();
-    return { ...route, preparationState, effectiveCallerAppIds: ids };
+    return { ...route, preparationState, effectiveCallerAppIds: ids,
+      ...(preparationErrorCode !== undefined && { preparationErrorCode }) };
   });
 }
