@@ -82,6 +82,8 @@ function requireJob(data: unknown): CopyJob {
 function read({ data, error }: StoreResponse): unknown {
   if (!error) return data;
   switch (error.message) {
+    case "lifecycle_conflict":
+      throw new ApiError(409, "lifecycle_conflict", "Another lifecycle operation is active.");
     case "app_copy_source_not_found":
       throw new ApiError(404, "app_copy_source_not_found", "Source app not found.");
     case "app_copy_not_authorized":

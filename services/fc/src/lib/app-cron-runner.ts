@@ -206,8 +206,12 @@ async function claimJob(db: any, job: JobRow, now: Date): Promise<boolean> {
       updated_at: now.toISOString(),
     })
     .eq("id", job.id)
+    .eq("app_id", job.app_id)
+    .eq("enabled", true)
     .eq("next_run_at", job.next_run_at)
     .select("id");
+  // Cutover or deletion owns the app. No cursor advanced, no dispatch.
+  if (error?.code === "55P03" || (error?.code === "55000" && error.message === "lifecycle_conflict")) return false;
   if (error) throw error;
   if (!data || data.length === 0) return false;
 

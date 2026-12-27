@@ -1,0 +1,132 @@
+-- a1_fence M2 / T07
+begin; select no_plan();
+\set org '00000000-0000-0000-00a1-000000000001'
+\set team '00000000-0000-0000-00a1-000000000002'
+\set creator '00000000-0000-0000-00a1-000000000003'
+\set actor '00000000-0000-0000-00a1-000000000004'
+\set a '00000000-0000-0000-00a1-000000000005'
+\set b '00000000-0000-0000-00a1-000000000006'
+insert into public.orgs(id,name) values (:'org','Identity');
+insert into auth.users(id,email,aud,role,instance_id)
+values (:'creator','a1@teamclu.test','authenticated','authenticated','00000000-0000-0000-0000-000000000000');
+insert into amux.teams(id,slug,name,oid) values (:'team','a1-identity','A1',:'org');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name)
+values (:'actor',:'team','member',:'creator','A1');
+insert into amux.members(id,status) values (:'actor','active');
+insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,visibility) values
+(:'a',:'team',:'actor','A','a1-a','static_web',:'org','personal'),
+(:'b',:'team',:'actor','B','a1-b','static_web',:'org','personal');
+select amux.insert_app_environment(:'a','initial',null) as env \gset
+insert into amux.app_environment_migrations(app_id,initial_environment_id,source_revision,phase)
+ values (:'a',:'env','baseline','active');
+select ok(not has_function_privilege('authenticated','amux.commit_environment_deploy(uuid,bigint,jsonb)','execute'),'service only');
+select amux.reserve_environment_deploy(:'a',:'env',null,'first',gen_random_uuid()) as op \gset
+select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid())',:'a',:'env','second'),'55000','lifecycle_conflict','second preflight');
+select throws_ok(format('select amux.begin_app_lifecycle(%L,%L)',:'a','undeploy'),'55000','lifecycle_conflict','uninstall cannot overtake');
+select throws_ok(format('select amux.begin_app_lifecycle(%L,%L)',:'a','delete'),'55000','lifecycle_conflict','delete cannot overtake');
+select ok(amux.cancel_app_deploy_preflight(:'a','first'),'cancel');
+select is((select status from amux.app_environment_deployments where environment_id=:'env'),'cancelled','cancel recorded');
+select throws_ok(format('select amux.begin_app_lifecycle(%L,%L,%L)',:'a','deploy','first'),'55000','stale_environment_operation','unknown token rejected');
+select amux.reserve_environment_deploy(:'a',:'env',null,'timeout',gen_random_uuid()) as late \gset
+update amux.app_lifecycle_operations set lease_until=now()-interval '1 minute' where id=:'late';
+select throws_ok(format('select amux.begin_app_lifecycle(%L,%L,%L)',:'a','deploy','timeout'),'55000','stale_environment_operation','expired reservation');
+select gen_random_uuid() as attempt \gset
+select amux.reserve_environment_deploy(:'a',:'env','timeout','active',:'attempt') as op \gset
+select is(amux.reserve_environment_deploy(:'a',:'env','active','active',:'attempt'),:'op'::uuid,'same preflight reuses op');
+select is(amux.begin_app_lifecycle(:'a','deploy','active')->>'id',:'op','begin consumes reservation');
+select ok(not amux.cancel_app_deploy_preflight(:'a','active'),'cannot cancel after start');
+update amux.apps set fc_status='awaiting_build',fc_function_name='fixture' where id=:'a';
+update amux.apps set fc_status='deploying' where id=:'a';
+select throws_ok(format('select amux.finish_app_lifecycle(%L,%L)',:'op','active'),'55000','stale_environment_operation','legacy finish cannot unlock');
+select throws_ok(format('update amux.apps set fc_status=''live'',deploy_token=null where id=%L',:'a'),'55000','stale_environment_operation','direct finalize cannot bypass');
+select jsonb_build_object('attempt',:'attempt','token','active','requestHash',repeat('c',64),'status','succeeded',
+ 'revision',repeat('a',40),'deployment',jsonb_build_object('fc_status','live','fc_endpoint','https://fixture.invalid','runtime','node',
+ 'deployed_auth_mode','none','deployed_type','static_web','uses_app_code_domain',false,'start_spec','{}'::jsonb,
+ 'git_commit_sha',repeat('a',40))) as result \gset
+select throws_ok(format('select amux.commit_environment_deploy(%L,2,%L)',:'late',:'result'),'55000','stale_environment_operation','late callback after takeover');
+select throws_ok(format('select amux.commit_environment_deploy(%L,2,%L)',:'op',:'result'),'55000','stale_environment_operation','wrong generation');
+select is(amux.finalize_environment_deploy(:'op',3,:'result')->>'fc_status','live','atomic finalize');
+select is(amux.finalize_environment_deploy(:'op',3,:'result')->>'fc_status','live','identical callback');
+select is(amux.replay_environment_deploy(:'a',:'env','active',repeat('c',64))->>'id',:'a','replay exact client request');
+select is(amux.replay_environment_deploy(:'a',:'env','active',repeat('b',64)),null::jsonb,'changed request denied');
+select throws_ok(format('select amux.commit_environment_deploy(%L,3,%L)',:'op',:'result'::jsonb||'{"status":"failed"}'),'55000','stale_environment_operation','late failure rejected');
+select gen_random_uuid() as failed \gset
+select amux.reserve_environment_deploy(:'a',:'env',null,'retry',:'failed','live') as retry \gset
+select amux.begin_app_lifecycle(:'a','deploy','retry') is not null as started \gset
+update amux.apps set fc_status='awaiting_build' where id=:'a';
+update amux.apps set fc_status='deploying' where id=:'a';
+select amux.commit_environment_deploy(:'retry',4,jsonb_build_object('token','retry','attempt',:'failed','status','failed'));
+select ok((select current_deployment_id=:'attempt' and latest_attempt_id=:'failed' from amux.app_environments where id=:'env'),'failed deploy preserves live deployment');
+select is((select status from amux.app_environment_deployments where id=:'failed'),'failed','failed attempt');
+select ok((select deploy_token is null and fc_endpoint='https://fixture.invalid' from amux.apps where id=:'a'),'failure clears token only');
+select amux.reserve_environment_deploy(:'a',:'env',null,'daemon',gen_random_uuid(),'deploy_error') as daemon \gset
+select amux.begin_app_lifecycle(:'a','deploy','daemon') is not null as started \gset
+update amux.apps set fc_status='awaiting_build' where id=:'a';
+update amux.apps set fc_status='deploy_error' where id=:'a' and deploy_token='daemon';
+select is((select status from amux.app_lifecycle_operations where id=:'daemon'),'succeeded','build failure closes lifecycle');
+update amux.app_environment_deployments set generation=0 where id=:'attempt';
+select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid(),%L)',:'a',:'env','blocked','deploy_error'),
+ '55000','replacement_blocked','legacy service without a recovery point');
+select ok(not has_function_privilege('authenticated','amux.record_environment_recovery(uuid,uuid,uuid,bigint,text,text)','execute'),'recovery attestation is service only');
+select throws_ok(format('select amux.record_environment_recovery(%L,%L,%L,4,%L,repeat(''a'',64))',:'a',:'env',:'attempt','verified'),
+  '55000','stale_environment_operation','stale recovery witness rejected');
+select amux.record_environment_recovery(:'a',:'env',:'attempt',5,'retained_instance',repeat('a',64));
+select ok(not (select recoverable from amux.app_environment_deployments where id=:'attempt'),'verified switch-back does not claim rebuildability');
+select amux.reserve_environment_deploy(:'a',:'env',null,'retained',gen_random_uuid(),'deploy_error') as retained \gset
+select ok(amux.cancel_app_deploy_preflight(:'a','retained'),'independent rollback evidence qualifies');
+select amux.record_environment_recovery(:'a',:'env',:'attempt',6,'verified',repeat('b',64));
+select amux.reserve_environment_deploy(:'a',:'env',null,'verified',gen_random_uuid(),'deploy_error') as verified \gset
+select amux.begin_app_lifecycle(:'a','deploy','verified') is not null as started \gset
+update amux.apps set fc_status='awaiting_build' where id=:'a';
+update amux.app_environment_migrations set checkpoint='{"recovery":"missing"}' where app_id=:'a';
+select throws_ok(format('update amux.apps set fc_status=''deploying'' where id=%L',:'a'),
+ '55000','replacement_blocked','claim rechecks recovery before provider');
+update amux.apps set fc_status='deploy_error' where id=:'a';
+select amux.begin_app_lifecycle(:'a','undeploy')->>'id' as un \gset
+select amux.claim_app_undeploy(:'un')->>'lease_owner' as owner \gset
+update amux.app_lifecycle_operations set lease_until=now()-interval '1 minute' where id=:'un';
+select amux.claim_app_undeploy(:'un')->>'lease_owner' as current_owner \gset
+select isnt(:'owner'::uuid,:'current_owner'::uuid,'lease rotates');
+select throws_ok(format('select amux.finish_app_undeploy(%L,%L,''{}'')',:'un',:'owner'),'55000','lifecycle_conflict','late worker rejected');
+select amux.finish_app_undeploy(:'un',:'current_owner','{"httpTrigger":{},"function":{},"artifact":{},"oauthClient":{},"originDomain":{}}');
+select is((select current_deployment_id from amux.app_environments where id=:'env'),null::uuid,'uninstalled clears the current pointer');
+select amux.reserve_environment_deploy(:'a',:'env',null,'abandoned',gen_random_uuid(),'uninstalled') as abandoned \gset
+select amux.begin_app_lifecycle(:'a','deploy','abandoned') is not null as started \gset
+update amux.app_lifecycle_operations set lease_until=now()-interval '1 minute' where id=:'abandoned';
+select amux.reserve_environment_deploy(:'a',:'env','abandoned','after',gen_random_uuid(),'uninstalled') as after \gset
+select ok(amux.cancel_app_deploy_preflight(:'a','after'),'uninstalled can redeploy after abandoned handle issuance');
+select throws_ok(format('delete from amux.apps where id=%L',:'a'),'55000','lifecycle_conflict','direct delete blocked');
+select amux.begin_app_lifecycle(:'a','delete')->>'id' as del \gset
+select throws_ok(format('insert into amux.app_env_vars(app_id,key,value) values(%L,''KEY'',''value'')',:'a'),'55000','lifecycle_conflict','no config during delete');
+update amux.app_lifecycle_operations set status='running',in_flight=true where id=:'del';
+delete from amux.apps where id=:'a';
+select is((select count(*) from amux.app_environments where id=:'env'),0::bigint,'whole graph deleted');
+-- Copy admission and Stage 2A share the same app lock. Gateway identity
+-- has no relationship to the A1 environment ID.
+update amux.apps set copy_deployment_pending=true,fc_function_name='fixture-b' where id=:'b';
+select amux.insert_app_environment(:'b','initial',null) as eb, gen_random_uuid() as gateway, gen_random_uuid() as build \gset
+insert into amux.app_environment_migrations(app_id,initial_environment_id,source_revision,phase) values (:'b',:'eb','baseline','active');
+select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid())',:'b',:'eb','blocked'),
+ '55000','lifecycle_conflict','Copy pending blocks admission');
+select ok(amux.confirm_app_copy_deployment(:'b',:'creator'),'authorized Copy confirmation');
+insert into amux.app_api_environments(id,name) values (:'gateway','fixture');
+select amux.app_api_ensure_caller(:'gateway',:'b','fixture','synthetic') is not null as created \gset
+select amux.reserve_environment_deploy(:'b',:'eb',null,'gateway',:'build') as opb \gset
+select amux.begin_app_lifecycle(:'b','deploy','gateway') is not null as started \gset
+update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',:'build') where id=:'opb';
+update amux.apps set fc_status='awaiting_build' where id=:'b';
+update amux.apps set fc_status='deploying' where id=:'b';
+select jsonb_build_object('token','gateway','attempt',:'build','status','succeeded','requestHash',repeat('c',64),'revision',repeat('a',40),
+ 'deployment',(:'result'::jsonb->'deployment')||jsonb_build_object('deployed_revision',repeat('a',40),'env_deployed_at',now()),
+ 'gateway',jsonb_build_object('p_environment_id',:'gateway','p_user_id',:'creator','p_function_name','fixture-b','p_build_revision',repeat('a',40),
+ 'p_caller',jsonb_build_object('id',id,'revision',credential_revision,'ciphertextHash',encode(sha256(convert_to('synthetic','UTF8')),'hex')),
+ 'p_evidence',jsonb_build_object('functionId','fixture','deployMarker',md5('fixture'),'artifactKind','fc-zip-checksum','artifactIdentity','1234567890')))
+ as receipt from amux.app_api_callers where app_id=:'b' \gset
+select throws_ok(format('select amux.commit_environment_deploy(%L,1,%L)',:'opb',jsonb_set(:'receipt','{gateway,p_function_name}','"other"')),
+ 'PT409','app_api_deployment_attempt_mismatch','gateway refuses mismatched receipt');
+select is((select current_deployment_id from amux.app_environments where id=:'eb'),null::uuid,'receipt failure rolls back projection');
+select amux.commit_environment_deploy(:'opb',1,:'receipt');
+select ok(exists(select from amux.app_api_stage_one_deploy_receipts r join amux.app_environments e on e.current_deployment_id=r.attempt_id
+ where r.environment_id=:'gateway' and e.id=:'eb' and r.operation_id=:'opb'),'gateway receipt and environment commit agree');
+select * from finish();
+rollback;

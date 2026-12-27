@@ -1,3 +1,5 @@
+import { assertFence, environmentCommit, finalizeRequestHash, operationFence } from "../../app-environments/fence.js";
+import { reserveEnvironmentDeploy } from "../../provisioning/app-deploy-preflight.js";
 import { cleanupStagedAppArchives } from "../deps.js";
 import {
   finishStageOneDeployment,
@@ -1081,10 +1083,14 @@ export function makeAppsRepo(host: any) {
       if ((tenant.accessColumns ?? []).some((col) => col in tenantSet && tenantSet[col] !== fieldsBefore?.[col])) {
         this.assertNotInheritedFor(callerPermission, "manage_access");
       }
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
-      if (patch.fcStatus === "deploy_error") {
+      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const activeBuild = environment.mode === "active" && typeof patch.fcStatus === "string";
+      if (activeBuild && !["building", "deploy_error"].includes(patch.fcStatus)) {
+        throw new ApiError(409, "lifecycle_conflict", "Deployment transitions must use their lifecycle operation.");
+      }
+      if (activeBuild || patch.fcStatus === "deploy_error") {
         if (!patch.deployToken || patch.deployToken !== cur.deploy_token) {
-          throw new ApiError(409, "deploy_token_mismatch", "failure must match the current deployment attempt");
+          throw new ApiError(409, "deploy_token_mismatch", "build status must match the current deployment attempt");
         }
         // The client owns the local build, never an active provider finalize.
         if (!["awaiting_build", "building"].includes(cur.fc_status)) {
@@ -1094,8 +1100,9 @@ export function makeAppsRepo(host: any) {
         const { data: lifecycle, error } = await admin.from("app_lifecycle_operations")
           .select("token, kind, in_flight").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
         if (error) throw error;
-        if (lifecycle && (lifecycle.kind !== "deploy" || lifecycle.token !== patch.deployToken || lifecycle.in_flight)) {
-          throw new ApiError(409, "lifecycle_conflict", "this failure does not own the build lifecycle");
+        if ((activeBuild && !lifecycle) ||
+            (lifecycle && (lifecycle.kind !== "deploy" || lifecycle.token !== patch.deployToken || lifecycle.in_flight))) {
+          throw new ApiError(409, "lifecycle_conflict", "this callback does not own the build lifecycle");
         }
       }
       const callerIsCreator = await this.isAppCreator({ ...cur, id: appId });
@@ -1232,7 +1239,7 @@ export function makeAppsRepo(host: any) {
         ? supabase
         : await serviceRoleClient("apply an app update authorized by an admin grant");
       let update = writer.from("apps").update(set).eq("id", appId);
-      if (patch.fcStatus === "deploy_error") {
+      if (activeBuild || patch.fcStatus === "deploy_error") {
         // The database clears attempt fields and finishes its lifecycle in
         // this transaction. Guard the write against late results from a build.
         update = update.eq("deploy_token", patch.deployToken).eq("fc_status", cur.fc_status);
@@ -1241,7 +1248,7 @@ export function makeAppsRepo(host: any) {
       const { data, error } = await update.select(APP_COLUMNS).maybeSingle();
       if (error) throw error;
       if (!data) {
-        if (patch.fcStatus === "deploy_error") throw new ApiError(409, "deploy_token_mismatch", "deployment changed before failure was recorded");
+        if (activeBuild || patch.fcStatus === "deploy_error") throw new ApiError(409, "deploy_token_mismatch", "deployment changed before build status was recorded");
         return null;
       }
       // The proxy caches auth settings per host; without this a saved rule waits out the TTL.
@@ -1416,8 +1423,8 @@ export function makeAppsRepo(host: any) {
         .eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!found) return null;
-      await this.requireVisibleAppAdmin(found);
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { callerUserId } = await this.requireVisibleAppAdmin(found);
+      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
       const existing = await withRepo(found);
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
@@ -1459,13 +1466,22 @@ export function makeAppsRepo(host: any) {
       if (existing.deploy_token && !isAppDeployPreflightExpired(existing.deploy_token)) {
         try {
           verifyAppDeployPreflight(existing.deploy_token, appId, revision, input.declaration, info.currentDeployment);
-          return { ...result, token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
         } catch {
           throw new ApiError(409, "preflight_in_progress", "another approved preflight is still valid; retry after ten minutes");
         }
+        if (environment.environmentId) {
+          await reserveEnvironmentDeploy(await serviceRoleClient("verify preflight reservation"),
+            environment.environmentId, existing, existing.deploy_token, existing.deploy_attempt_id, callerUserId);
+        }
+        return { ...result, token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
+      }
+      const attemptId = randomUUID();
+      if (environment.environmentId) {
+        await reserveEnvironmentDeploy(await serviceRoleClient("reserve environment deployment"),
+          environment.environmentId, existing, result.token, attemptId, callerUserId);
+        return { ...result, attemptId };
       }
       const writer = await this.appDeployWriter(existing);
-      const attemptId = randomUUID();
       let update = writer.from("apps").update({ deploy_token: result.token, deploy_attempt_id: attemptId }).eq("id", appId);
       update = existing.deploy_token === null || existing.deploy_token === undefined
         ? update.is("deploy_token", null) : update.eq("deploy_token", existing.deploy_token);
@@ -1514,7 +1530,7 @@ export function makeAppsRepo(host: any) {
       if (selErr) throw selErr;
       if (!found) return null;
       await this.requireVisibleAppAdmin(found);
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
       const existing = await withRepo(found);
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
@@ -1569,6 +1585,8 @@ export function makeAppsRepo(host: any) {
             .select("id").maybeSingle();
           if (error || !data) throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive attempt could not be reserved");
         }
+        const fence = operationFence(lifecycle, environment.environmentId);
+        if (fence) await assertFence(fence, lifecycleAdmin);
         const r = await cloud.startDeploy({
           ...appFunctionTargetFromRow(existing),
           appId,
@@ -1658,9 +1676,16 @@ export function makeAppsRepo(host: any) {
         if (selErr) throw selErr;
         if (!found) return null;
         const { callerUserId } = await this.requireVisibleAppAdmin(found);
-        await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+        const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
         const existing = await withRepo(found);
+        const requestHash = environment.environmentId ? finalizeRequestHash(input) : "";
         if (!existing.deploy_token || existing.deploy_token !== deployToken) {
+          if (environment.environmentId && !existing.deploy_token) {
+            const committed = await lifecycleRpc(await serviceRoleClient("verify completed deployment"), "replay_environment_deploy", {
+              p_app: appId, p_environment: environment.environmentId, p_token: deployToken, p_request_hash: requestHash,
+            });
+            if (committed) return this.presentApp(committed);
+          }
           throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
         }
         assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
@@ -1686,11 +1711,14 @@ export function makeAppsRepo(host: any) {
         const writer = await this.appDeployWriter(existing);
         const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
         let { data: lifecycle, error: lifecycleError } = await lifecycleAdmin.from("app_lifecycle_operations")
-          .select("id, token, kind, status, snapshot").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
+          .select(environment.environmentId ? "id, app_id, token, kind, status, snapshot, environment_id, generation" : "id, token, kind, status, snapshot").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
         if (lifecycleError) throw lifecycleError;
         verificationSignal?.throwIfAborted();
         if (!lifecycle) lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: deployToken });
         if (!lifecycle || lifecycle.kind !== "deploy" || lifecycle.token !== deployToken) throw new ApiError(409, "lifecycle_conflict", "this deploy no longer owns the app lifecycle");
+        const fence = operationFence(lifecycle, environment.environmentId);
+        if (fence) await assertFence(fence, lifecycleAdmin);
+        const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash);
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.
         verificationSignal?.throwIfAborted();
@@ -1698,12 +1726,20 @@ export function makeAppsRepo(host: any) {
           .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)
           .select("id").maybeSingle();
-        if (claimError) throw claimError;
+        if (claimError) {
+          if (fence && claimError.code === "55000" && claimError.message === "replacement_blocked") {
+            throw new ApiError(409, "replacement_blocked", "Verify a recovery point before replacing this deployment.");
+          }
+          throw claimError;
+        }
         if (!claimed) throw new ApiError(409, "deploy_in_progress", "this deploy is already finalizing or its token changed");
-        // updated_at = when finalize took over; app-deploy-reclaim.ts measures
-        // an in-flight attempt's age from it, not from deploy_started_at.
-        const { error: flightError } = await lifecycleAdmin.from("app_lifecycle_operations").update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
-        if (flightError) throw flightError;
+        // Active claims set in_flight atomically in the transition trigger.
+        if (!fence) {
+          const { error: flightError } = await lifecycleAdmin.from("app_lifecycle_operations")
+            .update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
+          if (flightError) throw flightError;
+        }
+        let providerCompleted = false;
         try {
           verificationSignal?.throwIfAborted();
           const enrollment = stageOne
@@ -1741,6 +1777,7 @@ export function makeAppsRepo(host: any) {
           // the app's Postgres password documents at app-postgres.ts:28 - a
           // credential that is stored but never handed to the function is one the
           // app cannot use, and the failure only shows up on the second deploy.
+          if (fence) await assertFence(fence, lifecycleAdmin);
           const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal);
           verificationSignal?.throwIfAborted();
           // Fresh every finalize with no grace (spec 2026-11-29 §11, Q8): an
@@ -1771,6 +1808,7 @@ export function makeAppsRepo(host: any) {
           verificationSignal?.throwIfAborted();
           if (stageOne) stripStageOneDeployEnv(userEnv);
           const envDeployedAt = new Date().toISOString();
+          if (fence) await assertFence(fence, lifecycleAdmin);
           const r = await cloud.finalizeDeploy({
             ...appFunctionTargetFromRow(existing),
             appId,
@@ -1797,6 +1835,7 @@ export function makeAppsRepo(host: any) {
             migrations,
             gitCommitSha: deployedGitSha,
           });
+          providerCompleted = true;
           const deployment = {
             fc_status: "live",
             uses_app_code_domain: usesAppCodeDomain,
@@ -1846,7 +1885,7 @@ export function makeAppsRepo(host: any) {
           let row;
           verificationSignal?.throwIfAborted();
           if (stageOne && enrollment) {
-            row = await finishStageOneDeployment(lifecycleAdmin, {
+            row = await finishStageOneDeployment(commit ? commit.receiptClient(lifecycleAdmin) : lifecycleAdmin, {
               environmentId: stageOne.environmentId,
               appId,
               userId: callerUserId,
@@ -1869,6 +1908,8 @@ export function makeAppsRepo(host: any) {
                 .is("deploy_token", null).maybeSingle();
               return appError ? null : data;
             });
+          } else if (commit) {
+            row = await commit.finish(lifecycleAdmin, deployment);
           } else {
             const { data, error } = await writer.from("apps").update(deployment)
               .eq("id", appId).eq("deploy_token", deployToken)
@@ -1886,6 +1927,15 @@ export function makeAppsRepo(host: any) {
           // the token needed to reconcile the surviving in-flight operation.
           verificationSignal?.throwIfAborted();
           if (e?.providerOutcomeUnknown) throw e;
+          if (commit) {
+            // A successful provider write followed by a lost database response
+            // needs reconciliation. Never convert it to a failed deployment.
+            if (!providerCompleted && !/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
+              await commit.finish(lifecycleAdmin);
+            }
+            if (e instanceof ApiError) throw e;
+            throw new ApiError(502, "finalize_failed", "Deployment could not be confirmed");
+          }
           await writer
             .from("apps")
             .update({
@@ -3073,7 +3123,7 @@ export function makeAppsRepo(host: any) {
       const permission = await this.resolveAppCallerPermissionForApp(existing);
       if (!permission || permission.level !== "admin") return false;
       this.assertNotInheritedFor(permission, "delete_app");
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
 
       const assertUninstalled = (app: any) => {
         const neverDeployed = (app.fc_status == null || app.fc_status === "not_deployed")
@@ -3096,6 +3146,8 @@ export function makeAppsRepo(host: any) {
       if (acquireError) throw acquireError;
       if (!acquired) throw new ApiError(409, "lifecycle_conflict", "app deletion already running");
       try {
+      const fence = operationFence(deletion, environment.environmentId);
+      if (fence) await assertFence(fence, admin);
       // Recheck under the lifecycle lock to prevent a concurrent deploy race.
       const { data: lockedApp, error: lockedError } = await admin.from("apps")
         .select("fc_status, fc_endpoint, env_deployed_at, start_spec, undeploy_operation")
@@ -3126,13 +3178,14 @@ export function makeAppsRepo(host: any) {
       // sessions, archived to point at wherever the code now lives).
       await tenantFactory(this).appDeleting(appId, { admin, archivedRepoUrl, remoteUrl: existing.git_remote_url ?? null });
 
+      if (fence) await assertFence(fence, admin);
       const { error: delErr } = await admin.from("apps").delete().eq("id", appId);
       if (delErr) throw delErr;
       invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: existing.uses_app_code_domain, customDomain: existing.custom_domain });
       return true;
       } catch (error: any) {
         // A known failure can be retried. A transport failure remains fenced.
-        const unknown = /timeout|timedout|etimedout|econnreset/i.test(String(error?.code ?? ""));
+        const unknown = !!error?.providerOutcomeUnknown || /timeout|timedout|etimedout|econnreset/i.test(String(error?.code ?? ""));
         await admin.from("app_lifecycle_operations").update({ status: "failed", in_flight: unknown,
           error: unknown ? "Provider outcome unknown; operator reconciliation required." : "App deletion failed; retry deletion.",
           updated_at: new Date().toISOString() }).eq("id", deletion.id);

@@ -1,3 +1,4 @@
+import { assertFence, operationFence } from "./app-environments/fence.js";
 import { CleanupYield, CleanupOutcomeUnknown, cleanupAppDeployment, type AppUndeployDeps } from './provisioning/app-undeploy.js';
 import { lifecycleRpc, type UndeploySteps } from './app-lifecycle.js';
 export interface UndeployStore {
@@ -14,7 +15,14 @@ export function makeUndeployStore(db: any): UndeployStore {
     return {
         async list() { await lifecycleRpc(db, 'report_expired_app_undeploy_calls', {}); const { data, error } = await db.from('app_lifecycle_operations').select('id').eq('kind', 'undeploy').in('status', ['pending', 'running']).eq('in_flight', false).order('started_at').limit(4); if (error)
             throw error; return data ?? []; },
-        claim: id => lifecycleRpc(db, 'claim_app_undeploy', { p_operation_id: id }),
+        async claim(id) {
+            const row = await lifecycleRpc(db, 'claim_app_undeploy', { p_operation_id: id });
+            const fence = operationFence(row, row?.environment_id);
+            if (fence) await assertFence(fence, db);
+            return row;
+        },
+        // Each external step starts only after the lease-owner CAS. The DB
+        // trigger checks generation and lease expiry in that same UPDATE.
         async save(id, owner, steps, phase) { const { data, error } = await db.from('app_lifecycle_operations').update({ steps, in_flight: phase?.inFlight ?? false, lease_until: new Date(Date.now() + 120000).toISOString(), updated_at: new Date().toISOString() }).eq('id', id).eq('lease_owner', owner).eq('status', 'running').select('id').maybeSingle(); if (error)
             throw error; if (!data)
             throw new Error('lifecycle lease lost'); },
