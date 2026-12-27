@@ -13,7 +13,7 @@ import { ApiError } from "./http-utils.js";
 import { assertTeamSkillSlug, canonicalTeamSkillSlug, teamSkillDisplayName } from "./team-skill-slug.js";
 import {
   lookupMemberInboxRecipients,
-  publishSessionParticipantsChanged,
+  publishSessionInboxHint,
   removedMemberUserId,
 } from "./session-participant-notify.js";
 import { buildSessionReadInboxPayload, mentionActorIdSet } from "./push-dispatch.js";
@@ -924,15 +924,20 @@ export function createSupabaseBusinessRepository(options) {
   /** An app as `/v1/apps*` answers it: the platform's fields plus the forge's. */
   const appView = (r: any) => mapApp(r, forge.decorate(r));
 
-  function scheduleSessionParticipantsChanged(sessionId: string, removedUserId: string | null = null) {
+  function scheduleSessionHint(
+    sessionId: string,
+    type: "session.participants" | "session.list",
+    removedUserId: string | null = null,
+  ) {
     if (!publishSessionParticipantInbox) return;
-    void publishSessionParticipantsChanged({
+    void publishSessionInboxHint({
+      type,
       sessionId,
       removedUserId,
       lookup: () => lookupMemberInboxRecipients(supabase, sessionId),
       publish: publishSessionParticipantInbox,
     }).catch((err: unknown) => {
-      console.error("[session-participants] notify failed (swallowed):", err);
+      console.error("[session-inbox] notify failed", type, err instanceof Error ? err.name : "unknown");
     });
   }
 
@@ -3776,7 +3781,7 @@ export function createSupabaseBusinessRepository(options) {
       // The caller is now a participant, so RLS lets getSession read the row.
       const session = await this.getSession(sessionId);
       if (!session) throw new ApiError(404, "not_found", "session not found");
-      if (data === true) scheduleSessionParticipantsChanged(sessionId);
+      if (data === true) scheduleSessionHint(sessionId, "session.participants");
       return session;
     },
 
@@ -3879,6 +3884,13 @@ export function createSupabaseBusinessRepository(options) {
     },
 
     async patchSession(sessionId, patch) {
+      // All three update paths can carry archivedAt, including an explicit
+      // null on restore. Notify only after the caller-scoped write succeeded.
+      function afterWrite<T>(result: T): T {
+        if (result && patch.archivedAt !== undefined) scheduleSessionHint(sessionId, "session.list");
+        return result;
+      }
+
       const rest: any = {};
       if (patch.summary !== undefined) rest.summary = patch.summary;
       if (patch.archivedAt !== undefined) rest.archived_at = patch.archivedAt;
@@ -3895,7 +3907,7 @@ export function createSupabaseBusinessRepository(options) {
           .select(SESSION_FULL_COLUMNS)
           .maybeSingle();
         if (error) throw error;
-        return data ? { ...mapSessionFull(data), titleLocked: true, titleApplied: true } : null;
+        return afterWrite(data ? { ...mapSessionFull(data), titleLocked: true, titleApplied: true } : null);
       }
 
       if (generatedTitle) {
@@ -3917,12 +3929,12 @@ export function createSupabaseBusinessRepository(options) {
         }
         const current = await this.getSession(sessionId);
         if (!current) return null;
-        return {
+        return afterWrite({
           ...current,
           title: written.title ?? current.title,
           titleLocked: written.title_locked === true,
           titleApplied: written.applied === true && (written.title ?? current.title) === patch.title,
-        };
+        });
       }
 
       if (Object.keys(rest).length === 0) {
@@ -3935,7 +3947,7 @@ export function createSupabaseBusinessRepository(options) {
         .select(SESSION_FULL_COLUMNS)
         .maybeSingle();
       if (error) throw error;
-      return data ? mapSessionFull(data) : null;
+      return afterWrite(data ? mapSessionFull(data) : null);
     },
 
     async markSessionViewed(sessionId, lastReadMessageId = null) {
@@ -4108,7 +4120,7 @@ export function createSupabaseBusinessRepository(options) {
       const sessionId = row.session_id ?? row.sessionId ?? null;
       const insertedActorIds = row.inserted_actor_ids ?? row.insertedActorIds ?? [];
       if (sessionId && Array.isArray(insertedActorIds) && insertedActorIds.length > 0) {
-        scheduleSessionParticipantsChanged(sessionId);
+        scheduleSessionHint(sessionId, "session.participants");
       }
       return {
         sessionId,
@@ -4530,7 +4542,7 @@ export function createSupabaseBusinessRepository(options) {
         .eq("actor_id", input.actorId)
         .single();
       if (error) throw error;
-      if (inserted) scheduleSessionParticipantsChanged(sessionId);
+      if (inserted) scheduleSessionHint(sessionId, "session.participants");
       return {
         sessionId: data.session_id,
         actorId: data.actor_id,
@@ -4766,7 +4778,7 @@ export function createSupabaseBusinessRepository(options) {
         .select("actor_id");
       if (error) throw error;
       if (!removed?.length) throw new ApiError(404, "not_found", "participant not found");
-      scheduleSessionParticipantsChanged(sessionId, removedUserId);
+      scheduleSessionHint(sessionId, "session.participants", removedUserId);
     },
 
     // --- Actor reads + external + access (member-access table) ---

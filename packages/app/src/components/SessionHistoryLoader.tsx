@@ -36,7 +36,7 @@ export function SessionHistoryLoader() {
     if (desktopReadyRevision === lastReadyRevision.current) return;
     lastReadyRevision.current = desktopReadyRevision;
     if (isV2E2EControlActive()) return;
-    void useSessionListStore.getState().refreshAfterReconnect();
+    void useSessionListStore.getState().refreshAfterInvalidation();
   }, [desktopReadyRevision]);
 
   useEffect(() => {

@@ -1126,6 +1126,38 @@ describe("session-list-store", () => {
     expect(useSessionListStore.getState().rows.map((row) => row.id)).toEqual(["mine"]);
   });
 
+  it("reconciles an online archive and restore from inbox hints without another message", async () => {
+    const { useSessionListStore: store } = await import("./session-list-store");
+    const { handleInboxEnvelope, SESSION_LIST_REFRESH_MS, resetSessionListRefreshForTests } =
+      await import("@/lib/messages/inbox-handler");
+    let archived = false;
+    mocks.listCurrentActorSessionsV2.mockImplementation(async ({ kind }) => ({
+      rows: !archived && kind === "regular" ? [sessionRow()] : [],
+      nextCursor: null,
+    }));
+    await store.getState().load();
+    expect(store.getState().rows.map((row) => row.id)).toEqual(["session-1"]);
+    const hint = {
+      topic: "inbox/user-1",
+      bytes: new TextEncoder().encode(JSON.stringify({ v: 2, type: "session.list", team_id: "team-1" })),
+    };
+    vi.useFakeTimers();
+    try {
+      archived = true;
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
+      expect(store.getState().rows).toEqual([]);
+
+      archived = false;
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
+      expect(store.getState().rows.map((row) => row.id)).toEqual(["session-1"]);
+    } finally {
+      resetSessionListRefreshForTests();
+      vi.useRealTimers();
+    }
+  });
+
   it("refreshes the visible kind after reconnect even with an older page in flight", async () => {
     const { useSessionListStore: store } = await import("./session-list-store");
     const old = { ...sessionRow(), source: "gateway" };
@@ -1138,7 +1170,7 @@ describe("session-list-store", () => {
       .mockResolvedValueOnce({ rows: [updated, added] });
 
     const before = store.getState().load();
-    const recovery = store.getState().refreshAfterReconnect();
+    const recovery = store.getState().refreshAfterInvalidation();
     finish({ rows: [old] });
     await Promise.all([before, recovery]);
 
@@ -1155,16 +1187,16 @@ describe("session-list-store", () => {
   it("does not fetch for a signed-out client or a team still owned by the previous user", async () => {
     const { useSessionListStore: store } = await import("./session-list-store");
     useCurrentTeamStore.setState({ teamUserId: "previous-user" });
-    await store.getState().refreshAfterReconnect();
+    await store.getState().refreshAfterInvalidation();
     useAuthStore.setState({ session: null });
-    await store.getState().refreshAfterReconnect();
+    await store.getState().refreshAfterInvalidation();
     expect(mocks.listCurrentActorSessionsV2).not.toHaveBeenCalled();
   });
 
   it("ignores a reconnect page that arrives after sign-out", async () => {
     const { useSessionListStore: store } = await import("./session-list-store");
     mocks.listCurrentActorSessionsV2.mockResolvedValueOnce({ rows: [sessionRow()] });
-    const recovery = store.getState().refreshAfterReconnect();
+    const recovery = store.getState().refreshAfterInvalidation();
     useAuthStore.setState({ session: null });
     await store.getState().load();
     await recovery;

@@ -20,7 +20,7 @@ vi.mock("@/lib/e2e/v2-control-active", () => ({ isV2E2EControlActive: e2e }));
 vi.mock("@/stores/workspace", () => ({ useWorkspaceStore: () => null }));
 vi.mock("@/stores/session-selection-store", () => ({ useSessionSelectionStore: selection }));
 vi.mock("@/stores/session-list-store", () => ({
-  useSessionListStore: { getState: () => ({ rows: [{ id: "s", team_id: "t" }], refreshAfterReconnect: refreshList }) },
+  useSessionListStore: { getState: () => ({ rows: [{ id: "s", team_id: "t" }], refreshAfterInvalidation: refreshList }) },
 }));
 
 beforeEach(() => {

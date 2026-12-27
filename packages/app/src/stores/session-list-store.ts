@@ -335,7 +335,7 @@ interface State {
     mentioned: boolean;
   }) => void;
   clearSessionAttention: (sessionId: string) => void;
-  refreshAfterReconnect: () => Promise<void>;
+  refreshAfterInvalidation: () => Promise<void>;
   /**
    * Inbox debounce flush. Never switches `listKind`. Reloads the visible kind
    * when `kinds` omits a filter or includes it; soft-fetches attention for
@@ -947,10 +947,10 @@ export const useSessionListStore = create<State>((set, get) => ({
       };
     });
   },
-  refreshAfterReconnect: async () => {
+  refreshAfterInvalidation: async () => {
     if (!useAuthStore.getState().session || !useCurrentTeamStore.getState().team) return;
-    // Missed inbox pings can affect any kind. Fetch the visible page now and
-    // invalidate the others for their next selection. A pre-disconnect page
+    // An archive or missed inbox pings can affect any kind. Fetch the visible page now and
+    // invalidate the others for their next selection. An older in-flight page
     // cannot satisfy this refresh, even for the same team and kind.
     get().markKindStale();
     firstPageInFlightScope = null;

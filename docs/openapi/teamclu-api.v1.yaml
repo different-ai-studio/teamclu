@@ -1131,8 +1131,13 @@ paths:
                     - string
                     - "null"
                   format: uuid
-                archived:
-                  type: boolean
+                archivedAt:
+                  type: [string, "null"]
+                  format: date-time
+                  description: |
+                    Set a timestamp to archive or null to restore. After a successful
+                    write the server sends a best-effort session.list inbox hint to
+                    human participants so their clients can refetch the list.
       responses:
         "200":
           description: Updated session.

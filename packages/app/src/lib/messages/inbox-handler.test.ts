@@ -43,6 +43,7 @@ function makeEnv(topic: string, payload: unknown): { topic: string; bytes: numbe
 function makeStore(rowIds: string[]): InboxStore & {
   patchRow: ReturnType<typeof vi.fn>;
   loadFirstPage: ReturnType<typeof vi.fn>;
+  refreshAfterInvalidation: ReturnType<typeof vi.fn>;
   refreshAfterInbox: ReturnType<typeof vi.fn>;
   noteInboxMessage: ReturnType<typeof vi.fn>;
   clearSessionAttention: ReturnType<typeof vi.fn>;
@@ -51,6 +52,7 @@ function makeStore(rowIds: string[]): InboxStore & {
     rows: rowIds.map((id) => ({ id })),
     patchRow: vi.fn(),
     loadFirstPage: vi.fn(async () => {}),
+    refreshAfterInvalidation: vi.fn(async () => {}),
     refreshAfterInbox: vi.fn(async () => {}),
     noteInboxMessage: vi.fn(),
     clearSessionAttention: vi.fn(),
@@ -363,6 +365,34 @@ describe("handleInboxEnvelope", () => {
     });
     expect(logger.warn).not.toHaveBeenCalled();
     expect(store.noteInboxMessage).not.toHaveBeenCalled();
+  });
+
+  it("coalesces archive and restore hints without treating them as messages", () => {
+    const store = makeStore(["s1"]);
+    const onMessagePing = vi.fn();
+    const env = makeEnv("inbox/u1", { v: 2, type: "session.list", team_id: "team-1" });
+    handleInboxEnvelope(env, "u1", store, console, { onMessagePing });
+    handleInboxEnvelope(env, "u1", store, console, { onMessagePing });
+    expect(store.refreshAfterInvalidation).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(SESSION_LIST_REFRESH_MS);
+    expect(store.refreshAfterInvalidation).toHaveBeenCalledTimes(1);
+    expect(store.noteInboxMessage).not.toHaveBeenCalled();
+    expect(store.patchRow).not.toHaveBeenCalled();
+    expect(scheduleMarkActiveSessionReadMock).not.toHaveBeenCalled();
+    expect(onMessagePing).not.toHaveBeenCalled();
+  });
+
+  it("drops missing, foreign, or no-longer-active teams on list invalidation", () => {
+    const store = makeStore([]);
+    for (const team_id of [undefined, "team-2"]) {
+      handleInboxEnvelope(makeEnv("inbox/u1", { type: "session.list", team_id }), "u1", store);
+    }
+    vi.advanceTimersByTime(SESSION_LIST_REFRESH_MS);
+    expect(store.refreshAfterInvalidation).not.toHaveBeenCalled();
+    handleInboxEnvelope(makeEnv("inbox/u1", { type: "session.list", team_id: "team-1" }), "u1", store);
+    currentTeamIdMock.mockReturnValue("team-2");
+    vi.advanceTimersByTime(SESSION_LIST_REFRESH_MS);
+    expect(store.refreshAfterInvalidation).not.toHaveBeenCalled();
   });
 
   it("handles a roster hint before unread and message side effects", () => {
