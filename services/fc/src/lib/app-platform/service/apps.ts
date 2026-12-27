@@ -1469,7 +1469,7 @@ export function makeAppsRepo(host: any) {
       const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
       const stageOne = readStageOneManagementConfig();
       const scopedArchive = !!stageOne && stageOneAppAllowed(stageOne, appId) && !isContainerKind(declaredBuildKind) &&
-        await registryDeploymentAllowed(lifecycleAdmin, stageOne.environmentId, appId, stageOne.teamAllowlist);
+        await registryDeploymentAllowed(lifecycleAdmin, stageOne, appId);
       const archiveAttemptId = scopedArchive ? existing.deploy_attempt_id : undefined;
       if (scopedArchive && !archiveAttemptId) {
         throw new ApiError(409, "stage_one_deploy_attempt_required", "An App archive requires a current deploy preflight");
@@ -1622,8 +1622,8 @@ export function makeAppsRepo(host: any) {
         try {
           verificationSignal?.throwIfAborted();
           const enrollment = stageOne
-            ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne.environmentId, appId,
-              forgeHosted ? gitCommitSha : revision.toLowerCase(), revision, stageOne.teamAllowlist)
+            ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne, appId,
+              forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
             : null;
           verificationSignal?.throwIfAborted();
           if (!enrollment) clearDeadline?.();

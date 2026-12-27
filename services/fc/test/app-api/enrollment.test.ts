@@ -31,12 +31,12 @@ function harness(data: any = view, code?: string) {
   const request = (path: string, body?: unknown, method = body ? 'POST' : 'GET') =>
     app.request('/v1/apps/' + appId + '/internal-api/' + path, {
       method, body: JSON.stringify(body),
-      headers: { authorization: 'Bearer user', 'idempotency-key': 'enroll', 'content-type': 'application/json' },
+      headers: { authorization: 'Bearer user', 'idempotency-key': 'enroll-' + path.split('/')[0], 'content-type': 'application/json' },
     });
   return { calls, request };
 }
 
-test('caller submits only a fresh sealed 32-byte candidate, provider only reserves a job, replay preserves the receipt', async t => {
+test('caller submits only a fresh sealed 32-byte candidate, provider submits no ciphertext, repeated submissions retain the key', async t => {
   const previous = process.env.APP_SECRETS_ENCRYPTION_KEY;
   process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString('base64');
   t.after(() => { if (!previous) delete process.env.APP_SECRETS_ENCRYPTION_KEY; else process.env.APP_SECRETS_ENCRYPTION_KEY = previous; });
@@ -50,7 +50,7 @@ test('caller submits only a fresh sealed 32-byte candidate, provider only reserv
     assert.equal(name, 'app_api_enroll_role');
     const { p_ciphertext, ...fields } = args;
     assert.deepEqual(fields, { p_caller_user_id: userId, p_environment_id: environmentId, p_app_id: appId, p_role: path,
-      p_idempotency_key: 'enroll', p_team_allowlist: [teamId], p_provider_limit: 4 });
+      p_idempotency_key: 'enroll-' + path, p_team_allowlist: [teamId], p_provider_limit: 4 });
     if (path === 'provider') assert.equal(p_ciphertext, null);
     else assert.equal(Buffer.from(open('app_api_caller:' + environmentId + ':' + appId + ':v1', p_ciphertext), 'base64url').length, 32);
   }

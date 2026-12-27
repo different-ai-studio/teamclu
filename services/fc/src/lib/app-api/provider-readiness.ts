@@ -1,0 +1,170 @@
+import { randomUUID, verify } from 'node:crypto';
+import { once } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
+import { infraEnv } from '../app-platform/infra.js';
+import { readFunctionNamingMode, resolveAppFunctionName } from '../apps-function-identity.js';
+import { privateFcTriggerUrl, signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig, type OriginTarget } from '../apps-origin-auth.js';
+import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
+import { DEV_KONG_ADMIN_ORIGIN } from './direct-kong-admin.js';
+import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
+import { APP_INTERNAL_JWT_HEADER, assertUuid, type ServiceRpc } from './runtime-types.js';
+import type { StageOneManagementConfig } from './stage-one.js';
+
+type Candidate = PublicKeyMetadata & {
+  version: number;
+  guardStatus: 'unverified' | 'risk_accepted' | 'probe_passed';
+  attemptId: string | null;
+  fcEndpoint: string | null;
+  fcRegion: string | null;
+  appRevision: string | null;
+  functionName: string | null;
+  functionNamingMode: string;
+  appCode: string | null;
+  slug: string;
+  infraProfile: string | null;
+};
+type Dependencies = {
+  send: typeof fetch;
+  fetchOrigin: typeof fetch;
+  verifyOrigin: typeof verifyAppPrivateOrigin;
+  originConfig(target: OriginTarget, profile: string | null): OriginAuthConfig;
+  now(): number;
+};
+type ReadinessResult = {
+  thumbprint: string;
+  guardStatus: Candidate['guardStatus'];
+  errorCode: 'projection_pending' | 'key_mismatch' | 'origin_unreachable' | 'guard_unverified' | null;
+};
+
+async function smallJson(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const bytes = Buffer.alloc(4096);
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.length > bytes.length) throw Error('Oversized proof');
+      bytes.set(value, length);
+      length += value.length;
+    }
+  } finally { await reader.cancel(); }
+  try { return JSON.parse(bytes.toString('utf8', 0, length)); } catch { return null; }
+}
+
+async function proveKey(binding: Candidate, signal: AbortSignal, send: typeof fetch) {
+  const challenge = randomUUID();
+  const { environmentId, appId, publicKeyPem } = binding;
+  const response = await send(DEV_KONG_ADMIN_ORIGIN + '/teamclu/signing-proof', {
+    method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ environmentId, targetAppId: appId, challenge }),
+  });
+  if (response.status !== 200 || response.redirected) return 'projection_pending';
+  const proof = await smallJson(response);
+  const message = ['teamclu-kong-proof-v1', environmentId, appId, challenge].join('\n');
+  if (typeof proof?.signature !== 'string' || Object.keys(proof).length !== 1 ||
+      Buffer.from(proof.signature, 'base64url').toString('base64url') !== proof.signature ||
+      !verify('sha256', Buffer.from(message), publicKeyPem, Buffer.from(proof.signature, 'base64url'))) return 'key_mismatch';
+  return null;
+}
+
+async function verifyGuard(binding: Candidate, thumbprint: string, deps: Dependencies, signal: AbortSignal): Promise<ReadinessResult> {
+  const { appId, slug, appCode, functionName, infraProfile, appRevision } = binding;
+  const endpoint = privateFcTriggerUrl(binding.fcEndpoint, 'cn-hangzhou');
+  const target = { appId, slug, appCode, functionNamingMode: readFunctionNamingMode(binding.functionNamingMode), fcFunctionName: functionName };
+  if (!endpoint || (binding.fcRegion != null && binding.fcRegion !== 'cn-hangzhou') ||
+      !functionName || !/^[A-Za-z0-9_-]{1,128}$/.test(functionName) || resolveAppFunctionName(target) !== functionName ||
+      !appRevision || !/^([a-f0-9]{40}|sha256:[a-f0-9]{64})$/.test(appRevision)) throw Error('Invalid origin');
+  const config = deps.originConfig(target, infraProfile);
+  await Promise.race([deps.verifyOrigin(endpoint, target, config, 'cn-hangzhou', infraProfile), once(signal, 'abort')]);
+  signal.throwIfAborted();
+  const token = await signOriginToken(config, target, new URL(endpoint).hostname);
+  let passed = true;
+  for (const invalid of [false, true]) {
+    const nonce = randomUUID();
+    signal.throwIfAborted();
+    const response = await deps.fetchOrigin(endpoint + '/internal/api/v1/teamclu-readiness', {
+      method: 'GET', signal, redirect: 'error', headers: {
+        'X-TeamClu-Origin-Authorization': 'Bearer ' + token, 'X-TeamClu-Readiness-Nonce': nonce,
+        ...(invalid && { [APP_INTERNAL_JWT_HEADER]: 'invalid' }),
+      },
+    });
+    if (response.redirected || response.status >= 500 || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel();
+      throw Error('Origin unavailable');
+    }
+    const metadata = await smallJson(response);
+    // Explicitly contradictory evidence cannot be waived as an absent guard.
+    if ((metadata?.thumbprint != null && metadata.thumbprint !== thumbprint) ||
+        (metadata?.appId != null && metadata.appId !== appId) ||
+        (metadata?.revision != null && metadata.revision !== appRevision) ||
+        (metadata?.nonce != null && metadata.nonce !== nonce)) {
+      return { thumbprint, guardStatus: 'unverified', errorCode: 'key_mismatch' };
+    }
+    if ((response.status !== 401 && response.status !== 403) ||
+        !isDeepStrictEqual(metadata, { appId, nonce, revision: appRevision, thumbprint })) passed = false;
+  }
+  if (passed) return { thumbprint, guardStatus: 'probe_passed', errorCode: null };
+  return binding.guardStatus === 'risk_accepted'
+    ? { thumbprint, guardStatus: 'risk_accepted', errorCode: null }
+    : { thumbprint, guardStatus: 'unverified', errorCode: 'guard_unverified' };
+}
+
+export async function verifyProvider(binding: Candidate, signal: AbortSignal, deps: Dependencies): Promise<ReadinessResult> {
+  const { environmentId, teamId, appId, keyId, revision, publicKeyPem } = binding;
+  const { thumbprint } = validatePublicKeyMetadata({ environmentId, teamId, appId, keyId, revision, publicKeyPem });
+  const result = { thumbprint, guardStatus: 'unverified' as const };
+  const errorCode = await proveKey(binding, signal, deps.send).catch(() => 'projection_pending' as const);
+  if (errorCode || binding.attemptId === null) return { ...result, errorCode };
+  assertUuid(binding.attemptId);
+  try { return await verifyGuard(binding, thumbprint, deps, signal); }
+  catch { return { ...result, errorCode: 'origin_unreachable' }; }
+}
+
+/** SQL owns the receipt, attempt, scope and projection deadline. Local backoff is disposable. */
+export function createProviderReadiness(config: StageOneManagementConfig, rpc: ServiceRpc, send: typeof fetch,
+  overrides: Partial<Omit<Dependencies, 'send'>> = {}) {
+  const { environmentId } = config;
+  if (!config.appAllowlist?.size || !config.teamAllowlist?.size) throw Error('Missing registry scope');
+  const appAllowlist = new Set(config.appAllowlist);
+  const teamAllowlist = new Set(config.teamAllowlist);
+  const deps: Dependencies = {
+    send, fetchOrigin: fetch, verifyOrigin: verifyAppPrivateOrigin, now: Date.now,
+    originConfig(target, profile) {
+      if (!usesPrivateFcOrigin(infraEnv(profile))) throw Error('Private FC origin required');
+      return validateAppOrigin(target, profile).config;
+    },
+    ...overrides,
+  };
+  const retry = new Map<string, { at: number; delay: number }>();
+  return async function runOnce() {
+    const rows = await rpc('app_api_readiness_candidates', {
+      p_environment_id: environmentId, p_app_allowlist: [...appAllowlist], p_team_allowlist: [...teamAllowlist],
+    });
+    if (!Array.isArray(rows) || rows.length > 4) throw Error('Invalid readiness candidates');
+    const active = new Set<string>();
+    const tasks = rows.map(async (row: Candidate) => {
+      if (!appAllowlist.has(row.appId) || !teamAllowlist.has(row.teamId) ||
+          !Number.isSafeInteger(row.version) || row.version < 1) throw Error('Invalid readiness scope');
+      const id = [row.appId, row.attemptId, row.guardStatus].join('/');
+      active.add(id);
+      const previous = retry.get(id);
+      if (previous && previous.at > deps.now()) return;
+      const result = await verifyProvider({ ...row, environmentId }, AbortSignal.timeout(15000), deps);
+      await rpc('app_api_confirm_provider_ready', {
+        p_environment_id: environmentId, p_app_id: row.appId, p_team_id: row.teamId, p_key_id: row.keyId,
+        p_revision: row.revision, p_thumbprint: result.thumbprint, p_attempt_id: row.attemptId, p_version: row.version,
+        p_guard_status: result.guardStatus, p_error_code: result.errorCode, p_fc_endpoint: row.fcEndpoint,
+        p_app_revision: row.appRevision, p_function_name: row.functionName,
+      });
+      if (result.errorCode) {
+        const delay = Math.min(30000, 2 * (previous?.delay ?? 1000));
+        retry.set(id, { at: deps.now() + delay, delay });
+      } else retry.delete(id);
+    });
+    const results = await Promise.allSettled(tasks);
+    for (const id of retry.keys()) if (!active.has(id)) retry.delete(id);
+    if (results.some(r => r.status === 'rejected')) throw Error('Provider readiness unavailable');
+  };
+}

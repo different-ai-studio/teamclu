@@ -1,3 +1,4 @@
+import type { StageOneManagementConfig } from "./stage-one.js";
 import { createHash } from "node:crypto";
 import type { FunctionDeployEvidence } from "../app-platform/provider.js";
 import { ApiError } from "../http-utils.js";
@@ -42,7 +43,7 @@ type Enrollment = {
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export async function registryDeploymentAllowed(
-  admin: RpcClient, environmentId: string, appId: string, teamAllowlist?: ReadonlySet<string>,
+  admin: RpcClient, { environmentId, teamAllowlist }: StageOneManagementConfig, appId: string,
 ) {
   if (!teamAllowlist) return true;
   try {
@@ -57,8 +58,8 @@ export async function registryDeploymentAllowed(
 }
 
 export async function readStageOneDeploymentEnrollment(
-  admin: RpcClient, environmentId: string, appId: string, appRevision: string | null, buildRevision: string,
-  teamAllowlist?: ReadonlySet<string>,
+  admin: RpcClient, { environmentId, teamAllowlist }: StageOneManagementConfig, appId: string,
+  appRevision: string | null, buildRevision: string,
 ): Promise<Enrollment | null> {
   try {
     const { data, error } = await admin.rpc(teamAllowlist ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment", {
