@@ -44,7 +44,15 @@
 - [x] 明确停用顺序，阻止新授权，撤回有效意图、核对零生效及实际拒绝，再停写；重开需新授权。同步 L/README.md 与部署参考，避免断开控制器留下旧路由。
 - [x] services/fc 下 node --import tsx --test test/app-api/*.test.ts 和 pnpm exec tsc --noEmit，核对跳过项、OpenAPI、写入器和 Docker Kong 实测。审查回归、修复后提交 test(apps): verify default access lifecycle。
 
-### 5. 杭州 dev 与 QA（仅限本地通过后）
-- [ ] 按 docs/release/hangzhou-dev.md 列明 SQL、镜像和 GitOps 依赖。k8s 负责人核验 teamclu-dev 单一 /32 私网出口对 D/E 的可达性、准入、Secret 容量及 Kong 64 KiB 令牌缓存、回退配置，DBA 复核迁移账本。先兼容迁移，再 Cloud API、写入器和动态配置。单一写入者。核对 Argo、就绪、镜像、写入权限与初始零授权。
-- [ ] QA 管理员保存 A→B，核对 PUT/GET、ACK、Admin、真实请求。普通成员、错误方法路径、缺凭据均拒绝。撤权后确认拒绝，复核零路由、无在途写。跨团队用本地隔离夹具。
-- [ ] 已单独获准新增同团队 D 调 E，首次 PUT 前确认两侧均无身份、凭据与路由。取样已有流量、Pod/worker 与 Secret 版本，验证无需第二次 PUT、部署与取消、无中断。恢复代码和禁用清单、注销、清理临时资源。故障先撤后退，不回放旧权限。记录 PR、SHA、代数和未验项到 docs/verification，交叉复核。
+### 5. 杭州 dev 与 QA（本地通过后执行）
+
+[验收记录与限制](../../verification/app-api-default-access-hangzhou.md)。取消等待中授权在本地覆盖，dev 使用唯一首次 PUT。
+- [x] 按 docs/release/hangzhou-dev.md 列明 SQL、镜像和 GitOps 依赖。k8s 负责人核验 teamclu-dev 单一 /32 私网出口对 D/E 的可达性、准入、Secret 容量及 Kong 64 KiB 令牌缓存、回退配置，DBA 复核迁移账本。先兼容迁移，再 Cloud API、写入器和动态配置。单一写入者。核对 Argo、就绪、镜像、写入权限与初始零授权。
+- [x] QA 管理员保存 A→B，核对 PUT/GET、ACK、Admin、真实请求。普通成员、错误方法路径、缺凭据均拒绝。撤权后确认拒绝，复核零路由、无在途写。跨团队用本地隔离夹具。
+- [x] 已单独获准新增同团队 D 调 E，首次 PUT 前确认两侧均无身份、凭据与路由。取样已有流量、Pod/worker 与 Secret 版本，验证无需第二次 PUT、部署与取消、无中断。恢复代码和禁用清单、注销、清理临时资源。故障先撤后退，不回放旧权限。记录 PR、SHA、代数和未验项到 docs/verification，交叉复核。
+
+### 后续跨任务兼容验收（不作为当前单环境发布已完成项）
+
+- [ ] A1 联合核对旧外键与初始 default 回填。按 P0 快照重建隔离夹具，3 条调用凭据、2 个 App、2 个网关，其中一个 App 关联两个网关，3 条路由均禁用。逐项比对 ID、网关、密钥指纹、部署回执及禁用状态。与本轮 D/E 增量分开计数。
+- [ ] B1 以显式应用环境对测同团队跨环境正例和错误归属、跨网关、旧接口缺失应用环境负例。验证 Test 发布、回滚、卸载不影响 Prod，切换默认环境不转移授权。隔离完成前阻止接入第二环境。
+- [ ] C2 验证目标环境管理员权限、变更单审批前不生效、拒绝及撤销后不重放，调用方部署仍按本方策略确认。
