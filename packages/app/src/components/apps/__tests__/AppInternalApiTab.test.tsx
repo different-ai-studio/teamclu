@@ -208,4 +208,90 @@ describe('internal API workspace', () => {
     await screen.findByText(operation.summary)
     expect(api.draft).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['ready', 6, true],
+    ['disabled', 5, true],
+    ['ready', 4, false],
+    ['failed', 5, false],
+    ['partial', 6, false],
+  ] as const)(
+    'checks gateway evidence for %s at generation %i',
+    async (preparationState, appliedGeneration, confirmed) => {
+      getApp.mockResolvedValue({ id: 'provider', teamId: 'team', canManageDeployment: true })
+      api.preview.mockResolvedValue({
+        state: 'active',
+        bound: true,
+        enabled: false,
+        callerAppIds: [],
+        preparationState,
+        appliedGeneration,
+        desiredGeneration: 5,
+      })
+      render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+      fireEvent.click(await screen.findByText(operation.summary))
+      expect(await screen.findByText(/internalApi.gateway ·/)).toHaveTextContent(
+        confirmed ? 'internalApi.gateway_confirmed' : 'internalApi.unknown',
+      )
+    },
+  )
+  it.each(['caller', 'provider', 'both'])('shows %s deployment outstanding', async (waitingDeployment) => {
+    getApp.mockResolvedValue({ id: 'caller', teamId: 'team', canManageDeployment: true })
+    api.access.mockResolvedValue({ granted: true, state: 'active' })
+    api.diagnose.mockResolvedValue({
+      desired: true,
+      effective: null,
+      reason: 'credentials_pending',
+      preparationState: 'waiting_deploy',
+      waitingDeployment,
+    })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="caller" />)
+    fireEvent.click(await screen.findByText(operation.summary))
+    await screen.findByText('internalApi.credentials_pending')
+    expect(screen.getByText('internalApi.waiting_' + waitingDeployment)).toBeInTheDocument()
+  })
+  async function inspect() {
+    render(<AppInternalApiTab teamId="team" userId="human" />)
+    fireEvent.click(await button('confirmations'))
+    fireEvent.click(await button('inspect'))
+    return button('approve')
+  }
+  it.each([[undefined], [[]], [[{}]], [[operation]]])(
+    'requires a valid publication snapshot %j',
+    async (documentOperations) => {
+      api.confirmation.mockResolvedValue({
+        ...proposal,
+        action: 'publish',
+        preview: { ...proposal.preview, documentOperations, operations: [] },
+      })
+      const approve = await inspect()
+      fireEvent.click(screen.getByRole('checkbox'))
+      if (documentOperations?.[0] === operation) {
+        expect(approve).toBeEnabled()
+        expect(screen.getByText(/<script>unsafe/)).toBeInTheDocument()
+        expect(document.querySelector('script')).toBeNull()
+      } else expect(approve).toBeDisabled()
+    },
+  )
+  it('shows only reviewer deployment and surfaces the request capacity conflict', async () => {
+    api.confirmation.mockResolvedValue({
+      ...proposal,
+      preview: {
+        ...proposal.preview,
+        deploymentAttempts: { caller: 'hidden-attempt' },
+        deployment: {
+          appId: 'provider',
+          role: 'provider',
+          state: 'waiting_deploy',
+          requiresDeployment: true,
+        },
+      },
+    })
+    api.review.mockRejectedValue(new Error('app_api_provider_limit'))
+    const approve = await inspect()
+    expect(screen.queryByText(/hidden-attempt/)).toBeNull()
+    expect(screen.getByText(/internalApi.deploymentRequired/)).toBeInTheDocument()
+    fireEvent.click(approve)
+    expect(await screen.findByText('internalApi.capacity')).toBeInTheDocument()
+  })
 })

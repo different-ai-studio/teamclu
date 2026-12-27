@@ -47,6 +47,7 @@ export type Diagnosis = Receipt &
     desired: boolean
     effective: boolean | null
     reason: string
+    waitingDeployment: 'caller' | 'provider' | 'both' | null
     lastProbeAt: null
     guardVerified: null
     invokeEnabled: false
@@ -85,7 +86,21 @@ export type Confirmation = {
     targetAppId: string
     callerAppId?: string | null
     publishedVersion: number
-    deploymentAttempts?: Record<string, string | null>
+    deployment: {
+      appId: string
+      role: 'provider' | 'caller'
+      state:
+        | 'not_enrolled'
+        | 'provisioning_key'
+        | 'waiting_projection'
+        | 'waiting_deploy'
+        | 'verifying'
+        | 'ready'
+        | 'failed'
+        | 'suspended'
+      requiresDeployment: boolean | null
+    }
+    documentOperations?: CatalogDetail[]
     operations: (Route & {
       operationId: string
       enabled?: boolean

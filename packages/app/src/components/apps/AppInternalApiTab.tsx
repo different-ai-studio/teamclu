@@ -158,7 +158,8 @@ function Workspace({ teamId, userId, appId }: Scope) {
       set('saved')
     } catch (error) {
       set(
-        error instanceof Error && error.message === 'Internal API provider capacity reached'
+        error instanceof Error &&
+          ['Internal API provider capacity reached', 'app_api_provider_limit'].includes(error.message)
           ? 'capacity'
           : 'writeError',
       )
@@ -359,7 +360,10 @@ function Provider({ app, id }: { app: string; id: string }) {
           </div>
           <p>
             {l('gateway')} ·{' '}
-            {b.desiredGeneration != null && b.desiredGeneration === b.appliedGeneration
+            {(b.preparationState === 'ready' || b.preparationState === 'disabled') &&
+            b.desiredGeneration != null &&
+            b.appliedGeneration != null &&
+            b.appliedGeneration >= b.desiredGeneration
               ? l('gateway_confirmed')
               : l('unknown')}
           </p>
@@ -450,7 +454,10 @@ function Status({ data: d }: { data: Diagnosis }) {
       <dl className="grid gap-2 sm:grid-cols-2">
         {[
           ['desired', d.desired ? 'granted' : 'notGranted'],
-          ['deployment', d.preparationState ?? 'unknown'],
+          [
+            'deployment',
+            d.waitingDeployment ? 'waiting_' + d.waitingDeployment : (d.preparationState ?? 'unknown'),
+          ],
           ['gateway', d.reason],
           ['effective', d.effective === null ? 'unknown' : d.effective ? 'applied' : 'notApplied'],
           ['probe', 'notTested'],
@@ -729,8 +736,21 @@ function Review({ c }: { c: Confirmation }) {
   if (expired || !(end > Date.now()) || c.status !== 'pending' || !c.digest || !c.agentUserId)
     return <p>{l('ineligible')}</p>
   const { preview: p, input, action } = c
+  const publication = p.documentOperations
+  const hasPublication =
+    Array.isArray(publication) &&
+    publication.length > 0 &&
+    publication.every(
+      (op) =>
+        op?.appId === p.targetAppId &&
+        typeof op.method === 'string' &&
+        op.method.length > 0 &&
+        typeof op.path === 'string' &&
+        op.path.startsWith('/internal/api/v1/'),
+    )
   const purpose = input.purpose ?? p.request?.purpose
   const review = (choice: 'approve' | 'reject') => {
+    if (choice === 'approve' && action === 'publish' && (!visible || !hasPublication)) return Promise.reject()
     if (Date.now() >= end) {
       expire(true)
       return Promise.reject()
@@ -753,12 +773,19 @@ function Review({ c }: { c: Confirmation }) {
           {l('caller')} {p.callerAppId}
         </p>
       )}
-      {p.deploymentAttempts &&
-        Object.entries(p.deploymentAttempts).map(([app, attempt]) => (
-          <p key={app} className={mono}>
-            {l('deploymentAttempt')} · {app} → {attempt ?? l('unknown')}
-          </p>
-        ))}
+      {p.deployment?.appId === c.appId && (
+        <p>
+          {l(p.deployment.role === 'caller' ? 'caller' : 'target')} {p.deployment.appId} ·{' '}
+          {l(p.deployment.state)} ·{' '}
+          {l(
+            p.deployment.requiresDeployment == null
+              ? 'deploymentUnknown'
+              : p.deployment.requiresDeployment
+                ? 'deploymentRequired'
+                : 'deploymentCurrent',
+          )}
+        </p>
+      )}
       {purpose && (
         <p>
           {l('purpose')} · {purpose}
@@ -799,6 +826,19 @@ function Review({ c }: { c: Confirmation }) {
           <p>
             {l('notes')} · {input.migrationNotes}
           </p>
+          {hasPublication ? (
+            <section>
+              <h4 className="font-semibold">{l('publicPreview')}</h4>
+              <pre
+                dir="ltr"
+                className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-panel p-2 font-mono text-[11px]"
+              >
+                {JSON.stringify(publication, null, 2)}
+              </pre>
+            </section>
+          ) : (
+            <p role="alert">{l('publicationMissing')}</p>
+          )}
           <Check checked={visible} change={consent}>
             {l('visibility')}
           </Check>
@@ -811,7 +851,11 @@ function Review({ c }: { c: Confirmation }) {
         {l('digest')} · {c.digest}
       </p>
       <div className={row}>
-        <Action name="approve" disabled={action === 'publish' && !visible} run={() => review('approve')} />
+        <Action
+          name="approve"
+          disabled={action === 'publish' && (!visible || !hasPublication)}
+          run={() => review('approve')}
+        />
         <Action name="reject" run={() => review('reject')} />
       </div>
     </div>
