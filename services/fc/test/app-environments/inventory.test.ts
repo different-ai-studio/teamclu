@@ -1,3 +1,4 @@
+import { readRepository } from "../../src/lib/app-environments/repository-evidence.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classify, type Snapshot } from "../../src/lib/app-environments/classify.js";
@@ -37,7 +38,6 @@ test("a1_inventory T04 same short ID, separate prefixes and repeated physical ID
       cursor ? (cursor.appId === a ? [{ teamId: team, appId: b }] : []) : [{ teamId: team, appId: a }],
     read: async (id: string) => fake(id),
     orphans: async () => [],
-    writeCalls: [],
   };
   const results = await collectAll(reader);
   assert.deepEqual(
@@ -49,7 +49,6 @@ test("a1_inventory T04 same short ID, separate prefixes and repeated physical ID
     (await collectAll(reader)).snapshots.map((s) => classify(s).disposition),
     ["block", "block"],
   );
-  assert.deepEqual(reader.writeCalls, []);
   await assert.rejects(collect(null, a));
   await assert.rejects(collect({ read: async () => fake(b) }, a));
 });
@@ -58,6 +57,7 @@ test("a1_inventory T05 default pin rejects another account or region, no fallbac
     const reader = buildReader("dev", {
       platform: async () => source(),
       placement: () => ({ account, region }),
+      storage: async () => [],
       cloud: async () => ({ resources: [{ ...entry, ...change }], runtime: { state: "absent" } }),
       catalog: async () => [],
       repository: async () => ({ state: "local" }),
@@ -88,6 +88,7 @@ test("a1_inventory T06 no ZIP for container, log scope, revision changed and rea
   const reader = buildReader("dev", {
     platform: async () => ({ ...source(), revision: (++count).toString().repeat(64) }),
     placement: () => ({ account, region }),
+    storage: async () => [],
     cloud: async () => ({
       resources: [
         entry,
@@ -202,6 +203,7 @@ test("a1_inventory T04 missing named profile blocks without probing default, fai
     placement: () => {
       throw Error("DO_NOT_PRINT");
     },
+    storage: async () => [],
     cloud: async () => {
       called = true;
       throw Error();
@@ -280,6 +282,7 @@ test("a1_inventory T06 released lifecycle after failed update cannot prove a suc
     buildReader("dev", {
       platform: async () => s,
       placement: () => ({ account, region, history: configured ? { [a]: prior } : {} }),
+      storage: async () => [],
       cloud: async (_s, _p, receipt) => ({
         resources: [entry],
         runtime: receipt ? { state: "serving", id: receipt.attempt } : { state: "unknown" },
@@ -311,4 +314,166 @@ test("a1_inventory T09 orphan report keeps unknown prefixes separate from blocke
   });
   assert.deepEqual(census.orphans, [orphan]);
   assert.equal(census.snapshots.length, 1);
+});
+
+function fixture(s: Source) {
+  return {
+    page: async (after) => (after ? [] : [{ appId: s.appId, teamId: s.teamId }]),
+    orphans: async () => [],
+    platform: async () => s,
+    placement: () => ({ account, region }),
+    cloud: async () => ({ resources: [], runtime: { state: "absent" as const } }),
+    storage: async () => [],
+    catalog: async () => [],
+    repository: async () => ({ state: "local" as const }),
+  };
+}
+
+test("a1_inventory preserves direct Write, inherited Admin, lifecycle rows and variable references", async () => {
+  const s: Source = {
+    ...source(),
+    creator: b,
+    access: [
+      [a, null, "write", "native", "2026-01-01"],
+      [b, null, "admin", "native", "2026-01-01"],
+    ],
+    members: [
+      [b, a, team],
+      [a, b, team],
+    ],
+    delegates: [[a, b, team]],
+    vars: ["a".repeat(64)],
+    history: [
+      { id: a, kind: "deploy", status: "succeeded" },
+      { id: b, kind: "undeploy", status: "succeeded" },
+    ],
+  };
+  Object.assign(s.history[0], { token: "DO_NOT_PRINT", snapshot: { secret: "DO_NOT_PRINT" } });
+  const {
+    snapshots: [snapshot],
+  } = await collectAll(buildReader("dev", fixture(s)));
+  const audit = snapshot.audit;
+  assert.ok(!JSON.stringify(snapshot).includes("DO_NOT_PRINT"));
+  assert.deepEqual(audit.access, s.access);
+  assert.deepEqual(audit.members, s.members);
+  assert.deepEqual(audit.delegates, s.delegates);
+  assert.deepEqual(audit.vars, s.vars);
+  assert.deepEqual(
+    audit.history.map((h) => h.id),
+    [a, b],
+  );
+  assert.deepEqual(
+    audit.effective.find((r) => r.userId === a),
+    { userId: a, direct: "write", inherited: "admin", delegated: true },
+  );
+  s.access[0][2] = "admin";
+  assert.equal(audit.access[0][2], "write");
+  const updated = await collect(buildReader("dev", fixture(s)), a);
+  assert.equal(updated.audit.effective.find((r) => r.userId === a).delegated, false);
+});
+test("a1_inventory OSS failure preserves FC ownership on both sides; FC failure keeps storage evidence", async () => {
+  const reader = buildReader("dev", {
+    ...fixture(source()),
+    page: async (after) => (after ? [] : [a, b].map((appId) => ({ appId, teamId: team }))),
+    platform: async (appId) => ({ ...source(), appId }),
+    storage: async (s) => {
+      if (s.appId === a) throw Error("DO_NOT_PRINT");
+      return [];
+    },
+    cloud: async () => ({
+      resources: [{ account, region, kind: "function", id: "same-function" }],
+      runtime: { state: "absent" },
+    }),
+  });
+  const { snapshots } = await collectAll(reader);
+  assert.deepEqual(
+    snapshots.map((s) => classify(s).disposition),
+    ["block", "block"],
+  );
+  assert.ok(snapshots.every((s) => s.conflicts.includes("ownership")));
+  assert.deepEqual(snapshots[0].audit.failures, ["storage"]);
+  const reversed = await collect(
+    buildReader("dev", {
+      ...fixture(source()),
+      cloud: async () => {
+        throw Error();
+      },
+      storage: async () => [entry],
+    }),
+    a,
+  );
+  assert.deepEqual(reversed.resources, [entry]);
+  assert.deepEqual(reversed.audit.failures, ["compute"]);
+});
+
+test("a1_inventory only trusted SSH, HTTPS and aliases can verify hosted repo. Reads use GET on configured API only", async () => {
+  const env = {
+    GITEA_URL: "http://gitea:3000",
+    GITEA_OWNER: "o",
+    GITEA_TOKEN: "test-only",
+    GITEA_PUBLIC_URL: "https://git.example.test",
+    GITEA_SSH_PORT: "2222",
+    APP_INVENTORY_FORGE_ALIASES: "ssh://mirror.test:2022,https://old.example.test",
+  };
+  const repo = "org/tc-app-" + a;
+  const calls: string[] = [];
+  const request: typeof fetch = async (url, init) => {
+    const method = init?.method ?? "GET";
+    calls.push(method);
+    assert.equal(method, "GET");
+    assert.ok(String(url).startsWith(env.GITEA_URL + "/api/v1/repos/" + repo));
+    return Response.json(
+      String(url).includes("/branches/")
+        ? { name: "main", commit: { id: "a".repeat(40) } }
+        : { full_name: repo, default_branch: "main" },
+    );
+  };
+  const lookup = (host: string) =>
+    readRepository({ ...source(), hosted: true, remote: host + repo + ".git" }, env, request);
+  for (const host of [
+    "git@other.test:",
+    "https://git.example.test.bad/",
+    "ssh://git@git.example.test:3333/",
+  ]) {
+    assert.equal((await lookup(host)).state, "unreadable");
+  }
+  assert.deepEqual(calls, []);
+  for (const host of [
+    "git@git.example.test:",
+    "ssh://git@git.example.test:2222/",
+    "https://git.example.test/",
+    "ssh://git@mirror.test:2022/",
+    "https://old.example.test/",
+  ]) {
+    assert.equal((await lookup(host)).state, "verified");
+  }
+  assert.deepEqual(calls, Array(10).fill("GET"));
+});
+test("a1_inventory unavailable transport blocks while private, missing and empty repos remain distinct", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => {
+    throw Error("unexpected transport");
+  });
+  const s = { ...source(), remote: "https://github.com/org/project.git", hosted: false };
+  for (const [code, reason, disposition] of [
+    [403, "forbidden", "block"],
+    [500, "server", "block"],
+    [0, "timeout", "block"],
+    [404, "not_found", "ready"],
+    [200, "empty", "ready"],
+  ] as const) {
+    const reader = buildReader("dev", {
+      ...fixture(s),
+      repository: () =>
+        readRepository(s, {}, async (_url, init) => {
+          assert.deepEqual(init.headers, {});
+          if (!code) throw new DOMException("DO_NOT_PRINT", "TimeoutError");
+          return Response.json({ full_name: "org/project", empty: true }, { status: code });
+        }),
+    });
+    const snapshot = await collect(reader, a);
+    assert.equal(classify(snapshot).disposition, disposition);
+    assert.equal(snapshot.audit.repository, reason);
+    assert.equal(classify(snapshot).branch, null);
+    assert.ok(!JSON.stringify(snapshot).includes("DO_NOT_PRINT"));
+  }
 });

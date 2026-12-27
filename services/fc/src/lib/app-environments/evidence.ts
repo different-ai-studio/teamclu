@@ -1,8 +1,16 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Snapshot, Resource } from "./classify.js";
 import { type EvidenceReader, type Cursor, uuid } from "./inventory.js";
-import { readCloud, readCatalog, scanOrphans, placement, type Placement } from "./cloud-evidence.js";
-import { readRepository } from "./repository-evidence.js";
+import {
+  readCloud,
+  readStorage,
+  readCatalog,
+  scanOrphans,
+  placement,
+  type Placement,
+} from "./cloud-evidence.js";
+import { auditRows, type RelatedRows } from "./audit.js";
+import { readRepository, type RepositoryEvidence } from "./repository-evidence.js";
 
 type Deployment = Snapshot["deployment"];
 type Auth = "none" | "platform";
@@ -15,42 +23,43 @@ export type Receipt = {
   kind: string;
   revision: string | null;
 };
-export type Source = Cursor & {
-  revision: string;
-  orgId: string;
-  profile: string | null;
-  status: string | null;
-  provision: string;
-  auth: Auth;
-  priorAuth?: Auth;
-  credentials: string[];
-  variables: string | null;
-  deployed?: string;
-  policy?: string;
-  history: { id: string; kind: string; status: string; archive?: string }[];
-  receipts?: Receipt[];
-  attempt?: string;
-  grants: Snapshot["grants"];
-  operations: Snapshot["operations"];
-  cron: { id: string; enabled: boolean }[];
-  region?: string;
-  slug?: string;
-  appCode?: string;
-  codeDomain?: boolean;
-  functionNamingMode?: "legacy" | "app_code";
-  endpoint?: string;
-  fcFunctionName?: string;
-  customDomain?: string;
-  verifiedAt?: string;
-  runtime?: string;
-  bucket?: string;
-  type?: string;
-  deployedType?: string;
-  git?: string;
-  artifact?: string;
-  hosted?: boolean;
-  remote?: string;
-};
+export type Source = Cursor &
+  RelatedRows & {
+    revision: string;
+    orgId: string;
+    profile: string | null;
+    status: string | null;
+    provision: string;
+    auth: Auth;
+    priorAuth?: Auth;
+    credentials: string[];
+    variables: string | null;
+    deployed?: string;
+    policy?: string;
+
+    receipts?: Receipt[];
+    attempt?: string;
+    grants: Snapshot["grants"];
+    operations: Snapshot["operations"];
+    cron: { id: string; enabled: boolean }[];
+    region?: string;
+    slug?: string;
+    appCode?: string;
+    codeDomain?: boolean;
+    functionNamingMode?: "legacy" | "app_code";
+    endpoint?: string;
+    fcFunctionName?: string;
+    customDomain?: string;
+    verifiedAt?: string;
+    runtime?: string;
+    bucket?: string;
+    type?: string;
+    deployedType?: string;
+    git?: string;
+    artifact?: string;
+    hosted?: boolean;
+    remote?: string;
+  };
 type Adapters = {
   platform(id: string): Promise<Source>;
   placement(s: Source): Placement;
@@ -59,8 +68,9 @@ type Adapters = {
     p: Placement,
     receipt?: Receipt,
   ): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
+  storage(s: Source, p: Placement): Promise<Resource[]>;
   catalog(s: Source, p: Placement): Promise<Resource[]>;
-  repository(s: Source): Promise<Snapshot["repository"]>;
+  repository(s: Source): Promise<RepositoryEvidence>;
 } & Pick<EvidenceReader, "page" | "orphans">;
 
 function adapters(deployment: Deployment): Adapters {
@@ -95,6 +105,7 @@ function adapters(deployment: Deployment): Adapters {
     },
     placement: (s) => placement(pins, s.profile),
     cloud: readCloud,
+    storage: readStorage,
     catalog: readCatalog,
     repository: readRepository,
     orphans: (known) => scanOrphans(pins, known),
@@ -137,18 +148,19 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
     status === "live" ||
     status === "uninstalled" ||
     (status === "deploy_error" && !!(s.endpoint || s.deployed || s.priorAuth || receipt));
-  const id =
-    receipt?.attempt || (status === "live" || status === "uninstalled" ? last?.archive || last?.id : null);
+  const archive = uuid.test(last?.archive) ? last.archive : null;
+  const id = receipt?.attempt || (status === "live" || status === "uninstalled" ? archive || last?.id : null);
   if (hadService && !uuid.test(id)) conflicts.push("evidence");
   if (s.artifact && !rev) conflicts.push("evidence");
-  const failed = last?.archive || s.attempt || last?.id;
+  const failed = archive || s.attempt || last?.id;
   // env_deployed_at is a watermark, not the revision of an env row. Keep
   // a later draft pending without inventing its previous variable values.
   const priorVariables =
     s.deployed && (!s.variables || Date.parse(s.variables) <= Date.parse(s.deployed))
       ? s.variables
       : (s.deployed ?? null);
-  const snapshot: Snapshot & { teamId: string } = {
+  const snapshot: Snapshot & { teamId: string; audit: ReturnType<typeof auditRows> } = {
+    audit: auditRows(s),
     appId: s.appId,
     teamId: s.teamId,
     orgId: s.orgId,
@@ -215,9 +227,14 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
         /* do not fall back */
       }
       const { snapshot, receipt, operations, conflicts, resources } = assemble(s, deployment, p);
-      if (!p || conflicts.includes("profile")) return snapshot;
-      const [cloud, catalog, repo] = await Promise.allSettled([
+      const { audit } = snapshot;
+      if (!p || conflicts.includes("profile")) {
+        audit.failures.push("profile");
+        return snapshot;
+      }
+      const [cloud, storage, catalog, repo] = await Promise.allSettled([
         Promise.resolve().then(() => ops.cloud(s, p, receipt)),
+        Promise.resolve().then(() => ops.storage(s, p)),
         Promise.resolve().then(() => ops.catalog(s, p)),
         Promise.resolve().then(() => ops.repository(s)),
       ]);
@@ -227,11 +244,21 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
         resources.push(...cloud.value.resources);
         if (snapshot.historical && snapshot.runtime.state === "serving")
           snapshot.historical.recovery = "retained_instance";
-      } else conflicts.push("evidence");
+      } else audit.failures.push("compute");
+      if (storage.status === "fulfilled") resources.push(...storage.value);
+      else audit.failures.push("storage");
       if (catalog.status === "fulfilled") resources.push(...catalog.value);
-      else conflicts.push("evidence");
-      if (repo.status === "fulfilled") snapshot.repository = repo.value;
-      else conflicts.push("evidence");
+      else audit.failures.push("catalog");
+      if (repo.status === "fulfilled") {
+        snapshot.repository = repo.value;
+        audit.repository = repo.value.reason ?? repo.value.state;
+        if (
+          repo.value.reason &&
+          ["forbidden", "timeout", "server", "transport", "invalid_response"].includes(repo.value.reason)
+        )
+          audit.failures.push("repository");
+      } else audit.failures.push("repository");
+      if (audit.failures.length) conflicts.push("evidence");
       if (
         resources.some(
           (r) => r.kind !== "cron" && (r.account !== p.account || r.region !== p.region || !r.id),

@@ -155,7 +155,7 @@ export async function scanOrphans(pins: Pins, known: ReadonlySet<string>): Promi
   }
 }
 
-async function storage(s: Source, p: Placement): Promise<Resource[]> {
+export async function readStorage(s: Source, p: Placement): Promise<Resource[]> {
   const { account, region } = p;
   const files = appStorageBucket({ oss_bucket: s.bucket }, p.profile);
   const paths = [
@@ -276,9 +276,9 @@ export async function readCompute(
 }
 
 export async function readCloud(s: Source, p: Placement, receipt?: Receipt) {
-  const [objects, fc] = await Promise.all([storage(s, p), readCompute(s, p, receipt)]);
+  const fc = await readCompute(s, p, receipt);
   const { account, region } = p;
-  const resources = [...objects, ...fc.resources];
+  const resources = [...fc.resources];
   const url = appPublicUrl(s.slug, s.appId, p.profile.env, s.codeDomain ? s.appCode : null);
   if (url)
     resources.push({ account, region, kind: "domain", id: new URL(url).hostname, version: "platform" });

@@ -1,5 +1,7 @@
 import type { Snapshot } from "./classify.js";
 
+import type { Audit } from "./audit.js";
+export type InventorySnapshot = Snapshot & { teamId?: string; audit?: Audit };
 export type Cursor = { teamId: string; appId: string };
 export type Orphan = {
   account: string;
@@ -10,13 +12,13 @@ export type Orphan = {
   deletes: number;
 };
 export interface EvidenceReader {
-  read(appId: string): Promise<Snapshot>;
+  read(appId: string): Promise<InventorySnapshot>;
   page?(after: Cursor | null): Promise<Cursor[]>;
   orphans?(known: ReadonlySet<string>): Promise<Orphan[]>;
 }
 export const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 
-export async function collect(reader: EvidenceReader, appId: string): Promise<Snapshot> {
+export async function collect(reader: EvidenceReader, appId: string): Promise<InventorySnapshot> {
   if (!uuid.test(appId) || !reader?.read) throw Error("inventory_reader_required");
   try {
     const s = await reader.read(appId);
@@ -57,7 +59,7 @@ export async function collectAll(reader: EvidenceReader) {
   if (!reader?.page || !reader.orphans) throw Error("inventory_reader_required");
   const rows = await enumerate(reader);
   const owners = new Map<string, Snapshot>();
-  const snapshots: Snapshot[] = [];
+  const snapshots: InventorySnapshot[] = [];
   const block = (s: Snapshot) => {
     if (!s.conflicts.includes("ownership")) s.conflicts = [...s.conflicts, "ownership"];
   };
