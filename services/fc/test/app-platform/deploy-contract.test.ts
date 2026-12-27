@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
+import { resourceTarget } from "../../src/lib/app-environments/resources.js";
 import { setAppPlatformForTests } from "../../src/lib/app-platform/index.js";
 import {
   makeAppLogsDeps,
@@ -245,4 +246,61 @@ test("permanent App deletion resweeps staged ZIP reservations after an uninstall
   });
   assert.equal(await repo.deleteApp(APP_ID), true);
   assert.deepEqual(calls, [`apps/${APP_ID}/deploys/${previousAttempt}/code.zip`]);
+});
+
+test("bound SLS destination survives a transient outage and retries on the next deployment", async () => {
+  const { platform, state } = useFake();
+  const destination = { project: "fake-project", logstore: "fake-logstore" };
+  const ops = platform.logs?.ops;
+  assert.ok(ops);
+  let attempts = 0;
+  ops.ensureLogStore = async () => {
+    if (++attempts === 1) throw new Error("transient outage");
+  };
+  const deps = deployDeps();
+  const environmentId = "badcafe0-2222-3333-4444-555555555555";
+  const placement = { account_id: "123", region: platform.region, infra_profile: null, generation: 1,
+    is_exclusive: true, subpath: "" };
+  const resources = await resourceTarget({ appId: APP_ID, environmentId, mode: "active" }, null, {
+    async rpc() {
+      return { data: {
+        app: { id: APP_ID, slug: SLUG, org_id: "badcafe0-4444-5555-6666-777777777777", infra_profile: null,
+          function_naming_mode: "legacy", fc_function_name: "fixture" },
+        environmentId, generation: 1, code: "e-k7m2q9vx4n8p", currentDeploymentId: null,
+        bindings: [
+          { ...placement, purpose: "function_address", external_id: "fixture", resource_locator: "function_address:fixture" },
+          { ...placement, purpose: "log", subpath: "fixture", external_id: "fake-project/fake-logstore",
+            resource_locator: "log:fake-project/fake-logstore" },
+        ],
+      }, error: null };
+    },
+  }, { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: platform.region });
+  const input = {
+    appId: APP_ID, slug: SLUG, appType: "static_web", fcFunctionName: "fixture", ossObjectName: "code.zip",
+    requireConfirmedDeployment: true, resources,
+  };
+  await assert.rejects(deps.finalizeDeploy(input), { code: "log_store_unavailable", providerOutcome: "not_written" });
+  assert.equal(attempts, 1);
+  assert.deepEqual(state.calls, []);
+  assert.deepEqual(makeAppLogsDeps().appLogDestination, destination);
+
+  await deps.finalizeDeploy(input);
+  assert.equal(attempts, 2);
+  assert.equal(state.calls.filter(c => c.startsWith("ensureFunction")).length, 1);
+  assert.deepEqual(state.functions.get("fixture")?.options.logs?.(), destination);
+  await deployDeps().finalizeDeploy(input);
+  assert.equal(attempts, 2, "successful readiness is reused across requests");
+});
+
+test("concurrent deployments share one log store check per profile", async () => {
+  const { platform } = useFake();
+  const ops = platform.logs?.ops;
+  assert.ok(ops);
+  let attempts = 0;
+  ops.ensureLogStore = async () => { attempts++; };
+  const deps = deployDeps();
+  await Promise.all(["a", "b"].map(fcFunctionName => deps.finalizeDeploy({
+    appId: APP_ID, slug: SLUG, appType: "static_web", fcFunctionName, ossObjectName: "code.zip",
+  })));
+  assert.equal(attempts, 1);
 });

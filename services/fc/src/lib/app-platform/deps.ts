@@ -62,15 +62,14 @@ const FC_ENDPOINT_MISSING =
  * read path (which queries it), because those two must never disagree about
  * which logstore an app's logs are in.
  *
- * `ensure` is memoized and remembers a failure: an account whose key cannot
- * create an SLS project would otherwise retry on every deploy and — worse —
- * keep handing the FC API a `logConfig` naming a project that does not exist,
- * which fails the whole deploy. After a failed ensure, `config()` reads as
- * undefined and functions are created with no log config at all.
+ * The configured destination is stable even while SLS is unavailable.
+ * Only hand FC a destination after its store has been confirmed. Concurrent
+ * deployments share one check, and only success is cached across attempts.
  */
 interface AppLogsProvisioner {
   unavailableReason?: string;
   ops?: LogsOps;
+  destination?: { project: string; logstore: string };
   config: () => { project: string; logstore: string } | undefined;
   ensure: () => Promise<void>;
 }
@@ -86,20 +85,17 @@ function buildAppLogsProvisioner(profile: string | null): AppLogsProvisioner {
     };
   }
   const { ops, destination } = logs;
-  let state: "unknown" | "ready" | "failed" = "unknown";
+  let ready = false;
+  let checking: Promise<void> | undefined;
   return {
     ops,
-    config: () =>
-      state === "failed" ? undefined : { project: destination.project, logstore: destination.logstore },
-    ensure: async () => {
-      if (state !== "unknown") return;
-      try {
-        await ops.ensureLogStore();
-        state = "ready";
-      } catch (e) {
-        state = "failed";
-        throw e;
-      }
+    destination,
+    config: () => ready ? destination : undefined,
+    ensure: () => {
+      if (ready) return Promise.resolve();
+      // One attempt per deployment, with no background retry loop.
+      return checking ??= ops.ensureLogStore().then(() => { ready = true; })
+        .finally(() => { checking = undefined; });
     },
   };
 }
@@ -134,7 +130,7 @@ export function makeAppLogsDeps(profile?: InfraProfile) {
   return {
     appLogs: makeAppLogsReader(provisioner.ops),
     appFcObservability: makeAppFcObservabilityReader(provisioner.ops),
-    appLogDestination: provisioner.config(),
+    appLogDestination: provisioner.destination,
   };
 }
 
@@ -224,7 +220,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
             setMinInstances: (name, min, signal) => secureFcOps().setMinInstances(name, min, signal),
           },
           ensureLogStore: () => appLogsProvisioner(profile).ensure(),
-          logDestination: computeOptions.logs,
+          logDestination: () => appLogsProvisioner(profile).destination,
           joinsPrivateNetwork: () => platform.compute.joinsPrivateNetwork(),
           // Bound to this deployment's registry, so finalize can tell an image
           // this app's build pushed from any other the registry holds.

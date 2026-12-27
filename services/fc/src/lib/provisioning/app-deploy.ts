@@ -448,8 +448,7 @@ export interface FinalizeDeps {
    * Create the SLS project and logstore the function's `logConfig` points at.
    *
    * Called before the function is created, because Function Compute rejects a
-   * `logConfig` naming a project that does not exist. Best-effort by contract:
-   * see the call site.
+   * `logConfig` naming a project that does not exist. Required for bound logs.
    */
   ensureLogStore?: () => Promise<void>;
   logDestination?: () => { project: string; logstore: string } | undefined;
@@ -678,16 +677,15 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   }
   Object.assign(env, platform);
 
-  // Best-effort, and deliberately not fatal. An app deployed without logs is
-  // worse off than one with them; an app that cannot deploy at all because the
-  // deployment's key lacks an SLS permission is worse off than both. The
-  // provisioner remembers the failure and stops offering the log config, so the
-  // function is created without one rather than with a dangling project.
-  if (deps.ensureLogStore) {
+  // Unbound apps may still deploy without logging. A bound app must keep
+  // its confirmed destination even if this profile had a transient outage.
+  if (log || deps.ensureLogStore) {
     try {
+      if (!deps.ensureLogStore) throw new Error("Missing log store provisioner");
       await deps.ensureLogStore();
-    } catch (e) {
-      console.warn(`[apps] deploying without logs — log store not ready: ${e}`);
+    } catch {
+      if (log) throw new ApiError(503, "log_store_unavailable", "The bound log store could not be confirmed");
+      console.warn("[apps] deploying without logs — log store not ready");
     }
   }
 
