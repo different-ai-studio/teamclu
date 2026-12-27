@@ -9,6 +9,7 @@ export type StageOneManagementConfig = {
   defaultAccess?: boolean;
   disabled?: boolean;
   catalogDisabled?: boolean;
+  catalogAccessDisabled?: boolean;
   controllerUnavailable?: boolean;
   appAllowlist?: ReadonlySet<string>;
   teamAllowlist?: ReadonlySet<string>;
@@ -38,6 +39,7 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
     const controllerUnavailable = env.APP_API_DIRECT_KONG_ENABLED !== 'true' ||
       env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN;
     return { environmentId, defaultAccess: true,
+      ...(env.APP_API_CATALOG_ACCESS_ENABLED !== undefined && env.APP_API_CATALOG_ACCESS_ENABLED !== 'true' && { catalogAccessDisabled: true }),
       ...(env.APP_API_CATALOG_ENABLED !== undefined && env.APP_API_CATALOG_ENABLED !== 'true' && { catalogDisabled: true }), ...(enabled === 'false' && { disabled: true }),
       ...(controllerUnavailable && { controllerUnavailable: true }) };
   }

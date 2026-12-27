@@ -1,31 +1,6 @@
 import { parseDocument } from '../app-api/catalog-documents.js';
 import { stageOneIdempotencyKey, stageOneUuid, type StageOneManagementConfig } from '../app-api/stage-one.js';
-import { ApiError } from '../http-utils.js';
-
-function invalid(): never {
-  throw new ApiError(422, 'validation_failed', 'Invalid API catalog request');
-}
-
-function body(ctx, allowed: string[]) {
-  if (ctx.event.rawQueryString) invalid();
-  let value;
-  try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(ctx.rawBody));
-  } catch { invalid(); }
-  if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !allowed.includes(key))) invalid();
-  return value;
-}
-
-function text(value: unknown, length: number): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > length || value.includes('\0')) invalid();
-  return value;
-}
-
-function version(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > 2147483647) invalid();
-  return value;
-}
+import { invalid, body, text, version, retirementPreviews } from '../app-api/catalog-input.js';
 
 function search(raw: string) {
   const input: Record<string, unknown> = {};
@@ -83,10 +58,12 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
       { gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id) }) };
   });
   router.post(documents + '/:id/publish', { ...write, maxBodyBytes: 65536 }, async ctx => {
-    const data = body(ctx, ['expectedVersion','digest','confirmTeamVisibility','compatibilityPolicy','migrationNotes']);
+    const data = body(ctx, ['expectedVersion','digest','confirmTeamVisibility','compatibilityPolicy','migrationNotes',
+      ...(config.catalogAccessDisabled ? [] : ['retirementPreviews'])]);
     if (data.expectedVersion === 0 || data.confirmTeamVisibility !== true || !/^[0-9a-f]{64}$/.test(text(data.digest, 64))) invalid();
     return { body: await ctx.repository.catalog('publish', { appId: stageOneUuid(ctx.params.appId) }, {
       gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id), digest: data.digest,
+      ...(data.retirementPreviews !== undefined && { retirementPreviews: retirementPreviews(data.retirementPreviews) }),
       confirmTeamVisibility: true, expectedVersion: version(data.expectedVersion),
       compatibilityPolicy: text(data.compatibilityPolicy, 2000), migrationNotes: text(data.migrationNotes, 2000),
       idempotencyKey: stageOneIdempotencyKey(ctx.getHeader('idempotency-key')),

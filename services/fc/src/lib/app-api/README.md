@@ -82,6 +82,33 @@ App deletion/undeploy invalidates related routes
 and queues a newer reconcile job for the Kong Controller to withdraw. No passwords, private key paths or client-supplied upstreams pass
 through these endpoints.
 
+## Catalog access management
+
+The single-environment adapter uses the configured gateway. Clients supply
+immutable catalog operation UUIDs and never select a gateway. Only a
+provider administrator can bind an existing route, grant access, or decide
+a request. An explicit grant does not require a request or caller approval.
+Callers still confirm their own credential deployments.
+
+Set `APP_API_CATALOG_ACCESS_ENABLED=false` to freeze new catalog grants,
+bindings, requests, decisions and retirements while keeping ordinary
+document publication and Stage 1B management available. This switch
+defaults to enabled in unrestricted registry mode. Keep the configured
+gateway and controller running to reconcile withdrawals. A managed route
+rejects full replacement through the Stage 1B PUT.
+
+During a freeze, these cleanup paths remain available under
+`/v1/apps/{appId}/internal-api/`, including when the catalog or Stage 1B
+is disabled. All writes require a fresh `Idempotency-Key` per intent.
+
+- Providers read `GET operations/{id}/preview`, then use
+  `DELETE operations/{id}/grants/{callerId}`.
+- Callers read `GET access/{operationId}`, then use `DELETE access/{operationId}`.
+- Both DELETEs take `expectedBindingVersion` and `expectedRouteVersion`
+  from the preview as query parameters. Refresh after a conflict.
+- Callers read `GET requests`, then use `POST requests/{id}/cancel`
+  with `expectedVersion` for pending requests.
+
 ## Internal boundaries
 
 - `caller-credentials.ts`: requires injected **current `caller_app_access` admin**
