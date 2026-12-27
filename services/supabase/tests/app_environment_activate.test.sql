@@ -1,6 +1,6 @@
 -- a1_activate
 begin;
-select plan(85);
+select plan(102);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -45,6 +45,39 @@ select throws_ok(replace(:'activate',:'eid',:'b'),'55000','cutover_mismatch','wr
 select throws_ok(replace(:'activate',',0,',',1,'),'55000','cutover_mismatch','wrong generation');
 select throws_ok(replace(:'activate',quote_literal(:'rev'),'null'),'55000','cutover_mismatch','null revision');
 savepoint drift;
+insert into amux.app_cron_jobs(app_id,name,schedule_expr,next_run_at,body,headers)
+ values(:'a','job','* * * * *',now(),'private_payload','{"Authorization":"private_header"}') returning id as job \gset
+select amux.app_environment_source_revision(:'a') as static_rev \gset
+select ok(amux.app_environment_inventory(:'a')::text !~ 'private_payload|private_header','no Cron secrets in inventory');
+select amux.stage_app_environment(:'a',:'static_rev',:'p');
+select amux.app_environment_audit(:'a')->>'targetRevision' as static_target,amux.app_environment_api_evidence(:'a')->>'revision' as cron_api \gset
+update amux.app_cron_jobs set last_run_at=now(),next_run_at=now()+interval '1 minute',updated_at=clock_timestamp() where id=:'job';
+select is(amux.app_environment_source_revision(:'a'),:'static_rev','real claim during shadow preserves config');
+select lives_ok(format('select amux.activate_app_environment(%L,%L,0,%L,%L,%L,''dev'',''cron'')',
+ :'a',:'static_rev',:'static_target',:'cron_api',:'eid'),'switch after scheduler claim');
+select amux.app_environment_audit(:'a')->>'targetRevision' as cron_active \gset
+select format('select amux.revert_app_environment(%L,%L,1,%L,%L,%L,''dev'',''cron'')',
+ :'a',:'static_rev',:'cron_active',:'cron_api',:'eid') as cron_revert \gset
+savepoint running;
+select lives_ok(:'cron_revert','revert eligible before execution');
+rollback to running;
+update amux.app_cron_jobs set last_run_at=clock_timestamp(),next_run_at=now()+interval '2 minutes',updated_at=clock_timestamp() where id=:'job';
+select throws_ok(:'cron_revert','55000','cutover_mismatch','claim alone blocks revert');
+insert into amux.app_cron_runs(app_id,job_id,status) values(:'a',:'job','success');
+update amux.apps set storage_counted_at=clock_timestamp(),storage_bytes=123 where id=:'a';
+select is(amux.app_environment_source_revision(:'a'),:'static_rev','active resume tolerates execution and metering');
+select is(amux.app_environment_api_evidence(:'a')->>'revision',:'cron_api','resume matches API component');
+select is(amux.app_environment_audit(:'a')->>'targetRevision',:'cron_active','resume matches active receipt');
+rollback to running;
+insert into amux.app_cron_runs(app_id,job_id,status) values(:'a',:'job','success');
+select throws_ok(:'cron_revert','55000','cutover_mismatch','run alone blocks revert');
+rollback to running;
+update amux.apps set storage_counted_at=clock_timestamp() where id=:'a';
+select throws_ok(:'cron_revert','55000','cutover_mismatch','meter alone blocks revert');
+rollback to running;
+update amux.app_cron_jobs set body='changed' where id=:'job';
+select isnt(amux.app_environment_source_revision(:'a'),:'static_rev','body changes without timestamp detected');
+rollback to drift;
 update amux.members set status='disabled' where id=:'actor';
 select throws_ok(:'activate','55000','cutover_mismatch','membership drift');
 rollback to drift;
@@ -192,13 +225,27 @@ insert into amux.actors(id,team_id,actor_type,user_id,display_name) values
  (:'grantee',:'team','member',:'recipient','recipient'),(:'grantor',:'team','member',:'giver','giver');
 insert into amux.members(id,status) values (:'grantee','active'),(:'grantor','active');
 insert into amux.app_member_access(app_id,member_id,permission_level,granted_by_member_id)
- values(:'a',:'grantee','read',:'grantor'),(:'b',:'grantee','read',:'grantor');
+ values(:'a',:'grantee','read',:'grantor'),(:'b',:'grantee','admin',:'grantor');
 insert into amux.app_grants(app_id,principal_user_id,level,granted_by_user_id)
  values(:'a',:'native','read',:'giver'),(:'b',:'native','read',:'giver');
 insert into amux.app_cron_jobs(app_id,name,schedule_expr,created_by_member_id)
  values(:'a','job','* * * * *',:'grantor');
 insert into amux.app_env_vars(app_id,key,value,updated_by_member_id) values(:'a','TEST_SETTING','v',:'grantor');
 select amux.freeze_environment_writes(:'a','dev','run1',:'eid',1);
+select lives_ok(format('update amux.app_member_access set permission_level=''read'' where app_id=%L',:'b'),
+ 'downgrade B while A frozen');
+select is((select level from amux.app_grants where app_id=:'b' and legacy_member_id=:'grantee'),'read','B grant downgraded');
+savepoint projection;
+delete from amux.app_grants where app_id=:'b' and legacy_member_id=:'grantee';
+insert into amux.app_grants(app_id,principal_user_id,level) values(:'b',:'recipient','read');
+update amux.app_member_access set permission_level='admin' where app_id=:'b';
+select is((select level from amux.app_grants where app_id=:'b' and principal_user_id=:'recipient' and source='native'),'read','native wins');
+rollback to projection;
+select throws_ok(format('update amux.actors set user_id=%L where id=%L',:'native',:'grantee'),
+ '55000','environment_writes_frozen','identity transfer cannot confer new access');
+select lives_ok(format('update amux.actors set user_id=null where id=%L',:'grantee'),'unlink shared grantee');
+select ok(not exists(select from amux.app_grants where legacy_member_id=:'grantee'),'unlink revokes both projections');
+rollback to projection;
 select amux.app_environment_cutover(:'a') as stopped \gset
 select throws_ok(format('delete from amux.app_member_access where app_id=%L',:'a'),
  '55000','environment_writes_frozen','direct member revocation is not a cascade');

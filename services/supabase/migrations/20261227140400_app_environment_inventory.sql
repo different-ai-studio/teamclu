@@ -60,8 +60,11 @@ with links as not materialized (
       from amux.app_secrets where app_id=$1 order by 1),
     'vars',array(select encode(sha256(convert_to(jsonb_build_array(key,is_secret,updated_at)::text,'UTF8')),'hex')
       from amux.app_env_vars where app_id=$1 order by 1),
-    'cron',array(select jsonb_build_object('id',id,'enabled',enabled,'updated',updated_at)
-      from amux.app_cron_jobs where app_id=$1 order by id),
+    -- Claiming a job writes all three timestamps. Hash the remaining
+    -- configuration so headers and body never leave the database.
+    'cron',array(select jsonb_build_object('id',j.id,'enabled',j.enabled,'config',
+      encode(sha256(convert_to((to_jsonb(j)-array['updated_at','last_run_at','next_run_at'])::text,'UTF8')),'hex'))
+      from amux.app_cron_jobs j where app_id=$1 order by j.id),
     'access',array(select jsonb_build_array(principal_user_id,principal_org_id,level,source,updated_at)
       from amux.app_grants where app_id=$1 order by 1),
     'members',array(select jsonb_build_array(x.id,x.user_id,x.team_id)

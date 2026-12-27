@@ -50,6 +50,12 @@ test("a1_api dual gateway / partial, disabled and fail closed", async (t) => {
   }
   assert.equal((await reader(a)).state, "block");
   await check({}, "ready");
+  const audit = buildApiReader("dev", { platform, file, rpc: async () => ({ data, error: null }) }, { runId: "run1" });
+  assert.equal((await audit(a)).state, "block");
+  for (const runId of ["other", "run1"]) {
+    await writeFile(file, JSON.stringify([{ ...proof, runId }]));
+    assert.equal((await audit(a)).state, runId === "run1" ? "ready" : "block");
+  }
   await check({ platform: "https://other.invalid" }, "block");
   await check({ deployment: "prod" }, "block");
   await check({ observedAt: "2000-01-01T00:00:00.000Z" }, "block");

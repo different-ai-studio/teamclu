@@ -224,7 +224,8 @@ test("a1_resources queued uninstall revalidates the operation owner and can retr
   assert.deepEqual(calls, [code, code, appId]);
 });
 
-test("a1_resources four invalid claims leave the queue so the next valid job finishes", async () => {
+test("a1_resources four invalid claims leave the queue so the next valid job finishes", async (t) => {
+  const warnings = t.mock.method(console, "warn", () => {});
   const { makeUndeployStore, runAppUndeployTick } = await import("../../src/lib/app-undeploy-runner.js");
   const { client, app } = fixture("environment_code");
   Object.assign(app, { oauth_client_id: null });
@@ -254,6 +255,8 @@ test("a1_resources four invalid claims leave the queue so the next valid job fin
   const deps = { deleteStagedArchives: async () => {} };
   await runAppUndeployTick({ store, deps });
   assert.deepEqual(failures, ["a", "b", "c", "d"]);
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments),
+    failures.map(id => ["Uninstall could not claim or verify an operation", id]));
   await runAppUndeployTick({ store, deps });
   assert.deepEqual(finished, ["ok"]);
 });

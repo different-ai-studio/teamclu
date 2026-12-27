@@ -81,7 +81,7 @@ function valid(e: ApiEvidence, appId: string) {
 
 // Independent operator inventory, never request JSON or an A1 output file.
 // Compare the whole per-app record, including disabled/partial grants and empty gateways.
-async function observe(s: Source, deployment: Deployment, e: ApiEvidence): Promise<string | null> {
+async function observe(s: Source, deployment: Deployment, e: ApiEvidence, audit?: { runId: string }): Promise<string | null> {
   if (!s.file) return null;
   if (!isAbsolute(s.file)) throw Error();
   const handle = await open(s.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -92,10 +92,11 @@ async function observe(s: Source, deployment: Deployment, e: ApiEvidence): Promi
     const records = JSON.parse(await handle.readFile("utf8"));
     const matches = records.filter((r: { appId: string }) => r.appId === e.appId);
     if (matches.length !== 1) return null;
-    const { observedAt, ...proof } = matches[0];
+    const { observedAt, runId, ...proof } = matches[0];
     const { staged: _staged, ...expected } = e;
     const age = Date.now() - Date.parse(observedAt);
     if (
+      (audit && (!audit.runId || runId !== audit.runId)) ||
       typeof observedAt !== "string" ||
       !(age >= 0 && age <= 300_000) ||
       new Date(observedAt).toISOString() !== observedAt ||
@@ -113,7 +114,7 @@ async function observe(s: Source, deployment: Deployment, e: ApiEvidence): Promi
 export function buildApiReader(
   deployment: Deployment,
   adapter?: Source,
-  mode: "compat" | "audit" = "compat",
+  audit?: { runId: string },
 ) {
   return async (appId: string): Promise<ApiResult> => {
     try {
@@ -126,13 +127,13 @@ export function buildApiReader(
       if (e.state !== "ready") return { state: "block" };
       // An empty platform set can also mean lost associations. Only a
       // matching independent observation establishes the absence of grants.
-      const observedAt = await observe(s, deployment, e).catch((err) => {
+      const observedAt = await observe(s, deployment, e, audit).catch((err) => {
         if (err.code === "ENOENT") return null;
         throw err;
       });
       return observedAt ? { ...e, observedAt } : { state: "block" };
     } catch {
-      if (mode === "audit") throw Error("api_probe_failed");
+      if (audit) throw Error("api_probe_failed");
       return { state: "block" };
     }
   };

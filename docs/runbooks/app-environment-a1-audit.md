@@ -69,13 +69,14 @@ operationsReadback 由独立运维审计和 QA 采集。全量每应用一行，
 - entry、access、tasks 各为独立实测结果的 SHA256 小写十六进制。统一固定采样身份、请求与排序规则，按完整 ID 排序集合并排除采集时间。entry 覆盖实际主机、私有回源、版本、旧客户端和有效会话的入口结果。access 覆盖匿名、组织内外、直接和继承权限、登录与退出、路径规则、各网关启停及实际授权。tasks 覆盖逐项 Cron 启停、重复调度和业务执行结果分类。只记录非敏感结果的摘要，绝不记录请求体、凭据、Cookie、签名链接或业务内容。缺少任何必测样本时不签发该项。
 - mutations 为从 startedAt 到 observedAt 的累计非预期写操作数。独立核查云审计、仓库、网关、部署、对象、凭据签发、任务和权限变更。即使结果被恢复也要计数。审计未覆盖全部时段或来源时不得报零。新建应用和验收测试没有自动豁免，安排在独立时段。旧集合增删一律失败。
 
-apiReadback 属于独立网关运维。每应用一行，包括空网关及无关联应用。每条记录均按以下结构，空关联时 appIds 仅含自身，gateways 和 edges 均为空数组。不同网关和禁用路由分别保留，部分生效时保留实际子集。
+apiReadback 由独立网关运维采集。每条观测必须带上与本次 --run-id 一致的 runId。缺失或跨运行的观测即使在五分钟内也会被审计拒绝。每应用一行，包括空网关及无关联应用。每条记录均按以下结构，空关联时 appIds 仅含自身，gateways 和 edges 均为空数组。不同网关和禁用路由分别保留，部分生效时保留实际子集。
 
 ```json
 [
   {
     "deployment": "dev",
     "platform": "https://platform.invalid",
+    "runId": "dev-001",
     "observedAt": "2026-12-27T01:01:00.000Z",
     "appId": "00000000-0000-0000-00a1-000000000001",
     "state": "ready",
@@ -120,11 +121,15 @@ node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-
 
 ## 历史版本首次替换
 
-以上命令不会签发恢复证明。切换后由独立复核服务核验原账号、地域、应用、环境、实际部署 UUID 和代次，关联真实部署回执、内容摘要及成功恢复演练或已验证的旧实例切回记录。核对独立签发者、时效及当前仍在服的同一部署后，仅受控服务角色可调用 amux.record_environment_recovery(p_app,p_environment,p_deployment,p_generation,p_kind,p_evidence_hash)。p_deployment 取当前部署行主键。p_kind 仅在可重建且已验证时用 verified，独立证明可切回但不能重建时用 retained_instance。最后一项为经验证证明原件的 SHA256 小写十六进制。不得采用用户自报、函数存在、候选检查点或人工勾选代替。缺证、代次变化或未决操作均保持禁止替换。
+**启用前的外部依赖**　部署负责人须在每套部署执行 activate 前交付独立复核服务，验证签发者、证据时效、撤销机制和受控调用权限，留存成功演练与拒绝过期证明的记录。未就绪时停止切换。仓库仅提供受控登记 RPC 和数据库回归测试。CLI 不签发恢复证明，SQL 仅校验登记参数与平台状态，无法验证外部原件、签名或实际恢复能力。
+
+切换后由独立复核服务核验原账号、地域、应用、环境、实际部署 UUID 和代次，关联真实部署回执、内容摘要及成功恢复演练或已验证的旧实例切回记录。核对独立签发者、时效及当前仍在服的同一部署后，仅受控服务角色可调用 amux.record_environment_recovery(p_app,p_environment,p_deployment,p_generation,p_kind,p_evidence_hash)。p_deployment 取当前部署行主键。p_kind 仅在可重建且已验证时用 verified，独立证明可切回但不能重建时用 retained_instance。最后一项为经验证证明原件的 SHA256 小写十六进制。不得采用用户自报、函数存在、候选检查点或人工勾选代替。缺证、代次变化或未决操作均保持禁止替换。
+
+证明原件必须绑定环境当前代次。历史部署本身的代次为 0，不能用它代替 p_generation。登记后，预检按当前代次 G 准入，操作推进至 G+1。相同操作重试、调用提供方前和最终提交均核对准入代次 G。预检取消、租约过期或操作失败后，即使旧部署仍在服务，也须先确认操作已结束，按新的当前代次重新复核、签发和登记。过期预检须先单独取消。禁止把旧摘要改填新代次。切换期间保持管理停写，完成整批验收后再登记。
 
 ## 全量切换
 
-先完成 Gate 1，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。保持独立采集进程连续刷新两份读回。各主机时钟必须同步，观测时间取实际探测起点，不能取文件写入时间。
+先完成 Gate 1 并确认上节独立复核服务已交付，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。保持独立采集进程连续刷新两份读回。各主机时钟必须同步，观测时间取实际探测起点，不能取文件写入时间。
 
 ```sh
 node --import tsx src/lib/app-environments/cli.ts activate --deployment dev --run-id dev-001 --out /private/a1/reports --apply
@@ -135,6 +140,7 @@ node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-
 - 正常只执行 activate 和最后的 verify。中断后才执行 resume。每轮全量检查，按完整 UUID 顺序最多切一个应用。accepted 文件保存该次切换前的验收，committed 记录读到数据库提交回执的时间，checked 记录切换后复核成功的回执摘要。两项观测必须严格晚于提交回执、验收及首次读到已提交状态的时间。数据库和文件都必须保存。应答丢失先读回执和现场，同一动作已提交就不再调用。运行中的应用仍沿用原地址。
 - 退出 2 时，refresh_post_commit 要求重新实测入口、权限、任务、业务操作和网关，再用相同参数 resume。首次读回执前进程崩溃时，第一次 resume 会先建立观测时间边界。refresh_verify 表示候选验收超过五分钟，刷新两项读回并重新 verify 后 resume。cutover_busy 等待写操作结束，再核对源修订。禁止并行启动相同 run 的进程。全量复采成本随应用数增加，窗口不足时分次续跑，禁止漏项。
 - 应用新增、删除、归属变化、孤立对象变化或源漂移均停止。先独立调查，未接管时只废弃未激活候选。使用新的 run ID 和全量清单重走所有步骤，沿用同一受控检查点目录、发布身份和密钥。既有 active 应用须从新清单开始就已激活，原 run 的 accepted、committed、checked、原始字段摘要及数据库回执全部匹配才计入，禁止重复切换。若漂移发生在切换后复核前，缺原验收、现场已变化或无法证明连续性，必须暂停切换、人工对账并制定前滚迁移，禁止补写成功文件。
+- 正常 Cron 领取、运行日志和存储用量计量不改变配置摘要，可继续 resume。请求体、请求头、计划或配额变更仍会改变摘要。切换事务单独记录调度游标、运行记录及存储计量水位，任一变化都会拒绝回退。独立观测仍须核验漏跑、重复执行与非预期写入。
 - 切换后现场矛盾时，工具停止并调用 freeze_environment_writes 冻结该次接管的管理写入，回读 frozen=true 才报告 writes_frozen。freeze_unconfirmed、进程崩溃、观测链路中断或无法辨认回执时，操作员须立即在管理入口停写，查 app_environment_cutover 和 app_environment_audit 并由 DBA 核实冻结范围。保留健康访问，记录最后阶段和写入方。没有自动解冻或回滚。旧投影、源、授权、代次完全一致且无新操作、审批或多环境历史时，DBA 可单独评估 revert_app_environment。取回执的 appId、sourceRevision、generation、resultRevision、apiRevision、initialId、deployment、runId 顺序传参。回退后须验证 shadow 和代次 2，禁止重置代次重跑。冻结后需受控人工前滚，禁止恢复整库或回滚业务版本。
 
 ## 新建与增量

@@ -239,7 +239,7 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
         file: apiReadback,
         rpc: async (_, args) => ({ data: api(args.p_app_id, mapped.size === 2, staged), error: null }),
       },
-      "audit",
+      { runId: "run1" },
     ),
     stage: async (s) => {
       stop.abort();
@@ -294,7 +294,7 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
       JSON.stringify(
         ids.map((appId) => {
           const { staged, ...record } = api(appId);
-          return { ...record, platform, deployment: "dev", observedAt: new Date().toISOString() };
+          return { ...record, platform, deployment: "dev", runId: "run1", observedAt: new Date().toISOString() };
         }),
       ),
       { mode: 0o600 },
@@ -334,7 +334,7 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
             return { data: api(args.p_app_id), error: null };
           },
         },
-        "audit",
+        { runId: "run1" },
       );
       try {
         assert.equal(await exec("verify"), 1);

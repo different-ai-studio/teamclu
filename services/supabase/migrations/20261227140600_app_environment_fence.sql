@@ -31,7 +31,7 @@ begin
   return e;
 end $$;
 
-create function amux.check_environment_replacement(e amux.app_environments) returns void
+create function amux.check_environment_replacement(e amux.app_environments,admitted_generation bigint) returns void
 language plpgsql set search_path=pg_catalog as $$
 begin
   -- In-place LATEST updates cannot preserve an unverified retained instance.
@@ -40,13 +40,14 @@ begin
     where d.id=e.current_deployment_id and d.environment_id=e.id and
       (d.generation>0 or (
         m.checkpoint->>'rollbackDeploymentId'=d.id::text
+        and m.checkpoint->'recoveryGeneration'=to_jsonb(admitted_generation)
         and m.checkpoint->>'recoveryEvidenceHash' ~ '^[0-9a-f]{64}$'
         and (m.checkpoint->>'recovery'='retained_instance' or
           (d.recoverable and m.checkpoint->>'recovery'='verified'))))
   ) then raise exception 'replacement_blocked' using errcode='55000'; end if;
 end $$;
 
--- A trusted verifier (Task 11) attests an independent recovery point or
+-- An independent external verifier attests an independent recovery point or
 -- tested switch-back. Never infer this from a running instance alone.
 create function amux.record_environment_recovery(p_app uuid,p_environment uuid,p_deployment uuid,
   p_generation bigint,p_kind text,p_evidence_hash text) returns void
@@ -63,7 +64,7 @@ begin
     where environment_id=e.id and id=p_deployment and generation=0 and status='succeeded' and verified_at is not null;
   if not found then raise exception 'stale_environment_operation' using errcode='55000'; end if;
   update amux.app_environment_migrations set checkpoint=checkpoint||jsonb_build_object(
-    'recovery',p_kind,'rollbackDeploymentId',p_deployment,'recoveryEvidenceHash',p_evidence_hash)
+    'recovery',p_kind,'recoveryGeneration',p_generation,'rollbackDeploymentId',p_deployment,'recoveryEvidenceHash',p_evidence_hash)
     where app_id=p_app;
 end $$;
 revoke all on function amux.record_environment_recovery(uuid,uuid,uuid,bigint,text,text) from public,anon,authenticated;
@@ -82,7 +83,9 @@ begin
       select from amux.apps where id=p_app and deploy_token=o.token and deploy_attempt_id=o.attempt_id))) then
     raise exception 'stale_environment_operation' using errcode='55000';
   end if;
-  if o.kind='deploy' then perform amux.check_environment_replacement(e); end if;
+  -- Reservation advances the generation once. Every provider check and
+  -- finalization must still see evidence from that exact admission.
+  if o.kind='deploy' then perform amux.check_environment_replacement(e,o.generation-1); end if;
 end $$;
 
 -- Existing claim/save/finish RPCs and the legacy worker all mutate this row.
@@ -155,7 +158,6 @@ begin
     or coalesce(a.fc_status,'not_deployed') not in ('not_deployed','live','uninstalled','deploy_error') then
     raise exception 'lifecycle_conflict' using errcode='55000';
   end if;
-  perform amux.check_environment_replacement(e);
   select * into o from amux.app_lifecycle_operations where app_id=p_app and status<>'succeeded' for update;
   if found then
     if o.kind<>'deploy' or o.in_flight or o.lease_until is null or o.token is distinct from p_previous then raise exception 'lifecycle_conflict' using errcode='55000'; end if;
@@ -169,6 +171,9 @@ begin
     if not amux.cancel_app_deploy_preflight(p_app,p_previous) then raise exception 'lifecycle_conflict' using errcode='55000'; end if;
   elsif p_previous is not null then raise exception 'stale_environment_operation' using errcode='55000';
   end if;
+  -- A same-operation retry above checks its original generation. New
+  -- reservations (including expired lease replacement) require fresh proof.
+  perform amux.check_environment_replacement(e,e.generation);
   if exists(select from amux.app_lifecycle_operations where app_id=p_app and token=p_token) then
     raise exception 'stale_environment_operation' using errcode='55000';
   end if;
@@ -409,7 +414,7 @@ begin
 end $$;
 
 revoke all on function amux.legacy_begin_app_lifecycle(uuid,text,text,text),amux.legacy_cancel_app_deploy_preflight(uuid,text),
- amux.lock_initial_environment(uuid),amux.check_environment_replacement(amux.app_environments),
+ amux.lock_initial_environment(uuid),amux.check_environment_replacement(amux.app_environments,bigint),
  amux.guard_environment_operation(),amux.guard_environment_projection(),amux.serialize_environment_write()
  from public,anon,authenticated,service_role;
 revoke all on function amux.begin_app_lifecycle(uuid,text,text,text),amux.cancel_app_deploy_preflight(uuid,text),

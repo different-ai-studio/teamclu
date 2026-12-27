@@ -49,16 +49,33 @@ $$;
 revoke all on function amux.removed_environment_grantor(amux.app_member_access,amux.app_member_access)
   from public,anon,authenticated,service_role;
 
+-- Scope access edits to the affected app. The separate actors.user_id
+-- trigger still refreshes every grant when the identity itself changes.
+create function amux.project_environment_member(aid uuid,mid uuid) returns void
+language plpgsql set search_path=pg_catalog as $$
+begin
+  delete from amux.app_grants where app_id=aid and legacy_member_id=mid and source='legacy';
+  insert into amux.app_grants(app_id,principal_user_id,level,granted_by_user_id,source,
+                              legacy_member_id,created_at,updated_at)
+    select m.app_id,ac.user_id,amux.app_grant_level(m.permission_level),gb.user_id,'legacy',
+           m.member_id,m.created_at,m.updated_at
+    from amux.app_member_access m join amux.actors ac on ac.id=m.member_id
+    left join amux.actors gb on gb.id=m.granted_by_member_id
+    where m.app_id=aid and m.member_id=mid and ac.user_id is not null
+    on conflict do nothing;
+end $$;
+revoke all on function amux.project_environment_member(uuid,uuid) from public,anon,authenticated,service_role;
+
 create or replace function amux.trg_app_member_access_project() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
   -- BEFORE already cleared only the matching projected grantor. AFTER
   -- triggers can be queued until the nested FK action has returned.
   if tg_op='UPDATE' and amux.removed_environment_grantor(old,new) then return null; end if;
-  if tg_op='UPDATE' and new.member_id is distinct from old.member_id then
-    perform amux.app_project_member_grants(old.member_id);
+  if tg_op='UPDATE' and row(new.app_id,new.member_id) is distinct from row(old.app_id,old.member_id) then
+    perform amux.project_environment_member(old.app_id,old.member_id);
   end if;
-  perform amux.app_project_member_grants(new.member_id);
+  perform amux.project_environment_member(new.app_id,new.member_id);
   return null;
 end $$;
 
@@ -89,7 +106,11 @@ begin
       if tg_op='DELETE' and pg_trigger_depth()>1 and (
           (old.principal_user_id is not null and not exists(select from auth.users where id=old.principal_user_id))
           or (old.principal_org_id is not null and not exists(select from public.orgs where id=old.principal_org_id))
-          or (old.legacy_member_id is not null and not exists(select from amux.actors where id=old.legacy_member_id)))
+          or (old.legacy_member_id is not null and not exists(select from amux.actors where id=old.legacy_member_id))
+          -- Unlinking an existing identity revokes only its legacy mirrors.
+          -- A transfer to another user would grant access and remains fenced.
+          or (old.source='legacy' and exists(select from amux.actors
+              where id=old.legacy_member_id and user_id is null)))
         then return old; end if;
       if tg_op='UPDATE' and pg_trigger_depth()>1 and old.granted_by_user_id is not null
         and new.granted_by_user_id is null and to_jsonb(old)-'granted_by_user_id'=to_jsonb(new)-'granted_by_user_id'

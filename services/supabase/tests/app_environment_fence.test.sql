@@ -117,10 +117,20 @@ select amux.record_environment_recovery(:'a',:'env',:'attempt',5,'retained_insta
 select ok(not (select recoverable from amux.app_environment_deployments where id=:'attempt'),'verified switch-back does not claim rebuildability');
 select amux.reserve_environment_deploy(:'a',:'env',null,'retained',gen_random_uuid(),'deploy_error') as retained \gset
 select ok(amux.cancel_app_deploy_preflight(:'a','retained'),'independent rollback evidence qualifies');
+select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,''retry'',gen_random_uuid(),''deploy_error'')',:'a',:'env'),
+ '55000','replacement_blocked','cancel invalidates evidence for same deployment');
 select amux.record_environment_recovery(:'a',:'env',:'attempt',6,'verified',repeat('b',64));
 select amux.reserve_environment_deploy(:'a',:'env',null,'verified',gen_random_uuid(),'deploy_error') as verified \gset
+select is(amux.reserve_environment_deploy(:'a',:'env','verified','verified',
+ (select attempt_id from amux.app_lifecycle_operations where id=:'verified'),'deploy_error'),:'verified'::uuid,
+ 'same-operation reservation retry retains admitted proof');
 select amux.begin_app_lifecycle(:'a','deploy','verified') is not null as started \gset
 update amux.apps set fc_status='awaiting_build' where id=:'a';
+savepoint evidence;
+update amux.app_environment_migrations set checkpoint=checkpoint||'{"recoveryGeneration":5}' where app_id=:'a';
+select throws_ok(format('select amux.assert_environment_fence(%L,%L,%L,7)',:'a',:'env',:'verified'),
+ '55000','replacement_blocked','wrong admission generation cannot pass worker fence');
+rollback to evidence;
 update amux.app_environment_migrations set checkpoint='{"recovery":"missing"}' where app_id=:'a';
 select throws_ok(format('update amux.apps set fc_status=''deploying'' where id=%L',:'a'),
  '55000','replacement_blocked','claim rechecks recovery before provider');

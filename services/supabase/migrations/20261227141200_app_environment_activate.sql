@@ -18,7 +18,7 @@ language sql stable security definer set search_path=pg_catalog set timezone='UT
 with legacy as materialized (select amux.legacy_environment_inventory($1) as body)
 select body || jsonb_build_object('revision',encode(sha256(convert_to(jsonb_build_array(
   body->'revision',
-  to_jsonb(a)-array['updated_at','default_environment_id','default_work_environment_id','multi_environment_enabled_at','deploy_token'],
+  to_jsonb(a)-array['updated_at','storage_bytes','storage_counted_at','default_environment_id','default_work_environment_id','multi_environment_enabled_at','deploy_token'],
   array(select jsonb_build_array(x.id,m.status,g.status,g.owner_member_id)
     from amux.actors x join amux.teams t on t.id=x.team_id
     left join amux.members m on m.id=x.id left join amux.agents g on g.id=x.id
@@ -27,8 +27,6 @@ select body || jsonb_build_object('revision',encode(sha256(convert_to(jsonb_buil
   array(select to_jsonb(c) from amux.environment_confirmations($1) c order by id),
   array(select jsonb_build_array(id,status,stage,attempts) from amux.app_copy_jobs
     where $1 in (source_app_id,target_app_id) order by id),
-  array(select jsonb_build_array(id,last_run_at,next_run_at) from amux.app_cron_jobs where app_id=$1 order by id),
-  array(select id from amux.app_cron_runs where app_id=$1 order by id),
   array(select jsonb_build_array(id,state) from amux.app_api_jobs where app_id=$1 order by id),
   array(select key from amux.app_api_operation_receipts where app_id=$1 order by key),
   array(select key from amux.app_api_catalog_receipts where app_id=$1 order by key)
@@ -68,6 +66,19 @@ revoke all on function amux.remember_additional_environment() from public,anon,a
 create trigger remember_additional_environment after insert on amux.app_environments
   for each row execute function amux.remember_additional_environment();
 
+-- Capture normal runtime activity only under the cutover locks. It must
+-- block rollback without invalidating shadow or active resume verification.
+create function amux.environment_activity_revision(aid uuid) returns text
+language sql stable set search_path=pg_catalog set timezone='UTC' as $$
+  select encode(sha256(convert_to(jsonb_build_array(
+    a.storage_bytes,a.storage_counted_at,
+    array(select jsonb_build_array(id,last_run_at,next_run_at,updated_at)
+      from amux.app_cron_jobs where app_id=$1 order by id),
+    array(select id from amux.app_cron_runs where app_id=$1 order by id)
+  )::text,'UTF8')),'hex') from amux.apps a where a.id=$1
+$$;
+revoke all on function amux.environment_activity_revision(uuid) from public,anon,authenticated,service_role;
+
 -- Append only. The target digest includes the migration checkpoint, so store
 -- the result separately. No app deletion can turn an old request into a new one.
 create table amux.app_environment_cutovers (
@@ -81,6 +92,7 @@ create table amux.app_environment_cutovers (
   target_revision text not null,
   api_revision text not null,
   result_revision text not null,
+  activity_revision text not null,
   changed_at timestamptz not null default clock_timestamp(),
   primary key(app_id,generation)
 );
@@ -146,9 +158,9 @@ begin
   select * into prior from amux.app_environment_cutovers where app_id=p_app_id order by generation desc limit 1;
   if (not p_revert and found) or (p_revert and
     row(prior.phase,prior.generation,prior.deployment,prior.run_id,prior.initial_id,
-        prior.source_revision,prior.result_revision,prior.api_revision)
+        prior.source_revision,prior.result_revision,prior.api_revision,prior.activity_revision)
     is distinct from row('active'::text,p_generation,p_deployment,p_run_id,p_initial_id,
-        p_revision,p_target_revision,p_api_revision))
+        p_revision,p_target_revision,p_api_revision,amux.environment_activity_revision(p_app_id)))
     then raise exception 'cutover_mismatch' using errcode='55000'; end if;
 
   -- Locks all component apps, API tables, links and secrets until commit.
@@ -171,9 +183,9 @@ begin
      or amux.app_environment_api_evidence(p_app_id)->>'revision' is distinct from p_api_revision
     then raise exception 'cutover_mismatch' using errcode='55000'; end if;
   insert into amux.app_environment_cutovers(app_id,generation,initial_id,deployment,run_id,phase,
-    source_revision,target_revision,api_revision,result_revision)
+    source_revision,target_revision,api_revision,result_revision,activity_revision)
   values(p_app_id,next_generation,p_initial_id,p_deployment,p_run_id,next_phase,
-    p_revision,p_target_revision,p_api_revision,after_state->>'targetRevision');
+    p_revision,p_target_revision,p_api_revision,after_state->>'targetRevision',amux.environment_activity_revision(p_app_id));
   return next_generation;
 end $$;
 revoke all on function amux.switch_app_environment(uuid,text,bigint,text,text,uuid,text,text,boolean)

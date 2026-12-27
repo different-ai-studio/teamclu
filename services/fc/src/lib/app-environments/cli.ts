@@ -28,7 +28,7 @@ export type Services = Partial<SwitchServices> & {
   stageEdges(ids: string[]): Promise<void>;
 };
 
-export function services(deployment: Options["deployment"]): Services {
+export function services(deployment: Options["deployment"], runId: string): Services {
   const client = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   }).schema("amux");
@@ -65,7 +65,7 @@ export function services(deployment: Options["deployment"]): Services {
       if (error) throw Error();
     },
     inventory: () => collectAll(buildReader(deployment)),
-    api: buildApiReader(deployment, undefined, "audit"),
+    api: buildApiReader(deployment, undefined, { runId }),
     async target(appId) {
       const { data, error } = await client.rpc("app_environment_audit", { p_app_id: appId });
       if (error || !data || data.appId !== appId) throw Error();
@@ -138,7 +138,7 @@ export async function execute(
 ) {
   const { command, apply, deployment } = opts;
   if (command === "activate" || command === "resume")
-    return activate(opts, store, io ?? services(deployment), signal);
+    return activate(opts, store, io ?? services(deployment, opts.runId), signal);
   const inventory = command === "inventory",
     verify = command === "verify";
   const checks = new Map<string, Check>();
@@ -160,7 +160,7 @@ export async function execute(
     if (verify || apply) await store.save("verify", null);
     if (apply) await store.save("shadow", null);
     await store.validatePaths();
-    io ??= services(deployment);
+    io ??= services(deployment, opts.runId);
     const original = inventory ? null : await store.load<Inventory>("inventory");
     if (original) for (const id of Object.keys(original.rows)) checks.set(id, pending(id));
     const { snapshots, orphans } = await io.inventory();

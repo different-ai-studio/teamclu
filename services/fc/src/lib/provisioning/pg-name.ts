@@ -97,7 +97,7 @@ function pgHost(raw: string): string {
   try {
     const url = new URL(raw);
     if (!["postgres:", "postgresql:"].includes(url.protocol) || !/^[a-z0-9.-]+$/i.test(url.hostname)
-        || url.hash || /[,\\]/.test(raw.split("://")[1].split(/[/?#]/)[0])
+        || url.hash || /\\/.test(raw.split("://")[1].split(/[/?#]/)[0])
         || [...url.searchParams.keys()].some(key => /^(?:host|hostname|hostaddr|port|path|service|database|dbname|user|username|options)$/i.test(key))
         || (!url.port && process.env.PGPORT && process.env.PGPORT !== "5432")) throw Error();
     return url.hostname.toLowerCase() + ":" + (url.port || "5432");
