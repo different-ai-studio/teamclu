@@ -185,5 +185,37 @@ select is((select current_deployment_id from amux.app_environments where id=:'eb
 select amux.commit_environment_deploy(:'opb',1,:'receipt');
 select ok(exists(select from amux.app_api_stage_one_deploy_receipts r join amux.app_environments e on e.current_deployment_id=r.attempt_id
  where r.environment_id=:'gateway' and e.id=:'eb' and r.operation_id=:'opb'),'gateway receipt and environment commit agree');
+
+-- A first ZIP write was independently reconciled and removed. The operator
+-- closes only that attempt via the service RPC before the same app retries.
+update amux.app_environment_creation set enabled=true where singleton;
+insert into amux.apps(team_id,created_by_actor_id,name,slug,type,org_id,visibility,provision_status)
+values (:'team',:'actor','Recovery','a1-recovery','static_web',:'org','personal','ready')
+returning id as recover_app \gset
+select id as recover_env, code as recover_name from amux.app_environments where app_id=:'recover_app' \gset
+select amux.reserve_environment_deploy(:'recover_app',:'recover_env',null,'early',gen_random_uuid()) as early \gset
+select ok(amux.cancel_app_deploy_preflight(:'recover_app','early'),'first reservation released');
+select gen_random_uuid() as zip_attempt \gset
+select amux.reserve_environment_deploy(:'recover_app',:'recover_env',null,'zip',:'zip_attempt') as zip_op \gset
+select amux.begin_app_lifecycle(:'recover_app','deploy','zip') is not null as started \gset
+update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',:'zip_attempt') where id=:'zip_op';
+update amux.apps set fc_status='awaiting_build',fc_function_name=:'recover_name',fc_region='cn-hangzhou' where id=:'recover_app';
+select amux.reserve_environment_function(:'zip_op',2,'123','cn-hangzhou',:'recover_name',null);
+update amux.apps set fc_status='deploying' where id=:'recover_app';
+set local role service_role;
+select amux.finalize_environment_deploy(:'zip_op',2,jsonb_build_object(
+  'token','zip','attempt',:'zip_attempt','status','failed'))->>'fc_status' as closed_status \gset
+reset role;
+select is(:'closed_status','deploy_error','reconciled ZIP does not publish');
+select ok((select status='failed' and finished_at is not null from amux.app_environment_deployments where id=:'zip_attempt'),
+  'keeps failed attempt');
+select ok((select status='succeeded' and not in_flight from amux.app_lifecycle_operations where id=:'zip_op'),
+  'releases lifecycle operation');
+select ok((select deploy_token is null and fc_function_name=:'recover_name' and default_environment_id=:'recover_env'
+  from amux.apps where id=:'recover_app'),'keeps initial environment and name');
+select ok(amux.reserve_environment_deploy(:'recover_app',:'recover_env',null,'again',gen_random_uuid(),'deploy_error')
+  is not null,'same app can retry');
+select ok((select generation=3 and current_deployment_id is null from amux.app_environments where id=:'recover_env'),
+  'new generation has no false live version');
 select * from finish();
 rollback;

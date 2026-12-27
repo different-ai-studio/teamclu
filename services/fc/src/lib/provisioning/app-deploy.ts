@@ -718,6 +718,11 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     }
   }
 
+  // Ordinary A1 ZIPs need the same acknowledged archive and paired readbacks
+  // as enrolled apps. FC may omit both status fields for an archive write.
+  const verifyDeployment = !!input.stageOneEnv || (
+    !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
+  );
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
@@ -733,11 +738,11 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       env,
       declaration: input.declaration,
       image: input.image,
-      ...(input.stageOneEnv ? { verifyDeployment: true } : {}),
+      ...(verifyDeployment ? { verifyDeployment } : {}),
       ...(verificationSignal ? { verificationSignal } : {}),
     });
     verificationSignal?.throwIfAborted();
-    if (input.stageOneEnv) {
+    if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
     } else {
@@ -745,14 +750,14 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     }
   } catch (error) {
     verificationSignal?.throwIfAborted();
-    if (!input.stageOneEnv) throw error;
+    if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);
   }
   const complete = async (endpoint: string) => {
     verificationSignal?.throwIfAborted();
     await applyAlwaysOn(deps, input);
     verificationSignal?.throwIfAborted();
-    if (!input.stageOneEnv || !verify) return { fcEndpoint: endpoint };
+    if (!verifyDeployment || !verify) return { fcEndpoint: endpoint };
     try {
       const deploymentEvidence = await verify(false);
       if (!readyEvidence || deploymentEvidence.functionId !== readyEvidence.functionId ||
