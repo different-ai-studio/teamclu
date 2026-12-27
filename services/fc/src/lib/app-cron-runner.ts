@@ -258,14 +258,28 @@ async function executeJob(
 ): Promise<AppCronTickOutcome> {
   const startedAt = new Date();
 
-  const { data: app, error } = await readEntryRows(db, "id, slug, fc_status, app_code, function_naming_mode, uses_app_code_domain",
-    q => q.eq("id", job.app_id).maybeSingle());
-  if (error) throw error;
-
-  if (app && ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status)) {
-    return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null, error: "应用已下线，未执行定时任务。" });
+  // The due time has already advanced. A failed binding read belongs to
+  // this run, and must not abort the tick or expose database diagnostics.
+  let base: string | null;
+  let app;
+  try {
+    const result = await readEntryRows(db, "id, slug, fc_status, app_code, function_naming_mode, uses_app_code_domain",
+      q => q.eq("id", job.app_id).maybeSingle());
+    if (result.error) throw result.error;
+    app = result.data;
+    if (app && ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status)) {
+      return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null, error: "应用已下线，未执行定时任务。" });
+    }
+    base = app ? appCurrentPublicUrl({
+      ...entryBinding(app), functionNamingMode: app.function_naming_mode, id: app.id, slug: app.slug,
+      appCode: app.app_code, usesAppCodeDomain: app.uses_app_code_domain,
+    }, ctx.env) : null;
+  } catch {
+    return finish(db, job, {
+      startedAt, finishedAt: new Date(), status: "failed", responseStatus: null,
+      error: "无法确认应用环境，未执行定时任务。",
+    });
   }
-  const base = app ? appCurrentPublicUrl({ ...entryBinding(app), functionNamingMode: app.function_naming_mode, id: app.id, slug: app.slug, appCode: app.app_code, usesAppCodeDomain: app.uses_app_code_domain }, ctx.env) : null;
   if (!base) {
     return finish(db, job, {
       startedAt,
