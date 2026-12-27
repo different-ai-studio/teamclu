@@ -2,6 +2,8 @@
 
 ## 决策
 
+**Stage 3B 已正式结项。** 本次验收范围为调用方单次验证示例、Agent 操作指引及平台代调关闭检查。开放平台代调须另行评审。
+
 保留管理员只读诊断和 [调用方单次验证示例](../../examples/internal-api/README.md#由调用方人工验证一次杭州-dev)。[路由注册](../../services/fc/src/lib/routes/app-api-diagnostics.ts) 不注册 POST /invoke。诊断继续报告 invokeEnabled=false。没有新增凭据接收端、业务请求代理、审批表或后台消费任务。
 
 ## 为什么不能证明当前部署
