@@ -102,6 +102,48 @@ describe('internal API workspace', () => {
     expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
     expect(getApp).toHaveBeenNthCalledWith(2, 'provider', { includeOriginSecurity: false })
   })
+  it.each([{ status: 503 }, new TypeError('network')])(
+    'keeps revoke mounted when background expiry hits a transient error %o and offers retry',
+    async (error) => {
+      getApp.mockResolvedValueOnce(admin).mockRejectedValueOnce(error).mockResolvedValue(admin)
+      api.entryEvidence.mockResolvedValue(report)
+      api.preview.mockResolvedValue({ enabled: true, state: 'active', bound: true, callerAppIds: ['caller'] })
+      render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+      fireEvent.click(await screen.findByText(operation.summary))
+      const revoke = await button('revoke')
+      const check = await button('checkEntry')
+      vi.useFakeTimers()
+      try {
+        await act(async () => { fireEvent.click(check) })
+        expect(screen.getByText(report.checkedAt)).toBeInTheDocument()
+        await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+        expect(screen.queryByText(report.checkedAt)).toBeNull()
+        expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
+        expect(revoke).toBeInTheDocument()
+        expect(revoke).toBeEnabled()
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'common.retry' })) })
+        expect(screen.getByText('internalApi.checkEntry')).toBeEnabled()
+        expect(screen.queryByText(report.checkedAt)).toBeNull()
+        expect(getApp).toHaveBeenNthCalledWith(3, 'provider', { includeOriginSecurity: false })
+        expect(api.entryEvidence).toHaveBeenCalledTimes(1)
+        expect(revoke).toBeInTheDocument()
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+  it.each([401, 403, 404])('removes admin controls on explicit permission loss (%i)', async (status) => {
+    getApp.mockResolvedValueOnce(admin).mockRejectedValueOnce({ status })
+    api.entryEvidence.mockResolvedValue(report)
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('checkEntry'))
+    await screen.findByText(report.checkedAt)
+    fireEvent.blur(window)
+    fireEvent.focus(window)
+    expect(await screen.findByText('internalApi.readError')).toBeInTheDocument()
+    expect(screen.queryByText('internalApi.documents')).toBeNull()
+    expect(screen.queryByText(report.checkedAt)).toBeNull()
+  })
   it('expires a visible report without automatically fetching more evidence', async () => {
     getApp.mockResolvedValue(admin)
     api.entryEvidence.mockResolvedValue(report)

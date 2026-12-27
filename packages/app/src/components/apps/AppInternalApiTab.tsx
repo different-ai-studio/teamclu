@@ -164,6 +164,8 @@ function AppPermission({
   children: (admin?: string, name?: string, check?: React.ReactNode) => React.ReactNode
 }) {
   const l = useLabel()
+  const { t } = useTranslation()
+  const [unavailable, setUnavailable] = React.useState(false)
   const listed = useAppsStore((s) => s.items.find((item) => item.id === appId && item.teamId === teamId))
   const [detail, setDetail] = React.useState<AppRow | null>()
   const [focused, setFocused] = React.useState(() => !document.hidden)
@@ -191,24 +193,43 @@ function AppPermission({
   React.useEffect(() => {
     if (!focused) return
     let active = true
+    setUnavailable(false)
     getBackend().apps.getApp(appId, { includeOriginSecurity: false }).then(
       (app) => {
         if (!active) return
         setDetail(app)
         setVerified({ revision, listed })
       },
-      () => {
-        if (active) setDetail(null)
+      (error) => {
+        if (!active) return
+        setVerified(undefined)
+        const status = error?.status
+        if (!status || status === 408 || status === 429 || status >= 500) {
+          // A failed background read cannot authorize a new report. Preserve
+          // the existing revoke action, which rechecks access on the server.
+          setUnavailable(true)
+        } else {
+          setDetail(null)
+        }
       },
     )
     return () => { active = false }
   }, [appId, focused, listed, revision])
 
-  if (detail === undefined) return <p role="status">{l('loading')}</p>
+  const retry = focused && unavailable && (
+    <div role="alert" className={row}>
+      {l('readError')}
+      <Button type="button" size="sm" variant="outline" onClick={recheck}>
+        {t('common.retry')}
+      </Button>
+    </div>
+  )
+  if (detail === undefined) return retry || <p role="status">{l('loading')}</p>
   if (!detail || detail.teamId !== teamId || detail.id !== appId) return <p role="alert">{l('readError')}</p>
   const admin = detail.canManageDeployment === true ? appId : undefined
   const current = focused && verified?.revision === revision && verified.listed === listed
-  return children(admin, detail.name, admin && current && <EntryCheck app={admin} expire={recheck} />)
+  const check = admin && current && <EntryCheck app={admin} expire={recheck} />
+  return children(admin, detail.name, retry || check)
 }
 
 function Workspace({ teamId, userId, appId }: Scope) {

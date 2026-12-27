@@ -10240,6 +10240,7 @@ paths:
         - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The app.

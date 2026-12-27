@@ -132,6 +132,12 @@ test('A1 uses the immutable initial environment and rejects binding changes',asy
   assert.equal(code,'e-0123456789ab');
   assert.equal(data.originStatus,'protected');
   assert.deepEqual(data.reasons,['risk_accepted']);
+  const legacy={...scope,guardStatus:null};
+  const adopted=fixture({first:legacy,second:legacy,app:{...app,
+    migrationAudit:{verified:true,reasonCodes:['legacy_adoption','zip_status_missing']}}});
+  const report=await (await adopted.call()).json() as any;
+  assert.equal(report.guardStatus,null);
+  assert.deepEqual(report.reasons,['guard_unverified']);
   const changed=fixture({...options,next:{app_environment_migrations:null,default_environment_id:null}});
   assert.equal((await changed.call()).status,409);
 });
@@ -166,4 +172,15 @@ test('the internal API workspace can check App permissions without FC origin rea
     assert.equal((await get(q)).status,400);
   }
   assert.equal(reads,0);
+});
+
+test('FC managed HTTP with domain JWT and private HTTPS use different origin policies', async()=>{
+  for (const [customDomainAuth,httpsOnly,status] of [
+    ['jwt',false,'protected'], ['none',true,'protected'], ['none',false,'drift'],
+    ['jwt',null,'unavailable'],
+  ] as const) {
+    const f=fixture({read:async()=>({...origin,customDomainAuth,httpsOnly})});
+    const result=await (await f.call()).json() as any;
+    assert.equal(result.originStatus,status);
+  }
 });

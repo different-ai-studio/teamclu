@@ -114,6 +114,9 @@ select is(:'active'::jsonb->>'appEnvironmentId',:'eid','A1 fixed initial binding
 select is(:'active'::jsonb->>'guardStatus','probe_passed','current A1 deployment');
 select isnt(:'active'::jsonb->>'version',:'ready'::jsonb->>'version','binding changes snapshot');
 savepoint active;
+delete from amux.app_api_stage_one_deploy_receipts where app_id=:'b';
+select is(pg_temp.entry()->>'guardStatus',null,'A1 deployment without a current probe receipt cannot prove the guard');
+rollback to active;
 delete from amux.app_environment_bindings where environment_id=:'eid' and purpose='function_address';
 select is(pg_temp.entry()->>'guardStatus',null,'missing function address invalidates proof');
 select isnt(pg_temp.entry()->>'version',:'active'::jsonb->>'version','address changed');

@@ -10,8 +10,11 @@ export function projectEntryEvidence(
   const fields = origin.driftFields;
   let originStatus = origin.status;
   if (originStatus === 'protected') {
-    if (fields.length || origin.internetUrlDisabled === false || origin.httpsOnly === false) originStatus = 'drift';
-    else if (!origin.internetUrlDisabled || !origin.httpsOnly || origin.customDomainAuth === 'unknown' ||
+    // FC managed domains use HTTP + JWT. The private trigger has no custom
+    // domain and requires HTTPS. The adapter verifies its own route and JWT.
+    if (fields.length || origin.internetUrlDisabled === false ||
+        (origin.customDomainAuth === 'none' && origin.httpsOnly === false)) originStatus = 'drift';
+    else if (!origin.internetUrlDisabled || origin.httpsOnly === null || origin.customDomainAuth === 'unknown' ||
       !Array.isArray((raw as {driftFields?:unknown})?.driftFields)) originStatus = 'unavailable';
   }
   const reasons: EntryEvidence['reasons'] = [];
