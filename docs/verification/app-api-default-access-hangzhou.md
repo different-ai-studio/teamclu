@@ -1,6 +1,8 @@
 # 杭州 dev · 首次授权自动准备身份
 
-2026-12-27，时间均为 UTC。参见[设计](../superpowers/specs/2026-12-27-app-api-default-access-design.md)和[实施计划](../superpowers/plans/2026-12-27-app-api-default-access.md)。仅杭州 dev。未部署生产、香蕉或客户环境。
+**Stage 1B 正式结项 · 2026-12-27。** 结项范围为杭州 dev 单应用环境。首次授权按需准备身份、密钥热加载、既有独立调用连续性和自动撤权均通过。下文保留实测传播窗口和未覆盖项。目录、Agent 工具与多应用环境隔离另行跟踪。
+
+时间均为 UTC。参见[设计](../superpowers/specs/2026-12-27-app-api-default-access-design.md)和[实施计划](../superpowers/plans/2026-12-27-app-api-default-access.md)。仅杭州 dev。未部署生产、香蕉或客户环境。
 
 ## 代码与本地验证
 

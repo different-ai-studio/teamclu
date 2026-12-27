@@ -1,5 +1,7 @@
 # Stage 1B · 新 App 自动接入与密钥热加载 Implementation Plan
 
+> Stage 1B 已于 2026-12-27 在杭州 dev 单应用环境[正式结项](../../verification/app-api-default-access-hangzhou.md)。
+
 > **最新决策** 参见[默认开放与按需身份设计](../specs/2026-12-27-app-api-default-access-design.md)。下文保留原灰度实施与历史验收范围。后续不再要求申请开通、团队或 App 名单。密钥投射按 180 秒超时，路由传播仍按 60 秒验收。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -12,7 +14,7 @@
 
 **Spec:** [Stage 1B 设计](../specs/2026-12-27-app-api-stage-1b.md) · [Stage 1A 结项](../../verification/2026-12-27-app-api-stage-1a-closeout.md)
 
-**状态　杭州 dev 固定名单热加与连续性已验证，保留验收缺口，未结项。已授权仅新增同团队 QA C，结果见[验证记录](../../verification/app-api-stage-1b-hangzhou.md)。** 基线 `339b88df0` 与 teamclu-k8s `50f466d2`。以下路径相对 TeamClu 根目录，K8S 表示 teamclu-k8s，K 表示其 `gateway/apps-internal-kong/dev/`。F 表示 `services/fc/`，L 表示 F 下的 `src/lib/app-api/`，T 表示 F 下的 `test/app-api/`。新文件和命令由相应任务创建。
+**历史状态　杭州 dev 固定名单热加与连续性已验证，保留验收缺口，未结项。已授权仅新增同团队 QA C，结果见[验证记录](../../verification/app-api-stage-1b-hangzhou.md)。** 基线 `339b88df0` 与 teamclu-k8s `50f466d2`。以下路径相对 TeamClu 根目录，K8S 表示 teamclu-k8s，K 表示其 `gateway/apps-internal-kong/dev/`。F 表示 `services/fc/`，L 表示 F 下的 `src/lib/app-api/`，T 表示 F 下的 `test/app-api/`。新文件和命令由相应任务创建。
 
 ## Global Constraints
 

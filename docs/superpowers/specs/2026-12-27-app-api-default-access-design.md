@@ -1,6 +1,8 @@
 # Stage 1B 修订 · 内部 API 默认可用，首次授权时自动准备身份
 
-本设计取代[原设计](2026-12-27-app-api-stage-1b.md)中团队和 App 名单、手工开通角色及四个提供方的测试限制。[原验收](../../verification/app-api-stage-1b-hangzhou.md)只证明固定名单热加。以下为待实施设计。
+> Stage 1B 已于 2026-12-27 在杭州 dev 单应用环境[正式结项](../../verification/app-api-default-access-hangzhou.md)。
+
+本设计取代[原设计](2026-12-27-app-api-stage-1b.md)中团队和 App 名单、手工开通角色及四个提供方的测试限制。[原验收](../../verification/app-api-stage-1b-hangzhou.md)只证明固定名单热加。以下为已实施的单环境设计及后续多环境依赖。
 
 ## 产品决策
 
