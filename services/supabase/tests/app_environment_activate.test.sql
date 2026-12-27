@@ -1,6 +1,6 @@
 -- a1_activate
 begin;
-select plan(63);
+select plan(85);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -177,6 +177,69 @@ values(%L,gen_random_uuid(),%L,gen_random_uuid(),gen_random_uuid(),%L,%L,'grant'
  jsonb_build_object('callerAppId',%L::text),'x',clock_timestamp()+interval '1 minute')$q$,:'team',:'b',:'creator',:'actor',:'a'),
  '55000','environment_writes_frozen','API peer cannot authorize frozen caller');
 select lives_ok(format('update amux.apps set name=''independent'' where id=%L',:'b'),'other apps unaffected');
+rollback to changed;
+-- A freeze on A must not roll back an identity revocation on A and B.
+reset role;
+\set grantee '00000000-0000-0000-00a1-000000000011'
+\set grantor '00000000-0000-0000-00a1-000000000012'
+\set recipient '00000000-0000-0000-00a1-000000000013'
+\set giver '00000000-0000-0000-00a1-000000000014'
+\set native '00000000-0000-0000-00a1-000000000015'
+insert into auth.users(id,email,aud,role,instance_id)
+select id,id::text||'@teamclu.test','authenticated','authenticated','00000000-0000-0000-0000-000000000000'
+  from unnest(array[:'recipient',:'giver',:'native']::uuid[]) id;
+insert into amux.actors(id,team_id,actor_type,user_id,display_name) values
+ (:'grantee',:'team','member',:'recipient','recipient'),(:'grantor',:'team','member',:'giver','giver');
+insert into amux.members(id,status) values (:'grantee','active'),(:'grantor','active');
+insert into amux.app_member_access(app_id,member_id,permission_level,granted_by_member_id)
+ values(:'a',:'grantee','read',:'grantor'),(:'b',:'grantee','read',:'grantor');
+insert into amux.app_grants(app_id,principal_user_id,level,granted_by_user_id)
+ values(:'a',:'native','read',:'giver'),(:'b',:'native','read',:'giver');
+insert into amux.app_cron_jobs(app_id,name,schedule_expr,created_by_member_id)
+ values(:'a','job','* * * * *',:'grantor');
+insert into amux.app_env_vars(app_id,key,value,updated_by_member_id) values(:'a','TEST_SETTING','v',:'grantor');
+select amux.freeze_environment_writes(:'a','dev','run1',:'eid',1);
+select amux.app_environment_cutover(:'a') as stopped \gset
+select throws_ok(format('delete from amux.app_member_access where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','direct member revocation is not a cascade');
+select throws_ok(format('update amux.app_member_access set granted_by_member_id=null where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','cannot clear a live grantor');
+select throws_ok(format('update amux.app_member_access set granted_by_member_id=null,permission_level=''admin'' where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','cannot enlarge a legacy grant');
+select throws_ok(format('delete from amux.app_grants where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','direct grant revocation is not a cascade');
+select throws_ok(format('insert into amux.app_grants(app_id,principal_user_id,level) values(%L,%L,''admin'')',:'a',:'creator'),
+ '55000','environment_writes_frozen','new grant denied');
+select throws_ok(format('update amux.app_grants set principal_user_id=%L where app_id=%L and source=''native''',:'creator',:'a'),
+ '55000','environment_writes_frozen','cannot transfer a principal');
+select throws_ok(format('update amux.app_grants set granted_by_user_id=null,level=''admin'' where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','cannot enlarge a native grant');
+select throws_ok(format('update amux.app_grants set granted_by_user_id=null where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','cannot clear a live platform grantor');
+savepoint identities;
+select lives_ok(format('delete from amux.actors where id=%L',:'grantee'),'remove shared grantee');
+select ok(not exists(select from amux.app_member_access where member_id=:'grantee')
+  and not exists(select from amux.app_grants where principal_user_id=:'recipient'),'both apps lose legacy and projected grants');
+rollback to identities;
+select lives_ok(format('delete from auth.users where id=%L',:'recipient'),'delete linked auth identity');
+select ok(not exists(select from amux.app_grants where principal_user_id=:'recipient'),'linked grants revoked for both apps');
+rollback to identities;
+select lives_ok(format('delete from auth.users where id=%L',:'native'),'delete native auth identity');
+select ok(not exists(select from amux.app_grants where principal_user_id=:'native'),'native grants revoked for both apps');
+select lives_ok(format('delete from amux.actors where id=%L',:'grantor'),'remove shared granting actor');
+select is((select count(*) from amux.app_member_access where member_id=:'grantee'
+  and granted_by_member_id is null and permission_level='read'),2::bigint,'clear grantor only on both legacy rows');
+select is((select count(*) from amux.app_grants where principal_user_id=:'recipient'
+  and granted_by_user_id is null and level='read'),2::bigint,'clear matching projected grantors without regranting');
+select ok((select created_by_member_id is null from amux.app_cron_jobs where app_id=:'a')
+  and (select updated_by_member_id is null from amux.app_env_vars where app_id=:'a'),'actor removal cleans operator references');
+rollback to identities;
+select lives_ok(format('delete from auth.users where id=%L',:'giver'),'remove granting user');
+select is((select count(*) from amux.app_grants where principal_user_id in (:'native',:'recipient')
+  and granted_by_user_id is null and level='read'),4::bigint,'preserve native and legacy grants minus deleted identity');
+select ok((select created_by_user_id is null from amux.app_cron_jobs where app_id=:'a')
+  and (select updated_by_user_id is null from amux.app_env_vars where app_id=:'a'),'user deletion cleans operator references');
+select is(amux.app_environment_cutover(:'a'),:'stopped'::jsonb,'identity cleanup never thaws the app');
 rollback to changed;
 select is(amux.revert_app_environment(:'a',:'rev',1,:'active',:'api',:'eid','dev','run1'),2::bigint,'guarded revert');
 select ok(amux.app_environment_audit(:'a') @> '{"generation":2,"cutover":2,"phase":"shadow"}'::jsonb

@@ -36,6 +36,32 @@ end $$;
 revoke all on function amux.freeze_environment_writes(uuid,text,text,uuid,bigint) from public,anon,authenticated;
 grant execute on function amux.freeze_environment_writes(uuid,text,text,uuid,bigint) to service_role;
 
+-- A deleted grantor's FK clears attribution, not access. Rebuilding every
+-- grant of this member (the ordinary P2 projection) would delete and insert
+-- permissions on unrelated, possibly frozen, apps. Update just this mirror.
+create function amux.removed_environment_grantor(previous amux.app_member_access,current_row amux.app_member_access)
+returns boolean language sql volatile set search_path=pg_catalog as $$
+  select previous.granted_by_member_id is not null
+    and current_row.granted_by_member_id is null
+    and to_jsonb(previous)-'granted_by_member_id'=to_jsonb(current_row)-'granted_by_member_id'
+    and not exists(select from amux.actors where id=previous.granted_by_member_id)
+$$;
+revoke all on function amux.removed_environment_grantor(amux.app_member_access,amux.app_member_access)
+  from public,anon,authenticated,service_role;
+
+create or replace function amux.trg_app_member_access_project() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  -- BEFORE already cleared only the matching projected grantor. AFTER
+  -- triggers can be queued until the nested FK action has returned.
+  if tg_op='UPDATE' and amux.removed_environment_grantor(old,new) then return null; end if;
+  if tg_op='UPDATE' and new.member_id is distinct from old.member_id then
+    perform amux.app_project_member_grants(old.member_id);
+  end if;
+  perform amux.app_project_member_grants(new.member_id);
+  return null;
+end $$;
+
 -- Lock the receipt even when still writable. A freeze must drain earlier
 -- management writes. Never wait here while holding a child lock that an
 -- admission or freeze transaction could need. Inspect OLD as well as NEW
@@ -45,6 +71,45 @@ language plpgsql security definer set search_path=pg_catalog as $$
 declare ids uuid[]; stopped boolean;
 begin
   case tg_table_name
+    -- Only nested FK cleanup after a parent actually disappeared. Direct
+    -- grant edits and changes to any other field still take the freeze lock.
+    when 'app_member_access' then
+      if tg_op='DELETE' and pg_trigger_depth()>1 and not exists(select from amux.actors where id=old.member_id)
+        then return old; end if;
+      if tg_op='UPDATE' and pg_trigger_depth()>1 and amux.removed_environment_grantor(old,new) then
+        -- While OLD is visible the nested guard can independently verify
+        -- the deleted actor, even if its auth.users account still exists.
+        update amux.app_grants set granted_by_user_id=null
+          where app_id=old.app_id and legacy_member_id=old.member_id and source='legacy'
+            and granted_by_user_id is not null;
+        return new;
+      end if;
+      ids:=array[old.app_id,new.app_id];
+    when 'app_grants' then
+      if tg_op='DELETE' and pg_trigger_depth()>1 and (
+          (old.principal_user_id is not null and not exists(select from auth.users where id=old.principal_user_id))
+          or (old.principal_org_id is not null and not exists(select from public.orgs where id=old.principal_org_id))
+          or (old.legacy_member_id is not null and not exists(select from amux.actors where id=old.legacy_member_id)))
+        then return old; end if;
+      if tg_op='UPDATE' and pg_trigger_depth()>1 and old.granted_by_user_id is not null
+        and new.granted_by_user_id is null and to_jsonb(old)-'granted_by_user_id'=to_jsonb(new)-'granted_by_user_id'
+        and (not exists(select from auth.users where id=old.granted_by_user_id)
+          or (pg_trigger_depth()>2 and old.source='legacy' and exists(
+            select from amux.app_member_access m where m.app_id=old.app_id and m.member_id=old.legacy_member_id
+              and m.granted_by_member_id is not null
+              and not exists(select from amux.actors where id=m.granted_by_member_id))))
+        then return new; end if;
+      ids:=array[old.app_id,new.app_id];
+    when 'app_env_vars' then
+      if tg_op='UPDATE' and pg_trigger_depth()>1 and (
+          (old.updated_by_member_id is not null and new.updated_by_member_id is null
+            and to_jsonb(old)-'updated_by_member_id'=to_jsonb(new)-'updated_by_member_id'
+            and not exists(select from amux.members where id=old.updated_by_member_id))
+          or (old.updated_by_user_id is not null and new.updated_by_user_id is null
+            and to_jsonb(old)-'updated_by_user_id'=to_jsonb(new)-'updated_by_user_id'
+            and not exists(select from auth.users where id=old.updated_by_user_id)))
+        then return new; end if;
+      ids:=array[old.app_id,new.app_id];
     when 'apps' then ids:=array[old.id,new.id];
     when 'app_environment_bindings','app_environment_deployments' then
       ids:=array(select app_id from amux.app_environments where id in (old.environment_id,new.environment_id));
@@ -71,6 +136,14 @@ begin
         union select caller_app_id from amux.app_api_stage_one_route_callers where route_id in (old.route_id,new.route_id));
     when 'app_api_direct_routes' then ids:=array[old.target_app_id,new.target_app_id];
     when 'app_cron_jobs' then
+      if tg_op='UPDATE' and pg_trigger_depth()>1 and (
+          (old.created_by_member_id is not null and new.created_by_member_id is null
+            and to_jsonb(old)-'created_by_member_id'=to_jsonb(new)-'created_by_member_id'
+            and not exists(select from amux.members where id=old.created_by_member_id))
+          or (old.created_by_user_id is not null and new.created_by_user_id is null
+            and to_jsonb(old)-'created_by_user_id'=to_jsonb(new)-'created_by_user_id'
+            and not exists(select from auth.users where id=old.created_by_user_id)))
+        then return new; end if;
       -- Existing executions still claim the single cursor. Editing a schedule,
       -- owner, payload or enabled flag remains a management write.
       if tg_op='UPDATE' and to_jsonb(old)-array['last_run_at','next_run_at','updated_at']
