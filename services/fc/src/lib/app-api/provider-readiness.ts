@@ -5,6 +5,7 @@ import { infraEnv } from '../app-platform/infra.js';
 import { readFunctionNamingMode, resolveAppFunctionName } from '../apps-function-identity.js';
 import { privateFcTriggerUrl, signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig, type OriginTarget } from '../apps-origin-auth.js';
 import { validateAppOrigin, verifyPrivateDeployment } from '../provisioning/app-runtime-info.js';
+import { refreshTargets } from './kong-registry.js';
 import { DEV_KONG_ADMIN_ORIGIN } from './direct-kong-admin.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
 import { APP_INTERNAL_JWT_ISSUER, APP_INTERNAL_JWT_HEADER, assertUuid, type ServiceRpc } from './runtime-types.js';
@@ -138,7 +139,7 @@ export async function verifyProvider(binding: Candidate, signal: AbortSignal, de
 export function createProviderReadiness(config: StageOneManagementConfig, rpc: ServiceRpc, send: typeof fetch,
   overrides: Partial<Omit<Dependencies, 'send'>> = {}) {
   const { environmentId } = config;
-  if (!config.appAllowlist?.size || !config.teamAllowlist?.size) throw Error('Missing registry scope');
+  if (!config.defaultAccess && (!config.appAllowlist?.size || !config.teamAllowlist?.size)) throw Error('Missing registry scope');
   const appAllowlist = new Set(config.appAllowlist);
   const teamAllowlist = new Set(config.teamAllowlist);
   const deps: Dependencies = {
@@ -151,15 +152,20 @@ export function createProviderReadiness(config: StageOneManagementConfig, rpc: S
   };
   const retry = new Map<string, { at: number; delay: number }>();
   return async function runOnce() {
-    const rows = await rpc('app_api_readiness_candidates', {
-      p_environment_id: environmentId, p_app_allowlist: [...appAllowlist], p_team_allowlist: [...teamAllowlist],
-    });
-    if (!Array.isArray(rows) || rows.length > 4) throw Error('Invalid readiness candidates');
+    const rows = config.defaultAccess
+      ? await rpc('app_api_default_readiness_candidates', { p_environment_id: environmentId })
+      : await rpc('app_api_readiness_candidates', {
+          p_environment_id: environmentId, p_app_allowlist: [...appAllowlist], p_team_allowlist: [...teamAllowlist],
+        });
+    if (!Array.isArray(rows)) throw Error('Invalid readiness candidates');
     const active = new Set<string>();
-    const tasks = rows.map(async (row: Candidate) => {
-      if (!appAllowlist.has(row.appId) || !teamAllowlist.has(row.teamId) ||
+    async function check(row: Candidate) {
+      assertUuid(row.appId);
+      assertUuid(row.teamId);
+      if ((row.environmentId !== undefined && row.environmentId !== environmentId) ||
+          (!config.defaultAccess && (!appAllowlist.has(row.appId) || !teamAllowlist.has(row.teamId))) ||
           !Number.isSafeInteger(row.version) || row.version < 1) throw Error('Invalid readiness scope');
-      const id = [row.appId, row.attemptId, row.guardStatus].join('/');
+      const id = [row.teamId, row.appId, row.attemptId, row.guardStatus].join('/');
       active.add(id);
       const previous = retry.get(id);
       if (previous && previous.at > deps.now()) return;
@@ -174,9 +180,9 @@ export function createProviderReadiness(config: StageOneManagementConfig, rpc: S
         const delay = Math.min(30000, 2 * (previous?.delay ?? 1000));
         retry.set(id, { at: deps.now() + delay, delay });
       } else retry.delete(id);
-    });
-    const results = await Promise.allSettled(tasks);
-    for (const id of retry.keys()) if (!active.has(id)) retry.delete(id);
-    if (results.some(r => r.status === 'rejected')) throw Error('Provider readiness unavailable');
+    }
+    try { await refreshTargets(rows, check); }
+    catch { throw Error('Provider readiness unavailable'); }
+    finally { for (const id of retry.keys()) if (!active.has(id)) retry.delete(id); }
   };
 }

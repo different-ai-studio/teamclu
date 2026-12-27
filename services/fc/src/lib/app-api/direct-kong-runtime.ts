@@ -14,7 +14,7 @@ import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys
 import { readKongInventory } from './kong-snapshot.js';
 import { readStageOneManagementConfig } from './stage-one.js';
 
-// This first rollout admits only the reviewed Hangzhou dev pair and native trigger.
+// This transport is bound to Hangzhou dev. Only static mode uses the legacy pair.
 const environmentId = '84e6a790-f9ff-47e5-926b-a7c977bd0b37';
 const callerAppId = '2599f935-4f70-4090-9a2a-71fa42362699';
 const legacyTarget = '3bfbd199-a447-4f56-888a-b5b838211225';
@@ -47,7 +47,7 @@ export function createOriginRefresh(deps: OriginDependencies, binding?: Registry
 
   return async function refresh(expected?: PublicKeyMetadata[]) {
     if (expected?.length === 0) return;
-    const signal = AbortSignal.timeout(20000);
+    const signal = AbortSignal.timeout(binding ? 12000 : 20000);
     const deployment = await deps.readDeployment(signal);
     if (!deployment && !expected) return;
     if (!deployment || deployment.endpoint !== endpoint || deployment.target.appId !== targetAppId ||
@@ -79,13 +79,37 @@ export function createOriginRefresh(deps: OriginDependencies, binding?: Registry
     signal.throwIfAborted();
     // Pre-open runs under the publication fence after withdrawing old routes.
     // Background refresh additionally requires the exact acknowledged source.
-    if (!expected && !(await deps.canRefresh())) return;
+    if (!expected && !(await Promise.race([deps.canRefresh(), once(signal, 'abort')]))) return;
     signal.throwIfAborted();
+    const issued = performance.now();
     const token = await signOriginToken(config, target, originHost);
-    if (expected && current) await current();
+    if (expected && current) await Promise.race([current(), once(signal, 'abort')]);
     signal.throwIfAborted();
     const result = await post('origin-token', { originHost, token, ...(binding && {attemptId:binding.attemptId}) }, signal);
     if (!isDeepStrictEqual(result, { ok: true })) throw Error('Kong origin upload rejected');
+    return issued;
+  };
+}
+
+// The earliest token drives the whole cohort. Waiting for each target's
+// individual due tick could queue it behind a full round already in progress.
+// 20s + a 2s tick + two 5s registry reads + two 12s waves < the 60s JWT TTL.
+export function createRegistryRenewal(now = () => performance.now()) {
+  const deadlines = new Map<string, number>();
+  return async function renew<T extends Pick<RegistryTarget, 'targetAppId' | 'attemptId'>>(
+    targets: T[], refresh: (target: T) => Promise<number | undefined>,
+  ) {
+    const key = (target: T) => target.targetAppId + '/' + target.attemptId;
+    const active = new Set(targets.map(key));
+    for (const id of deadlines.keys()) if (!active.has(id)) deadlines.delete(id);
+    const due = (target: T) => deadlines.get(key(target)) ?? 0;
+    const ordered = [...targets].sort((a, b) => due(a) - due(b));
+    if (!ordered.length || due(ordered[0]) > now()) return;
+    await refreshTargets(ordered, async target => {
+      const issued = await refresh(target);
+      if (issued !== undefined) deadlines.set(key(target), issued + 20000);
+      else deadlines.delete(key(target));
+    });
   };
 }
 
@@ -154,10 +178,10 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const management = readStageOneManagementConfig(env);
   const allowed = management?.appAllowlist;
-  const dynamic = !!management?.teamAllowlist;
+  const dynamic = management?.defaultAccess || !!management?.teamAllowlist;
   const targetAppId = legacyTarget;
   if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || management?.environmentId !== environmentId ||
-      !allowed?.size || (!dynamic && (allowed.size !== 2 || !allowed.has(callerAppId) || !allowed.has(targetAppId))) ||
+      (!management.defaultAccess && !allowed?.size) || (!dynamic && (allowed?.size !== 2 || !allowed.has(callerAppId) || !allowed.has(targetAppId))) ||
       env.APP_API_DEPLOYMENT_RECEIPT_HANDOFF_PORT !== undefined ||
       env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN) throw Error('Invalid direct Kong configuration');
   const inventory = dynamic ? null : readKongInventory(env, environmentId);
@@ -192,10 +216,12 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
       }
       return makeKongControllerRpc()(name, args);
   };
-  const refresh = createOriginRefresh(shared);
+  const refreshStatic = createOriginRefresh(shared);
+  const refresh = async (keys?: PublicKeyMetadata[]) => { await refreshStatic(keys); };
+  const renew = createRegistryRenewal();
   async function refreshRegistry(keys?:PublicKeyMetadata[], prepared?:Map<string,RegistryTarget>, current?:()=>Promise<void>) {
     const targets = prepared ?? await loadRegistry(management!, null, rpc);
-    await refreshTargets([...targets.values()], async target => {
+    async function refreshTarget(target: RegistryTarget) {
       const expected = keys?.filter(key=>key.appId===target.targetAppId);
       if (expected && expected.length!==1) throw Error('Missing target key');
       const refreshOne = createOriginRefresh({
@@ -208,10 +234,13 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
           p_app_code:target.appCode,p_caller_app_ids:target.callerAppIds,
         }) === true,
       },target,current);
-      await refreshOne(expected);
-    });
+      return refreshOne(expected);
+    }
+    const cohort = [...targets.values()];
+    if (prepared) await refreshTargets(cohort, async target => { await refreshTarget(target); });
+    else await renew(cohort, refreshTarget);
   }
-  if (dynamic) {
+  if (dynamic && !management.disabled) {
     const readiness = createProviderReadiness(management,rpc,shared.send);
     drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
   }
@@ -221,6 +250,6 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
     checkKeys: dynamic ? refreshRegistry : refresh,
   })!;
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
-  drain.schedule(dynamic ? refreshRegistry : refresh, 25000, '[fc] private FC origin refresh unavailable');
+  if (!management.disabled) drain.schedule(dynamic ? refreshRegistry : refresh, dynamic ? 2000 : 25000, '[fc] private FC origin refresh unavailable');
   return drain.stop;
 }

@@ -29,5 +29,47 @@ test('failed target cannot starve independent renewal or report full success',as
     seen.push(id);
   }));
   assert.deepEqual(seen,['b']);
-  await assert.rejects(refreshTargets([1,2,3,4,5],async()=>{throw Error('unexpected');}),/limit/);
+});
+
+test('default registry accepts independent teams and rejects inconsistent ownership across roles', async () => {
+  const other = Array.from({ length: 5 }, (_, i) => {
+    const targetAppId = randomUUID();
+    return { ...row, teamId: randomUUID(), targetAppId, keyId: targetAppId + '-v1',
+      appCode: 'a-0zbwknx9mxd' + (i + 3), fcEndpoint: 'https://demo' + i + '.cn-hangzhou-vpc.fcapp.run',
+      callerAppIds: [randomUUID()], attemptId: randomUUID() };
+  });
+  const read = (rows: unknown[]) => loadRegistry({ environmentId, defaultAccess: true }, 12, async () => rows);
+  assert.equal((await read([row, ...other])).size, 6);
+  await assert.rejects(read([{ ...row, environmentId: randomUUID() }]));
+  for (const id of [caller, targetAppId, 'bad-id']) {
+    await assert.rejects(read([row, { ...other[0], callerAppIds: [id] }]));
+  }
+});
+
+test('eight targets renew with at most four concurrent requests even if the first fails', async () => {
+  let active = 0, peak = 0;
+  const seen: number[] = [];
+  await assert.rejects(refreshTargets([1,2,3,4,5,6,7,8], async id => {
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    seen.push(id);
+    if (id === 1) throw Error();
+  }));
+  assert.equal(peak, 4);
+  assert.deepEqual(seen, [1,2,3,4,5,6,7,8]);
+});
+
+test('over-budget publication emits a capacity alert but renewal can still read the entire registry', async t => {
+  const rows = Array.from({ length: 9 }, (_, i) => {
+    const targetAppId = randomUUID();
+    return { ...row, targetAppId, keyId: targetAppId + '-v1', attemptId: randomUUID(),
+      appCode: 'a-0zbwknx9mxd' + i, fcEndpoint: 'https://demo' + i + '.cn-hangzhou-vpc.fcapp.run' };
+  });
+  const alerts: string[] = [];
+  t.mock.method(console, 'error', (line: string) => alerts.push(line));
+  const read = (generation: number | null) => loadRegistry({ environmentId, defaultAccess: true }, generation, async () => rows);
+  await assert.rejects(read(1), /refresh budget/);
+  assert.match(alerts[0], /refresh budget/);
+  assert.equal((await read(null)).size, rows.length);
 });

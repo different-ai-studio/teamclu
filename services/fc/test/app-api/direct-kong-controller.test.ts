@@ -16,11 +16,16 @@ const config = {
   APP_API_DIRECT_KONG_INVENTORY: '{}',
 };
 
-function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected' | 'failure', source: unknown = { routes: [], callers: [] }, env = config, registry?:unknown) {
+function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected' | 'failure', source: unknown = { routes: [], callers: [] }, env: NodeJS.ProcessEnv = config, registry?:unknown) {
   const calls: string[] = [];
   const finishes: Record<string, unknown>[] = [];
   const id = randomUUID(), lease_token = randomUUID();
   const rpc: ServiceRpc = async (name, args) => {
+    if (name === 'app_api_default_shutdown') {
+      calls.push('shutdown');
+      assert.deepEqual(args, { p_environment_id: environmentId });
+      return mode === 'ok';
+    }
     if(name==='app_api_registry')return registry;
     const operation = name.slice('app_api_stage_one_publisher_'.length);
     calls.push(operation);
@@ -167,6 +172,13 @@ test('registry uses fenced metadata exclusively and never compensates unrelated 
   const source={routes:[{...binding,method:'GET',path:'/internal/api/v1/items',publicKeyPem,keyRevision:1}],
     callers:[{environmentId,teamId,appId:caller,id,credentialRevision:1,username:'app-'+id,secretKind,
       ciphertext:seal(secretKind,'controller-fixture-password',env)}]};
+  const defaults = { ...env, APP_API_STAGE_ONE_APP_ALLOWLIST: undefined, APP_API_KONG_TEAM_ALLOWLIST: undefined };
+  const active = setup('ok', source, defaults, [binding]);
+  await active.controller.runOnce();
+  assert.equal(active.finishes[0].p_success, true);
+  const mixed = setup('ok', { ...source, callers: [{ ...source.callers[0], teamId: randomUUID() }] }, defaults, [binding]);
+  await assert.rejects(mixed.controller.runOnce());
+  assert.ok(!mixed.calls.includes('write'));
   const ok=setup('ok',source,env,[binding]);
   await ok.controller.runOnce();
   assert.equal(ok.finishes[0].p_success,true);
@@ -176,4 +188,16 @@ test('registry uses fenced metadata exclusively and never compensates unrelated 
     assert.equal(bad.calls.includes('write'),false);
     assert.equal(bad.finishes[0].p_success,false);
   }
+});
+
+test('disabled default controller drains before claiming and refuses an unconfirmed drain', async () => {
+  const env = { APP_API_STAGE_ONE_ENABLED: 'false', APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
+    APP_API_DIRECT_KONG_ENABLED: 'true' };
+  const drain = setup('ok', undefined, env, []);
+  await drain.controller.runOnce();
+  assert.deepEqual(drain.calls.slice(0, 2), ['shutdown', 'direct_claim']);
+  assert.deepEqual(drain.finishes[0].p_routes, []);
+  const failed = setup('failure', undefined, env, []);
+  await assert.rejects(failed.controller.runOnce());
+  assert.deepEqual(failed.calls, ['shutdown']);
 });

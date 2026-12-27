@@ -18,18 +18,22 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
   if ((env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false') throw Error('Invalid direct Kong configuration');
   if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const config = readStageOneManagementConfig(env);
-  if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || !config?.appAllowlist?.size) {
+  if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || !config || (!config.defaultAccess && !config.appAllowlist?.size)) {
     throw Error('Invalid direct Kong configuration');
   }
   const { environmentId, appAllowlist } = config;
-  const dynamic = !!config.teamAllowlist;
+  const dynamic = config.defaultAccess || !!config.teamAllowlist;
   const inventory = dynamic ? new Map() : readKongInventory(env, environmentId);
-  if ([...inventory.keys()].some(id => !appAllowlist.has(id))) throw Error('Unlisted Kong target');
+  if ([...inventory.keys()].some(id => !appAllowlist?.has(id))) throw Error('Unlisted Kong target');
   const leaseSeconds = 60;
   const rpc = (operation: string, args: Record<string, unknown>) =>
     deps.rpc('app_api_stage_one_publisher_' + operation, { p_environment_id: environmentId, ...args });
 
   async function runOnce() {
+    if (config.defaultAccess && config.disabled &&
+        await deps.rpc('app_api_default_shutdown', { p_environment_id: environmentId }) !== true) {
+      throw Error('Unconfirmed registry shutdown');
+    }
     const rows = await rpc('direct_claim', { p_lease_seconds: leaseSeconds });
     if (!Array.isArray(rows) || rows.length > 1) throw Error('Invalid claim');
     if (!rows.length) return;
@@ -63,12 +67,15 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     try {
       const source = await rpc('snapshot', lease);
       const registry = dynamic ? await loadRegistry(config, job.generation, deps.rpc) : undefined;
+      if (registry && config.disabled && registry.size) throw Error('Registry shutdown incomplete');
+      const registryRows = registry && assertRegistrySource(source, registry);
       const origins = registry ? new Map([...registry].map(([id,target]) => [id, {
         upstreamOrigin:target.fcEndpoint, gatewayHost:target.gatewayHost, attemptId:target.attemptId,
       }])) : inventory;
-      const { snapshot, signingKeys } = buildKongSnapshot(environmentId, job.generation, source, origins, env, appAllowlist);
-      if (registry) {
-        const rows = assertRegistrySource(source,registry);
+      const { snapshot, signingKeys } = buildKongSnapshot(environmentId, job.generation, source, origins, env,
+        registry ? { registry } : appAllowlist!);
+      if (registry && registryRows) {
+        const rows = registryRows;
         if (rows.length!==snapshot.routes.length || rows.some((row,index)=>{
           const callers=snapshot.routes[index].callerAppIds;
           return !Array.isArray(row.callerAppIds) || row.callerAppIds.length!==callers.length ||
