@@ -10367,6 +10367,171 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/internal-api/documents/validate:
+    post:
+      operationId: validateApiDocument
+      summary: Validate an internal OpenAPI document
+      description: Requires provider prompt or admin access. Checks the submitted document without storing it.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ValidateApiDocument" }
+      responses:
+        "200":
+          description: Validate an internal OpenAPI document.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiDocumentValidation" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/documents:
+    post:
+      operationId: createApiDocument
+      summary: Save a private, immutable OpenAPI draft
+      description: Requires provider prompt or admin access. The platform resolves the gateway from the current deployment. Ambiguous contexts are rejected. Reusing the key with a different payload or submitting a stale version returns 409.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateApiDocument" }
+      responses:
+        "200":
+          description: Save a private, immutable OpenAPI draft.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DocumentVersion" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/documents/{id}/diff:
+    get:
+      operationId: diffApiDocument
+      summary: Preview changes against the published API document
+      description: Requires provider prompt or admin access. Only provider administrators may see affected caller identities. Review compatibility with at least the last published version.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/ApiDocumentId"
+      responses:
+        "200":
+          description: Preview changes against the published API document.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiDocumentDiff" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/documents/{id}/publish:
+    post:
+      operationId: publishApiDocument
+      summary: Publish a reviewed API document to the team
+      description: Requires current provider admin access and explicit team visibility confirmation, including for personal Apps. A stale preview, deployment mismatch or removal of a published operation returns 409. Publication does not deploy the App or change grants.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/ApiDocumentId"
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PublishApiDocument" }
+      responses:
+        "200":
+          description: Publish a reviewed API document to the team.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DocumentVersion" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-catalog:
+    get:
+      operationId: listApiCatalog
+      summary: Search published API operations in the current team
+      description: Requires current team membership on every page. The cursor is bound to the team and filters. Search results convey no permission to invoke an operation.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: query
+          name: appId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: q
+          description: Search by App, operation name or purpose.
+          schema: { type: string, minLength: 1, maxLength: 200 }
+        - in: query
+          name: method
+          schema: { $ref: "#/components/schemas/ApiCatalogMethod" }
+        - in: query
+          name: path
+          schema: { type: string, minLength: 1, maxLength: 512 }
+        - in: query
+          name: cursor
+          schema: { type: string, minLength: 1, maxLength: 1024 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: Search published API operations in the current team.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiCatalogPage" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-catalog/{operationId}:
+    get:
+      operationId: getApiCatalogOperation
+      summary: Read the published contract for one API operation
+      description: Requires current team membership. Use the stable catalog UUID in the path. The textual OpenAPI operationId may change. A current deployment does not verify authorization or reachability.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: path
+          name: operationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Read the published contract for one API operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiCatalogDetail" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/caller:
     post:
       operationId: enrollInternalApiCaller
@@ -13483,6 +13648,21 @@ components:
       schema:
         type: string
   parameters:
+    ApiDocumentId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+    ApiCatalogTeamId:
+      in: path
+      name: teamId
+      required: true
+      schema: { type: string, format: uuid }
+    ApiCatalogIdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
     AppFileKey:
       name: fileKey
       in: path
@@ -13671,6 +13851,172 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    ApiCatalogMethod:
+      type: string
+      enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
+    ApiDocumentContent:
+      type: string
+      minLength: 1
+      maxLength: 1048576
+      description: OpenAPI 3.0 or 3.1 JSON or restricted YAML. At most 1 MiB UTF-8 and 200 operations. Only local references and literal /internal/api/v1/ paths are supported.
+    ApiDocumentDigest:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+      description: Server-generated digest of the submitted contract.
+    ValidateApiDocument:
+      type: object
+      additionalProperties: false
+      required: [content]
+      properties:
+        content: { $ref: "#/components/schemas/ApiDocumentContent" }
+    ApiDocumentValidation:
+      type: object
+      additionalProperties: false
+      required: [digest, operationCount, version]
+      properties:
+        version:
+          type: integer
+          minimum: 0
+          description: Latest provider document version for expectedVersion on draft creation. Zero before the first draft.
+        digest: { $ref: "#/components/schemas/ApiDocumentDigest" }
+        operationCount: { type: integer, minimum: 1, maximum: 200 }
+    CreateApiDocument:
+      type: object
+      additionalProperties: false
+      required: [content, expectedVersion]
+      properties:
+        content: { $ref: "#/components/schemas/ApiDocumentContent" }
+        expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
+        sourceCommit: { type: string, pattern: '^[a-fA-F0-9]{7,64}$' }
+        deploymentId: { type: string, format: uuid }
+    PublishApiDocument:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, digest, confirmTeamVisibility, compatibilityPolicy, migrationNotes]
+      properties:
+        expectedVersion: { type: integer, minimum: 1, maximum: 2147483647 }
+        digest: { $ref: "#/components/schemas/ApiDocumentDigest" }
+        confirmTeamVisibility: { type: boolean, const: true }
+        compatibilityPolicy: { type: string, minLength: 1, maxLength: 2000 }
+        migrationNotes: { type: string, minLength: 1, maxLength: 2000 }
+    DocumentVersion:
+      type: object
+      required: [documentId, version, digest, baseVersion]
+      properties:
+        documentId: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        digest: { $ref: "#/components/schemas/ApiDocumentDigest" }
+        baseVersion:
+          type: integer
+          minimum: 0
+          description: Published baseline used by the draft. Zero before the first publication.
+    OperationRef:
+      type: object
+      required: [id, method, path]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Stable catalog identity, independent of the textual OpenAPI operationId.
+        method: { $ref: "#/components/schemas/ApiCatalogMethod" }
+        path: { type: string, pattern: '^/internal/api/v1/' }
+    ApiDocumentDiff:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/DocumentVersion"
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          items:
+            type: object
+            allOf:
+              - $ref: "#/components/schemas/OperationRef"
+            required: [change, affectedCallerCount]
+            properties:
+              change: { type: string, enum: [added, structural, documentation, unknown, removed, unchanged] }
+              affectedCallerCount: { type: integer, minimum: 0 }
+              callerAppIds:
+                description: Only available to provider administrators.
+                type: array
+                items: { type: string, format: uuid }
+    ApiCatalogPage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/ApiCatalogItem" }
+        nextCursor: { type: [string, "null"] }
+    ApiCatalogItem:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/OperationRef"
+      required: [appId, appName, operationId, summary, tags, version, deploymentState]
+      properties:
+        appId: { type: string, format: uuid }
+        appName: { type: string }
+        operationId: { type: [string, "null"] }
+        summary: { type: [string, "null"] }
+        tags:
+          type: array
+          items: { type: string }
+        version: { type: integer, minimum: 1 }
+        deploymentState: { type: string, enum: [unknown, current, stale] }
+    ApiCatalogDetail:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/ApiCatalogItem"
+      required: [description, parameters, requestBody, responses]
+      properties:
+        description: { type: [string, "null"] }
+        parameters:
+          type: array
+          items: { type: object }
+        requestBody: { type: [object, "null"] }
+        responses:
+          type: object
+          description: Published response schemas and examples, excluding live business data.
+          additionalProperties: { type: object }
+    AccessRequest:
+      description: Reserved for explicit access requests. Publishing creates no request.
+      type: object
+      required: [id, callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId, operations, purpose, version]
+      properties:
+        id: { type: string, format: uuid }
+        callerAppId: { type: string, format: uuid }
+        callerAppEnvironmentId: { type: string, format: uuid }
+        targetAppId: { type: string, format: uuid }
+        targetAppEnvironmentId: { type: string, format: uuid }
+        operations:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/OperationRef" }
+        purpose: { type: string }
+        version: { type: integer, minimum: 1 }
+    GrantStatus:
+      description: Reserved for one caller and target environment pair. Missing probe evidence does not establish reachability.
+      type: object
+      required: [desired, effective, preparationState, preparationErrorCode, appliedGeneration, lastProbeAt]
+      properties:
+        desired: { type: boolean }
+        effective: { type: boolean }
+        preparationState:
+          type: string
+          enum: [waiting_key, waiting_deploy, verifying, publishing, failed, suspended, partial, ready, disabled]
+        preparationErrorCode: { type: [string, "null"] }
+        appliedGeneration: { type: [integer, "null"], minimum: 1 }
+        lastProbeAt: { type: [string, "null"], format: date-time }
+    Diagnostic:
+      description: Reserved for authorized, read-only diagnostics. Contains no credential or business response.
+      type: object
+      required: [operation, status, reason]
+      properties:
+        operation: { $ref: "#/components/schemas/OperationRef" }
+        status: { $ref: "#/components/schemas/GrantStatus" }
+        reason: { type: string, enum: [no_match, credentials_pending, acl_pending, signature_failed, business_error, unknown] }
     EnrollmentView:
       type: object
       additionalProperties: false
