@@ -17,6 +17,7 @@
 //! the bearer may do.
 
 mod access;
+mod api;
 mod checkout;
 mod cloud;
 mod daemon;
@@ -40,6 +41,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 pub use access::{access_level, GateRule, GateSet, ACCESS_LEVELS};
+pub use api::internal_api;
 pub use checkout::{
     bind_workspace_fields, run_seed, workspace_paths_match, write_provision_status, CreateArgs,
     CreateSource, SEED_TIMEOUT,
