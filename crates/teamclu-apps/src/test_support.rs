@@ -96,6 +96,11 @@ impl Cloud for FakeCloud {
             })
     }
 
+    async fn post_keyed(&self, path: &str, body: &Value, key: &str) -> Result<Value, CloudError> {
+        assert!(!key.is_empty());
+        self.send(Method::Post, path, Some(body), None).await
+    }
+
     async fn pause(&self, _duration: Duration) {
         *self.pauses.lock().unwrap() += 1;
     }

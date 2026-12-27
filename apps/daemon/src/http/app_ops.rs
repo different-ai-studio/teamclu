@@ -74,6 +74,28 @@ impl Cloud for DaemonCloud {
         body: Option<&Value>,
         timeout: Option<Duration>,
     ) -> Result<Value, CloudError> {
+        self.request(method, path, body, timeout, None).await
+    }
+
+    async fn post_keyed(&self, path: &str, body: &Value, key: &str) -> Result<Value, CloudError> {
+        self.request(Method::Post, path, Some(body), None, Some(key))
+            .await
+    }
+
+    async fn pause(&self, duration: Duration) {
+        tokio::time::sleep(duration).await;
+    }
+}
+
+impl DaemonCloud {
+    async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Option<Duration>,
+        key: Option<&str>,
+    ) -> Result<Value, CloudError> {
         // One retry after a 401 with a fresh token, as every other daemon
         // cloud call does: the cached token can be revoked before it expires.
         for is_retry in [false, true] {
@@ -94,6 +116,9 @@ impl Cloud for DaemonCloud {
                 .bearer_auth(token)
                 .header("x-request-id", uuid::Uuid::new_v4().simple().to_string())
                 .timeout(timeout.unwrap_or(DEFAULT_CLOUD_TIMEOUT));
+            if let Some(key) = key {
+                request = request.header("Idempotency-Key", key);
+            }
             if let Some(body) = body {
                 request = request.json(body);
             }
@@ -123,10 +148,6 @@ impl Cloud for DaemonCloud {
             });
         }
         unreachable!("app-ops cloud retry loop exhausted")
-    }
-
-    async fn pause(&self, duration: Duration) {
-        tokio::time::sleep(duration).await;
     }
 }
 
@@ -385,7 +406,8 @@ pub struct AppOpsBody {
     pub args: Value,
 }
 
-const READ_ACTIONS: [&str; 26] = [
+const READ_ACTIONS: [&str; 27] = [
+    "api_read",
     "whoami",
     "agent_show",
     "action_ls",
@@ -413,7 +435,8 @@ const READ_ACTIONS: [&str; 26] = [
     "data_tables",
     "data_rows",
 ];
-const WRITE_ACTIONS: [&str; 38] = [
+const WRITE_ACTIONS: [&str; 39] = [
+    "api_write",
     "agent_enable",
     "agent_disable",
     "agent_server_actions",
@@ -790,6 +813,16 @@ async fn run(
         base_url,
         http: state.http_client.clone(),
     };
+    if matches!(action, "api_read" | "api_write") {
+        return teamclu_apps::internal_api(
+            &cloud,
+            &team_id,
+            cloud.backend.actor_id(),
+            &body.args,
+            action == "api_write",
+        )
+        .await;
+    }
     let background_principal = principal.clone();
     let daemon = InProcessDaemon {
         state: state.clone(),

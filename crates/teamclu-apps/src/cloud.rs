@@ -78,6 +78,9 @@ pub trait Cloud: Send + Sync {
         timeout: Option<Duration>,
     ) -> Result<Value, CloudError>;
 
+    /// Catalog writes require a stable key in the header, never the JSON.
+    async fn post_keyed(&self, path: &str, body: &Value, key: &str) -> Result<Value, CloudError>;
+
     /// Wait before polling the Cloud API again. A seam so the flows stay
     /// runtime-agnostic and their tests do not really sleep.
     async fn pause(&self, duration: Duration);

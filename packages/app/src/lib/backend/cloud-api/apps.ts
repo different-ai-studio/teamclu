@@ -1,3 +1,4 @@
+import { createInternalApi } from "./internal-api";
 import type {
   AppsBackend,
   AppCopyTargetsPage,
@@ -45,6 +46,7 @@ const MAX_APP_PAGES = 50;
 
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
+    internalApi: createInternalApi(client),
     async listAppCopyTargets(appId, cursor) {
       const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
       return client.get<AppCopyTargetsPage>(`/v1/apps/${encodeURIComponent(appId)}/copy-targets${suffix}`);
