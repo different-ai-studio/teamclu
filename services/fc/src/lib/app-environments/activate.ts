@@ -1,4 +1,4 @@
-import { digest, digestPattern, fresh, reconcile, type Check, type Proof, type Snapshot } from "./audit.js";
+import { digest, digestPattern, fresh, reconcile, type Check, type Snapshot } from "./audit.js";
 import type { auditRun, Options } from "./audit-run.js";
 import type { Inventory, Receipt, Services } from "./cli.js";
 import { uuid } from "./inventory.js";
@@ -108,6 +108,15 @@ export async function activeEvidence(
   );
 }
 
+async function checked(store: Store, c: Cutover) {
+  try {
+    return (await store.load<string>("checked-" + c.appId)) === digest(c);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    return false;
+  }
+}
+
 export async function activate(
   opts: Options,
   store: Store,
@@ -186,7 +195,7 @@ export async function activate(
       }
       // Even if membership drift prevents further switches, a committed
       // writer must be reconciled first. Do not select one of several rows.
-      let records: Map<string, Proof>;
+      let batch: Awaited<ReturnType<Store["observationBatch"]>>;
       let recovered = false;
       let next: Receipt;
       const observations: string[] = [];
@@ -196,21 +205,30 @@ export async function activate(
           p = approved[id],
           base = original.rows[id];
         const c = await io.cutover(id);
-        if (
+        const owned =
           c?.deployment === opts.deployment &&
           c.runId === opts.runId &&
           c.appId === id &&
           c.initialId === p.initialId &&
           c.phase === "active" &&
           c.generation === 1 &&
-          c.frozen === false
-        )
-          impacted = c;
-        if ((drift || recoveryOnly) && !impacted) continue;
+          c.frozen === false;
+        if ((drift || recoveryOnly) && !owned && !impacted) continue;
+        // A writer awaiting its first successful probe is still at risk.
+        // A checked writer is only implicated by its own contradictory evidence.
+        const previouslyChecked = owned && (await checked(store, c));
+        if (owned && !previouslyChecked) impacted = c;
         ensure(s && (!drift || snapshots.filter((item) => item.appId === id).length === 1));
-        records ??= (await store.observations([...byId.keys()], original.startedAt)).records;
+        batch ??= await store.observationBatch([...byId.keys()], original.startedAt);
+        const proof = batch.records.get(id);
+        if (!proof) {
+          if (impacted) return fail();
+          checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_observations"] });
+          continue;
+        }
         const t = await io.target(id);
-        const row: Snapshot = { ...s, target: t, proof: records.get(id), api: await io.api(id) };
+        const row: Snapshot = { ...s, target: t, proof, api: await io.api(id) };
+        if (owned) impacted = c;
         const result = reconcile(base.fields, row, p.initialId);
         checks.set(id, result);
         ensure(
@@ -264,7 +282,8 @@ export async function activate(
           if (recoveryOnly) {
             recovered = true;
             checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_verify"] });
-          } else if (c.runId === opts.runId) await store.save("checked-" + id, digest(c));
+          } else if (c.runId === opts.runId && !previouslyChecked)
+            await store.save("checked-" + id, digest(c));
         }
         if (orphanDrift)
           checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
@@ -272,6 +291,7 @@ export async function activate(
       }
       if (drift) return finish(1);
       if (recoveryOnly) return finish(recovered ? 2 : 1);
+      if (!batch?.complete) return finish(2);
       switched = undefined;
       if (signal?.aborted || !observations.every(fresh)) return finish(2);
       await store.authorize();

@@ -131,7 +131,9 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
   async function verifyInvalidated() {
     return (await checkpoint("verify")) === null;
   }
-  async function observations(ids: string[], expectedStart?: string) {
+  // A stale or missing row blocks the whole batch. Keep valid observations
+  // available for the independent safety check of each committed writer.
+  async function observationBatch(ids: string[], expectedStart?: string) {
     await validatePaths();
     const data = await read(pin.operationsReadback);
     ensure(data.platform === platform && data.deployment === deployment && data.runId === runId);
@@ -140,16 +142,25 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
       new Date(startedAt).toISOString() === startedAt && (!expectedStart || expectedStart === startedAt),
     );
     const records = new Map<string, Proof>();
+    ensure(Array.isArray(data.records));
+    const seen = new Set<string>();
     for (const row of data.records) {
-      ensure(
-        uuid.test(row.appId) &&
-          !records.has(row.appId) &&
-          fresh(row.observedAt) &&
-          row.observedAt >= startedAt,
-      );
-      records.set(row.appId, row);
+      const id = row?.appId;
+      if (typeof id !== "string" || !uuid.test(id)) continue;
+      if (seen.has(id)) {
+        records.delete(id);
+        continue;
+      }
+      seen.add(id);
+      if (fresh(row.observedAt) && row.observedAt >= startedAt) records.set(id, row);
     }
-    ensure(records.size === ids.length && ids.every((id) => records.has(id)));
+    const complete =
+      data.records.length === ids.length && records.size === ids.length && ids.every((id) => records.has(id));
+    return { startedAt, records, complete };
+  }
+  async function observations(ids: string[], expectedStart?: string) {
+    const { startedAt, records, complete } = await observationBatch(ids, expectedStart);
+    ensure(complete);
     return { startedAt, records };
   }
   async function report(checks: Check[], code: number, orphanCount: number) {
@@ -244,5 +255,15 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
       ensure(typeof evidence === "string" && digestPattern.test(evidence));
     }
   }
-  return { save, load, verifyInvalidated, observations, report, candidate, validatePaths, authorize };
+  return {
+    save,
+    load,
+    verifyInvalidated,
+    observationBatch,
+    observations,
+    report,
+    candidate,
+    validatePaths,
+    authorize,
+  };
 }

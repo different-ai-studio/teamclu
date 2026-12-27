@@ -237,7 +237,21 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
     await refresh();
     assert.equal(await invoke("verify", false), 0);
   }
-  return { out, prepare, invoke, services, targets, state, calls, db, frozen, refresh, qa, ids };
+  return {
+    out,
+    operationsReadback,
+    prepare,
+    invoke,
+    services,
+    targets,
+    state,
+    calls,
+    db,
+    frozen,
+    refresh,
+    qa,
+    ids,
+  };
 }
 test("a1_activate T07 explicit apply, no target selection", () => {
   for (const cmd of ["activate", "resume"]) {
@@ -437,4 +451,43 @@ test("a1_activate crash before durable observation boundary, invalidated verify 
   assert.equal(await f.invoke("resume"), 0);
   assert.deepEqual(f.calls, [a, b]);
   assert.deepEqual(f.frozen, []);
+});
+for (const invalid of ["absent", "expired", "duplicate", "A contradiction"]) {
+  test("a1_activate checked writer and second observation " + invalid, async (t) => {
+    const f = await setup(t);
+    await f.prepare();
+    const controller = new AbortController();
+    const rpc = f.services.activate;
+    f.services.activate = async (req) => {
+      const generation = await rpc(req);
+      controller.abort();
+      return generation;
+    };
+    assert.equal(await f.invoke("activate", true, controller.signal), 2);
+    assert.deepEqual(f.calls, [a]);
+    f.state.refresh = false;
+    await f.refresh();
+    const file = JSON.parse(await readFile(f.operationsReadback, "utf8"));
+    if (invalid === "expired") file.records[1].observedAt = new Date(Date.now() - 301000).toISOString();
+    else if (invalid === "duplicate") file.records.push(file.records[1]);
+    else file.records.pop();
+    if (invalid === "A contradiction") file.records[0].mutations = 1;
+    await writeFile(f.operationsReadback, JSON.stringify(file));
+    assert.equal(await f.invoke("resume"), invalid === "A contradiction" ? 1 : 2);
+    assert.deepEqual(f.calls, [a]);
+    assert.deepEqual(f.frozen, invalid === "A contradiction" ? [a] : []);
+  });
+}
+test("a1_activate unverified writer with no own proof freezes on resume", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  f.state.refresh = false;
+  assert.equal(await f.invoke("activate"), 2);
+  await f.refresh();
+  const file = JSON.parse(await readFile(f.operationsReadback, "utf8"));
+  file.records.shift();
+  await writeFile(f.operationsReadback, JSON.stringify(file));
+  assert.equal(await f.invoke("resume"), 1);
+  assert.deepEqual(f.calls, [a]);
+  assert.deepEqual(f.frozen, [a]);
 });
