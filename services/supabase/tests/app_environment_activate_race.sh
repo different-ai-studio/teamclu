@@ -57,3 +57,33 @@ wait "$owner"
 wait "$waiter"
 cat "$scratch/waiter.log"
 [[ $(grep -c '^ok ' "$scratch/waiter.log") = 7 ]]
+
+# Hold an emergency stop uncommitted. A configuration writer may still see
+# the old bit in its snapshot, but must never commit past that stop.
+PGAPPNAME=a1_freeze_owner db < "$scratch/owner" > "$scratch/stop.log" &
+owner=$!
+exec 3>"$scratch/owner"
+printf '%s\n' "begin; select amux.freeze_environment_writes('$app','dev','race',amux.initial_app_environment('$app'),1); select pg_advisory_xact_lock(16713);" >&3
+await_condition "select exists(select from pg_locks l join pg_stat_activity s using(pid) where s.application_name='a1_freeze_owner' and l.locktype='advisory' and l.objid=16713 and granted)"
+config_write="insert into amux.app_env_vars(app_id,key,value) values('$app','SETTING','v')"
+db 3>&- > "$scratch/config.log" <<SQL
+begin;
+set local statement_timeout='5s';
+select no_plan();
+select throws_ok(\$\$$config_write\$\$,'55P03',null,'pending stop prevents a concurrent config write');
+select * from finish();
+rollback;
+SQL
+echo 'commit;' >&3
+exec 3>&-
+wait "$owner"
+db >> "$scratch/config.log" <<SQL
+begin;
+select no_plan();
+select throws_ok(\$\$$config_write\$\$,'55000','environment_writes_frozen','committed stop blocks config retry');
+select is(amux.app_environment_cutover('$app')->'frozen','true'::jsonb,'stop persisted across connections');
+select * from finish();
+rollback;
+SQL
+cat "$scratch/config.log"
+[[ $(grep -c '^ok ' "$scratch/config.log") = 3 ]]

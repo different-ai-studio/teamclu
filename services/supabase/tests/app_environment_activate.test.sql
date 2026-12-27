@@ -1,6 +1,6 @@
 -- a1_activate
 begin;
-select plan(37);
+select plan(63);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -115,9 +115,73 @@ insert into amux.app_copy_jobs(user_id,source_app_id,source_type,target_team_id,
  values(:'creator',:'a','static_web',:'team',:'org',:'actor','copied','copy','cpy','succeeded');
 select throws_ok(:'revert','55000','cutover_mismatch','even finished Copy prevents recovery');
 rollback to changed;
+reset role;
+insert into amux.app_api_confirmations(team_id,environment_id,app_id,agent_user_id,agent_actor_id,
+ reviewer_user_id,reviewer_actor_id,action,key,payload_hash,input,preview,digest,expires_at,status,decided_at)
+values(:'team',gen_random_uuid(),:'b',gen_random_uuid(),gen_random_uuid(),:'creator',:'actor',
+ 'grant','rejected','x','{}',jsonb_build_object('callerAppId',:'a'::text),'x',clock_timestamp()+interval '1 minute','rejected',clock_timestamp());
+select amux.app_environment_cutover(:'a') as receipt \gset
+select throws_ok(:'revert','55000','cutover_mismatch','completed Stage 2C confirmation prevents revert');
+select ok(amux.app_environment_cutover(:'a')=:'receipt'::jsonb
+  and amux.app_environment_audit(:'a')->>'generation'='1','failed revert preserves generation and receipt');
+rollback to changed;
+
+select format('select amux.freeze_environment_writes(%L,''dev'',''run1'',%L,1)',:'a',:'eid') as freeze \gset
+select ok(not has_function_privilege('authenticated','amux.freeze_environment_writes(uuid,text,text,uuid,bigint)','execute')
+  and not has_function_privilege('anon','amux.freeze_environment_writes(uuid,text,text,uuid,bigint)','execute'),'private freeze');
+select throws_ok(replace(:'freeze','run1','run2'),'55000','cutover_mismatch','wrong freeze run');
+select throws_ok(replace(:'freeze','dev','prod'),'55000','cutover_mismatch','wrong freeze deployment');
+select throws_ok(replace(:'freeze',:'eid',:'b'),'55000','cutover_mismatch','wrong freeze identity');
+select throws_ok(replace(:'freeze',',1)',',2)'),'55000','cutover_mismatch','wrong receipt generation');
+select is(amux.app_environment_cutover(:'a')->'frozen','false'::jsonb,'still writable');
+select lives_ok(:'freeze','freeze even before drift');
+select throws_ok(:'revert','55000','environment_writes_frozen','revert cannot undo freeze');
+rollback to changed;
+
+insert into amux.app_lifecycle_operations(app_id,kind,status) values(:'a','undeploy','pending')
+  returning id as op,generation as op_generation \gset
+select format('select amux.assert_environment_fence(%L,%L,%L,%L)',:'a',:'eid',:'op',:'op_generation') as guard \gset
+select lives_ok(:'guard','admitted worker can check before provider call');
+select amux.freeze_environment_writes(:'a','dev','run1',:'eid',1);
+select throws_ok(:'guard','55000','environment_writes_frozen','previously admitted worker cannot enter provider');
+rollback to changed;
+
+reset role;
+insert into amux.app_cron_jobs(app_id,name,schedule_expr,next_run_at) values(:'a','job','* * * * *',now());
+insert into amux.app_lifecycle_operations(app_id,kind,status) values(:'a','delete','succeeded');
+set local role service_role;
+select amux.app_environment_audit(:'a') as drifted \gset
+select lives_ok(:'freeze','freeze despite operation and source drift');
+select lives_ok(:'freeze','repeat same freeze');
+select is(amux.app_environment_cutover(:'a'),:'receipt'::jsonb||'{"frozen":true}'::jsonb,'frozen keeps original evidence');
+select ok(amux.app_environment_audit(:'a')=:'drifted'::jsonb
+  and amux.read_app_environment_resources(:'a',:'eid')->>'environmentId'=:'eid','readable healthy route');
+select throws_ok(format('update amux.apps set default_work_environment_id=null where id=%L',:'a'),
+ '55000','environment_writes_frozen','no default bypass');
+select throws_ok(format('update amux.app_environment_migrations set phase=''shadow'' where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','no direct phase bypass');
+select throws_ok(format('update amux.app_environment_bindings set generation=3 where environment_id=%L',:'eid'),
+ '55000','environment_writes_frozen','binding protected');
+select throws_ok(format('select amux.begin_app_lifecycle(%L,''undeploy'')',:'a'),
+ '55000','environment_writes_frozen','no new lifecycle');
+reset role;
+select throws_ok(format('insert into amux.app_env_vars(app_id,key,value) values(%L,''SETTING'',''v'')',:'a'),
+ '55000','environment_writes_frozen','configuration protected');
+select throws_ok(format('update amux.app_cron_jobs set enabled=false where app_id=%L',:'a'),
+ '55000','environment_writes_frozen','schedule protected');
+select lives_ok(format('update amux.app_cron_jobs set last_run_at=now(),next_run_at=now()+interval ''1 minute'' where app_id=%L',:'a'),
+ 'existing Cron execution continues');
+select throws_ok(format($q$insert into amux.app_api_confirmations(team_id,environment_id,app_id,agent_user_id,agent_actor_id,
+ reviewer_user_id,reviewer_actor_id,action,key,payload_hash,input,preview,digest,expires_at)
+values(%L,gen_random_uuid(),%L,gen_random_uuid(),gen_random_uuid(),%L,%L,'grant','k','x','{}',
+ jsonb_build_object('callerAppId',%L::text),'x',clock_timestamp()+interval '1 minute')$q$,:'team',:'b',:'creator',:'actor',:'a'),
+ '55000','environment_writes_frozen','API peer cannot authorize frozen caller');
+select lives_ok(format('update amux.apps set name=''independent'' where id=%L',:'b'),'other apps unaffected');
+rollback to changed;
 select is(amux.revert_app_environment(:'a',:'rev',1,:'active',:'api',:'eid','dev','run1'),2::bigint,'guarded revert');
 select ok(amux.app_environment_audit(:'a') @> '{"generation":2,"cutover":2,"phase":"shadow"}'::jsonb
   and amux.app_environment_cutover(:'a')->>'phase'='shadow','revert advances generation');
+select throws_ok(:'freeze','55000','cutover_mismatch','cannot freeze a reverted app');
 select throws_ok(:'revert','55000','cutover_mismatch','no duplicate revert');
 select throws_ok(:'activate','55000','cutover_mismatch','no replay after revert');
 select lives_ok(format('update amux.apps set fc_status=''live'' where id=%L',:'a'),'legacy writer restored');
