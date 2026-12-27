@@ -20,16 +20,24 @@ function matchesHost(remote: string, fullName: string, api: string, env: NodeJS.
   if (!/^(ssh:\/\/git@|https?:\/\/)[\w.:-]+\/[\w./-]+$/.test(normalized) || normalized.includes("/../"))
     return false;
   const url = new URL(normalized);
-  const ssh = url.protocol === "ssh:";
-  const candidates = [api, env.GITEA_PUBLIC_URL, ...(env.APP_INVENTORY_FORGE_ALIASES ?? "").split(",")];
-  return candidates.filter(Boolean).some((value) => {
-    const base = new URL(value.trim());
-    const path = (ssh ? "" : base.pathname.replace(/\/+$/, "")) + "/" + fullName;
-    if (url.hostname !== base.hostname || url.pathname.replace(/\.git$/, "") !== path) return false;
-    if (!ssh) return url.origin === base.origin;
-    if (base.protocol === "ssh:") return url.port === base.port;
-    return !url.port || url.port === "22" || url.port === env.GITEA_SSH_PORT;
-  });
+  const path = url.pathname.replace(/\.git$/, "");
+  // Only the deployment's own service hosts imply an SSH endpoint. A
+  // historical alias authorizes exactly the configured transport and base.
+  const primary = [api, env.GITEA_PUBLIC_URL].filter(Boolean).map((value) => new URL(value.trim()));
+  if (
+    url.protocol === "ssh:" &&
+    path === "/" + fullName &&
+    (!url.port || url.port === "22" || url.port === env.GITEA_SSH_PORT) &&
+    primary.some((base) => url.hostname === base.hostname)
+  )
+    return true;
+  const aliases = (env.APP_INVENTORY_FORGE_ALIASES ?? "").split(",").filter(Boolean);
+  return [...primary, ...aliases.map((value) => new URL(value.trim()))].some(
+    (base) =>
+      url.protocol === base.protocol &&
+      url.host === base.host &&
+      path === base.pathname.replace(/\/+$/, "") + "/" + fullName,
+  );
 }
 
 class ReadFailure extends Error {

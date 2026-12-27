@@ -413,7 +413,7 @@ test("a1_inventory only trusted SSH, HTTPS and aliases can verify hosted repo. R
     GITEA_TOKEN: "test-only",
     GITEA_PUBLIC_URL: "https://git.example.test",
     GITEA_SSH_PORT: "2222",
-    APP_INVENTORY_FORGE_ALIASES: "ssh://mirror.test:2022,https://old.example.test",
+    APP_INVENTORY_FORGE_ALIASES: "ssh://mirror.test:2022/base,https://old.example.test:8443/git",
   };
   const repo = "org/tc-app-" + a;
   const calls: string[] = [];
@@ -434,6 +434,14 @@ test("a1_inventory only trusted SSH, HTTPS and aliases can verify hosted repo. R
     "git@other.test:",
     "https://git.example.test.bad/",
     "ssh://git@git.example.test:3333/",
+    "git@old.example.test:",
+    "ssh://git@old.example.test:2222/",
+    "ssh://git@old.example.test:8443/git/",
+    "https://old.example.test/git/",
+    "https://old.example.test:8443/",
+    "https://mirror.test:2022/base/",
+    "ssh://git@mirror.test:2022/",
+    "ssh://git@mirror.test:22/base/",
   ]) {
     assert.equal((await lookup(host)).state, "unreadable");
   }
@@ -442,8 +450,8 @@ test("a1_inventory only trusted SSH, HTTPS and aliases can verify hosted repo. R
     "git@git.example.test:",
     "ssh://git@git.example.test:2222/",
     "https://git.example.test/",
-    "ssh://git@mirror.test:2022/",
-    "https://old.example.test/",
+    "ssh://git@mirror.test:2022/base/",
+    "https://old.example.test:8443/git/",
   ]) {
     assert.equal((await lookup(host)).state, "verified");
   }
