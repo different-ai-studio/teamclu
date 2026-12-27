@@ -89,6 +89,84 @@ insert into amux.app_api_signing_keys(environment_id,team_id,app_id,key_id,publi
 select is(pg_temp.enroll('provider','import')#>>'{provider,attemptId}',:'attempt','import only the bound receipt');
 \i fixtures/app_api_confirm.sql
 select ok(pg_temp.confirm(:'attempt'),'verified imported provider is ready');
+
+-- Historical Dev P0 regression baseline. The legacy gateway has since retired.
+-- Use synthetic data and the two deployment receipts above, then roll back
+-- before testing the mixed active/disabled case below.
+savepoint p0;
+insert into amux.app_api_environments(name) values('p0-secondary') returning id p0_gateway \gset
+select id p0_secondary from amux.app_api_ensure_caller(:'p0_gateway',:'a','p0-secondary',gen_random_uuid()::text) \gset
+select id p0_primary from amux.app_api_ensure_caller(:'env',:'b','p0-primary',gen_random_uuid()::text) \gset
+insert into amux.app_api_enrollments(environment_id,team_id,app_id,role,state) values
+ (:'p0_gateway',:'team',:'a','caller','suspended'),(:'env',:'team',:'b','caller','suspended');
+insert into amux.app_api_stage_one_routes(id,environment_id,team_id,target_app_id,method,path,enabled,version,desired_generation,created_by,updated_by)
+ values(gen_random_uuid(),:'env',:'team',:'b','GET','/internal/api/v1/items',false,1,1,:'admin',:'admin'),
+       (gen_random_uuid(),:'env',:'team',:'a','GET','/internal/api/v1/stats',false,1,1,:'admin',:'admin'),
+       (gen_random_uuid(),:'p0_gateway',:'team',:'b','GET','/internal/api/v1/items',false,1,1,:'admin',:'admin');
+insert into amux.app_api_stage_one_route_callers(route_id,team_id,caller_app_id)
+ select id,team_id,case when target_app_id=:'b' then :'a'::uuid else :'b'::uuid end from amux.app_api_stage_one_routes;
+select generation p0_generation from amux.app_api_enqueue(:'env',:'b','p0-disabled') \gset
+select generation p0_secondary_generation from amux.app_api_enqueue(:'p0_gateway',:'b','p0-disabled') \gset
+create temp table p0_pub as
+ select p.* from amux.app_api_environments e cross join lateral amux.app_api_stage_one_publisher_direct_claim(e.id,60) p;
+select ok(count(*)=2 and bool_and(amux.app_api_stage_one_publisher_snapshot(environment_id,id,generation,lease_token) is not null),
+ 'P0 snapshots both gateways') from p0_pub;
+select ok(bool_and(amux.app_api_stage_one_publisher_prepare(environment_id,id,generation,lease_token,repeat('e',64))),
+ 'P0 prepares both gateways') from p0_pub;
+select ok(bool_and(amux.app_api_stage_one_publisher_direct_finish(environment_id,id,generation,lease_token,true,
+ repeat('e',64),null,'[]')), 'P0 acknowledges no active routes') from p0_pub;
+
+-- Snapshot only legacy fields. Compare with ok() so failures never print material.
+create temp view p0_inventory as select
+ array(select to_jsonb(c)-'app_environment_id' from amux.app_api_callers c order by id) callers,
+ array(select row(app_id,kind,sha256(convert_to(ciphertext,'UTF8')))::text
+       from amux.app_secrets where starts_with(kind,'app_api_caller:') order by app_id,kind) fingerprints,
+ array(select row(environment_id,app_id,key_id,revision,sha256(convert_to(public_key_pem,'UTF8')))::text
+       from amux.app_api_signing_keys order by environment_id,app_id) signing,
+ array(select to_jsonb(n)-'app_environment_id' from amux.app_api_enrollments n order by reservation_id) enrollments,
+ array(select to_jsonb(r)-'target_app_environment_id' from amux.app_api_stage_one_routes r order by id) routes,
+ array(select row(route_id,caller_app_id)::text from amux.app_api_stage_one_route_callers order by route_id,caller_app_id) members,
+ array(select to_jsonb(d)-'app_environment_id' from amux.app_api_stage_one_deploy_receipts d order by attempt_id) receipts,
+ array(select row(id,environment_id,generation,state)::text from amux.app_api_jobs order by id) jobs,
+ (select count(*) from amux.app_api_key_jobs) key_jobs;
+create temp table p0_before as select * from p0_inventory;
+select ok((select cardinality(callers)=3 and cardinality(fingerprints)=3 and cardinality(signing)=1
+ and cardinality(receipts)=2 and cardinality(jobs)>=2 and key_jobs=0 from p0_before)
+ and (select count(*)=3 and bool_and(not enabled) from amux.app_api_stage_one_routes)
+ and (select count(*)=2 and count(distinct environment_id)=2 from amux.app_api_callers where app_id=:'a')
+ and exists(select from amux.app_api_callers where app_id=:'b' and environment_id=:'env'),
+ 'P0 starts with three credentials across two apps and two gateways, three disabled routes and deployed history');
+insert into amux.app_environments(app_id,name) values(:'a','initial'),(:'b','initial');
+insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
+ select app_id,id,'shadow',amux.app_environment_source_revision(app_id) from amux.app_environments;
+set local role service_role;
+select amux.stage_api_environment_edges(array[:'a'::uuid,:'b']);
+reset role;
+select ok(i=b,'P0 preserves legacy inventory on first stage') from p0_inventory i cross join p0_before b;
+set local role service_role;
+select amux.stage_api_environment_edges(array[:'b'::uuid,:'a']);
+reset role;
+select ok((select count(*)=3 from amux.app_api_callers c join amux.app_environments e
+ on e.id=c.app_environment_id and e.app_id=c.app_id)
+ and (select count(*)=4 from amux.app_api_enrollments n join amux.app_environments e
+ on e.id=n.app_environment_id and e.app_id=n.app_id)
+ and (select count(*)=2 from amux.app_api_stage_one_deploy_receipts d join amux.app_environments e
+ on e.id=d.app_environment_id and e.app_id=d.app_id)
+ and exists(select from amux.app_api_signing_keys k join amux.app_environments e
+ on e.id=k.app_environment_id and e.app_id=k.app_id),
+ 'P0 binds both gateways, signing identity and deployment receipts to each app’s initial environment');
+select ok((select count(*)=3 from amux.app_api_stage_one_routes r
+ join amux.app_api_stage_one_route_callers c on c.route_id=r.id
+ join amux.app_environments x on x.id=c.caller_app_environment_id and x.app_id=c.caller_app_id
+ join amux.app_environments y on y.id=r.target_app_environment_id and y.app_id=r.target_app_id
+ where c.provider_app_environment_id=y.id and not r.enabled),
+ 'P0 binds both ends without enabling any route');
+select ok(i.callers=b.callers and i.fingerprints=b.fingerprints and i.signing=b.signing and i.enrollments=b.enrollments,
+ 'P0 preserves caller IDs, gateway associations and key fingerprints') from p0_inventory i cross join p0_before b;
+select ok(i.routes=b.routes and i.members=b.members and i.receipts=b.receipts and i.jobs=b.jobs and i.key_jobs=b.key_jobs,
+ 'P0 preserves disabled routes, members, receipts and jobs on replay') from p0_inventory i cross join p0_before b;
+rollback to p0;
+
 select amux.app_api_registry_put_route(:'admin',:'env',:'b',gen_random_uuid(),0,
  jsonb_build_object('method','GET','path','/internal/api/v1/items','callerAppIds',jsonb_build_array(:'a'),'enabled',true),
  'grant',null,:'teams')->>'state';
