@@ -1,0 +1,125 @@
+-- a1_activate
+begin;
+select plan(37);
+\set org '00000000-0000-0000-00a1-000000000001'
+\set team '00000000-0000-0000-00a1-000000000002'
+\set creator '00000000-0000-0000-00a1-000000000003'
+\set actor '00000000-0000-0000-00a1-000000000004'
+\set a '00000000-0000-0000-00a1-000000000005'
+\set b '00000000-0000-0000-00a1-000000000006'
+insert into public.orgs(id,name) values (:'org','Identity');
+insert into auth.users(id,email,aud,role,instance_id)
+values (:'creator','a1@teamclu.test','authenticated','authenticated','00000000-0000-0000-0000-000000000000');
+insert into amux.teams(id,slug,name,oid) values (:'team','a1-identity','A1',:'org');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name)
+values (:'actor',:'team','member',:'creator','A1');
+insert into amux.members(id,status) values (:'actor','active');
+insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,visibility) values
+(:'a',:'team',:'actor','A','a1-a','static_web',:'org','personal'),
+(:'b',:'team',:'actor','B','a1-b','static_web',:'org','personal');
+update amux.apps set provision_status='ready',fc_status='deploy_error' where id in (:'a',:'b');
+select $plan$
+{
+  "disposition":"ready","group":"G3","branch":"master","warnings":["update_failed","not_rebuildable"],
+  "current":{"auth":"platform","variablesRevision":"draft"},
+  "historical":{"id":"receipt-1","revision":{"kind":"git","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "config":{"auth":"none","variablesRevision":null},"recovery":"retained_instance"},
+  "servingId":"receipt-1","attemptId":"receipt-2","attemptResult":"failed",
+  "resources":[{"kind":"function","id":"fn-1","account":"old","region":"cn"},
+    {"kind":"storage","id":"shared","account":"old","region":"cn","prefix":"apps/a/"}]
+}$plan$::jsonb as p \gset
+select amux.stage_app_environment(:'a',amux.app_environment_source_revision(:'a'),:'p') as eid \gset
+-- End race fixture
+select amux.app_environment_source_revision(:'a') as rev,
+  amux.app_environment_audit(:'a')->>'targetRevision' as target,
+  amux.app_environment_api_evidence(:'a')->>'revision' as api \gset
+select format('select amux.activate_app_environment(%L,%L,0,%L,%L,%L,''dev'',''run1'')',
+  :'a',:'rev',:'target',:'api',:'eid') as activate \gset
+select ok(not has_function_privilege('authenticated','amux.activate_app_environment(uuid,text,bigint,text,text,uuid,text,text)','execute')
+  and not has_function_privilege('anon','amux.revert_app_environment(uuid,text,bigint,text,text,uuid,text,text)','execute')
+  and not has_function_privilege('authenticated','amux.app_environment_cutover(uuid)','execute'),'private cutover RPCs');
+select ok(not has_table_privilege('service_role','amux.app_environment_cutovers','update,insert,delete'),'no receipt forgery');
+select is(amux.app_environment_cutover(:'a'),null::jsonb,'no prior result');
+select throws_ok(replace(:'activate',:'api',repeat('0',64)),'P0001','api_revision_changed','stale API proof');
+select throws_ok(replace(:'activate',:'eid',:'b'),'55000','cutover_mismatch','wrong initial ID');
+select throws_ok(replace(:'activate',',0,',',1,'),'55000','cutover_mismatch','wrong generation');
+select throws_ok(replace(:'activate',quote_literal(:'rev'),'null'),'55000','cutover_mismatch','null revision');
+savepoint drift;
+update amux.members set status='disabled' where id=:'actor';
+select throws_ok(:'activate','55000','cutover_mismatch','membership drift');
+rollback to drift;
+update amux.app_environment_bindings set subpath='changed' where environment_id=:'eid' and purpose='storage';
+select throws_ok(:'activate','55000','cutover_mismatch','target drift');
+rollback to drift;
+update amux.apps set deploy_token='late' where id=:'a';
+select throws_ok(:'activate','55000','cutover_busy','unreleased legacy token');
+rollback to drift;
+insert into amux.app_api_confirmations(team_id,environment_id,app_id,agent_user_id,agent_actor_id,
+ reviewer_user_id,reviewer_actor_id,action,key,payload_hash,input,preview,digest,expires_at)
+values(:'team',gen_random_uuid(),:'b',gen_random_uuid(),gen_random_uuid(),:'creator',:'actor',
+ 'grant','k','x','{}',jsonb_build_object('callerAppId',:'a'::text),'x',clock_timestamp()+interval '1 minute');
+select throws_ok(:'activate','55000','cutover_busy','caller approval held by another app');
+update amux.app_api_confirmations set preview=jsonb_build_object('targetAppId',:'a'::text) where app_id=:'b';
+select throws_ok(:'activate','55000','cutover_busy','provider approval held by another app');
+update amux.app_api_confirmations set expires_at=now()-interval '1 minute' where app_id=:'b';
+select amux.stage_app_environment(:'a',amux.app_environment_source_revision(:'a'),:'p');
+select is(amux.activate_app_environment(:'a',amux.app_environment_source_revision(:'a'),0,
+  amux.app_environment_audit(:'a')->>'targetRevision',amux.app_environment_api_evidence(:'a')->>'revision',
+  :'eid','dev','run_expired'),1::bigint,'expired approval no longer blocks fresh verification');
+rollback to drift;
+create function pg_temp.interrupt_activation() returns trigger language plpgsql as $$
+begin raise exception 'interrupted'; end $$;
+create trigger interruption after insert on amux.app_environment_cutovers for each row execute function pg_temp.interrupt_activation();
+select throws_ok(:'activate','P0001','interrupted','interrupted before commit');
+select is(amux.app_environment_audit(:'a')->>'targetRevision',:'target','no partial switch');
+rollback to drift;
+set local role service_role;
+select is(amux.activate_app_environment(:'a',:'rev',0,:'target',:'api',:'eid','dev','run1'),1::bigint,'activate');
+select amux.app_environment_audit(:'a')->>'targetRevision' as active \gset
+select ok(amux.app_environment_cutover(:'a') @> jsonb_build_object('phase','active','runId','run1','deployment','dev',
+  'generation',1,'initialId',:'eid'::uuid,'appId',:'a'::uuid,'sourceRevision',:'rev'::text,'targetRevision',:'target'::text,
+  'resultRevision',:'active'::text,'apiRevision',:'api'::text),'lost response recovered from durable receipt');
+select is(amux.app_environment_source_revision(:'a'),:'rev','old projection intact');
+select ok(amux.app_environment_audit(:'a') @> '{"generation":1,"cutover":1,"bindingRevision":0,"phase":"active",
+ "servingId":"receipt-1","attemptId":"receipt-2","configValid":true}'::jsonb,'keeps old instance and failed attempt');
+select throws_ok(:'activate','55000','cutover_mismatch','never replay activation');
+select throws_ok(format('update amux.apps set fc_status=''live'' where id=%L',:'a'),'55000','stale_environment_operation','late legacy callback rejected');
+select format('select amux.revert_app_environment(%L,%L,1,%L,%L,%L,''dev'',''run1'')',
+  :'a',:'rev',:'active',:'api',:'eid') as revert \gset
+select throws_ok(replace(:'revert','run1','run2'),'55000','cutover_mismatch','different run');
+select throws_ok(replace(:'revert','dev','prod'),'55000','cutover_mismatch','different deployment');
+savepoint changed;
+update amux.apps set multi_environment_enabled_at=clock_timestamp() where id=:'a';
+select throws_ok(:'revert','55000','cutover_mismatch','multi enabled');
+select throws_ok(format('update amux.apps set multi_environment_enabled_at=null where id=%L',:'a'),'55000','multi_environment_irreversible','cannot erase compatibility history');
+rollback to changed;
+select amux.insert_app_environment(:'a','second',null) as extra \gset
+delete from amux.app_environments where id=:'extra';
+select throws_ok(:'revert','55000','cutover_mismatch','removing second environment never restores eligibility');
+rollback to changed;
+select amux.record_environment_recovery(:'a',:'eid',(select current_deployment_id from amux.app_environments where id=:'eid'),
+  1,'retained_instance',repeat('a',64));
+select amux.reserve_environment_deploy(:'a',:'eid',null,'new',gen_random_uuid(),'deploy_error');
+select throws_ok(:'revert','55000','cutover_busy','deployment in progress');
+select ok(amux.cancel_app_deploy_preflight(:'a','new'),'deployment cancelled');
+select throws_ok(:'revert','55000','cutover_mismatch','cancelled deployment still invalidates revert');
+rollback to changed;
+update amux.apps set name='changed' where id=:'a';
+select throws_ok(:'revert','55000','cutover_mismatch','projection drift outside original inventory');
+rollback to changed;
+insert into amux.app_lifecycle_operations(app_id,kind,status) values(:'a','delete','succeeded');
+select throws_ok(:'revert','55000','cutover_mismatch','completed new operation');
+rollback to changed;
+reset role;
+insert into amux.app_copy_jobs(user_id,source_app_id,source_type,target_team_id,target_org_id,target_actor_id,target_slug,name,idempotency_key,status)
+ values(:'creator',:'a','static_web',:'team',:'org',:'actor','copied','copy','cpy','succeeded');
+select throws_ok(:'revert','55000','cutover_mismatch','even finished Copy prevents recovery');
+rollback to changed;
+select is(amux.revert_app_environment(:'a',:'rev',1,:'active',:'api',:'eid','dev','run1'),2::bigint,'guarded revert');
+select ok(amux.app_environment_audit(:'a') @> '{"generation":2,"cutover":2,"phase":"shadow"}'::jsonb
+  and amux.app_environment_cutover(:'a')->>'phase'='shadow','revert advances generation');
+select throws_ok(:'revert','55000','cutover_mismatch','no duplicate revert');
+select throws_ok(:'activate','55000','cutover_mismatch','no replay after revert');
+select lives_ok(format('update amux.apps set fc_status=''live'' where id=%L',:'a'),'legacy writer restored');
+select * from finish();
+rollback;
