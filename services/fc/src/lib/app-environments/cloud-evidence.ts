@@ -1,7 +1,7 @@
 import postgres from "postgres";
 import { infraEnv, infraProfileNames, normalizeInfraProfile } from "../app-platform/infra.js";
 import { resolveAppPlatform, type InventoryDriver, type InventoryPin } from "../app-platform/index.js";
-import { appRoleName, workbenchReaderRole, appSchemaName, orgDatabaseName, pgEndpoints } from "../provisioning/pg-name.js";
+import { pgNames, pgEndpoints } from "../provisioning/pg-name.js";
 import { withDatabaseName } from "../provisioning/app-postgres.js";
 import type { Resource } from "./classify.js";
 import type { Source, Receipt } from "./evidence.js";
@@ -34,7 +34,7 @@ export async function scanOrphans(pins: Pins, known: ReadonlySet<string>): Promi
         if (seen.has(key)) continue;
         seen.add(key);
 
-        for (const root of ["apps/", "app-files/"]) {
+        for (const root of ["apps/", "app-files/", "env-files/", "env-deployments/"]) {
           for (const row of await p.driver.versions(bucket, root)) {
             const id = namespace(account, region, bucket, row.prefix);
             if (known.has(id)) continue;
@@ -78,9 +78,11 @@ export async function readCatalog(s: Source, p: Placement): Promise<Resource[]> 
       onnotice: () => {},
       connection: { default_transaction_read_only: true, statement_timeout: 15000 },
     });
-  const db = orgDatabaseName(s.orgId),
-    schema = appSchemaName(s.slug, s.appId);
-  const roles = [appRoleName(s.appId), workbenchReaderRole(s.appId)];
+  const { database: db, schema, role, reader } = pgNames(
+    { orgId: s.orgId, appId: s.appId, slug: s.slug },
+    s.functionNamingMode === "environment_code" ? s.environmentId : undefined,
+  );
+  const roles = [role, reader];
   verify(!new URL(url).searchParams.has("host"));
   const admin = open(url);
   const resources: Resource[] = [];

@@ -1,6 +1,6 @@
 # A1 存量应用影子登记与复核
 
-仅供受控运维进程使用。先核对 Stage 2B 联合基线与 A1 到 20261227141100 的迁移账本、服务提交、运行身份和授权部署。旧 worker 继续服务。这里的 shadow 不接管写入，也不证明可回滚。不要在开发机上加载线上凭据做演练。
+仅供受控运维进程使用。先核对 Stage 2C 联合基线与 A1 到 20261227141210 的迁移账本、服务提交、运行身份和授权部署。旧 worker 继续服务。这里的 shadow 不接管写入，也不证明可回滚。不要在开发机上加载线上凭据做演练。
 
 ## 独立输入
 
@@ -114,10 +114,39 @@ node --import tsx src/lib/app-environments/cli.ts shadow --deployment dev --run-
 node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-id dev-001 --out /private/a1/reports
 ```
 
-- 只有 shadow --apply 写入业务库。inventory 与 shadow 预检通过只说明可以准备候选。verify 比较原始字段摘要、重新采集的全量物理证据、实际迁移表、双默认值、绑定、配置、版本、授权及独立读回。任一缺失不得据此放行。历史变量水位无法与已保存的旧修订唯一对应时保守报差异，需另行查证。
+- shadow --apply 写入候选，后续 activate 和 resume 也会写库。inventory 与 shadow 预检通过只说明可以准备候选。verify 比较原始字段摘要、重新采集的全量物理证据、实际迁移表、双默认值、绑定、配置、版本、授权及独立读回。任一缺失不得据此放行。历史变量水位无法与已保存的旧修订唯一对应时保守报差异，需另行查证。
 - 退出 0 表示该步骤全量 PASS 或 PASS_WITH_WARNINGS。退出 2 表示 BLOCKED、SKIPPED 或 UNPROCESSED。退出 1 表示探测异常、目标或证据无效、清单或数据差异。失败后停止，检查文件权限、运行身份、证据和受控日志。SIGINT 或 SIGTERM 在步骤边界停止。已提交的候选按固定初始映射重读，原 run ID 重试。禁止手改检查点、删除映射、重放外部写入或自动覆盖旧基线。
 - 报告使用按部署生成的 ID 摘要及固定分类。私有目录中的 inventory 为不可覆盖的原始字段摘要，candidate 文件记录逐应用映射，shadow 与 verify 保存最近成功的整批回执。再次写入 shadow 会使旧验收失效，失败或中断的 verify 不保留此前成功。验收进程通过 auditRun(options, process.env).load("inventory") 和 load("verify") 读取受保护数据。Receipt 包含完整 appId、initialId、code、sourceRevision、targetRevision、apiRevision、generation、phase 和三个时间戳。切换前仍须按原清单重新采集，在锁内比对 sourceRevision、amux.app_environment_audit 返回的 targetRevision 和完整关联修订。严禁将报告或旧回执单独作为放行依据。
 
 ## 历史版本首次替换
 
 以上命令不会签发恢复证明。切换后由独立复核服务核验原账号、地域、应用、环境、实际部署 UUID 和代次，关联真实部署回执、内容摘要及成功恢复演练或已验证的旧实例切回记录。核对独立签发者、时效及当前仍在服的同一部署后，仅受控服务角色可调用 amux.record_environment_recovery(p_app,p_environment,p_deployment,p_generation,p_kind,p_evidence_hash)。p_deployment 取当前部署行主键。p_kind 仅在可重建且已验证时用 verified，独立证明可切回但不能重建时用 retained_instance。最后一项为经验证证明原件的 SHA256 小写十六进制。不得采用用户自报、函数存在、候选检查点或人工勾选代替。缺证、代次变化或未决操作均保持禁止替换。
+
+## 全量切换
+
+先完成 Gate 1，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。保持独立采集进程连续刷新两份读回。各主机时钟必须同步，观测时间取实际探测起点，不能取文件写入时间。
+
+```sh
+node --import tsx src/lib/app-environments/cli.ts activate --deployment dev --run-id dev-001 --out /private/a1/reports --apply
+node --import tsx src/lib/app-environments/cli.ts resume --deployment dev --run-id dev-001 --out /private/a1/reports --apply
+node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-id dev-001 --out /private/a1/reports
+```
+
+- 正常只执行 activate 和最后的 verify。中断后才执行 resume。每轮全量检查，按完整 UUID 顺序最多切一个应用。accepted 文件保存该次切换前的验收，committed 记录读到数据库提交回执的时间，checked 记录切换后复核成功的回执摘要。两项观测必须严格晚于提交回执、验收及首次读到已提交状态的时间。数据库和文件都必须保存。应答丢失先读回执和现场，同一动作已提交就不再调用。运行中的应用仍沿用原地址。
+- 退出 2 时，refresh_post_commit 要求重新实测入口、权限、任务、业务操作和网关，再用相同参数 resume。首次读回执前进程崩溃时，第一次 resume 会先建立观测时间边界。refresh_verify 表示候选验收超过五分钟，刷新两项读回并重新 verify 后 resume。cutover_busy 等待写操作结束，再核对源修订。禁止并行启动相同 run 的进程。全量复采成本随应用数增加，窗口不足时分次续跑，禁止漏项。
+- 应用新增、删除、归属变化、孤立对象变化或源漂移均停止。先独立调查，未接管时只废弃未激活候选。使用新的 run ID 和全量清单重走所有步骤，沿用同一受控检查点目录、发布身份和密钥。既有 active 应用须从新清单开始就已激活，原 run 的 accepted、committed、checked、原始字段摘要及数据库回执全部匹配才计入，禁止重复切换。若漂移发生在切换后复核前，缺原验收、现场已变化或无法证明连续性，必须暂停切换、人工对账并制定前滚迁移，禁止补写成功文件。
+- 切换后现场矛盾时，工具停止并调用 freeze_environment_writes 冻结该次接管的管理写入，回读 frozen=true 才报告 writes_frozen。freeze_unconfirmed、进程崩溃、观测链路中断或无法辨认回执时，操作员须立即在管理入口停写，查 app_environment_cutover 和 app_environment_audit 并由 DBA 核实冻结范围。保留健康访问，记录最后阶段和写入方。没有自动解冻或回滚。旧投影、源、授权、代次完全一致且无新操作、审批或多环境历史时，DBA 可单独评估 revert_app_environment。取回执的 appId、sourceRevision、generation、resultRevision、apiRevision、initialId、deployment、runId 顺序传参。回退后须验证 shadow 和代次 2，禁止重置代次重跑。冻结后需受控人工前滚，禁止恢复整库或回滚业务版本。
+
+## 新建与增量
+
+全量接管并复核后再由部署负责人开启新创建模式。刷新全量清单，任何新增都使用新 run 重新核对，旧窗口产生的应用按同一流程切换。新模式应用在 operationsReadback 对应记录增加 native 对象，包含 initialId、code、sourceRevision、targetRevision、businessOperation。由独立 QA 核对创建或 Copy 的真实业务记录、初始映射、e- 地址实测和资源归属，businessOperation 取该证据 SHA256 小写十六进制，同一运行保持不变。严禁将非预期写入排除在 mutations 外。必须同时满足 environment_code、creation-v1、单一活动初始环境、双默认值、独立入口与网关实测。仍要完成全量影子和复核步骤，新模式应用不会再次切换。无法核实则阻断。
+
+## Prod 签核
+
+独立 QA 在 Dev 全量通过、增量结清、T01–T10 与 M1/M2 逐项留证且 Cloud API、DBA、QA、内部 API 负责人确认后签发。Prod 必须独立部署、独立运行身份、独立清单和运行 ID，沿用相同候选 commit 和 buildDigest。仅用获准的无副作用请求。按 Dev 同一顺序全量执行，不允许指定应用或灰度。
+
+由发布系统在首次 inventory 前为 prod pin 增加 devPlatform（真实 Dev HTTPS 平台地址）、qaPublicKey（可信 Ed25519 SPKI 公钥 PEM）和 devAcceptance（独立 0600 文件的绝对路径）。签名私钥始终由独立 QA 控制。文件包含 body 和 signature，签名为对 UTF-8 的 JSON.stringify(body) 做 Ed25519 签名后的 Base64，保持字段顺序。body 必填字段如下。
+
+- deployment 固定 dev，platform 等于 devPlatform，runId 取 Dev 验收运行 ID。prodPlatform、prodRunId 分别绑定目标平台和运行。commit、buildDigest 与部署固定值完全一致。
+- verdict 固定 PASS，issuedAt 为 UTC ISO 毫秒，签发后 24 小时内有效。total 和 passed 为相等的正整数，含已解释警告。inventoryDigest 取 Dev 最终全量清单 SHA256。tests 为 T01 至 T10 十个键，每个值为该通过用例的证据 SHA256，均用小写十六进制。保留原始输入、期望、实际值与签核记录以备独立复核。签核过期后由 QA 重新核验、原子替换文件。
+- 工具验证签名和绑定，不生成验收结论。只有最终 verify 的全量 PASS 与 PASS_WITH_WARNINGS 之和等于最新清单数、无未处理项和非预期差异，且实际兼容性测试通过，才可关闭 A1。

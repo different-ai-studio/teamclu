@@ -40,7 +40,9 @@ export type Source = Cursor &
     slug?: string;
     appCode?: string;
     codeDomain?: boolean;
-    functionNamingMode?: "legacy" | "app_code";
+    functionNamingMode?: "legacy" | "app_code" | "environment_code";
+    environmentId?: string;
+    environmentCode?: string;
     endpoint?: string;
     fcFunctionName?: string;
     customDomain?: string;
@@ -106,6 +108,18 @@ function adapters(deployment: Deployment): Adapters {
     async platform(id) {
       const { data, error } = await client.rpc("app_environment_inventory", { p_app_id: id });
       if (error || !data) throw Error("inventory_source_unavailable");
+      if (data.functionNamingMode === "environment_code") {
+        const target = await client.rpc("app_environment_audit", { p_app_id: id });
+        if (
+          target.error ||
+          target.data?.appId !== id ||
+          target.data.mode !== "environment_code" ||
+          !uuid.test(target.data.initialId) ||
+          target.data.revision !== "creation-v1"
+        )
+          throw Error();
+        return { ...data, environmentId: target.data.initialId, environmentCode: target.data.code };
+      }
       return data;
     },
     placement: (s) => placement(pins, s.profile),

@@ -11,7 +11,7 @@ import { fcEndpoint, getFcClient } from "./fc.js";
 import { getAppsS3Client, type AppsOssProfile } from "./oss.js";
 import { getSlsClient } from "./sls.js";
 import { resolveAppFunctionName, appManagedOriginHost } from "../../apps-function-identity.js";
-import { appPublicUrl } from "../../apps-public-host.js";
+import { appCurrentPublicUrl } from "../../apps-public-host.js";
 import { appFilesPrefix, appStorageBucket } from "../../provisioning/app-files.js";
 import type { Resource, Snapshot } from "../../app-environments/classify.js";
 import type { Receipt } from "../../app-environments/evidence.js";
@@ -127,9 +127,11 @@ async function bucketReader(p: Placement, Bucket: string, client = getAppsS3Clie
 async function readStorage(s: Source, p: Placement): Promise<Resource[]> {
   const { account, region } = p;
   const files = appStorageBucket({ oss_bucket: s.bucket }, p.profile);
+  const native = s.functionNamingMode === "environment_code";
+  if (native) verify(uuid.test(s.environmentId));
   const paths = [
-    ["storage", files, appFilesPrefix(s.appId)],
-    ["artifact", p.bucket, "apps/" + s.appId + "/"],
+    ["storage", files, native ? "env-files/" + s.environmentId + "/" : appFilesPrefix(s.appId)],
+    ["artifact", p.bucket, native ? "env-deployments/" + s.environmentId + "/" : "apps/" + s.appId + "/"],
   ] as const;
   return Promise.all(
     paths.map(async ([kind, id, prefix]) => {
@@ -248,7 +250,7 @@ async function readCloud(s: Source, p: Placement, receipt?: Receipt) {
   const fc = await readCompute(s, p, receipt);
   const { account, region } = p;
   const resources = [...fc.resources];
-  const url = appPublicUrl(s.slug, s.appId, p.profile.env, s.codeDomain ? s.appCode : null);
+  const url = appCurrentPublicUrl({ ...s, id: s.appId, slug: s.slug, usesAppCodeDomain: s.codeDomain }, p.profile.env);
   if (url)
     resources.push({ account, region, kind: "domain", id: new URL(url).hostname, version: "platform" });
   if (s.customDomain) {

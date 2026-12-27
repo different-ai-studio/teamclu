@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { activate, activeEvidence, CutoverBusy, type SwitchServices } from "./activate.js";
 import { buildApiReader } from "./api.js";
 import {
   check,
@@ -19,7 +20,7 @@ import { buildReader } from "./evidence.js";
 import { collectAll, uuid, type InventorySnapshot } from "./inventory.js";
 import { stage } from "./shadow.js";
 
-export type Services = {
+export type Services = Partial<SwitchServices> & {
   inventory(): ReturnType<typeof collectAll>;
   api: ReturnType<typeof buildApiReader>;
   target(appId: string): Promise<Target>;
@@ -32,6 +33,37 @@ export function services(deployment: Options["deployment"]): Services {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   }).schema("amux");
   return {
+    async cutover(id) {
+      const { data, error } = await client.rpc("app_environment_cutover", { p_app_id: id });
+      if (error) throw Error();
+      return data;
+    },
+    async activate(req) {
+      const { data, error } = await client.rpc("activate_app_environment", {
+        p_app_id: req.appId,
+        p_revision: req.sourceRevision,
+        p_generation: req.generation,
+        p_target_revision: req.targetRevision,
+        p_api_revision: req.apiRevision,
+        p_initial_id: req.initialId,
+        p_deployment: req.deployment,
+        p_run_id: req.runId,
+      });
+      if (error?.code === "55P03" || (error?.code === "55000" && error.message === "cutover_busy"))
+        throw new CutoverBusy();
+      if (error) throw Error();
+      return data;
+    },
+    async freeze(req) {
+      const { error } = await client.rpc("freeze_environment_writes", {
+        p_app_id: req.appId,
+        p_deployment: req.deployment,
+        p_run_id: req.runId,
+        p_initial_id: req.initialId,
+        p_generation: req.generation,
+      });
+      if (error) throw Error();
+    },
     inventory: () => collectAll(buildReader(deployment)),
     api: buildApiReader(deployment, undefined, "audit"),
     async target(appId) {
@@ -62,12 +94,16 @@ export function options(args: string[]): Options {
   const { deployment, out, apply } = values,
     runId = values["run-id"];
   if (
-    (command !== "inventory" && command !== "shadow" && command !== "verify") ||
+    (command !== "inventory" &&
+      command !== "shadow" &&
+      command !== "verify" &&
+      command !== "activate" &&
+      command !== "resume") ||
     (deployment !== "dev" && deployment !== "prod") ||
     !runId ||
     !/^[A-Za-z0-9_-]{1,80}$/.test(runId) ||
     !out ||
-    (apply && command !== "shadow") ||
+    (command !== "shadow" && !!apply !== (command === "activate" || command === "resume")) ||
     tokens.length !== Object.keys(values).length
   )
     throw Error();
@@ -77,7 +113,7 @@ export function options(args: string[]): Options {
 export type Inventory = {
   startedAt: string;
   orphans: string;
-  rows: Record<string, { fields: Baseline; sourceRevision: string; initialId: string }>;
+  rows: Record<string, { fields: Baseline; sourceRevision: string; initialId: string; active?: boolean }>;
 };
 export type Receipt = {
   appId: string;
@@ -101,6 +137,8 @@ export async function execute(
   signal?: AbortSignal,
 ) {
   const { command, apply, deployment } = opts;
+  if (command === "activate" || command === "resume")
+    return activate(opts, store, io ?? services(deployment), signal);
   const inventory = command === "inventory",
     verify = command === "verify";
   const checks = new Map<string, Check>();
@@ -163,6 +201,20 @@ export async function execute(
       const old = original?.rows[current],
         p = prior?.[current];
       const result = reconcile(old?.fields, row, verify ? p?.initialId : undefined, verify);
+      if (t.phase === "active" && t.mode !== "environment_code") {
+        if (
+          !(await activeEvidence(
+            opts,
+            store,
+            row,
+            await io.cutover(current),
+            inventory || old?.active === true,
+          ))
+        ) {
+          checks.set(current, check(row, "BLOCKED", "refresh_post_commit"));
+          return finish(2);
+        }
+      }
       if (
         s.deployment !== deployment ||
         (old?.initialId && old.initialId !== t.initialId) ||
@@ -171,7 +223,11 @@ export async function execute(
         (verify &&
           (!p ||
             p.code !== t.code ||
-            (t.phase === "shadow" && t.targetRevision !== p.targetRevision) ||
+            (t.phase === "shadow" && (p.phase !== "shadow" || t.targetRevision !== p.targetRevision)) ||
+            (p.phase === "active" &&
+              (t.phase !== "active" ||
+                p.targetRevision !== t.targetRevision ||
+                p.generation !== t.generation)) ||
             ("revision" in row.api && row.api.revision !== p.apiRevision) ||
             row.proof.observedAt < p.observedAt))
       ) {
@@ -191,6 +247,7 @@ export async function execute(
         fields: fingerprint(row),
         sourceRevision: s.sourceRevision,
         initialId: t.initialId,
+        active: t.phase === "active",
       };
     }
     if (![...checks.values()].every(success)) return finish(2);

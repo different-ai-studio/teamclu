@@ -108,7 +108,20 @@ export type Target = {
   deployments: object[];
   targetRevision: string;
 };
-export type Proof = { entry: string; access: string; tasks: string; observedAt: string; mutations: number };
+export type Proof = {
+  native?: {
+    initialId: string;
+    code: string;
+    sourceRevision: string;
+    targetRevision: string;
+    businessOperation: string;
+  };
+  entry: string;
+  access: string;
+  tasks: string;
+  observedAt: string;
+  mutations: number;
+};
 export type Snapshot = InventorySnapshot & { target: Target; api: ApiResult; proof: Proof };
 export type Check = {
   appId: string;
@@ -181,6 +194,7 @@ export function fingerprint(s: Snapshot) {
     vars: s.audit?.vars,
     history: s.audit?.history,
     entry: s.proof?.entry,
+    ...(s.target?.mode === "environment_code" ? { native: s.proof?.native } : {}),
     permissions: s.proof?.access,
     tasks: s.proof?.tasks,
     edges: api && [api.appIds, api.gateways, api.edges],
@@ -317,7 +331,7 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
     !t ||
     !digestPattern.test(t.targetRevision) ||
     t.appId !== s.appId ||
-    !["legacy", "app_code"].includes(t.mode)
+    !["legacy", "app_code", "environment_code"].includes(t.mode)
   )
     return check(s, "FAILED", "invalid_target");
   if (s.audit?.failures?.length) return check(s, "FAILED", "probe_failed");
@@ -354,7 +368,32 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
   const decision = classify(s);
   if (decision.disposition !== "ready") return check(s, "BLOCKED", "source_unready");
   const changes = before ? discrepancies(fingerprint(s), before) : [];
-  if (initialId !== undefined) changes.push(...targetChanges(s, initialId));
+  if (t.mode === "environment_code") {
+    const n = p.native;
+    if (
+      !n ||
+      typeof n.businessOperation !== "string" ||
+      !digestPattern.test(n.businessOperation) ||
+      !uuid.test(n.initialId) ||
+      n.initialId !== t.initialId ||
+      n.code !== t.code ||
+      !/^e-[0-9a-hjkmnp-tv-z]{12}$/.test(t.code) ||
+      n.sourceRevision !== s.sourceRevision ||
+      n.targetRevision !== t.targetRevision ||
+      (initialId !== undefined && initialId !== t.initialId) ||
+      t.count !== 1 ||
+      t.multi !== false ||
+      t.revision !== "creation-v1" ||
+      t.phase !== "active" ||
+      t.lifecycle !== "active" ||
+      t.defaultId !== t.initialId ||
+      t.workId !== t.initialId ||
+      t.cutover !== 0 ||
+      !Number.isSafeInteger(t.generation) ||
+      t.generation < 0
+    )
+      return check(s, "FAILED", "native_unverified");
+  } else if (initialId !== undefined) changes.push(...targetChanges(s, initialId));
   if (changes.length) return check(s, "FAILED", "drift", changes);
   if (requireStaged && (api.state !== "ready" || !fresh(api.observedAt) || !api.staged))
     return check(s, "BLOCKED", "api_unstaged");
