@@ -33,12 +33,16 @@ export function finalizeRequestHash(input: unknown): string {
 }
 
 export function environmentCommit(f: Fence, token: string, attempt: string, revision: string, requestHash: string) {
+  type Proof = ReturnType<typeof import("./resources.js").functionBinding>;
+  let functionBinding: Proof | undefined;
   function args(deployment?: unknown, gateway?: unknown) {
     return { p_op: f.operationId, p_generation: f.generation, p_result: {
+      ...(functionBinding && deployment ? { functionBinding } : {}),
       token, attempt, revision, requestHash, status: deployment ? "succeeded" : "failed", deployment, gateway,
     }};
   }
   return {
+    bindFunction(proof: Proof) { functionBinding = proof; },
     finish: (db: Client, deployment?: unknown) => lifecycleRpc(db, "finalize_environment_deploy", args(deployment)),
     // Preserve Stage 2A's receipt reconciliation and its separate gateway ID.
     receiptClient(db: Client) {

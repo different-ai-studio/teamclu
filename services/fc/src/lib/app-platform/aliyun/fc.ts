@@ -159,6 +159,7 @@ export interface FcOpsConfig {
   logs?: () => { project: string; logstore: string } | undefined;
 }
 export interface EnsureFunctionArgs {
+  expectedFunction?: { id: string | null; account: string; region: string };
   ossObjectName: string;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
@@ -862,7 +863,19 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       const tagEnvironment = cfg.tagEnvironment;
       const signal = args.verifyDeployment ? args.verificationSignal : undefined;
-      if (!await functionExists(functionName, signal)) {
+      const exists = await functionExists(functionName, signal);
+      const expected = args.expectedFunction;
+      if (expected) {
+        if (exists !== !!expected.id) throw new ApiError(409, "function_binding_conflict", "FC ownership changed");
+        if (exists) {
+          const body = (await getFunctionForVerification(client, functionName, signal))?.body;
+          if (body?.functionId !== expected.id || body.functionName !== functionName ||
+              body.functionArn !== "acs:fc:" + expected.region + ":" + expected.account + ":functions/" + functionName) {
+            throw new ApiError(409, "function_binding_conflict", "FC ownership changed");
+          }
+        }
+      }
+      if (!exists) {
         const archiveLocation = await codeLocation(args, signal);
         const body = new $fc.CreateFunctionInput({
           environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
@@ -1120,4 +1133,13 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }
     },
   };
+}
+
+/** Managed A1 environments require an account-addressable FC endpoint. */
+export function appComputeAccount(region: string, env: NodeJS.ProcessEnv): string | null {
+  const host = fcEndpoint(region, env).replace(/^https:\/\//, "");
+  const account = host.split(".")[0];
+  if (!/^\d+$/.test(account) || (env.ALIYUN_ACCOUNT_ID && env.ALIYUN_ACCOUNT_ID.trim() !== account)) return null;
+  return [account + "." + region + ".fc.aliyuncs.com", account + "." + region + "-internal.fc.aliyuncs.com"]
+    .includes(host) ? account : null;
 }

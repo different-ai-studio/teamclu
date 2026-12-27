@@ -4,9 +4,12 @@ import { assertFence, operationFence, environmentCommit } from "../../src/lib/ap
 import { reclaimStaleDeploy } from "../../src/lib/provisioning/app-deploy-reclaim.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { preflightAppDeploy } from "../../src/lib/provisioning/app-deploy-preflight.js";
-import { appOssObjectName, finalizeDeploy } from "../../src/lib/provisioning/app-deploy.js";
+import { appOssObjectName, finalizeDeploy, startDeploy } from "../../src/lib/provisioning/app-deploy.js";
 import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 
+process.env.ALIYUN_ACCOUNT_ID = "123";
+process.env.APPS_REGION = "cn-hangzhou";
+delete process.env.APPS_FC_ENDPOINT;
 const stale = { appId: "a", environmentId: "e", operationId: "o", generation: 1 };
 
 test("a1_fence stale owner stops before external work", async () => {
@@ -43,7 +46,7 @@ function fixture(failure?: string, container = false) {
   const token = preflightAppDeploy(appId, revision, declaration, null,
     { region: "cn-hangzhou", capabilities: [], catalogComplete: true }).token;
   const state: any = {
-    apps: [{ id: appId, app_code: "a-k7m2q9vx4n8p", name: "Managed", slug: "managed",
+    apps: [{ id: appId, org_id: "00000000-0000-4000-8000-000000000005", function_naming_mode: "legacy", app_code: "a-k7m2q9vx4n8p", name: "Managed", slug: "managed",
       team_id: "team-1", created_by_actor_id: "actor-app-1", type: "static_web", runtime: "node",
       fc_function_name: "managed", provision_status: "ready", fc_status: "awaiting_build",
       deploy_token: token, deploy_attempt_id: attempt, auth_mode: "none", start_spec: null,
@@ -59,6 +62,11 @@ function fixture(failure?: string, container = false) {
   const results: string[] = [];
   const operations: string[] = [];
   db.rpc = async (name, args) => {
+    if (name === "read_app_environment_resources") {
+      const { id, org_id, slug, app_code, function_naming_mode, fc_function_name } = state.apps[0];
+      return { data: { app: { id, org_id, slug, app_code, function_naming_mode, fc_function_name, infra_profile: null },
+        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: null, bindings: [] }, error: null };
+    }
     if (name === "cancel_app_deploy_preflight") {
       operations.push(name);
       return { data: args.p_token === token, error: null };
@@ -82,6 +90,7 @@ function fixture(failure?: string, container = false) {
       assert.equal(args.p_op, id);
       assert.equal(args.p_generation, 3);
       assert.equal(args.p_result.attempt, attempt);
+      if (args.p_result.status === "succeeded") assert.equal(args.p_result.functionBinding.id, "fn1");
       results.push(args.p_result.status);
       hash = args.p_result.requestHash;
       Object.assign(state.apps[0], args.p_result.deployment);
@@ -93,9 +102,9 @@ function fixture(failure?: string, container = false) {
   };
   let effects = 0;
   let consumed: string | undefined;
-  const repo = appsRepo(db, { startDeploy: async (input: any) => ({
-    fcFunctionName: "managed", fcRegion: "cn-hangzhou", ossObjectName: appOssObjectName(appId, input.archiveAttemptId),
-  }), finalizeDeploy: async (input: any) => {
+  const repo = appsRepo(db, { readAppFunction: async (name: string) => ({
+    functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
+  }), startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
     effects++;
     consumed = input.ossObjectName;
     if (["domain", "readiness", "timeout", "verified", "before"].includes(failure)) {
@@ -105,7 +114,11 @@ function fixture(failure?: string, container = false) {
           return ORIGIN_CONFIG;
         },
         fcOps: {
-          async ensureFunction() { operations.push("write"); },
+          async ensureFunction(name, args) {
+            assert.equal(name, state.apps[0].fc_function_name);
+            assert.deepEqual(args.expectedFunction, { id: null, account: "123", region: "cn-hangzhou" });
+            operations.push("write");
+          },
           async waitUntilReady(_name, options) {
             assert.equal(options?.requireReportedState, true);
             if (failure === "readiness") throw new Error("unavailable");
@@ -113,6 +126,9 @@ function fixture(failure?: string, container = false) {
           },
           async ensureHttpTrigger() { return { internetUrlDisabled: true }; },
           async ensureCustomDomain(_name, domain) {
+            if (state.apps[0].function_naming_mode === "environment_code") {
+              assert.equal(domain, "e-k7m2q9vx4n8p." + ORIGIN_CONFIG.routeDomain);
+            }
             operations.push("domain");
             if (failure === "domain") throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
             return "http://" + domain;
@@ -256,3 +272,16 @@ for (const container of [false, true]) {
     assert.ok(!f.calls.some(c => c.op === "update"));
   });
 }
+
+test("a1_resources active first deploy carries the same FC name from upload to verified origin", async () => {
+  for (const [mode, name] of [["legacy", "original_fn"], ["app_code", "a-k7m2q9vx4n8p"], ["environment_code", "e-k7m2q9vx4n8p"]]) {
+    const f = fixture("verified");
+    Object.assign(f.state.apps[0], { function_naming_mode: mode, fc_status: null,
+      fc_function_name: mode === "legacy" ? name : null });
+    await f.start();
+    assert.equal(f.state.apps[0].fc_function_name, name);
+    await f.finalize();
+    assert.deepEqual(f.operations, ["deploy", "write", "domain"]);
+    assert.deepEqual(f.results, ["succeeded"]);
+  }
+});

@@ -98,6 +98,7 @@ import {
   parseAppDataSql,
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
+import { resourceTarget, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
 import { environmentUnavailable, resolveTarget, type Target } from "../../app-environments/resolve.js";
 import type { AppDataSqlRepository, AppEnvironmentRepository, AppEnvironmentSummary } from "../../repository-contract.js";
 import {
@@ -201,7 +202,7 @@ function validateAllocatedAppIdentity(row: any, forCleanup = false): void {
   const target = appFunctionTargetFromRow(row);
   resolveAppFunctionName({ ...target, fcFunctionName: row.fc_function_name, legacyFallback: "uuid" });
   // An initial deploy_error may precede allocation; cleanup cannot use that exception.
-  if (target.functionNamingMode === "app_code" && !row.fc_function_name
+  if (target.functionNamingMode !== "legacy" && !row.fc_function_name
       && ((row.fc_status && row.fc_status !== "not_deployed" && (forCleanup || row.fc_status !== "deploy_error")) || row.fc_endpoint || row.env_deployed_at || row.start_spec)) {
     throw new ApiError(409, "invalid_app_function_identity", "invalid app function identity");
   }
@@ -745,6 +746,32 @@ export function makeAppsRepo(host: any) {
     const target = resolveTarget({ ...input, phase: mapping ? mapping.phase : "legacy",
       initialId: mapping ? mapping.initial_environment_id : null });
     return { target, summary };
+  }
+
+  // The RLS visibility and operation-specific permission gates must precede this lookup.
+  async function hydrateResources(app: any, target: Target, deploymentId: string | null = null) {
+    if (target.mode === "legacy") {
+      if (app.function_naming_mode === "environment_code") environmentUnavailable();
+      return undefined;
+    }
+    const admin = await serviceRoleClient("verify initial app resource bindings");
+    const resources = await resourceTarget(target, deploymentId, admin, process.env, app);
+    app.environment_code = resources.environmentCode;
+    return resources;
+  }
+
+  async function verifyLogDestination(resources: ResourceTarget | undefined, app: any) {
+    if (!resources) return;
+    const log = resources.bindings.find(b => b.purpose === "log");
+    const dest = platformFor(app).appLogDestination;
+    if (!app.fc_function_name || !log || !dest || log.external_id !== dest.project + "/" + dest.logstore) {
+      environmentUnavailable();
+    }
+    if (resources.functionId) {
+      const current = functionBinding(resources, await readAppFunction(resources.functionName, resources.region, resources.infraProfile)
+        .catch(() => environmentUnavailable()));
+      if (current.log && current.log !== log.external_id) environmentUnavailable();
+    }
   }
 
   const repository = {
@@ -1432,9 +1459,15 @@ export function makeAppsRepo(host: any) {
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
       }
+      // Migrated null profiles belong to the original default account even
+      // when no function has been deployed. Only new A1 apps use org placement.
+      if (environment.mode === "active" && existing.function_naming_mode === "environment_code") {
+        await placeFirstDeploy(existing);
+      }
+      await hydrateResources(existing, environment);
       const target = appFunctionTargetFromRow(existing);
       validateAllocatedAppIdentity(existing);
-      await placeFirstDeploy(existing);
+      if (environment.mode === "legacy") await placeFirstDeploy(existing);
       appDeploymentOriginHost(target, existing.fc_endpoint, envFor(existing));
       if (existing.provision_status !== "ready") throw new ApiError(409, "app_not_ready", "app must be seeded before deploy");
       assertLifecycleAvailable(existing.fc_status);
@@ -1551,7 +1584,9 @@ export function makeAppsRepo(host: any) {
       if (existing.provision_status !== "ready") {
         throw new ApiError(409, "app_not_ready", "app must be seeded (provision_status=ready) before deploy");
       }
-      assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
+      const resources = await hydrateResources(existing, environment, isContainerKind(declaredBuildKind) ? null : existing.deploy_attempt_id);
+      assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code,
+          functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
       const progress = checkDeployInProgress({
         fc_status: existing.fc_status,
         deploy_started_at: existing.deploy_started_at,
@@ -1589,9 +1624,11 @@ export function makeAppsRepo(host: any) {
           if (error || !data) throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive attempt could not be reserved");
         }
         const fence = operationFence(lifecycle, environment.environmentId);
+        if (resources && fence?.generation !== resources.generation) environmentUnavailable();
         if (fence) await assertFence(fence, lifecycleAdmin);
         const r = await cloud.startDeploy({
           ...appFunctionTargetFromRow(existing),
+          ...(resources ? { resources } : {}),
           appId,
           region: existing.fc_region || appsRegion(envFor(existing)),
           fcFunctionName: existing.fc_function_name,
@@ -1602,6 +1639,7 @@ export function makeAppsRepo(host: any) {
           // already deployed keeps the name stored on its row.
           slug: existing.slug,
         });
+        if (resources && (r.fcFunctionName !== resources.functionName || r.fcRegion !== resources.region)) environmentUnavailable();
         if (archiveAttemptId && r.ossObjectName !== appOssObjectName(appId, archiveAttemptId)) {
           throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive upload did not match the reserved attempt");
         }
@@ -1692,7 +1730,9 @@ export function makeAppsRepo(host: any) {
           }
           throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
         }
-        assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
+        const resources = await hydrateResources(existing, environment, isContainerKind(declaration.build.kind) ? null : existing.deploy_attempt_id);
+        assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code,
+          functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
         if (!existing.fc_function_name) throw new ApiError(409, "not_deploying", "app has no function; call deploy first");
         if (!isLegalFcTransition(existing.fc_status, "deploying")) {
           throw new ApiError(409, "invalid_deploy_state", `cannot finalize from fc_status ${existing.fc_status}`);
@@ -1722,6 +1762,7 @@ export function makeAppsRepo(host: any) {
         if (!lifecycle || lifecycle.kind !== "deploy" || lifecycle.token !== deployToken) throw new ApiError(409, "lifecycle_conflict", "this deploy no longer owns the app lifecycle");
         const fence = operationFence(lifecycle, environment.environmentId);
         if (fence) await assertFence(fence, lifecycleAdmin);
+        if (resources && fence?.generation !== resources.generation) environmentUnavailable();
         const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash);
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.
@@ -1816,6 +1857,7 @@ export function makeAppsRepo(host: any) {
           const providerInput = {
             ...(fence ? { requireConfirmedDeployment: true } : {}),
             ...appFunctionTargetFromRow(existing),
+            ...(resources ? { resources } : {}),
             appId,
             slug: existing.slug,
             orgId,
@@ -1840,6 +1882,11 @@ export function makeAppsRepo(host: any) {
           providerInvoked = true;
           const r = await cloud.finalizeDeploy(providerInput);
           if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
+          if (resources && commit) {
+            const proof = functionBinding(resources, await readAppFunction(resources.functionName, resources.region, resources.infraProfile));
+            if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
+            commit.bindFunction(proof);
+          }
           const deployment = {
             fc_status: "live",
             uses_app_code_domain: usesAppCodeDomain,
@@ -2144,7 +2191,8 @@ export function makeAppsRepo(host: any) {
 
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const resources = await hydrateResources(app, target);
 
       validateAllocatedAppIdentity(app);
       appDeploymentOriginHost(appFunctionTargetFromRow(app), app.fc_endpoint, envFor(app));
@@ -2154,9 +2202,11 @@ export function makeAppsRepo(host: any) {
       const completedUninstall = app.undeploy_operation?.status === "succeeded"
         && Number.isFinite(cleanupAt) && (!Number.isFinite(deployedAt) || cleanupAt >= deployedAt)
         && ["uninstalled", "awaiting_build", "building", "deploying", "deploy_error"].includes(app.fc_status);
-      const offline = ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status);
+      const offline = ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status) ||
+        (!!resources && !resources.currentDeploymentId && completedUninstall);
       // A failed later deploy may leave the last successful snapshot intact.
-      const deployed = app.fc_status === "live" || !!app.env_deployed_at || !!app.start_spec || !!app.fc_endpoint;
+      const deployed = resources ? !!resources.currentDeploymentId || (offline && !!app.env_deployed_at)
+        : app.fc_status === "live" || !!app.env_deployed_at || !!app.start_spec || !!app.fc_endpoint;
       const catalog = await readRuntimeCatalog(region, language);
       const sourceStatus: any = { ...catalog.sourceStatus,
         provider: { checkedAt: null, observedAt: null, complete: !deployed || offline, stale: false,
@@ -2181,13 +2231,16 @@ export function makeAppsRepo(host: any) {
           // Retained successful configuration is history, not an active provider read.
         } else if (app.fc_function_name) {
           try {
-            const provider = projectFunction(await readAppFunction(app.fc_function_name, region, app.infra_profile));
+            const raw = await readAppFunction(app.fc_function_name, region, app.infra_profile);
+            if (resources) functionBinding(resources, raw);
+            const provider = projectFunction(raw);
             currentDeployment.provider = provider;
             currentDeployment.driftFields = driftFields(app.start_spec, provider, region, app.runtime);
             currentDeployment.drift = currentDeployment.driftFields.length > 0;
             sourceStatus.provider.complete = true;
             sourceStatus.provider.observedAt = sourceStatus.provider.checkedAt;
           } catch (e) {
+            if (resources && e instanceof ApiError) throw e;
             sourceStatus.provider.error = providerErrorCode(e);
             sourceStatus.provider.errors = [sourceStatus.provider.error];
             if (completedUninstall && sourceStatus.provider.error === "function_missing") {
@@ -2234,18 +2287,20 @@ export function makeAppsRepo(host: any) {
       if (permission.level === "read") {
         throw new ApiError(403, "app_fc_forbidden", "reading FC telemetry requires write access to this app");
       }
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const resources = await hydrateResources(app, target);
 
       const query = parseAppFcQuery(rawQuery);
-      if (!app.fc_status || app.fc_status === "not_deployed") return appFcPage(query, "not_collected");
+      if (!app.fc_status || app.fc_status === "not_deployed" || (resources && !resources.bindings.some(b => b.purpose === "log"))) return appFcPage(query, "not_collected");
       const { appFcObservability, appLogDestination } = platformFor(app);
       if (!appFcObservability) {
         throw new ApiError(503, "app_fc_unavailable", "the app's SLS destination is unavailable");
       }
+      await verifyLogDestination(resources, app);
       const functionName = logFunctionName(app);
       try {
         const page = await appFcObservability(functionName, query);
-        if (page.status !== "no_data" || query.cursor) return page;
+        if (page.status !== "no_data" || query.cursor || (resources && !resources.functionId)) return page;
         const provider = await readAppFunction(functionName, appsRegion(envFor(app)), app.infra_profile)
           .catch((error: unknown) => {
             // An uninstalled function can still have retained SLS records.
@@ -2283,12 +2338,13 @@ export function makeAppsRepo(host: any) {
 
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission || permission.level === "read") return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const resources = await hydrateResources(app, target);
       const { appLogs, appLogsUnavailableReason } = platformFor(app);
 
       // Distinguishable from "no logs in that window", which is the answer that
       // sends someone looking for a bug that is not there.
-      if (!app.fc_status || app.fc_status === "not_deployed") {
+      if (!app.fc_status || app.fc_status === "not_deployed" || (resources && !resources.bindings.some(b => b.purpose === "log"))) {
         throw new ApiError(
           409,
           "app_not_deployed",
@@ -2305,6 +2361,7 @@ export function makeAppsRepo(host: any) {
         );
       }
 
+      await verifyLogDestination(resources, app);
       const functionName = logFunctionName(app);
       try {
         return await appLogs({

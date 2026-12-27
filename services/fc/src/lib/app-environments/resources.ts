@@ -1,0 +1,141 @@
+import { createClient } from "@supabase/supabase-js";
+import { appComputeAccount } from "../app-platform/index.js";
+import { infraEnv } from "../app-platform/infra.js";
+import { appsRegion } from "../app-platform/region.js";
+import { readFunctionNamingMode, resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
+import { OSS_BUCKET } from "../oss.js";
+import { appFilesPrefix, appStorageBucket } from "../provisioning/app-files.js";
+import { appRoleName, appSchemaName, orgDatabaseName, workbenchReaderRole } from "../provisioning/pg-name.js";
+import { environmentCode } from "./create.js";
+import { uuid } from "./inventory.js";
+import { environmentUnavailable, type Target } from "./resolve.js";
+import type { Resource } from "./classify.js";
+
+type Binding = {
+  purpose: Resource["kind"] | "function_address"; external_id: string; resource_locator: string; account_id: string;
+  region: string; infra_profile: string | null; generation: number; subpath: string; manager: string;
+  evidence: { functionName?: string; version?: string; permissions?: string[]; login?: boolean } | null;
+};
+type ResourceRow = {
+  id: string; slug: string; org_id: string; app_code: string; infra_profile: string | null;
+  function_naming_mode: FunctionNamingMode; fc_function_name: string | null; fc_region: string | null; oss_bucket: string | null;
+};
+type Snapshot = {
+  app: ResourceRow; environmentId: string; code: string; generation: number;
+  currentDeploymentId: string | null; bindings: Binding[];
+};
+type Client = { rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }> };
+
+export type ResourceTarget = {
+  appId: string; orgId: string; environmentId: string; environmentCode: string; generation: number;
+  currentDeploymentId: string | null; functionNamingMode: FunctionNamingMode;
+  infraProfile: string | null; account: string; region: string; functionName: string; functionId: string | null;
+  database: string; schema: string; role: string; reader: string; filePrefix: string; fileBucket: string;
+  artifactBucket: string; artifactKey: string | null; bindings: readonly Binding[];
+};
+
+function check(ok: unknown): asserts ok {
+  if (!ok) environmentUnavailable();
+}
+
+function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.ProcessEnv): ResourceTarget {
+  const { app, environmentId, generation, currentDeploymentId, bindings } = s;
+  const { id: appId, org_id: orgId, infra_profile: infraProfile, slug, app_code: appCode } = app;
+  check(uuid.test(orgId) && Number.isSafeInteger(generation) && generation >= 0 && Array.isArray(bindings));
+  check(currentDeploymentId === null || uuid.test(currentDeploymentId));
+  const code = environmentCode(s.code);
+  const functionNamingMode = readFunctionNamingMode(app.function_naming_mode);
+  const modern = functionNamingMode === "environment_code";
+  const region = appsRegion(env);
+  const account = appComputeAccount(region, env);
+  check(account && (!app.fc_region || app.fc_region === region));
+  const functionName = resolveAppFunctionName({ appId, slug, appCode, functionNamingMode,
+    environmentCode: code, fcFunctionName: app.fc_function_name });
+  check(/^[A-Za-z0-9_-]{1,128}$/.test(functionName));
+
+  const suffix = environmentId.replaceAll("-", "");
+  const database = orgDatabaseName(orgId);
+  const role = modern ? "env_" + suffix : appRoleName(appId);
+  const schema = modern ? role : appSchemaName(slug, appId);
+  const reader = modern ? "env_sql_" + suffix : workbenchReaderRole(appId);
+  const instance = env.APPS_RDS_INSTANCE_ID;
+  const artifactBucket = env.APPS_OSS_BUCKET?.trim() || OSS_BUCKET(env);
+  const fileBucket = appStorageBucket(app, { bucket: artifactBucket });
+  const filePrefix = modern ? "env-files/" + environmentId + "/" : appFilesPrefix(appId);
+  const artifactPrefix = modern ? "env-deployments/" + environmentId + "/" : "apps/" + appId + "/";
+  const artifactKey = deploymentId === null ? null :
+    artifactPrefix + (modern ? "" : "deploys/") + deploymentId + "/code.zip";
+
+  const seen = new Set<string>();
+  let functionId: string | null = null;
+  for (const b of bindings) {
+    const { purpose, external_id: id, subpath } = b;
+    check(b.infra_profile === infraProfile && Number.isSafeInteger(b.generation) && b.generation >= 0 && b.generation <= generation);
+    if (purpose === "cron") continue;
+    check(b.account_id === account && b.region === region && id);
+    const kind = ["storage", "artifact"].includes(purpose) ? "oss" :
+      ["domain", "endpoint"].includes(purpose) ? "dns" : purpose;
+    check(b.resource_locator === kind + ":" + id);
+    const key = ["domain", "role", "image"].includes(purpose) ? purpose + ":" + id : purpose;
+    check(!seen.has(key));
+    seen.add(key);
+    if (["database", "schema", "role"].includes(purpose)) {
+      check(instance && (!env.APPS_RDS_REGION || env.APPS_RDS_REGION === region));
+    }
+    switch (purpose) {
+      case "function":
+        check(app.fc_function_name && b.evidence?.functionName === functionName && /^[A-Za-z0-9_-]{1,128}$/.test(id) && !subpath);
+        functionId = id;
+        break;
+      case "function_address": check(id === functionName && !subpath); break;
+      case "log": check(subpath === functionName); break;
+      case "database": check(id === instance + "/" + database && subpath === schema); break;
+      case "schema": check(id === instance + "/" + database + "/" + schema && !subpath); break;
+      case "role": check([instance + "/" + role, instance + "/" + reader].includes(id) && !subpath); break;
+      case "storage": check(id === fileBucket && subpath === filePrefix); break;
+      case "artifact": check(id === artifactBucket && subpath === artifactPrefix); break;
+      case "image": case "repository": case "domain": case "endpoint": case "trigger": break;
+      default: environmentUnavailable();
+    }
+  }
+  check(functionId || !(currentDeploymentId || seen.has("trigger") || seen.has("endpoint")));
+  return { appId, orgId, environmentId, environmentCode: code, generation, currentDeploymentId,
+    functionNamingMode, infraProfile, account, region, functionName, functionId, database, schema, role,
+    reader, filePrefix, fileBucket, artifactBucket, artifactKey, bindings };
+}
+
+/** Internal use only after app authorization. A legacy/shadow request stays on the old adapters. */
+export async function resourceTarget(target: Target, deploymentId: string | null, db?: Client,
+  env: NodeJS.ProcessEnv = process.env, observed?: Partial<ResourceRow>): Promise<ResourceTarget> {
+  const { appId, environmentId } = target;
+  check(target.mode === "active" && uuid.test(appId) && environmentId && uuid.test(environmentId));
+  check(deploymentId === null || uuid.test(deploymentId));
+  try {
+    const client = db ?? createClient(env.SUPABASE_URL!, env.SUPABASE_SERVICE_ROLE_KEY!, {
+      auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    }).schema("amux");
+    const { data, error } = await client.rpc("read_app_environment_resources", { p_app: appId, p_environment: environmentId });
+    const s = data as Snapshot;
+    check(!error && s?.app?.id === appId && s.environmentId === environmentId);
+    if (observed) {
+      for (const key of Object.keys(s.app) as (keyof ResourceRow)[]) {
+        check(!(key in observed) || (observed[key] ?? null) === s.app[key]);
+      }
+    }
+    return resolveSnapshot(s, deploymentId, infraEnv(s.app.infra_profile, env));
+  } catch {
+    environmentUnavailable();
+  }
+}
+
+export function functionBinding(resources: ResourceTarget, raw: any) {
+  const body = raw?.body ?? raw;
+  const { functionName: name, account, region, infraProfile: profile, functionId } = resources;
+  check(body?.functionName === name && body.functionArn === "acs:fc:" + region + ":" + account + ":functions/" + name &&
+    typeof body.functionId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.functionId) &&
+    (!functionId || functionId === body.functionId));
+  const project = body.logConfig?.project;
+  const store = body.logConfig?.logstore;
+  if (project || store) check(project && store && /^[A-Za-z0-9_-]+$/.test(project) && /^[A-Za-z0-9_-]+$/.test(store));
+  return { name, account, region, profile, id: body.functionId as string, ...(project ? { log: project + "/" + store } : {}) };
+}

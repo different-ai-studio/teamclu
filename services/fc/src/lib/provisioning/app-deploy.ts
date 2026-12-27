@@ -1,3 +1,4 @@
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
 import { appCurrentPublicUrl } from "../apps-public-host.js";
@@ -124,6 +125,8 @@ export function parseArtifactVerification(raw: unknown, revision: string) {
 }
 
 type DeployGateRow = {
+  functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
   appCode?: string | null;
   usesAppCodeDomain?: boolean;
   id: string;
@@ -313,6 +316,8 @@ export interface ImagePushHandle {
 export interface StartDeployInput {
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
+  resources?: ResourceTarget;
   appId: string;
   region: string;
   /** Reuse the function already serving a successful deployment. */
@@ -411,6 +416,7 @@ export interface FinalizeDeps {
     ensureFunction: (
       name: string,
       a: {
+        expectedFunction?: { id: string | null; account: string; region: string };
         ossObjectName: string;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
@@ -451,6 +457,8 @@ export interface FinalizeInput {
   requireConfirmedDeployment?: boolean;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
+  resources?: ResourceTarget;
   appId: string;
   slug: string;
   /** `public.orgs.id` — required when the app needs a database. */
@@ -578,6 +586,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
 
   const target = { appId: input.appId, slug: input.slug,
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
+    ...(input.environmentCode !== undefined ? { environmentCode: input.environmentCode } : {}),
     ...(input.functionNamingMode !== undefined ? { functionNamingMode: input.functionNamingMode } : {}),
   };
   resolveAppFunctionName({ ...target, fcFunctionName: input.fcFunctionName });
@@ -684,6 +693,9 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     verificationSignal?.throwIfAborted();
     beforeWrite?.();
     verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
+      ...(input.resources ? { expectedFunction: {
+        id: input.resources.functionId, account: input.resources.account, region: input.resources.region,
+      } } : {}),
       ossObjectName: input.ossObjectName,
       env,
       declaration: input.declaration,

@@ -36,11 +36,12 @@ select amux.reserve_environment_deploy(:'a',:'env','timeout','active',:'attempt'
 select is(amux.reserve_environment_deploy(:'a',:'env','active','active',:'attempt'),:'op'::uuid,'same preflight reuses op');
 select is(amux.begin_app_lifecycle(:'a','deploy','active')->>'id',:'op','begin consumes reservation');
 select ok(not amux.cancel_app_deploy_preflight(:'a','active'),'cannot cancel after start');
-update amux.apps set fc_status='awaiting_build',fc_function_name='fixture' where id=:'a';
+update amux.apps set fc_status='awaiting_build',fc_function_name='fixture',fc_region='cn-hangzhou' where id=:'a';
 update amux.apps set fc_status='deploying' where id=:'a';
 select throws_ok(format('select amux.finish_app_lifecycle(%L,%L)',:'op','active'),'55000','stale_environment_operation','legacy finish cannot unlock');
 select throws_ok(format('update amux.apps set fc_status=''live'',deploy_token=null where id=%L',:'a'),'55000','stale_environment_operation','direct finalize cannot bypass');
 select jsonb_build_object('attempt',:'attempt','token','active','requestHash',repeat('c',64),'status','succeeded',
+ 'functionBinding',jsonb_build_object('name','fixture','id','fn1','log','project/store','account','123','region','cn-hangzhou'),
  'revision',repeat('a',40),'deployment',jsonb_build_object('fc_status','live','fc_endpoint','https://fixture.invalid','runtime','node',
  'deployed_auth_mode','none','deployed_type','static_web','uses_app_code_domain',false,'start_spec','{}'::jsonb,
  'git_commit_sha',repeat('a',40))) as result \gset
@@ -49,8 +50,14 @@ select throws_ok(format('select amux.commit_environment_deploy(%L,2,%L)',:'op',:
 select throws_ok(format('select amux.commit_environment_deploy(%L,3,%L)',:'op',:'result'),
   '55000','stale_environment_operation','unscoped ZIP cannot commit');
 update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',:'attempt') where id=:'op';
+select throws_ok(format('select amux.finalize_environment_deploy(%L,3,%L)',:'op',:'result'::jsonb-'functionBinding'),
+  '55000','invalid_function_binding','missing provider identity cannot commit');
+select throws_ok(format('select amux.finalize_environment_deploy(%L,3,%L)',:'op',
+  jsonb_set(:'result'::jsonb,'{functionBinding,name}','"wrong"')),'55000','invalid_function_binding','name conflict rolls back');
 select is(amux.finalize_environment_deploy(:'op',3,:'result')->>'fc_status','live','atomic finalize');
 select is(amux.finalize_environment_deploy(:'op',3,:'result')->>'fc_status','live','identical callback');
+select is((select external_id from amux.app_environment_bindings where environment_id=:'env' and purpose='function'),
+  'fn1','confirmed first deploy pins provider id exactly once');
 select is(amux.replay_environment_deploy(:'a',:'env','active',repeat('c',64))->>'id',:'a','replay exact client request');
 select is(amux.replay_environment_deploy(:'a',:'env','active',repeat('b',64)),null::jsonb,'changed request denied');
 select throws_ok(format('select amux.commit_environment_deploy(%L,3,%L)',:'op',:'result'::jsonb||'{"status":"failed"}'),'55000','stale_environment_operation','late failure rejected');
@@ -102,6 +109,11 @@ select isnt(:'owner'::uuid,:'current_owner'::uuid,'lease rotates');
 select throws_ok(format('select amux.finish_app_undeploy(%L,%L,''{}'')',:'un',:'owner'),'55000','lifecycle_conflict','late worker rejected');
 select amux.finish_app_undeploy(:'un',:'current_owner','{"httpTrigger":{},"function":{},"artifact":{},"oauthClient":{},"originDomain":{}}');
 select is((select current_deployment_id from amux.app_environments where id=:'env'),null::uuid,'uninstalled clears the current pointer');
+select is((select count(*) from amux.app_environment_bindings where environment_id=:'env' and purpose='function'),
+  0::bigint,'retired function cannot be reused');
+select is((select count(*) from amux.app_environment_bindings where environment_id=:'env'
+  and account_id='123' and ((purpose='log' and external_id='project/store' and subpath='fixture')
+    or (purpose='function_address' and external_id='fixture'))),2::bigint,'uninstall retains log and account pins');
 select amux.reserve_environment_deploy(:'a',:'env',null,'abandoned',gen_random_uuid(),'uninstalled') as abandoned \gset
 select amux.begin_app_lifecycle(:'a','deploy','abandoned') is not null as started \gset
 update amux.app_lifecycle_operations set lease_until=now()-interval '1 minute' where id=:'abandoned';
