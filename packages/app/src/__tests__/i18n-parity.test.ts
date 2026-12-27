@@ -77,8 +77,13 @@ for (const m of sourceBlob.matchAll(/i18nKey=['"]([\w]+(?:\.[\w]+)+)['"]/g)) ref
 // Require a dotted value so unrelated *Key props (queryKey, storageKey) are skipped.
 for (const m of sourceBlob.matchAll(/\b(?:title|desc|label)Key:\s*['"]([\w]+(?:\.[\w]+)+)['"]/g)) referencedStrict.add(m[1])
 
+// AppInternalApiTab uses l('title') for static labels and l(state) for API enums.
+const internalApiTab = fs.readFileSync(path.join(srcDir, 'components/apps/AppInternalApiTab.tsx'), 'utf8')
+for (const m of internalApiTab.matchAll(/\bl\(\s*['"]([\w]+)['"]\s*\)/g)) referencedStrict.add('internalApi.' + m[1])
+
 // Keys built dynamically as t(`prefix.${x}`) — list the static prefixes here.
 const DYNAMIC_PREFIXES = [
+  'internalApi.', // useLabel also translates server states and action names.
   "apps.undeploy.", // Resource keys and step statuses are rendered dynamically.
   'actors.role.',
   // Keyed by the gateway an external actor came in through (externalSourceLabel).
