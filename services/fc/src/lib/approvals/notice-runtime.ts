@@ -6,7 +6,8 @@ import { deliverDueApprovalNotices } from "./store.js";
 const INTERVAL_MS = 30_000;
 
 /**
- * Announce approvals that ended with nobody there: expired, timed out, voided.
+ * Announce approvals that ended with nobody there (expired, timed out, voided)
+ * and decisions whose own announcement did not get through.
  * Safe on every replica — the database leases each notice to one of them.
  */
 export function startApprovalNotices(): void {

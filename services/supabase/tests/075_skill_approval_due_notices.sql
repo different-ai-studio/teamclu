@@ -8,7 +8,7 @@
 
 begin;
 
-select plan(9);
+select plan(14);
 
 create temporary table fx (team uuid, member uuid, session uuid, action uuid) on commit drop;
 
@@ -51,13 +51,27 @@ begin
     ('00000000-0000-4000-8000-000000000e03', true,  'pending',   now() + interval '1 hour', null),
     ('00000000-0000-4000-8000-000000000e04', false, 'pending',   now() - interval '1 minute', null),
     ('00000000-0000-4000-8000-000000000e05', true,  'executing', now() + interval '1 hour', now()),
-    ('00000000-0000-4000-8000-000000000e06', true,  'pending',   now() + interval '1 hour', null)
+    ('00000000-0000-4000-8000-000000000e06', true,  'pending',   now() + interval '1 hour', null),
+    ('00000000-0000-4000-8000-000000000e07', true,  'pending',   now() + interval '1 hour', null),
+    ('00000000-0000-4000-8000-000000000e08', false, 'pending',   now() + interval '1 hour', null)
   ) as r(id, in_session, status, expires_at, started);
 end $$;
 
--- Decided by a call that announces it itself.
+-- Decided by a call that announces it itself, and gets two minutes to do so.
 select ok(amux.approval_finish('00000000-0000-4000-8000-000000000e05', 'unknown',
   '{"reason":"no_response"}'), 'a normal unknown result finishes');
+update amux.approval_requests set status = 'rejected'
+  where id in ('00000000-0000-4000-8000-000000000e07', '00000000-0000-4000-8000-000000000e08');
+select is((select count(*)::int from amux.approval_requests
+            where id in ('00000000-0000-4000-8000-000000000e05', '00000000-0000-4000-8000-000000000e07')
+              and notify_due_at = now() + interval '2 minutes'), 2,
+  'an executed and a rejected request are owed a notice after a grace period');
+select ok((select notify_due_at is null from amux.approval_requests
+            where id = '00000000-0000-4000-8000-000000000e08'), 'a decision outside a session owes nothing');
+update amux.approval_requests set status = 'executing', execution_started_at = now()
+  where id = '00000000-0000-4000-8000-000000000e03';
+select ok((select notify_due_at is null from amux.approval_requests
+            where id = '00000000-0000-4000-8000-000000000e03'), 'a request being executed owes nothing yet');
 -- Voided when an approver clicked: the requester has no submit role.
 update amux.approval_requests set status = 'stale',
   result_summary = '{"reason":"requester_role_missing"}'
@@ -73,17 +87,23 @@ select is((select status from taken where id = '00000000-0000-4000-8000-00000000
 select is((select status from taken where id = '00000000-0000-4000-8000-000000000e06'),
   'stale', 'a request voided before execution is announced');
 select is((select count(*)::int from taken), 3,
-  'open, sessionless and already announced requests are not taken');
+  'open, sessionless and just decided requests are not taken');
 
 select is((select count(*)::int from amux.approval_take_due_notices(50)
             where team_id = (select team from fx)), 0, 'a leased notice is not taken twice');
 
 select amux.approval_ack_notice('00000000-0000-4000-8000-000000000e01');
+select amux.approval_ack_notice('00000000-0000-4000-8000-000000000e05');
 update amux.approval_requests set notify_due_at = now() - interval '1 second'
  where notify_due_at is not null and team_id = (select team from fx);
-select is((select count(*)::int from amux.approval_take_due_notices(50)
-            where team_id = (select team from fx)), 2,
+create temporary table retaken on commit drop as
+  select id, status from amux.approval_take_due_notices(50) where team_id = (select team from fx);
+select is((select count(*)::int from retaken), 3,
   'an unacknowledged notice comes back, an acknowledged one does not');
+select is((select status from retaken where id = '00000000-0000-4000-8000-000000000e07'),
+  'rejected', 'a rejection whose announcement failed is retried');
+select ok(not exists (select 1 from retaken where id = '00000000-0000-4000-8000-000000000e05'),
+  'a decision its call announced is not sent again');
 
 update amux.approval_requests set notify_due_at = now() - interval '1 second',
        updated_at = now() - interval '2 days'

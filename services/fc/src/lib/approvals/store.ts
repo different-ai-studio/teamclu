@@ -7,6 +7,7 @@
  * exactly two things: who they are, and current_team_role for config admin.
  */
 
+import { createHash } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { open, seal } from "../provisioning/app-secrets.js";
 import { testRead } from "./executor.js";
@@ -39,6 +40,31 @@ export function skillApprovalContent(request: ApprovalRequestView): string {
   const label = STATUS_LABEL[request.status] ?? request.status;
   const base = `[审批] ${request.actionName || request.actionCode} · ${label}`;
   return request.status === "unknown" ? `${base} · 请到业务系统核对` : base;
+}
+
+/** Longer than a healthy publish, shorter than the two-minute notice lease. */
+const FANOUT_TIMEOUT_MS = 10_000;
+
+/** One message per request and status, so announcing an outcome twice cannot show it twice. */
+export function approvalMessageId(requestId: string, status: string): string {
+  const h = createHash("sha256").update(`skill-approval:${requestId}:${status}`).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/** Throws unless the agents in the session were reached (or there are none to reach). */
+async function fanoutToAgents(fanout: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const out = (await Promise.race([
+      fanout,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("fanout timed out")), FANOUT_TIMEOUT_MS);
+      }),
+    ])) as { agentInbox?: { failed?: unknown } } | undefined;
+    if (out?.agentInbox?.failed) throw new Error("the agent inbox was not reached");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function rows<T>(res: { data: T | null; error: any }): T {
@@ -232,7 +258,9 @@ function buildApprovals(host: Host) {
     const c = await db();
     const metadata: Record<string, unknown> = { skill_approval: event.request };
     if (event.wake && event.agentActorId) metadata.mention_actor_ids = [event.agentActorId];
+    const id = approvalMessageId(event.request.id, event.request.status);
     const row: Record<string, unknown> = {
+      id,
       team_id: event.teamId,
       session_id: event.sessionId,
       sender_actor_id: null,
@@ -241,14 +269,19 @@ function buildApprovals(host: Host) {
       metadata,
     };
     if (event.triggerMessageId) row.reply_to_message_id = event.triggerMessageId;
-    const inserted = rows<Record<string, unknown>>(
-      await c.from("messages").insert(row).select("*").single(),
-    );
-    if (host.fanoutMessage) {
-      host.fanoutMessage(inserted).catch((err: unknown) => {
-        console.error("[approvals] fanout failed (swallowed):", err);
-      });
-    }
+    const res = await c.from("messages").insert(row).select("*").single();
+    // Already stored by an earlier attempt: send that one out again. Receivers
+    // drop a message id they have seen.
+    const message = res.error?.code === "23505"
+      ? rows<Record<string, unknown>>(
+          await c.from("messages").select("*").eq("id", id).eq("session_id", event.sessionId)
+            .eq("kind", "skill_approval").single(),
+        )
+      : rows<Record<string, unknown>>(res);
+    const delivered = host.fanoutMessage ? fanoutToAgents(host.fanoutMessage(message)) : Promise.resolve();
+    // The caller may not wait for it; a failure must not become an unhandled rejection.
+    delivered.catch((err: unknown) => console.error("[approvals] fanout failed:", err));
+    return { delivered };
   }
 
   const send: Send = host.send ?? ((req) => sendHttps(req, { allowedHosts: readAllowedHosts() }));

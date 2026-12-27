@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
-import { APPROVAL_CONNECTION_SECRET_KIND, makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
+import { APPROVAL_CONNECTION_SECRET_KIND, approvalMessageId, deliverDueApprovalNotices, makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
 import { seal } from "../../src/lib/provisioning/app-secrets.js";
 
 process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -50,6 +50,10 @@ function fakeDb(
       const current = tables[table] ?? (tables[table] = []);
       if (pending.op === "insert") {
         const incoming = Array.isArray(pending.row) ? pending.row : [pending.row];
+        if (incoming.some((row) => row.id && current.some((c) => c.id === row.id))) {
+          pending = null;
+          return { data: null, error: { message: "duplicate key", code: "23505" } };
+        }
         for (const row of incoming) current.push({ id: row.id ?? "new-id", ...row });
         rows = incoming.map((row) => ({ id: row.id ?? "new-id", ...row }));
       } else if (pending.op === "update") {
@@ -93,7 +97,11 @@ function fakeDb(
         if (failed) return failed;
         return { data: resultRows()[0] ?? null, error: null };
       },
-      single: async () => q.maybeSingle(),
+      // PostgREST answers PGRST116 when single() finds no row.
+      single: async () => {
+        const res = await q.maybeSingle();
+        return res.data || res.error ? res : { data: null, error: { message: "no rows", code: "PGRST116" } };
+      },
       then: (resolve: any, reject: any) => {
         try {
           querySeq += 1;
@@ -583,4 +591,62 @@ test("direct calls stay off until asked for, and an update that omits them keeps
   await repo.updateApprovalConnection("t-1", "c-1", { ...base, directCalls: true });
   await repo.updateApprovalConnection("t-1", "c-1", base);
   assert.equal(db.tables.approval_connections.find((c) => c.id === "c-1")!.direct_calls, true);
+});
+
+function noticeWorld(fanouts: Array<() => Promise<unknown>>, messages: any[] = []) {
+  const acked: string[] = [];
+  const sent: any[] = [];
+  const row = {
+    id: "req-1", team_id: "t-1", action_id: "act-1", action_version: 1, session_id: "s-1",
+    trigger_message_id: "m-1", agent_actor_id: "a-agent", params: {}, before_values: {}, status: "rejected",
+  };
+  const db = fakeDb(
+    { messages, approval_actions: [{ id: "act-1", code: "customer.update_phone", name: "修改客户手机号", params_schema: [] }] },
+    {
+      approval_take_due_notices: () => (acked.length ? [] : [row]),
+      approval_ack_notice: ({ p_request_id }) => void acked.push(p_request_id),
+    },
+  );
+  const run = () => deliverDueApprovalNotices({
+    supabase: null, serviceRoleClient: async () => db.client, currentUserId: async () => null,
+    fanoutMessage: (m) => {
+      sent.push(m);
+      return (fanouts.shift() ?? (async () => ({ agentInbox: { sent: 1, failed: 0 } })))();
+    },
+  });
+  return { messages, acked, sent, run };
+}
+
+test("a message id is a stable uuid that differs per request and status", () => {
+  const id = approvalMessageId("req-1", "rejected");
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(id, approvalMessageId("req-1", "rejected"));
+  assert.notEqual(id, approvalMessageId("req-1", "succeeded"));
+  assert.notEqual(id, approvalMessageId("req-2", "rejected"));
+});
+
+for (const [name, fail] of [
+  ["the agent inbox publish fails", async () => ({ agentInbox: { sent: 0, failed: 1 } })],
+  ["the agent lookup fails", async () => ({ agentInbox: { failed: "lookup", sent: 0 } })],
+  ["the fanout throws", async () => { throw new Error("broker down"); }],
+] as Array<[string, () => Promise<unknown>]>) {
+  test(`when ${name} the same message goes out again and is stored once`, async () => {
+    const w = noticeWorld([fail]);
+    await w.run();
+    assert.deepEqual(w.acked, []);
+    await w.run();
+    assert.deepEqual(w.acked, ["req-1"]);
+    assert.equal(w.messages.length, 1);
+    assert.equal(w.sent.length, 2);
+    assert.equal(w.sent[0].id, w.sent[1].id);
+    assert.deepEqual(w.sent[1].metadata.mention_actor_ids, ["a-agent"]);
+  });
+}
+
+test("another message holding the id is not taken for the announcement", async () => {
+  const id = approvalMessageId("req-1", "rejected");
+  const w = noticeWorld([], [{ id, session_id: "s-1", kind: "text", content: "x" }]);
+  await w.run();
+  assert.deepEqual(w.acked, []);
+  assert.equal(w.sent.length, 0);
 });

@@ -65,7 +65,7 @@ export interface ApprovalStore {
   claim(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
   reject(id: string, userId: string, actorId: string, note: string | null): Promise<string>;
   finish(id: string, status: "succeeded" | "failed" | "unknown" | "stale", result: Record<string, unknown>): Promise<boolean>;
-  /** Lease outcomes nobody announced; unacknowledged ones come back later. */
+  /** Lease outcomes not yet announced; unacknowledged ones come back later. */
   takeDueNotices(limit: number): Promise<RequestRow[]>;
   ackNotice(id: string): Promise<void>;
 }
@@ -82,7 +82,11 @@ export type ServiceDeps = {
   send: Send;
   openSecret: (ciphertext: string) => string;
   now?: () => Date;
-  postSessionEvent?: (event: SessionApprovalEvent) => Promise<void>;
+  /**
+   * Resolves once the message is stored; `delivered` settles once it has gone
+   * out to the agent. Posting the same outcome again reuses the same message.
+   */
+  postSessionEvent?: (event: SessionApprovalEvent) => Promise<{ delivered: Promise<void> } | undefined>;
 };
 export type ApprovalRequestView = {
   id: string; teamId: string; actionCode: string; actionName: string; status: string;
@@ -120,7 +124,7 @@ export function makeApprovalService(deps: ServiceDeps) {
 
   async function postToSession(row: RequestRow, wake: boolean) {
     if (!row.session_id || !deps.postSessionEvent) return;
-    await deps.postSessionEvent({
+    return deps.postSessionEvent({
       teamId: row.team_id,
       sessionId: row.session_id,
       triggerMessageId: row.trigger_message_id,
@@ -135,6 +139,24 @@ export function makeApprovalService(deps: ServiceDeps) {
       await postToSession(row, wake);
     } catch (err) {
       console.error("[approvals] session event failed (swallowed):", err);
+    }
+  }
+
+  /**
+   * Announce a decision. The database already owes the session this notice, so
+   * anything that goes wrong here is retried by deliverDueNotices. The approver
+   * does not wait for the agent to be reached.
+   */
+  async function announceOutcome(row: RequestRow) {
+    try {
+      const posted = await postToSession(row, true);
+      // Still open: the final outcome is owed separately and must stay owed.
+      if (!row.session_id || row.status === "pending" || row.status === "executing") return;
+      void Promise.resolve(posted?.delivered)
+        .then(() => store.ackNotice(row.id))
+        .catch((err) => console.error(`[approvals] notice for ${row.id} not confirmed, will retry:`, err));
+    } catch (err) {
+      console.error(`[approvals] notice for ${row.id} failed, will retry:`, err);
     }
   }
 
@@ -374,7 +396,7 @@ export function makeApprovalService(deps: ServiceDeps) {
         await finishDecided(requestId, "failed", { reason: "internal_error" });
       }
       const done = await store.getRequest(teamId, requestId);
-      if (done) await notifySession(done, true);
+      if (done) await announceOutcome(done);
       return view(done!);
     },
 
@@ -388,15 +410,16 @@ export function makeApprovalService(deps: ServiceDeps) {
       const outcome = await store.reject(requestId, me.userId, me.actorId, note);
       if (outcome !== "rejected") throw claimError(outcome);
       const done = (await store.getRequest(teamId, requestId))!;
-      await notifySession(done, true);
+      await announceOutcome(done);
       return view(done);
     },
 
-    /** Announce what ended without a decision. Not tied to a caller. */
+    /** Announce outcomes still owed: nobody was there, or the announcement failed. Not tied to a caller. */
     async deliverDueNotices(limit = 50) {
       for (const row of await store.takeDueNotices(limit)) {
         try {
-          await postToSession(row, true);
+          const posted = await postToSession(row, true);
+          await posted?.delivered;
           await store.ackNotice(row.id);
         } catch (err) {
           console.error(`[approvals] notice for ${row.id} failed, will retry:`, err);
