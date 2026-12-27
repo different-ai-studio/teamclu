@@ -3,7 +3,7 @@ import { appManagedOriginHost, resolveAppFunctionName } from "../apps-function-i
 import { appFunctionTargetFromRow } from "../supabase-repo/shared.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, originJwks, readAppsOriginAuthConfig, type OriginAuthConfig, type OriginSecuritySummary, type OriginTarget } from "../apps-origin-auth.js";
 import { ApiError } from "../http-utils.js";
-import { resolveAppPlatform } from "../app-platform/index.js";
+import { resolveAppPlatform, type FunctionDeployEvidence } from "../app-platform/index.js";
 import { appsRegion } from "../app-platform/region.js";
 import { infraEnv, type InfraProfile } from "../app-platform/infra.js";
 
@@ -94,6 +94,46 @@ export function validateAppOrigin(target: OriginTarget, readConfig: InfraProfile
   } catch {
     // Parser/provider messages and their causes can contain supplied secrets.
     throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: originAuth");
+  }
+}
+
+/** A deployment attestation must never reuse the proxy's positive trigger cache.
+ * Keep the raw provider response (including other runtime secrets) inside this check. */
+export async function verifyPrivateDeployment(
+  endpoint: string,
+  target: OriginTarget & { fcFunctionName: string },
+  config: OriginAuthConfig,
+  region: string,
+  profile: InfraProfile,
+  receipt: FunctionDeployEvidence,
+  expectedEnv: Record<string, string>,
+  signal: AbortSignal,
+): Promise<void> {
+  const name = resolveAppFunctionName(target);
+  const { platform } = resolveAppPlatform(profile);
+  if (!platform || platform.region !== region) throw Error("FC credentials unavailable");
+  const ops = platform.compute.ops({ region, originAuth: config });
+  const security = await ops.readPrivateOriginSecurity(name, target, endpoint, signal);
+  if (security.status !== "protected" || !security.internetUrlDisabled || !security.httpsOnly || security.driftFields.length) {
+    throw Error("Private trigger verification failed");
+  }
+  signal.throwIfAborted();
+  const live: any = await platform.compute.getFunction(name, region, signal);
+  const env = live?.environmentVariables;
+  const { functionId, deployMarker, artifactKind, artifactIdentity } = receipt;
+  const archive = artifactKind === "fc-zip-checksum";
+  const artifactMatches = archive
+    ? !live?.customContainerConfig && /^[0-9]{1,20}$/.test(artifactIdentity) && live?.codeChecksum === artifactIdentity
+    : artifactKind === "image-sha256" && /^[a-f0-9]{64}$/.test(artifactIdentity) &&
+      live?.customContainerConfig?.resolvedImageUri?.toLowerCase().endsWith("@sha256:" + artifactIdentity);
+  // A verified ZIP receipt can have nullable status fields. The function ID,
+  // deploy marker and archive checksum must still match that exact write.
+  if (!artifactMatches || live?.functionName !== name || !functionId || live.functionId !== functionId ||
+      (live.state !== "Active" && !(archive && live.state == null)) ||
+      (live.lastUpdateStatus !== "Successful" && !(archive && live.lastUpdateStatus == null)) ||
+      !/^[0-9a-f]{32}$/.test(deployMarker) || env?.TEAMCLU_DEPLOY_MARKER !== deployMarker ||
+      Object.entries(expectedEnv).some(([key, value]) => env[key] !== value)) {
+    throw Error("Private deployment receipt mismatch");
   }
 }
 

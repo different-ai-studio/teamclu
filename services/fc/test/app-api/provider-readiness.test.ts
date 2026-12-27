@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { setAppPlatformForTests } from '../../src/lib/app-platform/index.js';
+import { verifyAppPrivateOrigin } from '../../src/lib/provisioning/app-runtime-info.js';
+import { APP_INTERNAL_JWT_ISSUER } from '../../src/lib/app-api/runtime-types.js';
 import { createProviderReadiness } from '../../src/lib/app-api/provider-readiness.js';
 import { validatePublicKeyMetadata } from '../../src/lib/app-api/public-keys.js';
 import { ORIGIN_CONFIG } from '../fixtures/apps-origin-auth/config.js';
@@ -12,14 +15,37 @@ const attemptId = '00000000-0000-4000-8000-000000000004';
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
 const keyId = appId + '-v1';
-const { thumbprint } = validatePublicKeyMetadata({ environmentId, appId, teamId, revision: 1, keyId, publicKeyPem });
+const { thumbprint, jwks } = validatePublicKeyMetadata({ environmentId, appId, teamId, revision: 1, keyId, publicKeyPem });
 const candidate = {
+  functionId: 'live-function', deployMarker: 'f'.repeat(32), artifactKind: 'fc-zip-checksum', artifactIdentity: '12345',
   appId, teamId, revision: 1, publicKeyPem, keyId, attemptId, version: 3, guardStatus: 'unverified',
   fcEndpoint: 'https://qa.cn-hangzhou-vpc.fcapp.run', functionName: 'a-123456789abc', appCode: 'a-123456789abc',
   fcRegion: 'cn-hangzhou', functionNamingMode: 'app_code', slug: 'qa', infraProfile: null, appRevision: 'b'.repeat(40),
 };
 
 function harness(patch = {}, mode = 'ok') {
+  setAppPlatformForTests(() => ({ platform: {
+    region: 'cn-hangzhou',
+    compute: {
+      ops: () => ({
+        readPrivateOrigin: async () => candidate.fcEndpoint,
+        readPrivateOriginSecurity: async () => ({
+          status: mode === 'drift' ? 'drift' : 'protected', internetUrlDisabled: true, httpsOnly: true, driftFields: [],
+        }),
+      }),
+      getFunction: async () => ({
+        functionName: candidate.functionName, functionId: candidate.functionId, state: 'Active', lastUpdateStatus: 'Successful',
+        ...(mode === 'image' ? { customContainerConfig: { resolvedImageUri: 'registry.test/qa@sha256:' + 'a'.repeat(64) } }
+          : { codeChecksum: candidate.artifactIdentity }),
+        environmentVariables: {
+          TEAMCLU_DEPLOY_MARKER: candidate.deployMarker,
+          TEAMCLU_INTERNAL_API_APP_ID: appId, TEAMCLU_INTERNAL_API_ISSUER: APP_INTERNAL_JWT_ISSUER,
+          TEAMCLU_INTERNAL_API_JWKS: mode === 'jwks' ? '{}' : JSON.stringify(jwks),
+          TEAMCLU_INTERNAL_API_DEPLOY_REVISION: candidate.appRevision, TEAMCLU_INTERNAL_API_BUILD_REVISION: candidate.appRevision,
+        },
+      }),
+    },
+  } as any }));
   const calls: any[] = [];
   const probes: { url: string; headers: Headers; redirect?: string }[] = [];
   const challenges: string[] = [];
@@ -48,10 +74,12 @@ function harness(patch = {}, mode = 'ok') {
     }, {
       now: () => now,
       originConfig: () => ORIGIN_CONFIG,
-      verifyOrigin: async () => { if (mode === 'drift') throw Error('drift'); },
       fetchOrigin: async (url, init) => {
         const headers = new Headers(init?.headers);
         probes.push({ url: String(url), headers, redirect: init?.redirect });
+        if (mode === 'native401' || mode === 'native403') return new Response(null, { status: Number(mode.slice(-3)) });
+        if (mode === 'mixed' && probes.length === 2) return new Response(null, { status: 404 });
+        if (mode === 'missing') return new Response(null, { status: 404 });
         const nonce = headers.get('X-TeamClu-Readiness-Nonce');
         return Response.json({ appId, nonce, revision: mode === 'stale' ? 'stale' : row.appRevision, thumbprint: mode === 'wrong' ? 'x' : thumbprint },
           { status: mode === 'unguarded' ? 200 : 403 });
@@ -59,6 +87,36 @@ function harness(patch = {}, mode = 'ok') {
     });
   return { calls, probes, challenges, run, advance(ms: number, patch = {}) { now += ms; row = { ...row, ...patch }; } };
 }
+
+test.afterEach(() => setAppPlatformForTests(null));
+
+test('fresh deployment and native trigger evidence is mandatory despite a warm proxy cache and risk opt-out', async () => {
+  for (const [mode, patch] of [['drift', {}], ['jwks', {}], ['ok', { deployMarker: 'a'.repeat(32) }],
+    ['ok', { functionId: 'previous-function' }], ['ok', { artifactIdentity: '99999' }]] as const) {
+    const h = harness({ guardStatus: 'risk_accepted', ...patch }, mode);
+    await verifyAppPrivateOrigin(candidate.fcEndpoint, { appId, slug: candidate.slug, appCode: candidate.appCode,
+      functionNamingMode: 'app_code', fcFunctionName: candidate.functionName }, ORIGIN_CONFIG, 'cn-hangzhou');
+    await h.run();
+    assert.equal(h.calls[0].p_error_code, 'origin_unreachable');
+    assert.equal(h.probes.length, 0);
+  }
+});
+
+test('container readiness requires the exact provider-resolved digest in the deployment receipt', async () => {
+  for (const digest of ['a', 'b']) {
+    const h = harness({ artifactKind: 'image-sha256', artifactIdentity: digest.repeat(64) }, 'image');
+    await h.run();
+    assert.equal(h.calls[0].p_error_code, digest === 'a' ? null : 'origin_unreachable');
+  }
+});
+
+test('native auth rejection and inconsistent probe responses are never guard opt-out evidence', async () => {
+  for (const mode of ['native401', 'native403', 'mixed', 'missing']) {
+    const h = harness({ guardStatus: 'risk_accepted' }, mode);
+    await h.run();
+    assert.equal(h.calls[0].p_error_code, mode === 'missing' ? null : 'origin_unreachable');
+  }
+});
 
 test('two fixed negative probes with unique nonces bind a readiness result to one attempt and receipt', async () => {
   const h = harness();

@@ -1,16 +1,16 @@
 import { randomUUID, verify } from 'node:crypto';
-import { once } from 'node:events';
+import type { FunctionDeployEvidence } from '../app-platform/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { infraEnv } from '../app-platform/infra.js';
 import { readFunctionNamingMode, resolveAppFunctionName } from '../apps-function-identity.js';
 import { privateFcTriggerUrl, signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig, type OriginTarget } from '../apps-origin-auth.js';
-import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
+import { validateAppOrigin, verifyPrivateDeployment } from '../provisioning/app-runtime-info.js';
 import { DEV_KONG_ADMIN_ORIGIN } from './direct-kong-admin.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
-import { APP_INTERNAL_JWT_HEADER, assertUuid, type ServiceRpc } from './runtime-types.js';
+import { APP_INTERNAL_JWT_ISSUER, APP_INTERNAL_JWT_HEADER, assertUuid, type ServiceRpc } from './runtime-types.js';
 import type { StageOneManagementConfig } from './stage-one.js';
 
-type Candidate = PublicKeyMetadata & {
+type Candidate = PublicKeyMetadata & FunctionDeployEvidence & {
   version: number;
   guardStatus: 'unverified' | 'risk_accepted' | 'probe_passed';
   attemptId: string | null;
@@ -26,7 +26,7 @@ type Candidate = PublicKeyMetadata & {
 type Dependencies = {
   send: typeof fetch;
   fetchOrigin: typeof fetch;
-  verifyOrigin: typeof verifyAppPrivateOrigin;
+  verifyOrigin: typeof verifyPrivateDeployment;
   originConfig(target: OriginTarget, profile: string | null): OriginAuthConfig;
   now(): number;
 };
@@ -69,7 +69,7 @@ async function proveKey(binding: Candidate, signal: AbortSignal, send: typeof fe
   return null;
 }
 
-async function verifyGuard(binding: Candidate, thumbprint: string, deps: Dependencies, signal: AbortSignal): Promise<ReadinessResult> {
+async function verifyGuard(binding: Candidate, thumbprint: string, jwks: string, deps: Dependencies, signal: AbortSignal): Promise<ReadinessResult> {
   const { appId, slug, appCode, functionName, infraProfile, appRevision } = binding;
   const endpoint = privateFcTriggerUrl(binding.fcEndpoint, 'cn-hangzhou');
   const target = { appId, slug, appCode, functionNamingMode: readFunctionNamingMode(binding.functionNamingMode), fcFunctionName: functionName };
@@ -77,10 +77,14 @@ async function verifyGuard(binding: Candidate, thumbprint: string, deps: Depende
       !functionName || !/^[A-Za-z0-9_-]{1,128}$/.test(functionName) || resolveAppFunctionName(target) !== functionName ||
       !appRevision || !/^([a-f0-9]{40}|sha256:[a-f0-9]{64})$/.test(appRevision)) throw Error('Invalid origin');
   const config = deps.originConfig(target, infraProfile);
-  await Promise.race([deps.verifyOrigin(endpoint, target, config, 'cn-hangzhou', infraProfile), once(signal, 'abort')]);
+  await deps.verifyOrigin(endpoint, { ...target, fcFunctionName: functionName }, config, 'cn-hangzhou', infraProfile, binding, {
+    TEAMCLU_INTERNAL_API_APP_ID: appId, TEAMCLU_INTERNAL_API_ISSUER: APP_INTERNAL_JWT_ISSUER,
+    TEAMCLU_INTERNAL_API_JWKS: jwks, TEAMCLU_INTERNAL_API_DEPLOY_REVISION: appRevision,
+    TEAMCLU_INTERNAL_API_BUILD_REVISION: appRevision,
+  }, signal);
   signal.throwIfAborted();
   const token = await signOriginToken(config, target, new URL(endpoint).hostname);
-  let passed = true;
+  let probeStatus: number | undefined;
   for (const invalid of [false, true]) {
     const nonce = randomUUID();
     signal.throwIfAborted();
@@ -102,10 +106,18 @@ async function verifyGuard(binding: Candidate, thumbprint: string, deps: Depende
         (metadata?.nonce != null && metadata.nonce !== nonce)) {
       return { thumbprint, guardStatus: 'unverified', errorCode: 'key_mismatch' };
     }
-    if ((response.status !== 401 && response.status !== 403) ||
-        !isDeepStrictEqual(metadata, { appId, nonce, revision: appRevision, thumbprint })) passed = false;
+    const denied = response.status === 401 || response.status === 403;
+    if (denied && !isDeepStrictEqual(metadata, { appId, nonce, revision: appRevision, thumbprint })) {
+      throw Error('Cannot attribute denial to provider guard');
+    }
+    // Only consistent success or missing-path responses can indicate no guard.
+    // Throttling, malformed requests and native auth failures are never waivable.
+    if (!denied && response.status !== 200 && response.status !== 404) throw Error('Unexpected origin response');
+    const status = denied ? 401 : response.status;
+    if (probeStatus !== undefined && status !== probeStatus) throw Error('Inconsistent guard response');
+    probeStatus = status;
   }
-  if (passed) return { thumbprint, guardStatus: 'probe_passed', errorCode: null };
+  if (probeStatus === 401) return { thumbprint, guardStatus: 'probe_passed', errorCode: null };
   return binding.guardStatus === 'risk_accepted'
     ? { thumbprint, guardStatus: 'risk_accepted', errorCode: null }
     : { thumbprint, guardStatus: 'unverified', errorCode: 'guard_unverified' };
@@ -113,12 +125,12 @@ async function verifyGuard(binding: Candidate, thumbprint: string, deps: Depende
 
 export async function verifyProvider(binding: Candidate, signal: AbortSignal, deps: Dependencies): Promise<ReadinessResult> {
   const { environmentId, teamId, appId, keyId, revision, publicKeyPem } = binding;
-  const { thumbprint } = validatePublicKeyMetadata({ environmentId, teamId, appId, keyId, revision, publicKeyPem });
+  const { thumbprint, jwks } = validatePublicKeyMetadata({ environmentId, teamId, appId, keyId, revision, publicKeyPem });
   const result = { thumbprint, guardStatus: 'unverified' as const };
   const errorCode = await proveKey(binding, signal, deps.send).catch(() => 'projection_pending' as const);
   if (errorCode || binding.attemptId === null) return { ...result, errorCode };
   assertUuid(binding.attemptId);
-  try { return await verifyGuard(binding, thumbprint, deps, signal); }
+  try { return await verifyGuard(binding, thumbprint, JSON.stringify(jwks), deps, signal); }
   catch { return { ...result, errorCode: 'origin_unreachable' }; }
 }
 
@@ -130,7 +142,7 @@ export function createProviderReadiness(config: StageOneManagementConfig, rpc: S
   const appAllowlist = new Set(config.appAllowlist);
   const teamAllowlist = new Set(config.teamAllowlist);
   const deps: Dependencies = {
-    send, fetchOrigin: fetch, verifyOrigin: verifyAppPrivateOrigin, now: Date.now,
+    send, fetchOrigin: fetch, verifyOrigin: verifyPrivateDeployment, now: Date.now,
     originConfig(target, profile) {
       if (!usesPrivateFcOrigin(infraEnv(profile))) throw Error('Private FC origin required');
       return validateAppOrigin(target, profile).config;
