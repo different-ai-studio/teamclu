@@ -4,7 +4,7 @@ import { readFunctionNamingMode, type AppFunctionTarget } from "../apps-function
 import WebSocket from "ws";
 
 import { ApiError } from "../http-utils.js";
-import { appPublicUrl, normalizeAppCode } from "../apps-public-host.js";
+import { appCurrentPublicUrl, appPublicUrl, normalizeAppCode } from "../apps-public-host.js";
 import { typeChangeNeedsRedeploy } from "../validation/app-type.js";
 import { NO_FORGE_FIELDS } from "../app-platform/hooks.js";
 
@@ -173,8 +173,8 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
     name: r.name,
     slug: r.slug,
     appCode,
-    usesAppCodeDomain: r.uses_app_code_domain === true,
-    appCodeUrl: appPublicUrl(r.slug, r.id, process.env, appCode),
+    usesAppCodeDomain: r.function_naming_mode !== "environment_code" && r.uses_app_code_domain === true,
+    appCodeUrl: r.function_naming_mode === "environment_code" ? null : appPublicUrl(r.slug, r.id, process.env, appCode),
     type: r.type,
     // Where the code lives is the forge's record (P3.3), attached to the row
     // by the platform before it gets here (`AppRepoRow`).
@@ -255,7 +255,9 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
     },
     fcEndpoint: r.fc_endpoint ?? null,
     // Only an active code domain is canonical; the candidate alone changes no URL.
-    publicUrl: appPublicUrl(r.slug, r.id, process.env, r.uses_app_code_domain === true ? appCode : null),
+    publicUrl: r.function_naming_mode === "environment_code" && !r.environment_code ? null
+      : appCurrentPublicUrl({ id: r.id, slug: r.slug, appCode, usesAppCodeDomain: r.uses_app_code_domain,
+        functionNamingMode: r.function_naming_mode, environmentCode: r.environment_code }),
     fcFunctionName: r.fc_function_name ?? null,
     fcRegion: r.fc_region ?? null,
     // Only when the row was read with the columns. A query that selected a
@@ -582,5 +584,9 @@ export function mapLeaderboardRow(row, contribution = null) {
 
 /** Internal identity only; never added to the public App DTO. */
 export function appFunctionTargetFromRow(row: { id: string; slug: string | null; app_code?: string | null; function_naming_mode?: unknown; environment_code?: string | null }): AppFunctionTarget {
-  return { appId: row.id, slug: row.slug, appCode: row.app_code, environmentCode: row.environment_code, functionNamingMode: readFunctionNamingMode(row.function_naming_mode) };
+  return {
+    appId: row.id, slug: row.slug, appCode: row.app_code,
+    ...(row.environment_code != null ? { environmentCode: row.environment_code } : {}),
+    functionNamingMode: readFunctionNamingMode(row.function_naming_mode),
+  };
 }

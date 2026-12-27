@@ -1,3 +1,4 @@
+import { entryBinding, readEntryRows } from '../app-environments/entry.js';
 import { validatePublicKeyMetadata } from '../app-api/public-keys.js';
 import { assertUuid, type ServiceRpc } from '../app-api/runtime-types.js';
 import { resolveAppFunctionName } from '../apps-function-identity.js';
@@ -29,10 +30,10 @@ export async function readDirectKongDeployment(
   const teamId = route.data.team_id;
   assertUuid(teamId);
   const [live, signing] = await Promise.all([
-    client.from('apps')
-      .select('id, slug, app_code, function_naming_mode, infra_profile, fc_region, fc_function_name, fc_endpoint, deployed_revision, app_links!inner(team_id)')
-      .eq('id', appId).eq('app_links.team_id', teamId).eq('fc_status', 'live').is('deploy_token', null)
-      .abortSignal(signal).single(),
+    readEntryRows(client,
+      'id, slug, app_code, function_naming_mode, infra_profile, fc_region, fc_function_name, fc_endpoint, deployed_revision, app_links!inner(team_id)',
+      q => q.eq('id', appId).eq('app_links.team_id', teamId).eq('fc_status', 'live').is('deploy_token', null)
+        .abortSignal(signal).single()),
     client.from('app_api_signing_keys')
       .select('key_id, public_key_pem, revision, deployed_attempt_id, deployed_revision, deployed_app_revision')
       .eq('environment_id', environmentId).eq('app_id', appId).eq('team_id', teamId)
@@ -46,7 +47,8 @@ export async function readDirectKongDeployment(
   if (expected && (app.deployed_revision!==expected.appRevision || app.fc_function_name!==expected.functionName ||
       app.app_code!==expected.appCode)) throw Error('Registry deployment mismatch');
   assertUuid(binding.deployed_attempt_id);
-  const target = { ...appFunctionTargetFromRow(app), slug: app.slug, fcFunctionName: app.fc_function_name };
+  // environmentId belongs to the gateway. Only the app's fixed binding selects the FC name.
+  const target = { ...appFunctionTargetFromRow({ ...app, environment_code: entryBinding(app).environmentCode }), slug: app.slug, fcFunctionName: app.fc_function_name };
   if (resolveAppFunctionName(target) !== app.fc_function_name) throw Error('Invalid Kong function');
   const key = { environmentId, teamId, appId, keyId: binding.key_id, revision: binding.revision, publicKeyPem: binding.public_key_pem };
   const { thumbprint } = validatePublicKeyMetadata(key);

@@ -11072,7 +11072,7 @@ paths:
                 useAppCodeDomain:
                   type: boolean
                   default: false
-                  description: Opt an existing app into its code domain after this deploy succeeds. Omitted or false preserves its current mode. Existing domains remain aliases.
+                  description: Opt an existing app into its code domain after this deploy succeeds. Omitted or false preserves its current mode. Existing domains remain aliases. This option has no effect on environment-code addresses.
                 revision: { type: string }
                 preflightToken: { type: string }
                 declaration:
@@ -15181,11 +15181,11 @@ components:
         usesAppCodeDomain:
           type: boolean
           readOnly: true
-          description: Existing apps retain false until an explicitly opted-in deploy succeeds. New apps default true.
+          description: True when the App Code domain is active. Always false for apps using an Environment Code address.
         appCodeUrl:
           type: [string, "null"]
           readOnly: true
-          description: Candidate URL `https://<appCode>.<apps domain>`; null without an apps domain. Not served until usesAppCodeDomain is true.
+          description: Candidate URL `https://<appCode>.<apps domain>`. Null without an apps domain or when the app uses an Environment Code address. Served only when usesAppCodeDomain is true.
 
         type:
           $ref: "#/components/schemas/AppType"
@@ -15348,11 +15348,13 @@ components:
           type: [string, "null"]
           readOnly: true
           description: >-
-            Current public URL served by the deployment's reverse proxy:
-            `https://<appCode>.<apps domain>` when usesAppCodeDomain is true,
-            otherwise the legacy `https://<slug>-<first 8 of id>.<apps domain>`.
-            Derived, never stored. Null when no apps domain is configured or
-            the current legacy label cannot be represented; use fcEndpoint then.
+            Current public URL served by the deployment's reverse proxy.
+            New environment-code apps use `https://<environmentCode>.<apps domain>`
+            for the fixed initial environment. Existing apps retain
+            `https://<appCode>.<apps domain>` when usesAppCodeDomain is true
+            or the legacy `https://<slug>-<first 8 of id>.<apps domain>`.
+            Null when no apps domain is configured, the legacy label cannot be
+            represented or the caller cannot see the fixed environment.
         fcFunctionName: { type: [string, "null"] }
         fcRegion: { type: [string, "null"] }
         createdAt: { type: string, format: date-time }

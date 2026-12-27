@@ -15,6 +15,7 @@ export type OriginAuthConfig = {
   routeDomain: string;
 };
 export type OriginTarget = {
+  environmentCode?: string | null;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
   appId: string;

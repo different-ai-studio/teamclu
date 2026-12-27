@@ -1252,3 +1252,26 @@ test('internal boundary leaves unrelated Apps unchanged and fails closed on unce
     assert.equal(response.status,status);
   }
 });
+
+test("a1_entry the gateway signs only the environment origin and strips its credential from the response", async t => {
+  const environmentCode = "e-0123456789ab";
+  const host = environmentCode + "." + DOMAIN;
+  const upstream = environmentCode + "." + ROUTE_DOMAIN;
+  const previous = process.env;
+  process.env = { ...previous, ...originEnv, ...env, APPS_FC_ORIGIN_MODE: "" };
+  t.after(() => { process.env = previous; });
+  let destination = "";
+  let sent = new Headers();
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    destination = String(url);
+    sent = new Headers(init.headers);
+    return new Response("page", { headers: { "x-teamclu-origin-authorization": "sensitive" } });
+  });
+  const app = createApp(deps(async () => ({ id: APP_ID, slug: "demo", environmentCode, functionNamingMode: "environment_code",
+    fcStatus: "live", fcEndpoint: "https://" + upstream, authMode: "none" })));
+  const response = await app.request("https://" + host + "/deep?x=1", { headers: { host, "x-forwarded-proto": "https" } });
+  assert.equal(response.status, 200);
+  assert.equal(destination, "https://" + upstream + "/deep?x=1");
+  await verifyOriginHeader(sent, upstream);
+  assert.equal(response.headers.has("x-teamclu-origin-authorization"), false);
+});

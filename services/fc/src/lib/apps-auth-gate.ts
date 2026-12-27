@@ -17,6 +17,7 @@ import {
 import { esc, page, redirect, safeNext, statusIcon } from "./apps-auth-page.js";
 import { appOrigins } from "./apps-public-host.js";
 import { resolvePathPolicy, type AuthAudience } from "./apps-auth-paths.js";
+import type { EntryBinding } from "./app-environments/entry.js";
 import type { ProxyIdentity } from "./apps-vanity.js";
 
 /**
@@ -34,7 +35,8 @@ import type { ProxyIdentity } from "./apps-vanity.js";
  * hostname issues, and decides whether the visitor is allowed in.
  */
 
-export type GateApp = {
+export type GateApp = EntryBinding & {
+  functionNamingMode?: string;
   id: string;
   slug: string;
   appCode?: string | null;
@@ -187,6 +189,7 @@ async function handleCallback(
   const existing = await verifyAppSession(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
     app.id,
+    app,
   );
   if (existing && await liveWecomSession(existing, deps)) return redirect(`${origin}${next}`);
 
@@ -294,6 +297,7 @@ export async function applyAuthGate(
   const candidateSession = await verifyAppSession(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
     app.id,
+    app,
   );
   const session = candidateSession && await liveWecomSession(candidateSession, deps) ? candidateSession : null;
 
@@ -479,6 +483,7 @@ export async function resolveActionVisitor(
   const session = await verifyAppSession(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
     app.id,
+    app,
   );
   if (!session || !(await liveWecomSession(session, deps))) {
     return { identity: null, loginUrl: loginUrl(app, origin, safeNext(pagePath), env), denied: null };

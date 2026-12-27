@@ -180,7 +180,9 @@ export function appOrigins(
 export function parseAppPublicHost(
   host: string | null | undefined,
   env: Env = process.env,
-): { slug: string; idPrefix: string; appCode?: never } | { appCode: string; slug?: never; idPrefix?: never } | null {
+): { slug: string; idPrefix: string; appCode?: never; environmentCode?: never }
+  | { appCode: string; slug?: never; idPrefix?: never; environmentCode?: never }
+  | { environmentCode: string; appCode?: never; slug?: never; idPrefix?: never } | null {
   const domain = appsPublicDomain(env);
   if (!domain || !host) return null;
   // Host carries the port on non-443 listeners; the label never does.
@@ -190,6 +192,7 @@ export function parseAppPublicHost(
   const asciiLabel = name.slice(0, -suffix.length);
   // Exactly one level: `*.<domain>` matches `x.<domain>`, never `x.y.<domain>`.
   if (!asciiLabel || asciiLabel.includes(".")) return null;
+  if (/^e-[0-9a-hjkmnp-tv-z]{12}$/.test(asciiLabel)) return { environmentCode: asciiLabel };
   if (APP_CODE_RE.test(asciiLabel)) {
     return { appCode: asciiLabel };
   }

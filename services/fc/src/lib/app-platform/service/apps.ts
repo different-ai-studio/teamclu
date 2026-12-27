@@ -179,9 +179,11 @@ import {
 import {
   encodeCursor,
 } from "../../routing-utils.js";
+import { entryBinding } from "../../app-environments/entry.js";
 import {
   APP_COLUMNS,
   APP_ENVIRONMENT_COLUMNS,
+  chunkedIn,
   appFunctionTargetFromRow,
   appIso,
   slugify,
@@ -223,7 +225,7 @@ function customDomainView(row: any) {
     verified: Boolean(row.custom_domain_verified_at),
     verifiedAt: row.custom_domain_verified_at ?? null,
     dns: domain
-      ? customDomainRecords({ id: row.id, slug: row.slug, appCode: row.app_code, usesAppCodeDomain: row.uses_app_code_domain, functionNamingMode: appFunctionTargetFromRow(row).functionNamingMode }, domain, row.custom_domain_token ?? "")
+      ? customDomainRecords({ id: row.id, environmentCode: row.environment_code, slug: row.slug, appCode: row.app_code, usesAppCodeDomain: row.uses_app_code_domain, functionNamingMode: appFunctionTargetFromRow(row).functionNamingMode }, domain, row.custom_domain_token ?? "")
       : [],
   };
 }
@@ -749,6 +751,33 @@ export function makeAppsRepo(host: any) {
     return { target, summary };
   }
 
+  // Project only public addresses. Query the service-only mapping for rows the
+  // caller can already see through environment RLS, never for org-only grants.
+  async function hydrateEntryCodes(rows: any[]) {
+    const modern = rows.filter(row => row.function_naming_mode === "environment_code" && !row.environment_code);
+    if (!modern.length) return;
+    const visible = await chunkedIn(modern.map(row => row.id), async ids => {
+      const { data, error } = await supabase.from("app_environments")
+        .select("app_id, id, code, lifecycle").in("app_id", ids);
+      if (error || !Array.isArray(data)) environmentUnavailable();
+      return data;
+    });
+    if (!visible.length) return;
+    const admin = await serviceRoleClient("read visible initial app addresses");
+    const mappings = await chunkedIn([...new Set(visible.map(e => e.app_id))], async ids => {
+      const { data, error } = await admin.from("app_environment_migrations")
+        .select("app_id, initial_environment_id, phase").in("app_id", ids);
+      if (error || !Array.isArray(data)) environmentUnavailable();
+      return data;
+    });
+    for (const row of modern) {
+      const mapping = mappings.find(m => m.app_id === row.id);
+      if (!mapping) continue;
+      const initial = visible.find(e => e.app_id === row.id && e.id === mapping.initial_environment_id);
+      row.environment_code = entryBinding({ ...row, app_environment_migrations: { ...mapping, app_environments: initial } }).environmentCode;
+    }
+  }
+
   // The RLS visibility and operation-specific permission gates must precede this lookup.
   async function hydrateResources(app: any, target: Target, deploymentId: string | null = null) {
     if (target.mode === "legacy") {
@@ -828,6 +857,7 @@ export function makeAppsRepo(host: any) {
     async presentApps(rows: any[]) {
       if (rows.length === 0) return [];
       rows = await withRepos(rows);
+      await hydrateEntryCodes(rows);
       const fields = await tenantFactory(this).fields(rows);
       return rows.map((r: any, i: number) => ({ ...appView(r), ...fields[i] }));
     },
@@ -866,6 +896,7 @@ export function makeAppsRepo(host: any) {
       const fields = await tenant.fields(rows);
       const extra = await tenant.decorate(rows, fields);
       const summaries = await environmentSummaries(rows.map(row => row.id));
+      await hydrateEntryCodes(rows);
       const last = rows.length >= limit ? rows[rows.length - 1] : null;
       return {
         items: rows.map((r: any, i: number) => ({
@@ -943,6 +974,7 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(409, "app_environment_required", "Specify appEnvironmentId for this operation");
         }
       }
+      if (permission) await hydrateEntryCodes([data]);
       let copyPendingMigrationNames: string[] | undefined;
       if (data.copy_deployment_pending && permission?.level === "admin" && !permission.inherited) {
         const admin = await serviceRoleClient("review pending copy migrations");
@@ -1107,7 +1139,7 @@ export function makeAppsRepo(host: any) {
       const { data: cur, error: selectError } = await supabase
         .from("apps")
         .select(
-          "provision_status, fc_status, name, slug, app_code, uses_app_code_domain, auth_mode, auth_audience, auth_scope, auth_rules, oauth_client_id, oauth_app_id, org_id, custom_domain, deploy_token, deploy_started_at",
+          "id, function_naming_mode, provision_status, fc_status, name, slug, app_code, uses_app_code_domain, auth_mode, auth_audience, auth_scope, auth_rules, oauth_client_id, oauth_app_id, org_id, custom_domain, deploy_token, deploy_started_at",
         )
         .eq("id", appId)
         .maybeSingle();
@@ -1143,6 +1175,7 @@ export function makeAppsRepo(host: any) {
         this.assertNotInheritedFor(callerPermission, "manage_access");
       }
       const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      await hydrateEntryCodes([cur]);
       const activeBuild = environment.mode === "active" && typeof patch.fcStatus === "string";
       if (activeBuild && !["building", "deploy_error"].includes(patch.fcStatus)) {
         throw new ApiError(409, "lifecycle_conflict", "Deployment transitions must use their lifecycle operation.");
@@ -1201,6 +1234,8 @@ export function makeAppsRepo(host: any) {
               name: cur.name,
               slug: cur.slug,
               appCode: cur.app_code,
+              functionNamingMode: cur.function_naming_mode,
+              environmentCode: cur.environment_code,
               usesAppCodeDomain: cur.uses_app_code_domain,
               from: fromAuthMode,
               to: nextAuthMode,
@@ -1315,7 +1350,7 @@ export function makeAppsRepo(host: any) {
       // A tenant field that changed may change who reaches the app (TeamClu:
       // visibility is read access for the whole org in the forge too).
       if (Object.keys(tenantSet).length > 0) await tenant.updated(data, patch);
-      const presented = await this.presentApp(data);
+      const presented = await this.presentApp({ ...data, environment_code: cur.environment_code });
       if (tenantBefore !== null) {
         const after = (await tenant.fields([data]))[0];
         if (JSON.stringify(after) !== tenantBefore) await forge.appAccessChanged(appId);
@@ -1345,6 +1380,7 @@ export function makeAppsRepo(host: any) {
       const permission = await this.resolveAppCallerPermissionForApp({ id: appId });
       if (permission?.level !== "admin") return null;
       await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      await hydrateEntryCodes([cur]);
       const callerIsCreator = await this.isAppCreator(cur);
       const writer = callerIsCreator
         ? supabase
@@ -1407,7 +1443,7 @@ export function makeAppsRepo(host: any) {
       // not be remembered as a miss from before it existed.
       invalidateAppHosts({ id: appId, slug: gate.cur.slug, appCode: gate.cur.app_code, usesAppCodeDomain: gate.cur.uses_app_code_domain, customDomain: gate.cur.custom_domain });
       invalidateAppHosts({ id: appId, slug: data.slug, appCode: data.app_code, usesAppCodeDomain: data.uses_app_code_domain, customDomain: domain });
-      return customDomainView(data);
+      return customDomainView({ ...data, environment_code: gate.cur.environment_code });
     },
 
     async verifyAppCustomDomain(appId: string) {
@@ -1441,7 +1477,7 @@ export function makeAppsRepo(host: any) {
       // Until this drops, the hostname is cached as "not an app" from the
       // requests made while it was still unverified.
       invalidateAppHosts({ id: appId, slug: data.slug, appCode: data.app_code, usesAppCodeDomain: data.uses_app_code_domain, customDomain: domain });
-      return customDomainView(data);
+      return customDomainView({ ...data, environment_code: gate.cur.environment_code });
     },
 
     async deleteAppCustomDomain(appId: string) {
@@ -1461,7 +1497,7 @@ export function makeAppsRepo(host: any) {
       if (error) throw error;
       if (!data) return null;
       invalidateAppHosts({ id: appId, slug: gate.cur.slug, appCode: gate.cur.app_code, usesAppCodeDomain: gate.cur.uses_app_code_domain, customDomain: gate.cur.custom_domain });
-      return customDomainView(data);
+      return customDomainView({ ...data, environment_code: gate.cur.environment_code });
     },
 
     // Who writes the deploy state. The creator uses their own token so RLS
@@ -1698,7 +1734,7 @@ export function makeAppsRepo(host: any) {
         if (updErr) throw updErr;
         if (!row) throw new ApiError(409, "deploy_in_progress", "app deploy state changed before upload handle was issued");
         return {
-          ...(await this.presentApp(row)),
+          ...(await this.presentApp({ ...row, environment_code: existing.environment_code })),
           // Exactly one of these is set — see startDeploy. The daemon branches
           // on which one it got.
           ossObjectName: r.ossObjectName,
@@ -1869,7 +1905,8 @@ export function makeAppsRepo(host: any) {
           // is still protected the moment auth_mode flips.
           let platformAuthEnv: Record<string, string> | undefined;
           if ((existing.auth_mode ?? "none") === "platform") {
-            platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain });
+            platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain,
+              functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code });
           }
           // Which database this app's data lives in is a fact decided once, at
           // the first successful finalize — not a property re-derived from the
@@ -2033,7 +2070,7 @@ export function makeAppsRepo(host: any) {
           }
           // The proxy caches fc_endpoint/fc_status per host.
           invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
-          return this.presentApp(row);
+          return this.presentApp({ ...row, environment_code: existing.environment_code });
         } catch (e: any) {
           // This attempt can still commit. A deploy_error write would discard
           // the token needed to reconcile the surviving in-flight operation.

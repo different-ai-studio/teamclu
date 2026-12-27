@@ -126,6 +126,8 @@ test('restart looks up the current A/B grant and deployment receipt without read
   mockDatabase(t);
   const revision = 'a'.repeat(40);
   const thumbprint = validatePublicKeyMetadata(key).thumbprint;
+  const initialId = '00000000-0000-4000-8000-000000000001';
+  const code = 'e-0123456789ab';
   let mode = '';
   const client = createServiceRoleClient(async input => {
     const url = new URL(String(input));
@@ -148,7 +150,12 @@ test('restart looks up the current A/B grant and deployment receipt without read
         assert.equal(query.get('deploy_token'), 'is.null');
         assert.equal(query.get('id'), 'eq.' + targetAppId);
         return Response.json({ id: targetAppId, slug: 'target', fc_region: 'cn-hangzhou', fc_endpoint: endpoint,
-          fc_function_name: 'target', deploy_attempt_id: randomUUID(), deployed_revision: revision });
+          ...(mode === 'modern' && query.get('select')?.includes('app_environment_migrations(') ? {
+            app_environment_migrations: { app_id: targetAppId, phase: 'active', initial_environment_id: initialId,
+              app_environments: { app_id: targetAppId, id: initialId, lifecycle: 'active', code } },
+          } : {}),
+          function_naming_mode: mode === 'modern' ? 'environment_code' : 'legacy',
+          fc_function_name: mode === 'modern' ? code : 'target', deploy_attempt_id: randomUUID(), deployed_revision: revision });
       case 'app_api_signing_keys':
         assert.equal(query.get('app_id'), 'eq.' + targetAppId);
         return Response.json({ key_id: key.keyId, public_key_pem: key.publicKeyPem, revision: 1,
@@ -157,13 +164,17 @@ test('restart looks up the current A/B grant and deployment receipt without read
       case 'app_api_stage_one_deploy_receipts':
         assert.equal(query.get('app_id'), 'eq.' + targetAppId);
         assert.equal(query.get('attempt_id'), 'eq.' + deployment.attemptId);
-        return Response.json({ function_name: 'target', app_revision: revision, build_revision: mode === 'stale' ? 'b'.repeat(40) : revision,
+        return Response.json({ function_name: mode === 'modern' ? code : 'target', app_revision: revision, build_revision: mode === 'stale' ? 'b'.repeat(40) : revision,
           signing_key_id: key.keyId, signing_key_revision: 1, public_key_thumbprint: mode === 'wrong key' ? 'other' : thumbprint });
       default: throw Error('unexpected query');
     }
   });
   const read = () => readDirectKongDeployment(environmentId, targetAppId, callerId, AbortSignal.timeout(1000), client);
   assert.deepEqual((await read())?.key, key);
+  mode = 'modern';
+  const modern = await read();
+  assert.equal(modern?.key.environmentId, environmentId);
+  assert.equal(modern?.target.environmentCode, code);
   mode = 'revoked';
   assert.equal(await read(), null);
   for (mode of ['wrong key', 'stale', 'not ready', 'no receipt']) await assert.rejects(read());

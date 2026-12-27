@@ -258,7 +258,7 @@ export function createApp(deps: AppDeps): Hono {
       });
       if (gate.response) return gate.response;
 
-      const originTarget = { appId: target.id, slug: target.slug, appCode: target.appCode, functionNamingMode: target.functionNamingMode };
+      const originTarget = { appId: target.id, slug: target.slug, appCode: target.appCode, environmentCode: target.environmentCode, functionNamingMode: target.functionNamingMode };
       let origin: { target: typeof originTarget; config: OriginAuthConfig; verifiedPrivateRegion?: string } | undefined;
       try {
         // The account the app lives in decides its route domain and region;

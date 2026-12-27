@@ -101,3 +101,17 @@ describe("apps module · SQL workbench", () => {
     expect(get).toHaveBeenCalledWith("/v1/apps/app%201/data/tables/order%2Fitems/details");
   });
 });
+
+it("a1_entry keeps legacy list, detail and session requests app-scoped despite changed defaults", async () => {
+  const id = "51edce8f-2222-4333-8444-555555555555";
+  const row = { id, publicUrl: "https://report-51edce8f.apps.test", authMode: "none", authModePendingRedeploy: true,
+    defaultEnvironmentId: "00000000-0000-4000-8000-000000000002",
+    defaultWorkEnvironmentId: "00000000-0000-4000-8000-000000000003" };
+  const get = vi.fn().mockResolvedValueOnce({ items: [row] }).mockResolvedValueOnce(row)
+    .mockResolvedValueOnce({ items: [{ id: "session-1", appId: id }] });
+  const api = createAppsModule({ get } as unknown as CloudApiClient);
+  expect(await api.listApps("team")).toEqual([row]);
+  expect(await api.getApp(id)).toEqual(row);
+  expect(await api.listAppSessions(id)).toEqual([{ id: "session-1", appId: id }]);
+  expect(get.mock.calls).toEqual([["/v1/apps?teamId=team&limit=100"], [`/v1/apps/${id}`], [`/v1/apps/${id}/sessions`]]);
+});
