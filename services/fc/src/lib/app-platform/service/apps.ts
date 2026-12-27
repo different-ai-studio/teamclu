@@ -1663,8 +1663,9 @@ export function makeAppsRepo(host: any) {
       const finalize = async (verificationSignal?: AbortSignal, clearDeadline?: () => void) => {
         const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
         const declaration = parseAppDeployDeclaration(input?.declaration);
-        // Shape-checked before anything is claimed, so a malformed list is a
-        // 400 on a deploy that changed nothing.
+        // Invalid build outputs must leave the token reusable and the
+        // operation unclaimed. No provider or credential writes have begun.
+        const image = parseDeployedImage(input?.image, declaration);
         const migrations = parseAppMigrations(input?.migrations);
         const deployToken = parseDeployToken(input?.deployToken);
         // Visibility gate. RLS on amux.apps returns nothing when the app is not
@@ -1810,8 +1811,7 @@ export function makeAppsRepo(host: any) {
           if (stageOne) stripStageOneDeployEnv(userEnv);
           const envDeployedAt = new Date().toISOString();
           if (fence) await assertFence(fence, lifecycleAdmin);
-          providerInvoked = true;
-          const r = await cloud.finalizeDeploy({
+          const providerInput = {
             ...(fence ? { requireConfirmedDeployment: true } : {}),
             ...appFunctionTargetFromRow(existing),
             appId,
@@ -1829,15 +1829,14 @@ export function makeAppsRepo(host: any) {
             userEnv,
             // What the daemon read out of the app's own declaration.
             declaration,
-            // The image that build pushed. A container app has no code object,
-            // so without this the function would be pointed at whatever the
-            // previous deploy happened to leave in OSS.
-            image: parseDeployedImage(input?.image, declaration),
+            image,
             // The repo's migrations/*.sql at the built revision; run before the
             // function is touched (app-migrations.ts).
             migrations,
             gitCommitSha: deployedGitSha,
-          });
+          };
+          providerInvoked = true;
+          const r = await cloud.finalizeDeploy(providerInput);
           if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
           const deployment = {
             fc_status: "live",

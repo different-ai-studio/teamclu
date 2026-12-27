@@ -30,12 +30,12 @@ test("a1_fence in-flight active deploy cannot be reclaimed by TTL", async () => 
   assert.equal(result, "blocked");
 });
 
-function fixture(failure?: string) {
+function fixture(failure?: string, container = false) {
   const appId = "00000000-0000-4000-8000-000000000001";
   const environmentId = "00000000-0000-4000-8000-000000000002";
   const attempt = "00000000-0000-4000-8000-000000000003";
   const id = "00000000-0000-4000-8000-000000000004";
-  const declaration = {
+  const declaration = container ? { build: { kind: "container" }, start: { port: 8080 } } : {
     build: { kind: "node", output: ".output" },
     start: { fcRuntime: "custom.debian10", command: ["/var/fc/lang/nodejs20/bin/node"], args: ["server.js"], port: 9000, layers: [] },
   };
@@ -50,7 +50,7 @@ function fixture(failure?: string) {
       default_environment_id: environmentId, default_work_environment_id: environmentId, multi_environment_enabled_at: null }],
     app_environments: [{ id: environmentId, app_id: appId }],
     app_environment_migrations: [{ app_id: appId, initial_environment_id: environmentId, phase: "active" }],
-    app_lifecycle_operations: [{ id, app_id: appId, environment_id: environmentId, generation: 3, token, snapshot: { archiveAttemptId: attempt }, kind: "deploy", status: "pending" }],
+    app_lifecycle_operations: [{ id, app_id: appId, environment_id: environmentId, generation: 3, token, in_flight: false, snapshot: container ? {} : { archiveAttemptId: attempt }, kind: "deploy", status: "pending" }],
   };
   const calls: any[] = [];
   const db = appsSupabase({ sharedState: state, calls });
@@ -241,3 +241,18 @@ test("a1_fence confirmed deployment commits, rejected preparation records a fail
   assert.deepEqual(rejected.operations, []);
   assert.deepEqual(rejected.results, ["failed"]);
 });
+
+for (const container of [false, true]) {
+  test(`a1_fence rejects ${container ? "missing container image" : "image on ZIP"} before claiming finalize`, async () => {
+    const f = fixture(undefined, container);
+    await assert.rejects(f.finalize(container ? {} : { image: "registry.invalid/app:unused" }), {
+      code: "validation_failed", statusCode: 400,
+    });
+    assert.equal(f.effects(), 0);
+    assert.deepEqual(f.results, []);
+    assert.equal(f.state.apps[0].fc_status, "awaiting_build");
+    assert.equal(f.state.apps[0].deploy_token, f.token);
+    assert.equal(f.state.app_lifecycle_operations[0].in_flight, false);
+    assert.ok(!f.calls.some(c => c.op === "update"));
+  });
+}
