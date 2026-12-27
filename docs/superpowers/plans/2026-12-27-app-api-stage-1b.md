@@ -1,5 +1,7 @@
 # Stage 1B · 新 App 自动接入与密钥热加载 Implementation Plan
 
+> **最新决策** 参见[默认开放与按需身份设计](../specs/2026-12-27-app-api-default-access-design.md)。下文保留原灰度实施与历史验收范围。后续不再要求申请开通、团队或 App 名单。密钥投射按 180 秒超时，路由传播仍按 60 秒验收。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 获准团队的新 App 经管理员开通并确认部署后，无需逐 App 改代码、改清单、手工写库或重启 Kong，即可作为调用方或提供方参加精确授权。已有 B1 在 B2 正常接入期间保持可用。
