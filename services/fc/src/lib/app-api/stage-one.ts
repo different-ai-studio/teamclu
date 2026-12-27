@@ -1,9 +1,15 @@
 import { normalizeAppCode } from '../apps-public-host.js';
 import { ApiError } from '../http-utils.js';
-import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from './stage-one-types.js';
+import { preparationStates, type StageOnePutReceipt, type StageOneRouteInput, type StageOneRouteView } from './stage-one-types.js';
 
 export const STAGE_ONE_MAX_BODY_BYTES = 65536;
-export type StageOneManagementConfig = { environmentId: string; appAllowlist?: ReadonlySet<string>; teamAllowlist?: ReadonlySet<string> };
+export type StageOneManagementConfig = {
+  environmentId: string;
+  defaultAccess?: boolean;
+  disabled?: boolean;
+  appAllowlist?: ReadonlySet<string>;
+  teamAllowlist?: ReadonlySet<string>;
+};
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 const invalid = () => new ApiError(422, 'validation_failed', 'Invalid internal API authorization input');
@@ -14,13 +20,21 @@ export function stageOneUuid(value: unknown): string {
 /** Trusted deployment configuration only; never inferred from request fields. */
 export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.env): StageOneManagementConfig | null {
   const enabled = env.APP_API_STAGE_ONE_ENABLED;
-  if (enabled === undefined || enabled === 'false') return null;
-  if (enabled !== 'true') throw new Error('APP_API_STAGE_ONE_ENABLED must be true or false');
+  if (enabled !== 'true' && enabled !== 'false' && enabled !== undefined) throw new Error('APP_API_STAGE_ONE_ENABLED must be true or false');
+  if (enabled !== 'true' && !env.APP_API_GATEWAY_ENVIRONMENT_ID) return null;
   if (!env.APP_API_GATEWAY_ENVIRONMENT_ID || !UUID.test(env.APP_API_GATEWAY_ENVIRONMENT_ID)) {
     throw new Error('APP_API_GATEWAY_ENVIRONMENT_ID must be a canonical UUID when Stage One is enabled');
   }
   const environmentId = env.APP_API_GATEWAY_ENVIRONMENT_ID;
-  const mode = env.APP_API_KONG_MODE ?? 'static';
+  const hasApps = env.APP_API_STAGE_ONE_APP_ALLOWLIST !== undefined;
+  const hasTeams = env.APP_API_KONG_TEAM_ALLOWLIST !== undefined;
+  // Preserve the original App-scoped static rollout. An incomplete registry
+  // scope or an explicitly empty list must never become unrestricted access.
+  const mode = env.APP_API_KONG_MODE ?? (hasApps && !hasTeams ? 'static' : 'registry');
+  if (mode === 'registry' && !hasApps && !hasTeams) {
+    return { environmentId, defaultAccess: true, ...(enabled === 'false' && { disabled: true }) };
+  }
+  if (enabled === 'false') return null;
   if (mode !== 'static' && mode !== 'registry') throw Error('Invalid APP_API_KONG_MODE');
   function allowlist(name: string) {
     const ids = env[name] ? env[name]!.split(',') : [];
@@ -104,7 +118,22 @@ export function stageOnePutReceipt(value: unknown): StageOnePutReceipt {
   if (view.state !== 'pending') throw new ApiError(503, 'unavailable', 'Internal API authorization storage is unavailable');
   return view;
 }
-export function stageOneRouteCollection(value: unknown): StageOneRouteView[] {
+export function stageOneRouteCollection(value: unknown, defaultTarget?: string): StageOneRouteView[] {
   if (!Array.isArray(value) || value.length > 1000) throw new ApiError(503, 'unavailable', 'Internal API authorization storage is unavailable');
-  return value.map(stageOneRouteView);
+  return value.map(row => {
+    const route = stageOneRouteView(row);
+    if (!defaultTarget) return route;
+    const { preparationState, effectiveCallerAppIds: ids } = row;
+    const invalidEvidence = () => new ApiError(503, 'unavailable', 'Internal API authorization evidence is unavailable');
+    if (route.targetAppId !== defaultTarget || !preparationStates.includes(preparationState) ||
+        !Array.isArray(ids) || ids.length > route.callerAppIds.length || new Set(ids).size !== ids.length ||
+        ids.some(id => !route.callerAppIds.includes(id))) throw invalidEvidence();
+    const complete = route.enabled && ids.length === route.callerAppIds.length;
+    const partial = route.enabled && ids.length > 0 && !complete;
+    if ((!route.enabled && ids.length > 0) || complete !== (route.state === 'applied') ||
+        complete !== (preparationState === 'ready') || partial !== (preparationState === 'partial') ||
+        (route.state === 'failed') !== (preparationState === 'failed') ||
+        (route.state === 'disabled') !== (preparationState === 'disabled')) throw invalidEvidence();
+    return { ...route, preparationState, effectiveCallerAppIds: ids };
+  });
 }

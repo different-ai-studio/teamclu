@@ -13,10 +13,10 @@ const role = { version: 1, revision: 1, deployedRevision: null, attemptId: null,
 const view = { appId, environmentId, caller: { ...role, password: 'secret' }, provider: {
   ...role, appCode: 'a-123456789abc', guardStatus: 'unverified', thumbprint: 'a'.repeat(43), privateKey: 'secret' } };
 
-function harness(data: any = view, code?: string) {
+function harness(data: any = view, code?: string, defaultAccess = false, disabled = false) {
   const calls: any[] = [];
   const app = createApp({
-    stageOneManagement: { environmentId, teamAllowlist: new Set([teamId]), appAllowlist: new Set([appId]) },
+    stageOneManagement: defaultAccess ? { environmentId, defaultAccess, disabled } : { environmentId, teamAllowlist: new Set([teamId]), appAllowlist: new Set([appId]) },
     createAuthRepository: () => ({}),
     createRepository: () => makeStageOneManagementRepo({
       getCurrentUser: async () => ({ data: { user: { id: userId } } }),
@@ -78,4 +78,24 @@ test('team scope reaches transactional route and enrollment management RPCs', as
     enabled: false, callerAppIds: [] }, 'PUT');
   assert.deepEqual(calls.map(c => c.name), ['app_api_get_enrollment','app_api_enrollment_action','app_api_registry_list_routes','app_api_registry_put_route']);
   for (const { args } of calls) assert.deepEqual(args.p_team_allowlist, [teamId]);
+});
+
+test('default registry accepts scoped reads and recovery only, never manual issuance or external teams', async () => {
+  const { calls, request } = harness(view, undefined, true);
+  const retry = { environmentId, expectedVersion: 1, role: 'provider', action: 'retry' };
+  for (const path of ['caller','provider']) assert.equal((await request(path, { environmentId })).status, 404);
+  assert.equal((await request('enrollment/actions', { ...retry, teamId })).status, 422);
+  assert.equal((await request('enrollment/actions', { ...retry, attemptId: undefined, extra: true, action: 'acknowledge_guard_risk' })).status, 422);
+  assert.deepEqual(calls, []);
+  assert.equal((await request('enrollment?environmentId=' + environmentId)).status, 200);
+  assert.equal((await request('enrollment/actions', retry)).status, 202);
+  assert.deepEqual(calls.map(c => c.name), ['app_api_default_get_enrollment', 'app_api_default_enrollment_action']);
+  for (const { args } of calls) {
+    assert.equal(args.p_caller_user_id, userId);
+    assert.ok(!('p_team_allowlist' in args || 'p_ciphertext' in args));
+  }
+  const off = harness(view, undefined, true, true);
+  assert.equal((await off.request('enrollment/actions', retry)).status, 403);
+  assert.equal((await off.request('enrollment/actions', { ...retry, action: 'suspend' })).status, 202);
+  assert.equal((await off.request('enrollment?environmentId=' + environmentId)).status, 200);
 });

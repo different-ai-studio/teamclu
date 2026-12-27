@@ -1,12 +1,13 @@
 import { ApiError } from '../http-utils.js';
 import { registryGatewayHost, stageOneEnvironment, stageOneUuid, type StageOneManagementConfig } from './stage-one.js';
 
+export type RegistryScope = readonly string[] | 'default';
 export type EnrollmentCommand = {
   environmentId: string;
   appId: string;
   role: 'caller' | 'provider';
   idempotencyKey: string;
-  teamAllowlist: readonly string[];
+  scope: RegistryScope;
 };
 export type EnrollmentAction = EnrollmentCommand & { expectedVersion: number } & (
   { action: 'retry' | 'suspend'; attemptId?: never } |
@@ -43,12 +44,15 @@ export function parseEnrollment(raw: Buffer, config: StageOneManagementConfig, a
   idempotencyKey: string, operation: 'caller' | 'provider' | 'actions'): EnrollmentCommand | EnrollmentAction {
   let body: any;
   try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)); } catch { throw invalid(); }
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !config.teamAllowlist?.size) throw invalid();
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid();
   const environmentId = stageOneEnvironment(body.environmentId, config);
-  const scope = { environmentId, appId, idempotencyKey, teamAllowlist: [...config.teamAllowlist] };
+  const registry: RegistryScope | undefined = config.defaultAccess ? 'default' :
+    config.teamAllowlist?.size ? [...config.teamAllowlist] : undefined;
+  if (!registry) throw invalid();
+  const scope = { environmentId, appId, idempotencyKey, scope: registry };
   const count = Object.keys(body).length;
   if (operation !== 'actions') {
-    if (count !== 1) throw invalid();
+    if (count !== 1 || registry === 'default') throw invalid();
     return { ...scope, role: operation };
   }
   const { role, action, expectedVersion } = body;

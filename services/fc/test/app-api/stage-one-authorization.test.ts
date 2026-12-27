@@ -317,3 +317,115 @@ test('downstream audit failure rolls back route, callers, generation, jobs and r
  assert.equal((await put(db)).version,1);
  }finally{await db.close();}
 });
+
+const desired = input({ callerAppIds: [A, id(13)] });
+const pending = { id: R, targetAppId: B, ...desired, version: 1, desiredGeneration: 1, appliedGeneration: null,
+  state: 'pending', riskCodes: ['publication_pending'], errorCode: null };
+function defaultManagement(data: unknown, disabled = false, user: string | null = U) {
+  const calls: { name: string; args: any }[] = [];
+  const app = createApp({
+    stageOneManagement: { environmentId: E, defaultAccess: true, disabled },
+    createAuthRepository: () => ({}),
+    createRepository: () => makeStageOneManagementRepo({
+      getCurrentUser: async () => ({ data: { user: user && { id: user } } }),
+      serviceRoleClient: async () => ({
+        async rpc(name: string, args: any) {
+          calls.push({ name, args });
+          return { data, error: user === V ? { code: 'PT403', message: 'raw-secret' } : null };
+        },
+      }),
+    }),
+  });
+  const headers = { authorization: 'Bearer current', 'content-type': 'application/json', 'idempotency-key': 'first' };
+  const path = '/v1/apps/' + B + '/internal-api/routes';
+  return { calls, list: () => app.request(path + '?environmentId=' + E, { headers }),
+    save: (patch = {}, query = '') => app.request(path + '/' + R + query, {
+      method: 'PUT', headers, body: JSON.stringify({ ...desired, environmentId: E, expectedVersion: 0, ...patch }),
+    }) };
+}
+
+test('default PUT authenticates, seals each candidate for its own caller and returns only a pending receipt', async t => {
+  const { open } = await import('../../src/lib/provisioning/app-secrets.js');
+  const previous = process.env.APP_SECRETS_ENCRYPTION_KEY;
+  t.after(() => { if (previous === undefined) delete process.env.APP_SECRETS_ENCRYPTION_KEY; else process.env.APP_SECRETS_ENCRYPTION_KEY = previous; });
+  delete process.env.APP_SECRETS_ENCRYPTION_KEY;
+  const invalid = defaultManagement(pending, false, null);
+  assert.equal((await invalid.save()).status, 401);
+  assert.deepEqual(invalid.calls, []);
+  const client = defaultManagement({ ...pending, ciphertext: 'raw-secret' });
+  assert.equal((await client.save()).status, 503);
+  assert.equal((await client.save({ teamId: U })).status, 422);
+  assert.equal((await client.save({}, '?teamId=' + U)).status, 422);
+  assert.deepEqual(client.calls, []);
+  process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 2).toString('base64');
+  const denied = await defaultManagement(pending, false, V).save();
+  assert.equal(denied.status, 403);
+  assert.doesNotMatch(await denied.text(), /raw-secret/);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await (await client.save()).json(), pending);
+    const { name, args } = client.calls[i];
+    assert.equal(name, 'app_api_default_put_route');
+    const { p_ciphertexts, ...fields } = args;
+    assert.deepEqual(fields, { p_caller_user_id: U, p_environment_id: E, p_target_app_id: B, p_route_id: R,
+      p_input: desired, p_expected_version: 0, p_idempotency_key: 'first' });
+    assert.deepEqual(Object.keys(p_ciphertexts), desired.callerAppIds);
+    for (const caller of desired.callerAppIds) {
+      assert.equal(Buffer.from(open('app_api_caller:' + E + ':' + caller + ':v1', p_ciphertexts[caller]), 'base64url').length, 32);
+    }
+  }
+  assert.notEqual(client.calls[0].args.p_ciphertexts[A], client.calls[1].args.p_ciphertexts[A]);
+});
+
+test('disabled default access retains GET and revocation without sealing even when callers remain in input', async () => {
+  const off = defaultManagement({ ...pending, enabled: false }, true);
+  assert.equal((await off.save()).status, 403);
+  assert.deepEqual(off.calls, []);
+  assert.equal((await off.save({ enabled: false })).status, 200);
+  assert.deepEqual(off.calls[0].args.p_ciphertexts, {});
+  const read = defaultManagement([], true);
+  assert.equal((await read.list()).status, 200);
+  assert.deepEqual(read.calls, [{ name: 'app_api_default_list_routes', args: { p_caller_user_id: U, p_environment_id: E, p_target_app_id: B } }]);
+});
+
+test('default GET reports only acknowledged subsets, rejecting missing or inconsistent evidence', async () => {
+  const applied = { ...pending, state: 'applied', appliedGeneration: 1, riskCodes: [] };
+  for (const row of [
+    { ...pending, state: 'failed', riskCodes: ['publication_failed'], errorCode: 'ROUTE_NOT_PUBLISHED',
+      preparationState: 'failed', effectiveCallerAppIds: [] },
+    ...['waiting_key','waiting_deploy','verifying','publishing','suspended'].map(preparationState =>
+      ({ ...pending, preparationState, effectiveCallerAppIds: [] })),
+    { ...pending, preparationState: 'partial', effectiveCallerAppIds: [A] },
+    { ...applied, preparationState: 'ready', effectiveCallerAppIds: desired.callerAppIds },
+    { ...applied, enabled: false, state: 'disabled', preparationState: 'disabled', effectiveCallerAppIds: [] },
+  ]) {
+    const response = await defaultManagement([{ ...row, ciphertext: 'raw-secret' }]).list();
+    assert.deepEqual(await response.json(), { items: [row], nextCursor: null });
+  }
+  for (const row of [applied, { ...applied, preparationState: 'ready', effectiveCallerAppIds: [A] },
+    ...[[A, A], [B], [], desired.callerAppIds].map(effectiveCallerAppIds => ({ ...pending, preparationState: 'partial', effectiveCallerAppIds })),
+    { ...pending, preparationState: 'failed', effectiveCallerAppIds: [] },
+    { ...pending, preparationState: 'raw-secret', effectiveCallerAppIds: [] },
+    { ...pending, targetAppId: A, preparationState: 'waiting_key', effectiveCallerAppIds: [] }]) {
+    const response = await defaultManagement([row]).list();
+    assert.equal(response.status, 503);
+    assert.doesNotMatch(await response.text(), /raw-secret/);
+  }
+});
+
+test('default provider capacity conflict emits a sanitized alert, other conflicts remain generic', async t => {
+  const prior = process.env.APP_SECRETS_ENCRYPTION_KEY;
+  process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 3).toString('base64');
+  t.after(() => { if (prior === undefined) delete process.env.APP_SECRETS_ENCRYPTION_KEY; else process.env.APP_SECRETS_ENCRYPTION_KEY = prior; });
+  const errors = t.mock.method(console, 'error', () => {});
+  for (const message of ['app_api_provider_limit', 'app_api_provider_limit raw-secret']) {
+    const repo = makeStageOneManagementRepo({
+      getCurrentUser: async () => ({ data: { user: { id: U } } }),
+      serviceRoleClient: async () => ({ rpc: async () => ({ error: { code: 'PT409', message, details: 'raw-secret' } }) }),
+    });
+    await assert.rejects(repo.putStageOneRoute(B, R, { ...desired, method: 'GET' }, 0, 'capacity', E, undefined, 'default'),
+      (error: any) => error.statusCode === 409 && !error.message.includes('raw-secret') &&
+        /capacity/i.test(error.message) === (message === 'app_api_provider_limit'));
+  }
+  assert.equal(errors.mock.calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(errors.mock.calls[0].arguments), /raw-secret/);
+});

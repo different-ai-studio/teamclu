@@ -10372,9 +10372,9 @@ paths:
       operationId: enrollInternalApiCaller
       summary: Enroll an App as an internal API caller
       description: |
-        Registry mode only. Requires current App admin within the configured
-        environment, team and App scope. Enrollment grants no business routes
-        and does not deploy the App. Responses must not be cached.
+        Legacy allowlisted registry deployments only. Default access returns
+        404 here. Save a route to prepare missing roles. Requires current App
+        admin. Enrollment does not grant routes or deploy the App.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -10410,9 +10410,9 @@ paths:
       operationId: enrollInternalApiProvider
       summary: Enroll an App as an internal API provider
       description: |
-        Registry mode only. Requires current App admin within the configured
-        environment, team and App scope. Enrollment grants no business routes
-        and does not deploy the App. Responses must not be cached.
+        Legacy allowlisted registry deployments only. Default access returns
+        404 here. Save a route to prepare missing roles. Requires current App
+        admin. Enrollment does not grant routes or deploy the App.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -10448,9 +10448,9 @@ paths:
       operationId: getInternalApiEnrollment
       summary: Read the current independent caller and provider states
       description: |
-        Registry mode only. Requires current App admin within the configured
-        environment, team and App scope. Enrollment grants no business routes
-        and does not deploy the App. Responses must not be cached.
+        Requires current App admin in the bound registry environment.
+        Only existing roles can be managed. When default access is switched
+        off, reads and suspension remain available. Responses must not be cached.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -10474,9 +10474,9 @@ paths:
       operationId: applyInternalApiEnrollmentAction
       summary: Retry, suspend or accept the guard risk for a deployed provider attempt
       description: |
-        Registry mode only. Requires current App admin within the configured
-        environment, team and App scope. Enrollment grants no business routes
-        and does not deploy the App. Responses must not be cached.
+        Requires current App admin in the bound registry environment.
+        Only existing roles can be managed. When default access is switched
+        off, reads and suspension remain available. Responses must not be cached.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -10525,13 +10525,18 @@ paths:
       operationId: listAppInternalApiRoutes
       summary: List internal API authorizations and publication status
       description: |
-        Requires current provider App admin. Default off (404) unless
-        APP_API_STAGE_ONE_ENABLED=true. environmentId must equal trusted
+        Requires current provider App admin. The bound environment defaults
+        to registry access with zero grants. Reads remain available after
+        explicit shutdown. environmentId must equal trusted
         APP_API_GATEWAY_ENVIRONMENT_ID. Accepts exactly one environmentId
         query parameter and no other query fields. UUIDs use canonical
         lowercase syntax. Poll this endpoint after PUT. The current environment
         release must confirm the exact method, path, target and caller set
         for applied, or absence of the disabled route for disabled.
+        Default access always returns preparationState and effectiveCallerAppIds.
+        A partial result confirms only the listed callers. Legacy responses
+        may omit both fields. Never infer effective callers from the desired
+        list, generation or missing evidence.
         Historical releases without route evidence remain pending until a
         new publication. A successful Admin API readback does not guarantee
         that every proxy worker has already observed the change.
@@ -10567,7 +10572,10 @@ paths:
       summary: Create or replace a desired direct internal API authorization
       description: |
         Requires current provider App admin, rechecked transactionally. Only
-        same-team callers are allowed. Default off; environmentId must equal
+        same-team callers are allowed. Enabling prepares missing identities in
+        default access mode. Each App admin must confirm their own deployment.
+        Explicit shutdown permits only revocation. Exceeding provider
+        capacity returns 409. environmentId must equal
         trusted APP_API_GATEWAY_ENVIRONMENT_ID. Maximum JSON body 65536 bytes.
         expectedVersion=0 creates; updates require current version. Route
         method/path/target/environment identity is immutable. Paths are exact
@@ -13714,6 +13722,16 @@ components:
           maxItems: 100
           uniqueItems: true
           items: { type: string, format: uuid }
+        effectiveCallerAppIds:
+          description: Confirmed subset of callerAppIds in default access GET responses. Absent evidence confirms no callers.
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        preparationState:
+          type: string
+          enum: [waiting_key, waiting_deploy, verifying, publishing, failed, suspended, partial, ready, disabled]
+          description: Current preparation or publication stage. Partial indicates a nonempty proper subset of the desired callers.
         enabled: { type: boolean }
         version: { type: integer, minimum: 1 }
         desiredGeneration: { type: integer, minimum: 1 }
@@ -13724,7 +13742,7 @@ components:
         state:
           type: string
           enum: [pending, applied, disabled, failed]
-          description: Applied confirms a grant. Disabled confirms withdrawal. Failed reports a publication error or a mismatch with the acknowledged snapshot.
+          description: Applied confirms a grant. Disabled confirms withdrawal. Failed reports a preparation failure, publication error or a mismatch with the acknowledged snapshot.
         riskCodes:
           type: array
           maxItems: 1
