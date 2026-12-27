@@ -139,28 +139,33 @@ select ok((select cardinality(callers)=3 and cardinality(fingerprints)=3 and car
 insert into amux.app_environments(app_id,name) values(:'a','initial'),(:'b','initial');
 insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
  select app_id,id,'shadow',amux.app_environment_source_revision(app_id) from amux.app_environments;
-set local role service_role;
-select amux.stage_api_environment_edges(array[:'a'::uuid,:'b']);
-reset role;
-select ok(i=b,'P0 preserves legacy inventory on first stage') from p0_inventory i cross join p0_before b;
-set local role service_role;
-select amux.stage_api_environment_edges(array[:'b'::uuid,:'a']);
-reset role;
-select ok((select count(*)=3 from amux.app_api_callers c join amux.app_environments e
+
+create temp view p0_bindings as select
+ (select count(*)=3 from amux.app_api_callers c join amux.app_environments e
  on e.id=c.app_environment_id and e.app_id=c.app_id)
  and (select count(*)=4 from amux.app_api_enrollments n join amux.app_environments e
  on e.id=n.app_environment_id and e.app_id=n.app_id)
  and (select count(*)=2 from amux.app_api_stage_one_deploy_receipts d join amux.app_environments e
  on e.id=d.app_environment_id and e.app_id=d.app_id)
  and exists(select from amux.app_api_signing_keys k join amux.app_environments e
- on e.id=k.app_environment_id and e.app_id=k.app_id),
- 'P0 binds both gateways, signing identity and deployment receipts to each app’s initial environment');
-select ok((select count(*)=3 from amux.app_api_stage_one_routes r
+ on e.id=k.app_environment_id and e.app_id=k.app_id) as identities_bound,
+ (select count(*)=3 from amux.app_api_stage_one_routes r
  join amux.app_api_stage_one_route_callers c on c.route_id=r.id
  join amux.app_environments x on x.id=c.caller_app_environment_id and x.app_id=c.caller_app_id
  join amux.app_environments y on y.id=r.target_app_environment_id and y.app_id=r.target_app_id
- where c.provider_app_environment_id=y.id and not r.enabled),
- 'P0 binds both ends without enabling any route');
+ where c.provider_app_environment_id=y.id and not r.enabled) as disabled_routes_bound;
+
+set local role service_role;
+select amux.stage_api_environment_edges(array[:'a'::uuid,:'b']);
+reset role;
+select ok(identities_bound,'P0 first stage binds both gateways, enrollments, signing identity and receipts') from p0_bindings;
+select ok(disabled_routes_bound,'P0 first stage binds both ends without enabling any route') from p0_bindings;
+select ok(i=b,'P0 preserves legacy inventory on first stage') from p0_inventory i cross join p0_before b;
+set local role service_role;
+select amux.stage_api_environment_edges(array[:'b'::uuid,:'a']);
+reset role;
+select ok(identities_bound,'P0 replay retains both gateways, enrollments, signing identity and receipt bindings') from p0_bindings;
+select ok(disabled_routes_bound,'P0 replay retains both ends without enabling any route') from p0_bindings;
 select ok(i.callers=b.callers and i.fingerprints=b.fingerprints and i.signing=b.signing and i.enrollments=b.enrollments,
  'P0 preserves caller IDs, gateway associations and key fingerprints') from p0_inventory i cross join p0_before b;
 select ok(i.routes=b.routes and i.members=b.members and i.receipts=b.receipts and i.jobs=b.jobs and i.key_jobs=b.key_jobs,
