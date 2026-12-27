@@ -143,6 +143,10 @@ export function mapSetTeamMemberRoleError(error: any) {
 export const APP_COLUMNS =
   "id, org_id, name, slug, app_code, function_naming_mode, uses_app_code_domain, type, deployed_revision, runtime, start_spec, artifact_verification, auth_mode, auth_audience, auth_scope, auth_rules, deployed_auth_mode, deployed_type, env_updated_at, env_deployed_at, oauth_client_id, undeploy_operation, provision_status, fc_status, fc_endpoint, fc_function_name, fc_region, deploy_token, deploy_attempt_id, deploy_started_at, custom_domain, custom_domain_verified_at, infra_profile, copy_deployment_pending, created_at, updated_at";
 
+// Separate from APP_COLUMNS so an unexpanded database still serves old callers.
+export const APP_ENVIRONMENT_COLUMNS =
+  "id, default_environment_id, default_work_environment_id, multi_environment_enabled_at";
+
 export function slugify(name: string): string {
   return (
     String(name)

@@ -1308,3 +1308,14 @@ export interface CatalogRepository {
   catalog(action: CatalogAction, scope: { appId: string } | { teamId: string },
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
+
+/** One request's selection. Do not mutate a shared repository or gateway scope. */
+export interface AppEnvironmentRepository {
+  withAppEnvironment(appEnvironmentId: string): this;
+}
+
+export type AppEnvironmentSummary = {
+  defaultEnvironmentId?: string | null;
+  defaultWorkEnvironmentId?: string | null;
+  multiEnvironmentEnabledAt?: string | null;
+};

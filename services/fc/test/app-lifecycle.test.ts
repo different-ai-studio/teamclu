@@ -132,7 +132,12 @@ test('DELETE preflight requires App admin and cancels only its reservation befor
         supabase: {
           from(table: string) {
             assert.equal(table, 'apps');
-            return { select: () => ({ eq: (column: string, appId: string) => ({
+            return { select: (columns: string) => ({
+              in() {
+                assert.match(columns, /default_environment_id/);
+                return { error: { code: "42703", message: "column apps.default_environment_id does not exist" } };
+              },
+              eq: (column: string, appId: string) => ({
               async maybeSingle() {
                 assert.equal(column, 'id');
                 return { data: (await pg.query('select id from amux.apps where id=$1', [appId])).rows[0] };

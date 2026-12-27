@@ -10233,8 +10233,10 @@ paths:
       summary: Get one app
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The app.
           content:
@@ -10258,6 +10260,7 @@ paths:
         rejected.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -10322,6 +10325,7 @@ paths:
                     any other value, is rejected with 400 `validation_failed`.
                     Requires `admin`, like the rest of this PATCH.
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The updated app.
           content:
@@ -10346,6 +10350,7 @@ paths:
         kept. The orphaned workspace row is archived with the archived repo URL.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":
@@ -10916,6 +10921,7 @@ paths:
         that was never deployed returns 409 `app_not_deployed`.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":
@@ -10949,6 +10955,7 @@ paths:
         a token (503 origin_security_unavailable on invalid configuration).
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -11013,6 +11020,7 @@ paths:
         Stale tokens or an active deployment return cancelled false.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -11024,6 +11032,7 @@ paths:
               properties:
                 deployToken: { type: string, minLength: 1 }
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Whether the unused reservation was cancelled.
           content:
@@ -11050,6 +11059,7 @@ paths:
         `/deploy/finalize` once the upload succeeds.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -11140,6 +11150,7 @@ paths:
         retry by calling `/deploy` again.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -11893,8 +11904,10 @@ paths:
         Catalog authorization or upstream failures fail the entire request.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Raw auth configuration and effective organization policy information.
           content:
@@ -11939,6 +11952,7 @@ paths:
         layers; observations are historical probes, not live image inspection.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: language
           in: query
@@ -11946,6 +11960,7 @@ paths:
           description: Filter capabilities and observations; does not change app authorization.
           schema: { type: string, enum: [node, python, go, php, java] }
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: App-scoped runtime information and source provenance.
           content:
@@ -12033,6 +12048,7 @@ paths:
         untrusted text and may still include values the application printed.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: sinceMinutes
           in: query
@@ -12094,6 +12110,7 @@ paths:
         instance-metrics and instance-events.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: kind
           in: query
@@ -12149,6 +12166,7 @@ paths:
           description: Exact event type. Instance events only.
           schema: { type: string, maxLength: 1024 }
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: A page of raw, unaggregated app telemetry.
           content:
@@ -12204,8 +12222,10 @@ paths:
         off the app row instead.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The stored domain and the DNS records that prove it.
           content:
@@ -12239,6 +12259,7 @@ paths:
         others receive 404, like every other app mutation.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -12276,8 +12297,10 @@ paths:
         stops recognising it.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The app, with the domain cleared.
           content:
@@ -12304,6 +12327,7 @@ paths:
         safe to retry.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":
@@ -12333,8 +12357,10 @@ paths:
         the client does not need a second request to find out.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The app's environment, by key.
           content:
@@ -12370,6 +12396,7 @@ paths:
         is baked into the function. The app row's `envPendingRedeploy` says so.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppEnvKey"
       requestBody:
@@ -12394,6 +12421,7 @@ paths:
                     again. Storing a plain value readable is the point of the
                     distinction, so this is the operator's call per key.
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The stored variable (a secret's value comes back null).
           content:
@@ -12414,9 +12442,11 @@ paths:
         next deploy.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppEnvKey"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Removed.
           content:
@@ -12443,8 +12473,10 @@ paths:
         every other app route.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The app's scheduled tasks, oldest first.
           content:
@@ -12473,6 +12505,7 @@ paths:
         header of your own (`headers`).
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -12481,6 +12514,7 @@ paths:
             schema:
               $ref: "#/components/schemas/AppCronJobInput"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "201":
           description: The created task.
           content:
@@ -12504,6 +12538,7 @@ paths:
         when it comes back.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppCronJobId"
       requestBody:
@@ -12513,6 +12548,7 @@ paths:
             schema:
               $ref: "#/components/schemas/AppCronJobInput"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The updated task.
           content:
@@ -12531,9 +12567,11 @@ paths:
       description: Requires `admin`. The task's run history goes with it.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppCronJobId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Deleted.
           content:
@@ -12558,9 +12596,11 @@ paths:
         at a time nobody chose.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppCronJobId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: >-
             What happened. A non-2xx from the app is still a 200 here, with
@@ -12582,6 +12622,7 @@ paths:
         are trimmed when a new one is written.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppCronJobId"
         - name: limit
@@ -12589,6 +12630,7 @@ paths:
           required: false
           schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Execution history.
           content:
@@ -12768,6 +12810,7 @@ paths:
         read from their sources and may omit records without role attribution.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: from
           in: query
@@ -12878,6 +12921,7 @@ paths:
         because the control panel shows a different explanation for each.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":
@@ -12907,6 +12951,7 @@ paths:
       description: Requires App write or admin access. SQL is limited to 16 KiB UTF-8. Estimate only plans the statement. Query output is capped at 200 rows and 512 KiB.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -12965,6 +13010,7 @@ paths:
       summary: Request cancellation of the caller's active operation
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: operationId
           in: path
@@ -12993,6 +13039,7 @@ paths:
       summary: Read the current table structure and indexes
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppDataTable"
       responses:
@@ -13039,6 +13086,7 @@ paths:
         Tables with no primary key fall back to offset paging and are read-only.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppDataTable"
         - name: after
@@ -13105,6 +13153,7 @@ paths:
         `foreign_key_violation`, `check_violation`), never with the value.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppDataTable"
       requestBody:
@@ -13156,6 +13205,7 @@ paths:
         changing it would report the row as having vanished.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppDataTable"
         - $ref: "#/components/parameters/AppDataRowKey"
@@ -13203,6 +13253,7 @@ paths:
         mistakes too easy.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppDataTable"
         - $ref: "#/components/parameters/AppDataRowKey"
@@ -13239,8 +13290,10 @@ paths:
         which is not the same as zero.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Usage and the quota in force.
           content:
@@ -13264,8 +13317,10 @@ paths:
         floor, not a total.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Freshly measured usage.
           content:
@@ -13304,6 +13359,7 @@ paths:
         person wants to look at.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: prefix
           in: query
@@ -13334,6 +13390,7 @@ paths:
             minimum: 1
             maximum: 100
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: One page of files.
           content:
@@ -13379,6 +13436,7 @@ paths:
         emptying an app's storage is the separate admin-only purge.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - name: prefix
           in: query
@@ -13387,6 +13445,7 @@ paths:
           schema:
             type: string
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: How many objects were removed.
           content:
@@ -13414,9 +13473,11 @@ paths:
         another opens it.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppFileKey"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: A short-lived download URL.
           content:
@@ -13450,6 +13511,7 @@ paths:
         not per write.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -13499,9 +13561,11 @@ paths:
       description: Requires `write`.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/AppFileKey"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: File deleted.
           content:
@@ -13531,8 +13595,10 @@ paths:
         version of that action and therefore sits behind the highest tier.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: Number of objects removed.
           content:
@@ -13558,6 +13624,7 @@ paths:
         deployment default, so raising that default does not need a backfill.
       tags: [Apps]
       parameters:
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       requestBody:
         required: true
@@ -13570,6 +13637,7 @@ paths:
                 quotaBytes:
                   type: [integer, "null"]
       responses:
+        "409": { $ref: "#/components/responses/Error" }
         "200":
           description: The quota now in force.
           content:
@@ -13648,6 +13716,17 @@ components:
       schema:
         type: string
   parameters:
+    AppEnvironmentId:
+      name: appEnvironmentId
+      in: query
+      required: false
+      schema: { type: string, format: uuid }
+      description: >-
+        Target environment of this app. Omission uses the fixed initial mapping
+        after activation. Once multiple environments have ever been enabled,
+        omission returns 409 app_environment_required even after removal of all
+        but one environment. Invalid targets never fall back. The internal API
+        gateway environmentId is independent.
     ApiDocumentId:
       in: path
       name: id
@@ -15056,6 +15135,9 @@ components:
       type: object
       required: [id, teamId, name, slug, appCode, usesAppCodeDomain, appCodeUrl, publicUrl, type, visibility, provisionStatus, createdAt, updatedAt]
       properties:
+        defaultEnvironmentId: { type: [string, "null"], format: uuid }
+        defaultWorkEnvironmentId: { type: [string, "null"], format: uuid }
+        multiEnvironmentEnabledAt: { type: [string, "null"], format: date-time }
         canManageDeployment:
           type: boolean
           description: Whether the current caller has app administrator permission.

@@ -1,3 +1,4 @@
+import { APP_ENVIRONMENT_COLUMNS } from "../src/lib/supabase-repo/shared.js";
 import { appsSupabase, appsRepo, fakeGitea } from "./fixtures/apps-repository.js";
 import { startDeploy as provisionStartDeploy, finalizeDeploy as provisionFinalizeDeploy } from "../src/lib/provisioning/app-deploy.js";
 import { ApiError } from "../src/lib/http-utils.js";
@@ -1600,6 +1601,11 @@ function createTableQuery(table: any, calls: any, data: any, error: any, hooks: 
   return {
     select(columns) {
       calls.push({ table, op: "select", columns });
+      if (table === "apps" && columns === APP_ENVIRONMENT_COLUMNS && !error) {
+        return createSelectableQuery(table, calls, [], {
+          code: "42703", message: "column apps.default_environment_id does not exist",
+        });
+      }
       return createSelectableQuery(table, calls, data, error);
     },
     insert(row) {
@@ -3082,7 +3088,7 @@ test("apps: list and get read the custom domain back, never its token", async ()
   }
   // The columns have to be asked for; a fake that returns the whole row would
   // otherwise pass this without the select ever naming them.
-  for (const call of calls.filter((c) => c.table === "apps" && c.op === "select" && c.columns !== "*")) {
+  for (const call of calls.filter((c) => c.columns !== APP_ENVIRONMENT_COLUMNS && c.table === "apps" && c.op === "select" && c.columns !== "*")) {
     assert.ok(call.columns.includes("custom_domain"), call.columns);
     assert.ok(call.columns.includes("custom_domain_verified_at"), call.columns);
     assert.ok(!call.columns.includes("custom_domain_token"), call.columns);
@@ -7469,7 +7475,7 @@ test("apps: custom-domain responses propagate the stored code mode into CNAME re
       const repo = appsRepo(db);
       const result = await repo.setAppCustomDomain("18e4ecad-6189-495b-a873-7fe09179a5f5", "shop.example.org");
       assert.equal(result.dns[0].value, mode === true ? "a-k7m2q9vx4n8p.apps.example.com" : "shop-18e4ecad.apps.example.com");
-      for (const call of calls.filter(c => c.table === "apps" && ["select", "update.select"].includes(c.op) && c.columns !== "*")) {
+      for (const call of calls.filter(c => c.columns !== APP_ENVIRONMENT_COLUMNS && c.table === "apps" && ["select", "update.select"].includes(c.op) && c.columns !== "*")) {
         assert.ok(call.columns.includes("app_code"));
         assert.ok(call.columns.includes("uses_app_code_domain"));
       }
@@ -7966,7 +7972,7 @@ test("code logs and runtime select trusted actual function and metadata", async 
   await repo.getAppLogs(CODE_RESOURCE_ROW.id);const runtime=await repo.getAppRuntimeInfo(CODE_RESOURCE_ROW.id);
   assert.deepEqual(seen,["a-p35cg2kk6bh3","a-p35cg2kk6bh3"]);
   assert.equal(runtime.currentDeployment.functionName,"a-p35cg2kk6bh3");
-  assert.ok(calls.filter(c=>c.table==='apps'&&c.op==='select').every(c=>c.columns.includes('function_naming_mode')&&c.columns.includes('app_code')));
+  assert.ok(calls.filter(c=> c.columns !== APP_ENVIRONMENT_COLUMNS && c.table==='apps'&&c.op==='select').every(c=>c.columns.includes('function_naming_mode')&&c.columns.includes('app_code')));
  } finally {if(prev===undefined)delete process.env.APPS_FC_ROUTE_DOMAIN;else process.env.APPS_FC_ROUTE_DOMAIN=prev;}
 });
 
