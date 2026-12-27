@@ -17,6 +17,35 @@ select throws_ok(format('select amux.app_api_catalog(%L,''validate'',null,null,'
 select throws_ok(format('select amux.app_api_catalog(%L,null,null,null,''{}'')',:'admin'),'PT422',null,'null action');
 select throws_ok(format('select amux.app_api_catalog(%L,''list'',%L,null,null)',:'admin',:'team'),'PT422',null,'null input');
 reset role;
+select ok(not has_function_privilege('authenticated','amux.app_api_internal_namespace_reserved(uuid)','execute')
+ and not has_function_privilege('anon','amux.app_api_internal_namespace_reserved(uuid)','execute'),
+ 'public clients cannot query the proxy reservation');
+savepoint first_publication;
+select pg_temp.catalog('draft',pg_temp.draft(0,'namespace')) fresh_draft \gset
+select ok(not amux.app_api_internal_namespace_reserved(:'b'),'a private draft cannot reserve the public namespace');
+savepoint publish_attempt;
+select pg_temp.catalog('publish',pg_temp.publish(:'fresh_draft'));
+rollback to publish_attempt;
+select ok(not amux.app_api_internal_namespace_reserved(:'b'),'rolled back publication leaves namespace unchanged');
+select pg_temp.catalog('publish',pg_temp.publish(:'fresh_draft'));
+set local role service_role;
+select ok(amux.app_api_internal_namespace_reserved(:'b'),'first publication protects an unenrolled provider');
+select ok(not amux.app_api_internal_namespace_reserved(:'a'),'unrelated caller remains unreserved');
+reset role;
+select is((select count(*) from amux.app_api_enrollments where app_id=:'b'),0::bigint,'publication creates no enrollment');
+select is((select count(*) from amux.app_api_callers where app_id=:'b'),0::bigint,'publication creates no caller');
+select is((select count(*) from amux.app_secrets where app_id=:'b'),0::bigint,'publication creates no credential');
+select is((select count(*) from amux.app_api_signing_keys where app_id=:'b'),0::bigint,'publication creates no signing key');
+select is((select count(*) from amux.app_api_stage_one_routes),0::bigint,'publication creates no route');
+select is((select count(*) from amux.app_api_jobs),0::bigint,'publication queues no gateway job');
+select is((select count(*) from amux.app_api_key_jobs),0::bigint,'publication queues no key job');
+select amux.app_api_operation(:'admin','retire',:'b',jsonb_build_object(
+ 'operationId',id,'gatewayEnvironmentId',:'env','idempotencyKey','retire-'||id,
+ 'expectedBindingVersion',0,'expectedRouteVersion',0),'{}')
+ from amux.app_api_operations where app_id=:'b';
+select ok(not exists(select from amux.app_api_operations where app_id=:'b' and retired_at is null)
+ and amux.app_api_internal_namespace_reserved(:'b'),'retiring every operation preserves the namespace');
+rollback to first_publication;
 savepoint path_length;
 select throws_ok($$select pg_temp.catalog('draft',jsonb_set(pg_temp.draft(0,'over'),'{operations,0,path}',
  to_jsonb(rpad('/internal/api/v1/',513,'x'))))$$,'PT422','app_api_invalid_input','513 byte path rejected');

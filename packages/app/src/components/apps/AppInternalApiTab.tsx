@@ -459,7 +459,9 @@ function Status({ data: d }: { data: Diagnosis }) {
             d.waitingDeployment ? 'waiting_' + d.waitingDeployment : (d.preparationState ?? 'unknown'),
           ],
           ['gateway', d.reason],
+          ['publication', d.publicationState ?? 'unknown'],
           ['effective', d.effective === null ? 'unknown' : d.effective ? 'applied' : 'notApplied'],
+          ['deploymentGuard', d.guardStatus ?? 'unknown'],
           ['probe', 'notTested'],
         ].map(([label, value]) => (
           <div key={label} className={card}>
@@ -467,9 +469,19 @@ function Status({ data: d }: { data: Diagnosis }) {
             <dd>{l(value)}</dd>
           </div>
         ))}
+        {d.publicationState === 'confirmed' && d.observedAt && (
+          <div className={card}>
+            <dt className="text-muted-foreground">{l('observedAt')}</dt>
+            <dd>
+              <time className={mono} dateTime={d.observedAt}>
+                {new Date(d.observedAt).toLocaleString()}
+              </time>
+            </dd>
+          </div>
+        )}
       </dl>
       <p>{l('revoking')}</p>
-      <Guard />
+      {!d.guardStatus && <Guard />}
     </>
   )
 }
@@ -562,6 +574,7 @@ function Documents({ app }: { app: string }) {
             maxLength={2000}
             onChange={(e) => setNotes(e.target.value)}
           />
+          <p>{l('namespaceNotice')}</p>
           <Check checked={visible} change={consent}>
             {l('visibility')}
           </Check>
@@ -839,6 +852,7 @@ function Review({ c }: { c: Confirmation }) {
           ) : (
             <p role="alert">{l('publicationMissing')}</p>
           )}
+          <p>{l('namespaceNotice')}</p>
           <Check checked={visible} change={consent}>
             {l('visibility')}
           </Check>

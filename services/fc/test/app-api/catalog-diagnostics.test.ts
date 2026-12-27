@@ -57,3 +57,36 @@ test('rejects arbitrary destinations and unproven receipts, invoke unavailable',
   assert.equal((await fixture({}, {code:'PT403'}).call()).status,403);
   assert.equal((await fixture({effective:true,appliedGeneration:3}).call()).status,503);
 });
+
+test('proof of configuration, negative probes and business observations stay distinct',async () => {
+  const ack = '2026-12-27T09:16:02.704+00:00';
+  for (const [generation,state,desired,effective] of [
+    [162,'pending',true,false],[163,'retrying',true,false],[164,'confirmed',true,true],
+    [null,'pending',false,null],[165,'confirmed',false,false],
+  ] as const) {
+    const data = await (await fixture({
+      desiredGeneration:desired ? 160 : 165, appliedGeneration:generation, desired, effective,
+      publicationState:state,observedAt:state==='confirmed'?ack:null,
+      guardStatus:'probe_passed', guardVerified:true, lastProbeAt:ack, invokeEnabled:true,
+      preparationState:effective ? 'ready' : desired || effective===null ? 'publishing' : 'disabled',
+    }).call()).json() as any;
+    assert.equal(data.publicationState,state);
+    assert.equal(data.observedAt,state==='confirmed'?ack:null);
+    assert.equal(data.guardStatus,'probe_passed');
+    assert.equal(data.guardVerified,null);
+    assert.equal(data.lastProbeAt,null);
+    assert.equal(data.invokeEnabled,false);
+  }
+  const old = await (await fixture().call()).json() as any;
+  assert.equal(old.publicationState,'unknown');
+  assert.equal(old.observedAt,null);
+  assert.equal(old.guardStatus,null);
+});
+
+test('rejects contradictory or untrusted publication evidence',async () => {
+  for (const invalid of [
+    {publicationState:'confirmed'},{publicationState:'confirmed',effective:false,appliedGeneration:5},
+    {publicationState:'other'}, {guardStatus:'verified'}, {observedAt:'sensitive'},
+    {publicationState:'pending',observedAt:'2026-12-27T09:16:02Z'},
+  ]) assert.equal((await fixture(invalid).call()).status,503);
+});

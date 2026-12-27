@@ -8,7 +8,7 @@ const base = '/v1/teams/' + id(1) + '/api-confirmations';
 const proposal = { appId: id(2), reviewerUserId: id(3), action: 'grant',
   input: { operationId: id(4), callerAppId: id(5) } };
 
-function fixture(config = {}, override = {}) {
+function fixture(config = {}, override = {}, denyAction = null) {
   const calls: any[] = [];
   const app = createApp({
     stageOneManagement: { environmentId: id(6), defaultAccess: true, ...config },
@@ -19,6 +19,7 @@ function fixture(config = {}, override = {}) {
       serviceRoleClient: async () => ({ async rpc(name, params) {
         assert.equal(name, 'app_api_confirmations');
         calls.push(params);
+        if (params.p_action === denyAction) return { error:{code:'PT403',message:'internal_sql_error'} };
         const row = { ...proposal, teamId: id(1), id: id(8), agentUserId: id(7), digest: token, gatewayEnvironmentId: id(6),
           preview: { targetAppId: id(2), operations: [] }, expiresAt: '2099-01-01T00:00:00Z',
           status: params.p_action === 'approve' ? 'approved' : 'pending', ciphertext: 'private-test', ...override };
@@ -90,4 +91,13 @@ test('freeze forbids approval, allows rejection and lookup, unavailable controll
   const down=fixture({controllerUnavailable:true});
   assert.equal((await down.call('/'+id(8)+'/approve',{digest:token},'human')).status,503);
   assert.equal(down.calls.length,1);
+});
+
+test('authority lost after preview rejects consumption without exposing pending secrets',async t=>{
+  encryptionKey(t);
+  const {calls,call}=fixture({}, {},'approve');
+  const response=await call('/'+id(8)+'/approve',{digest:token},'human');
+  assert.equal(response.status,403);
+  assert.deepEqual(calls.map(c=>c.p_action),['get','approve']);
+  assert.doesNotMatch(await response.text(),/private-test|ciphertext|internal_sql_error/);
 });

@@ -98,6 +98,22 @@ create function pg_temp.approve(ref jsonb) returns jsonb language sql as $$
 $$;
 select jsonb_build_object('operationId',id) op from amux.app_api_operations where app_id=:'b' and path='/internal/api/v1/items' \gset
 select :'op'::jsonb||jsonb_build_object('callerAppId',:'a') grant_input \gset
+select is((select count(*) from amux.apps where id in (:'a',:'b') and visibility='personal'),2::bigint,
+ 'both same-team apps remain personal after explicit document publication');
+savepoint cross_team;
+\set other '00000000-0000-0010-0000-000000000022'
+\set foreign_app '00000000-0000-0010-0000-000000000023'
+insert into amux.teams(id,slug,name,oid) values (:'other','remote-team','Remote team',:'team');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name) values
+ ('00000000-0000-0010-0000-000000000404',:'other','member',:'admin','Other team');
+insert into amux.members(id,status) values ('00000000-0000-0010-0000-000000000404','active');
+insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,app_code)
+ values(:'foreign_app',:'other','00000000-0000-0010-0000-000000000404','Remote caller','remote-caller',
+ 'static_web',:'team','a-7m2q9vx4n8p5');
+select throws_ok(format('select pg_temp.propose(''grant'',%L,''foreign'')',
+ :'op'::jsonb||jsonb_build_object('callerAppId',:'foreign_app')),
+ 'PT404','app_api_not_found','shared owner and org cannot authorize a different team caller');
+rollback to cross_team;
 select pg_temp.review(pg_temp.propose('grant',:'grant_input','grant')) g \gset
 select throws_ok(format('select pg_temp.approve(%L)',:'g'::jsonb||'{"input":{}}'),'PT409',null,'changed input blocked');
 select throws_ok(format('select amux.app_api_confirmations(%L,''get'',%L,%L,''{}'')',:'admin',:'team',
@@ -114,6 +130,15 @@ update amux.app_grants set level='admin' where app_id=:'b' and principal_user_id
 select pg_temp.confirm(:'agent','propose',jsonb_build_object('appId',:'b','action','grant','reviewerUserId',:'writer',
  'input',:'grant_input'::jsonb,'idempotencyKey','writer-grant')) delegated \gset
 select pg_temp.confirm(:'writer','get',:'delegated')->>'digest' writer_digest \gset
+savepoint approved;
+select jsonb_build_object('id',:'delegated'::jsonb->'id','digest',:'writer_digest') decision \gset
+select is(pg_temp.confirm(:'writer','approve',:'decision')->>'status','approved','active reviewer grants');
+update amux.app_grants set level='write' where app_id=:'b' and principal_user_id=:'writer';
+select throws_ok(format('select pg_temp.confirm(%L,''get'',%L)',:'writer',:'delegated'),
+ 'PT403',null,'loss of admin hides previously approved review');
+select throws_ok(format('select pg_temp.confirm(%L,''approve'',%L)',:'writer',:'decision'),
+ 'PT403',null,'loss of admin blocks approval replay');
+rollback to approved;
 update amux.app_grants set level='write' where app_id=:'b' and principal_user_id=:'writer';
 select is(pg_temp.confirm(:'writer','list','{}')->'items','[]'::jsonb,'demoted reviewer lost queue');
 select throws_ok(format('select pg_temp.confirm(%L,''approve'',%L)',:'writer',

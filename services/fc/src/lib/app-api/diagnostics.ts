@@ -12,6 +12,16 @@ export function diagnosticReceipt(row: any, operationId: string) {
         appliedGeneration < desiredGeneration || (effective && !desired)))) {
     throw Error('Invalid gateway evidence');
   }
+  // During a rolling upgrade the old RPC supplies none of these fields.
+  const { publicationState = 'unknown', observedAt = null, guardStatus = null } = row;
+  if (!['pending','retrying','confirmed','failed','unknown'].includes(publicationState) ||
+      ![null,'unverified','probe_passed','risk_accepted'].includes(guardStatus) ||
+      (publicationState === 'confirmed' && (effective === null || effective !== desired)) ||
+      (observedAt !== null && (publicationState !== 'confirmed' || typeof observedAt !== 'string' ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(observedAt) ||
+        !Number.isFinite(Date.parse(observedAt))))) {
+    throw Error('Invalid diagnostic evidence');
+  }
   const waitingDeployment = preparationState === 'waiting_deploy' &&
     ['caller','provider','both'].includes(row.waitingDeployment) ? row.waitingDeployment : null;
   const reason = !desired ? (desiredGeneration === null || effective === false ? 'no_match' : 'withdrawal_pending')
@@ -19,5 +29,6 @@ export function diagnosticReceipt(row: any, operationId: string) {
     : ['waiting_deploy','waiting_key','verifying'].includes(preparationState) ? 'credentials_pending'
     : preparationState === 'publishing' ? 'acl_pending' : 'unknown';
   return { operationId, method, path, desired, effective, preparationState, waitingDeployment, reason,
-    desiredGeneration, appliedGeneration, lastProbeAt:null, guardVerified:null, invokeEnabled:false };
+    desiredGeneration, appliedGeneration, publicationState, observedAt, guardStatus,
+    lastProbeAt:null, guardVerified:null, invokeEnabled:false };
 }

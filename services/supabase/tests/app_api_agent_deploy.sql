@@ -21,7 +21,38 @@ insert into receipt_test_attempts
 select format('select pg_temp.stage_finish(''agent'',''a'','''',%L)',:'agent') finish_sql \gset
 -- Agent creation installs an owner delegation. Remove it to isolate direct grants.
 delete from amux.app_delegations where delegate_user_id=:'agent';
-select throws_ok(:'finish_sql','PT403',null,'owner admin alone cannot authorize an agent');
+select throws_ok(:'finish_sql','PT403',null,'revoking delegation mid-deploy blocks the agent despite owner admin');
+select ok(exists(select from receipt_test_attempts t join amux.app_lifecycle_operations o on o.id=t.operation
+ join amux.apps a on a.id=o.app_id and a.deploy_attempt_id=t.attempt
+ where t.label='agent' and o.in_flight and a.fc_status='deploying'),
+ 'rejected receipt leaves deployment in flight until FC failure cleanup');
+select ok(not exists(select from amux.app_api_stage_one_deploy_receipts r join receipt_test_attempts t
+ on t.attempt=r.attempt_id where t.label='agent'),'no receipt for rejected attempt');
+select ok(not exists(select from amux.app_api_callers c join amux.apps a on a.id=c.app_id
+ where a.id=:'a' and c.deployed_attempt_id=a.deploy_attempt_id),'no caller ACK for rejected attempt');
+savepoint failure_cleanup;
+select throws_ok(format('select amux.begin_app_lifecycle(%L,''deploy'',''next-token'')',:'a'),
+ '55000','lifecycle_conflict','in-flight operation blocks blind redeploy');
+-- Mirror the FC non-timeout PT403 cleanup. Completing the lifecycle frees the
+-- deployment slot without certifying the rejected provider update.
+update amux.apps set fc_status='deploy_error',provision_error='app_api_forbidden',
+ deploy_use_app_code_domain=null,updated_at=clock_timestamp()
+ where id=:'a' and deploy_token='next-token' and fc_status='deploying';
+select amux.finish_app_lifecycle(operation,token) from receipt_test_attempts where label='agent';
+select ok(exists(select from receipt_test_attempts t join amux.app_lifecycle_operations o on o.id=t.operation
+ join amux.apps a on a.id=o.app_id where t.label='agent' and not o.in_flight and a.fc_status='deploy_error'),
+ 'failure cleanup closes lifecycle while retaining deploy_error');
+select throws_ok(format('select pg_temp.stage_finish(''agent'',''a'','''',%L)',:'admin'),
+ 'PT409','app_api_deployment_attempt_mismatch','even an admin cannot finalize the rejected attempt');
+insert into receipt_test_attempts
+ select 'recovered',pg_temp.stage_start(:'a','00000000-0000-0010-0000-000000000304','admin-token'),
+ '00000000-0000-0010-0000-000000000304','admin-token';
+select is(pg_temp.stage_finish('recovered','a','',:'admin')->>'fc_status','live','administrator redeploys normally');
+select is((select deployed_attempt_id from amux.app_api_callers where app_id=:'a'),
+ (select attempt from receipt_test_attempts where label='recovered'),'caller ACK references the new attempt');
+select ok(not exists(select from amux.app_api_stage_one_deploy_receipts r join receipt_test_attempts t
+ on t.attempt=r.attempt_id where t.label='agent'),'recovery never backfills the rejected attempt');
+rollback to failure_cleanup;
 insert into amux.app_grants(app_id,principal_user_id,level) values(:'a',:'agent','write');
 select throws_ok(:'finish_sql','PT403',null,'writer cannot finalize a credential deployment');
 update amux.app_grants set level='admin' where principal_user_id=:'agent';
