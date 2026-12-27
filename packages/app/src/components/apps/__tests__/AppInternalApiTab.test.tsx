@@ -156,6 +156,25 @@ describe('internal API workspace', () => {
     expect(screen.queryByText('internalApi.grant')).toBeNull()
     expect(screen.queryByText('internalApi.revoke')).toBeNull()
   })
+  it('warns providers that proxy traffic can outlive a disabled configuration', async () => {
+    getApp.mockResolvedValue({ id: 'provider', teamId: 'team', canManageDeployment: true })
+    api.preview.mockResolvedValue({
+      state: 'active',
+      bound: true,
+      enabled: false,
+      callerAppIds: [],
+      preparationState: 'disabled',
+      desiredGeneration: 182,
+      appliedGeneration: 182,
+    })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await screen.findByText(operation.summary))
+    expect(await screen.findByText(/internalApi.gateway_confirmed/)).toBeInTheDocument()
+    expect(screen.getByText('internalApi.revoking')).toBeInTheDocument()
+    expect(zh.internalApi.revoking).toMatch(/仍可能.*调用方/)
+    expect(en.internalApi.revoking).toMatch(/may still succeed.*caller/i)
+  })
+
   it('does not treat a pending withdrawal as an effective denial or a live test', async () => {
     getApp.mockResolvedValue({ id: 'caller', teamId: 'team', canManageDeployment: true })
     api.access.mockResolvedValue({ granted: false, state: 'active' })
@@ -194,6 +213,7 @@ describe('internal API workspace', () => {
         desired: true,
         effective: confirmed ? true : null,
         reason: confirmed ? 'gateway_confirmed' : 'acl_pending',
+        dataPlaneState: 'unknown',
         publicationState,
         guardStatus,
         observedAt,
@@ -201,6 +221,9 @@ describe('internal API workspace', () => {
       render(<AppInternalApiTab teamId="team" userId="human" appId="caller" />)
       fireEvent.click(await screen.findByText(operation.summary))
       const publication = await screen.findByText('internalApi.publication')
+      expect(screen.getByText('internalApi.dataPlane').nextElementSibling).toHaveTextContent(
+        'internalApi.trafficUnverified',
+      )
       expect(publication.nextElementSibling).toHaveTextContent('internalApi.' + publicationState)
       expect(screen.getByText('internalApi.deploymentGuard').nextElementSibling).toHaveTextContent(
         'internalApi.' + (guardStatus ?? 'unknown'),
@@ -234,6 +257,10 @@ describe('internal API workspace', () => {
     fireEvent.click(await screen.findByText(operation.summary))
     expect(await screen.findByText('internalApi.confirmed')).toBeInTheDocument()
     expect(screen.getByText('internalApi.notApplied')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.dataPlane').nextElementSibling).toHaveTextContent(
+      'internalApi.trafficUnverified',
+    )
+    expect(screen.getByText('internalApi.revoking')).toBeInTheDocument()
     expect(screen.queryByText('internalApi.applied')).toBeNull()
     expect(screen.queryByText('internalApi.observedAt')).toBeNull()
   })

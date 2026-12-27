@@ -461,6 +461,7 @@ function Status({ data: d }: { data: Diagnosis }) {
           ['gateway', d.reason],
           ['publication', d.publicationState ?? 'unknown'],
           ['effective', d.effective === null ? 'unknown' : d.effective ? 'applied' : 'notApplied'],
+          ['dataPlane', 'trafficUnverified'],
           ['deploymentGuard', d.guardStatus ?? 'unknown'],
           ['probe', 'notTested'],
         ].map(([label, value]) => (
