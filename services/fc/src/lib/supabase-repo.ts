@@ -3874,6 +3874,9 @@ export function createSupabaseBusinessRepository(options) {
           supabase,
           workspaceByActor,
         );
+        // Empty sessions have no message ping. Wait for the initial seats so
+        // every participant can already see the session when they refetch.
+        scheduleSessionHint(id, "session.list");
         return {
           ...mapSessionFull(data),
           sessionId: id,

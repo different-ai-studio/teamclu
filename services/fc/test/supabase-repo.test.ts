@@ -5557,6 +5557,71 @@ test("upsertWorkspace disambiguates name when same agent already has that name a
   assert.equal(out.name, "teamclu (2)");
 });
 
+test("createSession notifies only seated humans before the first message, including the creator", async () => {
+  const creator = { id: "creator", actor_type: "member", user_id: "u1" };
+  const db = appsSupabase({
+    actorRow: creator,
+    seed: { actors: [
+      creator,
+      { id: "peer", actor_type: "member", user_id: "u2" },
+      { id: "agent", actor_type: "agent", user_id: "bot" },
+      { id: "other", actor_type: "member", user_id: "other" },
+    ] },
+  });
+  const sent: { topic: string; body: string }[] = [];
+  const repo = appsRepo(db, {
+    publishSessionParticipantInbox: async (topic: string, body: string) => { sent.push({ topic, body }); },
+  });
+  const created = await repo.createSession({
+    id: "empty", teamId: "team-1", title: "Empty session",
+    additionalActorIds: ["peer", "agent"], participantActorIds: ["peer"],
+  });
+  assert.equal(created.sessionId, "empty");
+  await flushMicrotasks();
+  assert.deepEqual(sent.map((item) => item.topic).sort(), ["inbox/u1", "inbox/u2"]);
+  for (const { body } of sent) {
+    const { ts, ...payload } = JSON.parse(body);
+    assert.equal(typeof ts, "number");
+    assert.deepEqual(payload, { v: 2, type: "session.list", team_id: "team-1" });
+  }
+});
+
+test("createSession still succeeds if the creator's inbox is unavailable", async () => {
+  const creator = { id: "creator", actor_type: "member", user_id: "u1" };
+  const db = appsSupabase({ actorRow: creator, seed: { actors: [creator] } });
+  let attempts = 0;
+  const repo = appsRepo(db, {
+    publishSessionParticipantInbox: async () => {
+      attempts++;
+      throw new Error("offline");
+    },
+  });
+  const created = await repo.createSession({ id: "empty", teamId: "team-1", title: "Empty session" });
+  await flushMicrotasks();
+  assert.equal(created.sessionId, "empty");
+  assert.equal(attempts, 1);
+});
+
+test("createSession does not schedule an inbox lookup when participant seeding fails", async () => {
+  const calls: any[] = [];
+  const db = appsSupabase({ calls });
+  const from = db.from.bind(db);
+  db.from = (table: string) => {
+    const query = from(table);
+    if (table === "session_participants") {
+      query.upsert = async () => ({ error: new Error("seat write failed") });
+    }
+    return query;
+  };
+  const repo = appsRepo(db, { publishSessionParticipantInbox: async () => {} });
+  await assert.rejects(
+    () => repo.createSession({ id: "empty", teamId: "team-1", title: "Empty session" }),
+    /seat write failed/,
+  );
+  await flushMicrotasks();
+  assert.ok(!calls.some((c) => c.table === "sessions" && c.op === "select" && c.columns === "team_id"));
+});
+
 test("createSession is server-authoritative for created_by (ignores client createdByActorId)", async () => {
   const calls: any[] = [];
   // The authenticated caller resolves to actor-app-1 for this team; the client

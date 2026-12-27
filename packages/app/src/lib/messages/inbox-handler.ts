@@ -4,7 +4,7 @@
 // after each message INSERT or mark-viewed). The payload shape:
 //   { type?: "message" | "read", session_id, kind?, mentioned?, ts }
 // `type` is optional for backward compatibility — absent means "message".
-// Hints that carry no message: `session.list` (archive or restore, team only),
+// Hints that carry no message: `session.list` (create, archive or restore, team only),
 // `session.participants` (a roster changed),
 // `app.access` (`{ team_id, app_id }`, no session_id — this user was granted or
 // lost access to an app, so re-read the app list), and `credits.low_balance`
