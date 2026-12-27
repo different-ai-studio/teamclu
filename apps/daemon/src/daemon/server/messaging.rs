@@ -1443,6 +1443,8 @@ impl DaemonServer {
                     session_id = %session_id,
                     "route_session_message: delivering mentioned prompt to runtime"
                 );
+                self.adopt_message_permission(&runtime_id, session_id, message, &sender.kind)
+                    .await;
                 let desired_model = match session_message_model_override(message) {
                     Some(model) => Some(model),
                     None => self.remembered_session_model(&runtime_id, session_id).await,
@@ -1529,6 +1531,104 @@ impl DaemonServer {
                 self.persist_runtime_cursor(&runtime_id, &message.message_id)
                     .await;
             }
+        }
+    }
+
+    /// Give a session that has no permission record the mode its message
+    /// carries, before that message is prompted.
+    ///
+    /// A mention can start a runtime here before any desktop `runtimeStart`
+    /// arrives, and that start only knows this machine's default. The message
+    /// is the one thing that is always here first, so the sender's choice
+    /// travels on it, like the model does.
+    ///
+    /// It only fills a gap: a session that has a record keeps it, and the
+    /// composer dropdown is what changes it. Full access is taken from a team
+    /// member only — not from an app visitor (no sender), an external contact,
+    /// another agent, or a sender the directory could not name. Channel and
+    /// app main sessions keep their own unattended rule. On any failure
+    /// nothing is recorded, so the next message tries again.
+    async fn adopt_message_permission(
+        &mut self,
+        runtime_id: &str,
+        session_id: &str,
+        message: &crate::proto::teamclu::Message,
+        sender_kind: &str,
+    ) {
+        use crate::runtime::PermissionPolicy;
+
+        let Some(permission) = session_message_permission(message) else {
+            return;
+        };
+        if message.sender_actor_id.is_empty() || self.sessions.permission_mode(session_id).is_some()
+        {
+            return;
+        }
+        let accepted = match permission {
+            PermissionPolicy::Full => sender_kind == "member",
+            // Asking more often is safe even when the lookup missed.
+            PermissionPolicy::Ask => matches!(sender_kind, "member" | "participant"),
+        };
+        if !accepted {
+            info!(
+                session_id,
+                message_id = %message.message_id,
+                sender_kind,
+                requested = %permission,
+                "message permission ignored: sender is not a team member"
+            );
+            return;
+        }
+        let is_main_session = self
+            .agents
+            .lock()
+            .await
+            .get_handle(runtime_id)
+            .is_some_and(|h| crate::http::app_ops::is_main_session_worktree(&h.worktree));
+        if is_main_session {
+            return;
+        }
+        match self.backend.get_session_binding(session_id).await {
+            Ok(None) => {}
+            Ok(Some(_)) => return,
+            Err(e) => {
+                warn!(
+                    session_id,
+                    error = %e,
+                    "message permission not applied: channel binding lookup failed"
+                );
+                return;
+            }
+        }
+
+        let applied = self
+            .agents
+            .lock()
+            .await
+            .set_session_permission_policy(session_id, permission)
+            .await;
+        match applied {
+            Ok(cleared) => {
+                self.remember_permission_mode(session_id, permission);
+                info!(
+                    session_id,
+                    message_id = %message.message_id,
+                    permission = %permission,
+                    "session permission taken from its message"
+                );
+                self.publish_auto_granted_permissions(
+                    session_id,
+                    &cleared,
+                    &message.sender_actor_id,
+                )
+                .await;
+            }
+            Err(e) => warn!(
+                session_id,
+                error = %e,
+                requested = %permission,
+                "message permission not applied; runtime keeps its current mode"
+            ),
         }
     }
 

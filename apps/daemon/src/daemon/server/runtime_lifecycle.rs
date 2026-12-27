@@ -135,19 +135,17 @@ impl DaemonServer {
 
     /// Permission for a runtime that is about to be created or resumed.
     ///
-    /// A mode the caller sent for this start wins. Otherwise the session's own
-    /// record wins, then a channel binding (full access), then the device-wide
-    /// default. With none of those, an interactive session stays Ask.
+    /// The session's own record wins: a start only fills a gap, so a second
+    /// desktop opening the session cannot replace what was chosen for it. Only
+    /// `SessionPermissionMode` (the composer dropdown) changes a record. Then
+    /// the mode the caller sent, then a channel binding (full access), then
+    /// the device-wide default. With none of those, a session stays Ask.
     pub(super) fn permission_for_session_start(
         &self,
         session_id: &str,
         is_gateway: bool,
         client_mode: &str,
     ) -> crate::runtime::PermissionPolicy {
-        let client = client_mode.trim();
-        if !client.is_empty() {
-            return crate::runtime::PermissionPolicy::resolve_for_session(is_gateway, client);
-        }
         if let Some(stored) = self.sessions.permission_mode(session_id) {
             let fallback = if is_gateway {
                 crate::runtime::PermissionPolicy::Full
@@ -155,6 +153,10 @@ impl DaemonServer {
                 crate::runtime::PermissionPolicy::Ask
             };
             return crate::runtime::PermissionPolicy::from_wire(Some(stored), fallback);
+        }
+        let client = client_mode.trim();
+        if !client.is_empty() {
+            return crate::runtime::PermissionPolicy::resolve_for_session(is_gateway, client);
         }
         if is_gateway {
             return crate::runtime::PermissionPolicy::Full;
@@ -239,7 +241,14 @@ impl DaemonServer {
         remember_permission: bool,
         device_default_mode: &str,
     ) -> Result<StartRuntimeOutcome, StartRuntimeError> {
-        info!(workspace_id, worktree, session_id, "apply_start_runtime");
+        info!(
+            workspace_id,
+            worktree,
+            session_id,
+            client_permission_mode,
+            recorded_permission_mode = self.sessions.permission_mode(session_id).unwrap_or(""),
+            "apply_start_runtime"
+        );
         self.note_device_permission_default(device_default_mode);
 
         let team_id = self.config.team_id.clone().unwrap_or_default();
@@ -542,7 +551,10 @@ impl DaemonServer {
             self.catchup_runtime(&existing).await;
             // Dedup runtimeStart often omits permission_mode; do not treat that as
             // "switch back to Ask" — the live pi route may already be Full from RPC.
-            if !client_permission_mode.trim().is_empty() {
+            // A session with a record is left alone: the start only fills a gap.
+            if !client_permission_mode.trim().is_empty()
+                && self.sessions.permission_mode(session_id).is_none()
+            {
                 let is_gateway = self.session_has_gateway_binding(session_id).await;
                 let permission = self.permission_for_session_start(
                     session_id,

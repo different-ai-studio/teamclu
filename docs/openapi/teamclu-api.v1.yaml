@@ -16941,6 +16941,12 @@ components:
           type: string
           default: text
         metadata:
+          description: >-
+            Free-form; stored and fanned out as sent. `permission_mode`
+            (`default` or `full_access`) on a message that mentions an agent is
+            the mode the sender's client showed. The agent's daemon applies it
+            before prompting, only when the session has no permission record
+            yet, and takes `full_access` from a team member only.
           type:
             - object
             - "null"

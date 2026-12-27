@@ -44,6 +44,7 @@ import {
   setSessionPermissionMode,
   subscribeSessionPermissionModes,
 } from "@/lib/session/session-permission-mode";
+import { mentionPermissionMetadata } from "@/lib/session/session-permission-mode-wire";
 
 const DEFAULT_MODE_STORAGE_KEY = `${appStoragePrefix}-default-session-permission-mode`;
 
@@ -142,6 +143,45 @@ describe("session-permission-mode", () => {
 
     setSessionPermissionMode("gw-1", "fullAccess");
     expect(getSessionPermissionMode("gw-1")).toBe("fullAccess");
+  });
+
+  describe("mentionPermissionMetadata", () => {
+    it("carries the shown mode and fixes it on the session", () => {
+      listRows.push({ id: "sess-1", source: "user" });
+      setSessionDefaultPermissionMode("fullAccess");
+
+      expect(mentionPermissionMetadata("sess-1", ["agent-1"])).toEqual({
+        permission_mode: "full_access",
+      });
+
+      // Changing the device default later does not move this session.
+      setSessionDefaultPermissionMode("default");
+      expect(getSessionPermissionMode("sess-1")).toBe("fullAccess");
+      expect(mentionPermissionMetadata("sess-1", ["agent-1"])).toEqual({
+        permission_mode: "full_access",
+      });
+    });
+
+    it("sends nothing, and records nothing, for a message that mentions nobody", () => {
+      listRows.push({ id: "sess-1", source: "user" });
+      expect(mentionPermissionMetadata("sess-1", [])).toEqual({});
+      expect(hasExplicitSessionPermissionMode("sess-1")).toBe(false);
+    });
+
+    it("leaves channel, cron and unknown sessions to the daemon", () => {
+      listRows.push({ id: "gw-1", source: "gateway" }, { id: "cron-1", source: "cron" });
+      for (const id of ["gw-1", "cron-1", "unknown"]) {
+        expect(mentionPermissionMetadata(id, ["agent-1"])).toEqual({});
+        expect(hasExplicitSessionPermissionMode(id)).toBe(false);
+      }
+    });
+
+    it("covers a session just created here, before the list has its row", () => {
+      setSessionDefaultPermissionMode("fullAccess");
+      expect(
+        mentionPermissionMetadata("sess-new", ["agent-1"], { newInteractiveSession: true }),
+      ).toEqual({ permission_mode: "full_access" });
+    });
   });
 
   it("LRU evicts oldest when exceeding 200 fullAccess sessions", () => {

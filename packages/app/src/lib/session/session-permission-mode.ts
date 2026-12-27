@@ -184,6 +184,30 @@ export function setSessionPermissionMode(
   writePayload(payload);
 }
 
+/**
+ * The mode to send along with a message that mentions an agent, or null when
+ * this client has none to give.
+ *
+ * A mention can start the agent on its own machine before our runtimeStart
+ * arrives, so the choice has to travel on the message, like the model does.
+ * Sending also fixes the shown mode on the session: a later change of the
+ * device default must not move a session that already ran with it. A channel,
+ * cron or unknown session sends nothing unless the user picked a mode for it;
+ * the daemon has its own rule for those.
+ */
+export function permissionModeForOutgoingMention(
+  sessionId: string,
+  options?: { newInteractiveSession?: boolean },
+): SessionPermissionMode | null {
+  const id = sessionId.trim();
+  if (!id) return null;
+  if (!hasExplicitSessionPermissionMode(id)) {
+    if (!options?.newInteractiveSession && !isKnownInteractiveSession(id)) return null;
+    setSessionPermissionMode(id, getSessionPermissionMode(id));
+  }
+  return getSessionPermissionMode(id);
+}
+
 export function useSessionPermissionMode(
   sessionId: string | null,
 ): SessionPermissionMode {

@@ -213,6 +213,34 @@ describe('outbox sender', () => {
     expect(sent.b).not.toHaveProperty('knowledge')
   })
 
+  it('carries the session permission so a remote cold start can use it', async () => {
+    const { setSessionPermissionMode } = await import('@/lib/session/session-permission-mode')
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+    setSessionPermissionMode('sess-full', 'fullAccess')
+
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-full',
+      teamId: 'team-1',
+      sessionId: 'sess-full',
+      senderActorId: 'member-1',
+      content: 'check the logs',
+      model: null,
+      mentionActorIds: ['agent-1'],
+      attachmentUrls: [],
+    })
+    startOutboxSender()
+
+    await vi.waitFor(() => {
+      expect(mocks.insertOutgoingMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'msg-full',
+          metadata: expect.objectContaining({ permission_mode: 'full_access' }),
+        }),
+      )
+    })
+  })
+
   it('re-reads the roster when a mentioned agent is missing from the shared one', async () => {
     // An agent added from another client can be absent from a roster read a
     // moment earlier; dropping the mention there means its runtime never starts.

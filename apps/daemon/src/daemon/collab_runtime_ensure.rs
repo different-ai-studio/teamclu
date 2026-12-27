@@ -953,22 +953,56 @@ mod tests {
         assert_eq!(only_permission(&captures), PermissionPolicy::Ask);
     }
 
+    /// A second desktop opening the session sends its own mode with the start.
+    /// Neither a cold start nor a reuse of the live runtime may replace what
+    /// the session already has, in either direction.
     #[tokio::test]
-    async fn an_explicit_ask_replaces_a_persisted_full_access_choice() {
+    async fn a_start_does_not_replace_a_persisted_choice() {
+        for (recorded, sent, expected) in [
+            ("full_access", "default", PermissionPolicy::Full),
+            ("default", "full_access", PermissionPolicy::Ask),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+            let (mut fixture, captures, workspace) = stored_binding_fixture(None).await;
+            fixture
+                .server
+                .sessions
+                .set_permission_mode("chat-session", recorded);
+
+            cold_runtime_start_with(&mut fixture, &workspace, sent, true, "").await;
+            assert_eq!(only_permission(&captures), expected);
+
+            // Same start again: the runtime is live now, so this is the reuse path.
+            cold_runtime_start_with(&mut fixture, &workspace, sent, true, "").await;
+            assert_eq!(captures.lock().unwrap().len(), 1, "reused, not respawned");
+            assert!(fixture.server.agents.lock().await.policy_log().is_empty());
+            assert_eq!(
+                fixture.server.sessions.permission_mode("chat-session"),
+                Some(recorded)
+            );
+        }
+    }
+
+    /// With nothing recorded, a start that reaches a runtime a mention already
+    /// brought up still fills the gap.
+    #[tokio::test]
+    async fn a_start_fills_a_missing_choice_on_a_live_runtime() {
         let home = tempfile::tempdir().unwrap();
         let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
         let (mut fixture, captures, workspace) = stored_binding_fixture(None).await;
-        fixture
-            .server
-            .sessions
-            .set_permission_mode("chat-session", "full_access");
-
-        cold_runtime_start_with(&mut fixture, &workspace, "default", true, "").await;
-
+        cold_runtime_start(&mut fixture, &workspace, "").await;
         assert_eq!(only_permission(&captures), PermissionPolicy::Ask);
+
+        cold_runtime_start_with(&mut fixture, &workspace, "full_access", true, "").await;
+
+        assert_eq!(
+            fixture.server.agents.lock().await.policy_log(),
+            vec![("chat-session".to_string(), PermissionPolicy::Full, 0)]
+        );
         assert_eq!(
             fixture.server.sessions.permission_mode("chat-session"),
-            Some("default")
+            Some("full_access")
         );
     }
 
@@ -1320,6 +1354,250 @@ mod tests {
             PermissionPolicy::Ask,
             "an ordinary seat keeps the session's own mode"
         );
+    }
+
+    /// A seated session this daemon never ran, plus the people who write in it.
+    async fn seated_session_fixture(
+        worktree: &std::path::Path,
+    ) -> (
+        crate::daemon::server::tests::TestServer,
+        Arc<MockBackend>,
+        Arc<std::sync::Mutex<Vec<crate::runtime::test_support::CapturedAttach>>>,
+    ) {
+        let mock = Arc::new(MockBackend::with_identity("team-test", "agent-actor"));
+        {
+            let mut state = mock.state();
+            state.workspaces_by_id.insert(
+                "ws-seat".into(),
+                WorkspaceRow {
+                    id: "ws-seat".into(),
+                    team_id: "team-test".into(),
+                    path: Some(worktree.to_string_lossy().into_owned()),
+                    archived: false,
+                    agent_id: None,
+                },
+            );
+            state.sessions.insert(
+                "seated".into(),
+                crate::backend::BackendSessionAndParticipants {
+                    session: crate::backend::BackendSessionRow {
+                        id: "seated".into(),
+                        team_id: "team-test".into(),
+                        created_by_actor_id: Some("human-1".into()),
+                        primary_agent_id: Some("agent-actor".into()),
+                        mode: "collab".into(),
+                        title: "remote".into(),
+                        summary: String::new(),
+                        idea_id: None,
+                        parent_session_id: None,
+                        thread_root_message_id: None,
+                        created_at: chrono::Utc::now(),
+                    },
+                    participants: Vec::new(),
+                },
+            );
+            state.session_workspaces.insert(
+                ("seated".to_string(), "agent-actor".to_string()),
+                "ws-seat".to_string(),
+            );
+            for (id, kind) in [
+                ("human-1", "member"),
+                ("human-2", "member"),
+                ("customer-1", "external"),
+                ("agent-2", "agent"),
+            ] {
+                state.actors_by_id.insert(
+                    id.into(),
+                    crate::backend::records::ActorDirectoryRow {
+                        id: id.into(),
+                        display_name: Some(id.into()),
+                        kind: Some(kind.into()),
+                        visibility: None,
+                    },
+                );
+            }
+        }
+        let backend: Arc<dyn Backend> = mock.clone();
+        let fixture = test_server_with_cloud_api(backend);
+        let captures = {
+            let mut manager = fixture.server.agents.lock().await;
+            crate::runtime::test_support::install_capturing_backend(&mut manager)
+        };
+        (fixture, mock, captures)
+    }
+
+    fn mention(id: &str, sender: &str, mode: Option<&str>) -> crate::proto::teamclu::Message {
+        let mut metadata = serde_json::json!({ "mention_actor_ids": ["agent-actor"] });
+        if let Some(mode) = mode {
+            metadata["permission_mode"] = mode.into();
+        }
+        crate::proto::teamclu::Message {
+            message_id: id.into(),
+            session_id: "seated".into(),
+            sender_actor_id: sender.into(),
+            content: format!("run {id}"),
+            metadata_json: metadata.to_string(),
+            created_at: 1,
+            ..Default::default()
+        }
+    }
+
+    async fn deliver(
+        fixture: &mut crate::daemon::server::tests::TestServer,
+        message: crate::proto::teamclu::Message,
+    ) {
+        fixture
+            .server
+            .route_session_message("seated", &message, &["agent-actor".to_string()])
+            .await;
+    }
+
+    /// The reported bug: the mention starts the runtime here before any
+    /// desktop start arrives, on a machine whose own default is Ask. The
+    /// sender's full access has to be in force before the first prompt.
+    #[tokio::test]
+    async fn a_cold_start_mention_runs_its_first_prompt_with_the_senders_mode() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        let (mut fixture, _mock, captures) = seated_session_fixture(worktree.path()).await;
+        fixture
+            .server
+            .sessions
+            .set_default_permission_mode("default");
+
+        deliver(&mut fixture, mention("m1", "human-1", Some("full_access"))).await;
+
+        assert_eq!(only_permission(&captures), PermissionPolicy::Ask);
+        {
+            let agents = fixture.server.agents.lock().await;
+            assert_eq!(
+                agents.policy_log(),
+                vec![("seated".to_string(), PermissionPolicy::Full, 0)],
+                "applied before the first prompt"
+            );
+            assert_eq!(agents.sent_count_to("seated"), 1);
+        }
+        assert_eq!(
+            fixture.server.sessions.permission_mode("seated"),
+            Some("full_access")
+        );
+    }
+
+    /// The message is already stored when the runtime starts, so the start's
+    /// own catch-up is usually what delivers it.
+    #[tokio::test]
+    async fn a_mention_delivered_by_catchup_carries_its_mode_too() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        let (mut fixture, mock, _captures) = seated_session_fixture(worktree.path()).await;
+        let message = mention("m1", "human-1", Some("full_access"));
+        mock.state().messages_by_session.insert(
+            "seated".into(),
+            vec![crate::backend::StoredMessage {
+                id: "m1".into(),
+                session_id: "seated".into(),
+                sender_actor_id: "human-1".into(),
+                kind: "text".into(),
+                content: message.content.clone(),
+                metadata_json: message.metadata_json.clone(),
+                created_at: 1,
+                model: String::new(),
+            }],
+        );
+
+        assert!(fixture
+            .server
+            .cold_start_runtime_on_seat("seated")
+            .await
+            .is_started());
+
+        let agents = fixture.server.agents.lock().await;
+        assert_eq!(
+            agents.policy_log(),
+            vec![("seated".to_string(), PermissionPolicy::Full, 0)]
+        );
+        assert_eq!(agents.sent_count_to("seated"), 1);
+    }
+
+    /// Two people in one session: the first choice stands.
+    #[tokio::test]
+    async fn a_later_message_does_not_change_a_sessions_mode() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        let (mut fixture, _mock, _captures) = seated_session_fixture(worktree.path()).await;
+
+        deliver(&mut fixture, mention("m1", "human-1", Some("default"))).await;
+        deliver(&mut fixture, mention("m2", "human-2", Some("full_access"))).await;
+
+        let agents = fixture.server.agents.lock().await;
+        assert_eq!(
+            agents.policy_log(),
+            vec![("seated".to_string(), PermissionPolicy::Ask, 0)]
+        );
+        assert_eq!(agents.sent_count_to("seated"), 2);
+        drop(agents);
+        assert_eq!(
+            fixture.server.sessions.permission_mode("seated"),
+            Some("default")
+        );
+    }
+
+    /// Full access is a team member's to give. Everyone else's message is
+    /// still delivered; it just does not widen anything.
+    #[tokio::test]
+    async fn only_a_team_member_can_bring_full_access() {
+        for (sender, mode) in [
+            ("", Some("full_access")),
+            ("customer-1", Some("full_access")),
+            ("agent-2", Some("full_access")),
+            ("not-in-directory", Some("full_access")),
+            ("human-1", Some("root")),
+            ("human-1", None),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+            let worktree = tempfile::tempdir().unwrap();
+            let (mut fixture, _mock, _captures) = seated_session_fixture(worktree.path()).await;
+
+            deliver(&mut fixture, mention("m1", sender, mode)).await;
+
+            let agents = fixture.server.agents.lock().await;
+            assert!(agents.policy_log().is_empty(), "{sender:?} {mode:?}");
+            assert_eq!(agents.sent_count_to("seated"), 1, "{sender:?} {mode:?}");
+            drop(agents);
+            assert_eq!(fixture.server.sessions.permission_mode("seated"), None);
+        }
+    }
+
+    /// Nobody is there to approve in a channel or an app's main session, so a
+    /// member's Ask on one message must not leave it waiting.
+    #[tokio::test]
+    async fn unattended_sessions_ignore_a_message_mode() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+
+        let worktree = tempfile::tempdir().unwrap();
+        let (mut fixture, mock, captures) = seated_session_fixture(worktree.path()).await;
+        mock.state()
+            .session_bindings
+            .insert("seated".into(), "wecom://bot/chat".into());
+        deliver(&mut fixture, mention("m1", "human-1", Some("default"))).await;
+        assert_eq!(only_permission(&captures), PermissionPolicy::Full);
+        assert!(fixture.server.agents.lock().await.policy_log().is_empty());
+
+        let root = tempfile::tempdir().unwrap();
+        let main = root
+            .path()
+            .join(crate::http::app_ops::main_session_worktree_dir_name())
+            .join("ledger");
+        std::fs::create_dir_all(&main).unwrap();
+        let (mut fixture, _mock, captures) = seated_session_fixture(&main).await;
+        deliver(&mut fixture, mention("m1", "human-1", Some("default"))).await;
+        assert_eq!(only_permission(&captures), PermissionPolicy::Full);
+        assert!(fixture.server.agents.lock().await.policy_log().is_empty());
     }
 
     /// Spec 2026-11-29 §9 Q7: an app's main session (a seat on a

@@ -34,6 +34,20 @@ pub(crate) fn session_message_model_override(
     (!model.is_empty()).then(|| model.to_string())
 }
 
+/// The permission mode the sender's composer showed, carried in
+/// `metadata.permission_mode`. Only the two canonical wire values count: a
+/// missing or unknown value is "the sender said nothing", never a guess.
+pub(crate) fn session_message_permission(
+    message: &crate::proto::teamclu::Message,
+) -> Option<crate::runtime::PermissionPolicy> {
+    let metadata: serde_json::Value = serde_json::from_str(&message.metadata_json).ok()?;
+    match metadata.get("permission_mode")?.as_str()? {
+        "full_access" => Some(crate::runtime::PermissionPolicy::Full),
+        "default" => Some(crate::runtime::PermissionPolicy::Ask),
+        _ => None,
+    }
+}
+
 /// Map a stored backend name onto its `AgentType`. Cron jobs and old runtime
 /// rows carry these; the result is still fed through
 /// [`resolve_requested_agent_type`], so a legacy name lands on pi rather than
