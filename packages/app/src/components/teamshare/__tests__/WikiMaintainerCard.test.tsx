@@ -24,6 +24,8 @@ const loadWikiSourceChanges = vi.hoisted(() =>
   vi.fn(async (): Promise<unknown> => null),
 )
 
+const hasUnselectedSessionConclusions = vi.hoisted(() => vi.fn(async () => false))
+
 vi.mock('../WikiMaintainerRunSheet', () => ({
   WikiMaintainerRunSheet: ({ open }: { open: boolean }) =>
     open ? <div role="dialog">Maintain wiki dialog</div> : null,
@@ -38,6 +40,7 @@ vi.mock('@/lib/knowledge/wiki-maintainer-client', () => ({
   loadWikiCompilerModels: () =>
     Promise.resolve([{ id: 'glm-4.6', name: '标准' }]),
   adoptExistingWiki: vi.fn(),
+  hasUnselectedSessionConclusions,
   loadWikiSourceChanges,
   loadWikiMaintenanceBootstrap: () =>
     Promise.resolve({
@@ -121,6 +124,13 @@ describe('WikiMaintainerCard', () => {
     loadWikiSourceChanges.mockResolvedValueOnce({ added: 0, changed: 2, deleted: 1 })
     render(<WikiMaintainerCard published />)
     expect(await screen.findByTestId('wiki-source-changes')).toBeTruthy()
+  })
+
+  it('points out session conclusions the Wiki is not compiled from', async () => {
+    canManageTeam = true
+    hasUnselectedSessionConclusions.mockResolvedValueOnce(true)
+    render(<WikiMaintainerCard published />)
+    expect(await screen.findByTestId('wiki-conclusions-left-out')).toBeTruthy()
   })
 
   it('does not compare sources for members', () => {

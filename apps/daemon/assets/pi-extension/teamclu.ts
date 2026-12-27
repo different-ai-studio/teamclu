@@ -273,7 +273,7 @@ function teamLibraryToolBlock(toolName: string, input: unknown): string | undefi
   collectToolPathStrings(input, parts);
   if (!parts.some(touchesTeamLibrary)) return undefined;
   if (name === "write" || name === "edit") {
-    return "Do not write team-knowledge/ or team-documents/ with file tools. Propose vault pages through the knowledge inbox.";
+    return "Do not write team-knowledge/ or team-documents/ with file tools. Propose pages through the knowledge inbox; a conclusion from this session goes to documents/会话结论/.";
   }
   return "Do not open team-knowledge/ or team-documents/ with file tools. Use knowledge_search / knowledge_read for the vault, and document_search / document_read for the documents library.";
 }

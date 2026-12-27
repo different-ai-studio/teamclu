@@ -6,6 +6,7 @@ import {
   fetchDocuments,
   listKnownDocuments,
 } from '@/lib/daemon/daemon-local-client'
+import { SESSION_CONCLUSIONS_FOLDER } from '@/lib/knowledge/session-knowledge-draft'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type {
@@ -494,6 +495,26 @@ export async function discoverWikiSourceDirectories(
       response.nodes && response.nodes.length > 0 ? response.nodes : response.directories,
     unsupported: Array.isArray(response.unsupported) ? response.unsupported : [],
   }
+}
+
+/**
+ * Whether the library has session conclusions the Wiki is not compiled from.
+ * A folder nobody selected is outside `loadWikiSourceChanges`, so without this
+ * the first conclusions would wait unnoticed.
+ */
+export async function hasUnselectedSessionConclusions(teamId: string): Promise<boolean> {
+  const status = await getBackend().wikiMaintainer.getStatus(teamId)
+  const selected = status.config?.config.sourceDirectories
+  if (
+    Array.isArray(selected) &&
+    selected.some(
+      (path) => typeof path === 'string' && prefixesOverlap(path, SESSION_CONCLUSIONS_FOLDER),
+    )
+  ) {
+    return false
+  }
+  const { directories } = await discoverWikiSourceDirectories(teamId)
+  return directories.some((item) => item.path.startsWith(SESSION_CONCLUSIONS_FOLDER))
 }
 
 /** Keep a previously saved compiler id when it is still in the list.

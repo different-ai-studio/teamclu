@@ -44,7 +44,7 @@
         "properties": {
           "title": { "type": "string" },
           "content": { "type": "string", "description": "Markdown composed from distilled suggestions, not the transcript / 由提炼建议组成的正文，不是聊天记录" },
-          "suggestedPath": { "type": "string", "description": "Vault-relative path suggestion, e.g. 20-domains/payments/对账口径.md" },
+          "suggestedPath": { "type": "string", "description": "documents/会话结论/<name>.md, the folder the Wiki is compiled from, e.g. documents/会话结论/对账口径.md" },
           "session_id": { "type": "string" },
           "source": { "type": "string", "description": "Use 'agent-propose' when calling from a session" },
           "summary": { "type": "string", "description": "One-sentence consensus / 一句话共识" },

@@ -14,7 +14,8 @@
 //!   (legacy; writes `00-salvage/` which syncs. New product path is `propose`)
 //! - `propose`       — draft a session conclusion into the local inbox (not vault)
 //! - `inbox_list` / `inbox_get` / `inbox_discard` — review-inbox bookkeeping
-//! - `publish`       — write a pending candidate into the vault (desktop only)
+//! - `publish`       — write a pending candidate: a session conclusion into
+//!   `documents/<folder>/`, which the Wiki is compiled from, or into the vault
 //! - `search`        — substring search across the vault, no index (see `search.rs`)
 //! - `read`          — fetch a few authorised-by-path-in-vault chunks (see `read.rs`)
 //! - `manifest_get`  — read knowledge.manifest.yaml
@@ -22,7 +23,7 @@
 //! - `health`        — freshness / coverage stats
 //!
 //! Vault writes (`create` / `write` / `salvage` / `publish`) stay inside the
-//! active team's `shared/knowledge/` root. `propose` writes
+//! active team's `knowledge/` root, except a `publish` to `documents/…`. `propose` writes
 //! `state/knowledge-inbox/` instead — see
 //! docs/specs/2026-09-11-session-knowledge-review-design.md.
 
@@ -264,7 +265,13 @@ fn handle_knowledge_inner(payload: Value) -> String {
         "inbox_list" => inbox::inbox_list(&inbox),
         "inbox_get" => inbox::inbox_get(&inbox, &payload),
         "inbox_discard" => inbox::inbox_discard(&inbox, &payload),
-        "publish" => inbox::publish(&inbox, &root, &payload, &blocked),
+        "publish" => inbox::publish(
+            &inbox,
+            &root,
+            &inbox::Library::for_team(&team_id),
+            &payload,
+            &blocked,
+        ),
         "search" => search::search(&root, &stale_index_root(&team_id), &payload),
         "read" => read::read(&root, &payload),
         "manifest_get" => manifest_get(&root),
