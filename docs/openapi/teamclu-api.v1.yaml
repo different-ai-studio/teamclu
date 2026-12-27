@@ -10372,6 +10372,364 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/internal-api/operations/{id}/preview:
+    get:
+      operationId: previewApiOperation
+      summary: Preview a published operation and its authorization state
+      description: Provider admins can review existing callers and both versions before binding. Desired state alone does not establish reachability.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Preview a published operation and its authorization state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiOperationPreview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/operations/{id}/bind:
+    post:
+      operationId: bindApiOperation
+      summary: Associate an existing route with this operation
+      description: Provider admin confirms the preview. Does not grant access or replace callers.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiBindingConfirmation" }
+      responses:
+        "200":
+          description: Associate an existing route with this operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiOperationPreview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/operations/{id}/grants:
+    post:
+      operationId: grantApiOperation
+      summary: Grant access to one same-team caller
+      description: Provider admin grants directly without a request. Missing credentials still require deployment by each App administrator.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiGrantInput" }
+      responses:
+        "200":
+          description: Grant access to one same-team caller.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiOperationPreview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/operations/{id}/grants/{callerId}:
+    delete:
+      operationId: revokeApiOperation
+      summary: Revoke one caller
+      description: Provider admin removes one caller without replacing other grants. Refresh the preview after a version conflict.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+        - in: query
+          name: expectedBindingVersion
+          required: true
+          schema: { type: integer, minimum: 0 }
+        - in: query
+          name: expectedRouteVersion
+          required: true
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Revoke one caller.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiOperationPreview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/operations/{id}/retire:
+    post:
+      operationId: retireApiOperation
+      summary: Retire one operation and revoke its grants
+      description: Provider admin only. New grants are blocked during retirement. Check the preview for acknowledgement before reusing a path.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiBindingConfirmation" }
+      responses:
+        "200":
+          description: Retire one operation and revoke its grants.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiOperationPreview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/access/{operationId}:
+    get:
+      operationId: getOwnApiAccess
+      summary: Read caller access to one operation
+      description: Caller admin only. Other callers are never included.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: operationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Read caller access to one operation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnApiAccess" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: withdrawApiAccess
+      summary: Relinquish access for the current caller
+      description: Caller admin only. Removes only this App from the route.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: operationId
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+        - in: query
+          name: expectedBindingVersion
+          required: true
+          schema: { type: integer, minimum: 0 }
+        - in: query
+          name: expectedRouteVersion
+          required: true
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Relinquish access for the current caller.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnApiAccess" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/requests:
+    get:
+      operationId: listApiRequests
+      summary: List outbound access requests
+      description: Caller admin only. A recorded approval is not proof of effective access.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - in: query
+          name: cursor
+          description: Last request UUID from the previous page in the same App and direction.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: requestId
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: List outbound access requests.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiRequestList" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: requestApiAccess
+      summary: Request operations from one provider
+      description: Caller admin requests a set of published operations in the same team. No identities or grants are created by submission.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateApiAccessRequest" }
+      responses:
+        "200":
+          description: Request operations from one provider.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessRequest" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/requests/{id}/cancel:
+    post:
+      operationId: cancelApiRequest
+      summary: Cancel a pending request
+      description: Caller admin only. Cancellation does not revoke existing grants.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CancelApiRequest" }
+      responses:
+        "200":
+          description: Cancel a pending request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessRequest" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/inbox:
+    get:
+      operationId: listApiInbox
+      summary: Review incoming requests
+      description: Provider admin only. Refresh the decision preview after any conflict.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+        - in: query
+          name: cursor
+          description: Last request UUID from the previous page in the same App and direction.
+          schema: { type: string, format: uuid }
+        - in: query
+          name: requestId
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Review incoming requests.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiRequestList" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/inbox/{id}/decision:
+    post:
+      operationId: decideApiRequest
+      summary: Decide a pending request atomically
+      description: Provider admin only. An empty selection denies the request. Unselected items are denied and the whole request becomes final. A stale preview returns 409.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiRequestDecision" }
+      responses:
+        "200":
+          description: Decide a pending request atomically.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccessRequest" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/documents/validate:
     post:
       operationId: validateApiDocument
@@ -10450,7 +10808,7 @@ paths:
     post:
       operationId: publishApiDocument
       summary: Publish a reviewed API document to the team
-      description: Requires current provider admin access and explicit team visibility confirmation, including for personal Apps. A stale preview, deployment mismatch or removal of a published operation returns 409. Publication does not deploy the App or change grants.
+      description: Requires current provider admin access and explicit team visibility confirmation, including for personal Apps. A stale preview or deployment mismatch returns 409. Removing published operations requires explicit retirement previews and revokes their grants. Other documentation changes do not grant access or deploy the App.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -10750,6 +11108,7 @@ paths:
         binding rejects new grants with 503 but permits revocation. Exceeding provider
         capacity returns 409. environmentId must equal
         trusted APP_API_GATEWAY_ENVIRONMENT_ID. Maximum JSON body 65536 bytes.
+        Managed routes require operation-scoped writes.
         expectedVersion=0 creates; updates require current version. Route
         method/path/target/environment identity is immutable. Paths are exact
         literal /internal/api/v1/... paths without encoding, aliases, dot
@@ -13978,6 +14337,11 @@ components:
         confirmTeamVisibility: { type: boolean, const: true }
         compatibilityPolicy: { type: string, minLength: 1, maxLength: 2000 }
         migrationNotes: { type: string, minLength: 1, maxLength: 2000 }
+        retirementPreviews:
+          description: Map each removed operation UUID to its current provider-admin diff token.
+          type: object
+          propertyNames: { format: uuid }
+          additionalProperties: { $ref: "#/components/schemas/ApiPreviewToken" }
     DocumentVersion:
       type: object
       required: [documentId, version, digest, baseVersion]
@@ -14015,6 +14379,7 @@ components:
             properties:
               change: { type: string, enum: [added, structural, documentation, unknown, removed, unchanged] }
               affectedCallerCount: { type: integer, minimum: 0 }
+              retirementPreview: { $ref: "#/components/schemas/ApiPreviewToken" }
               callerAppIds:
                 description: Only available to provider administrators.
                 type: array
@@ -14059,22 +14424,117 @@ components:
           type: object
           description: Published response schemas and examples, excluding live business data.
           additionalProperties: { type: object }
-    AccessRequest:
-      description: Reserved for explicit access requests. Publishing creates no request.
+    ApiPreviewToken:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    ApiBindingConfirmation:
       type: object
-      required: [id, callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId, operations, purpose, version]
+      additionalProperties: false
+      required: [expectedBindingVersion, expectedRouteVersion]
+      properties:
+        expectedBindingVersion: { type: integer, minimum: 0 }
+        expectedRouteVersion: { type: integer, minimum: 0 }
+    ApiGrantInput:
+      type: object
+      additionalProperties: false
+      required: [callerAppId, expectedBindingVersion, expectedRouteVersion]
+      properties:
+        callerAppId: { type: string, format: uuid }
+        expectedBindingVersion: { type: integer, minimum: 0 }
+        expectedRouteVersion: { type: integer, minimum: 0 }
+    ApiOperationPreview:
+      type: object
+      required: [operationId, state, bound, bindingVersion, routeId, routeVersion, callerAppIds, enabled]
+      properties:
+        operationId: { type: string, format: uuid }
+        state: { type: string, enum: [active, retiring, retired] }
+        bound: { type: boolean }
+        bindingVersion: { type: integer, minimum: 0 }
+        routeId: { type: [string, "null"], format: uuid }
+        routeVersion: { type: integer, minimum: 0 }
+        callerAppIds:
+          type: array
+          items: { type: string, format: uuid }
+        enabled: { type: boolean }
+        desiredGeneration: { type: [integer, "null"] }
+        appliedGeneration: { type: [integer, "null"] }
+        preparationState: { type: [string, "null"] }
+    OwnApiAccess:
+      type: object
+      required: [operationId, state, bindingVersion, routeVersion, granted]
+      properties:
+        operationId: { type: string, format: uuid }
+        state: { type: string, enum: [active, retiring, retired] }
+        bindingVersion: { type: integer, minimum: 0 }
+        routeVersion: { type: integer, minimum: 0 }
+        granted: { type: boolean, description: Desired membership only. }
+    CreateApiAccessRequest:
+      type: object
+      additionalProperties: false
+      required: [targetAppId, operationIds, purpose]
+      properties:
+        targetAppId: { type: string, format: uuid }
+        operationIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, format: uuid }
+        purpose: { type: string, minLength: 1, maxLength: 1000 }
+    CancelApiRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 1 }
+    ApiRequestDecision:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, callerAppId, previewToken, approvedOperationIds]
+      properties:
+        callerAppId: { type: string, format: uuid }
+        expectedVersion: { type: integer, minimum: 1 }
+        previewToken: { $ref: "#/components/schemas/ApiPreviewToken" }
+        approvedOperationIds:
+          type: array
+          minItems: 0
+          maxItems: 50
+          uniqueItems: true
+          items: { type: string, format: uuid }
+    ApiRequestList:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        nextCursor: { type: [string, "null"], format: uuid }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AccessRequest" }
+    AccessRequest:
+      description: One caller and one provider in the same team. Operation IDs are immutable catalog UUIDs, not OpenAPI operationId strings.
+      type: object
+      required: [id, callerAppId, targetAppId, purpose, version, status, createdAt, items]
       properties:
         id: { type: string, format: uuid }
         callerAppId: { type: string, format: uuid }
-        callerAppEnvironmentId: { type: string, format: uuid }
         targetAppId: { type: string, format: uuid }
-        targetAppEnvironmentId: { type: string, format: uuid }
-        operations:
-          type: array
-          minItems: 1
-          items: { $ref: "#/components/schemas/OperationRef" }
         purpose: { type: string }
         version: { type: integer, minimum: 1 }
+        status: { type: string, enum: [pending, approved, partial, rejected, cancelled] }
+        createdAt: { type: string, format: date-time }
+        previewToken: { $ref: "#/components/schemas/ApiPreviewToken" }
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [operationId, method, path, documentVersion, status]
+            properties:
+              operationId: { type: string, format: uuid }
+              method: { $ref: "#/components/schemas/ApiCatalogMethod" }
+              path: { type: string }
+              documentVersion: { type: integer, minimum: 1 }
+              unavailable: { type: boolean, description: Operation has become unavailable since submission. }
+              status: { type: string, enum: [pending, approved, rejected, cancelled] }
     GrantStatus:
       description: Reserved for one caller and target environment pair. Missing probe evidence does not establish reachability.
       type: object

@@ -28,7 +28,7 @@ export function makeCatalogRepo({ getCurrentUser, serviceRoleClient }: Dependenc
         if (code === 'PT404') throw new ApiError(404, 'not_found', 'Catalog resource not found');
         if (code === 'PT409') {
           const reasons = new Set(['app_api_idempotency_conflict','app_api_version_conflict','app_api_removal_blocked',
-            'app_api_deployment_stale','app_api_ambiguous_environment']);
+            'app_api_deployment_stale','app_api_ambiguous_environment','app_api_binding_required','app_api_operation_inactive']);
           throw new ApiError(409, 'conflict', reasons.has(message) ? message : 'Refresh the document preview');
         }
         if (code === 'PT422') throw new ApiError(422, 'validation_failed', 'Invalid catalog request or cursor');

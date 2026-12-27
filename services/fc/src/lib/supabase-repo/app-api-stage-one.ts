@@ -30,6 +30,9 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
         console.error('[fc] Internal API provider capacity reached');
         throw new ApiError(409, 'conflict', 'Internal API provider capacity reached');
       }
+      if (code === 'PT409' && (error as { message?: unknown }).message === 'app_api_route_managed') {
+        throw new ApiError(409, 'conflict', 'app_api_route_managed');
+      }
       if (code === 'PT409') throw new ApiError(409, 'conflict', 'Internal API authorization conflict');
       if (code === 'PT422') throw new ApiError(422, 'validation_failed', 'Invalid internal API authorization input');
       // Do not pass raw RPC messages, details, tokens or secrets to shared error logging.
