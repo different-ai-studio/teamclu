@@ -177,7 +177,9 @@ begin
   ) into roles,prep_error from amux.app_api_enrollments r where r.environment_id=e.id and r.team_id=tid
    and ((r.role='provider' and r.app_id=$2) or (r.role='caller' and item->'callerAppIds' ? r.app_id::text));
   prep:=case
-   when item->>'state'='disabled' then 'disabled'
+   when item->>'enabled'='false' and ack and e.applied_generation>=(item->>'desiredGeneration')::bigint
+    and not exists(select from amux.app_api_direct_routes d where d.environment_id=e.id
+     and d.target_app_id=$2 and d.method=item->>'method' and d.path=item->>'path') then 'disabled'
    when item->>'enabled'='false' then case when item->>'state'='failed' then 'failed' else 'publishing' end
    when jsonb_array_length(effective)>0 and effective<>item->'callerAppIds' then 'partial'
    when jsonb_array_length(effective)>0 and e.applied_generation>=(item->>'desiredGeneration')::bigint then 'ready'
@@ -188,12 +190,13 @@ begin
    when 'verifying'=any(roles) then 'verifying'
    when item->>'state' in ('failed','applied') then 'failed'
    else 'publishing' end;
-  if prep='ready' then
-   item:=item||jsonb_build_object('state','applied','appliedGeneration',e.applied_generation,'riskCodes','[]'::jsonb,'errorCode',null);
+  if prep in ('ready','disabled') then
+   item:=item||jsonb_build_object('state',case when prep='ready' then 'applied' else 'disabled' end,
+    'appliedGeneration',e.applied_generation,'riskCodes','[]'::jsonb,'errorCode',null);
   elsif prep='failed' then
    item:=item||jsonb_build_object('state','failed','appliedGeneration',null,'riskCodes',jsonb_build_array('publication_failed'),
     'errorCode',coalesce(item->>'errorCode','ROUTE_NOT_PUBLISHED'));
-  elsif prep not in ('ready','disabled') then
+  else
    item:=item||'{"state":"pending","appliedGeneration":null,"riskCodes":["publication_pending"],"errorCode":null}'::jsonb;
   end if;
   result:=result||jsonb_build_array(item||jsonb_build_object('effectiveCallerAppIds',case when prep in ('ready','partial') then effective else '[]'::jsonb end,

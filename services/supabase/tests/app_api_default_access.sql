@@ -86,6 +86,27 @@ select ok((select amux.app_api_stage_one_publisher_direct_finish(environment_id,
  jsonb_build_array(jsonb_build_object('method','GET','path','/internal/api/v1/items','targetAppId',:'b','callerAppIds',jsonb_build_array(:'a')))) from pub),'ACK');
 select is(pg_temp.status()->'effectiveCallerAppIds',jsonb_build_array(:'a'),'only ACKed caller');
 select is(pg_temp.status()->>'preparationState','partial','partial ACK');
+savepoint withdrawal;
+select pg_temp.grant_route(2,'withdraw',array[]::uuid[],false)->>'state';
+select is(pg_temp.status()->>'state','pending','old ACK cannot prove withdrawal');
+truncate pub;
+insert into pub select * from amux.app_api_stage_one_publisher_direct_claim(:'env',60);
+select ok((select amux.app_api_stage_one_publisher_snapshot(environment_id,id,generation,lease_token) is not null from pub),'withdrawal snapshot');
+select ok((select amux.app_api_stage_one_publisher_prepare(environment_id,id,generation,lease_token,repeat('c',64)) from pub),'withdrawal prepare');
+select ok((select amux.app_api_stage_one_publisher_direct_finish(environment_id,id,generation,lease_token,true,repeat('c',64),null,'[]') from pub),'empty ACK');
+select (amux.app_api_enqueue(:'env',:'c','other')).generation;
+select is(pg_temp.status()->>'state','disabled','unrelated enqueue preserves verified withdrawal');
+update amux.app_api_jobs set state='failed',stage_one_publisher_owned=true where state='queued';
+select ok((select pg_temp.status() @> jsonb_build_object('state','disabled','preparationState','disabled',
+ 'appliedGeneration',generation,'riskCodes','[]'::jsonb,'errorCode',null) from pub),'unrelated failure preserves withdrawal proof');
+savepoint residue;
+insert into amux.app_api_direct_routes(environment_id,generation,target_app_id,method,path,callers_hash)
+ select environment_id,generation,:'b','GET','/internal/api/v1/items',sha256('stale') from pub;
+select isnt(pg_temp.status()->>'state','disabled','matching direct route blocks withdrawal confirmation');
+rollback to residue;
+update amux.app_api_environments set direct_write_hash=sha256('unknown'),direct_write_started_at=now() where id=:'env';
+select isnt(pg_temp.status()->>'state','disabled','uncertain Admin write blocks withdrawal confirmation');
+rollback to withdrawal;
 savepoint full_ack;
 select pg_temp.grant_route(2,'only-a',array[:'a'::uuid])->>'state';
 truncate pub;
