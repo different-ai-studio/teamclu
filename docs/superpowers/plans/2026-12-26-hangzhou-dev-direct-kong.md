@@ -1,5 +1,7 @@
 # 杭州 dev · Cloud API 直接管理 Kong 实施计划
 
+> 2026-12-27 · [Stage 1A 已正式结项](../../verification/2026-12-27-app-api-stage-1a-closeout.md)。新 App 自动接入和新增密钥免重启见 [Stage 1B 实施计划](../../superpowers/plans/2026-12-27-app-api-stage-1b.md)。
+
 > 按 superpowers:subagent-driven-development 分任务执行。每项先验证失败用例，再实施、复测、审查并独立提交。勾选仅表示已有可复查的验证记录。
 
 **目标**　管理员通过现有授权 API 管理 A 到 B 的精确接口。由常驻 Cloud API 直接更新内网 Kong，真实 FC 调用随授权和撤权变化。
