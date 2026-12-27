@@ -131,3 +131,20 @@ test("a1_classify retained instance permits recovery without claiming rebuildabi
   assert.equal(result.servingId, previousId);
   assert.deepEqual(result.warnings, ["missing_revision", "not_rebuildable"]);
 });
+
+test("a1_classify blocks truncated app or organization IDs and blank evidence identities", () => {
+  for (const patch of [
+    { appId: "9ff76c50" },
+    { orgId: "20000000" },
+    { appId: "9ff76c50-0000-4000-8000-00000000000z" },
+    { orgId: "20000000-0000-4000-8000-00000000000z" },
+    { sourceRevision: "  \t" },
+    { latestAttempt: { ...updateFailed.latestAttempt!, id: "" } },
+    { latestAttempt: { ...updateFailed.latestAttempt!, id: "  " } },
+    { historical: { ...live.historical!, id: " " }, runtime: { state: "serving", id: " " } },
+  ] as const) {
+    const result = classify({ ...updateFailed, ...patch });
+    assert.equal(result.disposition, "block");
+    assert.ok(result.warnings.includes("invalid_identity_or_status"));
+  }
+});

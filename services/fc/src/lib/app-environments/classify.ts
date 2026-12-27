@@ -1,5 +1,7 @@
 // app-env-design: docs/verification/2026-12-27-application-environments-p0.md §§2–4
 // and docs/superpowers/specs/2026-12-24-application-environments-design.md §4.1.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 type Config = {
   auth: "none" | "platform";
   policyRevision?: string;
@@ -97,7 +99,11 @@ export function classify(s: Snapshot): Decision {
   const servingId = expectsService && runtime.state === "serving" && runtime.id === historical?.id
     ? runtime.id : null;
 
-  if (!s.orgId || !s.appId || !s.sourceRevision || group === "unsupported") warnings.push("invalid_identity_or_status");
+  if (!UUID_RE.test(s.orgId) || !UUID_RE.test(s.appId) || !s.sourceRevision?.trim() ||
+      (historical && !historical.id?.trim()) || (latestAttempt && !latestAttempt.id?.trim()) ||
+      group === "unsupported") {
+    warnings.push("invalid_identity_or_status");
+  }
   const contradictoryAttempt =
     (s.status === "deploy_error" && latestAttempt?.result === "success") ||
     (s.status === "live" && latestAttempt?.result === "failed") ||
