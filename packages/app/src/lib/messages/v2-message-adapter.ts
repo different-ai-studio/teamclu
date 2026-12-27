@@ -84,6 +84,12 @@ export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undef
     a.paramLabels && typeof a.paramLabels === "object" && !Array.isArray(a.paramLabels)
       ? (a.paramLabels as Record<string, string>)
       : undefined;
+  const result =
+    a.result && typeof a.result === "object" && !Array.isArray(a.result)
+      ? (a.result as Record<string, unknown>)
+      : undefined;
+  const decidedByActorId = str(a.decidedByActorId);
+  const decisionNote = str(a.decisionNote);
   return {
     id,
     actionCode: str(a.actionCode) ?? "",
@@ -93,6 +99,9 @@ export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undef
     ...(paramLabels ? { paramLabels } : {}),
     beforeValues,
     reason: typeof a.reason === "string" ? a.reason : "",
+    ...(decidedByActorId ? { decidedByActorId } : {}),
+    ...(decisionNote ? { decisionNote } : {}),
+    ...(result ? { result } : {}),
   };
 }
 

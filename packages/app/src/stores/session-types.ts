@@ -176,6 +176,10 @@ export interface SkillApprovalView {
   paramLabels?: Record<string, string>;
   beforeValues: Record<string, unknown>;
   reason: string;
+  decidedByActorId?: string;
+  decisionNote?: string;
+  /** How execution ended: `reason` is a code, `httpStatus` the business system's answer. */
+  result?: Record<string, unknown>;
 }
 
 export interface AppActionView {

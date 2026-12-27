@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -15,6 +15,14 @@ vi.mock('@/hooks/use-actor-display-name', () => ({
   useActorDisplayName: (id: string | null) =>
     ({ 'a-req': '小李', 'a-agent': '客服助手' })[id ?? ''] ?? (id ?? '').slice(0, 8),
 }))
+
+vi.mock('@/lib/approvals/announce', () => ({
+  announceNewApprovals: vi.fn(async () => {}),
+  trackApprovalsListOpen: () => () => {},
+}))
+
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
+vi.mock('sonner', () => ({ toast }))
 
 const listRequests = vi.fn(async () => [
   {
@@ -38,7 +46,7 @@ const listRequests = vi.fn(async () => [
     createdAt: '2026-12-25T00:00:00Z',
   },
 ])
-const approve = vi.fn(async () => ({ id: 'req-1', status: 'succeeded' }))
+const approve = vi.fn(async (): Promise<Record<string, unknown>> => ({ id: 'req-1', status: 'succeeded' }))
 const reject = vi.fn(async () => ({ id: 'req-1', status: 'rejected' }))
 
 vi.mock('@/lib/backend', () => ({
@@ -48,8 +56,10 @@ vi.mock('@/lib/backend', () => ({
 }))
 
 const { ApprovalsColumn } = await import('../ApprovalsColumn')
+const { usePendingApprovalsStore } = await import('@/stores/pending-approvals-store')
 
 beforeEach(() => {
+  usePendingApprovalsStore.getState().reset()
   listRequests.mockClear()
   approve.mockClear()
   reject.mockClear()
@@ -113,5 +123,37 @@ describe('ApprovalsColumn', () => {
     await screen.findByText('修改客户手机号')
     fireEvent.click(screen.getByText('批准并执行'))
     await waitFor(() => expect(approve).toHaveBeenCalledWith('team-1', 'req-1', undefined))
+  })
+
+  it('picks up a background refresh without losing a half-written note', async () => {
+    render(<ApprovalsColumn />)
+    await screen.findByText('修改客户手机号')
+    fireEvent.change(screen.getByLabelText('审批说明'), { target: { value: '写到一半' } })
+    const [item] = await listRequests()
+    listRequests.mockResolvedValueOnce([{ ...item, id: 'req-2', actionName: '调整客户等级' }, item])
+    await act(() => usePendingApprovalsStore.getState().load('team-1'))
+    expect(screen.getByText('调整客户等级')).toBeInTheDocument()
+    expect(screen.getAllByLabelText('审批说明')[1]).toHaveValue('写到一半')
+  })
+
+  it('keeps the list when a background refresh fails', async () => {
+    render(<ApprovalsColumn />)
+    await screen.findByText('修改客户手机号')
+    listRequests.mockRejectedValueOnce(new Error('HTTP 503'))
+    await act(() => usePendingApprovalsStore.getState().load('team-1'))
+    expect(screen.getByText('修改客户手机号')).toBeInTheDocument()
+    expect(screen.getByText('HTTP 503')).toBeInTheDocument()
+  })
+
+  it('tells the approver when carrying it out failed, and why', async () => {
+    approve.mockResolvedValueOnce({
+      id: 'req-1', actionName: '修改客户手机号', status: 'failed', result: { reason: 'not_sent', httpStatus: null },
+    })
+    render(<ApprovalsColumn />)
+    await screen.findByText('修改客户手机号')
+    fireEvent.click(screen.getByText('批准并执行'))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('已批准，但执行失败', {
+      description: '修改客户手机号 · 连不上业务系统，没有发出修改',
+    }))
   })
 })

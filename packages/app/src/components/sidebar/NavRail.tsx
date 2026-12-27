@@ -21,6 +21,7 @@ function refreshSessionListThrottled(): void {
   void useSessionListStore.getState().loadFirstPage(50, 'regular').catch(() => {})
 }
 import { useCronStore } from '@/stores/cron'
+import { usePendingApprovalsStore } from '@/stores/pending-approvals-store'
 import { createQuickSession, describeQuickSessionFailure } from '@/lib/session/create-quick-session'
 import { useQuickChatReadiness } from '@/hooks/use-quick-chat-readiness'
 import { ContactsNavEntry } from '@/components/sidebar/ContactsNavEntry'
@@ -34,7 +35,7 @@ import { PinnedAgentsNavSection } from '@/components/sidebar/PinnedAgentsNavSect
 import { useFeatures } from '@/lib/config/remote-features'
 import { cn } from '@/lib/utils'
 import { NAV_ROW_TRAILING_SLOT } from '@/components/sidebar/nav-row'
-import { MentionSignal, UnreadSignal } from '@/components/sidebar/session-attention-signal'
+import { CountSignal, MentionSignal, UnreadSignal } from '@/components/sidebar/session-attention-signal'
 import {
   isRailMode,
   navRowBox,
@@ -49,7 +50,7 @@ interface TopEntryProps {
   label: string
   icon: React.ComponentType<{ className?: string }>
   active?: boolean
-  /** Attention signal: mention text or hollow unread ring (no counts). */
+  /** Attention signal: mention text, hollow unread ring, or the approvals count. */
   signal?: React.ReactNode
   onClick: () => void
 }
@@ -144,6 +145,7 @@ export function NavRail() {
     () => totalAttention(aggregateAttentionByKind(attentionBySessionId)),
     [attentionBySessionId],
   )
+  const pendingApprovals = usePendingApprovalsStore((s) => s.items?.length ?? 0)
   const quickChatState = useQuickChatReadiness()
   const [creating, setCreating] = React.useState(false)
 
@@ -280,6 +282,15 @@ export function NavRail() {
           label={t('sidebar.approvals', '待我审批')}
           icon={ClipboardCheck}
           active={filter.kind === 'approvals'}
+          signal={
+            pendingApprovals > 0 ? (
+              <CountSignal
+                count={pendingApprovals}
+                aria-label={t('sidebar.approvalsCount', '{{count}} 个待审批', { count: pendingApprovals })}
+                data-testid="nav-approvals-count"
+              />
+            ) : null
+          }
           onClick={() => setFilter({ kind: 'approvals' })}
         />
         <TeamShareNavSection sections={['skills', 'packs']} />

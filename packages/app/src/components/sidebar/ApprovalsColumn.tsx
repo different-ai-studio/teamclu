@@ -1,13 +1,17 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
+import { toast } from 'sonner'
 import { getBackend } from '@/lib/backend'
+import { ActorName } from '@/components/approvals/ActorName'
 import { ApprovalChangeList } from '@/components/approvals/ApprovalChangeList'
-import { useActorDisplayName } from '@/hooks/use-actor-display-name'
 import { formatMessageBubbleTime } from '@/lib/ui/date-format'
 import { approvalChangeRows } from '@/lib/approvals/change-rows'
 import type { ApprovalRequest } from '@/lib/backend/cloud-api/approvals'
+import { approvalOutcomeReason } from '@/lib/approvals/outcome'
+import { trackApprovalsListOpen } from '@/lib/approvals/announce'
 import { useCurrentTeamStore } from '@/stores/current-team'
+import { usePendingApprovalsStore } from '@/stores/pending-approvals-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
@@ -15,14 +19,6 @@ function Moment({ at }: { at: string }) {
   const time = formatMessageBubbleTime(at)
   if (!time) return <>—</>
   return <time dateTime={time.iso} title={time.title}>{time.label}</time>
-}
-
-/** The shared hook answers an unresolved name with a slice of the id; an approver cannot act on that. */
-function ActorName({ id }: { id: string }) {
-  const { t } = useTranslation()
-  const name = useActorDisplayName(id)
-  if (name && name !== id.slice(0, 8)) return <>{name}</>
-  return <span title={id}>{t('approvals.nameUnavailable', '名称不可见')}</span>
 }
 
 /** Who asked, through which agent, and how long the request stays open. */
@@ -56,28 +52,42 @@ function RequestFacts({ item }: { item: ApprovalRequest }) {
 export function ApprovalsColumn() {
   const { t } = useTranslation()
   const teamId = useCurrentTeamStore((s) => s.team?.id) ?? null
-  const [items, setItems] = React.useState<ApprovalRequest[] | null>(null)
-  const [error, setError] = React.useState<string | null>(null)
-  const [loadFailed, setLoadFailed] = React.useState(false)
+  // Shared with the sidebar count; the app keeps it current in the background.
+  const sameTeam = usePendingApprovalsStore((s) => s.teamId === teamId)
+  const storedItems = usePendingApprovalsStore((s) => s.items)
+  const storedError = usePendingApprovalsStore((s) => s.error)
+  const loadPending = usePendingApprovalsStore((s) => s.load)
+  const items = sameTeam ? storedItems : null
+  const loadError = sameTeam ? storedError : null
+  const loadFailed = items === null && loadError !== null
+  const [decisionError, setError] = React.useState<string | null>(null)
+  const error = decisionError ?? loadError
   const [busyId, setBusyId] = React.useState<string | null>(null)
   const [notes, setNotes] = React.useState<Record<string, string>>({})
 
   const load = React.useCallback(async () => {
-    if (!teamId) return
-    setError(null)
-    try {
-      setItems(await getBackend().approvals.listRequests(teamId, 'to_approve'))
-      setLoadFailed(false)
-    } catch (e) {
-      setLoadFailed(true)
-      setError(e instanceof Error ? e.message : String(e))
-      setItems([])
-    }
-  }, [teamId])
+    if (teamId) await loadPending(teamId)
+  }, [teamId, loadPending])
 
   React.useEffect(() => {
     void load()
   }, [load])
+
+  React.useEffect(() => trackApprovalsListOpen(), [])
+
+  // The request leaves the list either way, so say how carrying it out went.
+  const showOutcome = (done: ApprovalRequest) => {
+    const description = [done.actionName, approvalOutcomeReason(t, done)].filter(Boolean).join(' · ')
+    if (done.status === 'succeeded') {
+      toast.success(t('approvals.outcome.succeeded', '已批准并执行成功'), { description })
+    } else if (done.status === 'failed') {
+      toast.error(t('approvals.outcome.failed', '已批准，但执行失败'), { description })
+    } else if (done.status === 'stale') {
+      toast.warning(t('approvals.outcome.stale', '申请已作废，没有执行'), { description })
+    } else if (done.status === 'unknown') {
+      toast.warning(t('approvals.outcome.unknown', '结果未知，请到业务系统核对'), { description })
+    }
+  }
 
   const decide = async (id: string, kind: 'approve' | 'reject') => {
     if (!teamId) return
@@ -89,7 +99,7 @@ export function ApprovalsColumn() {
     setBusyId(id)
     setError(null)
     try {
-      if (kind === 'approve') await getBackend().approvals.approve(teamId, id, note || undefined)
+      if (kind === 'approve') showOutcome(await getBackend().approvals.approve(teamId, id, note || undefined))
       else await getBackend().approvals.reject(teamId, id, note)
       await load()
     } catch (e) {
@@ -107,9 +117,9 @@ export function ApprovalsColumn() {
       </div>
       {error ? <p className="px-4 text-[12.5px] text-destructive">{error}</p> : null}
       <div className="min-h-0 flex-1 overflow-auto px-3 pb-4">
-        {items === null ? (
+        {loadFailed ? null : items === null ? (
           <Loader2 className="mx-auto mt-8 h-4 w-4 animate-spin text-muted-foreground" />
-        ) : loadFailed ? null : items.length === 0 ? (
+        ) : items.length === 0 ? (
           <p className="px-1 text-[12.5px] text-muted-foreground">{t('approvals.empty', '没有待你审批的申请。')}</p>
         ) : (
           <ul className="space-y-3">
