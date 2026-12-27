@@ -193,7 +193,16 @@ $$;
 
 -- No USAGE on amux for the writer. Existing PUBLIC routines in that schema
 -- must stay unreachable, including any created by future migrations.
-create schema if not exists app_api_writer;
+-- PG17 checks database CREATE before IF NOT EXISTS. The Hangzhou runner
+-- owns this pre-provisioned schema but does not have database-wide CREATE.
+do $$ begin
+ if to_regnamespace('app_api_writer') is null then
+  create schema app_api_writer;
+ elsif not exists(select from pg_namespace where nspname='app_api_writer'
+    and pg_has_role(current_user,nspowner,'USAGE')) then
+  raise exception 'app_api_writer must be owned by the migration role';
+ end if;
+end $$;
 revoke all on schema app_api_writer from public,anon,authenticated,service_role;
 create or replace function app_api_writer.app_api_key_claim(p_worker_id text,p_lease_seconds integer)
 returns jsonb language plpgsql strict security definer set search_path=pg_catalog,amux as $$
