@@ -70,3 +70,42 @@ test('snapshot metadata hash is independent of host locale collation',()=>{
  try {String.prototype.localeCompare=function(that:string){return -original.call(this,that);};assert.equal(hashKongSnapshot(input),expected);}
  finally {String.prototype.localeCompare=original;}
 });
+
+test('registry binds native origin to exact attempt and host', () => {
+  const input = { ...route, fcOriginAuth: true as const, attemptId: C };
+  const plugin = compileKongRoute(input).plugins.find(p => p.name === 'teamclu-fc-origin');
+  assert.deepEqual(plugin?.config, { environmentId: E, targetAppId: B, originHost: 'fc.example.com', attemptId: C });
+  assert.throws(() => compileKongRoute({ ...input, attemptId: 'stale' }));
+  assert.notEqual(hashKongSnapshot({...snapshot(),routes:[input]}), hashKongSnapshot({...snapshot(),routes:[{...input,attemptId:B}]}));
+});
+
+test('incremental publication leaves unchanged service, credential and route untouched even if C proof fails',async()=>{
+  const desired = snapshot();
+  const next = { ...route, targetAppId:C, gatewayHost:'c.apps.internal', ...appJwtSigningKey(C) };
+  desired.routes.push(next);
+  desired.snapshotHash = hashKongSnapshot(desired);
+  const old = compileKongRoute(route).route.name, added = compileKongRoute(next).route.name;
+  for (const fail of [true,false]) {
+    const {admin,fence,events} = fixture();
+    admin.listManaged = async kind => kind === 'consumers' ? [A] : [old];
+    admin.putService = async s=>{assert.equal(s.name,added)};
+    admin.putRoute = async s=>{assert.equal(s.name,added)};
+    const run = publishApprovedKongSnapshot(desired,()=>admin,fence,{
+      incremental:true, beforeOpeningRoutes: async()=>{if(fail)throw Error('proof');}
+    });
+    if(fail) await assert.rejects(run,/proof/);
+    else await run;
+    assert.deepEqual(events.filter(e=>!e.startsWith('read-')),['plugins']);
+  }
+});
+
+test('shared credential drift withdraws every dependent route before replacement',async()=>{
+  const desired = snapshot();
+  desired.routes.push({...route,path:route.path+'-2'});
+  desired.snapshotHash = hashKongSnapshot(desired);
+  const {admin,fence,events} = fixture();
+  admin.listManaged = async kind => kind === 'consumers' ? [A] : desired.routes.map(r=>compileKongRoute(r).route.name);
+  admin.readCaller = async()=>events.includes('credential');
+  await publishApprovedKongSnapshot(desired,()=>admin,fence,{incremental:true});
+  assert.deepEqual(events.filter(e=>!e.startsWith('read-')),['withdraw-route','withdraw-route','consumer','credential','groups','route','route']);
+});

@@ -24,16 +24,18 @@ const declaration = { build: { kind: "node", output: ".output" }, start: {
 const modes = [
   "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
   "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
-  "missing-upload", "previous-upload", "flag-changed", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
+  "missing-upload", "previous-upload", "flag-changed", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
   "zip-null-status", "deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-failure-cleanup", "deadline-unenrolled", "deadline-off",
 ] as const;
 for (const mode of modes) {
   test(`normal App finalize Stage 1 receipt: ${mode}`, async t => {
     const restoreOrigin = installOriginEnv();
     t.after(restoreOrigin);
-    const allowedAtStart = ["qa-allowed", "qa-narrowed"].includes(mode);
+    const allowedAtStart = ["registry", "qa-allowed", "qa-narrowed"].includes(mode);
     const excludedAtStart = ["qa-blocked", "qa-empty", "qa-expanded"].includes(mode);
     const settings = {
+      APP_API_KONG_MODE: mode === "registry" ? "registry" : "static",
+      APP_API_KONG_TEAM_ALLOWLIST: teamId,
       APP_API_STAGE_ONE_ENABLED: ["off", "deadline-off"].includes(mode) ? "false" : "true",
       APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
       APP_API_STAGE_ONE_PUBLISHER_ENABLED: "false",
@@ -139,8 +141,12 @@ for (const mode of modes) {
     };
     db.rpc = async (name, args) => {
       readerCalls.push(name);
-      if (name === "app_api_stage_one_deploy_enrollment") {
-        assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId });
+      if (name === "app_api_registry_allowed") {
+        assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId, p_team_allowlist: [teamId] });
+        return { data: true, error: null };
+      }
+      if (name === (mode === "registry" ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment")) {
+        assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId, ...(mode === "registry" ? { p_team_allowlist: [teamId] } : {}) });
         return { data: {
           caller: ["unenrolled", "deadline-unenrolled"].includes(mode) ? null : { id: callerId, username: `app-${callerId}`, revision: 1, ciphertext, secretKind },
           signingKey: ["caller-only", "surplus-key", "unenrolled", "deadline-unenrolled"].includes(mode) ? null : { teamId, keyId: `${appId}-v1`, revision: 1, publicKeyPem },
@@ -218,13 +224,13 @@ for (const mode of modes) {
     }
     const { data: beforeFinalize } = await db.from("apps").select("deploy_started_at").eq("id", appId).single();
     const finish = () => repo.finalizeDeploy(app.id, { ...source, deployToken: preflight.token });
-    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty", "zip-null-status"].includes(mode)) {
+    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty", "zip-null-status"].includes(mode)) {
       const live = await finish();
       assert.equal(live.fcStatus, "live");
       assert.equal(live.gitCommitSha, mode === "off" ? gitCommitSha : null);
       assert.equal(body.code.ossObjectName, expectedKey);
       assert.equal(JSON.stringify(live).includes(secret), false);
-      if (["verified", "caller-only", "loss-after-commit", "qa-allowed", "zip-null-status"].includes(mode)) {
+      if (["verified", "caller-only", "loss-after-commit", "registry", "qa-allowed", "zip-null-status"].includes(mode)) {
         assert.ok(readyBeforeOrigin);
         assert.equal(readbacks, 2);
         assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_USERNAME, `app-${callerId}`);
@@ -346,7 +352,8 @@ for (const mode of modes) {
       assert.equal(JSON.stringify(state).includes(secret), false);
     }
     assert.equal(writes, ["qa-expanded", "deadline-preclaim", "missing-upload", "previous-upload"].includes(mode) ? 0 : 1);
-    assert.equal(readerCalls.includes("app_api_stage_one_deploy_enrollment"),
+    if (mode === "registry") assert.ok(readerCalls.includes("app_api_registry_allowed"));
+    assert.equal(readerCalls.includes(mode === "registry" ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment"),
       !["off", "deadline-off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty", "deadline-preclaim"].includes(mode));
   });
 }

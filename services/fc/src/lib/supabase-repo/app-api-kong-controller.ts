@@ -18,6 +18,7 @@ export function makeKongControllerRpc(): ServiceRpc {
 export async function readDirectKongDeployment(
   environmentId: string, appId: string, callerId: string, signal: AbortSignal,
   client = createServiceRoleClient(),
+  expected?: {appRevision:string; functionName:string; appCode:string},
 ) {
   const route = await client.from('app_api_stage_one_routes')
     .select('team_id, app_api_stage_one_route_callers!inner(caller_app_id)')
@@ -42,6 +43,8 @@ export async function readDirectKongDeployment(
       !app.deployed_revision || binding.deployed_app_revision !== app.deployed_revision ||
       binding.deployed_revision !== 1 || (app.fc_region != null && app.fc_region !== 'cn-hangzhou') ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(app.fc_function_name ?? '')) throw Error('Kong deployment unavailable');
+  if (expected && (app.deployed_revision!==expected.appRevision || app.fc_function_name!==expected.functionName ||
+      app.app_code!==expected.appCode)) throw Error('Registry deployment mismatch');
   assertUuid(binding.deployed_attempt_id);
   const target = { ...appFunctionTargetFromRow(app), slug: app.slug, fcFunctionName: app.fc_function_name };
   if (resolveAppFunctionName(target) !== app.fc_function_name) throw Error('Invalid Kong function');

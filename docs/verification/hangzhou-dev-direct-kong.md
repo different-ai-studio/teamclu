@@ -1,5 +1,7 @@
 # 杭州 dev 内网 Kong 直管验收记录
 
+> 2026-12-27 · [Stage 1A 已正式结项](../verification/2026-12-27-app-api-stage-1a-closeout.md)。新 App 自动接入和新增密钥免重启见 [Stage 1B 实施计划](../superpowers/plans/2026-12-27-app-api-stage-1b.md)。
+
 [实施计划](../superpowers/plans/2026-12-26-hangzhou-dev-direct-kong.md) · [Cloud API PR](https://github.com/different-ai-studio/teamclu/pull/2716) · [GitOps PR](https://github.com/different-ai-studio/teamclu-k8s/pull/592)
 
 ## 本地验证

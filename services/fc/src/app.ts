@@ -278,7 +278,7 @@ export function createApp(deps: AppDeps): Hono {
       } catch {
         return c.text("app origin is unavailable", 503);
       }
-      const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin);
+      const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin, target.id);
       logReservedPrefixForward(target.id, path, res.status);
       // Sliding renewal rides along on whatever the app answered.
       if (gate.setCookie) res.headers.append("Set-Cookie", gate.setCookie);

@@ -1,5 +1,7 @@
 # App 双 Kong 网关与 FC 授权路径
 
+> 2026-12-27 · [Stage 1A 已正式结项](../verification/2026-12-27-app-api-stage-1a-closeout.md)。新 App 自动接入和新增密钥免重启见 [Stage 1B 实施计划](../superpowers/plans/2026-12-27-app-api-stage-1b.md)。
+
 ## 杭州 dev 最新架构决定 · Cloud API 直管内网 Kong
 
 本节取代旧计划中的独立 Publisher、专用 PostgreSQL 实例和仅回环管理通路。首批范围为原同团队 QA A/B。部署状态见[杭州 dev 验收记录](../verification/hangzhou-dev-direct-kong.md)。

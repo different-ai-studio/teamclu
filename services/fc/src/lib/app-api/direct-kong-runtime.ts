@@ -1,3 +1,6 @@
+import { createProviderReadiness } from './provider-readiness.js';
+import { loadRegistry, refreshTargets, type RegistryTarget } from './kong-registry.js';
+import type { ServiceRpc } from './runtime-types.js';
 import { randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
@@ -14,9 +17,9 @@ import { readStageOneManagementConfig } from './stage-one.js';
 // This first rollout admits only the reviewed Hangzhou dev pair and native trigger.
 const environmentId = '84e6a790-f9ff-47e5-926b-a7c977bd0b37';
 const callerAppId = '2599f935-4f70-4090-9a2a-71fa42362699';
-const targetAppId = '3bfbd199-a447-4f56-888a-b5b838211225';
-const originHost = 'a-gsfngsg-ngsaclkhth.cn-hangzhou-vpc.fcapp.run';
-const endpoint = 'https://' + originHost;
+const legacyTarget = '3bfbd199-a447-4f56-888a-b5b838211225';
+const legacyHost = 'a-gsfngsg-ngsaclkhth.cn-hangzhou-vpc.fcapp.run';
+const legacyEndpoint = 'https://' + legacyHost;
 type Deployment = NonNullable<Awaited<ReturnType<typeof readDirectKongDeployment>>>;
 
 interface OriginDependencies {
@@ -27,7 +30,10 @@ interface OriginDependencies {
   send: typeof fetch;
 }
 
-export function createOriginRefresh(deps: OriginDependencies) {
+export function createOriginRefresh(deps: OriginDependencies, binding?: RegistryTarget, current?:()=>Promise<void>) {
+  const targetAppId = binding?.targetAppId ?? legacyTarget;
+  const endpoint = binding?.fcEndpoint ?? legacyEndpoint;
+  const originHost = new URL(endpoint).hostname;
   async function post(path: string, fields: Record<string, string>, signal: AbortSignal) {
     const response = await deps.send(DEV_KONG_ADMIN_ORIGIN + '/teamclu/' + path, {
       method: 'POST', redirect: 'error', signal, headers: { 'content-type': 'application/json' },
@@ -48,7 +54,9 @@ export function createOriginRefresh(deps: OriginDependencies) {
         deployment.key.environmentId !== environmentId || deployment.key.appId !== targetAppId ||
         (expected && !isDeepStrictEqual(expected, [deployment.key]))) throw Error('Kong origin binding rejected');
     const { key, target, profile } = deployment;
-    validatePublicKeyMetadata(key);
+    const metadata = validatePublicKeyMetadata(key);
+    if (binding && (binding.attemptId !== deployment.attemptId || binding.teamId !== key.teamId ||
+        binding.thumbprint !== metadata.thumbprint || binding.keyId !== key.keyId)) throw Error('Stale origin binding');
     const config = deps.originConfig(deployment);
     // The shared provider verifier does not accept a signal. A stalled read must
     // neither hold the publication indefinitely nor resume signing after timeout.
@@ -74,7 +82,9 @@ export function createOriginRefresh(deps: OriginDependencies) {
     if (!expected && !(await deps.canRefresh())) return;
     signal.throwIfAborted();
     const token = await signOriginToken(config, target, originHost);
-    const result = await post('origin-token', { originHost, token }, signal);
+    if (expected && current) await current();
+    signal.throwIfAborted();
+    const result = await post('origin-token', { originHost, token, ...(binding && {attemptId:binding.attemptId}) }, signal);
     if (!isDeepStrictEqual(result, { ok: true })) throw Error('Kong origin upload rejected');
   };
 }
@@ -144,18 +154,20 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const management = readStageOneManagementConfig(env);
   const allowed = management?.appAllowlist;
+  const dynamic = !!management?.teamAllowlist;
+  const targetAppId = legacyTarget;
   if (env.APP_API_DIRECT_KONG_ENABLED !== 'true' || management?.environmentId !== environmentId ||
-      allowed?.size !== 2 || !allowed.has(callerAppId) || !allowed.has(targetAppId) ||
+      !allowed?.size || (!dynamic && (allowed.size !== 2 || !allowed.has(callerAppId) || !allowed.has(targetAppId))) ||
       env.APP_API_DEPLOYMENT_RECEIPT_HANDOFF_PORT !== undefined ||
       env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN) throw Error('Invalid direct Kong configuration');
-  const inventory = readKongInventory(env, environmentId);
-  if (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== endpoint) {
+  const inventory = dynamic ? null : readKongInventory(env, environmentId);
+  if (inventory && (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== legacyEndpoint)) {
     throw Error('Invalid direct Kong inventory configuration');
   }
   const transport = { origin: DEV_KONG_ADMIN_ORIGIN };
   const drain = createKongDrain();
   const send = createDirectKongFetch(transport);
-  const refresh = createOriginRefresh({
+  const shared: OriginDependencies = {
     send(input, init) {
       drain.assertRunning();
       return send(input, init);
@@ -171,20 +183,44 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
       return validateAppOrigin(target, profile).config;
     },
     verifyOrigin: verifyAppPrivateOrigin,
-  });
-  const controller = createDirectController(env, {
-    rpc: async (name, args) => {
+  };
+  const rpc: ServiceRpc = async (name, args) => {
       // Preserve completion of an admitted write or an already prepared ACK.
       if (name !== 'app_api_stage_one_publisher_end' &&
           name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish') {
         drain.assertRunning();
       }
       return makeKongControllerRpc()(name, args);
-    },
+  };
+  const refresh = createOriginRefresh(shared);
+  async function refreshRegistry(keys?:PublicKeyMetadata[], prepared?:Map<string,RegistryTarget>, current?:()=>Promise<void>) {
+    const targets = prepared ?? await loadRegistry(management!, null, rpc);
+    await refreshTargets([...targets.values()], async target => {
+      const expected = keys?.filter(key=>key.appId===target.targetAppId);
+      if (expected && expected.length!==1) throw Error('Missing target key');
+      const refreshOne = createOriginRefresh({
+        ...shared,
+        readDeployment: signal => readDirectKongDeployment(environmentId,target.targetAppId,
+          target.callerAppIds[0],signal,undefined,target),
+        canRefresh: async () => await rpc('app_api_registry_can_refresh',{
+          p_environment_id:environmentId,p_target_app_id:target.targetAppId,
+          p_attempt_id:target.attemptId,p_fc_endpoint:target.fcEndpoint,
+          p_app_code:target.appCode,p_caller_app_ids:target.callerAppIds,
+        }) === true,
+      },target,current);
+      await refreshOne(expected);
+    });
+  }
+  if (dynamic) {
+    const readiness = createProviderReadiness(management,rpc,shared.send);
+    drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
+  }
+  const controller = createDirectController(env, {
+    rpc,
     admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
-    checkKeys: refresh,
+    checkKeys: dynamic ? refreshRegistry : refresh,
   })!;
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
-  drain.schedule(refresh, 25000, '[fc] private FC origin refresh unavailable');
+  drain.schedule(dynamic ? refreshRegistry : refresh, 25000, '[fc] private FC origin refresh unavailable');
   return drain.stop;
 }

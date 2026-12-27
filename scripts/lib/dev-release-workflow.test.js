@@ -57,6 +57,22 @@ test("independent dev workloads release only their own image", () => {
   }
 });
 
+test("key writer publishes only on dev and waits for a separate GitOps rollout", () => {
+  const service = "app-api-key-writer";
+  const inputs = ["services/app-api-key-writer/src/main.ts"];
+  const imageOnly = { built: [service], released: "" };
+  assert.deepEqual(releasePlan("dev", inputs), imageOnly);
+  assert.deepEqual(releasePlan("dev", [], service), imageOnly);
+  assert.deepEqual(releasePlan("dev", [...inputs, "services/fc/src/app.ts"]), {
+    built: ["cloud-api", service, "db-migrate"],
+    released: "cloud-api,db-migrate",
+  });
+  assert.ok(releasePlan("dev", [".github/workflows/prod-images.yml"]).built.includes(service));
+  assert.deepEqual(releasePlan("main", inputs), { built: [], released: "" });
+  assert.ok(!releasePlan("main", [], "all").built.includes(service));
+  assert.throws(() => releasePlan("main", [], service), /must run from dev/);
+});
+
 test("platform inputs retain the paired images alongside independent workloads", () => {
   assert.deepEqual(releasePlan("dev", [
     "services/ops-mcp/src/server.ts",

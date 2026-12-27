@@ -1226,3 +1226,29 @@ test("verified native FC HTTPS proxy signs only the private endpoint and preserv
   }
   assert.equal(calls, 1);
 });
+
+test('public denial survives registry rollback and strips reserved headers while preserving business login',async()=>{
+  const proxy=(path:string)=>proxyToApp(new Request('https://site.test'+path,{headers:{
+    'x-teamclu-origin-token':'forged','x-teamclu-readiness-nonce':'forged','authorization':'Bearer business',
+  }}),'https://'+ORIGIN_HOST,async(_,init)=>{
+    const headers=new Headers(init?.headers);
+    assert.equal(headers.get('x-teamclu-origin-token'),null);
+    assert.equal(headers.get('x-teamclu-readiness-nonce'),null);
+    assert.equal(headers.get('authorization'),'Bearer business');
+    return new Response('ok');
+  },null,originOptions(),APP_ID,async id=>id===APP_ID);
+  for(const path of ['/internal/api/v1/teamclu-readiness','/%69nternal/api/v1/items','//internal/api/v1/items'])
+    assert.equal((await proxy(path)).status,404);
+  assert.equal((await proxy('/login')).status,200);
+});
+
+test('internal boundary leaves unrelated Apps unchanged and fails closed on uncertain scope',async()=>{
+  for (const [state,status] of [['legacy',200],['provider',404],['unknown',503]] as const) {
+    const response=await proxyToApp(new Request('https://site.test/internal/api/v1/items'),
+      'https://'+ORIGIN_HOST,async()=>new Response('ok'),null,undefined,APP_ID,async()=>{
+        if(state==='unknown')throw Error('offline');
+        return state==='provider';
+      });
+    assert.equal(response.status,status);
+  }
+});

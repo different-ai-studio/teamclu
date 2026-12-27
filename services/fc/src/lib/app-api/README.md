@@ -140,3 +140,12 @@ exact target App UUID audience, authenticated bare Consumer UUID `consumername`,
 Canonical signing identity is `<lowercase-App-UUID>-v1`, file name identical,
 private path `/run/secrets/app-jwt/<lowercase-App-UUID>-v1` **without `.pem`**.
 Only public PEM/JWK metadata belongs in control-plane rows/business responses.
+
+## Stage 1B registry mode
+
+The two-App inventory above is the static fallback. In Hangzhou dev,
+`APP_API_KONG_MODE=registry` requires both explicit team and App allowlists.
+The controller reads generation-bound deployment metadata and reconciles
+changed routes only. A dedicated credential writer can append provider keys
+but cannot publish routes. See the [runbook](../../../../../docs/operations/app-api-stage-1b.md)
+and [Node examples](../../../../../examples/internal-api/README.md).

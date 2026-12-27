@@ -1,8 +1,9 @@
+import { normalizeAppCode } from '../apps-public-host.js';
 import { ApiError } from '../http-utils.js';
 import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from './stage-one-types.js';
 
 export const STAGE_ONE_MAX_BODY_BYTES = 65536;
-export type StageOneManagementConfig = { environmentId: string; appAllowlist?: ReadonlySet<string> };
+export type StageOneManagementConfig = { environmentId: string; appAllowlist?: ReadonlySet<string>; teamAllowlist?: ReadonlySet<string> };
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 const invalid = () => new ApiError(422, 'validation_failed', 'Invalid internal API authorization input');
@@ -18,17 +19,31 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
   if (!env.APP_API_GATEWAY_ENVIRONMENT_ID || !UUID.test(env.APP_API_GATEWAY_ENVIRONMENT_ID)) {
     throw new Error('APP_API_GATEWAY_ENVIRONMENT_ID must be a canonical UUID when Stage One is enabled');
   }
-  const allowlist = env.APP_API_STAGE_ONE_APP_ALLOWLIST;
-  if (allowlist === undefined) return { environmentId: env.APP_API_GATEWAY_ENVIRONMENT_ID };
-  const ids = allowlist === '' ? [] : allowlist.split(',');
-  const appAllowlist = new Set(ids);
-  if (ids.some(id => !UUID.test(id)) || appAllowlist.size !== ids.length) {
-    throw new Error('APP_API_STAGE_ONE_APP_ALLOWLIST must contain distinct canonical UUIDs separated by commas');
+  const environmentId = env.APP_API_GATEWAY_ENVIRONMENT_ID;
+  const mode = env.APP_API_KONG_MODE ?? 'static';
+  if (mode !== 'static' && mode !== 'registry') throw Error('Invalid APP_API_KONG_MODE');
+  function allowlist(name: string) {
+    const ids = env[name] ? env[name]!.split(',') : [];
+    const scope = new Set(ids);
+    if ((mode === 'registry' && !scope.size) || ids.some(id => !UUID.test(id)) || scope.size !== ids.length) {
+      throw Error(name + ' must contain distinct canonical UUIDs separated by commas');
+    }
+    return scope;
   }
-  return { environmentId: env.APP_API_GATEWAY_ENVIRONMENT_ID, appAllowlist };
+  if (mode === 'static' && env.APP_API_STAGE_ONE_APP_ALLOWLIST === undefined) return { environmentId };
+  const appAllowlist = allowlist('APP_API_STAGE_ONE_APP_ALLOWLIST');
+  if (mode === 'static') return { environmentId, appAllowlist };
+  return { environmentId, appAllowlist, teamAllowlist: allowlist('APP_API_KONG_TEAM_ALLOWLIST') };
+}
+
+export function registryGatewayHost(appId: string, appCode: string): string {
+  if (appId === '3bfbd199-a447-4f56-888a-b5b838211225') return 'qa-app-api.dev.teamclu.cn';
+  const label = normalizeAppCode(appCode);
+  if (!label) throw Error('Invalid registry App code');
+  return label + '.qa-app-api.dev.teamclu.cn';
 }
 export function stageOneAppAllowed(config: StageOneManagementConfig, appId: string): boolean {
-  return config.appAllowlist === undefined || config.appAllowlist.has(appId);
+  return config.appAllowlist?.has(appId) ?? config.teamAllowlist === undefined;
 }
 export function stageOneEnvironment(value: unknown, trusted: StageOneManagementConfig): string {
   if (stageOneUuid(value) !== trusted.environmentId) throw invalid();

@@ -1,3 +1,5 @@
+import { assertRegistrySource, loadRegistry, type RegistryTarget } from './kong-registry.js';
+import { validatePublicKeyMetadata } from './public-keys.js';
 import { randomUUID } from 'node:crypto';
 import { buildKongSnapshot, readKongInventory } from './kong-snapshot.js';
 import { publishApprovedKongSnapshot, withdrawManagedKongRoutes, type KongPublicationAdmin } from './kong-publication.js';
@@ -9,7 +11,7 @@ import type { PublicKeyMetadata } from './public-keys.js';
 interface Dependencies {
   rpc: ServiceRpc;
   admin(hooks: { beforeMutation(): Promise<void>; afterMutation(): Promise<void> }): KongPublicationAdmin;
-  checkKeys(keys: PublicKeyMetadata[]): Promise<void>;
+  checkKeys(keys: PublicKeyMetadata[], registry?: Map<string,RegistryTarget>, current?:()=>Promise<void>): Promise<void>;
 }
 
 export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencies) {
@@ -20,7 +22,8 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     throw Error('Invalid direct Kong configuration');
   }
   const { environmentId, appAllowlist } = config;
-  const inventory = readKongInventory(env, environmentId);
+  const dynamic = !!config.teamAllowlist;
+  const inventory = dynamic ? new Map() : readKongInventory(env, environmentId);
   if ([...inventory.keys()].some(id => !appAllowlist.has(id))) throw Error('Unlisted Kong target');
   const leaseSeconds = 60;
   const rpc = (operation: string, args: Record<string, unknown>) =>
@@ -59,7 +62,28 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     let failure = 'SNAPSHOT_UNAVAILABLE';
     try {
       const source = await rpc('snapshot', lease);
-      const { snapshot, signingKeys } = buildKongSnapshot(environmentId, job.generation, source, inventory, env, appAllowlist);
+      const registry = dynamic ? await loadRegistry(config, job.generation, deps.rpc) : undefined;
+      const origins = registry ? new Map([...registry].map(([id,target]) => [id, {
+        upstreamOrigin:target.fcEndpoint, gatewayHost:target.gatewayHost, attemptId:target.attemptId,
+      }])) : inventory;
+      const { snapshot, signingKeys } = buildKongSnapshot(environmentId, job.generation, source, origins, env, appAllowlist);
+      if (registry) {
+        const rows = assertRegistrySource(source,registry);
+        if (rows.length!==snapshot.routes.length || rows.some((row,index)=>{
+          const callers=snapshot.routes[index].callerAppIds;
+          return !Array.isArray(row.callerAppIds) || row.callerAppIds.length!==callers.length ||
+            row.callerAppIds.some((id,i)=>id!==callers[i]);
+        })) throw Error('Incomplete registry grants');
+        for (const key of signingKeys) {
+          const binding = registry.get(key.appId);
+          const actual = new Set(snapshot.routes.filter(r=>r.targetAppId===key.appId).flatMap(r=>r.callerAppIds));
+          if (!binding || binding.teamId!==key.teamId || binding.thumbprint!==validatePublicKeyMetadata(key).thumbprint ||
+              actual.size!==binding.callerAppIds.length || binding.callerAppIds.some(id=>!actual.has(id))) {
+            throw Error('Registry snapshot mismatch');
+          }
+        }
+        if (registry.size!==signingKeys.length) throw Error('Incomplete registry snapshot');
+      }
       hash = snapshot.snapshotHash;
       if (await rpc('prepare', { ...lease, p_snapshot_hash: hash }) !== true) throw Error('Snapshot rejected');
       failure = 'PUBLISH_FAILED';
@@ -69,9 +93,10 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
           return run(current);
         },
       }, {
+        incremental:dynamic,
         async beforeOpeningRoutes() {
           failure = 'SIGNING_KEY_UNAVAILABLE';
-          await deps.checkKeys(signingKeys);
+          await deps.checkKeys(signingKeys,registry,current);
           failure = 'PUBLISH_FAILED';
         },
       });
@@ -81,7 +106,9 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     } catch {
       // A stale lease or uncertain mutation prohibits even compensating writes.
       await current();
-      await withdrawManagedKongRoutes(admin, current);
+      // Registry publication already compensates its own opens. Do not remove
+      // independent, unchanged routes when a new provider is still unavailable.
+      if (!dynamic) await withdrawManagedKongRoutes(admin, current);
       await current();
       await rpc('finish', { ...lease, p_success: false, p_error_code: failure, p_snapshot_hash: null });
       throw Error('Kong publication failed');

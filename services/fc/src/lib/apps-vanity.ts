@@ -405,6 +405,24 @@ export function httpsRedirect(request: Request, host: string): Response | null {
   });
 }
 
+const internalHeaders = ["x-teamclu-origin-token", "x-teamclu-readiness-nonce", "x-teamclu-caller-app"];
+
+function isInternalPath(path: string) {
+  try {
+    for (let i=0; i<3 && /%[0-9a-f]{2}/i.test(path); i++) path=decodeURIComponent(path);
+    if (/%[0-9a-f]{2}/i.test(path)) return true;
+    const canonical = new URL("https://internal.invalid" + path.replace(/[\\/]+/g, "/"));
+    return /^\/internal\/api\/v1(?:\/|$)/i.test(canonical.pathname);
+  } catch { return true; }
+}
+
+async function internalNamespaceReserved(appId: string) {
+  const { makeKongControllerRpc } = await import("./supabase-repo/app-api-kong-controller.js");
+  const result = await makeKongControllerRpc()("app_api_internal_namespace_reserved", {p_app_id:appId});
+  if (typeof result !== "boolean") throw Error("Internal scope unavailable");
+  return result;
+}
+
 /**
  * Proxy one request to the app's FC trigger, streaming both ways.
  *
@@ -418,6 +436,8 @@ export async function proxyToApp(
   fetchImpl: typeof fetch = fetch,
   identity: ProxyIdentity | null = null,
   origin?: { target: OriginTarget; config: OriginAuthConfig; verifiedPrivateRegion?: string },
+  appId = origin?.target.appId,
+  reserved = internalNamespaceReserved,
 ): Promise<Response> {
   let protectedOrigin = false;
   let upstream: URL;
@@ -433,11 +453,21 @@ export async function proxyToApp(
     return new Response("app origin is unavailable", { status: 503 });
   }
   const incoming = new URL(request.url);
+  // Check only reserved paths or headers. Retain the boundary across mode
+  // changes, including suspended providers and fallback to static inventory.
+  const internalPath = isInternalPath(incoming.pathname);
+  let registryApp = false;
+  if (appId && (internalPath || internalHeaders.some(name => request.headers.has(name)))) {
+    try { registryApp = await reserved(appId); }
+    catch { return new Response(null, {status:503}); }
+    if (registryApp && internalPath) return new Response(null, {status:404});
+  }
   upstream.pathname = incoming.pathname;
   upstream.search = incoming.search;
 
   const headers = strip(request.headers);
   headers.delete("host");
+  if (registryApp) for (const name of internalHeaders) headers.delete(name);
   headers.delete("x-teamclu-origin-authorization");
   // Reserve this for FC's fixed signed-version mapping, including legacy apps.
   headers.delete(ORIGIN_VERSION_HEADER);
