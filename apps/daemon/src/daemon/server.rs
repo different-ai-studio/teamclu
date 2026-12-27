@@ -29,7 +29,7 @@ use crate::daemon::runtime_cursor::{
 use crate::daemon::runtime_resolution::{
     agent_type_from_name, default_advertised_agent_type, resolve_requested_agent_type,
     runtime_start_initial_model_override, session_message_model_override,
-    supported_agent_type_names,
+    session_message_permission, supported_agent_type_names,
 };
 use crate::daemon::session_events::{
     format_idea_prompt, message_attachment_urls, parse_mention_actor_ids, resolve_mention_actor_ids,

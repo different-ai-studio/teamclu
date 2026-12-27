@@ -205,6 +205,10 @@ pub struct RuntimeManager {
     send_failures: HashMap<String, String>,
     #[cfg(test)]
     permission_log: Vec<(String, bool)>,
+    /// Test-only: every policy applied to a live session, with how many
+    /// prompts it had been sent by then.
+    #[cfg(test)]
+    policy_log: Vec<(String, crate::runtime::PermissionPolicy, usize)>,
 }
 
 // Permission-response routing lives in `manager/permission.rs` as a child
@@ -293,6 +297,8 @@ impl RuntimeManager {
             send_failures: HashMap::new(),
             #[cfg(test)]
             permission_log: Vec::new(),
+            #[cfg(test)]
+            policy_log: Vec::new(),
         }
     }
 
@@ -2053,6 +2059,11 @@ impl RuntimeManager {
     pub fn fail_next_send_for(&mut self, runtime_id: &str, message: &str) {
         self.send_failures
             .insert(runtime_id.to_string(), message.to_string());
+    }
+
+    /// Policies applied to live sessions: `(session, policy, prompts sent before)`.
+    pub fn policy_log(&self) -> Vec<(String, crate::runtime::PermissionPolicy, usize)> {
+        self.policy_log.clone()
     }
 
     pub fn permission_log(&self) -> Vec<(String, bool)> {
