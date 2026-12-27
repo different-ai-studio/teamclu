@@ -1,16 +1,10 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Snapshot, Resource } from "./classify.js";
 import { type EvidenceReader, type Cursor, uuid } from "./inventory.js";
-import {
-  readCloud,
-  readStorage,
-  readCatalog,
-  scanOrphans,
-  placement,
-  type Placement,
-} from "./cloud-evidence.js";
+import { readCatalog, scanOrphans, placement, type Placement } from "./cloud-evidence.js";
 import { auditRows, type RelatedRows } from "./audit.js";
-import { readRepository, type RepositoryEvidence } from "./repository-evidence.js";
+import { readInventoryRepository } from "../app-platform/deps.js";
+import type { RepositoryEvidence } from "./repository-evidence.js";
 
 type Deployment = Snapshot["deployment"];
 type Auth = "none" | "platform";
@@ -71,7 +65,7 @@ type Adapters = {
   storage(s: Source, p: Placement): Promise<Resource[]>;
   catalog(s: Source, p: Placement): Promise<Resource[]>;
   repository(s: Source): Promise<RepositoryEvidence>;
-} & Pick<EvidenceReader, "page" | "orphans">;
+} & Pick<EvidenceReader, "page" | "orphans" | "count">;
 
 function adapters(deployment: Deployment): Adapters {
   // Provisioned separately from the workload's credentials and new-app placement.
@@ -83,16 +77,27 @@ function adapters(deployment: Deployment): Adapters {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   }).schema("amux");
   return {
+    async count() {
+      const { count, error } = await client.from("apps").select("id", { count: "exact", head: true });
+      if (error || count === null) throw Error("inventory_count_failed");
+      return count;
+    },
     async page(after) {
       let query = client
-        .from("apps")
-        .select("teamId:team_id,appId:id")
+        .from("app_links")
+        .select("teamId:team_id,appId:app_id")
         .order("team_id")
-        .order("id")
+        .order("app_id")
         .limit(100);
       if (after)
         query = query.or(
-          "team_id.gt." + after.teamId + ",and(team_id.eq." + after.teamId + ",id.gt." + after.appId + ")",
+          "team_id.gt." +
+            after.teamId +
+            ",and(team_id.eq." +
+            after.teamId +
+            ",app_id.gt." +
+            after.appId +
+            ")",
         );
       const { data, error } = await query;
       if (error || !data) throw Error("inventory_page_failed");
@@ -104,10 +109,10 @@ function adapters(deployment: Deployment): Adapters {
       return data;
     },
     placement: (s) => placement(pins, s.profile),
-    cloud: readCloud,
-    storage: readStorage,
+    cloud: (s, p, receipt) => p.driver.compute(s, receipt),
+    storage: (s, p) => p.driver.storage(s),
     catalog: readCatalog,
-    repository: readRepository,
+    repository: readInventoryRepository,
     orphans: (known) => scanOrphans(pins, known),
   };
 }
@@ -208,6 +213,7 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
     throw Error("inventory_configuration_required");
   }
   return {
+    count: ops.count,
     page: ops.page,
     orphans: ops.orphans,
     async read(appId) {

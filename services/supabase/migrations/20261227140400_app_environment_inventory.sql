@@ -4,12 +4,18 @@
 -- environment values, forge credentials, request bodies or probe data.
 create function amux.app_environment_inventory(p_app_id uuid) returns jsonb
 language sql stable security definer set search_path=pg_catalog set timezone='UTC' as $$
-with routes as (
+-- The association comes from app_links. A contradictory dual-write
+-- mirror or team outside the app org invalidates the source.
+with links as not materialized (
+  select l.app_id as id,l.team_id from amux.app_links l
+    join amux.apps a on a.id=l.app_id and a.team_id=l.team_id
+    join amux.teams t on t.id=l.team_id and t.oid=a.org_id
+), routes as (
   select r.*,c.caller_app_id, p.id is not null and (c.caller_app_id is null or q.id is not null) as ready
     from amux.app_api_stage_one_routes r
     left join amux.app_api_stage_one_route_callers c on c.route_id=r.id
-    left join amux.apps p on p.id=r.target_app_id and p.team_id=r.team_id
-    left join amux.apps q on q.id=c.caller_app_id and q.team_id=r.team_id
+    left join links p on p.id=r.target_app_id and p.team_id=r.team_id
+    left join links q on q.id=c.caller_app_id and q.team_id=r.team_id
     where r.target_app_id=$1 or c.caller_app_id=$1
 ), gateways as (
   select environment_id from routes
@@ -28,7 +34,7 @@ with routes as (
     from amux.app_lifecycle_operations where app_id=$1
 ), data as (
   select jsonb_build_object(
-    'appId',a.id,'visibility',a.visibility,'teamId',a.team_id,'orgId',a.org_id,'creator',a.created_by_user_id,
+    'appId',a.id,'visibility',a.visibility,'teamId',link.team_id,'orgId',a.org_id,'creator',a.created_by_user_id,
     'slug',a.slug,'appCode',a.app_code,'functionNamingMode',a.function_naming_mode,
     'codeDomain',a.uses_app_code_domain,'customDomain',a.custom_domain,'verifiedAt',a.custom_domain_verified_at,
     'type',a.type,'deployedType',a.deployed_type,'profile',a.infra_profile,'bucket',a.oss_bucket,
@@ -95,7 +101,7 @@ with routes as (
     'enrollments',array(select jsonb_build_array(environment_id,role,version,revision,state,updated_at)
       from amux.app_api_enrollments where app_id=$1 order by 1)
   ) as body
-  from amux.apps a left join amux.app_forge_repos f on f.app_id=a.id where a.id=$1
+  from amux.apps a join links link on link.id=a.id left join amux.app_forge_repos f on f.app_id=a.id where a.id=$1
 )
 select body || jsonb_build_object('revision',encode(sha256(convert_to(body::text,'UTF8')),'hex')) from data
 $$;

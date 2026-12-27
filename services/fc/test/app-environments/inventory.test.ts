@@ -1,11 +1,12 @@
-import { readRepository } from "../../src/lib/app-environments/repository-evidence.js";
+import { readRepository } from "../../src/lib/forge/inventory.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classify, type Snapshot } from "../../src/lib/app-environments/classify.js";
 import { stage } from "../../src/lib/app-environments/shadow.js";
 import { collect, collectAll } from "../../src/lib/app-environments/inventory.js";
 import { buildReader, type Source } from "../../src/lib/app-environments/evidence.js";
-import { listVersions, readCompute, placement } from "../../src/lib/app-environments/cloud-evidence.js";
+import { listVersions, readCompute } from "../../src/lib/app-platform/aliyun/inventory.js";
+import { placement } from "../../src/lib/app-environments/cloud-evidence.js";
 
 const a = "22222222-0000-0000-0000-111111111111";
 const b = "22222222-0000-0000-0000-222222222222";
@@ -522,4 +523,52 @@ test("a1_inventory T1 before T2 deployment and T3 draft stage the same receipt w
     [b, t1, t1, false],
     [b, t2, t3, true],
   ]);
+});
+
+test("a1_inventory missing app_links row aborts the census before resource reads", async () => {
+  await assert.rejects(
+    collectAll({
+      page: async () => [],
+      count: async () => 1,
+      read: async () => {
+        throw Error("unexpected");
+      },
+      orphans: async () => [],
+    }),
+    /inventory_link_count_mismatch/,
+  );
+});
+
+test("a1_inventory real reader pages app_links and counts all apps without reading legacy ownership", async (t) => {
+  const url = "https://inventory.example.test";
+  for (const [name, value] of Object.entries({
+    SUPABASE_URL: url,
+    SUPABASE_SERVICE_ROLE_KEY: "test-only",
+    APP_INVENTORY_PINS: JSON.stringify({ dev: { platform: url, profiles: { default: {} } } }),
+  })) {
+    const old = process.env[name];
+    t.after(() => {
+      if (old === undefined) delete process.env[name];
+      else process.env[name] = old;
+    });
+    process.env[name] = value;
+  }
+  const reads: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const request = new Request(input, init);
+    const target = new URL(request.url);
+    reads.push(request.method + " " + target.pathname);
+    if (request.method === "HEAD") return new Response(null, { headers: { "content-range": "0-0/1" } });
+    assert.equal(target.searchParams.get("select"), "teamId:team_id,appId:app_id");
+    assert.equal(target.searchParams.get("order"), "team_id.asc,app_id.asc");
+    assert.equal(
+      target.searchParams.get("or"),
+      "(team_id.gt." + team + ",and(team_id.eq." + team + ",app_id.gt." + a + "))",
+    );
+    return Response.json([]);
+  });
+  const reader = buildReader("dev");
+  assert.deepEqual(await reader.page({ teamId: team, appId: a }), []);
+  assert.equal(await reader.count(), 1);
+  assert.deepEqual(reads, ["GET /rest/v1/app_links", "HEAD /rest/v1/apps"]);
 });

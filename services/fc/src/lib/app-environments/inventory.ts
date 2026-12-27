@@ -13,6 +13,7 @@ export type Orphan = {
 };
 export interface EvidenceReader {
   read(appId: string): Promise<InventorySnapshot>;
+  count?(): Promise<number>;
   page?(after: Cursor | null): Promise<Cursor[]>;
   orphans?(known: ReadonlySet<string>): Promise<Orphan[]>;
 }
@@ -34,7 +35,11 @@ async function enumerate(reader: EvidenceReader) {
   const ids = new Set<string>();
   for (;;) {
     const page = await reader.page(rows.at(-1) ?? null);
-    if (!page.length) return rows;
+    if (!page.length) {
+      if (reader.count && (await reader.count()) !== rows.length)
+        throw Error("inventory_link_count_mismatch");
+      return rows;
+    }
     for (const { appId, teamId } of page) {
       const previous = rows.at(-1);
       if (

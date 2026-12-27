@@ -1,6 +1,6 @@
 -- a1_inventory
 begin;
-select plan(9);
+select plan(11);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -22,6 +22,11 @@ insert into amux.members(id,status) values (:'actor','active');
 insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,visibility) values
 (:'a',:'team',:'actor','A','a1-a','static_web',:'org','personal'),
 (:'b',:'team',:'actor','B','a1-b','static_web',:'org','personal');
+insert into amux.teams(id,slug,name,oid) values (:'other','a1-other','Other',:'org');
+update amux.app_links set team_id=:'other' where app_id=:'b';
+select is(amux.app_environment_source_revision(:'b'),null::text,'contradictory link cannot yield a revision');
+delete from amux.app_links where app_id=:'b';
+select is(amux.app_environment_source_revision(:'b'),null::text,'missing link cannot yield a revision');
 select ok(not has_function_privilege('authenticated','amux.app_environment_inventory(uuid)','execute'),'service only');
 select ok(not has_function_privilege('anon','amux.app_environment_source_revision(uuid)','execute'),'private digest');
 select amux.app_environment_source_revision(:'a') as rev \gset
