@@ -21,6 +21,9 @@ insert into amux.app_environment_migrations(app_id,initial_environment_id,source
  values (:'a',:'env','baseline','active');
 -- End race fixture
 select ok(not has_function_privilege('authenticated','amux.commit_environment_deploy(uuid,bigint,jsonb)','execute'),'service only');
+select ok(not has_function_privilege('service_role','amux.commit_environment_deploy(uuid,bigint,jsonb)','execute')
+  and has_function_privilege('service_role','amux.finalize_environment_deploy(uuid,bigint,jsonb)','execute'),
+  'service role cannot bypass proof');
 select amux.reserve_environment_deploy(:'a',:'env',null,'first',gen_random_uuid()) as op \gset
 select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid())',:'a',:'env','second'),'55000','lifecycle_conflict','second preflight');
 select throws_ok(format('select amux.begin_app_lifecycle(%L,%L)',:'a','undeploy'),'55000','lifecycle_conflict','uninstall cannot overtake');
@@ -37,6 +40,9 @@ select is(amux.reserve_environment_deploy(:'a',:'env','active','active',:'attemp
 select is(amux.begin_app_lifecycle(:'a','deploy','active')->>'id',:'op','begin consumes reservation');
 select ok(not amux.cancel_app_deploy_preflight(:'a','active'),'cannot cancel after start');
 update amux.apps set fc_status='awaiting_build',fc_function_name='fixture',fc_region='cn-hangzhou' where id=:'a';
+select amux.reserve_environment_function(:'op',3,'123','cn-hangzhou','fixture',null);
+select is((select external_id from amux.app_environment_bindings where environment_id=:'env' and purpose='function_address'),
+ 'fixture','first deploy exclusively reserves its address before provider writes');
 update amux.apps set fc_status='deploying' where id=:'a';
 select throws_ok(format('select amux.finish_app_lifecycle(%L,%L)',:'op','active'),'55000','stale_environment_operation','legacy finish cannot unlock');
 select throws_ok(format('update amux.apps set fc_status=''live'',deploy_token=null where id=%L',:'a'),'55000','stale_environment_operation','direct finalize cannot bypass');
@@ -114,8 +120,23 @@ select is((select count(*) from amux.app_environment_bindings where environment_
 select is((select count(*) from amux.app_environment_bindings where environment_id=:'env'
   and account_id='123' and ((purpose='log' and external_id='project/store' and subpath='fixture')
     or (purpose='function_address' and external_id='fixture'))),2::bigint,'uninstall retains log and account pins');
+savepoint competing;
+select amux.insert_app_environment(:'b','initial',null) as other_env \gset
+insert into amux.app_environment_migrations(app_id,initial_environment_id,source_revision,phase)
+ values (:'b',:'other_env','baseline','active');
+select amux.reserve_environment_deploy(:'b',:'other_env',null,'competing',gen_random_uuid()) as competing \gset
+select amux.begin_app_lifecycle(:'b','deploy','competing') is not null as started \gset
+update amux.apps set fc_status='awaiting_build',fc_function_name='fixture',fc_region='cn-hangzhou' where id=:'b';
+select throws_ok(format('select amux.reserve_environment_function(%L,1,%L,%L,%L,null)',:'competing','123','cn-hangzhou','fixture'),
+  '55000','conflicting_function_binding','uninstalled name still belongs to original environment');
+rollback to competing;
 select amux.reserve_environment_deploy(:'a',:'env',null,'abandoned',gen_random_uuid(),'uninstalled') as abandoned \gset
 select amux.begin_app_lifecycle(:'a','deploy','abandoned') is not null as started \gset
+savepoint reinstall;
+update amux.apps set fc_status='awaiting_build' where id=:'a';
+select lives_ok(format('select amux.reserve_environment_function(%L,%s,%L,%L,%L,null)',:'abandoned',
+  (select generation from amux.app_environments where id=:'env'),'123','cn-hangzhou','fixture'),'owner may reinstall');
+rollback to reinstall;
 update amux.app_lifecycle_operations set lease_until=now()-interval '1 minute' where id=:'abandoned';
 select amux.reserve_environment_deploy(:'a',:'env','abandoned','after',gen_random_uuid(),'uninstalled') as after \gset
 select ok(amux.cancel_app_deploy_preflight(:'a','after'),'uninstalled can redeploy after abandoned handle issuance');

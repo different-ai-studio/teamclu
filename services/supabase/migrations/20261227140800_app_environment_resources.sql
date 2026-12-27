@@ -18,6 +18,66 @@ end $$;
 create trigger pin_environment_function_name before insert or update on amux.app_environment_bindings
   for each row when (new.purpose='function') execute function amux.pin_environment_function_name();
 
+-- A function ID is retired on uninstall. Its address remains exclusive so
+-- retained log topics cannot silently become another environment's topics.
+create unique index environment_reserved_address on amux.app_environment_bindings(environment_id)
+  where purpose='function_address';
+
+create function amux.pin_environment_address(p_env uuid,p_account text,p_region text,p_name text,p_profile text,p_generation bigint)
+returns void language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  if not coalesce(p_name ~ '^[A-Za-z0-9_-]{1,128}$' and p_account ~ '^[0-9]+$' and btrim(p_region)<>'',false)
+    or exists (select from amux.app_environment_bindings where environment_id=p_env and purpose<>'cron'
+      and (account_id<>p_account or region<>p_region or infra_profile is distinct from p_profile)) then
+    raise exception 'conflicting_function_binding' using errcode='55000';
+  end if;
+  insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,
+    infra_profile,manager,external_id,generation)
+  values(p_env,'function_address',p_account,p_region,'function_address:'||p_name,p_profile,'platform',p_name,p_generation)
+  on conflict (environment_id,purpose,account_id,region,resource_locator,subpath) do nothing;
+exception when unique_violation or exclusion_violation then
+  raise exception 'conflicting_function_binding' using errcode='55000';
+end $$;
+
+-- Runs after shadow registration has finished refreshing its physical IDs.
+-- Storage supplies the original account even for historical uninstalls.
+create function amux.pin_initial_environment_address() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare a amux.apps; b amux.app_environment_bindings;
+begin
+  select * into a from amux.apps where id=new.app_id;
+  if a.fc_function_name is not null then
+    select * into b from amux.app_environment_bindings where environment_id=new.initial_environment_id
+      and purpose in ('function','storage','log') limit 1;
+    if found then
+      perform amux.pin_environment_address(new.initial_environment_id,b.account_id,b.region,
+        a.fc_function_name,a.infra_profile,0);
+    end if;
+  end if;
+  return new;
+end $$;
+create trigger pin_initial_environment_address after insert or update of phase on amux.app_environment_migrations
+  for each row when (new.phase in ('shadow','active')) execute function amux.pin_initial_environment_address();
+
+create function amux.reserve_environment_function(p_op uuid,p_generation bigint,p_account text,p_region text,p_name text,p_profile text)
+returns void language plpgsql security definer set search_path=pg_catalog as $$
+declare o amux.app_lifecycle_operations;
+begin
+  select * into o from amux.app_lifecycle_operations where id=p_op and kind='deploy';
+  if not found then raise exception 'stale_environment_operation' using errcode='55000'; end if;
+  perform amux.assert_environment_fence(o.app_id,o.environment_id,p_op,p_generation);
+  if not exists (select from amux.apps where id=o.app_id and fc_function_name=p_name and fc_region=p_region
+      and infra_profile is not distinct from p_profile and fc_status in ('building','awaiting_build')) then
+    raise exception 'conflicting_function_binding' using errcode='55000';
+  end if;
+  perform amux.pin_environment_address(o.environment_id,p_account,p_region,p_name,p_profile,p_generation);
+end $$;
+revoke all on function amux.pin_environment_address(uuid,text,text,text,text,bigint),
+  amux.pin_initial_environment_address(),amux.commit_environment_deploy(uuid,bigint,jsonb)
+  from public,anon,authenticated,service_role;
+revoke all on function amux.reserve_environment_function(uuid,bigint,text,text,text,text) from public,anon,authenticated;
+grant execute on function amux.reserve_environment_function(uuid,bigint,text,text,text,text) to service_role;
+
 -- Single snapshot, never expose credentials, tokens or user-configured env.
 create function amux.read_app_environment_resources(p_app uuid,p_environment uuid) returns jsonb
 language sql stable security definer set search_path=pg_catalog as $$
@@ -27,7 +87,7 @@ language sql stable security definer set search_path=pg_catalog as $$
       'fc_region',a.fc_region,'oss_bucket',a.oss_bucket),
     'environmentId',e.id,'code',e.code,'generation',e.generation,'currentDeploymentId',e.current_deployment_id,
     'bindings',coalesce((select jsonb_agg(jsonb_build_object(
-      'purpose',b.purpose,'external_id',b.external_id,'resource_locator',b.resource_locator,
+      'purpose',b.purpose,'is_exclusive',b.is_exclusive,'external_id',b.external_id,'resource_locator',b.resource_locator,
       'account_id',b.account_id,'region',b.region,'infra_profile',b.infra_profile,'subpath',b.subpath,
       'generation',b.generation,'evidence',b.evidence,'manager',b.manager) order by b.id)
       from amux.app_environment_bindings b where b.environment_id=e.id),'[]'::jsonb))
@@ -55,6 +115,14 @@ begin
         and proof->>'id' ~ '^[A-Za-z0-9_-]{1,128}$' and proof->>'account' ~ '^[0-9]+$'
         and proof->>'region'=a.fc_region and proof->>'profile' is not distinct from a.infra_profile,false) then
       raise exception 'invalid_function_binding' using errcode='55000';
+    end if;
+    if not exists (select from amux.app_environment_bindings where environment_id=env and purpose='function_address'
+        and account_id=proof->>'account' and region=a.fc_region and external_id=a.fc_function_name
+        and infra_profile is not distinct from a.infra_profile and is_exclusive)
+      then raise exception 'conflicting_function_binding' using errcode='55000'; end if;
+    if exists (select from amux.app_environment_bindings where environment_id=env and purpose='log'
+        and external_id is distinct from proof->>'log') then
+      raise exception 'conflicting_log_binding' using errcode='55000';
     end if;
     if proof->>'log' is not null then
       if proof->>'log' !~ '^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+$' or exists (
@@ -87,12 +155,6 @@ end $$;
 create function amux.retire_environment_compute() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
-  insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,
-    infra_profile,manager,external_id,generation)
-  select environment_id,'function_address',account_id,region,'function_address:'||(evidence->>'functionName'),
-    infra_profile,'platform',evidence->>'functionName',new.generation
-  from amux.app_environment_bindings where environment_id=new.environment_id and purpose='function'
-  on conflict (environment_id,purpose,account_id,region,resource_locator,subpath) do nothing;
   delete from amux.app_environment_bindings where environment_id=new.environment_id
     and purpose in ('function','trigger','endpoint');
   return new;

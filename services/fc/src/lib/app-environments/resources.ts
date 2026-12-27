@@ -13,7 +13,7 @@ import type { Resource } from "./classify.js";
 
 type Binding = {
   purpose: Resource["kind"] | "function_address"; external_id: string; resource_locator: string; account_id: string;
-  region: string; infra_profile: string | null; generation: number; subpath: string; manager: string;
+  region: string; is_exclusive: boolean; infra_profile: string | null; generation: number; subpath: string; manager: string;
   evidence: { functionName?: string; version?: string; permissions?: string[]; login?: boolean } | null;
 };
 type ResourceRow = {
@@ -87,7 +87,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
         check(app.fc_function_name && b.evidence?.functionName === functionName && /^[A-Za-z0-9_-]{1,128}$/.test(id) && !subpath);
         functionId = id;
         break;
-      case "function_address": check(id === functionName && !subpath); break;
+      case "function_address": check(b.is_exclusive && app.fc_function_name === id && id === functionName && !subpath); break;
       case "log": check(subpath === functionName); break;
       case "database": check(id === instance + "/" + database && subpath === schema); break;
       case "schema": check(id === instance + "/" + database + "/" + schema && !subpath); break;
@@ -98,6 +98,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
       default: environmentUnavailable();
     }
   }
+  if (functionId || seen.has("log")) check(seen.has("function_address"));
   check(functionId || !(currentDeploymentId || seen.has("trigger") || seen.has("endpoint")));
   return { appId, orgId, environmentId, environmentCode: code, generation, currentDeploymentId,
     functionNamingMode, infraProfile, account, region, functionName, functionId, database, schema, role,

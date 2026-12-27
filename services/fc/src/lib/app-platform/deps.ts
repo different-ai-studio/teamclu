@@ -224,6 +224,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
             setMinInstances: (name, min, signal) => secureFcOps().setMinInstances(name, min, signal),
           },
           ensureLogStore: () => appLogsProvisioner(profile).ensure(),
+          logDestination: computeOptions.logs,
           joinsPrivateNetwork: () => platform.compute.joinsPrivateNetwork(),
           // Bound to this deployment's registry, so finalize can tell an image
           // this app's build pushed from any other the registry holds.

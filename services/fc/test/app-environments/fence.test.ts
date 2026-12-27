@@ -65,7 +65,13 @@ function fixture(failure?: string, container = false) {
     if (name === "read_app_environment_resources") {
       const { id, org_id, slug, app_code, function_naming_mode, fc_function_name } = state.apps[0];
       return { data: { app: { id, org_id, slug, app_code, function_naming_mode, fc_function_name, infra_profile: null },
-        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: null, bindings: [] }, error: null };
+        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: null,
+        bindings: failure === "log-drift" ? [
+          { purpose: "log", account_id: "123", region: "cn-hangzhou", generation: 0, infra_profile: null,
+            external_id: "project/store", subpath: "managed", resource_locator: "log:project/store" },
+          { purpose: "function_address", is_exclusive: true, account_id: "123", region: "cn-hangzhou", generation: 0, infra_profile: null,
+            external_id: "managed", subpath: "", resource_locator: "function_address:managed" },
+        ] : [] }, error: null };
     }
     if (name === "cancel_app_deploy_preflight") {
       operations.push(name);
@@ -86,6 +92,12 @@ function fixture(failure?: string, container = false) {
       assert.equal(args.p_generation, 3);
       return { data: null, error: failure === "stale" ? { code: "55000", message: "stale_environment_operation" } : null };
     }
+    if (name === "reserve_environment_function") {
+      assert.equal(args.p_name, state.apps[0].fc_function_name);
+      assert.equal(args.p_op, id);
+      assert.equal(effects, 0);
+      return { data: null, error: failure === "reserved" ? { code: "55000", message: "conflicting_function_binding" } : null };
+    }
     if (name === "finalize_environment_deploy") {
       assert.equal(args.p_op, id);
       assert.equal(args.p_generation, 3);
@@ -102,7 +114,7 @@ function fixture(failure?: string, container = false) {
   };
   let effects = 0;
   let consumed: string | undefined;
-  const repo = appsRepo(db, { readAppFunction: async (name: string) => ({
+  const repo = appsRepo(db, { appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => ({
     functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
   }), startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
     effects++;
@@ -284,4 +296,15 @@ test("a1_resources active first deploy carries the same FC name from upload to v
     assert.deepEqual(f.operations, ["deploy", "write", "domain"]);
     assert.deepEqual(f.results, ["succeeded"]);
   }
+});
+
+test("a1_resources checks log placement and reserves name before any provider write", async () => {
+  const drift = fixture("log-drift");
+  await assert.rejects(drift.finalize(), { code: "log_binding_conflict" });
+  assert.equal(drift.effects(), 0);
+  assert.equal(drift.state.apps[0].fc_status, "awaiting_build");
+  const conflict = fixture("reserved");
+  await assert.rejects(conflict.finalize(), { code: "function_binding_conflict" });
+  assert.equal(conflict.effects(), 0);
+  assert.equal(conflict.state.apps[0].fc_status, "awaiting_build");
 });

@@ -16,8 +16,9 @@ const row = { id: appId, slug: "managed", app_code: "a-k7m2q9vx4n8p", org_id: or
 const snapshot = { app: row, environmentId, code, generation: 1, currentDeploymentId: null, bindings: [] };
 const binding = { purpose: "function", external_id: "fn1", resource_locator: "function:fn1", subpath: "", account_id: "123",
   region: env.APPS_REGION, infra_profile: null, generation: 0, evidence: { functionName: originalName } };
+const address = (name: string) => ({ ...binding, purpose: "function_address", is_exclusive: true, external_id: name, resource_locator: "function_address:" + name });
 const old = { ...snapshot, app: { ...row, function_naming_mode: "legacy", fc_function_name: originalName },
-  currentDeploymentId: deploymentId, bindings: [binding] };
+  currentDeploymentId: deploymentId, bindings: [binding, address(originalName)] };
 function db(data: unknown) {
   return { async rpc(name: string, args: unknown) {
     assert.equal(name, "read_app_environment_resources");
@@ -42,7 +43,7 @@ test("a1_resources new allocation uses full environment identity, keeps org and 
 test("a1_resources migrated identities keep exact names and original references", async () => {
   for (const [mode, name] of [["legacy", originalName], ["app_code", row.app_code]]) {
     const data = { ...old, app: { ...old.app, function_naming_mode: mode, fc_function_name: name },
-      bindings: [{ ...binding, evidence: { functionName: name } }] };
+      bindings: [address(name), { ...binding, evidence: { functionName: name } }] };
     const r = await resourceTarget(target, deploymentId, db(data), { ...env, APPS_INFRA_ORG_PROFILES: JSON.stringify({ [orgId]: "other" }) });
     assert.equal(r.infraProfile, null);
     assert.equal(r.functionName, name);
@@ -54,10 +55,10 @@ test("a1_resources migrated identities keep exact names and original references"
 });
 
 test("a1_resources rejects missing, stale and conflicting ownership without fallback", async () => {
-  for (const data of [null, { ...old, environmentId: appId }, { ...old, bindings: [] },
+  for (const data of [null, { ...old, environmentId: appId }, { ...old, bindings: [] }, { ...old, bindings: [binding] },
     { ...old, bindings: [binding, binding] }, ...[{ generation: 2 }, { account_id: "456" }, { region: "elsewhere" },
       { infra_profile: "other" }, { evidence: { functionName: "other" } }, { resource_locator: "function:other" }]
-      .map(change => ({ ...old, bindings: [{ ...binding, ...change }] }))]) {
+      .map(change => ({ ...old, bindings: [address(originalName), { ...binding, ...change }] }))]) {
     await assert.rejects(resourceTarget(target, null, db(data), env), { code: "app_environment_unavailable" });
   }
 });
@@ -75,9 +76,11 @@ test("a1_resources runtime and logs use the same fixed environment despite chang
     const client = appsSupabase({ sharedState: state });
     const rpc = client.rpc.bind(client);
     const data = { ...old, app: { ...row, function_naming_mode: mode, fc_function_name: name },
-      bindings: [{ ...binding, evidence: { functionName: name } },
+      bindings: [address(name), { ...binding, evidence: { functionName: name } },
         { ...binding, purpose: "log", external_id: "project/store", resource_locator: "log:project/store", subpath: name }] };
-    client.rpc = (key, args) => key === "read_app_environment_resources" ? db(data).rpc(key, args) : rpc(key, args);
+    const retired = { ...data, currentDeploymentId: null, bindings: data.bindings.filter(b => b.purpose !== "function") };
+    client.rpc = (key, args) => key === "read_app_environment_resources"
+      ? db(app.fc_status === "uninstalled" ? retired : data).rpc(key, args) : rpc(key, args);
     let id = "fn1";
     const seen: string[] = [];
     const repo = appsRepo(client, {
@@ -85,6 +88,7 @@ test("a1_resources runtime and logs use the same fixed environment despite chang
       readAppOriginSecurity: async (a: any) => { assert.equal(a.environment_code, code); },
       readAppFunction: async (fn: string) => {
         assert.equal(fn, name);
+        if (!id) throw { code: "FunctionNotFound" };
         return { functionId: id, functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name };
       },
       appLogDestination: { project: "project", logstore: "store" },
@@ -95,7 +99,12 @@ test("a1_resources runtime and logs use the same fixed environment despite chang
     id = "replaced";
     await assert.rejects(repo.getAppRuntimeInfo(appId), { code: "app_environment_unavailable" });
     await assert.rejects(repo.getAppLogs(appId), { code: "app_environment_unavailable" });
+    app.fc_status = "uninstalled";
+    await assert.rejects(repo.getAppLogs(appId), { code: "app_environment_unavailable" });
     assert.deepEqual(seen, [name]);
+    id = "";
+    await repo.getAppLogs(appId);
+    assert.deepEqual(seen, [name, name]);
   }
 });
 
@@ -110,4 +119,27 @@ test("a1_resources Aliyun adapter will not adopt a colliding name, recreate a st
     await assert.rejects(ops.ensureFunction(code, { expectedFunction: { id: expected, account: "123", region: env.APPS_REGION },
       env: {}, ossObjectName: "code.zip" }), { code: "function_binding_conflict" });
   }
+});
+
+test("a1_resources mismatched pinned log destination prevents FC creation and update", async () => {
+  const { makeFcOps } = await import("../../src/lib/app-platform/aliyun/fc.js");
+  const writes: string[] = [];
+  for (const id of [null, "fn1"]) {
+    const client = {
+      async getFunction() {
+        if (!id) throw { statusCode: 404, code: "FunctionNotFound" };
+        return { body: { functionId: id, functionName: code, functionArn: "acs:fc:cn-hangzhou:123:functions/" + code } };
+      },
+      async createFunctionWithOptions() { writes.push("create"); },
+      async updateFunctionWithOptions() { writes.push("update"); },
+    };
+    const ops = makeFcOps(client as any, { bucket: "bucket", role: "role", region: env.APPS_REGION,
+      logs: () => ({ project: "other", logstore: "store" }) });
+    const expectedFunction = { id, account: "123", region: env.APPS_REGION, log: "project/store" };
+    await assert.rejects(ops.ensureFunction(code, { expectedFunction, env: {}, ossObjectName: "code.zip",
+      declaration: { build: { kind: "node", output: ".output" },
+        start: { fcRuntime: "custom.debian10", command: ["node"], args: [], layers: [], port: 9000 } } }),
+      { code: "log_binding_conflict" });
+  }
+  assert.deepEqual(writes, []);
 });

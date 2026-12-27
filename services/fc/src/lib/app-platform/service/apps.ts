@@ -141,6 +141,7 @@ import {
   normalizeAppFolderPrefix,
 } from "../../provisioning/app-files.js";
 import {
+  checkedLogDestination,
   type AppLogKind,
 } from "../../provisioning/app-logs.js";
 import {
@@ -760,6 +761,11 @@ export function makeAppsRepo(host: any) {
     return resources;
   }
 
+  function verifyDeployLogs(resources: ResourceTarget | undefined, app: any) {
+    const log = resources?.bindings.find(b => b.purpose === "log");
+    if (log) checkedLogDestination(log.external_id, platformFor(app).appLogDestination);
+  }
+
   async function verifyLogDestination(resources: ResourceTarget | undefined, app: any) {
     if (!resources) return;
     const log = resources.bindings.find(b => b.purpose === "log");
@@ -771,6 +777,14 @@ export function makeAppsRepo(host: any) {
       const current = functionBinding(resources, await readAppFunction(resources.functionName, resources.region, resources.infraProfile)
         .catch(() => environmentUnavailable()));
       if (current.log && current.log !== log.external_id) environmentUnavailable();
+    } else {
+      // Retained SLS records are readable only while the reserved name is vacant.
+      try {
+        await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
+      } catch (error) {
+        if ((error as { code?: string })?.code === "FunctionNotFound") return;
+      }
+      environmentUnavailable();
     }
   }
 
@@ -1464,7 +1478,7 @@ export function makeAppsRepo(host: any) {
       if (environment.mode === "active" && existing.function_naming_mode === "environment_code") {
         await placeFirstDeploy(existing);
       }
-      await hydrateResources(existing, environment);
+      verifyDeployLogs(await hydrateResources(existing, environment), existing);
       const target = appFunctionTargetFromRow(existing);
       validateAllocatedAppIdentity(existing);
       if (environment.mode === "legacy") await placeFirstDeploy(existing);
@@ -1585,6 +1599,7 @@ export function makeAppsRepo(host: any) {
         throw new ApiError(409, "app_not_ready", "app must be seeded (provision_status=ready) before deploy");
       }
       const resources = await hydrateResources(existing, environment, isContainerKind(declaredBuildKind) ? null : existing.deploy_attempt_id);
+      verifyDeployLogs(resources, existing);
       assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code,
           functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
       const progress = checkDeployInProgress({
@@ -1731,6 +1746,7 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
         }
         const resources = await hydrateResources(existing, environment, isContainerKind(declaration.build.kind) ? null : existing.deploy_attempt_id);
+        verifyDeployLogs(resources, existing);
         assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code,
           functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
         if (!existing.fc_function_name) throw new ApiError(409, "not_deploying", "app has no function; call deploy first");
@@ -1763,6 +1779,16 @@ export function makeAppsRepo(host: any) {
         const fence = operationFence(lifecycle, environment.environmentId);
         if (fence) await assertFence(fence, lifecycleAdmin);
         if (resources && fence?.generation !== resources.generation) environmentUnavailable();
+        if (resources && fence) {
+          const { error } = await lifecycleAdmin.rpc("reserve_environment_function", {
+            p_op: fence.operationId, p_generation: fence.generation, p_account: resources.account,
+            p_region: resources.region, p_name: resources.functionName, p_profile: resources.infraProfile,
+          });
+          if (error?.message === "conflicting_function_binding") {
+            throw new ApiError(409, "function_binding_conflict", "The function address cannot be reserved");
+          }
+          if (error) environmentUnavailable();
+        }
         const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash);
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.

@@ -1,6 +1,6 @@
 -- a1_resources
 begin;
-select plan(7);
+select plan(8);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -39,7 +39,9 @@ select is(amux.read_app_environment_resources(:'b',:'env')->>'code',
 select is(amux.read_app_environment_resources(:'b',:'env')->'bindings','[]'::jsonb,'not provisioned');
 reset role;
 update amux.app_environment_migrations set phase='active' where app_id=:'a';
-select is(amux.read_app_environment_resources(:'a',:'oldenv')#>>'{bindings,0,evidence,functionName}',
+select is((select external_id from amux.app_environment_bindings where environment_id=:'oldenv' and purpose='function_address'),
+ (select app_code from amux.apps where id=:'a'),'migration exclusively reserves original name');
+select is((select b#>>'{evidence,functionName}' from jsonb_array_elements(amux.read_app_environment_resources(:'a',:'oldenv')->'bindings') b where b->>'purpose'='function'),
  (select app_code from amux.apps where id=:'a'),'FC name pinned alongside immutable id');
 update amux.app_environments set lifecycle='archived' where id=:'oldenv';
 select is(amux.read_app_environment_resources(:'a',:'oldenv'),null::jsonb,'inactive rejected');

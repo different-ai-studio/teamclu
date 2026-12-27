@@ -1,3 +1,4 @@
+import { checkedLogDestination } from "./app-logs.js";
 import type { ResourceTarget } from "../app-environments/resources.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
@@ -416,7 +417,7 @@ export interface FinalizeDeps {
     ensureFunction: (
       name: string,
       a: {
-        expectedFunction?: { id: string | null; account: string; region: string };
+        expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
@@ -451,6 +452,7 @@ export interface FinalizeDeps {
    * see the call site.
    */
   ensureLogStore?: () => Promise<void>;
+  logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
   /** Active environments may release the fence only on a known outcome. */
@@ -566,6 +568,8 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
 async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
   const { verificationSignal } = input;
   verificationSignal?.throwIfAborted();
+  const log = input.resources?.bindings.find(b => b.purpose === "log")?.external_id;
+  if (log) checkedLogDestination(log, deps.logDestination?.());
   // First, before anything is provisioned. `parseDeployedImage` has already
   // checked that an image is present iff the runtime is `container`, but not
   // *which* image — and this value is what the function is pointed at. An
@@ -691,10 +695,12 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
     verificationSignal?.throwIfAborted();
+    if (log) checkedLogDestination(log, deps.logDestination?.());
     beforeWrite?.();
     verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
       ...(input.resources ? { expectedFunction: {
         id: input.resources.functionId, account: input.resources.account, region: input.resources.region,
+        ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
       env,

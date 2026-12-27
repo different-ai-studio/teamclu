@@ -1,3 +1,4 @@
+import { checkedLogDestination } from "../../provisioning/app-logs.js";
 import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-function-identity.js";
 import { privateFcTriggerUrl, originJwks, ORIGIN_VERSION_HEADER, ORIGIN_VERSION_CLAIM_MAPPING, type OriginAuthConfig, type OriginTarget, type OriginSecuritySummary } from "../../apps-origin-auth.js";
 import FcClient, * as $fc from "@alicloud/fc20230330";
@@ -159,7 +160,7 @@ export interface FcOpsConfig {
   logs?: () => { project: string; logstore: string } | undefined;
 }
 export interface EnsureFunctionArgs {
-  expectedFunction?: { id: string | null; account: string; region: string };
+  expectedFunction?: { id: string | null; account: string; region: string; log?: string };
   ossObjectName: string;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
@@ -888,7 +889,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           // start command is relative to that directory.
           ...runtimeInput(cfg, args, archiveLocation),
           ...functionNetworkInput(cfg.vpc),
-          ...functionLogInput(cfg.logs?.()),
+          ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
         let response;
@@ -922,7 +923,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         environmentVariables: { ...args.env, [DEPLOY_MARKER]: randomBytes(16).toString("hex") },
         ...runtimeInput(cfg, args, archiveLocation),
         ...functionNetworkInput(cfg.vpc),
-        ...functionLogInput(cfg.logs?.()),
+        ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
       });
       let response;
       try {
