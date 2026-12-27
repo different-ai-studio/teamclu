@@ -6,7 +6,7 @@ import {
 } from "../lib/provisioning/app-sql-reader-config.js";
 import { connectForProvisioning, readAppsAdminUrl, withDatabaseName } from "../lib/provisioning/app-postgres.js";
 import { provisionWorkbenchReader, type WorkbenchReaderTarget } from "../lib/provisioning/app-sql-reader-provision.js";
-import { checkedPgNames } from "../lib/provisioning/pg-name.js";
+import { checkPgAdmin, checkedPgNames } from "../lib/provisioning/pg-name.js";
 
 function isTarget(value: unknown): value is WorkbenchReaderTarget {
   if (!value || typeof value !== "object") return false;
@@ -37,6 +37,7 @@ async function main(args: string[]) {
       continue;
     }
     const { database, reader } = checkedPgNames(target);
+    checkPgAdmin(target, adminUrl);
     const sql = connectForProvisioning(withDatabaseName(adminUrl, database));
     try {
       if (mode === "--apply") {

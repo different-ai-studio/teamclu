@@ -98,6 +98,15 @@ function fixture(failure?: string, container = false) {
       assert.equal(effects, 0);
       return { data: null, error: failure === "reserved" ? { code: "55000", message: "conflicting_function_binding" } : null };
     }
+    if (name === "reserve_environment_database") {
+      assert.equal(args.p_op, id);
+      assert.equal(args.p_generation, 3);
+      assert.equal(args.p_pin.endpoints, "admin-a:5432/runtime-a:5432");
+      assert.equal(args.p_pin.instance, "db-a");
+      assert.equal(effects, 0);
+      operations.push(name);
+      return { data: null, error: failure === "database" ? { code: "55000", message: "database_binding_conflict" } : null };
+    }
     if (name === "finalize_environment_deploy") {
       assert.equal(args.p_op, id);
       assert.equal(args.p_generation, 3);
@@ -117,6 +126,10 @@ function fixture(failure?: string, container = false) {
   const repo = appsRepo(db, { appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => ({
     functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
   }), startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
+    if (input.appType === "data_app") {
+      assert.ok(operations.includes("reserve_environment_database"));
+      assert.equal(input.resources.databasePin.instance, "db-a");
+    }
     effects++;
     consumed = input.ossObjectName;
     if (["domain", "readiness", "timeout", "verified", "before"].includes(failure)) {
@@ -307,4 +320,22 @@ test("a1_resources checks log placement and reserves name before any provider wr
   await assert.rejects(conflict.finalize(), { code: "function_binding_conflict" });
   assert.equal(conflict.effects(), 0);
   assert.equal(conflict.state.apps[0].fc_status, "awaiting_build");
+});
+
+test("a1_fence database reservation under the deploy generation precedes provider effects", async t => {
+  const values = { APPS_DB_ADMIN_URL: "postgres://admin-a/postgres", APPS_DB_APP_URL: "postgres://runtime-a",
+    APPS_RDS_INSTANCE_ID: "db-a", APPS_RDS_REGION: "cn-hangzhou" };
+  for (const [key, value] of Object.entries(values)) {
+    const previous = process.env[key];
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    process.env[key] = value;
+  }
+  for (const reason of ["database", undefined]) {
+    const f = fixture(reason);
+    f.state.apps[0].type = "data_app";
+    if (reason) await assert.rejects(f.finalize(), { code: "app_environment_unavailable" });
+    else await f.finalize();
+    assert.ok(f.operations.includes("reserve_environment_database"));
+    assert.equal(f.effects(), reason ? 0 : 1);
+  }
 });

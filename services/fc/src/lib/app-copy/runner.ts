@@ -1,5 +1,7 @@
 import { ApiError } from "../http-utils.js";
-import { pgNames, type PgResources } from "../provisioning/pg-name.js";
+import { isDeepStrictEqual } from "node:util";
+import { databaseReservation } from "../app-environments/resources.js";
+import { checkPgAdmin, checkedPgNames, pgNames, type PgResources } from "../provisioning/pg-name.js";
 import { needsDatabase } from "../validation/app-type.js";
 import type { CopyGit, CopyJob, CopyResources, CopyStage, GitCopySource, GitCopyTarget } from "./contract.js";
 import * as postgres from "./postgres-snapshot.js";
@@ -29,6 +31,7 @@ export interface CopyRunnerDeps {
   store: CopyRunnerStore;
   git: CopyGit;
   db: Pick<typeof postgres, "captureSchemaSnapshot" | "restoreSchemaSnapshot" | "verifySchemaSnapshot" | "cleanupSchemaSnapshot">;
+  databaseEnv(profile: string | null): NodeJS.ProcessEnv;
   adminUrl(profile: string | null): string | undefined;
   targetProfile(org: string): string | null;
   onPublished?(appId: string, signal: AbortSignal): Promise<unknown>;
@@ -91,6 +94,22 @@ function dbTarget(job: CopyJob) {
   return { ...app, resources: { ...app, environmentId, functionNamingMode: mode, ...pgNames(app, environmentId) } };
 }
 
+function currentDatabase(deps: CopyRunnerDeps, job: CopyJob) {
+  const profile = job.resources.targetInfraProfile ?? null;
+  const env = deps.databaseEnv(profile);
+  const adminUrl = env.APPS_DB_ADMIN_URL?.trim();
+  if (!adminUrl) return schemaUnavailable();
+  const target = dbTarget(job);
+  const pin = databaseReservation(checkedPgNames(target), profile, env);
+  return { target, adminUrl, pin };
+}
+
+function reservedDatabase(deps: CopyRunnerDeps, job: CopyJob) {
+  const actual = currentDatabase(deps, job);
+  if (!isDeepStrictEqual(job.resources.targetDatabase, actual.pin)) schemaUnavailable();
+  return actual;
+}
+
 async function artifact(deps: CopyRunnerDeps, job: CopyJob, lease: string) {
   if (!job.resources.snapshotRef) return null;
   const snapshot = await deps.store.snapshot(job.id, lease);
@@ -123,6 +142,7 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
       const adminUrl = deps.adminUrl(source.infraProfile);
       if (!adminUrl && (source.databaseExpected || needsDatabase(job.sourceType))) schemaUnavailable();
       const databaseSource = adminUrl ? await currentSource(deps, job) : null;
+      if (adminUrl && databaseSource) checkPgAdmin(databaseSource, adminUrl);
       const snapshot = adminUrl && databaseSource ? await db.captureSchemaSnapshot(adminUrl, databaseSource, migrations, signal) : null;
       if (!snapshot && (source.databaseExpected || databaseSource?.databaseExpected)) schemaUnavailable();
       if (snapshot && !needsDatabase(job.sourceType)) {
@@ -136,15 +156,17 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
         ...(snapshot ? {snapshotRef:id, snapshotChecksum:postgres.schemaSnapshotDigest(snapshot)} : {}),
       }, snapshot ?? undefined);
     }
-    case "snapshot_validated":
-      if (resources.snapshotRef) await artifact(deps, job, lease);
-      return checkpoint("git_ready", await git.transfer(source, expected(resources.sourceCommitSha), gitTarget(job), expected(resources.treeId), signal));
+    case "snapshot_validated": {
+      const snapshot = await artifact(deps, job, lease);
+      const targetDatabase = snapshot ? currentDatabase(deps, job).pin : undefined;
+      const transfer = await git.transfer(source, expected(resources.sourceCommitSha), gitTarget(job), expected(resources.treeId), signal);
+      return checkpoint("git_ready", { ...transfer, ...(targetDatabase ? { targetDatabase } : {}) });
+    }
     case "git_ready": {
       const snapshot = await artifact(deps, job, lease);
       if (snapshot) {
-        const adminUrl = deps.adminUrl(resources.targetInfraProfile ?? null);
-        if (!adminUrl) return schemaUnavailable();
-        await db.restoreSchemaSnapshot(adminUrl, dbTarget(job), id, snapshot, signal);
+        const { target, adminUrl } = reservedDatabase(deps, job);
+        await db.restoreSchemaSnapshot(adminUrl, target, id, snapshot, signal);
       }
       return checkpoint("schema_ready", {schemaProvisioned: !!snapshot});
     }
@@ -152,13 +174,13 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
       await git.verifyTarget(gitTarget(job), expected(resources.targetCommitSha), signal);
       const snapshot = await artifact(deps, job, lease);
       if (snapshot) {
-        const adminUrl = deps.adminUrl(resources.targetInfraProfile ?? null);
-        if (!adminUrl) return schemaUnavailable();
-        await db.verifySchemaSnapshot(adminUrl, dbTarget(job), id, snapshot, signal);
+        const { target, adminUrl } = reservedDatabase(deps, job);
+        await db.verifySchemaSnapshot(adminUrl, target, id, snapshot, signal);
       }
       return checkpoint("verified");
     }
     case "verified":
+      if (resources.snapshotRef) reservedDatabase(deps, job);
       return store.publish(id, lease);
     default:
       throw new ApiError(409, "app_copy_invalid_checkpoint", "Unexpected copy checkpoint.");
@@ -170,12 +192,11 @@ async function cleanup(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
   // A verified snapshot precedes the first Git mutation. A committed Git
   // result and a schema artifact precede the first database mutation.
   const tasks: Promise<unknown>[] = [];
-  if (resources.treeId) tasks.push(deps.git.cleanup(gitTarget(job), signal));
   if (resources.targetCommitSha && resources.snapshotRef) {
-    const url = deps.adminUrl(resources.targetInfraProfile ?? null);
-    tasks.push(url ? deps.db.cleanupSchemaSnapshot(url, dbTarget(job), job.id, signal)
-      : Promise.reject(new Error("Missing target database profile.")));
+    const { target, adminUrl } = reservedDatabase(deps, job);
+    tasks.push(deps.db.cleanupSchemaSnapshot(adminUrl, target, job.id, signal));
   }
+  if (resources.treeId) tasks.push(deps.git.cleanup(gitTarget(job), signal));
   const results = await Promise.allSettled(tasks);
   if (results.some(result => result.status === "rejected")) throw new Error("Copy cleanup incomplete.");
   await deps.store.markCleaned(job.id, lease);

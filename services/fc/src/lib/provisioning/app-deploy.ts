@@ -1,4 +1,4 @@
-import { checkedPgNames } from "./pg-name.js";
+import { checkedPgNames, pgEndpoints } from "./pg-name.js";
 import { checkedLogDestination } from "./app-logs.js";
 import type { ResourceTarget } from "../app-environments/resources.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
@@ -628,6 +628,13 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         (input.resources && (input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
           (input.functionNamingMode === "environment_code" && input.resources.environmentCode !== input.environmentCode)))) {
       throw new Error("missing database environment");
+    }
+    if (input.resources) {
+      const pin = input.resources.databasePin;
+      if (!pin || pin.endpoints !== pgEndpoints(appsAdminUrl, appsAppUrl) ||
+          pin.instance !== (deps.env ?? process.env).APPS_RDS_INSTANCE_ID ||
+          pin.account !== input.resources.account || pin.region !== input.resources.region ||
+          pin.profile !== input.resources.infraProfile) throw new Error("database reservation conflict");
     }
     const databaseTarget = { orgId, appId: input.appId, slug: input.slug,
       ...(input.resources ? { resources: input.resources } : {}) };

@@ -5,7 +5,7 @@ import { appsRegion } from "../app-platform/region.js";
 import { readFunctionNamingMode, resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
 import { OSS_BUCKET } from "../oss.js";
 import { appFilesPrefix, appStorageBucket } from "../provisioning/app-files.js";
-import { pgNames } from "../provisioning/pg-name.js";
+import { pgNames, pgEndpoints, type PgReservation } from "../provisioning/pg-name.js";
 import { environmentCode } from "./create.js";
 import { uuid } from "./inventory.js";
 import { environmentUnavailable, type Target } from "./resolve.js";
@@ -30,12 +30,24 @@ export type ResourceTarget = {
   appId: string; orgId: string; environmentId: string; environmentCode: string; generation: number;
   currentDeploymentId: string | null; functionNamingMode: FunctionNamingMode;
   infraProfile: string | null; account: string; region: string; functionName: string; functionId: string | null;
+  databasePin?: PgReservation;
   database: string; schema: string; role: string; reader: string; filePrefix: string; fileBucket: string;
   artifactBucket: string; artifactKey: string | null; bindings: readonly Binding[];
 };
 
 function check(ok: unknown): asserts ok {
   if (!ok) environmentUnavailable();
+}
+
+export function databaseReservation(names: Pick<PgReservation, "database" | "schema" | "role" | "reader">,
+  profile: string | null, env: NodeJS.ProcessEnv): PgReservation {
+  const region = appsRegion(env);
+  const account = appComputeAccount(region, env);
+  const instance = env.APPS_RDS_INSTANCE_ID;
+  check(account && instance && /^[A-Za-z0-9_-]+$/.test(instance) && (!env.APPS_RDS_REGION || env.APPS_RDS_REGION === region));
+  const { database, schema, role, reader } = names;
+  const endpoints = pgEndpoints(env.APPS_DB_ADMIN_URL ?? "", env.APPS_DB_APP_URL);
+  return { database, schema, role, reader, profile, account, region, instance, endpoints };
 }
 
 function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.ProcessEnv): ResourceTarget {
@@ -64,6 +76,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
 
   const seen = new Set<string>();
   let functionId: string | null = null;
+  let databasePin: PgReservation | undefined;
   for (const b of bindings) {
     const { purpose, external_id: id, subpath } = b;
     check(b.infra_profile === infraProfile && Number.isSafeInteger(b.generation) && b.generation >= 0 && b.generation <= generation);
@@ -76,7 +89,8 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
     check(!seen.has(key));
     seen.add(key);
     if (["database", "schema", "role"].includes(purpose)) {
-      check(b.is_exclusive && instance && (!env.APPS_RDS_REGION || env.APPS_RDS_REGION === region));
+      databasePin ??= databaseReservation({ database, schema, role, reader }, infraProfile, env);
+      check(b.is_exclusive && b.evidence?.version === databasePin.endpoints);
     }
     switch (purpose) {
       case "function":
@@ -98,7 +112,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
   check(functionId || !(currentDeploymentId || seen.has("trigger") || seen.has("endpoint")));
   return { appId, orgId, environmentId, environmentCode: code, generation, currentDeploymentId,
     functionNamingMode, infraProfile, account, region, functionName, functionId, database, schema, role,
-    reader, filePrefix, fileBucket, artifactBucket, artifactKey, bindings };
+    reader, ...(databasePin ? { databasePin } : {}), filePrefix, fileBucket, artifactBucket, artifactKey, bindings };
 }
 
 /** Internal use only after app authorization. A legacy/shadow request stays on the old adapters. */

@@ -5,7 +5,7 @@ import { runAppQuery } from "../../src/lib/provisioning/app-data-db.js";
 import { CopyStore } from "../../src/lib/app-copy/store.js";
 import { finalizeDeploy } from "../../src/lib/provisioning/app-deploy.js";
 import { ORIGIN_CONFIG, installOriginEnv } from "../fixtures/apps-origin-auth/config.js";
-import { resourceTarget } from "../../src/lib/app-environments/resources.js";
+import { databaseReservation, resourceTarget } from "../../src/lib/app-environments/resources.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 
 const appId = "badcafe0-1111-2222-3333-444444444444";
@@ -13,7 +13,7 @@ const environmentId = "badcafe0-2222-3333-4444-555555555555";
 const deploymentId = "badcafe0-3333-4444-5555-666666666666";
 const orgId = "badcafe0-4444-5555-6666-777777777777";
 const target = { appId, environmentId, mode: "active" } as const;
-const env = { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_OSS_BUCKET: "archive", APPS_RDS_INSTANCE_ID: "db" };
+const env = { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_OSS_BUCKET: "archive", APPS_RDS_INSTANCE_ID: "db", APPS_DB_ADMIN_URL: "postgres://host/postgres" };
 const code = "e-k7m2q9vx4n8p";
 const originalName = "original_fn";
 const row = { id: appId, slug: "managed", app_code: "a-k7m2q9vx4n8p", org_id: orgId, function_naming_mode: "environment_code",
@@ -187,7 +187,7 @@ test("a1_resources provision and browse the same tenant, reject mismatched ident
 test("a1_resources Copy source verifies account, role and original environment before capture", async () => {
   const role = "env_" + environmentId.replaceAll("-", "");
   const source = { appId, orgId, environmentId, functionNamingMode: "environment_code", slug: row.slug, infraProfile: null };
-  const existing = { ...binding, purpose: "role", resource_locator: "role:db/" + role, external_id: "db/" + role, is_exclusive: true };
+  const existing = { ...binding, purpose: "role", evidence: { version: "host:5432/host:5432" }, resource_locator: "role:db/" + role, external_id: "db/" + role, is_exclusive: true };
   const store = new CopyStore({
     from() { throw Error(); },
     async rpc(name, args) {
@@ -216,8 +216,10 @@ test("a1_resources Copy source verifies account, role and original environment b
 
 test("a1_resources data deployment carries the same target through migration and credential rotation", async () => {
   const resources = await resourceTarget(target, deploymentId, db(snapshot), env);
+  resources.databasePin = databaseReservation(resources, null, env);
   const calls: string[] = [];
   await finalizeDeploy({
+    env,
     appsAdminUrl: "postgres://host/postgres",
     readOriginAuth: () => ORIGIN_CONFIG,
     async runMigrations(_url, params) {
@@ -246,4 +248,43 @@ test("a1_resources data deployment carries the same target through migration and
       start: { fcRuntime: "custom.debian12", command: ["python3"], args: ["app.py"], port: 8088 } },
   });
   assert.deepEqual(calls, ["migration", "provision", "function"]);
+});
+
+test("a1_resources fails closed before deployment on same-profile instance or host drift", async () => {
+  const database = "tc_org_" + orgId.replaceAll("-", "");
+  const bound = { ...snapshot, bindings: [{ ...binding, purpose: "database", is_exclusive: true,
+    external_id: "db/" + database, resource_locator: "database:db/" + database,
+    subpath: "env_" + environmentId.replaceAll("-", ""), evidence: { version: "admin-a:5432/runtime-a:5432" } }] };
+  const config = { ...env, APPS_DB_ADMIN_URL: "postgres://admin-a/postgres", APPS_DB_APP_URL: "postgres://runtime-a" };
+  await resourceTarget(target, null, db(bound), config);
+  for (const drift of [{ APPS_RDS_INSTANCE_ID: "db-b" }, { APPS_DB_ADMIN_URL: "postgres://admin-b" },
+    { APPS_DB_APP_URL: "postgres://runtime-b" }, { APPS_DB_ADMIN_URL: "postgres://admin-a/postgres?host=admin-b" }]) {
+    await assert.rejects(resourceTarget(target, null, db(bound), { ...config, ...drift }), { code: "app_environment_unavailable" });
+  }
+});
+
+test("a1_resources final adapter does not connect through a stale cached profile", async () => {
+  const resources = await resourceTarget(target, deploymentId, db(snapshot), env);
+  resources.databasePin = databaseReservation(resources, null, env);
+  let writes = 0;
+  for (const drift of [{ APPS_RDS_INSTANCE_ID: "db-b" }, { APPS_DB_ADMIN_URL: "postgres://admin-b/postgres" }]) {
+    await assert.rejects(finalizeDeploy({
+      env: { ...env, ...drift },
+      readOriginAuth: () => ORIGIN_CONFIG,
+      async provisionDb() { writes++; throw Error(); },
+      async runMigrations() { writes++; throw Error(); },
+      fcOps: {
+        async ensureFunction() { writes++; },
+        ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+        ensureCustomDomain: async (_fn, domain) => "http://" + domain,
+      },
+    }, {
+      appId, orgId, slug: row.slug, resources, appType: "data_app", functionNamingMode: "environment_code",
+      environmentCode: code, fcFunctionName: code, ossObjectName: resources.artifactKey!,
+      migrations: [{ name: "0001_init.sql", sql: "select 1" }],
+      declaration: { build: { kind: "python", output: "." },
+        start: { fcRuntime: "custom.debian12", command: ["python3"], args: ["app.py"], port: 8088 } },
+    }));
+  }
+  assert.equal(writes, 0);
 });

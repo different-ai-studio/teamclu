@@ -1,6 +1,6 @@
 import postgres from "postgres";
 import { ApiError } from "../http-utils.js";
-import { checkedPgNames } from "./pg-name.js";
+import { checkPgAdmin, checkedPgNames } from "./pg-name.js";
 import { workbenchRolePredicate, workbenchTablePredicate } from "./app-sql-reader-catalog.js";
 import { withDatabaseName } from "./app-postgres.js";
 import type { AppDataTarget } from "./app-data-db.js";
@@ -275,6 +275,7 @@ export async function executeWorkbenchSql(
   const start = performance.now();
   const elapsedMs = () => Math.round(performance.now() - start);
   const { database, schema, reader: role } = checkedPgNames(target);
+  checkPgAdmin(target, adminUrl);
   const select = await compileWorkbenchSelect(input.sql, schema);
   checkAborted(signal);
   const timeout = input.mode === "estimate" ? 2000 : 5000;

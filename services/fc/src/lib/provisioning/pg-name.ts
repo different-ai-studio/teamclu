@@ -49,6 +49,7 @@ export function orgDatabaseName(orgId: string): string {
 }
 
 export interface PgResources {
+  databasePin?: PgReservation;
   appId: string;
   orgId: string;
   environmentId: string;
@@ -85,4 +86,31 @@ export function checkedPgNames(target: PgTarget) {
     throw new Error("database binding conflict");
   }
   return { database: r.database, schema: r.schema, role: r.role, reader: r.reader };
+}
+
+export type PgReservation = Pick<PgResources, "database" | "schema" | "role" | "reader"> & {
+  account: string; region: string; instance: string; profile: string | null; endpoints: string;
+};
+
+/** A single credential-free host:port. Reject alternate driver destinations. */
+function pgHost(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (!["postgres:", "postgresql:"].includes(url.protocol) || !/^[a-z0-9.-]+$/i.test(url.hostname)
+        || url.hash || /[,\\]/.test(raw.split("://")[1].split(/[/?#]/)[0])
+        || [...url.searchParams.keys()].some(key => /^(?:host|hostname|hostaddr|port|path|service|database|dbname|user|username|options)$/i.test(key))
+        || (!url.port && process.env.PGPORT && process.env.PGPORT !== "5432")) throw Error();
+    return url.hostname.toLowerCase() + ":" + (url.port || "5432");
+  } catch {
+    throw new Error("unverified database endpoint");
+  }
+}
+
+export function pgEndpoints(adminUrl: string, appUrl?: string): string {
+  return pgHost(adminUrl) + "/" + pgHost(appUrl?.trim() || adminUrl);
+}
+
+export function checkPgAdmin(target: { resources?: PgResources }, url: string) {
+  const pin = target.resources?.databasePin;
+  if (pin && pin.endpoints.split("/")[0] !== pgHost(url)) throw new Error("database endpoint conflict");
 }

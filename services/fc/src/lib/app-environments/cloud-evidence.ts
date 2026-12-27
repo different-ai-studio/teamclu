@@ -1,7 +1,7 @@
 import postgres from "postgres";
 import { infraEnv, infraProfileNames, normalizeInfraProfile } from "../app-platform/infra.js";
 import { resolveAppPlatform, type InventoryDriver, type InventoryPin } from "../app-platform/index.js";
-import { appRoleName, workbenchReaderRole, appSchemaName, orgDatabaseName } from "../provisioning/pg-name.js";
+import { appRoleName, workbenchReaderRole, appSchemaName, orgDatabaseName, pgEndpoints } from "../provisioning/pg-name.js";
 import { withDatabaseName } from "../provisioning/app-postgres.js";
 import type { Resource } from "./classify.js";
 import type { Source, Receipt } from "./evidence.js";
@@ -70,6 +70,7 @@ export async function readCatalog(s: Source, p: Placement): Promise<Resource[]> 
       (env.APPS_RDS_REGION ?? region) === region &&
       new URL(url).host === p.dbHost,
   );
+  const version = pgEndpoints(url, env.APPS_DB_APP_URL);
   const open = (target: string) =>
     postgres(target, {
       max: 1,
@@ -90,7 +91,7 @@ export async function readCatalog(s: Source, p: Placement): Promise<Resource[]> 
       resources.push({
         account,
         region,
-        kind: "role",
+        kind: "role", version,
         id: instance + "/" + role.rolname,
         login: role.rolcanlogin,
       });
@@ -108,12 +109,12 @@ export async function readCatalog(s: Source, p: Placement): Promise<Resource[]> 
       from pg_catalog.pg_namespace n left join pg_catalog.pg_roles r on r.rolname in ${sql(roles)}
       where current_database()=${db} and n.nspname=${schema} order by r.rolname`;
     const id = instance + "/" + db;
-    resources.push({ account, region, kind: "database", id, prefix: schema });
+    resources.push({ account, region, kind: "database", id, prefix: schema, version });
     if (rows.length)
       resources.push({
         account,
         region,
-        kind: "schema",
+        kind: "schema", version,
         id: id + "/" + schema,
         permissions: [
           "owner=" + rows[0].owner,

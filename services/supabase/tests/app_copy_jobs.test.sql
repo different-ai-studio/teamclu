@@ -1,5 +1,5 @@
 begin;
-select plan(96);
+select plan(99);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -233,8 +233,17 @@ select is(amux.app_copy_worker_snapshot((select id from worker_claim), (select l
 select throws_ok($$ select amux.app_copy_worker_checkpoint((select id from worker_claim),
   (select lease_token from worker_claim), 'git_ready', '{"pendingMigrationNames":[],"remoteUrl":"test","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',null) $$,
   '22023','app_copy_invalid_checkpoint');
+select throws_ok($$ select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'git_ready',
+  '{"remoteUrl":"ssh://git@git.example.test/target","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',null) $$,
+  '22023','app_copy_invalid_checkpoint','cannot enter restore without immutable RDS address');
+select jsonb_build_object('account','123','region','cn-hangzhou','instance','db-a','profile',null,
+  'endpoints','admin-a:5432/runtime-a:5432','database','tc_org_'||replace(target_org_id::text,'-',''),
+  'schema','env_'||replace(target_environment_id::text,'-',''),'role','env_'||replace(target_environment_id::text,'-',''),
+  'reader','env_sql_'||replace(target_environment_id::text,'-','')) pgpin from worker_claim \gset
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'git_ready',
-  '{"remoteUrl":"ssh://git@git.example.test/target","targetCommitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}',null);
+  jsonb_build_object('remoteUrl','ssh://git@git.example.test/target','targetCommitSha',repeat('b',40),'targetDatabase',:'pgpin'::jsonb),null);
+select throws_ok($$update amux.app_copy_jobs set resources=jsonb_set(resources,'{targetDatabase,instance}','"db-b"')
+  where id=(select id from worker_claim)$$,'22023','app_copy_invalid_checkpoint','copy retries cannot change RDS');
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'schema_ready',
   '{"schemaProvisioned":true}',null);
 select amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'verified', '{}',null);
@@ -271,6 +280,9 @@ select ok((select copy_infra_pinned and copy_deployment_pending and infra_profil
   and not exists(select 1 from amux.app_copy_snapshots where job_id = (select id from worker_claim)),
   'publication pins even a default profile, sets the deployment gate, and releases snapshot');
 
+select is((select count(*) from amux.app_environment_bindings where environment_id=(select target_environment_id from worker_claim)
+  and purpose in ('database','schema','role') and external_id like 'db-a/%'
+  and evidence->>'version'='admin-a:5432/runtime-a:5432'),4::bigint,'Copy transfers all reservations at publication');
 select is(amux.app_copy_worker_source((select target_app_id from worker_claim))->>'environmentId',
   (select target_environment_id::text from copy_worker),'a copied source resolves its reserved database');
 select is(amux.app_copy_worker_source((select target_app_id from worker_claim))->'databaseExpected',

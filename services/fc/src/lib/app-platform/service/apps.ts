@@ -98,7 +98,7 @@ import {
   parseAppDataSql,
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
-import { resourceTarget, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
+import { resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
 import { environmentUnavailable, resolveTarget, type Target } from "../../app-environments/resolve.js";
 import type { AppDataSqlRepository, AppEnvironmentRepository, AppEnvironmentSummary } from "../../repository-contract.js";
 import {
@@ -1788,6 +1788,14 @@ export function makeAppsRepo(host: any) {
             throw new ApiError(409, "function_binding_conflict", "The function address cannot be reserved");
           }
           if (error) environmentUnavailable();
+          if (needsDatabase(existing.type)) {
+            const pin = databaseReservation(resources, resources.infraProfile, envFor(existing));
+            const reservation = await lifecycleAdmin.rpc("reserve_environment_database", {
+              p_op: fence.operationId, p_generation: fence.generation, p_pin: pin,
+            });
+            if (reservation.error) environmentUnavailable();
+            resources.databasePin = pin;
+          }
         }
         const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash);
         // This supersedes the feature's token-only claim: retain that token check

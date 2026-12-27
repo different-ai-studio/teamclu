@@ -166,11 +166,11 @@ export class CopyStore {
       if (mode === "environment_code") environmentUnavailable();
       return source;
     }
-    const { database, schema, role, reader } = await resourceTarget({ appId: id, environmentId, mode: "active" },
+    const { database, schema, role, reader, databasePin } = await resourceTarget({ appId: id, environmentId, mode: "active" },
       null, this.client, this.env, { slug: source.slug, org_id: source.orgId,
         infra_profile: source.infraProfile, function_naming_mode: mode });
     return { ...source, resources: { appId: id, orgId: source.orgId, environmentId, functionNamingMode: mode,
-      database, schema, role, reader } };
+      database, schema, role, reader, databasePin } };
   }
 
   async snapshot(id: string, leaseToken: string): Promise<SchemaSnapshot | null> {

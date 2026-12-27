@@ -1,7 +1,7 @@
 import { workbenchPassword, type AppSqlWorkbenchConfig } from "./app-sql-reader-config.js";
 export { appSqlWorkbenchConfig } from "./app-sql-reader-config.js";
 import postgres from "postgres";
-import { checkedPgNames, type PgResources } from "./pg-name.js";
+import { checkPgAdmin, checkedPgNames, type PgResources } from "./pg-name.js";
 import { withDatabaseName } from "./app-postgres.js";
 import { logPgNotice } from "./pg-notice.js";
 import { ApiError } from "../http-utils.js";
@@ -135,6 +135,7 @@ export async function runAppQuery<T>(
   assertSafe(schema);
   assertSafe(role);
 
+  checkPgAdmin(target, opts.adminUrl);
   const url = withDatabaseName(opts.adminUrl, database);
   const sql = (opts.connect ?? defaultConnect)(url);
   const timeout = Math.trunc(opts.statementTimeoutMs ?? APP_QUERY_TIMEOUT_MS);

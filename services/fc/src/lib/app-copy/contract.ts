@@ -1,3 +1,4 @@
+import type { PgReservation } from "../provisioning/pg-name.js";
 import type { AppMigration } from "../provisioning/app-migrations.js";
 
 export type CopyStatus = "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
@@ -29,6 +30,7 @@ export interface CopyResources {
   sourceInfraProfile?: string | null;
   sourceGitOwner?: string;
   targetInfraProfile?: string | null;
+  targetDatabase?: PgReservation;
   targetGitOwner?: string;
   snapshotRef?: string;
   snapshotChecksum?: string;

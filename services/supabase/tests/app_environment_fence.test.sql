@@ -41,6 +41,24 @@ select is(amux.begin_app_lifecycle(:'a','deploy','active')->>'id',:'op','begin c
 select ok(not amux.cancel_app_deploy_preflight(:'a','active'),'cannot cancel after start');
 update amux.apps set fc_status='awaiting_build',fc_function_name='fixture',fc_region='cn-hangzhou' where id=:'a';
 select amux.reserve_environment_function(:'op',3,'123','cn-hangzhou','fixture',null);
+select jsonb_build_object('account','123','region','cn-hangzhou','profile',null,'instance','db-a',
+  'endpoints','admin-a.test:5432/runtime-a.test:5432','database','tc_org_'||replace(:'org','-',''),
+  'schema','app_a1_a_'||replace(:'a','-',''),'role','app_'||replace(:'a','-','_'),
+  'reader','app_sql_'||replace(:'a','-','_')) pgpin \gset
+select ok(not has_function_privilege('authenticated','amux.reserve_environment_database(uuid,bigint,jsonb)','execute'),
+  'clients cannot reserve a database');
+select throws_ok(format('select amux.reserve_environment_database(%L,2,%L)',:'op',:'pgpin'),
+ '55000','stale_environment_operation','stale owner cannot allocate database');
+select throws_ok(format('select amux.reserve_environment_database(%L,3,%L)',:'op',:'pgpin'::jsonb||'{"role":"wrong"}'),
+ '55000','database_binding_conflict','wrong database path rejected');
+select amux.reserve_environment_database(:'op',3,:'pgpin');
+select amux.reserve_environment_database(:'op',3,:'pgpin');
+select is((select count(*) from amux.app_environment_bindings where environment_id=:'env'
+ and purpose in ('database','schema','role')),4::bigint,'idempotent database reservation precedes DDL');
+select throws_ok(format('select amux.reserve_environment_database(%L,3,%L)',:'op',:'pgpin'::jsonb||'{"instance":"db-b"}'),
+ '55000','database_binding_conflict','cannot change RDS instance under one profile');
+select throws_ok(format('select amux.reserve_environment_database(%L,3,%L)',:'op',:'pgpin'::jsonb||'{"endpoints":"b:5432/b:5432"}'),
+ '55000','database_binding_conflict','cannot change connection endpoint under one instance');
 select is((select external_id from amux.app_environment_bindings where environment_id=:'env' and purpose='function_address'),
  'fixture','first deploy exclusively reserves its address before provider writes');
 update amux.apps set fc_status='deploying' where id=:'a';

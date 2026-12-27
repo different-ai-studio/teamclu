@@ -36,6 +36,7 @@ export function createAppCopyRuntime(env: NodeJS.ProcessEnv, provider?: {
     await runAppCopyTick({
       store, git, db,
       targetProfile: org => orgInfraProfile(org, env),
+      databaseEnv: profile => infraEnv(profile, env),
       adminUrl: profile => infraEnv(profile, env).APPS_DB_ADMIN_URL?.trim(),
       onPublished: onPublished ? (appId, signal) => onPublished(admin, appId, signal) : undefined,
     }, deadline);

@@ -1,6 +1,6 @@
 import { provisionWorkbenchReader } from "./app-sql-reader-provision.js";
 import postgres from "postgres";
-import { checkedPgNames, appSchemaName, appRoleName, orgDatabaseName, type PgResources } from "./pg-name.js";
+import { checkPgAdmin, checkedPgNames, appSchemaName, appRoleName, orgDatabaseName, type PgResources } from "./pg-name.js";
 import { logPgNotice, withoutStatementContext } from "./pg-notice.js";
 
 const SAFE_IDENT = /^[a-z0-9_]+$/;
@@ -184,6 +184,7 @@ export async function provisionAppPostgres(
   connect: (url: string) => ReturnType<typeof postgres> = connectForProvisioning,
 ): Promise<AppConnection> {
   checkedPgNames(params);
+  checkPgAdmin(params, adminUrl);
   const database = await ensureOrgDatabaseExists(adminUrl, params.orgId, connect);
   const orgDbUrl = withDatabaseName(adminUrl, database);
   const sql = connect(orgDbUrl);
