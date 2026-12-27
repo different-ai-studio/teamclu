@@ -72,15 +72,21 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
       digestPattern.test(pin.buildDigest) &&
       pin.profiles?.default,
   );
-  const out = await privateDir(resolve(opts.out)),
-    root = await privateDir(pin.checkpointDir);
-  ensure(outside(out, root) && outside(root, out));
-  for (const path of [pin.apiReadback, pin.operationsReadback]) {
-    ensure(isAbsolute(path));
-    const directory = await realpath(dirname(path));
-    ensure(outside(out, directory) && outside(root, directory));
+  const root = await privateDir(pin.checkpointDir);
+  ensure(/^[A-Za-z0-9_-]{1,80}$/.test(runId));
+  // Resolve the trusted checkpoint store first. The runner must invalidate a
+  // previous acceptance even when its output or readback directory is gone.
+  async function validatePaths() {
+    const out = await privateDir(resolve(opts.out));
+    ensure(outside(out, root) && outside(root, out));
+    for (const path of [pin.apiReadback, pin.operationsReadback]) {
+      ensure(isAbsolute(path));
+      const directory = await realpath(dirname(path));
+      ensure(outside(out, directory) && outside(root, directory));
+    }
+    ensure(pin.operationsReadback !== pin.apiReadback);
+    return out;
   }
-  ensure(pin.operationsReadback !== pin.apiReadback);
   const identity = {
     deployment,
     runId,
@@ -113,6 +119,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
     return body.data;
   }
   async function observations(ids: string[], expectedStart?: string) {
+    await validatePaths();
     const data = await read(pin.operationsReadback);
     ensure(data.platform === platform && data.deployment === deployment && data.runId === runId);
     const startedAt: string = data.startedAt;
@@ -140,7 +147,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
         rows.filter((c) => c.status === status).length,
       ]),
     );
-    const base = join(out, runId + "-" + command);
+    const base = join(await validatePaths(), runId + "-" + command);
     const at = new Date().toISOString();
     await write(
       base + ".json",
@@ -178,5 +185,5 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
       return null;
     }
   }
-  return { save, load, observations, report, candidate };
+  return { save, load, observations, report, candidate, validatePaths };
 }

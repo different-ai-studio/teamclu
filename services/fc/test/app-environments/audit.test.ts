@@ -232,11 +232,15 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
   const services: Services = {
     inventory: async () => ({ snapshots: ids.map((x) => snap(x)), orphans: [] }),
     target: async (x) => ({ ...target(x, mapped.has(x)), ...(tampered ? { workId: null } : {}) }),
-    api: buildApiReader("dev", {
-      platform,
-      file: apiReadback,
-      rpc: async (_, args) => ({ data: api(args.p_app_id, mapped.size === 2, staged), error: null }),
-    }),
+    api: buildApiReader(
+      "dev",
+      {
+        platform,
+        file: apiReadback,
+        rpc: async (_, args) => ({ data: api(args.p_app_id, mapped.size === 2, staged), error: null }),
+      },
+      "audit",
+    ),
     stage: async (s) => {
       stop.abort();
       calls.push(s.appId);
@@ -312,6 +316,91 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
     env,
   );
   assert.ok(await store.load("verify"));
+  for (const kind of ["throw", "error", "invalid-readback"]) {
+    await t.test("gateway " + kind + " stops before probing second app", async () => {
+      const probes: string[] = [];
+      const original = services.api;
+      const previous = await readFile(apiReadback, "utf8");
+      if (kind === "invalid-readback") await writeFile(apiReadback, "{");
+      services.api = buildApiReader(
+        "dev",
+        {
+          platform,
+          file: apiReadback,
+          rpc: async (_, args) => {
+            probes.push(args.p_app_id);
+            if (kind === "throw") throw Error(secret);
+            if (kind === "error") return { data: null, error: secret };
+            return { data: api(args.p_app_id), error: null };
+          },
+        },
+        "audit",
+      );
+      try {
+        assert.equal(await exec("verify"), 1);
+        assert.deepEqual(probes, [a]);
+        const report = JSON.parse(await readFile(join(out, "run1-verify.json"), "utf8"));
+        assert.deepEqual(
+          report.rows.map((row) => row.status),
+          ["FAILED", "UNPROCESSED"],
+        );
+        assert.ok(!JSON.stringify(report).includes(secret));
+      } finally {
+        services.api = original;
+        await writeFile(apiReadback, previous);
+      }
+    });
+  }
+  await t.test("failed Markdown write cannot publish acceptance", async () => {
+    assert.equal(await exec("verify"), 0);
+    const md = join(out, "run1-verify.md");
+    await rm(md);
+    await mkdir(md);
+    try {
+      assert.equal(await exec("verify"), 1);
+      await assert.rejects(store.load("verify"));
+    } finally {
+      await rm(md, { recursive: true });
+    }
+  });
+  await t.test("unreadable baseline invalidates previous acceptance", async () => {
+    assert.equal(await exec("verify"), 0);
+    const path = join(checkpointDir, "run1.inventory.json");
+    const previous = await readFile(path, "utf8");
+    await writeFile(path, "{}");
+    try {
+      assert.equal(await exec("verify"), 1);
+      await assert.rejects(store.load("verify"));
+    } finally {
+      await writeFile(path, previous);
+    }
+  });
+  await t.test("failed service initialization invalidates previous acceptance", async () => {
+    assert.equal(await exec("verify"), 0);
+    const previous = process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
+    try {
+      assert.equal(
+        await run(["verify", "--deployment", "dev", "--run-id", "run1", "--out", out], undefined, env),
+        1,
+      );
+      await assert.rejects(store.load("verify"));
+    } finally {
+      if (previous !== undefined) process.env.SUPABASE_URL = previous;
+    }
+  });
+  await t.test("missing output directory invalidates previous acceptance", async () => {
+    assert.equal(await exec("verify"), 0);
+    assert.equal(
+      await run(
+        ["verify", "--deployment", "dev", "--run-id", "run1", "--out", join(dir, "missing")],
+        services,
+        env,
+      ),
+      1,
+    );
+    await assert.rejects(store.load("verify"));
+  });
   const before = await readFile(operationsReadback, "utf8");
   await writeFile(operationsReadback, before.replace('"mutations":0', '"mutations":1'));
   assert.equal(await exec("verify"), 1);

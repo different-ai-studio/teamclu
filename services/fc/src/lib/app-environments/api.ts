@@ -81,8 +81,9 @@ function valid(e: ApiEvidence, appId: string) {
 
 // Independent operator inventory, never request JSON or an A1 output file.
 // Compare the whole per-app record, including disabled/partial grants and empty gateways.
-async function observe(s: Source, deployment: Deployment, e: ApiEvidence): Promise<string> {
-  if (!s.file || !isAbsolute(s.file)) throw Error();
+async function observe(s: Source, deployment: Deployment, e: ApiEvidence): Promise<string | null> {
+  if (!s.file) return null;
+  if (!isAbsolute(s.file)) throw Error();
   const handle = await open(s.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
@@ -90,37 +91,48 @@ async function observe(s: Source, deployment: Deployment, e: ApiEvidence): Promi
       throw Error();
     const records = JSON.parse(await handle.readFile("utf8"));
     const matches = records.filter((r: { appId: string }) => r.appId === e.appId);
-    if (matches.length !== 1) throw Error();
+    if (matches.length !== 1) return null;
     const { observedAt, ...proof } = matches[0];
     const { staged: _staged, ...expected } = e;
     const age = Date.now() - Date.parse(observedAt);
     if (
       typeof observedAt !== "string" ||
-      new Date(observedAt).toISOString() !== observedAt ||
       !(age >= 0 && age <= 300_000) ||
+      new Date(observedAt).toISOString() !== observedAt ||
       !isDeepStrictEqual(proof, { ...expected, deployment, platform: s.platform })
     )
-      throw Error();
+      return null;
     return observedAt;
   } finally {
     await handle.close();
   }
 }
 
-export function buildApiReader(deployment: Deployment, adapter?: Source) {
+// Compatibility callers only need a fail-closed verdict. The audit runner
+// must distinguish missing operator proof from a failed probe.
+export function buildApiReader(
+  deployment: Deployment,
+  adapter?: Source,
+  mode: "compat" | "audit" = "compat",
+) {
   return async (appId: string): Promise<ApiResult> => {
     try {
       if (!uuid.test(appId)) return { state: "block" };
       const s = adapter ?? source(deployment);
       const { data, error } = await s.rpc("app_environment_api_evidence", { p_app_id: appId });
       const e = data as ApiEvidence;
-      if (error || !valid(e, appId)) return { state: "block" };
+      if (error || !valid(e, appId) || !["wait", "block", "ready"].includes(e.state)) throw Error();
       if (e.state === "wait") return e;
       if (e.state !== "ready") return { state: "block" };
       // An empty platform set can also mean lost associations. Only a
       // matching independent observation establishes the absence of grants.
-      return { ...e, observedAt: await observe(s, deployment, e) };
+      const observedAt = await observe(s, deployment, e).catch((err) => {
+        if (err.code === "ENOENT") return null;
+        throw err;
+      });
+      return observedAt ? { ...e, observedAt } : { state: "block" };
     } catch {
+      if (mode === "audit") throw Error("api_probe_failed");
       return { state: "block" };
     }
   };

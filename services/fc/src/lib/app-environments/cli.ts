@@ -33,7 +33,7 @@ export function services(deployment: Options["deployment"]): Services {
   }).schema("amux");
   return {
     inventory: () => collectAll(buildReader(deployment)),
-    api: buildApiReader(deployment),
+    api: buildApiReader(deployment, undefined, "audit"),
     async target(appId) {
       const { data, error } = await client.rpc("app_environment_audit", { p_app_id: appId });
       if (error || !data || data.appId !== appId) throw Error();
@@ -97,7 +97,7 @@ const success = (row: Check) => row.status === "PASS" || row.status === "PASS_WI
 export async function execute(
   opts: Options,
   store: Awaited<ReturnType<typeof auditRun>>,
-  io: Services,
+  io?: Services,
   signal?: AbortSignal,
 ) {
   const { command, apply, deployment } = opts;
@@ -117,11 +117,13 @@ export async function execute(
     return code;
   }
   try {
-    const original = inventory ? null : await store.load<Inventory>("inventory");
     // A failed or interrupted probe must never leave a previous acceptance
     // usable by the activation worker. Run one collector per run ID.
     if (verify || apply) await store.save("verify", null);
     if (apply) await store.save("shadow", null);
+    await store.validatePaths();
+    io ??= services(deployment);
+    const original = inventory ? null : await store.load<Inventory>("inventory");
     if (original) for (const id of Object.keys(original.rows)) checks.set(id, pending(id));
     const { snapshots, orphans } = await io.inventory();
     orphanCount = orphans.length;
@@ -194,8 +196,9 @@ export async function execute(
     if (![...checks.values()].every(success)) return finish(2);
     if (signal?.aborted) return finish(2);
     if (inventory) {
+      await finish(0);
       await store.save("inventory", baseline, true);
-      return finish(0);
+      return 0;
     }
     if (command === "shadow" && !apply) return finish(0);
     const receipts: Record<string, Receipt> = {};
@@ -247,6 +250,7 @@ export async function execute(
           return finish(2);
         }
         for (const id of api.appIds) {
+          current = id;
           const member = rows.get(id);
           if (!member || seen.has(id)) throw Error();
           member.api = await io.api(id);
@@ -265,8 +269,10 @@ export async function execute(
           seen.add(id);
         }
         if (signal?.aborted) return finish(2);
+        current = row.appId;
         if (!api.staged) await io.stageEdges(api.appIds);
         for (const id of api.appIds) {
+          current = id;
           const member = rows.get(id);
           member.api = await io.api(id);
           if (member.api.state === "ready" && member.api.revision !== api.revision) throw Error();
@@ -300,8 +306,10 @@ export async function execute(
     }
     if (Object.keys(receipts).length !== ids.length || ![...checks.values()].every(success)) return finish(2);
     if (signal?.aborted) return finish(2);
+    await finish(0);
+    if (signal?.aborted) return finish(2);
     await store.save(command, receipts);
-    return finish(0);
+    return 0;
   } catch {
     if (current) checks.set(current, { ...pending(current), status: "FAILED", reasonCodes: ["audit_error"] });
     return finish(1);
@@ -317,7 +325,7 @@ export async function run(
   try {
     const opts = options(args);
     const store = await auditRun(opts, env);
-    return await execute(opts, store, io ?? services(opts.deployment), signal);
+    return await execute(opts, store, io, signal);
   } catch {
     return 1;
   }
