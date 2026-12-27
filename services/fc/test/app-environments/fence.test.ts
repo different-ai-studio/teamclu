@@ -158,7 +158,7 @@ function fixture(failure?: string, container = false) {
     }
     effects++;
     consumed = input.ossObjectName;
-    if (["domain", "readiness", "timeout", "verified", "before"].includes(failure)) {
+    if (["domain", "readiness", "timeout", "verified", "before", "drift", "no-proof"].includes(failure)) {
       return finalizeDeploy({
         readOriginAuth: () => {
           if (failure === "before") throw new Error("invalid configuration");
@@ -169,6 +169,13 @@ function fixture(failure?: string, container = false) {
             assert.equal(name, state.apps[0].fc_function_name);
             assert.deepEqual(args.expectedFunction, { id: null, account: "123", region: "cn-hangzhou" });
             operations.push("write");
+            if (!args.verifyDeployment || failure === "no-proof") return;
+            return async (wait: boolean) => {
+              operations.push(wait ? "ready" : "recheck");
+              if (failure === "readiness" || failure === "timeout") throw new Error(failure);
+              return { functionId: "fn1", deployMarker: "marker", artifactKind: "fc-zip-checksum" as const,
+                artifactIdentity: !wait && failure === "drift" ? "456" : "123" };
+            };
           },
           async waitUntilReady(_name, options) {
             assert.equal(options?.requireReportedState, true);
@@ -251,10 +258,12 @@ test("a1_fence stale active build finishes atomically without a separate lock re
 });
 
 test("a1_fence origin timeout and unavailable readiness after write freeze until reconciliation", async () => {
-  for (const reason of ["domain", "readiness", "timeout"]) {
+  for (const reason of ["domain", "readiness", "timeout", "drift", "no-proof"]) {
     const f = fixture(reason);
     await assert.rejects(f.finalize(), { code: "provider_outcome_unknown", providerOutcomeUnknown: true });
-    assert.deepEqual(f.operations, reason === "domain" ? ["write", "domain"] : ["write"]);
+    assert.deepEqual(f.operations, reason === "no-proof" ? ["write"] :
+      reason === "domain" ? ["write", "ready", "domain"] :
+      reason === "drift" ? ["write", "ready", "domain", "recheck"] : ["write", "ready"]);
     assert.deepEqual(f.results, []);
     assert.equal(f.state.apps[0].fc_status, "deploying");
     assert.equal(f.state.apps[0].deploy_token, f.token);
@@ -301,7 +310,7 @@ test("a1_fence repository routes cancellation, undeploy, delete and Copy through
 test("a1_fence confirmed deployment commits, rejected preparation records a failed attempt", async () => {
   const success = fixture("verified");
   await success.finalize();
-  assert.deepEqual(success.operations, ["write", "domain"]);
+  assert.deepEqual(success.operations, ["write", "ready", "domain", "recheck"]);
   assert.deepEqual(success.results, ["succeeded"]);
   const rejected = fixture("before");
   await assert.rejects(rejected.finalize(), { providerOutcome: "not_written" });
@@ -336,7 +345,7 @@ test("a1_resources active first deploy carries the same FC name from upload to v
     assert.equal(f.state.apps[0].fc_function_name, name);
     await f.finalize();
     assert.equal(f.consumed(), started.ossObjectName);
-    assert.deepEqual(f.operations, ["deploy", "write", "domain"]);
+    assert.deepEqual(f.operations, ["deploy", "write", "ready", "domain", "recheck"]);
     assert.deepEqual(f.results, ["succeeded"]);
   }
 });
@@ -389,5 +398,5 @@ test("a1_resources storage env uses the pinned file prefix and original App ID",
   Object.assign(f.state.apps[0], { function_naming_mode: "environment_code", fc_status: null, fc_function_name: null });
   await f.start();
   await f.finalize();
-  assert.deepEqual(f.operations, ["deploy", "pin-files", "write", "domain"]);
+  assert.deepEqual(f.operations, ["deploy", "pin-files", "write", "ready", "domain", "recheck"]);
 });
