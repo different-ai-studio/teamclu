@@ -14710,7 +14710,11 @@ components:
         publicationState:
           type: string
           enum: [pending, retrying, confirmed, failed, unknown]
-          description: Gateway configuration evidence only. A confirmed withdrawal means access is disabled.
+          description: Kong Admin configuration evidence only. Proxy workers may still allow requests after a confirmed withdrawal, even when effective is false and reason is no_match.
+        dataPlaneState:
+          type: string
+          const: unknown
+          description: Actual request enforcement is unverified. Treat absence as unknown on older servers. Verify withdrawal separately with safe requests from the authorized test caller.
         observedAt:
           type: [string, "null"]
           format: date-time
@@ -14911,7 +14915,7 @@ components:
           uniqueItems: true
           items: { type: string, format: uuid }
         effectiveCallerAppIds:
-          description: Confirmed subset of callerAppIds in default access GET responses. Absent evidence confirms no callers.
+          description: Subset of callerAppIds confirmed in gateway configuration for default access GET responses. An empty list does not prove that proxy workers deny access.
           type: array
           maxItems: 100
           uniqueItems: true
@@ -14934,7 +14938,7 @@ components:
         state:
           type: string
           enum: [pending, applied, disabled, failed]
-          description: Applied confirms a grant. Disabled confirms withdrawal. Failed reports a preparation failure, publication error or a mismatch with the acknowledged snapshot.
+          description: Applied and disabled describe acknowledged gateway configuration only. Neither proves proxy enforcement. Failed reports a preparation failure, publication error or a mismatch with the acknowledged snapshot.
         riskCodes:
           type: array
           maxItems: 1

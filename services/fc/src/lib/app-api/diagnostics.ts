@@ -30,5 +30,6 @@ export function diagnosticReceipt(row: any, operationId: string) {
     : preparationState === 'publishing' ? 'acl_pending' : 'unknown';
   return { operationId, method, path, desired, effective, preparationState, waitingDeployment, reason,
     desiredGeneration, appliedGeneration, publicationState, observedAt, guardStatus,
-    lastProbeAt:null, guardVerified:null, invokeEnabled:false };
+    // Admin readback can precede proxy convergence, including on withdrawal.
+    dataPlaneState:'unknown', lastProbeAt:null, guardVerified:null, invokeEnabled:false };
 }

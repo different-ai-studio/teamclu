@@ -67,10 +67,11 @@ test('proof of configuration, negative probes and business observations stay dis
     const data = await (await fixture({
       desiredGeneration:desired ? 160 : 165, appliedGeneration:generation, desired, effective,
       publicationState:state,observedAt:state==='confirmed'?ack:null,
-      guardStatus:'probe_passed', guardVerified:true, lastProbeAt:ack, invokeEnabled:true,
+      guardStatus:'probe_passed', dataPlaneState:'blocked', guardVerified:true, lastProbeAt:ack, invokeEnabled:true,
       preparationState:effective ? 'ready' : desired || effective===null ? 'publishing' : 'disabled',
     }).call()).json() as any;
     assert.equal(data.publicationState,state);
+    assert.equal(data.dataPlaneState,'unknown');
     assert.equal(data.observedAt,state==='confirmed'?ack:null);
     assert.equal(data.guardStatus,'probe_passed');
     assert.equal(data.guardVerified,null);
@@ -79,6 +80,7 @@ test('proof of configuration, negative probes and business observations stay dis
   }
   const old = await (await fixture().call()).json() as any;
   assert.equal(old.publicationState,'unknown');
+  assert.equal(old.dataPlaneState,'unknown');
   assert.equal(old.observedAt,null);
   assert.equal(old.guardStatus,null);
 });
