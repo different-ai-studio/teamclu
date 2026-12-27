@@ -85,9 +85,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     async createApp(input) {
       return client.post<AppRow>("/v1/apps", input);
     },
-    async getApp(appId) {
+    async getApp(appId, options) {
+      const query = options?.includeOriginSecurity === false ? "?includeOriginSecurity=false" : "";
       try {
-        return await client.get<AppRow>(`/v1/apps/${encodeURIComponent(appId)}`);
+        return await client.get<AppRow>(`/v1/apps/${encodeURIComponent(appId)}${query}`);
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;

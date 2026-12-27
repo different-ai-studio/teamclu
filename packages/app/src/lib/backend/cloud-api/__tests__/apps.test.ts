@@ -115,3 +115,14 @@ it("a1_entry keeps legacy list, detail and session requests app-scoped despite c
   expect(await api.listAppSessions(id)).toEqual([{ id: "session-1", appId: id }]);
   expect(get.mock.calls).toEqual([["/v1/apps?teamId=team&limit=100"], [`/v1/apps/${id}`], [`/v1/apps/${id}/sessions`]]);
 });
+
+it("skips origin readback only for explicit lightweight detail reads", async () => {
+  const get = vi.fn();
+  const api = createAppsModule({ get } as unknown as CloudApiClient);
+  await api.getApp("a/b", { includeOriginSecurity: false });
+  await api.getApp("a/b");
+  expect(get.mock.calls).toEqual([
+    ["/v1/apps/a%2Fb?includeOriginSecurity=false"],
+    ["/v1/apps/a%2Fb"],
+  ]);
+});

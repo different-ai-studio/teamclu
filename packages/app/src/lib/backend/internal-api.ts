@@ -115,7 +115,26 @@ export type Confirmation = {
     request?: AccessRequest
   }
 }
+export type EntryEvidence = {
+  namespaceReserved: boolean | null
+  originStatus: 'protected' | 'legacy_unverified' | 'drift' | 'unavailable'
+  guardStatus: NonNullable<Diagnosis['guardStatus']> | null
+  checkedAt: string
+  reasons: (
+    | 'namespace_unknown'
+    | 'namespace_unreserved'
+    | 'origin_unavailable'
+    | 'legacy_origin'
+    | 'origin_drift'
+    | 'public_url'
+    | 'extra_trigger'
+    | 'domain_alias'
+    | 'guard_unverified'
+    | 'risk_accepted'
+  )[]
+}
 export interface InternalApi {
+  entryEvidence(appId: string): Promise<EntryEvidence>
   catalog(team: string, q: string, cursor: string): Promise<Page<CatalogItem>>
   detail(team: string, id: string): Promise<CatalogDetail>
   validate(app: string, content: string): Promise<{ version: number }>
