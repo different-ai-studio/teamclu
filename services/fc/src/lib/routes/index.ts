@@ -1,3 +1,4 @@
+import { registerApiCatalog } from "./app-api-catalog.js";
 import { registerAppApiStageOne } from "./app-api-stage-one.js";
 import { readStageOneManagementConfig, type StageOneManagementConfig } from "../app-api/stage-one.js";
 import type { AppCopyTick } from "../app-copy/runtime.js";
@@ -44,6 +45,7 @@ import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
 export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
+  registerApiCatalog(router, stageOneManagement);
   registerAppApiStageOne(router, stageOneManagement);
   registerAuth(router);
   // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must

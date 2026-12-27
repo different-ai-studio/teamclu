@@ -1302,3 +1302,9 @@ function compareMessageRows(left, right) {
   if (left.createdAt !== right.createdAt) return left.createdAt.localeCompare(right.createdAt);
   return left.id.localeCompare(right.id);
 }
+
+export type CatalogAction = 'validate' | 'draft' | 'diff' | 'publish' | 'list' | 'detail';
+export interface CatalogRepository {
+  catalog(action: CatalogAction, scope: { appId: string } | { teamId: string },
+    input: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
