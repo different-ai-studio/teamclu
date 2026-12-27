@@ -74,7 +74,7 @@ function memory() {
  }
  throw Error('unexpected');
  }) as typeof fetch;
- return {rows,writes,admin:testAdmin(E,async()=>{if(!current)throw Error('stale fence');},fetcher),stale:()=>{current=false;}};
+ return {rows,writes,fetcher,admin:testAdmin(E,async()=>{if(!current)throw Error('stale fence');},fetcher),stale:()=>{current=false;}};
 }
 test('Admin reads service TLS, plugin configs, consumer identity, credential receipt, ACL and exact route',async()=>{
  const f=memory(),spec=compileKongRoute(route);
@@ -128,4 +128,16 @@ test('controller repairs owned service plugins in place and refuses ambiguous bi
   f.writes.length = 0;
   await assert.rejects(f.admin.replaceServicePlugins(spec.service.name, spec.plugins), /unexpected/);
   assert.deepEqual(f.writes, []);
+});
+test('fresh Admin verifies credential identity against an independent ACL receipt', async () => {
+  const f = memory();
+  await f.admin.putConsumer(caller);
+  await f.admin.replaceCallerCredential(caller);
+  await f.admin.replaceCallerGroups(A,['app-'+A]);
+  const fresh = testAdmin(E,async()=>{},f.fetcher);
+  assert.equal(await fresh.readCaller(caller),true);
+  assert.equal(await fresh.readCaller({...caller,password:'changed-password-never-public'}),false);
+  const cred = [...f.rows.values()].find(x=>x.username===caller.username);
+  cred.password='changed';
+  assert.equal(await fresh.readCaller(caller),false);
 });

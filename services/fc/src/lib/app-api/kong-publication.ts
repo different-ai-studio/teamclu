@@ -34,7 +34,7 @@ type SnapshotInput = Omit<ApprovedKongSnapshot,'snapshotHash'>;
 const compare=(a:string,b:string)=>a<b?-1:a>b?1:0;
 /** Canonical non-secret desired metadata, including persisted credential identity/revision. */
 export function hashKongSnapshot(snapshot: SnapshotInput): string {
-  const routes = snapshot.routes.map(r=>({ environmentId:r.environmentId,teamId:r.teamId,targetAppId:r.targetAppId,gatewayHost:r.gatewayHost,upstreamOrigin:r.upstreamOrigin,method:r.method,path:r.path,callerAppIds:[...r.callerAppIds].sort(),keyId:r.keyId,privateKeyPath:r.privateKeyPath,fcOriginAuth:r.fcOriginAuth })).sort((a,b)=>compare(JSON.stringify(a),JSON.stringify(b)));
+  const routes = snapshot.routes.map(r=>({ environmentId:r.environmentId,teamId:r.teamId,targetAppId:r.targetAppId,gatewayHost:r.gatewayHost,upstreamOrigin:r.upstreamOrigin,method:r.method,path:r.path,callerAppIds:[...r.callerAppIds].sort(),keyId:r.keyId,privateKeyPath:r.privateKeyPath,fcOriginAuth:r.fcOriginAuth,attemptId:r.attemptId })).sort((a,b)=>compare(JSON.stringify(a),JSON.stringify(b)));
   const callers = snapshot.callers.map(c=>({environmentId:c.environmentId,teamId:c.teamId,appId:c.appId,id:c.id,username:c.username,credentialRevision:c.credentialRevision})).sort((a,b)=>compare(a.appId,b.appId));
   return createHash('sha256').update(JSON.stringify({mode:snapshot.mode,environmentId:snapshot.environmentId,generation:snapshot.generation,routes,callers})).digest('hex');
 }
@@ -55,7 +55,7 @@ export function prepareKongSnapshot(snapshot: ApprovedKongSnapshot): { specs: Ko
     const boundary=JSON.stringify([route.gatewayHost,route.method,route.path]);
     if(boundaries.has(boundary))throw Error('exact route boundary collision');boundaries.add(boundary);
     bindTeam(route.targetAppId,route.teamId);
-    const binding=JSON.stringify([route.gatewayHost,route.upstreamOrigin,route.keyId,route.privateKeyPath]);
+    const binding=JSON.stringify([route.gatewayHost,route.upstreamOrigin,route.keyId,route.privateKeyPath,route.attemptId]);
     if(bindings.has(route.targetAppId)&&bindings.get(route.targetAppId)!==binding)throw Error('conflicting target binding');bindings.set(route.targetAppId,binding);
     if(names.has(spec.route.name))throw Error('duplicate approved route');names.add(spec.route.name);
     for(const id of route.callerAppIds) if(!callers.has(id)||callers.get(id)!.teamId!==route.teamId)throw Error('missing caller or cross-team grant');
@@ -88,7 +88,32 @@ export async function withdrawManagedKongRoutes(
   if (failed) throw Error('Kong managed route withdrawal incomplete');
 }
 export interface KongPublicationOptions {
+  incremental?: boolean;
   beforeOpeningRoutes?(): Promise<void>;
+}
+// A service is dedicated to one exact route. Consumers are shared across services.
+export async function planKongChanges(
+  admin: KongPublicationAdmin, specs: KongRouteSpec[], callers: ApprovedCaller[],
+  current: () => Promise<void>,
+) {
+  const routes = new Set(await admin.listManaged('routes'));
+  const services = new Set(await admin.listManaged('services'));
+  const consumers = new Set(await admin.listManaged('consumers'));
+  const keepCallers = new Set<string>(), keepServices = new Set<string>(), keepRoutes = new Set<string>();
+  for (const caller of callers) {
+    await current();
+    if (consumers.has(caller.appId) && await admin.readCaller(caller)) keepCallers.add(caller.appId);
+  }
+  for (const spec of specs) {
+    await current();
+    const name = spec.route.name;
+    if (!services.has(name) || !await admin.readService(spec)) continue;
+    keepServices.add(name);
+    const groups = spec.plugins.find(p => p.name === 'acl')?.config.allow;
+    if (Array.isArray(groups) && groups.every(group => keepCallers.has(group.slice(4))) &&
+        routes.has(name) && await admin.readRoute(spec.route)) keepRoutes.add(name);
+  }
+  return { withdraw: [...routes].filter(name => !keepRoutes.has(name)), keepCallers, keepServices, keepRoutes };
 }
 export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot, createAdmin: (assertCurrent: () => Promise<void>) => KongPublicationAdmin, fence: PublicationFence, options?: KongPublicationOptions): Promise<{generation:number;routeNames:string[]}> {
   // Defensive clone before awaits: caller mutation cannot change validated inputs mid-publication.
@@ -98,9 +123,13 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
     const admin=createAdmin(assertCurrent);
     if(admin.environmentId!==stable.environmentId)throw Error('Admin environment mismatch');
     const step=async<T>(run:()=>Promise<T>)=>{await assertCurrent();return run();};
-    await withdrawManagedKongRoutes(admin, assertCurrent);
-    for(const spec of specs){await step(()=>admin.putService(spec.service));await step(()=>admin.replaceServicePlugins(spec.service.name,spec.plugins));}
-    for(const caller of callers){await step(()=>admin.putConsumer(caller));await step(()=>admin.replaceCallerCredential(caller));await step(()=>admin.replaceCallerGroups(caller.appId,[`app-${caller.appId}`]));}
+    await assertCurrent();
+    const changes = options?.incremental ? await planKongChanges(admin,specs,callers,assertCurrent) : null;
+    if (changes) {
+      for (const name of changes.withdraw) await step(() => admin.withdrawRoute(name));
+    } else await withdrawManagedKongRoutes(admin, assertCurrent);
+    for(const spec of specs){if(changes?.keepServices.has(spec.service.name))continue;await step(()=>admin.putService(spec.service));await step(()=>admin.replaceServicePlugins(spec.service.name,spec.plugins));}
+    for(const caller of callers){if(changes?.keepCallers.has(caller.appId))continue;await step(()=>admin.putConsumer(caller));await step(()=>admin.replaceCallerCredential(caller));await step(()=>admin.replaceCallerGroups(caller.appId,[`app-${caller.appId}`]));}
     const verifySecurity=async()=>{
       for(const spec of specs)if(!await step(()=>admin.readService(spec)))throw Error('Kong service readback failed');
       for(const caller of callers)if(!await step(()=>admin.readCaller(caller)))throw Error('Kong caller readback failed');
@@ -109,7 +138,7 @@ export async function publishApprovedKongSnapshot(snapshot: ApprovedKongSnapshot
     await options?.beforeOpeningRoutes?.();
     const opened:string[]=[];
     try {
-      for(const spec of specs){opened.push(spec.route.name);await step(()=>admin.putRoute(spec.route));if(!await step(()=>admin.readRoute(spec.route)))throw Error('Kong route readback failed');}
+      for(const spec of specs){if(!changes?.keepRoutes.has(spec.route.name)){opened.push(spec.route.name);await step(()=>admin.putRoute(spec.route));}if(!await step(()=>admin.readRoute(spec.route)))throw Error('Kong route readback failed');}
       await verifySecurity();await assertCurrent();
       return {generation:stable.generation,routeNames:specs.map(s=>s.route.name)};
     } catch(error) {

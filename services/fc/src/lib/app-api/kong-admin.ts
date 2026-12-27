@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { assertUuid, environmentOwnerTags } from './runtime-types.js';
 import type { KongPublicationAdmin, ApprovedCaller } from './kong-publication.js';
@@ -109,8 +110,14 @@ export function createKongAdminAdapter(
   }
   async function put(kind:string,name:string,spec:Row):Promise<void>{tagSpec(spec);await entity(kind,name,true);await write('PUT',`/${kind}/${segment(name)}`,spec);}
   async function collection(path:string):Promise<Row[]>{const rows=await pages(path);for(const row of rows){requireOwned(row);if(typeof row.id!=='string'||!row.id)throw Error('invalid Kong child entity');}return rows;}
-  const receipts=new Map<string,{id:string;username:string;password:string}>();
-  const groups=new Map<string,string[]>();
+  // The ACL tag persists proof of the opaque Kong creation receipt across controller restarts.
+  const receipts = new Map<string,string>();
+  function receiptTag(caller: ApprovedCaller, credential: Row) {
+    return 'tc-receipt-' + createHmac('sha256',caller.password).update(JSON.stringify([
+      environmentId,caller.teamId,caller.appId,caller.credentialRevision,caller.username,
+      credential.id,credential.password,
+    ])).digest('hex');
+  }
   const checkCaller=(caller:ApprovedCaller)=>{if(caller.environmentId!==environmentId)throw Error('caller environment mismatch');assertUuid(caller.appId);assertUuid(caller.id);if(caller.username!==`app-${caller.id}`)throw Error('caller identity mismatch');};
   return {
     environmentId,
@@ -158,13 +165,14 @@ export function createKongAdminAdapter(
       // Kong hashes Basic passwords. Compare the opaque creation receipt to independent readback,
       // never hash/reimplement Kong passwords or pretend GET returns the original plaintext.
       if(!receipt||typeof receipt.id!=='string'||receipt.username!==caller.username||typeof receipt.password!=='string'||!receipt.password)throw Error('Kong credential receipt unavailable');
-      requireOwned(receipt);receipts.set(caller.appId,{id:receipt.id,username:receipt.username,password:receipt.password});
+      requireOwned(receipt);receipts.set(caller.appId,receiptTag(caller,receipt));
     },
     async replaceCallerGroups(appId,replacement){
       assertUuid(appId);if(!isDeepStrictEqual(replacement,[`app-${appId}`]))throw Error('invalid caller ACL');
-      await requireEntity('consumers',appId);const path=`/consumers/${segment(appId)}/acls`,old=await collection(path);groups.delete(appId);
+      await requireEntity('consumers',appId);const path=`/consumers/${segment(appId)}/acls`,old=await collection(path);const tag = receipts.get(appId);
+      if (!tag) throw Error('Missing credential receipt');
       for(const row of old)await write('DELETE',`${path}/${segment(row.id)}`);
-      await write('POST',path,{group:replacement[0],tags});groups.set(appId,[...replacement]);
+      await write('POST',path,{group:replacement[0],tags:[...tags,tag]});
     },
     async putRoute(spec){
       const service=await requireEntity('services',spec.service.name);
@@ -186,9 +194,13 @@ export function createKongAdminAdapter(
     async readCaller(caller){
       checkCaller(caller);const row=await requireEntity('consumers',caller.appId);
       if(row.username!==caller.appId || (await pages(`/consumers/${segment(caller.appId)}/plugins`)).length!==0)return false;
-      const path=`/consumers/${segment(caller.appId)}`,credentials=await collection(`${path}/basic-auth`),acl=await collection(`${path}/acls`),receipt=receipts.get(caller.appId);
-      if(!receipt||credentials.length!==1||!isDeepStrictEqual({id:credentials[0].id,username:credentials[0].username,password:credentials[0].password},receipt))return false;
-      return isDeepStrictEqual(acl.map(r=>r.group).sort(),groups.get(caller.appId))&&isDeepStrictEqual(groups.get(caller.appId),[`app-${caller.appId}`]);
+      const path=`/consumers/${segment(caller.appId)}`,credentials=await collection(`${path}/basic-auth`),acl=await collection(`${path}/acls`);
+      if (credentials.length !== 1 || credentials[0].username !== caller.username ||
+          typeof credentials[0].password !== 'string' || !credentials[0].password ||
+          acl.length !== 1 || acl[0].group !== 'app-'+caller.appId) return false;
+      const tag = receiptTag(caller, credentials[0]);
+      return (!receipts.has(caller.appId) || receipts.get(caller.appId) === tag) &&
+        isDeepStrictEqual(acl[0].tags.filter((t:string)=>t.startsWith('tc-receipt-')), [tag]);
     },
     async readRoute(spec){
       const row=await requireEntity('routes',spec.name),service=await requireEntity('services',spec.service.name);
