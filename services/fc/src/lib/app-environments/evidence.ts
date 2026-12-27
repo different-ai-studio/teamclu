@@ -1,0 +1,246 @@
+import { createClient } from "@supabase/supabase-js";
+import type { Snapshot, Resource } from "./classify.js";
+import { type EvidenceReader, type Cursor, uuid } from "./inventory.js";
+import { readCloud, readCatalog, scanOrphans, placement, type Placement } from "./cloud-evidence.js";
+import { readRepository } from "./repository-evidence.js";
+
+type Deployment = Snapshot["deployment"];
+type Auth = "none" | "platform";
+export type Receipt = {
+  operation?: string;
+  markerHash?: string;
+  attempt: string;
+  functionId: string;
+  artifact: string;
+  kind: string;
+  revision: string | null;
+};
+export type Source = Cursor & {
+  revision: string;
+  orgId: string;
+  profile: string | null;
+  status: string | null;
+  provision: string;
+  auth: Auth;
+  priorAuth?: Auth;
+  credentials: string[];
+  variables: string | null;
+  deployed?: string;
+  policy?: string;
+  history: { id: string; kind: string; status: string; archive?: string }[];
+  receipts?: Receipt[];
+  attempt?: string;
+  grants: Snapshot["grants"];
+  operations: Snapshot["operations"];
+  cron: { id: string; enabled: boolean }[];
+  region?: string;
+  slug?: string;
+  appCode?: string;
+  codeDomain?: boolean;
+  functionNamingMode?: "legacy" | "app_code";
+  endpoint?: string;
+  fcFunctionName?: string;
+  customDomain?: string;
+  verifiedAt?: string;
+  runtime?: string;
+  bucket?: string;
+  type?: string;
+  deployedType?: string;
+  git?: string;
+  artifact?: string;
+  hosted?: boolean;
+  remote?: string;
+};
+type Adapters = {
+  platform(id: string): Promise<Source>;
+  placement(s: Source): Placement;
+  cloud(
+    s: Source,
+    p: Placement,
+    receipt?: Receipt,
+  ): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
+  catalog(s: Source, p: Placement): Promise<Resource[]>;
+  repository(s: Source): Promise<Snapshot["repository"]>;
+} & Pick<EvidenceReader, "page" | "orphans">;
+
+function adapters(deployment: Deployment): Adapters {
+  // Provisioned separately from the workload's credentials and new-app placement.
+  const pins = JSON.parse(process.env.APP_INVENTORY_PINS || "{}")[deployment];
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!pins || !url || pins.platform !== url || !key || !pins.profiles?.default) throw Error();
+  const client = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  }).schema("amux");
+  return {
+    async page(after) {
+      let query = client
+        .from("apps")
+        .select("teamId:team_id,appId:id")
+        .order("team_id")
+        .order("id")
+        .limit(100);
+      if (after)
+        query = query.or(
+          "team_id.gt." + after.teamId + ",and(team_id.eq." + after.teamId + ",id.gt." + after.appId + ")",
+        );
+      const { data, error } = await query;
+      if (error || !data) throw Error("inventory_page_failed");
+      return data;
+    },
+    async platform(id) {
+      const { data, error } = await client.rpc("app_environment_inventory", { p_app_id: id });
+      if (error || !data) throw Error("inventory_source_unavailable");
+      return data;
+    },
+    placement: (s) => placement(pins, s.profile),
+    cloud: readCloud,
+    catalog: readCatalog,
+    repository: readRepository,
+    orphans: (known) => scanOrphans(pins, known),
+  };
+}
+
+function revision(s: Source): Snapshot["historical"]["revision"] {
+  const ref = s.artifact || s.git;
+  if (/^sha256:[a-f0-9]{64}$/.test(ref)) return { kind: "sha256", value: ref };
+  if (/^[a-f0-9]{40}$/.test(ref)) return { kind: "git", value: ref };
+  return null;
+}
+
+function assemble(s: Source, deployment: Deployment, p?: Placement) {
+  const operations = [...s.operations],
+    conflicts: Snapshot["conflicts"][number][] = [];
+  const resources: Resource[] = s.cron.map((c) => ({
+    kind: "cron",
+    id: c.id,
+    version: c.enabled ? "enabled" : "disabled",
+  }));
+  if (s.history.some((row) => row.archive && !uuid.test(row.archive))) conflicts.push("evidence");
+  const pending = ["awaiting_build", "building", "deploying", "uninstalling"].includes(s.status);
+  const status = pending || s.status === "not_deployed" ? null : (s.status as Snapshot["status"]);
+  if (pending && !operations.length) operations.push("unknown");
+  const provision = s.provision === "seeding" ? "pending" : (s.provision as Snapshot["provision"]);
+  if (!["ready", "pending", "error", "repo_created"].includes(provision)) conflicts.push("evidence");
+  if (!["none", "platform"].includes(s.auth) || (s.priorAuth && !["none", "platform"].includes(s.priorAuth)))
+    conflicts.push("auth");
+  if (!p || (s.region && p.region !== s.region)) conflicts.push("profile");
+  const last = s.history.filter((h) => h.kind === "deploy").at(-1);
+  // finish_app_lifecycle also runs on deployment failure. Only an independently
+  // matched receipt may establish what is serving after an unsuccessful update.
+  const rev = revision(s);
+  const pinned = p?.history?.[s.appId];
+  const receipt = pinned ?? s.receipts?.find((r) => r.operation === last?.id && r.revision === rev?.value);
+  if (receipt && (receipt.revision !== (rev?.value ?? null) || !uuid.test(receipt.attempt)))
+    conflicts.push("runtime");
+  const hadService =
+    status === "live" ||
+    status === "uninstalled" ||
+    (status === "deploy_error" && !!(s.endpoint || s.deployed || s.priorAuth || receipt));
+  const id =
+    receipt?.attempt || (status === "live" || status === "uninstalled" ? last?.archive || last?.id : null);
+  if (hadService && !uuid.test(id)) conflicts.push("evidence");
+  if (s.artifact && !rev) conflicts.push("evidence");
+  const failed = last?.archive || s.attempt || last?.id;
+  // env_deployed_at is a watermark, not the revision of an env row. Keep
+  // a later draft pending without inventing its previous variable values.
+  const priorVariables =
+    s.deployed && (!s.variables || Date.parse(s.variables) <= Date.parse(s.deployed))
+      ? s.variables
+      : (s.deployed ?? null);
+  const snapshot: Snapshot & { teamId: string } = {
+    appId: s.appId,
+    teamId: s.teamId,
+    orgId: s.orgId,
+    deployment,
+    sourceRevision: s.revision,
+    profile: s.profile,
+    provision,
+    status,
+    resources,
+    operations,
+    conflicts,
+    grants: s.grants,
+    repository: { state: "unreadable" },
+    current: {
+      auth: s.auth,
+      variablesRevision: s.variables,
+      policyRevision: s.policy,
+      credentialRefs: s.credentials,
+    },
+    runtime: { state: "unknown" },
+    historical:
+      hadService && id
+        ? {
+            id,
+            revision: rev,
+            recovery: "missing",
+            config: s.priorAuth ? { auth: s.priorAuth, variablesRevision: priorVariables } : null,
+          }
+        : null,
+    latestAttempt:
+      status === "deploy_error" && failed
+        ? { id: failed, result: "failed" }
+        : status === "live" && id
+          ? { id, result: "success" }
+          : null,
+  };
+  return { snapshot, receipt, operations, conflicts, resources };
+}
+
+export function buildReader(deployment: Deployment, providers?: Adapters): EvidenceReader {
+  let ops: Adapters;
+  try {
+    ops = providers ?? adapters(deployment);
+  } catch {
+    throw Error("inventory_configuration_required");
+  }
+  return {
+    page: ops.page,
+    orphans: ops.orphans,
+    async read(appId) {
+      if (!uuid.test(appId)) throw Error("inventory_invalid_id");
+      const s = await ops.platform(appId);
+      if (
+        s.appId !== appId ||
+        !uuid.test(s.teamId) ||
+        !uuid.test(s.orgId) ||
+        !/^[a-f0-9]{64}$/.test(s.revision)
+      )
+        throw Error("inventory_source_invalid");
+      let p: Placement;
+      try {
+        p = ops.placement(s);
+      } catch {
+        /* do not fall back */
+      }
+      const { snapshot, receipt, operations, conflicts, resources } = assemble(s, deployment, p);
+      if (!p || conflicts.includes("profile")) return snapshot;
+      const [cloud, catalog, repo] = await Promise.allSettled([
+        Promise.resolve().then(() => ops.cloud(s, p, receipt)),
+        Promise.resolve().then(() => ops.catalog(s, p)),
+        Promise.resolve().then(() => ops.repository(s)),
+      ]);
+      if (cloud.status === "fulfilled") {
+        if (cloud.value.runtime.state === "absent" && s.endpoint) conflicts.push("runtime");
+        snapshot.runtime = cloud.value.runtime;
+        resources.push(...cloud.value.resources);
+        if (snapshot.historical && snapshot.runtime.state === "serving")
+          snapshot.historical.recovery = "retained_instance";
+      } else conflicts.push("evidence");
+      if (catalog.status === "fulfilled") resources.push(...catalog.value);
+      else conflicts.push("evidence");
+      if (repo.status === "fulfilled") snapshot.repository = repo.value;
+      else conflicts.push("evidence");
+      if (
+        resources.some(
+          (r) => r.kind !== "cron" && (r.account !== p.account || r.region !== p.region || !r.id),
+        )
+      )
+        conflicts.push("ownership");
+      const after = await ops.platform(appId);
+      if (after.appId !== appId || after.revision !== s.revision) operations.push("revision_changed");
+      return snapshot;
+    },
+  };
+}
