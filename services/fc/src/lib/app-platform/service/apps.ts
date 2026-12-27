@@ -711,8 +711,10 @@ export function makeAppsRepo(host: any) {
   // Call only AFTER this operation's existing visibility and level checks.
   // Read identities with caller RLS before consulting the service-only mapping.
   async function resolveAuthorizedTarget(
-    appId: string, requestedId: string | null, operation: "detail" | "write",
+    rawAppId: string, requestedId: string | null, operation: "detail" | "write",
   ): Promise<{ target: Target; summary?: AppEnvironmentSummary }> {
+    // PostgreSQL returns lowercase UUIDs even for uppercase path parameters.
+    const appId = rawAppId.toLowerCase();
     const summary = (await environmentSummaries([appId])).get(appId);
     const authorizedIds = new Set<string>();
     const input = { appId, requestedId, operation, authorizedIds, enabledAt: summary?.multiEnvironmentEnabledAt ?? null };

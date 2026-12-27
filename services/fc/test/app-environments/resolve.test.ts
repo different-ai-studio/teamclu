@@ -6,7 +6,7 @@ import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { resolveTarget, type TargetInput } from "../../src/lib/app-environments/resolve.js";
 
-const appId = "10000000-0000-4000-8000-000000000002";
+const appId = "1abcdef0-0000-4000-8000-000000000002";
 const other = "10000000-0000-4000-8000-000000000001";
 const initialId = "20000000-0000-4000-8000-000000000002";
 const foreign = "20000000-0000-4000-8000-000000000001";
@@ -54,6 +54,12 @@ function fixture({ enabledAt = null, hidden = false, fault = "", reader = false,
   const from = db.from.bind(db);
   db.from = (table: string) => {
     const builder = from(table);
+    // PostgreSQL uuid equality is case-insensitive, returned IDs are canonical.
+    const normalize = (value: unknown) => value === appId.toUpperCase() ? appId : value;
+    const eq = builder.eq.bind(builder);
+    const inList = builder.in.bind(builder);
+    builder.eq = (column: string, value: unknown) => eq(column, normalize(value));
+    builder.in = (column: string, values: unknown[]) => inList(column, values.map(normalize));
     if (table === "app_environment_migrations" && fault === "mapping") {
       builder.maybeSingle = async () => ({ error: { code: "42P01" } });
     }
@@ -176,4 +182,17 @@ test("a1_resolve delegated admin cannot trigger a mapping lookup for a restricte
   assert.equal((await request("/" + appId, "PATCH", { copyDeploymentConfirmed: true })).status, 404);
   assert.equal((await request("/" + appId, "DELETE")).status, 403);
   assert.equal(privileged(), 0);
+});
+
+test("a1_resolve uppercase UUID paths use canonical app identity for implicit and explicit requests", async () => {
+  const { request, state } = fixture();
+  const path = "/" + appId.toUpperCase() + "/cron-jobs";
+  const explicit = path + "?appEnvironmentId=" + initialId;
+  assert.equal((await request(path)).status, 200);
+  assert.equal((await request(explicit)).status, 200);
+  state.apps[0].multi_environment_enabled_at = at;
+  const missing = await request(path);
+  assert.equal(missing.status, 409);
+  assert.equal(missing.body.error.code, "app_environment_required");
+  assert.equal((await request(explicit)).status, 200);
 });
