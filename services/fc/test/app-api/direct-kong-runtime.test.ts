@@ -209,3 +209,31 @@ test('periodic refresh stops if a second grant is pending withdrawal despite an 
   await refresh();
   assert.ok(!events.includes('upload'));
 });
+
+test('registry proof binds exact attempt, rechecks fence before upload and never falls back to legacy', async()=>{
+  const {validatePublicKeyMetadata}=await import('../../src/lib/app-api/public-keys.js');
+  const binding={targetAppId,teamId:key.teamId,fcEndpoint:endpoint,appRevision:'abc',functionName:'target',
+    attemptId:deployment.attemptId,keyId:key.keyId,callerAppIds:[randomUUID()],appCode:'a-295gsf1ngs3g',
+    thumbprint:validatePublicKeyMetadata(key).thumbprint,gatewayHost:'qa-app-api.dev.teamclu.cn'};
+  const events:string[]=[];
+  const deps={
+    async canRefresh(){return false;},async readDeployment(){return deployment;},
+    originConfig:()=>config,async verifyOrigin(){},
+    async send(url: string,init:RequestInit){
+      const body=JSON.parse(String(init.body));
+      if(url.endsWith('signing-proof')){
+        const msg=['teamclu-kong-proof-v1',environmentId,targetAppId,body.challenge].join('\n');
+        return Response.json({signature:sign('sha256',Buffer.from(msg),privateKey).toString('base64url')});
+      }
+      events.push(body.attemptId);
+      return Response.json({ok:true});
+    }
+  };
+  const refresh=createOriginRefresh(deps,binding,async()=>{events.push('current');});
+  await refresh();
+  assert.deepEqual(events,[]);
+  await refresh([key]);
+  await assert.rejects(createOriginRefresh(deps,{...binding,attemptId:randomUUID()})([key]));
+  await assert.rejects(createOriginRefresh(deps,binding,async()=>{throw Error('expired');})([key]));
+  assert.deepEqual(events,['current',deployment.attemptId]);
+});

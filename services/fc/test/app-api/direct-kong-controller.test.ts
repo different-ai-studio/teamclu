@@ -1,3 +1,4 @@
+import { validatePublicKeyMetadata } from '../../src/lib/app-api/public-keys.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { callerCredentialKind } from '../../src/lib/app-api/caller-credentials.js';
@@ -15,11 +16,12 @@ const config = {
   APP_API_DIRECT_KONG_INVENTORY: '{}',
 };
 
-function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected' | 'failure', source: unknown = { routes: [], callers: [] }, env = config) {
+function setup(mode: 'ok' | 'stale' | 'uncertain' | 'lost' | 'busy' | 'rejected' | 'failure', source: unknown = { routes: [], callers: [] }, env = config, registry?:unknown) {
   const calls: string[] = [];
   const finishes: Record<string, unknown>[] = [];
   const id = randomUUID(), lease_token = randomUUID();
   const rpc: ServiceRpc = async (name, args) => {
+    if(name==='app_api_registry')return registry;
     const operation = name.slice('app_api_stage_one_publisher_'.length);
     calls.push(operation);
     if (operation === 'direct_claim') return [{ id, generation: 4, environment_id: environmentId, state: 'running', lease_token }];
@@ -150,4 +152,28 @@ test('known failure after withdrawal uses the failure RPC without recording a ve
   assert.equal(calls.at(-1), 'finish');
   assert.equal(finishes[0].p_success, false);
   assert.ok(!Object.hasOwn(finishes[0], 'p_routes'));
+});
+
+test('registry uses fenced metadata exclusively and never compensates unrelated routes on binding drift',async()=>{
+  const teamId=randomUUID(), id=randomUUID();
+  const env={...config,APP_API_KONG_MODE:'registry',APP_API_KONG_TEAM_ALLOWLIST:teamId,
+    APP_API_DIRECT_KONG_INVENTORY:'not-used',APP_SECRETS_ENCRYPTION_KEY:Buffer.alloc(32,3).toString('base64')};
+  const secretKind=callerCredentialKind(environmentId,caller);
+  const publicKeyPem=generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'pem'}).toString();
+  const keyId=target+'-v1';
+  const {thumbprint}=validatePublicKeyMetadata({environmentId,teamId,appId:target,keyId,revision:1,publicKeyPem});
+  const binding={targetAppId:target,teamId,appCode:'a-0zbwknx9mxd2',attemptId:randomUUID(),appRevision:'abc',
+    fcEndpoint:'https://demo.cn-hangzhou-vpc.fcapp.run',functionName:'demo',keyId,thumbprint,callerAppIds:[caller]};
+  const source={routes:[{...binding,method:'GET',path:'/internal/api/v1/items',publicKeyPem,keyRevision:1}],
+    callers:[{environmentId,teamId,appId:caller,id,credentialRevision:1,username:'app-'+id,secretKind,
+      ciphertext:seal(secretKind,'controller-fixture-password',env)}]};
+  const ok=setup('ok',source,env,[binding]);
+  await ok.controller.runOnce();
+  assert.equal(ok.finishes[0].p_success,true);
+  for(const rows of [null,[],[{...binding,thumbprint:'q'.repeat(43)}],[{...binding,attemptId:randomUUID()}]]) {
+    const bad=setup('ok',source,env,rows);
+    await assert.rejects(bad.controller.runOnce());
+    assert.equal(bad.calls.includes('write'),false);
+    assert.equal(bad.finishes[0].p_success,false);
+  }
 });
