@@ -8,6 +8,7 @@ export type StageOneManagementConfig = {
   environmentId: string;
   defaultAccess?: boolean;
   disabled?: boolean;
+  catalogDisabled?: boolean;
   controllerUnavailable?: boolean;
   appAllowlist?: ReadonlySet<string>;
   teamAllowlist?: ReadonlySet<string>;
@@ -36,7 +37,8 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
   if (mode === 'registry' && !hasApps && !hasTeams) {
     const controllerUnavailable = env.APP_API_DIRECT_KONG_ENABLED !== 'true' ||
       env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN;
-    return { environmentId, defaultAccess: true, ...(enabled === 'false' && { disabled: true }),
+    return { environmentId, defaultAccess: true,
+      ...(env.APP_API_CATALOG_ENABLED !== undefined && env.APP_API_CATALOG_ENABLED !== 'true' && { catalogDisabled: true }), ...(enabled === 'false' && { disabled: true }),
       ...(controllerUnavailable && { controllerUnavailable: true }) };
   }
   if (enabled === 'false') return null;
@@ -77,9 +79,12 @@ export function parseStageOnePut(rawBody: Buffer, trusted: StageOneManagementCon
   if (!Number.isSafeInteger(body.expectedVersion) || body.expectedVersion < 0 || body.expectedVersion > 2147483647) throw invalid();
   return { input: stageOneInput(body), expectedVersion: body.expectedVersion as number, environmentId };
 }
-function stageOneInput(body: any): StageOneRouteInput {
+export function isInternalApiRoute(method: string, path: string): boolean {
   // Keep the literal grammar in sync with kong-route-spec.ts and the transactional SQL.
-  if (!METHODS.has(body.method) || typeof body.path !== 'string' || !/^\/internal\/api\/v1\/[A-Za-z0-9_~-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(body.path) || body.path.split('/').some(s => s === '.' || s === '..')) throw invalid();
+  return METHODS.has(method) && typeof path === 'string' && /^\/internal\/api\/v1\/[A-Za-z0-9_~-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path) && !path.split('/').some(s => s === '.' || s === '..');
+}
+function stageOneInput(body: any): StageOneRouteInput {
+  if (!isInternalApiRoute(body.method, body.path)) throw invalid();
   if (typeof body.enabled !== 'boolean' || !Array.isArray(body.callerAppIds) || body.callerAppIds.length > 100 || (body.enabled && !body.callerAppIds.length)) throw invalid();
   const callerAppIds = body.callerAppIds.map(stageOneUuid);
   if (new Set(callerAppIds).size !== callerAppIds.length) throw invalid();
