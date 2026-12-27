@@ -105,13 +105,12 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
     const body = { ...identity, name, at: new Date().toISOString(), data };
     await write(path(name), JSON.stringify({ body, mac: mac(body) }), once);
   }
-  async function load<T>(name: string, run = runId): Promise<T> {
+  async function checkpoint<T>(name: string, run = runId): Promise<T | null> {
     ensure(/^[A-Za-z0-9_-]{1,80}$/.test(run));
     const { body, mac: tag } = await read(path(name, run));
     ensure(
       mac(body) === tag &&
         body.name === name &&
-        body.data != null &&
         digest({ ...identity, runId: run }) ===
           digest({
             deployment: body.deployment,
@@ -122,6 +121,15 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
           }),
     );
     return body.data;
+  }
+  async function load<T>(name: string, run = runId): Promise<T> {
+    const data = await checkpoint<T>(name, run);
+    ensure(data != null);
+    return data;
+  }
+  // Distinguish an authenticated invalidation from corruption or a missing file.
+  async function verifyInvalidated() {
+    return (await checkpoint("verify")) === null;
   }
   async function observations(ids: string[], expectedStart?: string) {
     await validatePaths();
@@ -236,5 +244,5 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
       ensure(typeof evidence === "string" && digestPattern.test(evidence));
     }
   }
-  return { save, load, observations, report, candidate, validatePaths, authorize };
+  return { save, load, verifyInvalidated, observations, report, candidate, validatePaths, authorize };
 }

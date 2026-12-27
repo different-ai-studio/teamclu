@@ -1,4 +1,4 @@
-import { digest, digestPattern, fresh, reconcile, type Check, type Snapshot } from "./audit.js";
+import { digest, digestPattern, fresh, reconcile, type Check, type Proof, type Snapshot } from "./audit.js";
 import type { auditRun, Options } from "./audit-run.js";
 import type { Inventory, Receipt, Services } from "./cli.js";
 import { uuid } from "./inventory.js";
@@ -156,7 +156,11 @@ export async function activate(
     const original = await store.load<Inventory>("inventory");
     const ids = Object.keys(original.rows).sort();
     for (const id of ids) checks.set(id, pending(id));
-    const approved = await store.load<Record<string, Receipt>>("verify");
+    // A failed verify revokes all authority to switch. Resume may still
+    // reconstruct a lost observation boundary against the shadow and the
+    // accepted per-app intent, then require another successful verify.
+    const recoveryOnly = opts.command === "resume" && (await store.verifyInvalidated());
+    const approved = await store.load<Record<string, Receipt>>(recoveryOnly ? "shadow" : "verify");
     ensure(
       ids.length && ids.every((id) => uuid.test(id)) && digest(Object.keys(approved).sort()) === digest(ids),
     );
@@ -171,23 +175,19 @@ export async function activate(
       orphanCount = orphans.length;
       const byId = new Map(snapshots.map((s) => [s.appId, s]));
       for (const id of byId.keys()) if (!checks.has(id)) checks.set(id, pending(id));
-      if (
-        byId.size !== snapshots.length ||
-        digest([...byId.keys()].sort()) !== digest(ids) ||
-        digest({ orphans }) !== original.orphans
-      ) {
+      const orphanDrift = digest({ orphans }) !== original.orphans;
+      const drift =
+        byId.size !== snapshots.length || digest([...byId.keys()].sort()) !== digest(ids) || orphanDrift;
+      if (drift) {
         for (const id of checks.keys()) {
-          if (
-            !original.rows[id] ||
-            snapshots.filter((s) => s.appId === id).length !== 1 ||
-            digest({ orphans }) !== original.orphans
-          )
+          if (!original.rows[id] || snapshots.filter((s) => s.appId === id).length !== 1 || orphanDrift)
             checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
         }
-        if (impacted && !byId.has(impacted.appId)) return fail();
-        return finish(1);
       }
-      const { records } = await store.observations(ids, original.startedAt);
+      // Even if membership drift prevents further switches, a committed
+      // writer must be reconciled first. Do not select one of several rows.
+      let records: Map<string, Proof>;
+      let recovered = false;
       let next: Receipt;
       const observations: string[] = [];
       for (const id of switched ? [switched, ...ids.filter((i) => i !== switched)] : ids) {
@@ -206,6 +206,9 @@ export async function activate(
           c.frozen === false
         )
           impacted = c;
+        if ((drift || recoveryOnly) && !impacted) continue;
+        ensure(s && (!drift || snapshots.filter((item) => item.appId === id).length === 1));
+        records ??= (await store.observations([...byId.keys()], original.startedAt)).records;
         const t = await io.target(id);
         const row: Snapshot = { ...s, target: t, proof: records.get(id), api: await io.api(id) };
         const result = reconcile(base.fields, row, p.initialId);
@@ -254,13 +257,21 @@ export async function activate(
                   c.runId === opts.runId)),
           );
           if (!(await activeEvidence(opts, store, row, c, base.active === true, true))) {
+            if (drift) return fail();
             checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_post_commit"] });
             return finish(2);
           }
-          if (c.runId === opts.runId) await store.save("checked-" + id, digest(c));
+          if (recoveryOnly) {
+            recovered = true;
+            checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_verify"] });
+          } else if (c.runId === opts.runId) await store.save("checked-" + id, digest(c));
         }
+        if (orphanDrift)
+          checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
         impacted = undefined;
       }
+      if (drift) return finish(1);
+      if (recoveryOnly) return finish(recovered ? 2 : 1);
       switched = undefined;
       if (signal?.aborted || !observations.every(fresh)) return finish(2);
       await store.authorize();

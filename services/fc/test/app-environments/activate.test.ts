@@ -381,3 +381,60 @@ test("a1_activate newer deployment, changed endpoint or generation after commit 
     assert.deepEqual(f.frozen, [a]);
   }
 });
+test("a1_activate post-commit census drift cannot hide an unsafe writer", async (t) => {
+  for (const duplicate of [false, true]) {
+    const f = await setup(t);
+    await f.prepare();
+    const rpc = f.services.activate;
+    f.services.activate = async (req) => {
+      const result = await rpc(req);
+      f.ids.push(duplicate ? a : x);
+      f.state.mutation = !duplicate;
+      return result;
+    };
+    assert.equal(await f.invoke("activate"), 1);
+    assert.deepEqual(f.calls, [a]);
+    assert.deepEqual(f.frozen, [a]);
+  }
+});
+test("a1_activate post-commit new arrival blocks the batch but retains a verified safe writer", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const rpc = f.services.activate;
+  f.services.activate = async (req) => {
+    const result = await rpc(req);
+    f.ids.push(x);
+    return result;
+  };
+  assert.equal(await f.invoke("activate"), 1);
+  assert.deepEqual(f.calls, [a]);
+  assert.deepEqual(f.frozen, []);
+  const report = JSON.parse(await readFile(join(f.out, "batch-activate.json"), "utf8"));
+  assert.equal(report.totals.PASS_WITH_WARNINGS, 1);
+  assert.equal(report.totals.FAILED, 1);
+});
+test("a1_activate crash before durable observation boundary, invalidated verify cannot authorize a second writer", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  f.state.lost = true;
+  f.state.refresh = false;
+  const read = f.services.cutover;
+  f.services.cutover = async (id) => {
+    if (f.db.size) throw Error();
+    return read(id);
+  };
+  assert.equal(await f.invoke("activate"), 1);
+  f.services.cutover = read;
+  assert.notEqual(await f.invoke("verify", false), 0);
+  assert.equal(await f.invoke("resume"), 2);
+  assert.deepEqual(f.calls, [a]);
+  await f.refresh();
+  assert.equal(await f.invoke("resume"), 2);
+  assert.deepEqual(f.calls, [a]);
+  assert.equal(await f.invoke("verify", false), 0);
+  f.state.lost = false;
+  f.state.refresh = true;
+  assert.equal(await f.invoke("resume"), 0);
+  assert.deepEqual(f.calls, [a, b]);
+  assert.deepEqual(f.frozen, []);
+});
