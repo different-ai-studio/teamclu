@@ -170,3 +170,24 @@ test("data app preview freezes only locked filenames absent from the snapshot le
     assert.doesNotMatch(JSON.stringify(f.job().resources), /select /);
   }
 });
+
+test("pre-publication database restore, verify and compensation share the admission pin", async () => {
+  const f = fixture();
+  const environmentId = "badcafe0-2222-3333-4444-555555555555";
+  Object.assign(f.job(), { targetNamingMode: "environment_code", targetEnvironmentId: environmentId });
+  const targets: any[] = [];
+  f.deps.db.restoreSchemaSnapshot = async (_url, target) => { targets.push(target); };
+  f.deps.db.verifySchemaSnapshot = async (_url, target) => {
+    targets.push(target);
+    throw new ApiError(409, "app_copy_schema_changed", "conflict");
+  };
+  f.deps.db.cleanupSchemaSnapshot = async (_url, target) => { targets.push(target); };
+  await f.tick();
+  await f.tick();
+  assert.equal(targets.length, 3);
+  for (const target of targets) {
+    assert.equal(target.appId, "target");
+    assert.equal(target.resources?.environmentId, environmentId);
+    assert.equal(target.resources?.schema, "env_" + environmentId.replaceAll("-", ""));
+  }
+});

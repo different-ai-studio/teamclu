@@ -26,7 +26,7 @@ export function createAppCopyRuntime(env: NodeJS.ProcessEnv, provider?: {
     const admin = createServiceRoleClient((input, init) => fetch(input, {
       ...init, signal: AbortSignal.any([tickSignal, AbortSignal.timeout(4_000), ...(init?.signal ? [init.signal] : [])]),
     }));
-    const store = new CopyStore(admin as unknown as ConstructorParameters<typeof CopyStore>[0]);
+    const store = new CopyStore(admin as unknown as ConstructorParameters<typeof CopyStore>[0], env);
     // Expired artifacts must be purged even while the forge reader is disabled.
     await store.sweepExpiredSnapshots().catch(() => {
       console.warn("Expired app copy snapshot sweep unavailable.");

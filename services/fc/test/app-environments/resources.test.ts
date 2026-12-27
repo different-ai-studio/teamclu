@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { provisionAppPostgres } from "../../src/lib/provisioning/app-postgres.js";
+import { runAppQuery } from "../../src/lib/provisioning/app-data-db.js";
+import { CopyStore } from "../../src/lib/app-copy/store.js";
+import { finalizeDeploy } from "../../src/lib/provisioning/app-deploy.js";
+import { ORIGIN_CONFIG, installOriginEnv } from "../fixtures/apps-origin-auth/config.js";
 import { resourceTarget } from "../../src/lib/app-environments/resources.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 
@@ -63,12 +68,14 @@ test("a1_resources rejects missing, stale and conflicting ownership without fall
   }
 });
 
-test("a1_resources runtime and logs use the same fixed environment despite changed defaults", async () => {
+test("a1_resources runtime and logs use the same fixed environment despite changed defaults", async t => {
+  t.after(installOriginEnv());
   process.env.ALIYUN_ACCOUNT_ID = env.ALIYUN_ACCOUNT_ID;
   process.env.APPS_REGION = env.APPS_REGION;
   delete process.env.APPS_FC_ENDPOINT;
   for (const [mode, name] of [["legacy", originalName], ["app_code", row.app_code], ["environment_code", code]]) {
     const app = { ...row, function_naming_mode: mode, fc_function_name: name, team_id: "team-1", created_by_actor_id: "actor-app-1",
+      type: "data_app", fc_endpoint: "http://" + (mode === "legacy" ? "managed-badcafe0" : name) + ".origins.test",
       fc_status: "live", default_environment_id: deploymentId, default_work_environment_id: deploymentId,
       multi_environment_enabled_at: null };
     const state = { apps: [app], app_environments: [{ id: environmentId, app_id: appId }, { id: deploymentId, app_id: appId }],
@@ -94,6 +101,9 @@ test("a1_resources runtime and logs use the same fixed environment despite chang
       appLogDestination: { project: "project", logstore: "store" },
       appLogs: async ({ functionName }: any) => { seen.push(functionName); return { items: [] }; },
     });
+    const resolved = await repo.resolveAppDataTarget(appId, "admin");
+    assert.equal(resolved.target.resources.environmentId, environmentId);
+    assert.equal(resolved.target.appId, appId);
     assert.equal((await repo.getAppRuntimeInfo(appId)).currentDeployment.functionName, name);
     await repo.getAppLogs(appId);
     id = "replaced";
@@ -142,4 +152,98 @@ test("a1_resources mismatched pinned log destination prevents FC creation and up
       { code: "log_binding_conflict" });
   }
   assert.deepEqual(writes, []);
+});
+
+test("a1_resources provision and browse the same tenant, reject mismatched identity before connecting", async () => {
+  for (const app of [row, { ...row, function_naming_mode: "legacy" }, { ...row, function_naming_mode: "app_code" }]) {
+    const resources = await resourceTarget(target, null, db({ ...snapshot, app }), env);
+    const input = { appId, orgId, slug: app.slug, resources };
+    const queries: string[] = [];
+    const connect = (url: string) => {
+      queries.push(new URL(url).pathname);
+      return Object.assign(async () => [{ exists: 1 }], {
+        unsafe: async (sql: string) => { queries.push(sql); },
+        end: async () => {},
+      }) as any;
+    };
+    const adminUrl = "postgres://localhost/postgres";
+    const conn = await provisionAppPostgres(adminUrl, { ...input, password: "fixture" }, connect);
+    assert.equal(conn.schema, resources.schema);
+    assert.equal(new URL(conn.connectionString).username, resources.role);
+    assert.ok(queries.includes("/" + resources.database));
+    assert.ok(queries.includes("create schema if not exists " + resources.schema));
+    const before = queries.length;
+    for (const bad of [{ orgId: deploymentId }, { appId: deploymentId }, { resources: { ...resources, role: "other" } }]) {
+      await assert.rejects(provisionAppPostgres(adminUrl, { ...input, password: "fixture", ...bad }, connect));
+    }
+    assert.equal(queries.length, before);
+    await runAppQuery(input, { adminUrl, readOnly: true, connect: () => ({ begin: async (_opts, fn) =>
+      fn({ unsafe: async (sql: string) => { queries.push(sql); return []; } }) }) },
+    async (_tx, schema) => { assert.equal(schema, resources.schema); });
+    assert.ok(queries.includes("set local role " + resources.role));
+  }
+});
+
+test("a1_resources Copy source verifies account, role and original environment before capture", async () => {
+  const role = "env_" + environmentId.replaceAll("-", "");
+  const source = { appId, orgId, environmentId, functionNamingMode: "environment_code", slug: row.slug, infraProfile: null };
+  const existing = { ...binding, purpose: "role", resource_locator: "role:db/" + role, external_id: "db/" + role, is_exclusive: true };
+  const store = new CopyStore({
+    from() { throw Error(); },
+    async rpc(name, args) {
+      if (name === "app_copy_worker_source") return { data: source, error: null };
+      if (name === "app_copy_claim") return { data: { id: "job", target_naming_mode: "environment_code",
+        target_environment_id: environmentId }, error: null };
+      return db({ ...snapshot, bindings: [existing] }).rpc(name, args);
+    },
+  }, env);
+  const job = await store.claim(new Date(), new Date());
+  assert.equal(job?.targetNamingMode, "environment_code");
+  assert.equal(job?.targetEnvironmentId, environmentId);
+  assert.equal((await store.source(appId))?.resources?.role, role);
+  existing.is_exclusive = false;
+  await assert.rejects(store.source(appId), { code: "app_environment_unavailable" });
+  existing.is_exclusive = true;
+  existing.account_id = "456";
+  await assert.rejects(store.source(appId), { code: "app_environment_unavailable" });
+  existing.account_id = "123";
+  existing.external_id = "db/other";
+  existing.resource_locator = "role:db/other";
+  await assert.rejects(store.source(appId), { code: "app_environment_unavailable" });
+  source.environmentId = "";
+  await assert.rejects(store.source(appId), { code: "app_environment_unavailable" });
+});
+
+test("a1_resources data deployment carries the same target through migration and credential rotation", async () => {
+  const resources = await resourceTarget(target, deploymentId, db(snapshot), env);
+  const calls: string[] = [];
+  await finalizeDeploy({
+    appsAdminUrl: "postgres://host/postgres",
+    readOriginAuth: () => ORIGIN_CONFIG,
+    async runMigrations(_url, params) {
+      assert.equal(params.resources, resources);
+      calls.push("migration");
+      return { applied: [] };
+    },
+    async provisionDb(_url, params) {
+      assert.equal(params.resources, resources);
+      calls.push("provision");
+      return { ...resources, connectionString: "postgres://" + resources.role + "@host/" + resources.database };
+    },
+    fcOps: {
+      async ensureFunction(_name, args) {
+        assert.equal(new URL(args.env.DATABASE_URL).username, resources.role);
+        calls.push("function");
+      },
+      ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+      ensureCustomDomain: async (_fn, domain) => "http://" + domain,
+    },
+  }, {
+    appId, orgId, slug: row.slug, resources, appType: "data_app", functionNamingMode: "environment_code",
+    environmentCode: code, fcFunctionName: code, ossObjectName: resources.artifactKey!,
+    migrations: [{ name: "0001_init.sql", sql: "select 1" }],
+    declaration: { build: { kind: "python", output: "." },
+      start: { fcRuntime: "custom.debian12", command: ["python3"], args: ["app.py"], port: 8088 } },
+  });
+  assert.deepEqual(calls, ["migration", "provision", "function"]);
 });

@@ -2,7 +2,7 @@ import postgres from "postgres";
 import { createHash, randomBytes } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { provisionAppPostgres, withDatabaseName } from "./app-postgres.js";
-import { APP_MIGRATION_ADVISORY_NAMESPACE } from "./pg-name.js";
+import { APP_MIGRATION_ADVISORY_NAMESPACE, type PgResources } from "./pg-name.js";
 
 /**
  * Deploy-time database migrations for a data app.
@@ -395,6 +395,7 @@ export async function applyMigrations(
 }
 
 export interface RunAppMigrationsParams {
+  resources?: PgResources;
   orgId: string;
   appId: string;
   slug: string;
@@ -463,6 +464,7 @@ export async function runAppMigrations(
   const connect = deps.connect ?? defaultConnect;
   const provision = deps.provision ?? provisionAppPostgres;
   const conn = await provision(adminUrl, {
+    ...(params.resources ? { resources: params.resources } : {}),
     orgId: params.orgId,
     appId: params.appId,
     slug: params.slug,

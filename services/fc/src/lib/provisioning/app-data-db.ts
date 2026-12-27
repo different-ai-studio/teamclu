@@ -1,7 +1,7 @@
 import { workbenchPassword, type AppSqlWorkbenchConfig } from "./app-sql-reader-config.js";
 export { appSqlWorkbenchConfig } from "./app-sql-reader-config.js";
 import postgres from "postgres";
-import { appRoleName, appSchemaName, orgDatabaseName } from "./pg-name.js";
+import { checkedPgNames, type PgResources } from "./pg-name.js";
 import { withDatabaseName } from "./app-postgres.js";
 import { logPgNotice } from "./pg-notice.js";
 import { ApiError } from "../http-utils.js";
@@ -101,6 +101,7 @@ export function resetOrgPools(): void {
 
 export interface AppDataTarget {
   /** `public.orgs.id` — the database. Read from `apps.org_id` (see §3.1). */
+  resources?: PgResources;
   orgId: string;
   appId: string;
   /** `apps.slug`. Immutable after create (updateApp never writes it), which is
@@ -130,12 +131,10 @@ export async function runAppQuery<T>(
   opts: RunAppQueryOptions,
   fn: (tx: AppDataTx, schema: string) => Promise<T>,
 ): Promise<T> {
-  const schema = appSchemaName(target.slug, target.appId);
-  const role = appRoleName(target.appId);
+  const { database, schema, role } = checkedPgNames(target);
   assertSafe(schema);
   assertSafe(role);
 
-  const database = orgDatabaseName(target.orgId);
   const url = withDatabaseName(opts.adminUrl, database);
   const sql = (opts.connect ?? defaultConnect)(url);
   const timeout = Math.trunc(opts.statementTimeoutMs ?? APP_QUERY_TIMEOUT_MS);

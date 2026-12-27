@@ -2046,7 +2046,7 @@ export function makeAppsRepo(host: any) {
     ): Promise<{ target: AppDataTarget; infraProfile: string | null; callerUserId: string } | null> {
       const { data: app, error } = await supabase
         .from("apps")
-        .select("id, slug, org_id, type, fc_endpoint, infra_profile")
+        .select("id, slug, org_id, type, fc_endpoint, infra_profile, function_naming_mode")
         .eq("id", appId)
         .maybeSingle();
       if (error) throw error;
@@ -2059,7 +2059,7 @@ export function makeAppsRepo(host: any) {
       if (required === "admin" && permission.level !== "admin") {
         throw new ApiError(403, "forbidden", "editing this app's data requires admin access");
       }
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, required === "admin" ? "write" : "detail");
+      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, required === "admin" ? "write" : "detail");
 
       // Two distinct 409s, not one 404: the control panel shows a different
       // sentence for each, and "not found" would be a third, wrong story.
@@ -2076,8 +2076,9 @@ export function makeAppsRepo(host: any) {
         throw new ApiError(409, "app_org_unknown", "this app is not associated with an org database");
       }
 
+      const resources = await hydrateResources(app, target);
       return {
-        target: { orgId, appId: app.id, slug: app.slug },
+        target: { orgId, appId: app.id, slug: app.slug, ...(resources ? { resources } : {}) },
         infraProfile: app.infra_profile ?? null,
         callerUserId: permission.callerUserId,
       };

@@ -1,5 +1,5 @@
 begin;
-select plan(91);
+select plan(96);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -85,7 +85,11 @@ update amux.apps set deployed_type = 'data_app' where id = '00000000-0000-0000-0
 
 select is(amux.app_copy_worker_source('00000000-0000-0000-0064-000000000301')->'databaseExpected',
   'true'::jsonb, 'deployed data app must have a schema');
+-- Simulate a pre-migration reservation with both pins absent.
+alter table amux.app_copy_jobs disable trigger pin_copy_environment;
 create temp table copy_fixture as select * from pg_temp.enqueue();
+alter table amux.app_copy_jobs enable trigger pin_copy_environment;
+update amux.app_environment_creation set enabled=true;
 select is((pg_temp.enqueue()).id, (select id from copy_fixture), 'same key yields same reservation');
 select throws_ok($$ select pg_temp.enqueue('once', 'Different name') $$, '23505', 'app_copy_idempotency_conflict');
 select is((select count(*) from amux.apps where id in (select target_app_id from copy_fixture)), 0::bigint, 'reservation creates no application row');
@@ -150,6 +154,9 @@ select throws_ok($$ select amux.app_copy_publish((select id from copy_claim), (s
 update amux.app_copy_jobs set resources = resources || '{"schemaProvisioned":false}' where id in (select id from copy_claim);
 
 select is((amux.app_copy_publish((select id from copy_claim), (select lease_token from copy_claim))).status, 'succeeded', 'authorized verification atomically publishes');
+select ok((select function_naming_mode='app_code' and default_environment_id is null
+  from amux.apps where id=(select target_app_id from copy_fixture)), 'old reservation stays on app schema after enable');
+update amux.app_environment_creation set enabled=false;
 select is((select visibility from amux.apps where id = (select target_app_id from copy_fixture)), 'personal', 'published copy is private');
 select is((select created_by_user_id from amux.apps where id = (select target_app_id from copy_fixture)),
   '00000000-0000-0000-0064-000000000105'::uuid, 'target creator is the target organization identity');
@@ -196,7 +203,15 @@ select throws_ok($$ update amux.apps set copy_deployment_pending = true where id
   '42501', 'app_copy_flags_platform_only');
 reset role;
 
+select ok((select target_naming_mode='app_code' and target_environment_id is null from copy_revoked),
+  'gate off reserves app_code');
+update amux.app_environment_creation set enabled=true;
 create temp table copy_worker as select * from pg_temp.enqueue('worker', 'Worker');
+update amux.app_environment_creation set enabled=false;
+select ok((select target_naming_mode='environment_code' and target_environment_id is not null
+  and target_environment_id<>target_app_id from copy_worker), 'gate on reserves a separate environment before DDL');
+select throws_ok($$update amux.app_copy_jobs set target_environment_id=gen_random_uuid()
+  where id=(select id from copy_worker)$$,'23514',null,'environment pin immutable');
 create temp table worker_claim as select * from amux.app_copy_claim(clock_timestamp() + interval '1 minute');
 select is((select id from worker_claim), (select id from copy_worker), 'worker claim belongs to prepared job');
 select is((amux.app_copy_worker_checkpoint((select id from worker_claim), (select lease_token from worker_claim), 'snapshot_pinned',
@@ -230,7 +245,6 @@ select throws_ok($$ select amux.app_copy_worker_publish((select id from worker_c
 update amux.app_copy_snapshots set expires_at = clock_timestamp() + interval '1 minute'
   where job_id in (select id from worker_claim);
 -- a1_create: interrupt target publication after workspace allocation, then retry.
-update amux.app_environment_creation set enabled=true;
 create temp table original_generator as
   select pg_get_functiondef('amux.new_environment_code()'::regprocedure) as definition;
 create or replace function amux.new_environment_code() returns text language sql volatile
@@ -250,13 +264,15 @@ select is((select count(*) from amux.apps a join amux.app_environments e on e.ap
   where a.id=(select target_app_id from worker_claim) and a.function_naming_mode='environment_code'
   and a.default_environment_id=e.id and a.default_work_environment_id=e.id and a.multi_environment_enabled_at is null
   and e.branch is null and e.current_deployment_id is null and e.latest_attempt_id is null
-  and e.name='default' and e.id=amux.initial_app_environment(a.id)),1::bigint,'copy owns one clean default');
+  and e.id=(select target_environment_id from copy_worker) and e.name='default' and e.id=amux.initial_app_environment(a.id)),1::bigint,'copy owns one clean default');
 update amux.app_environment_creation set enabled=false;
 select ok((select copy_infra_pinned and copy_deployment_pending and infra_profile is null
   from amux.apps where id = (select target_app_id from worker_claim))
   and not exists(select 1 from amux.app_copy_snapshots where job_id = (select id from worker_claim)),
   'publication pins even a default profile, sets the deployment gate, and releases snapshot');
 
+select is(amux.app_copy_worker_source((select target_app_id from worker_claim))->>'environmentId',
+  (select target_environment_id::text from copy_worker),'a copied source resolves its reserved database');
 select is(amux.app_copy_worker_source((select target_app_id from worker_claim))->'databaseExpected',
   'true'::jsonb, 'copy with pinned infrastructure must have a schema before its first deploy');
 select is(amux.app_copy_pending_migration_names((select target_app_id from worker_claim),'00000000-0000-0000-0064-000000000105'),

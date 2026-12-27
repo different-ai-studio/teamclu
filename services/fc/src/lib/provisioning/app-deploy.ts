@@ -1,3 +1,4 @@
+import { checkedPgNames } from "./pg-name.js";
 import { checkedLogDestination } from "./app-logs.js";
 import type { ResourceTarget } from "../app-environments/resources.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
@@ -623,15 +624,21 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (!orgId) {
       throw new Error("data_app deploy requires the app's org (apps.org_id)");
     }
+    if ((input.functionNamingMode === "environment_code" && !input.resources) ||
+        (input.resources && (input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
+          (input.functionNamingMode === "environment_code" && input.resources.environmentCode !== input.environmentCode)))) {
+      throw new Error("missing database environment");
+    }
+    const databaseTarget = { orgId, appId: input.appId, slug: input.slug,
+      ...(input.resources ? { resources: input.resources } : {}) };
+    checkedPgNames(databaseTarget);
     const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
     // Provisioning below rotates that password, so it must come after.
     if (migrations.length > 0) {
       await (deps.runMigrations ?? runAppMigrations)(appsAdminUrl, {
-        orgId,
-        appId: input.appId,
-        slug: input.slug,
+        ...databaseTarget,
         migrations,
         gitCommitSha: input.gitCommitSha ?? null,
         workbenchReaderPassword,
@@ -644,9 +651,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     const password = (deps.genPassword ?? (() => randomBytes(18).toString("base64url")))();
     const provision = deps.provisionDb ?? provisionAppPostgres;
     const conn = await provision(appsAdminUrl, {
-      orgId,
-      appId: input.appId,
-      slug: input.slug,
+      ...databaseTarget,
       password,
       workbenchReaderPassword,
     });

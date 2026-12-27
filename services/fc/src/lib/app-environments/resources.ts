@@ -5,7 +5,7 @@ import { appsRegion } from "../app-platform/region.js";
 import { readFunctionNamingMode, resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
 import { OSS_BUCKET } from "../oss.js";
 import { appFilesPrefix, appStorageBucket } from "../provisioning/app-files.js";
-import { appRoleName, appSchemaName, orgDatabaseName, workbenchReaderRole } from "../provisioning/pg-name.js";
+import { pgNames } from "../provisioning/pg-name.js";
 import { environmentCode } from "./create.js";
 import { uuid } from "./inventory.js";
 import { environmentUnavailable, type Target } from "./resolve.js";
@@ -53,11 +53,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
     environmentCode: code, fcFunctionName: app.fc_function_name });
   check(/^[A-Za-z0-9_-]{1,128}$/.test(functionName));
 
-  const suffix = environmentId.replaceAll("-", "");
-  const database = orgDatabaseName(orgId);
-  const role = modern ? "env_" + suffix : appRoleName(appId);
-  const schema = modern ? role : appSchemaName(slug, appId);
-  const reader = modern ? "env_sql_" + suffix : workbenchReaderRole(appId);
+  const { database, schema, role, reader } = pgNames({ orgId, appId, slug }, modern ? environmentId : undefined);
   const instance = env.APPS_RDS_INSTANCE_ID;
   const artifactBucket = env.APPS_OSS_BUCKET?.trim() || OSS_BUCKET(env);
   const fileBucket = appStorageBucket(app, { bucket: artifactBucket });
@@ -80,7 +76,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
     check(!seen.has(key));
     seen.add(key);
     if (["database", "schema", "role"].includes(purpose)) {
-      check(instance && (!env.APPS_RDS_REGION || env.APPS_RDS_REGION === region));
+      check(b.is_exclusive && instance && (!env.APPS_RDS_REGION || env.APPS_RDS_REGION === region));
     }
     switch (purpose) {
       case "function":

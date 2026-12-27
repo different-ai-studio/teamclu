@@ -8,12 +8,12 @@ import {
   connectForProvisioning, ensureAppSchema, ensureOrgDatabaseExists, withDatabaseName,
 } from "../provisioning/app-postgres.js";
 import {
-  APP_MIGRATION_ADVISORY_NAMESPACE, appRoleName, appSchemaName, orgDatabaseName,
+  APP_MIGRATION_ADVISORY_NAMESPACE, checkedPgNames, type PgResources,
 } from "../provisioning/pg-name.js";
 import { ident, inspectSchema, literal, type SchemaObject } from "./postgres-catalog.js";
 import { unsupported, validateSchemaDdl } from "./postgres-ddl.js";
 
-export interface CopyDatabaseApp { appId: string; orgId: string; slug: string }
+export interface CopyDatabaseApp { resources?: PgResources; appId: string; orgId: string; slug: string }
 export interface SchemaSnapshot {
   objects: SchemaObject[];
   migrations: { name: string; checksum: string }[];
@@ -34,7 +34,7 @@ function invalidBaseline(): never {
 }
 function names(app: CopyDatabaseApp) {
   if (!UUID.test(app.orgId) || !UUID.test(app.appId) || !app.slug) ownership();
-  return { schema: appSchemaName(app.slug, app.appId), role: appRoleName(app.appId), database: orgDatabaseName(app.orgId) };
+  return checkedPgNames(app);
 }
 function marker(jobId: string) {
   if (!UUID.test(jobId)) ownership();
@@ -203,7 +203,7 @@ export async function restoreSchemaSnapshot(
       await tx`select set_config('createrole_self_grant', ${selfGrant}, true)`;
     }
     await ensureAppSchema(async ddl => { await tx.unsafe(ddl); }, {
-      appId:app.appId,slug:app.slug,baseUrl:url,password:"",preserveExistingPassword:true,
+      ...app,baseUrl:url,password:"",preserveExistingPassword:true,
     });
     await tx.unsafe(`comment on schema ${ident(schema)} is ${literal(tag)}`);
     await tx.unsafe(`comment on role ${ident(role)} is ${literal(tag)}`);

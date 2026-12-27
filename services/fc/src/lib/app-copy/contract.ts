@@ -43,6 +43,8 @@ export interface CopyJob extends CopyRequest {
   status: CopyStatus;
   stage: CopyStage;
   targetAppId: string;
+  targetNamingMode?: "environment_code" | "app_code" | null;
+  targetEnvironmentId?: string | null;
   targetWorkspaceId: string;
   targetOrgId: string;
   targetActorId: string;

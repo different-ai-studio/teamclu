@@ -1,6 +1,6 @@
 import { provisionWorkbenchReader } from "./app-sql-reader-provision.js";
 import postgres from "postgres";
-import { appSchemaName, appRoleName, orgDatabaseName } from "./pg-name.js";
+import { checkedPgNames, appSchemaName, appRoleName, orgDatabaseName, type PgResources } from "./pg-name.js";
 import { logPgNotice, withoutStatementContext } from "./pg-notice.js";
 
 const SAFE_IDENT = /^[a-z0-9_]+$/;
@@ -58,6 +58,7 @@ export function buildProvisionStatements({ schema, role, password, preserveExist
 export type SqlExecutor = (sql: string) => Promise<void>;
 
 export interface EnsureAppSchemaParams {
+  resources?: PgResources;
   appId: string;
   slug: string;
   password: string;
@@ -97,10 +98,12 @@ export function percentEncodeOptions(connectionString: string): string {
 
 export async function ensureAppSchema(
   exec: SqlExecutor,
-  { appId, slug, password, baseUrl, preserveExistingPassword }: EnsureAppSchemaParams,
+  { appId, slug, password, baseUrl, preserveExistingPassword, resources }: EnsureAppSchemaParams,
 ): Promise<AppConnection> {
-  const schema = appSchemaName(slug, appId);
-  const role = appRoleName(appId);
+  const { schema, role } = resources
+    ? checkedPgNames({ appId, slug, orgId: resources.orgId, resources })
+    : { schema: appSchemaName(slug, appId), role: appRoleName(appId) };
+  if (resources && new URL(baseUrl).pathname !== "/" + resources.database) throw new Error("database binding conflict");
   for (const stmt of buildProvisionStatements({ schema, role, password, preserveExistingPassword })) {
     await exec(stmt);
   }
@@ -158,6 +161,7 @@ export async function ensureOrgDatabaseExists(
 }
 
 export interface ProvisionAppPostgresParams {
+  resources?: PgResources;
   orgId: string;
   appId: string;
   slug: string;
@@ -179,6 +183,7 @@ export async function provisionAppPostgres(
   params: ProvisionAppPostgresParams,
   connect: (url: string) => ReturnType<typeof postgres> = connectForProvisioning,
 ): Promise<AppConnection> {
+  checkedPgNames(params);
   const database = await ensureOrgDatabaseExists(adminUrl, params.orgId, connect);
   const orgDbUrl = withDatabaseName(adminUrl, database);
   const sql = connect(orgDbUrl);
@@ -186,6 +191,7 @@ export async function provisionAppPostgres(
     const ensure = (db: ReturnType<typeof postgres> | postgres.TransactionSql) => ensureAppSchema(async statement => {
       await db.unsafe(statement).catch((err) => { throw withoutStatementContext(err); });
     }, {
+      resources: params.resources,
       appId: params.appId,
       slug: params.slug,
       password: params.password,

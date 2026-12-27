@@ -1,4 +1,5 @@
 import { ApiError } from "../http-utils.js";
+import { pgNames, type PgResources } from "../provisioning/pg-name.js";
 import { needsDatabase } from "../validation/app-type.js";
 import type { CopyGit, CopyJob, CopyResources, CopyStage, GitCopySource, GitCopyTarget } from "./contract.js";
 import * as postgres from "./postgres-snapshot.js";
@@ -7,6 +8,7 @@ import { CopyLeaseLost } from "./store.js";
 export interface CopySource extends GitCopySource {
   slug: string;
   databaseExpected: boolean;
+  resources?: PgResources;
   infraProfile: string | null;
 }
 
@@ -79,7 +81,14 @@ function gitTarget(job: CopyJob): GitCopyTarget {
 }
 
 function dbTarget(job: CopyJob) {
-  return { appId: job.targetAppId, orgId: job.targetOrgId, slug: job.targetSlug };
+  const app = { appId: job.targetAppId, orgId: job.targetOrgId, slug: job.targetSlug };
+  const { targetEnvironmentId: environmentId, targetNamingMode: mode } = job;
+  // Pre-expansion jobs have neither field. Never consult the current gate.
+  if ((mode == null || mode === "app_code") && environmentId == null) return app;
+  if (mode !== "environment_code" || !environmentId) {
+    throw new ApiError(409, "app_copy_invalid_checkpoint", "Invalid copy database pin.");
+  }
+  return { ...app, resources: { ...app, environmentId, functionNamingMode: mode, ...pgNames(app, environmentId) } };
 }
 
 async function artifact(deps: CopyRunnerDeps, job: CopyJob, lease: string) {
