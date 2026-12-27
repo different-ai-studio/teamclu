@@ -17,12 +17,13 @@ insert into receipt_test_attempts
  select 'b-key',pg_temp.stage_start('00000000-0000-0010-0000-000000000012','00000000-0000-0010-0000-000000000302','key-token'),
  '00000000-0000-0010-0000-000000000302','key-token';
 
-create function pg_temp.stage_finish(p_label text,p_role text default 'a',p_bad text default '')
+create function pg_temp.stage_finish(p_label text,p_role text default 'a',p_bad text default '',
+ p_user uuid default '00000000-0000-0010-0000-000000000202')
 returns jsonb language sql as $$
  select amux.app_api_stage_one_finalize_deploy(
   case when p_bad='environment' then '00000000-0000-0010-0000-000000000102'::uuid else '00000000-0000-0010-0000-000000000101' end,
   case when p_role='a' then '00000000-0000-0010-0000-000000000011'::uuid else '00000000-0000-0010-0000-000000000012' end,
-  '00000000-0000-0010-0000-000000000202', t.operation, t.token, 'receipt-'||p_role,
+  p_user, t.operation, t.token, 'receipt-'||p_role,
   case when p_bad='attempt' then gen_random_uuid() else t.attempt end,
   case when p_role='a' then 'sha256:'||repeat('a',64) else repeat('b',40) end,
   case when p_role='a' then (select jsonb_build_object('id',c.id,'revision',c.credential_revision,
