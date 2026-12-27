@@ -2,6 +2,8 @@
 
 [PR #2745](https://github.com/different-ai-studio/teamclu/pull/2745) 合入 dev 的提交为 `f316b03a2`，与测试提交 `b296afa5a` 的文件树一致。[杭州 dev 发布记录](https://github.com/different-ai-studio/teamclu/actions/runs/52097238754)。范围限杭州 dev，未部署香蕉或生产。
 
+**已正式结项。** 已接受网关配置最终一致性。撤权以配置回读和实际拒绝分别记录，不承诺立即阻断。
+
 ## 判定依据
 
 - [公网保留条件](../../services/supabase/migrations/20261227113000_app_api_published_namespace.sql) 同时覆盖历史发布、提供方登记和签名密钥。首次发布事务提交即保留整个 `/internal/api/v1/` 前缀，停用、撤权和退役不释放。既有发布者即使从未授权也会受影响。升级前 Ops MCP 要求重新登录，未取得全量历史发布和原有路径冲突清单，后续推广前需单独盘点。
