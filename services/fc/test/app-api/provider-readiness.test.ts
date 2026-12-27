@@ -182,3 +182,39 @@ test('out-of-scope candidates never contact Kong or FC', async () => {
   assert.deepEqual(h.challenges, []);
   assert.deepEqual(h.calls, []);
 });
+
+test('default scan processes the fifth candidate despite another provider failing', async () => {
+  const rows = Array.from({ length: 6 }, (_, index) => {
+    const id = appId.slice(0, -1) + index;
+    return { ...candidate, appId: id, keyId: id + '-v1', attemptId: null };
+  });
+  const seen: string[] = [];
+  let active = 0, peak = 0;
+  const run = createProviderReadiness({ environmentId, defaultAccess: true }, async (name, args) => {
+    if (name === 'app_api_default_readiness_candidates') {
+      assert.deepEqual(args, { p_environment_id: environmentId });
+      return rows;
+    }
+    assert.equal(name, 'app_api_confirm_provider_ready');
+    seen.push(String(args.p_app_id));
+    if (args.p_app_id === rows[0].appId) throw Error();
+    return true;
+  }, async () => {
+    peak = Math.max(++active, peak);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    return new Response(null, { status: 503 });
+  });
+  await assert.rejects(run());
+  assert.deepEqual(seen.sort(), rows.map(r => r.appId));
+  assert.equal(peak, 4);
+});
+
+test('default readiness never replaces a conflicting environment with the deployment binding', async () => {
+  let sent = false;
+  const run = createProviderReadiness({ environmentId, defaultAccess: true },
+    async () => [{ ...candidate, environmentId: teamId }],
+    async () => { sent = true; return new Response(null, { status: 503 }); });
+  await assert.rejects(run());
+  assert.equal(sent, false);
+});

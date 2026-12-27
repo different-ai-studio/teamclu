@@ -77,3 +77,13 @@ test('direct routes bind the FC origin plugin in the receipt and ignore out-of-s
   assert.deepEqual(spec.plugins.find(p => p.name === 'teamclu-fc-origin')?.config, {});
   assert.ok(!JSON.stringify(spec).includes(password));
 });
+
+test('default snapshot rejects a cross-team grant before opening any mixed credential', () => {
+  const outsider = uuid(99);
+  const scope = { registry: new Map([[target, { teamId, callerAppIds: [caller, outsider] }]]) };
+  const rows = {
+    routes: [{ ...routeRow, callerAppIds: [caller, outsider] }],
+    callers: [callerRow, { ...callerRow, appId: outsider, teamId: uuid(90), ciphertext: 'invalid' }],
+  };
+  assert.throws(() => buildKongSnapshot(environmentId, 1, rows, inventory, {}, scope), /registry scope/i);
+});

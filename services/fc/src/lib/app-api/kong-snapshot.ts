@@ -48,7 +48,7 @@ export function readKongInventory(env: NodeJS.ProcessEnv, environmentId: string)
 
 export function buildKongSnapshot(
   environmentId: string, generation: number, input: unknown, inventory: Inventory, env: NodeJS.ProcessEnv,
-  appAllowlist: ReadonlySet<string>,
+  scope: ReadonlySet<string> | { registry: ReadonlyMap<string, { teamId: string; callerAppIds: string[] }> },
 ) {
   const rows = input as SnapshotRows;
   if (!rows || !Array.isArray(rows.routes) || rows.routes.length > 1000 ||
@@ -56,6 +56,23 @@ export function buildKongSnapshot(
 
   const sourceCallers = new Map(rows.callers.map(caller => [caller.appId, caller]));
   if (sourceCallers.size !== rows.callers.length) throw Error('Duplicate Kong caller');
+  if ('registry' in scope) {
+    // Check the whole generation before decrypting even one credential.
+    const referenced = new Set<string>();
+    for (const route of rows.routes) {
+      const target = scope.registry.get(route.targetAppId);
+      if (!target || target.teamId !== route.teamId || !Array.isArray(route.callerAppIds)) throw Error('Invalid registry scope');
+      const callers = new Set(target.callerAppIds);
+      for (const id of route.callerAppIds) {
+        const caller = sourceCallers.get(id);
+        if (!callers.has(id) || caller?.teamId !== target.teamId || caller.environmentId !== environmentId) {
+          throw Error('Invalid registry scope');
+        }
+        referenced.add(id);
+      }
+    }
+    if (referenced.size !== sourceCallers.size) throw Error('Unexpected registry caller');
+  }
   const verifiedCallers = new Map<string, ApprovedCaller | null>();
   const callers = new Map<string, ApprovedCaller>();
   const keys = new Map<string, PublicKeyMetadata>();
@@ -111,7 +128,7 @@ export function buildKongSnapshot(
     if (!Array.isArray(callerAppIds) || callerAppIds.length > 100) throw Error('Invalid Kong grants');
     const approvedCallers = callerAppIds.flatMap(appId => {
       // Verify scope before opening any ciphertext.
-      if (!appAllowlist.has(appId)) return [];
+      if (!('registry' in scope) && !scope.has(appId)) return [];
       if (sourceCallers.get(appId)?.teamId !== teamId) return [];
       const caller = verifyCaller(appId);
       return caller ? [caller] : [];

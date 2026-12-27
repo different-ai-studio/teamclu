@@ -237,3 +237,53 @@ test('registry proof binds exact attempt, rechecks fence before upload and never
   await assert.rejects(createOriginRefresh(deps,binding,async()=>{throw Error('expired');})([key]));
   assert.deepEqual(events,['current',deployment.attemptId]);
 });
+
+test('list-free dev runtime schedules registry renewals and no readiness or refresh during shutdown', async t => {
+  mockDatabase(t);
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const name = new URL(input).pathname.split('/').at(-1)!;
+    calls.push(name);
+    return Response.json(name === 'app_api_default_shutdown' ? true : []);
+  });
+  for (const disabled of [false, true]) {
+    const stop = startDirectKongRuntime({
+      APP_API_DIRECT_KONG_ENABLED: 'true', APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
+      APP_API_DIRECT_KONG_ADMIN_ORIGIN: admin, APP_API_STAGE_ONE_ENABLED: disabled ? 'false' : undefined,
+    });
+    assert.ok(stop);
+    await new Promise(resolve => setImmediate(resolve));
+    await stop();
+    assert.deepEqual(calls.splice(0).sort(), (disabled
+      ? ['app_api_default_shutdown', 'app_api_stage_one_publisher_direct_claim']
+      : ['app_api_default_readiness_candidates', 'app_api_registry', 'app_api_stage_one_publisher_direct_claim']).sort());
+  }
+});
+
+test('renewal uses earliest deadlines and completes two full batches within a 60s TTL', async () => {
+  const { createRegistryRenewal } = await import('../../src/lib/app-api/direct-kong-runtime.js');
+  let now = 0;
+  const targets = Array.from({ length: 8 }, (_, i) => ({ targetAppId: String(i), attemptId: String(i) }));
+  const issued = new Map<string, number>();
+  const order: string[] = [];
+  const renew = createRegistryRenewal(() => now);
+  async function cycle(rows: typeof targets) {
+    await renew(rows, async target => {
+      order.push(target.targetAppId);
+      if (order.length % 4 === 1) now += 12000;
+      const previous = issued.get(target.targetAppId);
+      if (previous !== undefined) assert.ok(now - previous < 60000);
+      issued.set(target.targetAppId, now);
+      return now;
+    });
+  }
+  await cycle(targets);
+  assert.equal(issued.size, 8);
+  now += 7000;
+  await cycle([...targets].reverse());
+  assert.equal(order.length, 8);
+  now += 7000;
+  await cycle([...targets].reverse());
+  assert.deepEqual(order.slice(8, 12).sort(), ['0','1','2','3']);
+  assert.equal(order.length, 16);
+});

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createHash } from "node:crypto";
 import { test } from "node:test";
+import { DEV_KONG_ADMIN_ORIGIN } from "../../src/lib/app-api/direct-kong-admin.js";
 import { createApp } from "../../src/app.js";
 import { makeFcOps } from "../../src/lib/app-platform/aliyun/fc.js";
 import { finalizeDeploy, startDeploy } from "../../src/lib/provisioning/app-deploy.js";
@@ -22,7 +23,7 @@ const declaration = { build: { kind: "node", output: ".output" }, start: {
 } };
 
 const modes = [
-  "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
+  "default", "default-off", "default-unbound", "default-empty", "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
   "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
   "missing-upload", "previous-upload", "flag-changed", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
   "zip-null-status", "deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-failure-cleanup", "deadline-unenrolled", "deadline-off",
@@ -33,10 +34,13 @@ for (const mode of modes) {
     t.after(restoreOrigin);
     const allowedAtStart = ["registry", "qa-allowed", "qa-narrowed"].includes(mode);
     const excludedAtStart = ["qa-blocked", "qa-empty", "qa-expanded"].includes(mode);
+    const automatic = mode.startsWith("default");
     const settings = {
-      APP_API_KONG_MODE: mode === "registry" ? "registry" : "static",
-      APP_API_KONG_TEAM_ALLOWLIST: teamId,
-      APP_API_STAGE_ONE_ENABLED: ["off", "deadline-off"].includes(mode) ? "false" : "true",
+      APP_API_DIRECT_KONG_ENABLED: automatic && mode !== "default-unbound" ? "true" : undefined,
+      APP_API_DIRECT_KONG_ADMIN_ORIGIN: automatic ? DEV_KONG_ADMIN_ORIGIN : undefined,
+      APP_API_KONG_MODE: automatic ? "registry" : mode === "registry" ? "registry" : "static",
+      APP_API_KONG_TEAM_ALLOWLIST: automatic ? undefined : teamId,
+      APP_API_STAGE_ONE_ENABLED: ["default-off", "off", "deadline-off"].includes(mode) ? "false" : "true",
       APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
       APP_API_STAGE_ONE_PUBLISHER_ENABLED: "false",
       APP_API_STAGE_ONE_APP_ALLOWLIST: allowedAtStart ? appId
@@ -141,15 +145,19 @@ for (const mode of modes) {
     };
     db.rpc = async (name, args) => {
       readerCalls.push(name);
+      if (automatic && name === "app_api_default_allowed") {
+        assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId });
+        return { data: mode === "default", error: null };
+      }
       if (name === "app_api_registry_allowed") {
         assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId, p_team_allowlist: [teamId] });
         return { data: true, error: null };
       }
-      if (name === (mode === "registry" ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment")) {
+      if (name === (automatic ? "app_api_default_deploy_enrollment" : mode === "registry" ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment")) {
         assert.deepEqual(args, { p_environment_id: environmentId, p_app_id: appId, ...(mode === "registry" ? { p_team_allowlist: [teamId] } : {}) });
         return { data: {
-          caller: ["unenrolled", "deadline-unenrolled"].includes(mode) ? null : { id: callerId, username: `app-${callerId}`, revision: 1, ciphertext, secretKind },
-          signingKey: ["caller-only", "surplus-key", "unenrolled", "deadline-unenrolled"].includes(mode) ? null : { teamId, keyId: `${appId}-v1`, revision: 1, publicKeyPem },
+          caller: ["default-empty", "unenrolled", "deadline-unenrolled"].includes(mode) ? null : { id: callerId, username: `app-${callerId}`, revision: 1, ciphertext, secretKind },
+          signingKey: ["caller-only", "surplus-key", "default-empty", "unenrolled", "deadline-unenrolled"].includes(mode) ? null : { teamId, keyId: `${appId}-v1`, revision: 1, publicKeyPem },
         }, error: null };
       }
       if (name === "app_api_stage_one_finalize_deploy") {
@@ -202,7 +210,7 @@ for (const mode of modes) {
       await db.from("apps").update({ fc_status: "deploy_error", deploy_token: null }).eq("id", app.id);
     }
     const { preflight, started } = await reserve();
-    const expectedKey = ["off", "deadline-off"].includes(mode) || excludedAtStart ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
+    const expectedKey = ["default-off", "default-unbound", "default-empty", "off", "deadline-off"].includes(mode) || excludedAtStart ? `apps/${appId}/code.zip` : `apps/${appId}/deploys/${preflight.attemptId}/code.zip`;
     assert.equal(started.ossObjectName, expectedKey);
     if (previous) {
       const oldKey = uploadUrls.get(previous.started.presignedPut!)!;
@@ -224,13 +232,13 @@ for (const mode of modes) {
     }
     const { data: beforeFinalize } = await db.from("apps").select("deploy_started_at").eq("id", appId).single();
     const finish = () => repo.finalizeDeploy(app.id, { ...source, deployToken: preflight.token });
-    if (["verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty", "zip-null-status"].includes(mode)) {
+    if (["default", "default-off", "default-unbound", "default-empty", "verified", "caller-only", "off", "unenrolled", "flag-changed", "loss-after-commit", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-empty", "zip-null-status"].includes(mode)) {
       const live = await finish();
       assert.equal(live.fcStatus, "live");
       assert.equal(live.gitCommitSha, mode === "off" ? gitCommitSha : null);
       assert.equal(body.code.ossObjectName, expectedKey);
       assert.equal(JSON.stringify(live).includes(secret), false);
-      if (["verified", "caller-only", "loss-after-commit", "registry", "qa-allowed", "zip-null-status"].includes(mode)) {
+      if (["default", "verified", "caller-only", "loss-after-commit", "registry", "qa-allowed", "zip-null-status"].includes(mode)) {
         assert.ok(readyBeforeOrigin);
         assert.equal(readbacks, 2);
         assert.equal(body.environmentVariables.TEAMCLU_INTERNAL_API_USERNAME, `app-${callerId}`);
@@ -352,9 +360,10 @@ for (const mode of modes) {
       assert.equal(JSON.stringify(state).includes(secret), false);
     }
     assert.equal(writes, ["qa-expanded", "deadline-preclaim", "missing-upload", "previous-upload"].includes(mode) ? 0 : 1);
+    if (automatic) assert.equal(readerCalls.includes("app_api_default_allowed"), mode !== "default-off" && mode !== "default-unbound");
     if (mode === "registry") assert.ok(readerCalls.includes("app_api_registry_allowed"));
-    assert.equal(readerCalls.includes(mode === "registry" ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment"),
-      !["off", "deadline-off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty", "deadline-preclaim"].includes(mode));
+    assert.equal(readerCalls.includes(automatic ? "app_api_default_deploy_enrollment" : mode === "registry" ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment"),
+      !["default-off", "default-unbound", "off", "deadline-off", "flag-changed", "qa-blocked", "qa-narrowed", "qa-empty", "deadline-preclaim"].includes(mode));
   });
 }
 

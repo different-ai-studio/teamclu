@@ -6,13 +6,11 @@ The Kong Controller runs in the Cloud API process. No service feed or separate w
 
 ## Direct Kong administration (Hangzhou dev only)
 
-Enable `APP_API_DIRECT_KONG_ENABLED=true` only with management enabled, the
-two QA Apps allowlisted, the configured environment and B inventory.
-Use `APP_API_DIRECT_KONG_INVENTORY` for the JSON map of target App UUID to
-`{gatewayHost, upstreamOrigin}`. During rollout the controller also accepts
-the former `APP_API_STAGE_ONE_PUBLISHER_INVENTORY`. If both are set, their
-values must match exactly. Restore the former inventory name before reverting
-to an older image. Leave the obsolete handoff port and Publisher switch unset.
+Bind `APP_API_GATEWAY_ENVIRONMENT_ID` and the private Admin origin. Use
+`APP_API_DIRECT_KONG_ENABLED=true` with `APP_API_KONG_MODE=registry`.
+Remove both allowlists and the static inventory. Legacy deployments using
+explicit lists or static inventory must migrate as a unit. Never convert an
+incomplete scoped configuration into a global rollout.
 The controller rejects a legacy switch value other than `false`.
 `APP_API_DIRECT_KONG_ADMIN_ORIGIN` is pinned to the private HTTP service in
 `direct-kong-admin.ts`. Use only an internal ClusterIP on port 8001.
@@ -39,21 +37,18 @@ The FC origin token expires independently and is never part of a snapshot.
 
 ## Authorization list management
 
-Management defaults to off. Set `APP_API_STAGE_ONE_ENABLED=true` and bind
-requests to the trusted `APP_API_GATEWAY_ENVIRONMENT_ID`. Existing database
-lifecycle triggers remain active even when the management API is off.
+With a trusted environment binding and no lists, management defaults to
+enabled. No enrollment request is required. The provider administrator
+saves the desired callers. Each App owner confirms their own deployment
+when its credentials change. Until confirmed, check `preparationState` and
+`effectiveCallerAppIds` rather than inferring access from the PUT receipt.
+Old list-scoped routes remain only for compatibility during rollout.
 
-Set `APP_API_STAGE_ONE_APP_ALLOWLIST` to a comma-separated list of canonical
-lowercase App UUIDs to limit QA to named Apps. An unset list preserves the
-environment-wide behavior. An empty list allows zero Apps. Malformed values
-and duplicates fail configuration validation.
-
-For scoped QA, the target and every submitted caller must appear on the
-list. Existing routes with out-of-scope Apps are omitted from the list
-response. SQL continues to enforce current App admin access and same-team
-constraints. Only listed Apps use Stage 1 archive reservations or enrollment
-during deployment. Finalize keeps the archive key stored by an attempt even
-if its App is removed from the list while the build runs.
+To disable, set `APP_API_STAGE_ONE_ENABLED=false` **with direct control and
+the environment binding still configured**. This invalidates enabled route
+intents. Keep reconciling until zero effective grants, verified proxy denial,
+no outstanding writes and expiry of the last origin token. Do not stop the
+controller as a substitute for withdrawal. Re-enabling requires a new grant.
 
 - `GET /v1/apps/{appId}/internal-api/routes?environmentId=...`
 - `PUT /v1/apps/{appId}/internal-api/routes/{routeId}` with `Idempotency-Key`
@@ -114,7 +109,7 @@ through these endpoints.
 ## Publication contract
 
 `kong-snapshot.ts` filters credentials and target origins against the trusted
-inventory and App allowlist. `kong-route-spec.ts` compiles exact host, method
+generation-bound registry or legacy static inventory. `kong-route-spec.ts` compiles exact host, method
 and literal internal path matches. HEAD and OPTIONS require explicit grants.
 Each upstream uses HTTPS with certificate validation. Kong authenticates the
 persisted Basic username and uses the caller App UUID as the Consumer identity.
@@ -143,8 +138,10 @@ Only public PEM/JWK metadata belongs in control-plane rows/business responses.
 
 ## Stage 1B registry mode
 
-The two-App inventory above is the static fallback. In Hangzhou dev,
-`APP_API_KONG_MODE=registry` requires both explicit team and App allowlists.
+The dev renewal budget admits eight simultaneous provider targets, with
+four concurrent renewals and a 60-second origin token lifetime. Deployment
+readiness and Secret capacity are checked separately. Do not raise this
+budget without validating scheduling and shared dictionary headroom.
 The controller reads generation-bound deployment metadata and reconciles
 changed routes only. A dedicated credential writer can append provider keys
 but cannot publish routes. See the [runbook](../../../../../docs/operations/app-api-stage-1b.md)

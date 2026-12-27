@@ -1,15 +1,15 @@
-import type { EnrollmentAction, EnrollmentCommand, EnrollmentView } from './app-api/enrollment-types.js';
+import type { EnrollmentAction, EnrollmentCommand, EnrollmentView, RegistryScope } from './app-api/enrollment-types.js';
 import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
 
 /** Human management of desired grants; service-only transactional RPCs enforce authority. */
 export interface StageOneManagementRepository {
   enrollAppRole(command: EnrollmentCommand): Promise<EnrollmentView>;
-  getEnrollment(appId: string, environmentId: string, teamAllowlist: readonly string[]): Promise<EnrollmentView>;
+  getEnrollment(appId: string, environmentId: string, scope: RegistryScope): Promise<EnrollmentView>;
   applyEnrollmentAction(command: EnrollmentAction): Promise<EnrollmentView>;
-  listStageOneRoutes(targetAppId: string, environmentId: string, teamAllowlist?: readonly string[]): Promise<StageOneRouteView[]>;
+  listStageOneRoutes(targetAppId: string, environmentId: string, scope?: RegistryScope): Promise<StageOneRouteView[]>;
   putStageOneRoute(targetAppId: string, routeId: string, input: StageOneRouteInput,
     expectedVersion: number, idempotencyKey: string, environmentId: string,
-    appAllowlist?: readonly string[], teamAllowlist?: readonly string[]): Promise<StageOnePutReceipt>;
+    appAllowlist?: readonly string[], scope?: RegistryScope): Promise<StageOnePutReceipt>;
 }
 
 import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";
