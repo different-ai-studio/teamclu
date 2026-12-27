@@ -1275,3 +1275,37 @@ test("a1_entry the gateway signs only the environment origin and strips its cred
   await verifyOriginHeader(sent, upstream);
   assert.equal(response.headers.has("x-teamclu-origin-authorization"), false);
 });
+test('first publication protects every public alias without a provider enrollment or a cached decision', async t => {
+  const {client} = codeHostClient([{...CODE_ROW,auth_mode:'none',auth_scope:'all'}]);
+  const service = createApp(deps(makeVanityLookup({ getServiceRoleClient: () => client })));
+  let reserved: boolean | null = false;
+  const checks: unknown[] = [];
+  const upstream: string[] = [];
+  t.mock.method(globalThis,'fetch',async (request: Parameters<typeof fetch>[0],init?: RequestInit) => {
+    const url = new URL(request instanceof Request ? request.url : String(request));
+    if (url.hostname === 'db.invalid' && url.pathname.endsWith('/rpc/app_api_internal_namespace_reserved')) {
+      checks.push(JSON.parse(String(init?.body)));
+      return Response.json(reserved);
+    }
+    upstream.push(url.href);
+    return new Response('legacy');
+  });
+  await withOriginEnv(async () => {
+    __resetVanityCache();
+    try {
+      const hosts = [`a-k7m2q9vx4n8p.${DOMAIN}`,`shop-18e4ecad.${DOMAIN}`, 'shop.example.org'];
+      const read = (host: string, path='/internal/api/v1/items') => service.request(
+        'https://'+host+path,{headers:{host,'x-forwarded-proto':'https'}});
+      assert.equal((await read(hosts[0])).status,200);
+      reserved=true;
+      for (const host of hosts) assert.equal((await read(host)).status,404);
+      reserved=null;
+      assert.equal((await read(hosts[2])).status,503);
+      assert.equal((await read(hosts[2],'/ordinary')).status,200);
+      assert.deepEqual(checks,Array(5).fill({p_app_id:APP_ID}));
+      assert.deepEqual(upstream,['https://right.example/internal/api/v1/items','https://right.example/ordinary']);
+    } finally {
+      __resetVanityCache();
+    }
+  },{SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test-fixture'});
+});

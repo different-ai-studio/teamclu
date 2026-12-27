@@ -1,6 +1,8 @@
 import React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import en from '@/locales/en.json'
+import zh from '@/locales/zh-CN.json'
 import { AppInternalApiTab } from '../AppInternalApiTab'
 
 const api = vi.hoisted(() => ({
@@ -96,6 +98,7 @@ describe('internal API workspace', () => {
     fireEvent.change(screen.getByLabelText('internalApi.content'), { target: { value: 'doc' } })
     fireEvent.click(await button('draft'))
     expect(await screen.findByText(/affected/)).toBeInTheDocument()
+    expect(screen.getByText('internalApi.namespaceNotice')).toBeInTheDocument()
     expect(await button('publish')).toBeDisabled()
     expect(api.publish).not.toHaveBeenCalled()
   })
@@ -125,13 +128,19 @@ describe('internal API workspace', () => {
     expect(api.review).toHaveBeenCalledWith('team', 'suggestion', 'approve', 'digest')
   })
 
-  it('does not expose provider controls for a read-only app', async () => {
-    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
-    fireEvent.click(await screen.findByText(operation.summary))
-    await screen.findByText('internalApi.schemas')
-    expect(api.preview).not.toHaveBeenCalled()
-    expect(screen.queryByText('internalApi.documents')).toBeNull()
-  })
+  it.each(['provider', 'caller'])(
+    'keeps diagnostics and controls private for a read-only %s',
+    async (appId) => {
+      getApp.mockResolvedValue({ id: appId, teamId: 'team', canManageDeployment: false })
+      render(<AppInternalApiTab teamId="team" userId="human" appId={appId} />)
+      fireEvent.click(await screen.findByText(operation.summary))
+      await screen.findByText('internalApi.schemas')
+      expect(api.preview).not.toHaveBeenCalled()
+      expect(api.diagnose).not.toHaveBeenCalled()
+      expect(api.access).not.toHaveBeenCalled()
+      expect(screen.queryByText('internalApi.documents')).toBeNull()
+    },
+  )
   it('requires binding before granting on an existing disabled route', async () => {
     getApp.mockResolvedValue({ id: 'provider', teamId: 'team', canManageDeployment: true })
     api.preview.mockResolvedValue({
@@ -161,7 +170,72 @@ describe('internal API workspace', () => {
     expect(await screen.findByText('internalApi.withdrawal_pending')).toBeInTheDocument()
     expect(screen.getByText('internalApi.notTested')).toBeInTheDocument()
     expect(screen.getByText('internalApi.guard')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.publication').nextElementSibling).toHaveTextContent(
+      'internalApi.unknown',
+    )
+    expect(screen.queryByText('internalApi.notApplied')).toBeNull()
+    expect(screen.queryByText('internalApi.observedAt')).toBeNull()
     expect(api.diagnose).toHaveBeenCalledWith('caller', 'op')
+  })
+
+  it.each([
+    ['pending', 'unverified', null],
+    ['retrying', 'risk_accepted', null],
+    ['confirmed', 'probe_passed', '2026-12-29T15:22:14Z'],
+    ['failed', null, null],
+    ['unknown', null, null],
+  ] as const)(
+    'separates %s publication evidence from guard and business tests',
+    async (publicationState, guardStatus, observedAt) => {
+      getApp.mockResolvedValue({ id: 'caller', teamId: 'team', canManageDeployment: true })
+      api.access.mockResolvedValue({ granted: true, state: 'active' })
+      const confirmed = publicationState === 'confirmed'
+      api.diagnose.mockResolvedValue({
+        desired: true,
+        effective: confirmed ? true : null,
+        reason: confirmed ? 'gateway_confirmed' : 'acl_pending',
+        publicationState,
+        guardStatus,
+        observedAt,
+      })
+      render(<AppInternalApiTab teamId="team" userId="human" appId="caller" />)
+      fireEvent.click(await screen.findByText(operation.summary))
+      const publication = await screen.findByText('internalApi.publication')
+      expect(publication.nextElementSibling).toHaveTextContent('internalApi.' + publicationState)
+      expect(screen.getByText('internalApi.deploymentGuard').nextElementSibling).toHaveTextContent(
+        'internalApi.' + (guardStatus ?? 'unknown'),
+      )
+      expect(screen.getByText('internalApi.probe').nextElementSibling).toHaveTextContent(
+        'internalApi.notTested',
+      )
+      if (observedAt) {
+        expect(
+          screen.getByText('internalApi.observedAt').nextElementSibling?.querySelector('time'),
+        ).toHaveAttribute('datetime', observedAt)
+      } else expect(screen.queryByText('internalApi.observedAt')).toBeNull()
+      for (const locale of [en, zh]) {
+        expect(locale.internalApi).toHaveProperty(publicationState)
+        expect(locale.internalApi).toHaveProperty(guardStatus ?? 'unknown')
+      }
+    },
+  )
+
+  it('keeps a confirmed revocation distinct from a grant without inventing an ACK time', async () => {
+    getApp.mockResolvedValue({ id: 'caller', teamId: 'team', canManageDeployment: true })
+    api.access.mockResolvedValue({ granted: false, state: 'active' })
+    api.diagnose.mockResolvedValue({
+      desired: false,
+      effective: false,
+      reason: 'no_match',
+      publicationState: 'confirmed',
+      observedAt: null,
+    })
+    render(<AppInternalApiTab teamId="team" userId="human" appId="caller" />)
+    fireEvent.click(await screen.findByText(operation.summary))
+    expect(await screen.findByText('internalApi.confirmed')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.notApplied')).toBeInTheDocument()
+    expect(screen.queryByText('internalApi.applied')).toBeNull()
+    expect(screen.queryByText('internalApi.observedAt')).toBeNull()
   })
 
   it('only approves the selected operation IDs and keeps the preview token', async () => {
@@ -265,6 +339,7 @@ describe('internal API workspace', () => {
         preview: { ...proposal.preview, documentOperations, operations: [] },
       })
       const approve = await inspect()
+      expect(screen.getByText('internalApi.namespaceNotice')).toBeInTheDocument()
       fireEvent.click(screen.getByRole('checkbox'))
       if (documentOperations?.[0] === operation) {
         expect(approve).toBeEnabled()

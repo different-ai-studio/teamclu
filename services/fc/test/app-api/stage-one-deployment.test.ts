@@ -25,7 +25,7 @@ const declaration = { build: { kind: "node", output: ".output" }, start: {
 const modes = [
   "default", "default-off", "default-unbound", "default-empty", "verified", "caller-only", "off", "unenrolled", "wrong-password", "wrong-key", "surplus-key", "failed",
   "timeout", "late-timeout", "read-unavailable", "missing-status", "wrong-revision", "stale-marker", "wrong-archive",
-  "missing-upload", "previous-upload", "flag-changed", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
+  "admin-revoked", "receipt-conflict", "missing-upload", "previous-upload", "flag-changed", "registry", "qa-allowed", "qa-blocked", "qa-narrowed", "qa-expanded", "qa-empty", "loss-before-commit", "loss-after-commit", "loss-wrong-receipt",
   "zip-null-status", "deadline-preclaim", "deadline-provider", "deadline-origin", "deadline-receipt", "deadline-failure-cleanup", "deadline-unenrolled", "deadline-off",
 ] as const;
 for (const mode of modes) {
@@ -161,6 +161,8 @@ for (const mode of modes) {
         }, error: null };
       }
       if (name === "app_api_stage_one_finalize_deploy") {
+        if (mode === "receipt-conflict") return {data:null,error:{code:'PT409'}};
+        if (mode === "admin-revoked") return {data:null,error:{code:'PT403'}};
         committed = args;
         if (mode === "deadline-receipt") {
           enteredHold();
@@ -333,6 +335,13 @@ for (const mode of modes) {
         assert.equal((await pending).fcStatus, "live");
       }
       assert.equal(committed, undefined);
+    } else if (mode === "admin-revoked" || mode === "receipt-conflict") {
+      const denied = mode === "admin-revoked";
+      await assert.rejects(finish, (e: any) => e.code === (denied ? 'app_admin_required' : 'stage_one_deploy_receipt_conflict') &&
+        e.statusCode === (denied ? 403 : 409) && /verify.*deployment/i.test(e.message));
+      assert.equal(committed, undefined);
+      const {data:state} = await db.from("apps").select("*").eq("id", appId).single();
+      assert.equal(state.fc_status,'deploy_error');
     } else if (mode === "qa-expanded") {
       await assert.rejects(finish, { code: "stage_one_deploy_archive_conflict" });
       assert.equal(committed, undefined);

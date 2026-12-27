@@ -75,6 +75,65 @@ select ok(pg_temp.confirm(null,'unverified'),'projection');
 select is(pg_temp.status()->>'preparationState','waiting_deploy','no automatic deployment');
 \i fixtures/app_api_deploy.sql
 select is(pg_temp.status()->>'preparationState','verifying','roles survive deployment');
+select pg_temp.catalog('draft',pg_temp.draft(0,'diagnose')) d \gset
+select pg_temp.catalog('publish',pg_temp.publish(:'d'));
+select id op from amux.app_api_operations where app_id=:'b' and path='/internal/api/v1/items' \gset
+create temp view diagnosis as select amux.app_api_diagnose(:'admin',:'a',:'op',:'env') as evidence;
+-- Synthetic reconstruction of the observed generation pairs. The historical
+-- sample did not identify which job or readiness check caused the failure.
+savepoint sequence_replay;
+update amux.app_api_environments set generation=159 where id=:'env';
+select pg_temp.grant_route(1,'replay',array[:'a'::uuid]);
+create function pg_temp.publish_snapshot(routes jsonb) returns bigint language plpgsql as $$
+declare j amux.app_api_jobs;
+begin
+ select * into strict j from amux.app_api_stage_one_publisher_direct_claim('00000000-0000-0010-0000-000000000101',60);
+ perform amux.app_api_stage_one_publisher_snapshot(j.environment_id,j.id,j.generation,j.lease_token);
+ perform amux.app_api_stage_one_publisher_prepare(j.environment_id,j.id,j.generation,j.lease_token,repeat('a',64));
+ if not amux.app_api_stage_one_publisher_direct_finish(j.environment_id,j.id,j.generation,j.lease_token,
+   true,repeat('a',64),null,routes) then raise exception 'missing ACK'; end if;
+ return j.generation;
+end $$;
+select (amux.app_api_enqueue(:'env',:'a','first')).generation;
+select (amux.app_api_enqueue(:'env',:'b','second')).generation;
+select is(pg_temp.publish_snapshot('[]'),162::bigint,'empty snapshot while verifying');
+select ok((select evidence @> '{"desiredGeneration":160,"appliedGeneration":162,"effective":false,
+ "publicationState":"pending","guardStatus":"unverified","preparationState":"verifying"}' from diagnosis),
+ 'empty ACK does not confirm a desired grant');
+select (amux.app_api_enqueue(:'env',:'a','third')).generation;
+select is(pg_temp.publish_snapshot('[]'),163::bigint,'next empty ACK');
+select ok(pg_temp.confirm(:'attempt'),'provider ready for generation 164');
+create temp table failed_attempt as select * from amux.app_api_stage_one_publisher_direct_claim(:'env',60);
+select ok((select amux.app_api_stage_one_publisher_finish(environment_id,id,generation,lease_token,false,null,'PUBLISH_FAILED')
+ from failed_attempt),'record real retry schedule');
+select ok((select evidence @> '{"desiredGeneration":160,"appliedGeneration":163,"effective":false,
+ "publicationState":"retrying","preparationState":"publishing","guardStatus":"probe_passed","observedAt":null}' from diagnosis),
+ 'retry evidence takes precedence over a stale empty ACK');
+update amux.app_api_jobs set publisher_retry_at=clock_timestamp()-interval '1 second'
+ where environment_id=:'env' and generation=164;
+savepoint reclaimed;
+select generation from amux.app_api_stage_one_publisher_direct_claim(:'env',60);
+select is((select evidence->>'publicationState' from diagnosis),'retrying','reclaimed retry keeps failure count');
+rollback to reclaimed;
+select is(pg_temp.publish_snapshot(jsonb_build_array(jsonb_build_object('method','GET','path','/internal/api/v1/items',
+ 'targetAppId',:'b','callerAppIds',jsonb_build_array(:'a')))),164::bigint,'retry succeeds');
+select ok((select evidence @> jsonb_build_object('desiredGeneration',160,'appliedGeneration',164,
+ 'publicationState','confirmed','effective',true,'observedAt',acknowledged_at)
+ from diagnosis,amux.app_api_gateway_releases where generation=164 and environment_id=:'env'),'timestamp from matching ACK');
+select pg_temp.grant_route(2,'withdraw-replay',array[]::uuid[],false);
+select ok((select evidence @> '{"desiredGeneration":165,"publicationState":"pending","effective":null,"observedAt":null}'
+ from diagnosis),'withdrawal pending');
+select is(pg_temp.publish_snapshot('[]'),165::bigint,'withdrawal ACK');
+select ok((select evidence @> '{"publicationState":"confirmed","effective":false,"appliedGeneration":165}'
+ from diagnosis),'verified withdrawal');
+rollback to sequence_replay;
+savepoint risk;
+select ok(pg_temp.confirm(:'attempt','unverified','guard_unverified'),'failed negative probe');
+select amux.app_api_default_enrollment_action(:'env',:'b',:'admin','provider','risk','acknowledge_guard_risk',
+ (select version from amux.app_api_enrollments where app_id=:'b' and role='provider'),:'attempt');
+select ok(pg_temp.confirm(:'attempt','risk_accepted'),'explicit risk accepted');
+select is((select evidence->>'guardStatus' from diagnosis),'risk_accepted','risk is distinct from probe success');
+rollback to risk;
 select ok(pg_temp.confirm(:'attempt'),'ready');
 select is(pg_temp.status()->>'preparationState','publishing','no implicit ACK');
 select is(pg_temp.grant_route(1,'more',array[:'a'::uuid,:'c'::uuid])->>'version','2','add pending caller');
@@ -85,11 +144,18 @@ select ok((select amux.app_api_stage_one_publisher_prepare(environment_id,id,gen
 select ok((select amux.app_api_stage_one_publisher_direct_finish(environment_id,id,generation,lease_token,true,repeat('e',64),null,
  jsonb_build_array(jsonb_build_object('method','GET','path','/internal/api/v1/items','targetAppId',:'b','callerAppIds',jsonb_build_array(:'a')))) from pub),'ACK');
 select is(pg_temp.status()->'effectiveCallerAppIds',jsonb_build_array(:'a'),'only ACKed caller');
-select pg_temp.catalog('draft',pg_temp.draft(0,'diagnose')) d \gset
-select pg_temp.catalog('publish',pg_temp.publish(:'d'));
-select id op from amux.app_api_operations where app_id=:'b' and path='/internal/api/v1/items' \gset
 select is(amux.app_api_diagnose(:'admin',:'a',:'op',:'env')->>'effective','true','matching caller in partial ACK');
+select ok((select evidence @> '{"publicationState":"confirmed","guardStatus":"probe_passed"}'
+ and position(:'c' in evidence::text)=0 from diagnosis),'no other caller in partial ACK');
 select is(pg_temp.status()->>'preparationState','partial','partial ACK');
+savepoint changed_attempt;
+update amux.apps set deploy_attempt_id=gen_random_uuid(),deploy_token='guard-preflight' where id=:'b';
+select is((select evidence->'guardStatus' from diagnosis),'null'::jsonb,
+ 'active preflight suspends probe evidence');
+select ok(amux.cancel_app_deploy_preflight(:'b','guard-preflight'),'cancel provider preflight');
+select is((select evidence->>'guardStatus' from diagnosis),'probe_passed',
+ 'cancelled reservation preserves the current committed provider proof');
+rollback to changed_attempt;
 savepoint withdrawal;
 select pg_temp.grant_route(2,'withdraw',array[]::uuid[],false)->>'state';
 select is(pg_temp.status()->>'state','pending','old ACK cannot prove withdrawal');
@@ -113,6 +179,7 @@ rollback to residue;
 update amux.app_api_environments set direct_write_hash=sha256('unknown'),direct_write_started_at=now() where id=:'env';
 select isnt(pg_temp.status()->>'state','disabled','uncertain Admin write blocks withdrawal confirmation');
 select is(amux.app_api_diagnose(:'admin',:'a',:'op',:'env')->'effective','null'::jsonb,'pending write invalidates caller proof');
+select ok((select evidence @> '{"publicationState":"unknown","observedAt":null}' from diagnosis),'uncertain write invalidates evidence');
 rollback to withdrawal;
 savepoint full_ack;
 select pg_temp.grant_route(2,'only-a',array[:'a'::uuid])->>'state';
@@ -127,6 +194,7 @@ select (amux.app_api_enqueue(:'env',:'c','unrelated')).generation;
 select is(pg_temp.status()->>'preparationState','ready','unrelated enqueue preserves verified ACK');
 update amux.app_api_jobs set state='failed' where state='queued';
 select is(pg_temp.status()->'effectiveCallerAppIds',jsonb_build_array(:'a'),'unrelated failure preserves verified caller');
+select is((select evidence->>'publicationState' from diagnosis),'confirmed','unrelated failure does not invalidate ACK');
 select pg_temp.grant_route(3,'again',array[:'a'::uuid])->>'state';
 select is(pg_temp.status()->>'state','pending','same payload resubmission cannot inherit prior generation');
 rollback to full_ack;
@@ -135,12 +203,14 @@ insert into receipt_test_attempts select 'replace',pg_temp.stage_start(:'a','000
  '00000000-0000-0010-0000-000000000305','replace';
 select pg_temp.stage_finish('replace')->>'fc_status';
 select is(pg_temp.status()->'effectiveCallerAppIds','[]'::jsonb,'new deployed attempt even with same revision fences old ACK');
+select ok((select evidence @> '{"effective":null,"observedAt":null,"publicationState":"pending"}' from diagnosis),'new attempt needs fresh ACK');
 select is(amux.app_api_registry(:'env',null)#>'{0,callerAppIds}',jsonb_build_array(:'a'),'new caller attempt eligible without another PUT');
 select is((select count(*) from amux.app_api_jobs where state='queued'),1::bigint,'caller finalize enqueues reconciliation');
 rollback to attempt;
 savepoint drift;
 update amux.app_secrets set ciphertext='rotated' where app_id=:'a';
 select is(pg_temp.status()->'effectiveCallerAppIds','[]'::jsonb,'drift invalidates ACK');
+select ok((select evidence->>'publicationState'<>'confirmed' and evidence->>'observedAt' is null from diagnosis),'credential drift fences ACK');
 rollback to drift;
 savepoint uninstall;
 update amux.apps set fc_status='uninstalled' where id=:'a';
@@ -150,8 +220,10 @@ savepoint redeploy;
 insert into receipt_test_attempts select 'next',pg_temp.stage_start(:'b','00000000-0000-0010-0000-000000000303','next'),
  '00000000-0000-0010-0000-000000000303','next';
 select is(pg_temp.status()->'effectiveCallerAppIds','[]'::jsonb,'deployment pauses grant');
+select is((select evidence->'guardStatus' from diagnosis),'null'::jsonb,'pending deployment invalidates prior probe');
 select pg_temp.stage_finish('next','b')->>'fc_status';
 select ok(not pg_temp.confirm(:'attempt'),'old proof rejected');
+select is((select evidence->>'guardStatus' from diagnosis),'unverified','no stale guard proof after deployment');
 select ok(pg_temp.confirm('00000000-0000-0010-0000-000000000303'),'fresh proof');
 select is(amux.app_api_registry(:'env',null)#>'{0,callerAppIds}',jsonb_build_array(:'a'),'normal redeploy retains grant');
 rollback to redeploy;

@@ -48,6 +48,9 @@ export type Diagnosis = Receipt &
     effective: boolean | null
     reason: string
     waitingDeployment: 'caller' | 'provider' | 'both' | null
+    publicationState?: 'pending' | 'retrying' | 'confirmed' | 'failed' | 'unknown'
+    observedAt?: string | null
+    guardStatus?: 'unverified' | 'probe_passed' | 'risk_accepted' | null
     lastProbeAt: null
     guardVerified: null
     invokeEnabled: false
