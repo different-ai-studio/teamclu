@@ -113,3 +113,13 @@ node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-
 - deployment 固定 dev，platform 等于 devPlatform，runId 取 Dev 验收运行 ID。prodPlatform、prodRunId 分别绑定目标平台和运行。commit、buildDigest 与部署固定值完全一致。
 - verdict 固定 PASS，issuedAt 为 UTC ISO 毫秒，签发后 24 小时内有效。total 和 passed 为相等的正整数，含已解释警告。inventoryDigest 取 Dev 最终全量清单 SHA256。tests 为 T01 至 T10 十个键，每个值为该通过用例的证据 SHA256，均用小写十六进制。保留原始输入、期望、实际值与签核记录以备独立复核。签核过期后由 QA 重新核验、原子替换文件。
 - 工具验证签名和绑定，不生成验收结论。只有最终 verify 的全量 PASS 与 PASS_WITH_WARNINGS 之和等于最新清单数、无未处理项和非预期差异，且实际兼容性测试通过，才可关闭 A1。
+
+## 存量 FC 接管核验
+
+仅命名模式为 `legacy` 或 `app_code` 且平台状态为 `live` 的存量应用适用。仍需核对账号、区域、Function 身份、应用归属、HTTP Trigger、路由、端点和实际制品。存在当前回执时校验实际身份、制品、部署标记和修订，冲突时停止。容器要求解析出的镜像摘要和明确的 Active、Successful。ZIP 允许状态缺项并报告 `zip_status_missing`。失败、更新中、禁用、所有权冲突、未决操作和采集错误均不得切换。
+
+无当前回执时以账号、区域、应用、Function ID、制品类型和实测校验值生成稳定的 `legacy-adoption:<SHA256>`，在审计报告标明 `legacy_adoption`。保留源发布历史和配置水位。Shadow 使用现有文本 source_ref 及资源绑定的 version，当前部署指向经现场核验的接管记录，Git、历史制品摘要和最新尝试指针为空，recoverable 为 false。verified_at 只表示接管核验时间。不得把最近一次尝试、仓库 HEAD 或旧 ZIP 当成实测版本。
+
+使用新运行 ID 从 inventory 开始。逐步核验报告、绑定及版本读回，发现漂移即停。迁移不改写 FC、环境变量、凭据、Trigger 或域名。失败更新的旧版本识别、原生环境和正常发布仍沿用严格验证。入口业务行为须另行回归。
+
+若未激活候选的在服版本已改变，预检返回 `adoption_candidate_changed`。先核对变更来源和旧候选，按漂移处理流程废弃未激活候选后再重新盘点。禁止覆盖、忽略或自动删除既有部署。

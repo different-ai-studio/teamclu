@@ -179,7 +179,7 @@ export async function readCompute(
   if (receipt?.markerHash)
     verify(digest(f.environmentVariables?.TEAMCLU_DEPLOY_MARKER ?? "") === receipt.markerHash);
   const container = !!f.customContainerConfig;
-  if (receipt) verify(container === (s.runtime === "container"));
+  if (receipt || s.status === "live") verify(container === (s.runtime === "container"));
   const version = container
     ? /@sha256:([a-f0-9]{64})$/.exec(f.customContainerConfig.resolvedImageUri)?.[1]
     : f.codeChecksum;
@@ -236,13 +236,24 @@ export async function readCompute(
         receipt.kind === (container ? "image-sha256" : "fc-zip-checksum"),
     );
   }
-  const runtime: Snapshot["runtime"] =
-    receipt &&
-    f.state === "Active" &&
-    f.lastUpdateStatus === "Successful" &&
-    (!trigger.status || trigger.status === "Enable" || trigger.status === "Enabled")
-      ? { state: "serving", id: receipt.attempt }
-      : { state: "unknown" };
+  // Only legacy live inventory can adopt an observed instance. A failed
+  // update still needs independent evidence of the prior serving attempt.
+  const legacy = s.status === "live" &&
+    (s.functionNamingMode === "legacy" || s.functionNamingMode === "app_code");
+  const nullable = legacy && !container;
+  const settled = (f.state === "Active" || (nullable && f.state == null)) &&
+    (f.lastUpdateStatus === "Successful" || (nullable && f.lastUpdateStatus == null));
+  const enabled = trigger.status == null || trigger.status === "Enable" || trigger.status === "Enabled";
+  let runtime: Snapshot["runtime"] = { state: "unknown" };
+  if (settled && enabled && (receipt || legacy)) {
+    const identity = JSON.stringify([account, region, s.appId, f.functionId, container ? "image" : "zip", version]);
+    runtime = {
+      state: "serving",
+      id: receipt?.attempt ?? "legacy-adoption:" + digest(identity),
+      ...(!receipt && { adopted: true as const }),
+      ...((f.state == null || f.lastUpdateStatus == null) && { zipStatusMissing: true as const }),
+    };
+  }
   return { runtime, resources };
 }
 

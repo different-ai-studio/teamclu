@@ -572,3 +572,91 @@ test("a1_inventory real reader pages app_links and counts all apps without readi
   assert.equal(await reader.count(), 1);
   assert.deepEqual(reads, ["GET /rest/v1/app_links", "HEAD /rest/v1/apps"]);
 });
+
+test("A1 adopts only observed legacy live Functions without inventing a Git or attempt link", async () => {
+  const s: Source = {
+    ...source(), functionNamingMode: "legacy", status: "live", fcFunctionName: "example",
+    endpoint: "https://origin.example.test", git: "f".repeat(40),
+    history: [{ id: b, kind: "deploy", status: "succeeded" }],
+  };
+  const fn = {
+    functionArn: "acs:fc:" + region + ":" + account + ":functions/example",
+    functionName: "example", functionId: "fn1", environmentVariables: { TEAMCLU_APP_ID: a },
+    codeChecksum: "123", state: null as string | null, lastUpdateStatus: null as string | null,
+    customContainerConfig: undefined as { resolvedImageUri: string } | undefined,
+  };
+  const trigger = { triggerName: "http", triggerId: "http1", triggerType: "http",
+    httpTrigger: { urlInternet: s.endpoint }, status: "Enable" };
+  const client = {
+    getFunction: async () => ({ body: fn }), getTrigger: async () => ({ body: trigger }),
+  } as unknown as Parameters<typeof readCompute>[3];
+  const history: Record<string, NonNullable<Source["receipts"]>[number]> = {};
+  const reader = buildReader("dev", {
+    platform: async () => s, placement: () => ({ account, region, history }),
+    storage: async () => [], catalog: async () => [], repository: async () => ({ state: "local" }),
+    cloud: (row, p, receipt) => readCompute(row, p, receipt, client),
+  });
+  const read = () => collect(reader, a);
+  const zip = await read();
+  assert.equal(classify(zip).disposition, "ready");
+  assert.match(zip.historical.id, /^legacy-adoption:[0-9a-f]{64}$/);
+  assert.equal(zip.historical.revision, null);
+  assert.equal(zip.latestAttempt, null);
+  assert.deepEqual((await read()).runtime, zip.runtime);
+  await stage(zip, classify(zip), async (_, { p_plan: plan }) => {
+    assert.equal(plan.servingId, zip.historical.id);
+    assert.equal(plan.attemptId, null);
+    assert.equal(plan.historical.recovery, "retained_instance");
+    assert.equal(plan.historical.revision, null);
+    assert.equal(plan.resources.find(r => r.kind === "function").version, "123");
+    return { data: b, error: null };
+  });
+  s.history = [];
+  s.priorAuth = "platform";
+  s.deployed = "2026-12-01T00:00:00Z";
+  s.variables = "2026-12-02T00:00:00Z";
+  assert.deepEqual((await read()).historical.config, { auth: "platform", variablesRevision: s.deployed });
+  s.history = [{ id: b, kind: "deploy", status: "succeeded" }];
+  fn.codeChecksum = "456";
+  assert.notEqual((await read()).historical.id, zip.historical.id);
+  const blocked = async () => assert.notEqual(classify(await read()).disposition, "ready");
+  fn.state = "Failed";
+  await blocked();
+  fn.state = null;
+  fn.lastUpdateStatus = "InProgress";
+  await blocked();
+  fn.lastUpdateStatus = null;
+  trigger.status = "Disable";
+  await blocked();
+  trigger.status = "Enable";
+  fn.environmentVariables.TEAMCLU_APP_ID = b;
+  await blocked();
+  fn.environmentVariables.TEAMCLU_APP_ID = a;
+  s.status = "deploy_error";
+  await blocked();
+  s.status = "live";
+  s.receipts = [{ operation: b, attempt: a, revision: s.git, functionId: "fn1", artifact: "123", kind: "fc-zip-checksum" }];
+  await blocked();
+  fn.codeChecksum = "123";
+  assert.equal(classify(await read()).servingId, a);
+  history[a] = { ...s.receipts[0] };
+  s.receipts[0].markerHash = "9".repeat(64);
+  await blocked();
+  delete s.receipts[0].markerHash;
+  s.receipts[0].revision = "a".repeat(40);
+  await blocked();
+  delete history[a];
+  s.receipts = [];
+  s.runtime = "container";
+  await blocked();
+  fn.customContainerConfig = { resolvedImageUri: "repo@sha256:" + "a".repeat(64) };
+  await blocked();
+  fn.state = "Active";
+  fn.lastUpdateStatus = "Successful";
+  assert.equal(classify(await read()).disposition, "ready");
+  s.functionNamingMode = "environment_code";
+  s.environmentCode = "e-0123456789ab";
+  s.fcFunctionName = fn.functionName = s.environmentCode;
+  fn.functionArn = "acs:fc:" + region + ":" + account + ":functions/" + s.environmentCode;
+  await blocked();
+});

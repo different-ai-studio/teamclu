@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { compare, type Snapshot, type Target } from "../../src/lib/app-environments/audit.js";
+import { compare, reconcile, type Snapshot, type Target } from "../../src/lib/app-environments/audit.js";
 import { buildApiReader, type ApiEvidence } from "../../src/lib/app-environments/api.js";
 import { auditRun } from "../../src/lib/app-environments/audit-run.js";
 import { run, type Services } from "../../src/lib/app-environments/cli.js";
@@ -477,5 +477,35 @@ test("a1_audit Task 8 reserved function name and provider ID are independent", (
   ];
   assert.equal(compare(before, after, id).status, "PASS");
   after.target.bindings.pop();
+  assert.equal(compare(before, after, id).status, "FAILED");
+});
+
+test("A1 audit verifies adoption without crediting a historical release", () => {
+  const before = snap(), after = snap(a, true);
+  const observed = "legacy-adoption:" + "1".repeat(64);
+  for (const s of [before, after]) {
+    s.status = "live";
+    s.historical = { id: observed, revision: null, recovery: "retained_instance", config: null };
+    s.runtime = { state: "serving", id: observed, adopted: true, zipStatusMissing: true };
+    s.latestAttempt = null;
+  }
+  Object.assign(after.target, {
+    servingId: observed, historicalId: observed, attemptId: null, recovery: "retained_instance",
+    deployments: [{
+      id: observed, status: "succeeded", git: null, artifact: null,
+      recoverable: false, generation: 0, verified: true, scoped: true,
+    }],
+  });
+  const result = compare(before, after, id);
+  assert.equal(result.status, "PASS_WITH_WARNINGS");
+  assert.ok(result.reasonCodes.includes("legacy_adoption"));
+  assert.ok(result.reasonCodes.includes("zip_status_missing"));
+  Object.assign(after.target.deployments[0], { git: "f".repeat(40) });
+  assert.equal(compare(before, after, id).status, "FAILED");
+  Object.assign(after.target.deployments[0], { git: null });
+  after.target.servingId = "legacy-adoption:" + "2".repeat(64);
+  assert.equal(reconcile(undefined, after, undefined, false).status, "BLOCKED");
+  after.target.servingId = observed;
+  Object.assign(after.runtime, { zipStatusMissing: false });
   assert.equal(compare(before, after, id).status, "FAILED");
 });

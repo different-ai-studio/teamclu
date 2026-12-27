@@ -39,7 +39,7 @@ export type Snapshot = {
     recovery: "verified" | "retained_instance" | "missing";
   } | null;
   /** Verified entry point and deployment identity, independent of allocated names. */
-  runtime: { state: "serving"; id: string } | { state: "absent" | "unknown" };
+  runtime: { state: "serving"; id: string; adopted?: true; zipStatusMissing?: true } | { state: "absent" | "unknown" };
   latestAttempt: { id: string; result: "failed" | "success" | "pending" } | null;
   current: Config;
   repository:

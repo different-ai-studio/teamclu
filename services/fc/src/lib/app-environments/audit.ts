@@ -339,6 +339,11 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
     return check(s, "BLOCKED", "api_unverified");
   const decision = classify(s);
   if (decision.disposition !== "ready") return check(s, "BLOCKED", "source_unready");
+  // Staging is additive. Replacing a prior candidate's observed deployment
+  // would leave an extra deployment in the target. Stop before any writes.
+  if (!initialId && t.phase === "shadow" && t.servingId !== decision.servingId &&
+      (t.servingId?.startsWith("legacy-adoption:") || decision.servingId?.startsWith("legacy-adoption:")))
+    return check(s, "BLOCKED", "adoption_candidate_changed");
   const changes = before ? discrepancies(fingerprint(s), before) : [];
   if (t.mode === "environment_code" || s.native) {
     const n = s.native;
@@ -365,10 +370,16 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
   } else if (initialId !== undefined) changes.push(...targetChanges(s, initialId));
   if (changes.length) return check(s, "FAILED", "drift", changes);
   if (requireStaged && (api.state !== "ready" || !api.staged)) return check(s, "BLOCKED", "api_unstaged");
+  // Observation details belong in the audit report, outside the DB plan's warning vocabulary.
+  const reasonCodes = [...decision.warnings];
+  if (s.runtime.state === "serving") {
+    if (s.runtime.adopted) reasonCodes.push("legacy_adoption");
+    if (s.runtime.zipStatusMissing) reasonCodes.push("zip_status_missing");
+  }
   return {
     appId: s.appId,
-    status: decision.warnings.length ? "PASS_WITH_WARNINGS" : "PASS",
-    reasonCodes: decision.warnings,
+    status: reasonCodes.length ? "PASS_WITH_WARNINGS" : "PASS",
+    reasonCodes,
     changedFields: [],
   };
 }
