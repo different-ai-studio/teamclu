@@ -41,11 +41,28 @@ type Enrollment = {
 };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
+export async function registryDeploymentAllowed(
+  admin: RpcClient, environmentId: string, appId: string, teamAllowlist?: ReadonlySet<string>,
+) {
+  if (!teamAllowlist) return true;
+  try {
+    const { data, error } = await admin.rpc("app_api_registry_allowed", {
+      p_environment_id: environmentId, p_app_id: appId, p_team_allowlist: [...teamAllowlist],
+    });
+    if (error || typeof data !== "boolean") throw Error();
+    return data;
+  } catch {
+    throw new ApiError(503, "stage_one_deploy_scope_unavailable", "App deployment scope could not be verified");
+  }
+}
+
 export async function readStageOneDeploymentEnrollment(
   admin: RpcClient, environmentId: string, appId: string, appRevision: string | null, buildRevision: string,
+  teamAllowlist?: ReadonlySet<string>,
 ): Promise<Enrollment | null> {
   try {
-    const { data, error } = await admin.rpc("app_api_stage_one_deploy_enrollment", {
+    const { data, error } = await admin.rpc(teamAllowlist ? "app_api_registry_deploy_enrollment" : "app_api_stage_one_deploy_enrollment", {
+      ...(teamAllowlist && { p_team_allowlist: [...teamAllowlist] }),
       p_environment_id: environmentId, p_app_id: appId,
     });
     if (error || !data) throw Error();
@@ -68,6 +85,7 @@ export async function readStageOneDeploymentEnrollment(
     if (signingKey) {
       if (typeof signingKey.publicKeyPem !== "string" || signingKey.publicKeyPem.length > 4096) throw Error();
       const key = validatePublicKeyMetadata({ ...signingKey, environmentId, appId });
+      if (teamAllowlist && !teamAllowlist.has(key.teamId)) throw Error();
       Object.assign(enrollment.env, { [APP_ID]: appId, [ISSUER]: APP_INTERNAL_JWT_ISSUER, [JWKS]: JSON.stringify(key.jwks) });
       enrollment.signingKey = { keyId: key.keyId, revision: 1, pemHash: digest(key.publicKeyPem), thumbprint: key.thumbprint };
     }

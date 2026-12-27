@@ -5,6 +5,9 @@ export function callerCredentialKind(environmentId: string, appId: string): stri
   assertUuid(environmentId); assertUuid(appId);
   return `app_api_caller:${environmentId}:${appId}:v1`;
 }
+export function sealedCallerCandidate(environmentId: string, appId: string, env: NodeJS.ProcessEnv = process.env) {
+  return seal(callerCredentialKind(environmentId, appId), randomBytes(32).toString('base64url'), env);
+}
 interface CredentialHost {
   /** Required current caller_app_access admin assertion; never a member-only helper. */
   assertAppAdmin(appId: string): Promise<void>;
@@ -32,10 +35,10 @@ export function makeCallerCredentials(environmentId: string, host: CredentialHos
   };
   return {
     async ensure(appId: string, idempotencyKey: string): Promise<CredentialMetadata> {
-      const kind = callerCredentialKind(environmentId, appId);
+      assertUuid(appId);
       if (!idempotencyKey || idempotencyKey.length > 200) throw Error('invalid idempotency key');
       await host.assertAppAdmin(appId);
-      const candidate = seal(kind, randomBytes(32).toString('base64url'), env);
+      const candidate = sealedCallerCandidate(environmentId, appId, env);
       // SQL writes once; randomized candidates on retries never replace persisted ciphertext.
       const row = await rpc('app_api_ensure_caller', { p_environment_id: environmentId, p_app_id: appId, p_idempotency_key: idempotencyKey, p_ciphertext: candidate });
       return metadata(checked(row, appId));
