@@ -82,10 +82,17 @@ export async function listVersions(client: Listing, bucket: string, prefix: stri
           root === "apps" &&
           (code === "code.zip" ||
             (path.length === 3 && path[0] === "deploys" && uuid.test(path[1]) && path[2] === "code.zip"));
+        // OSS null versions can be overwritten without changing the version
+        // identifier. Bind the historical ZIP to its object metadata as well.
+        let version = row.VersionId ? digest(row.VersionId) : "null";
+        if (safe && !deleted && (!row.VersionId || row.VersionId === "null")) {
+          verify("ETag" in row && row.ETag);
+          version = digest(JSON.stringify([row.ETag, row.LastModified]));
+        }
         versions.push({
           prefix: root + "/" + (uuid.test(id) ? id : digest(id ?? "")) + "/",
           object: safe ? code : digest(key),
-          version: row.VersionId ? digest(row.VersionId) : "null",
+          version,
           latest: row.IsLatest === true,
           deleted,
           size: "Size" in row ? Number(row.Size) : 0,

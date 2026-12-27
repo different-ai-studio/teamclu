@@ -21,29 +21,38 @@ export function makeUndeployStore(db: any): UndeployStore {
             throw error; return data ?? []; },
         async claim(id) {
             const row = await lifecycleRpc(db, 'claim_app_undeploy', { p_operation_id: id });
-            const fence = operationFence(row, row?.environment_id);
-            if (fence) {
-                await assertFence(fence, db);
-                const { appId, environmentId } = fence;
-                const resources = await resourceTarget({ appId, environmentId, mode: "active" }, null, db);
-                const { data: app, error } = await db.from("apps")
-                    .select("slug,app_code,fc_endpoint,oauth_client_id").eq("id", appId).maybeSingle();
-                const snapshot = row.snapshot;
-                if (error || !app || snapshot?.appId !== appId || resources.generation !== fence.generation ||
-                    (snapshot.infraProfile ?? null) !== resources.infraProfile ||
-                    (row.steps?.oauthClient?.status !== "succeeded" && app.oauth_client_id !== snapshot.oauthClientId)) environmentUnavailable();
-                if (resources.functionId) {
-                    const origin = appDeploymentOriginHost({ appId, slug: app.slug, appCode: app.app_code,
-                        functionNamingMode: resources.functionNamingMode, environmentCode: resources.environmentCode },
-                        app.fc_endpoint, infraEnv(resources.infraProfile));
-                    const endpoint = resources.bindings.find(b => b.purpose === "endpoint");
-                    if (snapshot.functionName !== resources.functionName ||
-                        (snapshot.originDomain && (snapshot.originDomain !== origin ||
-                            (endpoint && endpoint.external_id !== origin)))) environmentUnavailable();
+            try {
+                const fence = operationFence(row, row?.environment_id);
+                if (fence) {
+                    await assertFence(fence, db);
+                    const { appId, environmentId } = fence;
+                    const resources = await resourceTarget({ appId, environmentId, mode: "active" }, null, db);
+                    const { data: app, error } = await db.from("apps")
+                        .select("slug,app_code,fc_endpoint,oauth_client_id").eq("id", appId).maybeSingle();
+                    const snapshot = row.snapshot;
+                    if (error || !app || snapshot?.appId !== appId || resources.generation !== fence.generation ||
+                        (snapshot.infraProfile ?? null) !== resources.infraProfile ||
+                        (row.steps?.oauthClient?.status !== "succeeded" && app.oauth_client_id !== snapshot.oauthClientId)) environmentUnavailable();
+                    if (resources.functionId) {
+                        const origin = appDeploymentOriginHost({ appId, slug: app.slug, appCode: app.app_code,
+                            functionNamingMode: resources.functionNamingMode, environmentCode: resources.environmentCode },
+                            app.fc_endpoint, infraEnv(resources.infraProfile));
+                        const endpoint = resources.bindings.find(b => b.purpose === "endpoint");
+                        if (snapshot.functionName !== resources.functionName ||
+                            (snapshot.originDomain && (snapshot.originDomain !== origin ||
+                                (endpoint && endpoint.external_id !== origin)))) environmentUnavailable();
+                    }
+                    return { ...row, resources };
                 }
-                return { ...row, resources };
+                return row;
+            } catch (error) {
+                if (row?.environment_id) {
+                    await lifecycleRpc(db, "fail_environment_undeploy_check", {
+                        p_operation_id: id, p_owner: row.lease_owner, p_generation: row.generation,
+                    });
+                }
+                throw error;
             }
-            return row;
         },
         // Each external step starts only after the lease-owner CAS. The DB
         // trigger checks generation and lease expiry in that same UPDATE.
@@ -71,9 +80,16 @@ export async function runAppUndeployTick({ store, deps, maxTickMs = 45000 }: {
     for (const candidate of await store.list()) {
         if (Date.now() >= deadline)
             break;
-        const op = await store.claim(candidate.id);
-        if (!op)
+        let op;
+        try {
+            op = await store.claim(candidate.id);
+        } catch {
+            // A failed claim must not block other apps in this heartbeat.
+            // Failed persistence still leaves the durable lease/fence intact.
+            console.warn("Uninstall could not claim or verify an operation", candidate.id);
             continue;
+        }
+        if (!op) continue;
         try {
             const opDeps = typeof deps === 'function' ? deps(op.snapshot?.infraProfile ?? null) : deps;
             if (op.environment_id && !op.resources) environmentUnavailable();

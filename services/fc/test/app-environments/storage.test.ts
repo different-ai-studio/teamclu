@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { cleanupStagedAppArchives } from "../../src/lib/app-platform/deps.js";
 import { setAppPlatformForTests } from "../../src/lib/app-platform/index.js";
 import { createFakeAppPlatform } from "../fixtures/app-platform/fake.js";
-import { verifyRemoval } from "../../src/lib/app-platform/aliyun/inventory.js";
+import { listVersions, verifyRemoval } from "../../src/lib/app-platform/aliyun/inventory.js";
 
 const appId = "badcafe0-1111-2222-3333-444444444444";
 const environmentId = "badcafe0-2222-3333-4444-555555555555";
@@ -119,7 +119,7 @@ test("a1_resources cleanup intersects current versions with exact manifests and 
     const records = [{ environment_id: environmentId, attempt_id: attempt, snapshot: { archiveAttemptId: attempt } }];
     const query = { select: () => query, eq: () => query, not: () => query, order: () => query,
       limit: () => ({ data: records, error: null }) };
-    const admin = { from: () => query };
+    const admin = { from: () => query, async rpc() { return { error: null }; } };
     const removed: string[] = [];
     const { platform } = createFakeAppPlatform({ bucket: "archive", region: r.region });
     platform.inventory = pin => ({
@@ -222,4 +222,97 @@ test("a1_resources queued uninstall revalidates the operation owner and can retr
   const retry = await cleanupAppDeployment(deps, snapshot, failed, async () => {});
   assert.equal(retry.function.status, "succeeded");
   assert.deepEqual(calls, [code, code, appId]);
+});
+
+test("a1_resources four invalid claims leave the queue so the next valid job finishes", async () => {
+  const { makeUndeployStore, runAppUndeployTick } = await import("../../src/lib/app-undeploy-runner.js");
+  const { client, app } = fixture("environment_code");
+  Object.assign(app, { oauth_client_id: null });
+  const queued = ["a","b","c","d","ok"];
+  const failures: string[] = [];
+  const rpc = client.rpc.bind(client);
+  client.rpc = async (name, args) => {
+    const id = args.p_operation_id;
+    if (name === "claim_app_undeploy") return { data: {
+      id, app_id: appId, environment_id: environmentId, generation: 2, lease_owner: "owner-" + id,
+      snapshot: { appId: id === "ok" ? appId : attempt, functionName: null, oauthClientId: null },
+    }, error: null };
+    if (name === "assert_environment_fence") return { data: null, error: null };
+    if (name === "fail_environment_undeploy_check") {
+      assert.equal(args.p_owner, "owner-" + id);
+      assert.equal(args.p_generation, 2);
+      failures.push(id);
+      queued.splice(queued.indexOf(id), 1);
+      return { data: null, error: null };
+    }
+    return rpc(name, args);
+  };
+  const finished: string[] = [];
+  const store = { ...makeUndeployStore(client),
+    list: async () => queued.slice(0, 4).map(id => ({ id })),
+    save: async () => {}, finish: async (id: string) => { finished.push(id); } };
+  const deps = { deleteStagedArchives: async () => {} };
+  await runAppUndeployTick({ store, deps });
+  assert.deepEqual(failures, ["a", "b", "c", "d"]);
+  await runAppUndeployTick({ store, deps });
+  assert.deepEqual(finished, ["ok"]);
+});
+
+test("a1_resources partial historical cleanup retries only unchanged live objects", async t => {
+  t.after(() => setAppPlatformForTests(null));
+  const { archive, resources } = fixture("legacy");
+  const r = await resources();
+  const binding = r.bindings.find(b => b.purpose === "artifact")!;
+  const root = { prefix: archive, object: "code.zip", latest: true, deleted: false, version: "v1" };
+  const staged = { ...root, object: "deploys/" + attempt + "/code.zip" };
+  const versions = [root, staged];
+  binding.manager = "legacy";
+  binding.evidence = { version: createHash("sha256").update(JSON.stringify(versions.map(v => JSON.stringify(v)).sort())).digest("hex") };
+  const query = { select: () => query, eq: () => query, not: () => query, order: () => query,
+    limit: () => ({ data: [{ environment_id: null, snapshot: { archiveAttemptId: attempt } }], error: null }) };
+  let saved: Record<string, string>;
+  const admin = { from: () => query, async rpc(name, args) {
+    assert.equal(name, "pin_environment_archive_cleanup");
+    assert.equal(args.p_generation, r.generation);
+    assert.equal(saved, undefined);
+    saved = args.p_objects;
+    return { data: null, error: null };
+  }};
+  const calls: string[][] = [];
+  const { platform } = createFakeAppPlatform({ bucket: "archive", region: r.region });
+  platform.inventory = () => ({
+    async storage() { throw Error(); }, async compute() { throw Error(); },
+    async versions() { return versions; },
+  });
+  platform.objectStore.deleteArchives = async keys => {
+    calls.push(keys);
+    if (calls.length === 1) {
+      root.latest = false;
+      versions.push({ ...root, latest: true, deleted: true, version: "delete-marker" });
+      throw Error("partial");
+    }
+  };
+  setAppPlatformForTests(() => ({ platform }));
+  const run = () => cleanupStagedAppArchives(admin, appId, undefined, r, true);
+  const blocked = { ...admin, rpc: async () => ({ error: { code: "55000" } }) };
+  await assert.rejects(cleanupStagedAppArchives(blocked, appId, undefined, r, true), /checkpoint unavailable/);
+  assert.deepEqual(calls, []);
+  await assert.rejects(run(), /partial/);
+  Object.assign(binding.evidence, { cleanupVersions: saved });
+  staged.version = "replacement";
+  await assert.rejects(run(), /versions changed/);
+  staged.version = "v1";
+  await run();
+  assert.deepEqual(calls, [[archive + "code.zip", archive + staged.object], [archive + staged.object]]);
+});
+
+test("a1_resources equal-sized null-version ZIP replacements have distinct evidence", async () => {
+  const prefix = "apps/" + appId + "/";
+  const scan = (ETag: string) => listVersions({ async send() {
+    return { IsTruncated: false, Versions: [
+      { Key: prefix + "code.zip", VersionId: "null", IsLatest: true, Size: 42, ETag },
+    ] };
+  } }, "archive", prefix);
+  assert.notEqual((await scan("first"))[0].version, (await scan("second"))[0].version);
+  await assert.rejects(scan(""));
 });

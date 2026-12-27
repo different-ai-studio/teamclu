@@ -14,7 +14,7 @@ import type { Resource } from "./classify.js";
 type Binding = {
   purpose: Resource["kind"] | "function_address"; external_id: string; resource_locator: string; account_id: string;
   region: string; is_exclusive: boolean; infra_profile: string | null; generation: number; subpath: string; manager: string;
-  evidence: { functionName?: string; version?: string; permissions?: string[]; login?: boolean } | null;
+  evidence: { functionName?: string; version?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
 };
 type ResourceRow = {
   id: string; slug: string; org_id: string; app_code: string; infra_profile: string | null;

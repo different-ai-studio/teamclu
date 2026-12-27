@@ -278,7 +278,7 @@ export function makeAppStorageDeps(profile?: InfraProfile): { appStorage?: AppSt
 }
 
 /** Reclaim each staged ZIP through the account that issued its upload. */
-export async function cleanupStagedAppArchives(admin: { from(table: string): any }, appId: string, signal?: AbortSignal,
+export async function cleanupStagedAppArchives(admin: { from(table: string): any; rpc?(name: string, args: Record<string, unknown>): PromiseLike<{ error: unknown }> }, appId: string, signal?: AbortSignal,
   resources?: ResourceTarget, uninstall = false) {
   if (resources) {
     if (resources.appId !== appId.toLowerCase()) throw Error("Archive owner mismatch");
@@ -303,24 +303,41 @@ export async function cleanupStagedAppArchives(admin: { from(table: string): any
     const inventory = platform.inventory({ account, region, bucket });
     const versions = await inventory.versions(bucket, binding.subpath);
     const latest = new Map<string, boolean>();
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const observed: Record<string, string> = {};
     for (const row of versions) {
       if (row.prefix !== binding.subpath || !row.object || row.latest === undefined) throw Error("Invalid archive evidence");
       const key = row.prefix + row.object;
       if (!row.latest || !keys.has(key)) continue;
       if (latest.has(key)) throw Error("Conflicting archive evidence");
       latest.set(key, row.deleted);
+      if (!row.deleted && historical.has(key)) observed[hash(key)] = hash(JSON.stringify(row));
     }
     // Never purge versions or remove a delete marker (which can revive old code).
     const live = [...latest].filter(([, deleted]) => !deleted).map(([key]) => key);
-    if (live.some(key => historical.has(key))) {
+    const pinned = binding.evidence?.cleanupVersions;
+    if (pinned) {
+      // Missing objects and deletion markers are complete. Never adopt a
+      // replacement, including an object absent at the first verification.
+      if (Object.entries(observed).some(([key, version]) => pinned[key] !== version)) {
+        throw Error("Historical archive versions changed");
+      }
+    } else if (Object.keys(observed).length) {
       // The inventory hash covers all old versions (including markers).
       // Exclude only the exact attempt keys issued after activation.
       const original = versions.filter(row => {
         const key = row.prefix + row.object;
         return !keys.has(key) || historical.has(key);
       }).map(row => JSON.stringify(row)).sort();
-      const digest = createHash("sha256").update(JSON.stringify(original)).digest("hex");
+      const digest = hash(JSON.stringify(original));
       if (binding.evidence?.version !== digest) throw Error("Historical archive versions changed");
+      if (!admin.rpc) throw Error("Archive cleanup checkpoint unavailable");
+      signal?.throwIfAborted();
+      const { error } = await admin.rpc("pin_environment_archive_cleanup", {
+        p_app: resources.appId, p_environment: resources.environmentId, p_generation: resources.generation,
+        p_bucket: bucket, p_digest: digest, p_objects: observed,
+      });
+      if (error) throw Error("Archive cleanup checkpoint unavailable");
     }
     for (let i = 0; i < live.length; i += 100) {
       signal?.throwIfAborted();
