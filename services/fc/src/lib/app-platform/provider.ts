@@ -65,7 +65,7 @@ export interface ComputeOps {
    * Resolve once the platform can serve the function `ensureFunction` wrote,
    * or with `timeout`; throw {@link FunctionNotReadyError} when it failed.
    */
-  waitUntilReady(functionName: string): Promise<FunctionReadiness>;
+  waitUntilReady(functionName: string, opts?: { requireReportedState?: boolean }): Promise<FunctionReadiness>;
   setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }>;
   deleteFunction(functionName: string): Promise<void>;
   deleteHttpTrigger(functionName: string): Promise<void>;

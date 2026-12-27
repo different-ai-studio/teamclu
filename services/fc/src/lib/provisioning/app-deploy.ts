@@ -424,7 +424,7 @@ export interface FinalizeDeps {
      * report `timeout`; throw when FC says it failed. Absent on a target that
      * serves a function the moment it is written.
      */
-    waitUntilReady?: (name: string) => Promise<{ status: string; reason?: string }>;
+    waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
     ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
     ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
@@ -447,6 +447,8 @@ export interface FinalizeDeps {
   ensureLogStore?: () => Promise<void>;
 }
 export interface FinalizeInput {
+  /** Active environments may release the fence only on a known outcome. */
+  requireConfirmedDeployment?: boolean;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
   appId: string;
@@ -527,7 +529,33 @@ export {
   type AppStartSpec,
 } from "./app-runtime-spec.js";
 
-export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{ fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence }> {
+export function unknownDeploymentOutcome() {
+  return Object.assign(new ApiError(503, "provider_outcome_unknown",
+    "Deployment could not be verified. Reconcile the provider state before retrying."),
+    { providerOutcomeUnknown: true, providerOutcome: "unknown" as const });
+}
+
+export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
+  fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+}> {
+  if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
+  let dispatched = false;
+  try {
+    const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    return { ...result, providerOutcome: "confirmed" };
+  } catch (error) {
+    // Once the write was submitted, later failures (including origin
+    // reconciliation and readback) cannot establish that the old code serves.
+    if (dispatched || input.verificationSignal?.aborted || (error as any)?.providerOutcomeUnknown) {
+      throw unknownDeploymentOutcome();
+    }
+    const safe = error instanceof ApiError ? error :
+      new ApiError(502, "finalize_failed", "Deployment preparation failed");
+    throw Object.assign(safe, { providerOutcome: "not_written" as const });
+  }
+}
+
+async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
   const { verificationSignal } = input;
   verificationSignal?.throwIfAborted();
   // First, before anything is provisioned. `parseDeployedImage` has already
@@ -654,6 +682,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
     verificationSignal?.throwIfAborted();
+    beforeWrite?.();
     verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
       ossObjectName: input.ossObjectName,
       env,
@@ -667,7 +696,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
     } else {
-      await waitForFunction(deps, input.fcFunctionName);
+      await waitForFunction(deps, input.fcFunctionName, input.requireConfirmedDeployment);
     }
   } catch (error) {
     verificationSignal?.throwIfAborted();
@@ -792,7 +821,12 @@ export function buildAppActionEnv(input: {
  * and the row is not marked live. Running out of time only logs: FC is still
  * working, and that is how every deploy behaved before this wait.
  */
-async function waitForFunction(deps: FinalizeDeps, functionName: string): Promise<void> {
+async function waitForFunction(deps: FinalizeDeps, functionName: string, required = false): Promise<void> {
+  if (required) {
+    const result = await deps.fcOps.waitUntilReady?.(functionName, { requireReportedState: true });
+    if (result?.status !== "ready") throw unknownDeploymentOutcome();
+    return;
+  }
   if (!deps.fcOps.waitUntilReady) return;
   let result: { status: string; reason?: string };
   try {

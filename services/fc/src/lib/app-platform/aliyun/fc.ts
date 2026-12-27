@@ -939,7 +939,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
      */
     async waitUntilReady(
       functionName: string,
-      opts: { timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+      opts: { requireReportedState?: boolean; timeoutMs?: number; intervalMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
     ): Promise<FunctionReadiness> {
       const timeoutMs = opts.timeoutMs ?? 120_000;
       const intervalMs = opts.intervalMs ?? 2_000;
@@ -952,7 +952,12 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         if (readiness.status === "failed") {
           throw new FunctionNotReadyError(functionName, readiness.reason);
         }
-        if (readiness.status === "ready") return readiness;
+        if (readiness.status === "ready") {
+          if (opts.requireReportedState && (body.state !== "Active" || body.lastUpdateStatus !== "Successful")) {
+            throw new Error("Function readiness unavailable");
+          }
+          return readiness;
+        }
         if (now() + intervalMs > deadline) return { status: "timeout", reason: readiness.reason };
         await sleep(intervalMs);
       }

@@ -19,6 +19,7 @@ insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,visib
 select amux.insert_app_environment(:'a','initial',null) as env \gset
 insert into amux.app_environment_migrations(app_id,initial_environment_id,source_revision,phase)
  values (:'a',:'env','baseline','active');
+-- End race fixture
 select ok(not has_function_privilege('authenticated','amux.commit_environment_deploy(uuid,bigint,jsonb)','execute'),'service only');
 select amux.reserve_environment_deploy(:'a',:'env',null,'first',gen_random_uuid()) as op \gset
 select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid())',:'a',:'env','second'),'55000','lifecycle_conflict','second preflight');
@@ -45,6 +46,9 @@ select jsonb_build_object('attempt',:'attempt','token','active','requestHash',re
  'git_commit_sha',repeat('a',40))) as result \gset
 select throws_ok(format('select amux.commit_environment_deploy(%L,2,%L)',:'late',:'result'),'55000','stale_environment_operation','late callback after takeover');
 select throws_ok(format('select amux.commit_environment_deploy(%L,2,%L)',:'op',:'result'),'55000','stale_environment_operation','wrong generation');
+select throws_ok(format('select amux.commit_environment_deploy(%L,3,%L)',:'op',:'result'),
+  '55000','stale_environment_operation','unscoped ZIP cannot commit');
+update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',:'attempt') where id=:'op';
 select is(amux.finalize_environment_deploy(:'op',3,:'result')->>'fc_status','live','atomic finalize');
 select is(amux.finalize_environment_deploy(:'op',3,:'result')->>'fc_status','live','identical callback');
 select is(amux.replay_environment_deploy(:'a',:'env','active',repeat('c',64))->>'id',:'a','replay exact client request');
@@ -70,6 +74,14 @@ select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,ge
 select ok(not has_function_privilege('authenticated','amux.record_environment_recovery(uuid,uuid,uuid,bigint,text,text)','execute'),'recovery attestation is service only');
 select throws_ok(format('select amux.record_environment_recovery(%L,%L,%L,4,%L,repeat(''a'',64))',:'a',:'env',:'attempt','verified'),
   '55000','stale_environment_operation','stale recovery witness rejected');
+update amux.app_environment_deployments set recoverable=true where id=:'attempt';
+update amux.app_environment_migrations set checkpoint='{"recovery":"verified"}' where app_id=:'a';
+select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid(),%L)',:'a',:'env','shadow','deploy_error'),
+ '55000','replacement_blocked','shadow verification alone cannot authorize replacement');
+update amux.app_environment_migrations set checkpoint=checkpoint||jsonb_build_object('rollbackDeploymentId',:'failed',
+  'recoveryEvidenceHash',repeat('a',64)) where app_id=:'a';
+select throws_ok(format('select amux.reserve_environment_deploy(%L,%L,null,%L,gen_random_uuid(),%L)',:'a',:'env','wrong','deploy_error'),
+ '55000','replacement_blocked','a different deployment cannot supply rollback evidence');
 select amux.record_environment_recovery(:'a',:'env',:'attempt',5,'retained_instance',repeat('a',64));
 select ok(not (select recoverable from amux.app_environment_deployments where id=:'attempt'),'verified switch-back does not claim rebuildability');
 select amux.reserve_environment_deploy(:'a',:'env',null,'retained',gen_random_uuid(),'deploy_error') as retained \gset

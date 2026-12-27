@@ -4,6 +4,8 @@ import { assertFence, operationFence, environmentCommit } from "../../src/lib/ap
 import { reclaimStaleDeploy } from "../../src/lib/provisioning/app-deploy-reclaim.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { preflightAppDeploy } from "../../src/lib/provisioning/app-deploy-preflight.js";
+import { appOssObjectName, finalizeDeploy } from "../../src/lib/provisioning/app-deploy.js";
+import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 
 const stale = { appId: "a", environmentId: "e", operationId: "o", generation: 1 };
 
@@ -48,14 +50,30 @@ function fixture(failure?: string) {
       default_environment_id: environmentId, default_work_environment_id: environmentId, multi_environment_enabled_at: null }],
     app_environments: [{ id: environmentId, app_id: appId }],
     app_environment_migrations: [{ app_id: appId, initial_environment_id: environmentId, phase: "active" }],
-    app_lifecycle_operations: [{ id, app_id: appId, environment_id: environmentId, generation: 3, token, kind: "deploy", status: "pending" }],
+    app_lifecycle_operations: [{ id, app_id: appId, environment_id: environmentId, generation: 3, token, snapshot: { archiveAttemptId: attempt }, kind: "deploy", status: "pending" }],
   };
   const calls: any[] = [];
   const db = appsSupabase({ sharedState: state, calls });
   const rpc = db.rpc.bind(db);
   let hash: string;
   const results: string[] = [];
+  const operations: string[] = [];
   db.rpc = async (name, args) => {
+    if (name === "cancel_app_deploy_preflight") {
+      operations.push(name);
+      return { data: args.p_token === token, error: null };
+    }
+    if (name === "confirm_app_copy_deployment") {
+      operations.push(name);
+      assert.equal(args.p_app, appId);
+      assert.equal(args.p_user, "user-app-1");
+      return { data: false, error: null };
+    }
+    if (name === "begin_app_lifecycle") {
+      operations.push(args.p_kind);
+      if (args.p_kind === "deploy") return { data: state.app_lifecycle_operations[0], error: null };
+      return { data: null, error: { code: "55000", message: "lifecycle_conflict" } };
+    }
     if (name === "assert_environment_fence") {
       assert.equal(args.p_generation, 3);
       return { data: null, error: failure === "stale" ? { code: "55000", message: "stale_environment_operation" } : null };
@@ -74,12 +92,41 @@ function fixture(failure?: string) {
     return rpc(name, args);
   };
   let effects = 0;
-  const repo = appsRepo(db, { finalizeDeploy: async () => {
+  let consumed: string | undefined;
+  const repo = appsRepo(db, { startDeploy: async (input: any) => ({
+    fcFunctionName: "managed", fcRegion: "cn-hangzhou", ossObjectName: appOssObjectName(appId, input.archiveAttemptId),
+  }), finalizeDeploy: async (input: any) => {
     effects++;
-    if (failure) throw Object.assign(new Error("failed"), { providerOutcomeUnknown: failure === "unknown" });
-    return { fcEndpoint: "https://fixture.invalid" };
+    consumed = input.ossObjectName;
+    if (["domain", "readiness", "timeout", "verified", "before"].includes(failure)) {
+      return finalizeDeploy({
+        readOriginAuth: () => {
+          if (failure === "before") throw new Error("invalid configuration");
+          return ORIGIN_CONFIG;
+        },
+        fcOps: {
+          async ensureFunction() { operations.push("write"); },
+          async waitUntilReady(_name, options) {
+            assert.equal(options?.requireReportedState, true);
+            if (failure === "readiness") throw new Error("unavailable");
+            return { status: failure === "timeout" ? "timeout" : "ready" };
+          },
+          async ensureHttpTrigger() { return { internetUrlDisabled: true }; },
+          async ensureCustomDomain(_name, domain) {
+            operations.push("domain");
+            if (failure === "domain") throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+            return "http://" + domain;
+          },
+        },
+      }, input);
+    }
+    if (failure) throw Object.assign(new Error("failed"), { providerOutcomeUnknown: failure === "unknown",
+      providerOutcome: failure === "known" ? "not_written" : undefined });
+    return { fcEndpoint: "https://fixture.invalid", providerOutcome: "confirmed" };
   }});
-  return { calls, results, report: (token: string) => repo.updateApp(appId, { fcStatus: "building", deployToken: token }),
+  return { calls, results, operations, state, repo, appId, attempt, token, consumed: () => consumed,
+    start: () => repo.deployApp(appId, { preflightToken: token, revision, declaration }),
+    report: (token: string) => repo.updateApp(appId, { fcStatus: "building", deployToken: token }),
     effects: () => effects, finalize: (patch = {}) =>
     repo.finalizeDeploy(appId, { deployToken: token, revision, declaration, ...patch }) };
 }
@@ -134,4 +181,63 @@ test("a1_fence stale active build finishes atomically without a separate lock re
     },
   }, "a", { fcStatus: "building", deployStartedAt: new Date(1), deployToken: "token" });
   assert.equal(result, "reclaimed");
+});
+
+test("a1_fence origin timeout and unavailable readiness after write freeze until reconciliation", async () => {
+  for (const reason of ["domain", "readiness", "timeout"]) {
+    const f = fixture(reason);
+    await assert.rejects(f.finalize(), { code: "provider_outcome_unknown", providerOutcomeUnknown: true });
+    assert.deepEqual(f.operations, reason === "domain" ? ["write", "domain"] : ["write"]);
+    assert.deepEqual(f.results, []);
+    assert.equal(f.state.apps[0].fc_status, "deploying");
+    assert.equal(f.state.apps[0].deploy_token, f.token);
+  }
+});
+
+test("a1_fence non-enrolled ZIP upload cannot replace the next attempt's object", async () => {
+  const f = fixture();
+  f.state.apps[0].fc_status = null;
+  f.state.app_lifecycle_operations[0].snapshot = {};
+  const started = await f.start();
+  const key = appOssObjectName(f.appId, f.attempt);
+  assert.equal(started.ossObjectName, key);
+  assert.equal(f.state.app_lifecycle_operations[0].snapshot.archiveAttemptId, f.attempt);
+  const objects = new Map([[key, "new"]]);
+  objects.set(appOssObjectName(f.appId, "00000000-0000-4000-8000-000000000099"), "late");
+  objects.set(appOssObjectName(f.appId), "legacy");
+  await f.finalize();
+  assert.equal(objects.get(f.consumed()), "new");
+});
+
+test("a1_fence missing or mismatched ZIP snapshot prevents provider call", async () => {
+  for (const snapshot of [{}, { archiveAttemptId: "other" }]) {
+    const f = fixture();
+    f.state.app_lifecycle_operations[0].snapshot = snapshot;
+    await assert.rejects(f.finalize(), { code: "stage_one_deploy_archive_conflict" });
+    assert.equal(f.effects(), 0);
+  }
+});
+
+test("a1_fence repository routes cancellation, undeploy, delete and Copy through admission", async () => {
+  const f = fixture();
+  assert.deepEqual(await f.repo.cancelAppDeployPreflight(f.appId, { deployToken: "old" }), { cancelled: false });
+  assert.deepEqual(await f.repo.cancelAppDeployPreflight(f.appId, { deployToken: f.token }), { cancelled: true });
+  await assert.rejects(f.repo.undeployApp(f.appId), { code: "lifecycle_conflict" });
+  Object.assign(f.state.apps[0], { fc_status: null, fc_function_name: null });
+  await assert.rejects(f.repo.deleteApp(f.appId), { code: "lifecycle_conflict" });
+  assert.equal(await f.repo.updateApp(f.appId, { copyDeploymentConfirmed: true }), null);
+  assert.deepEqual(f.operations, ["cancel_app_deploy_preflight", "cancel_app_deploy_preflight", "undeploy", "delete", "confirm_app_copy_deployment"]);
+  assert.equal(f.effects(), 0);
+  assert.ok(!f.calls.some(c => ["delete", "insert", "update"].includes(c.op)));
+});
+
+test("a1_fence confirmed deployment commits, rejected preparation records a failed attempt", async () => {
+  const success = fixture("verified");
+  await success.finalize();
+  assert.deepEqual(success.operations, ["write", "domain"]);
+  assert.deepEqual(success.results, ["succeeded"]);
+  const rejected = fixture("before");
+  await assert.rejects(rejected.finalize(), { providerOutcome: "not_written" });
+  assert.deepEqual(rejected.operations, []);
+  assert.deepEqual(rejected.results, ["failed"]);
 });

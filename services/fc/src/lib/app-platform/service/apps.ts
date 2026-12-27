@@ -115,6 +115,7 @@ import {
 } from "../../provisioning/app-deploy-reclaim.js";
 import {
   appOssObjectName,
+  unknownDeploymentOutcome,
   assertDeployAllowed,
   buildAppActionEnv,
   buildAppStorageEnv,
@@ -1568,8 +1569,8 @@ export function makeAppsRepo(host: any) {
       const writer = await this.appDeployWriter(existing);
       const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
       const stageOne = readStageOneManagementConfig();
-      const scopedArchive = !!stageOne && stageOneAppAllowed(stageOne, appId) && !isContainerKind(declaredBuildKind) &&
-        await registryDeploymentAllowed(lifecycleAdmin, stageOne, appId);
+      const scopedArchive = !isContainerKind(declaredBuildKind) && (environment.mode === "active" ||
+        (!!stageOne && stageOneAppAllowed(stageOne, appId) && await registryDeploymentAllowed(lifecycleAdmin, stageOne, appId)));
       const archiveAttemptId = scopedArchive ? existing.deploy_attempt_id : undefined;
       if (scopedArchive && !archiveAttemptId) {
         throw new ApiError(409, "stage_one_deploy_attempt_required", "An App archive requires a current deploy preflight");
@@ -1739,7 +1740,7 @@ export function makeAppsRepo(host: any) {
             .update({ in_flight: true, updated_at: new Date().toISOString() }).eq("id", lifecycle.id).neq("status", "succeeded");
           if (flightError) throw flightError;
         }
-        let providerCompleted = false;
+        let providerInvoked = false;
         try {
           verificationSignal?.throwIfAborted();
           const enrollment = stageOne
@@ -1753,7 +1754,7 @@ export function makeAppsRepo(host: any) {
           }
           const archiveAttemptId = lifecycle.snapshot?.archiveAttemptId;
           if ((archiveAttemptId && archiveAttemptId !== existing.deploy_attempt_id) ||
-            (enrollment && !isContainerKind(declaration.build.kind) && !archiveAttemptId)) {
+            ((enrollment || fence) && !isContainerKind(declaration.build.kind) && !archiveAttemptId)) {
             throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive requires a new deployment reservation");
           }
           const deployedGitSha = enrollment && !forgeHosted ? null : gitCommitSha;
@@ -1809,7 +1810,9 @@ export function makeAppsRepo(host: any) {
           if (stageOne) stripStageOneDeployEnv(userEnv);
           const envDeployedAt = new Date().toISOString();
           if (fence) await assertFence(fence, lifecycleAdmin);
+          providerInvoked = true;
           const r = await cloud.finalizeDeploy({
+            ...(fence ? { requireConfirmedDeployment: true } : {}),
             ...appFunctionTargetFromRow(existing),
             appId,
             slug: existing.slug,
@@ -1835,7 +1838,7 @@ export function makeAppsRepo(host: any) {
             migrations,
             gitCommitSha: deployedGitSha,
           });
-          providerCompleted = true;
+          if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
           const deployment = {
             fc_status: "live",
             uses_app_code_domain: usesAppCodeDomain,
@@ -1930,9 +1933,8 @@ export function makeAppsRepo(host: any) {
           if (commit) {
             // A successful provider write followed by a lost database response
             // needs reconciliation. Never convert it to a failed deployment.
-            if (!providerCompleted && !/timeout|timedout|etimedout|econnreset/i.test(String(e?.code ?? ""))) {
-              await commit.finish(lifecycleAdmin);
-            }
+            if (providerInvoked && e?.providerOutcome !== "not_written") throw unknownDeploymentOutcome();
+            await commit.finish(lifecycleAdmin);
             if (e instanceof ApiError) throw e;
             throw new ApiError(502, "finalize_failed", "Deployment could not be confirmed");
           }

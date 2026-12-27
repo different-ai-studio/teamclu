@@ -1219,3 +1219,13 @@ test("waitUntilReady gives up quietly when the time runs out, and passes a funct
   const bare = fakeClient();
   assert.deepEqual(await makeFcOps(bare.client as any, OPS_CONFIG).waitUntilReady("tc-app-1"), { status: "ready" });
 });
+
+test("active readiness needs positive state and update status", async () => {
+  for (const body of [{}, { state: "Active" }, { lastUpdateStatus: "Successful" }]) {
+    const { client } = fakeClient({ getFunction: async () => ({ body }) });
+    await assert.rejects(makeFcOps(client, OPS_CONFIG).waitUntilReady("tc-app-1", { requireReportedState: true }),
+      /readiness unavailable/);
+  }
+  const { client } = fakeClient({ getFunction: async () => ({ body: { state: "Active", lastUpdateStatus: "Successful" } }) });
+  assert.deepEqual(await makeFcOps(client, OPS_CONFIG).waitUntilReady("tc-app-1", { requireReportedState: true }), { status: "ready" });
+});

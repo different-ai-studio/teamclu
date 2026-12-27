@@ -38,9 +38,11 @@ begin
   if e.current_deployment_id is not null and not exists (
     select from amux.app_environment_deployments d join amux.app_environment_migrations m on m.initial_environment_id=d.environment_id
     where d.id=e.current_deployment_id and d.environment_id=e.id and
-      (d.generation>0 or (d.recoverable and m.checkpoint->>'recovery'='verified')
-       or (m.checkpoint->>'recovery'='retained_instance' and m.checkpoint->>'rollbackDeploymentId'=d.id::text
-         and m.checkpoint->>'recoveryEvidenceHash' ~ '^[0-9a-f]{64}$'))
+      (d.generation>0 or (
+        m.checkpoint->>'rollbackDeploymentId'=d.id::text
+        and m.checkpoint->>'recoveryEvidenceHash' ~ '^[0-9a-f]{64}$'
+        and (m.checkpoint->>'recovery'='retained_instance' or
+          (d.recoverable and m.checkpoint->>'recovery'='verified'))))
   ) then raise exception 'replacement_blocked' using errcode='55000'; end if;
 end $$;
 
@@ -313,6 +315,7 @@ begin
     or p_result->>'token' is distinct from o.token or p_result->>'attempt' is distinct from o.attempt_id::text
     or coalesce(p_result->>'status','') not in ('succeeded','failed')
     or (success and (nullif(btrim(d->>'fc_endpoint'),'') is null or d->>'fc_status' is distinct from 'live'
+      or (d->>'runtime' is distinct from 'container' and o.snapshot->>'archiveAttemptId' is distinct from o.attempt_id::text)
       or coalesce(p_result->>'requestHash','') !~ '^[0-9a-f]{64}$')) then
     raise exception 'stale_environment_operation' using errcode='55000';
   end if;
