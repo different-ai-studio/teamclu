@@ -1884,6 +1884,7 @@ export interface AppCopyJob {
 }
 
 export interface AppsBackend {
+  internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
   startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
   getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
