@@ -581,6 +581,6 @@ export function mapLeaderboardRow(row, contribution = null) {
 }
 
 /** Internal identity only; never added to the public App DTO. */
-export function appFunctionTargetFromRow(row: { id: string; slug: string | null; app_code?: string | null; function_naming_mode?: unknown }): AppFunctionTarget {
-  return { appId: row.id, slug: row.slug, appCode: row.app_code, functionNamingMode: readFunctionNamingMode(row.function_naming_mode) };
+export function appFunctionTargetFromRow(row: { id: string; slug: string | null; app_code?: string | null; function_naming_mode?: unknown; environment_code?: string | null }): AppFunctionTarget {
+  return { appId: row.id, slug: row.slug, appCode: row.app_code, environmentCode: row.environment_code, functionNamingMode: readFunctionNamingMode(row.function_naming_mode) };
 }

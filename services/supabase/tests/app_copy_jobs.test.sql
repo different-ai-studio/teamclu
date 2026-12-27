@@ -1,5 +1,5 @@
 begin;
-select plan(87);
+select plan(91);
 
 insert into public.orgs (id, name) values
   ('00000000-0000-0000-0064-0000000000fa', 'P2.3 org A'),
@@ -229,8 +229,29 @@ select throws_ok($$ select amux.app_copy_worker_publish((select id from worker_c
   '22023', 'app_copy_snapshot_invalid');
 update amux.app_copy_snapshots set expires_at = clock_timestamp() + interval '1 minute'
   where job_id in (select id from worker_claim);
+-- a1_create: interrupt target publication after workspace allocation, then retry.
+update amux.app_environment_creation set enabled=true;
+create temp table original_generator as
+  select pg_get_functiondef('amux.new_environment_code()'::regprocedure) as definition;
+create or replace function amux.new_environment_code() returns text language sql volatile
+  set search_path=pg_catalog as $$ select 'invalid'::text $$;
+select throws_ok($$ select amux.app_copy_worker_publish((select id from worker_claim), (select lease_token from worker_claim)) $$,
+  '23514',null,'invalid environment rolls back publication');
+select ok(not exists(select from amux.apps where id=(select target_app_id from worker_claim))
+  and not exists(select from amux.workspaces where id=(select target_workspace_id from worker_claim))
+  and not exists(select from amux.app_environments where app_id=(select target_app_id from worker_claim)),
+  'failed publication leaves no target');
+do $$ begin execute (select definition from original_generator); end $$;
 select is((amux.app_copy_worker_publish((select id from worker_claim), (select lease_token from worker_claim))).status,
   'succeeded', 'worker publishes verified pinned database copy');
+select throws_ok($$ select amux.app_copy_worker_publish((select id from worker_claim), (select lease_token from worker_claim)) $$,
+  '55000','app_copy_lease_lost','completed publish cannot allocate again');
+select is((select count(*) from amux.apps a join amux.app_environments e on e.app_id=a.id
+  where a.id=(select target_app_id from worker_claim) and a.function_naming_mode='environment_code'
+  and a.default_environment_id=e.id and a.default_work_environment_id=e.id and a.multi_environment_enabled_at is null
+  and e.branch is null and e.current_deployment_id is null and e.latest_attempt_id is null
+  and e.name='default' and e.id=amux.initial_app_environment(a.id)),1::bigint,'copy owns one clean default');
+update amux.app_environment_creation set enabled=false;
 select ok((select copy_infra_pinned and copy_deployment_pending and infra_profile is null
   from amux.apps where id = (select target_app_id from worker_claim))
   and not exists(select 1 from amux.app_copy_snapshots where job_id = (select id from worker_claim)),

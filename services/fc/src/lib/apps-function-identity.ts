@@ -1,11 +1,13 @@
+import { environmentCode } from "./app-environments/create.js";
 import { appFcRouteHost, appPublicLabel, appsFcRouteDomain, normalizeAppCode } from "./apps-public-host.js";
 import { ApiError } from "./http-utils.js";
 
-export type FunctionNamingMode = "legacy" | "app_code";
+export type FunctionNamingMode = "legacy" | "app_code" | "environment_code";
 export interface AppFunctionTarget {
   appId: string;
   slug: string | null;
   appCode?: string | null;
+  environmentCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
 }
 
@@ -15,11 +17,12 @@ function invalidIdentity(): never {
 
 export function readFunctionNamingMode(value: unknown): FunctionNamingMode {
   if (value === undefined || value === "legacy") return "legacy";
-  if (value === "app_code") return "app_code";
+  if (value === "app_code" || value === "environment_code") return value;
   return invalidIdentity();
 }
 
 function canonicalCode(target: AppFunctionTarget): string {
+  if (target.functionNamingMode === "environment_code") return environmentCode(target.environmentCode ?? "");
   const code = normalizeAppCode(target.appCode);
   if (!code || code !== target.appCode) return invalidIdentity();
   return code;
@@ -28,7 +31,7 @@ function canonicalCode(target: AppFunctionTarget): string {
 export function resolveAppFunctionName(
   target: AppFunctionTarget & { fcFunctionName?: string | null; legacyFallback?: "slug" | "uuid" },
 ): string {
-  if (readFunctionNamingMode(target.functionNamingMode) === "app_code") {
+  if (readFunctionNamingMode(target.functionNamingMode) !== "legacy") {
     const code = canonicalCode(target);
     if (target.fcFunctionName && target.fcFunctionName !== code) return invalidIdentity();
     return code;

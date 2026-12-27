@@ -1,6 +1,6 @@
 -- a1_identity · M1 / T01, T08. All identifiers and resources are synthetic.
 begin;
-select plan(47);
+select plan(48);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -133,6 +133,7 @@ select lives_ok(format('select amux.insert_app_environment(%L,%L,null)',:'b','re
 select is((select last_value from a1_codes),2::bigint,'one retry');
 select throws_ok(format('select amux.insert_app_environment(%L,%L,null)',:'b','default'),
   '23505',null,'duplicate name is not retried');
+select is((select last_value from a1_codes),3::bigint,'duplicate name takes one attempt');
 
 select throws_ok(format('do $block$ begin
   update amux.apps set default_environment_id=%L where id=%L;

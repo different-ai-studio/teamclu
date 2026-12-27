@@ -12,6 +12,7 @@
  * `*.<domain>`, so a label containing a dot is rejected rather than served
  * with a certificate that cannot exist.
  */
+import { environmentCode } from "./app-environments/create.js";
 import { domainToASCII, domainToUnicode } from "node:url";
 
 type Env = NodeJS.ProcessEnv;
@@ -120,9 +121,15 @@ export function appPublicUrl(
 
 /** The current public address; backfilled or absent mode metadata stays legacy. */
 export function appCurrentPublicUrl(
-  app: { id: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean },
+  app: { id: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean;
+    functionNamingMode?: string; environmentCode?: string | null },
   env: Env = process.env,
 ): string | null {
+  if (app.functionNamingMode === "environment_code") {
+    const domain = appsPublicDomain(env);
+    const code = environmentCode(app.environmentCode ?? "");
+    return domain ? `https://${code}.${domain}` : null;
+  }
   return appPublicUrl(app.slug, app.id, env, app.usesAppCodeDomain === true ? app.appCode : null);
 }
 
@@ -144,6 +151,8 @@ export function appOrigins(
     slug: string;
     appCode?: string | null;
     usesAppCodeDomain?: boolean;
+    functionNamingMode?: string;
+    environmentCode?: string | null;
     customDomain?: string | null;
     customDomainVerifiedAt?: string | null;
   },
@@ -152,7 +161,7 @@ export function appOrigins(
   const out: string[] = [];
   const vanity = appCurrentPublicUrl(app, env);
   if (vanity) out.push(vanity);
-  const legacy = appPublicUrl(app.slug, app.id, env);
+  const legacy = app.functionNamingMode === "environment_code" ? null : appPublicUrl(app.slug, app.id, env);
   if (legacy && legacy !== vanity) out.push(legacy);
   // An unverified domain is stored but not served, so it is not an origin the
   // login service may return a visitor to either — the same gate that keeps a
