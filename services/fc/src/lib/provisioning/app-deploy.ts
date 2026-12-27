@@ -360,6 +360,12 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     fcFunctionName: resolveAppFunctionName({ ...input, slug: input.slug ?? null }),
     fcRegion: input.region,
   };
+  if ((input.functionNamingMode === "environment_code" && !input.resources) ||
+      (input.resources && (input.resources.appId !== input.appId.toLowerCase() ||
+        input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
+        input.resources.functionName !== base.fcFunctionName))) {
+    throw new ApiError(409, "function_binding_conflict", "Deployment identity mismatch");
+  }
   if (isContainerKind(input.buildKind ?? "")) {
     if (!deps.mintImagePush) {
       throw new ApiError(
@@ -372,7 +378,12 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
-  const ossObjectName = appOssObjectName(input.appId, input.archiveAttemptId);
+  const ossObjectName = input.resources ? input.resources.artifactKey : appOssObjectName(input.appId, input.archiveAttemptId);
+  if (!ossObjectName || (input.resources && (!input.archiveAttemptId ||
+      ossObjectName !== input.resources.artifactPrefix + (input.resources.functionNamingMode === "environment_code" ? "" : "deploys/") +
+        input.archiveAttemptId + "/code.zip"))) {
+    throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation required");
+  }
   const presignedPut = await deps.mintUploadUrl(ossObjectName);
   return { ...base, ossObjectName, presignedPut };
 }
@@ -576,6 +587,12 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   // image the app's own build could not have pushed makes this a rejected
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
+  if (input.resources && input.declaration &&
+      (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
+        ? input.resources.artifactKey !== null
+        : !input.resources.artifactKey || input.ossObjectName !== input.resources.artifactKey))) {
+    throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation mismatch");
+  }
   if (input.image && deps.ownsImage && !deps.ownsImage(input.appId, input.image)) {
     throw new ApiError(
       400,

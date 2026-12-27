@@ -1,3 +1,7 @@
+import { resourceTarget } from "./app-environments/resources.js";
+import { environmentUnavailable } from "./app-environments/resolve.js";
+import { appDeploymentOriginHost } from "./apps-origin-auth.js";
+import { infraEnv } from "./app-platform/infra.js";
 import { assertFence, operationFence } from "./app-environments/fence.js";
 import { CleanupYield, CleanupOutcomeUnknown, cleanupAppDeployment, type AppUndeployDeps } from './provisioning/app-undeploy.js';
 import { lifecycleRpc, type UndeploySteps } from './app-lifecycle.js';
@@ -18,7 +22,27 @@ export function makeUndeployStore(db: any): UndeployStore {
         async claim(id) {
             const row = await lifecycleRpc(db, 'claim_app_undeploy', { p_operation_id: id });
             const fence = operationFence(row, row?.environment_id);
-            if (fence) await assertFence(fence, db);
+            if (fence) {
+                await assertFence(fence, db);
+                const { appId, environmentId } = fence;
+                const resources = await resourceTarget({ appId, environmentId, mode: "active" }, null, db);
+                const { data: app, error } = await db.from("apps")
+                    .select("slug,app_code,fc_endpoint,oauth_client_id").eq("id", appId).maybeSingle();
+                const snapshot = row.snapshot;
+                if (error || !app || snapshot?.appId !== appId || resources.generation !== fence.generation ||
+                    (snapshot.infraProfile ?? null) !== resources.infraProfile ||
+                    (row.steps?.oauthClient?.status !== "succeeded" && app.oauth_client_id !== snapshot.oauthClientId)) environmentUnavailable();
+                if (resources.functionId) {
+                    const origin = appDeploymentOriginHost({ appId, slug: app.slug, appCode: app.app_code,
+                        functionNamingMode: resources.functionNamingMode, environmentCode: resources.environmentCode },
+                        app.fc_endpoint, infraEnv(resources.infraProfile));
+                    const endpoint = resources.bindings.find(b => b.purpose === "endpoint");
+                    if (snapshot.functionName !== resources.functionName ||
+                        (snapshot.originDomain && (snapshot.originDomain !== origin ||
+                            (endpoint && endpoint.external_id !== origin)))) environmentUnavailable();
+                }
+                return { ...row, resources };
+            }
             return row;
         },
         // Each external step starts only after the lease-owner CAS. The DB
@@ -52,7 +76,8 @@ export async function runAppUndeployTick({ store, deps, maxTickMs = 45000 }: {
             continue;
         try {
             const opDeps = typeof deps === 'function' ? deps(op.snapshot?.infraProfile ?? null) : deps;
-            const steps = await cleanupAppDeployment({ ...opDeps, deadline }, op.snapshot, op.steps ?? {}, (s, p) => store.save(op.id, op.lease_owner, s, p));
+            if (op.environment_id && !op.resources) environmentUnavailable();
+            const steps = await cleanupAppDeployment({ ...opDeps, resources: op.resources, deadline }, op.snapshot, op.steps ?? {}, (s, p) => store.save(op.id, op.lease_owner, s, p));
             await store.finish(op.id, op.lease_owner, steps);
             processed++;
         }

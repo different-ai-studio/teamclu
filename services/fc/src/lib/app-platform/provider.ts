@@ -88,6 +88,8 @@ export interface ComputeOps {
 }
 
 export interface ComputeDriver {
+  verifyRemoval?(resources: import("../app-environments/resources.js").ResourceTarget,
+    step: string, target: string): Promise<boolean>;
   /**
    * Whether calls can reach the provider at all. A method, not a field:
    * resolving the endpoint can throw (an explicit endpoint for another region),
@@ -142,7 +144,7 @@ export type InventoryCloudSource = Pick<Source,
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
   storage(source: InventoryCloudSource): Promise<Resource[]>;
-  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean }[]>;
+  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean }[]>;
 }
 
 export interface AppPlatform {

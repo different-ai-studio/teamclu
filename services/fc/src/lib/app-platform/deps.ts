@@ -29,6 +29,8 @@ import { readAppOriginSecurity } from "../provisioning/app-runtime-info.js";
 import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl, type FinalizeInput } from "../provisioning/app-deploy.js";
 import { readAppsAdminUrl } from "../provisioning/app-postgres.js";
 import { appSqlWorkbenchConfig, makeAppDataOps, type AppDataOps } from "../provisioning/app-data-db.js";
+import { createHash } from "node:crypto";
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { deleteStagedAppArchives, makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
 import type { AppStorageOps } from "../provisioning/app-storage.js";
 import {
@@ -39,7 +41,7 @@ import {
 } from "../provisioning/apps-registry.js";
 import { makeAppFcObservabilityReader } from "../provisioning/app-fc-observability.js";
 import { makeAppLogsReader } from "../provisioning/app-logs.js";
-import { resolveAppPlatform, type LogsOps } from "./index.js";
+import { appComputeAccount, resolveAppPlatform, type LogsOps } from "./index.js";
 import { infraEnv, InfraProfileError, normalizeInfraProfile, type InfraProfile } from "./infra.js";
 
 /** The profile's environment, or the configuration problem as a reason string. */
@@ -186,6 +188,13 @@ export function makeDeployDeps(profile?: InfraProfile) {
   // URL and using it, and a cold install on a modest laptop outlasts 15.
   const mintUploadUrl = (ossObjectName: string) => platform.objectStore.presignPut(ossObjectName, 1800);
 
+  function checkArchive(r?: ResourceTarget) {
+    if (r?.artifactKey && (r.artifactBucket !== platform.bucket || r.region !== platform.region ||
+        r.account !== appComputeAccount(platform.region, env) || r.infraProfile !== normalizeInfraProfile(profile))) {
+      throw new Error("Deploy archive placement conflict");
+    }
+  }
+
   return {
     // The caller's `region` is ignored: `fc_region` must record where the
     // function actually went, which is the apps region, not the deployment's
@@ -196,14 +205,18 @@ export function makeDeployDeps(profile?: InfraProfile) {
       region: string;
       buildKind?: string;
       archiveAttemptId?: string;
+      resources?: ResourceTarget;
       gitCommitSha?: string | null;
-    }) =>
-      startDeployImpl(
+    }) => {
+      checkArchive(a.resources);
+      return startDeployImpl(
         { mintUploadUrl, mintImagePush, imagePushUnavailable: registry.error },
         { ...a, region: platform.region },
-      ),
-    finalizeDeploy: (a: FinalizeInput) =>
-      finalizeDeployImpl(
+      );
+    },
+    finalizeDeploy: (a: FinalizeInput) => {
+      checkArchive(a.resources);
+      return finalizeDeployImpl(
         {
           // The profile's route domain and keyring view: the origin host this
           // finalize writes must be under the account the function lives in.
@@ -229,7 +242,8 @@ export function makeDeployDeps(profile?: InfraProfile) {
             : undefined,
         },
         a,
-      ),
+      );
+    },
   };
 }
 
@@ -264,7 +278,56 @@ export function makeAppStorageDeps(profile?: InfraProfile): { appStorage?: AppSt
 }
 
 /** Reclaim each staged ZIP through the account that issued its upload. */
-export function cleanupStagedAppArchives(admin: { from(table: string): any }, appId: string, signal?: AbortSignal) {
+export async function cleanupStagedAppArchives(admin: { from(table: string): any }, appId: string, signal?: AbortSignal,
+  resources?: ResourceTarget, uninstall = false) {
+  if (resources) {
+    if (resources.appId !== appId.toLowerCase()) throw Error("Archive owner mismatch");
+    const binding = resources.bindings.find(b => b.purpose === "artifact");
+    if (!binding) return; // A container-only app may have no OSS allocation.
+    const { account, region, artifactBucket: bucket, infraProfile } = resources;
+    const { platform } = resolveAppPlatform(infraProfile);
+    if (!platform?.inventory || platform.bucket !== bucket || platform.region !== region ||
+        !platform.objectStore.deleteArchives) throw new Error("App archive storage is unavailable");
+    const keys = new Set<string>();
+    const historical = new Set<string>();
+    await deleteStagedAppArchives(admin, appId, async (_, page) => {
+      for (const key of page) keys.add(key);
+    }, signal, resources, historical);
+    // Only the historical uninstall contract owns a root ZIP. App deletion
+    // rechecks staged attempts for late uploads and never expands that set.
+    if (uninstall && binding.manager === "legacy" && resources.functionNamingMode !== "environment_code") {
+      keys.add(binding.subpath + "code.zip");
+      historical.add(binding.subpath + "code.zip");
+    }
+    if (!keys.size) return;
+    const inventory = platform.inventory({ account, region, bucket });
+    const versions = await inventory.versions(bucket, binding.subpath);
+    const latest = new Map<string, boolean>();
+    for (const row of versions) {
+      if (row.prefix !== binding.subpath || !row.object || row.latest === undefined) throw Error("Invalid archive evidence");
+      const key = row.prefix + row.object;
+      if (!row.latest || !keys.has(key)) continue;
+      if (latest.has(key)) throw Error("Conflicting archive evidence");
+      latest.set(key, row.deleted);
+    }
+    // Never purge versions or remove a delete marker (which can revive old code).
+    const live = [...latest].filter(([, deleted]) => !deleted).map(([key]) => key);
+    if (live.some(key => historical.has(key))) {
+      // The inventory hash covers all old versions (including markers).
+      // Exclude only the exact attempt keys issued after activation.
+      const original = versions.filter(row => {
+        const key = row.prefix + row.object;
+        return !keys.has(key) || historical.has(key);
+      }).map(row => JSON.stringify(row)).sort();
+      const digest = createHash("sha256").update(JSON.stringify(original)).digest("hex");
+      if (binding.evidence?.version !== digest) throw Error("Historical archive versions changed");
+    }
+    for (let i = 0; i < live.length; i += 100) {
+      signal?.throwIfAborted();
+      await platform.objectStore.deleteArchives(live.slice(i, i + 100));
+    }
+    return;
+  }
   return deleteStagedAppArchives(admin, appId, async (profile, keys) => {
     const resolved = resolveAppPlatform(profile);
     if (resolved.error) throw new Error("App archive storage is unavailable");

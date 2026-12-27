@@ -762,7 +762,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       store: makeUndeployStore(client),
       deps: (profile: string | null) => ({
         ...tickDeps.makeAppUndeployDeps(profile),
-        deleteStagedArchives: (appId, signal) => cleanupStagedAppArchives(client, appId, signal),
+        deleteStagedArchives: (appId, signal, resources) => cleanupStagedAppArchives(client, appId, signal, resources, true),
       }),
       maxTickMs: 25_000,
     });

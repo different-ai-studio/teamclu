@@ -7,6 +7,8 @@ import { preflightAppDeploy } from "../../src/lib/provisioning/app-deploy-prefli
 import { appOssObjectName, finalizeDeploy, startDeploy } from "../../src/lib/provisioning/app-deploy.js";
 import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 
+delete process.env.APPS_CLOUD_API_URL;
+process.env.APPS_OSS_BUCKET = "archive";
 process.env.ALIYUN_ACCOUNT_ID = "123";
 process.env.APPS_REGION = "cn-hangzhou";
 delete process.env.APPS_FC_ENDPOINT;
@@ -71,7 +73,11 @@ function fixture(failure?: string, container = false) {
             external_id: "project/store", subpath: "managed", resource_locator: "log:project/store" },
           { purpose: "function_address", is_exclusive: true, account_id: "123", region: "cn-hangzhou", generation: 0, infra_profile: null,
             external_id: "managed", subpath: "", resource_locator: "function_address:managed" },
-        ] : [] }, error: null };
+        ] : container ? [] : [{
+          purpose: "artifact", is_exclusive: true, account_id: "123", region: "cn-hangzhou", generation: 3, infra_profile: null,
+          external_id: "archive", resource_locator: "oss:archive",
+          subpath: function_naming_mode === "environment_code" ? "env-deployments/" + environmentId + "/" : "apps/" + id + "/",
+        }] }, error: null };
     }
     if (name === "cancel_app_deploy_preflight") {
       operations.push(name);
@@ -91,6 +97,18 @@ function fixture(failure?: string, container = false) {
     if (name === "assert_environment_fence") {
       assert.equal(args.p_generation, 3);
       return { data: null, error: failure === "stale" ? { code: "55000", message: "stale_environment_operation" } : null };
+    }
+    if (name === "reserve_environment_storage") {
+      assert.equal(args.p_op, id);
+      assert.equal(args.p_pin.bucket, "archive");
+      if (args.p_pin.purpose === "storage") {
+        assert.equal(args.p_pin.prefix, "env-files/" + environmentId + "/");
+        operations.push("pin-files");
+      } else {
+        assert.equal(args.p_pin.purpose, "artifact");
+      }
+      assert.equal(effects, 0);
+      return { data: null, error: failure === "archive" ? { code: "55000" } : null };
     }
     if (name === "reserve_environment_function") {
       assert.equal(args.p_name, state.apps[0].fc_function_name);
@@ -123,9 +141,17 @@ function fixture(failure?: string, container = false) {
   };
   let effects = 0;
   let consumed: string | undefined;
-  const repo = appsRepo(db, { appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => ({
+  const repo = appsRepo(db, { appStorage: {
+    async verifyBucket() {}, bucketFor: () => "archive", region: "cn-hangzhou", endpoint: "fixture",
+  }, appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => ({
     functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
   }), startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
+    if (process.env.APPS_CLOUD_API_URL) {
+      assert.ok(operations.includes("pin-files"));
+      assert.equal(input.storageEnv.TEAMCLU_APP_ID, appId);
+      assert.equal(input.storageEnv.TEAMCLU_STORAGE_BUCKET, "archive");
+      assert.equal(input.storageEnv.TEAMCLU_STORAGE_PREFIX, "env-files/" + environmentId + "/");
+    }
     if (input.appType === "data_app") {
       assert.ok(operations.includes("reserve_environment_database"));
       assert.equal(input.resources.databasePin.instance, "db-a");
@@ -303,9 +329,13 @@ test("a1_resources active first deploy carries the same FC name from upload to v
     const f = fixture("verified");
     Object.assign(f.state.apps[0], { function_naming_mode: mode, fc_status: null,
       fc_function_name: mode === "legacy" ? name : null });
-    await f.start();
+    const started = await f.start();
+    assert.equal(started.ossObjectName, mode === "environment_code"
+      ? "env-deployments/00000000-0000-4000-8000-000000000002/" + f.attempt + "/code.zip"
+      : appOssObjectName(f.appId, f.attempt));
     assert.equal(f.state.apps[0].fc_function_name, name);
     await f.finalize();
+    assert.equal(f.consumed(), started.ossObjectName);
     assert.deepEqual(f.operations, ["deploy", "write", "domain"]);
     assert.deepEqual(f.results, ["succeeded"]);
   }
@@ -338,4 +368,26 @@ test("a1_fence database reservation under the deploy generation precedes provide
     assert.ok(f.operations.includes("reserve_environment_database"));
     assert.equal(f.effects(), reason ? 0 : 1);
   }
+});
+
+test("a1_resources an archive pin conflict blocks upload", async () => {
+  const f = fixture("archive");
+  f.state.apps[0].fc_status = null;
+  await assert.rejects(f.start(), { code: "app_environment_unavailable" });
+});
+
+test("a1_resources storage env uses the pinned file prefix and original App ID", async t => {
+  const prior = process.env.APP_SECRETS_ENCRYPTION_KEY;
+  t.after(() => {
+    delete process.env.APPS_CLOUD_API_URL;
+    if (prior === undefined) delete process.env.APP_SECRETS_ENCRYPTION_KEY;
+    else process.env.APP_SECRETS_ENCRYPTION_KEY = prior;
+  });
+  process.env.APPS_CLOUD_API_URL = "https://api.invalid";
+  process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString("base64");
+  const f = fixture("verified");
+  Object.assign(f.state.apps[0], { function_naming_mode: "environment_code", fc_status: null, fc_function_name: null });
+  await f.start();
+  await f.finalize();
+  assert.deepEqual(f.operations, ["deploy", "pin-files", "write", "domain"]);
 });

@@ -32,7 +32,7 @@ export type ResourceTarget = {
   infraProfile: string | null; account: string; region: string; functionName: string; functionId: string | null;
   databasePin?: PgReservation;
   database: string; schema: string; role: string; reader: string; filePrefix: string; fileBucket: string;
-  artifactBucket: string; artifactKey: string | null; bindings: readonly Binding[];
+  artifactBucket: string; artifactPrefix: string; artifactKey: string | null; bindings: readonly Binding[];
 };
 
 function check(ok: unknown): asserts ok {
@@ -102,8 +102,8 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
       case "database": check(id === instance + "/" + database && subpath === schema); break;
       case "schema": check(id === instance + "/" + database + "/" + schema && !subpath); break;
       case "role": check([instance + "/" + role, instance + "/" + reader].includes(id) && !subpath); break;
-      case "storage": check(id === fileBucket && subpath === filePrefix); break;
-      case "artifact": check(id === artifactBucket && subpath === artifactPrefix); break;
+      case "storage": check(b.is_exclusive && id === fileBucket && subpath === filePrefix); break;
+      case "artifact": check(b.is_exclusive && id === artifactBucket && subpath === artifactPrefix); break;
       case "image": case "repository": case "domain": case "endpoint": case "trigger": break;
       default: environmentUnavailable();
     }
@@ -112,7 +112,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
   check(functionId || !(currentDeploymentId || seen.has("trigger") || seen.has("endpoint")));
   return { appId, orgId, environmentId, environmentCode: code, generation, currentDeploymentId,
     functionNamingMode, infraProfile, account, region, functionName, functionId, database, schema, role,
-    reader, ...(databasePin ? { databasePin } : {}), filePrefix, fileBucket, artifactBucket, artifactKey, bindings };
+    reader, ...(databasePin ? { databasePin } : {}), filePrefix, fileBucket, artifactBucket, artifactPrefix, artifactKey, bindings };
 }
 
 /** Internal use only after app authorization. A legacy/shadow request stays on the old adapters. */

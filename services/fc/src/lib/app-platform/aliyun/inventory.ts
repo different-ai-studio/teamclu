@@ -78,6 +78,7 @@ export async function listVersions(client: Listing, bucket: string, prefix: stri
         const [root, id, ...path] = key.split("/");
         const code = path.join("/");
         const safe =
+          (root === "env-deployments" && path.length === 2 && uuid.test(path[0]) && path[1] === "code.zip") ||
           root === "apps" &&
           (code === "code.zip" ||
             (path.length === 3 && path[0] === "deploys" && uuid.test(path[1]) && path[2] === "code.zip"));
@@ -100,9 +101,15 @@ export async function listVersions(client: Listing, bucket: string, prefix: stri
   }
 }
 
-async function bucketReader(p: Placement, Bucket: string) {
+export async function verifiedBucket(profile: AppsOssProfile, account: string, region: string, bucket: string, client: ReturnType<typeof getAppsS3Client>) {
+  verify(profile.region === region && /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket));
+  verify([`https://oss-${region}.aliyuncs.com`, `https://oss-${region}-internal.aliyuncs.com`].includes(
+    profile.endpoint.replace(/\/$/, "")));
+  return bucketReader({ profile, account, region, bucket }, bucket, client);
+}
+
+async function bucketReader(p: Placement, Bucket: string, client = getAppsS3Client(p.profile)) {
   verify(Bucket === p.bucket || p.fileBuckets?.includes(Bucket));
-  const client = getAppsS3Client(p.profile);
   const [acl, loc] = await Promise.all([
     client.send(new GetBucketAclCommand({ Bucket })),
     client.send(new GetBucketLocationCommand({ Bucket })),
@@ -248,4 +255,50 @@ async function readCloud(s: Source, p: Placement, receipt?: Receipt) {
     });
   }
   return { resources, runtime: fc.runtime };
+}
+
+/** False means the exact resource is already gone. Unknown ownership fails closed. */
+export async function verifyRemoval(
+  client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain">,
+  r: import("../../app-environments/resources.js").ResourceTarget,
+  step: string,
+  target: string,
+): Promise<boolean> {
+  const name = r.functionName;
+  verify(r.functionId && (step === "originDomain" || target === name));
+  const fn = await client.getFunction(name, new GetFunctionRequest({})).catch(error => {
+    if (error?.code === "FunctionNotFound") return null;
+    throw error;
+  });
+  const arn = "acs:fc:" + r.region + ":" + r.account + ":functions/" + name;
+  if (fn !== null) {
+    const body = fn.body;
+    verify(body?.functionId === r.functionId && body.functionArn === arn && body.functionName === name &&
+      (!body.environmentVariables?.TEAMCLU_APP_ID || body.environmentVariables.TEAMCLU_APP_ID === r.appId));
+  }
+  if (step === "originDomain") {
+    const domain = await client.getCustomDomain(target).catch(error => {
+      if (error?.code === "CustomDomainNotFound") return null;
+      throw error;
+    });
+    if (domain === null) return false;
+    const routes = domain.body?.routeConfig?.routes;
+    verify(domain.body?.accountId === r.account && domain.body.domainName === target && routes?.length &&
+      routes.every(route => route.functionName === name && (!route.qualifier || route.qualifier === "LATEST")));
+    return true;
+  }
+  if (fn === null) return false;
+  if (step === "function") return true;
+  verify(step === "httpTrigger");
+  const trigger = await client.getTrigger(name, "http").catch(error => {
+    if (error?.code === "TriggerNotFound") return null;
+    throw error;
+  });
+  if (trigger === null) return false;
+  const stored = r.bindings.find(binding => binding.purpose === "trigger");
+  const t = trigger.body;
+  verify(t?.triggerType === "http" && t.triggerName === "http" && t.triggerId &&
+    (!stored || stored.external_id === t.triggerId) && (!t.targetArn || t.targetArn === arn) &&
+    (!t.qualifier || t.qualifier === "LATEST"));
+  return true;
 }

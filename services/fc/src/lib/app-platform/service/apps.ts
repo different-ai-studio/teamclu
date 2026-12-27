@@ -576,13 +576,13 @@ export function makeAppsRepo(host: any) {
    * to decide, so nothing is measured.
    */
   const USAGE_STALE_MS = 15 * 60 * 1000;
-  async function usageForQuotaDecision(app, ops, quotaBytes) {
+  async function usageForQuotaDecision(app, ops, quotaBytes, resources?: ResourceTarget) {
     if (quotaBytes == null || quotaBytes <= 0) return app.storage_bytes ?? null;
     const countedAt = app.storage_counted_at ? Date.parse(app.storage_counted_at) : NaN;
     if (Number.isFinite(countedAt) && Date.now() - countedAt < USAGE_STALE_MS) {
       return app.storage_bytes ?? null;
     }
-    const usage = await ops.measure(ops.bucketFor(app), appFilesPrefix(app.id));
+    const usage = await ops.measure(ops.bucketFor(app), appFilesPrefix(app.id, resources));
     const admin = await serviceRoleClient("record app storage usage");
     await admin
       .from("apps")
@@ -598,7 +598,7 @@ export function makeAppsRepo(host: any) {
    * storage profile or no public Cloud API URL: file storage is optional, and a
    * deployment without it must still be able to deploy apps.
    */
-  async function buildStorageEnvForFinalize(app, signal?: AbortSignal) {
+  async function buildStorageEnvForFinalize(app, signal?: AbortSignal, resources?: ResourceTarget) {
     const { appStorage } = platformFor(app);
     if (!appStorage) return undefined;
     const cloudApiUrl = readAppsCloudApiUrl();
@@ -611,7 +611,7 @@ export function makeAppsRepo(host: any) {
       appId: app.id,
       token,
       bucket: appStorage.bucketFor(app),
-      prefix: appFilesPrefix(app.id),
+      prefix: appFilesPrefix(app.id, resources),
       region: appStorage.region,
       endpoint: appStorage.endpoint,
       cloudApiUrl,
@@ -694,10 +694,10 @@ export function makeAppsRepo(host: any) {
 
   // The expansion adds all three columns together. Only PostgreSQL's exact
   // undefined-column response to this projection proves an old schema.
-  async function environmentSummaries(ids: string[]): Promise<Map<string, AppEnvironmentSummary>> {
+  async function environmentSummaries(ids: string[], client = supabase): Promise<Map<string, AppEnvironmentSummary>> {
     const summaries = new Map<string, AppEnvironmentSummary>();
     if (!ids.length) return summaries;
-    const { data, error } = await supabase.from("apps").select(APP_ENVIRONMENT_COLUMNS).in("id", ids);
+    const { data, error } = await client.from("apps").select(APP_ENVIRONMENT_COLUMNS).in("id", ids);
     if (error?.code === "42703" && error.message === "column apps.default_environment_id does not exist") {
       return summaries;
     }
@@ -759,6 +759,21 @@ export function makeAppsRepo(host: any) {
     const resources = await resourceTarget(target, deploymentId, admin, process.env, app);
     app.environment_code = resources.environmentCode;
     return resources;
+  }
+
+  async function pinStorage(app: any, r: ResourceTarget, purpose: "storage" | "artifact", operationId: string | null) {
+    const ops: AppStorageOps = platformFor(app).appStorage;
+    if (!ops?.verifyBucket) environmentUnavailable();
+    const bucket = purpose === "storage" ? r.fileBucket : r.artifactBucket;
+    if (purpose === "storage" && ops.bucketFor(app) !== bucket) environmentUnavailable();
+    const prefix = purpose === "storage" ? r.filePrefix : r.artifactPrefix;
+    await ops.verifyBucket(r, purpose).catch(() => environmentUnavailable());
+    const admin = await serviceRoleClient("reserve initial environment storage");
+    const { error } = await admin.rpc("reserve_environment_storage", {
+      p_app: r.appId, p_environment: r.environmentId, p_generation: r.generation, p_op: operationId,
+      p_pin: { purpose, bucket, prefix, account: r.account, region: r.region, profile: r.infraProfile },
+    });
+    if (error) environmentUnavailable();
   }
 
   function verifyDeployLogs(resources: ResourceTarget | undefined, app: any) {
@@ -1641,6 +1656,10 @@ export function makeAppsRepo(host: any) {
         const fence = operationFence(lifecycle, environment.environmentId);
         if (resources && fence?.generation !== resources.generation) environmentUnavailable();
         if (fence) await assertFence(fence, lifecycleAdmin);
+        if (resources && archiveAttemptId) {
+          if (!resources.artifactKey) environmentUnavailable();
+          await pinStorage(existing, resources, "artifact", lifecycle.id);
+        }
         const r = await cloud.startDeploy({
           ...appFunctionTargetFromRow(existing),
           ...(resources ? { resources } : {}),
@@ -1655,7 +1674,7 @@ export function makeAppsRepo(host: any) {
           slug: existing.slug,
         });
         if (resources && (r.fcFunctionName !== resources.functionName || r.fcRegion !== resources.region)) environmentUnavailable();
-        if (archiveAttemptId && r.ossObjectName !== appOssObjectName(appId, archiveAttemptId)) {
+        if (archiveAttemptId && r.ossObjectName !== (resources?.artifactKey ?? appOssObjectName(appId, archiveAttemptId))) {
           throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive upload did not match the reserved attempt");
         }
         let update = writer
@@ -1705,6 +1724,7 @@ export function makeAppsRepo(host: any) {
         if (failureError) throw failureError;
         // The failure transition's trigger also completes the matching
         // non-flight lifecycle. A lost state claim must not release it.
+        if (e?.code === "app_environment_unavailable") throw e;
         throw new ApiError(502, "deploy_failed", String(e?.message ?? e));
       }
     },
@@ -1788,6 +1808,13 @@ export function makeAppsRepo(host: any) {
             throw new ApiError(409, "function_binding_conflict", "The function address cannot be reserved");
           }
           if (error) environmentUnavailable();
+          if (resources.artifactKey) {
+            if (!resources.bindings.some(b => b.purpose === "artifact")) environmentUnavailable();
+            await pinStorage(existing, resources, "artifact", fence.operationId);
+          }
+          if (cloud.appStorage && readAppsCloudApiUrl()) {
+            await pinStorage(existing, resources, "storage", fence.operationId);
+          }
           if (needsDatabase(existing.type)) {
             const pin = databaseReservation(resources, resources.infraProfile, envFor(existing));
             const reservation = await lifecycleAdmin.rpc("reserve_environment_database", {
@@ -1857,7 +1884,7 @@ export function makeAppsRepo(host: any) {
           // credential that is stored but never handed to the function is one the
           // app cannot use, and the failure only shows up on the second deploy.
           if (fence) await assertFence(fence, lifecycleAdmin);
-          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal);
+          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources);
           verificationSignal?.throwIfAborted();
           // Fresh every finalize with no grace (spec 2026-11-29 §11, Q8): an
           // app retries once on 401 while the new function takes over.
@@ -1897,7 +1924,7 @@ export function makeAppsRepo(host: any) {
             orgId,
             appType: existing.type,
             fcFunctionName: existing.fc_function_name,
-            ossObjectName: appOssObjectName(appId, archiveAttemptId),
+            ossObjectName: resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
             platformAuthEnv,
             ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
             // Both are platform-injected env; finalizeDeploy merges this map
@@ -2589,7 +2616,7 @@ export function makeAppsRepo(host: any) {
       const { data: app, error } = await supabase
         .from("apps")
         .select(
-          "id, infra_profile, oss_bucket, storage_bytes, storage_counted_at, storage_quota_bytes",
+          "id, infra_profile, function_naming_mode, oss_bucket, storage_bytes, storage_counted_at, storage_quota_bytes",
         )
         .eq("id", appId)
         .maybeSingle();
@@ -2598,8 +2625,10 @@ export function makeAppsRepo(host: any) {
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
       if (!appLevelAtLeast(permission.level, minLevel)) return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, minLevel === "read" ? "detail" : "write");
-      return { app, level: permission.level };
+      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, minLevel === "read" ? "detail" : "write");
+      const resources = await hydrateResources(app, target);
+      if (resources) await pinStorage(app, resources, "storage", null);
+      return { app, resources, level: permission.level };
     },
 
     /** 503 that names the missing variable rather than "not configured". */
@@ -2632,7 +2661,7 @@ export function makeAppsRepo(host: any) {
       // A caller-supplied prefix filters WITHIN the app's own space; it is
       // appended to the app prefix and can never replace it.
       const sub = normalizeAppFolderPrefix(query.prefix);
-      const page = await ops.list(bucket, `${appFilesPrefix(appId)}${sub}`, {
+      const page = await ops.list(bucket, `${appFilesPrefix(appId, access.resources)}${sub}`, {
         after: query.after ?? null,
         limit: query.limit,
         delimiter: query.delimiter ?? null,
@@ -2671,7 +2700,7 @@ export function makeAppsRepo(host: any) {
         );
       }
       const ops = this.requireAppStorage(access.app);
-      const deleted = await ops.removePrefix(ops.bucketFor(access.app), `${appFilesPrefix(appId)}${sub}`);
+      const deleted = await ops.removePrefix(ops.bucketFor(access.app), `${appFilesPrefix(appId, access.resources)}${sub}`);
       return { deleted };
     },
 
@@ -2697,7 +2726,7 @@ export function makeAppsRepo(host: any) {
       const access = await this.resolveAppStorageAccess(appId, "read");
       if (!access) return null;
       const ops = this.requireAppStorage(access.app);
-      const usage = await ops.measure(ops.bucketFor(access.app), appFilesPrefix(appId));
+      const usage = await ops.measure(ops.bucketFor(access.app), appFilesPrefix(appId, access.resources));
       const admin = await serviceRoleClient("record app storage usage");
       const countedAt = new Date().toISOString();
       const { error } = await admin
@@ -2721,12 +2750,12 @@ export function makeAppsRepo(host: any) {
       if (!access) return null;
       const ops = this.requireAppStorage(access.app);
       const quotaBytes = access.app.storage_quota_bytes ?? ops.defaultQuotaBytes;
-      if (isOverQuota(await usageForQuotaDecision(access.app, ops, quotaBytes), quotaBytes)) {
+      if (isOverQuota(await usageForQuotaDecision(access.app, ops, quotaBytes, access.resources), quotaBytes)) {
         throw new ApiError(409, "app_storage_quota_exceeded", "this app is over its storage quota");
       }
       let key: string;
       try {
-        key = appFileKey(appId, input.path);
+        key = appFileKey(appId, input.path, access.resources);
       } catch (e) {
         throw new ApiError(400, "validation_failed", (e as Error).message);
       }
@@ -2740,7 +2769,7 @@ export function makeAppsRepo(host: any) {
       const ops = this.requireAppStorage(access.app);
       let key: string;
       try {
-        key = appFileKey(appId, path);
+        key = appFileKey(appId, path, access.resources);
       } catch (e) {
         throw new ApiError(400, "validation_failed", (e as Error).message);
       }
@@ -2761,7 +2790,7 @@ export function makeAppsRepo(host: any) {
       const ops = this.requireAppStorage(access.app);
       let key: string;
       try {
-        key = appFileKey(appId, path);
+        key = appFileKey(appId, path, access.resources);
       } catch (e) {
         throw new ApiError(400, "validation_failed", (e as Error).message);
       }
@@ -2779,7 +2808,7 @@ export function makeAppsRepo(host: any) {
       const access = await this.resolveAppStorageAccess(appId, "admin");
       if (!access) return null;
       const ops = this.requireAppStorage(access.app);
-      const deleted = await ops.removePrefix(ops.bucketFor(access.app), appFilesPrefix(appId));
+      const deleted = await ops.removePrefix(ops.bucketFor(access.app), appFilesPrefix(appId, access.resources));
       const admin = await serviceRoleClient("reset app storage usage");
       const { error } = await admin
         .from("apps")
@@ -2817,19 +2846,35 @@ export function makeAppsRepo(host: any) {
       if (!expected || !constantTimeEquals(expected, token)) return null;
       const { data: app, error } = await admin
         .from("apps")
-        .select("id, infra_profile, oss_bucket, storage_bytes, storage_quota_bytes")
+        .select("id, infra_profile, function_naming_mode, oss_bucket, storage_bytes, storage_quota_bytes")
         .eq("id", appId)
         .maybeSingle();
       if (error) throw error;
       if (!app) return null;
+      // Runtime tokens authenticate only their app. Never follow a caller's
+      // environment parameter or either mutable default.
+      const summary = (await environmentSummaries([app.id], admin)).get(app.id);
+      const { data: mapping, error: mappingError } = summary ? await admin.from("app_environment_migrations")
+        .select("app_id, initial_environment_id, phase").eq("app_id", app.id).maybeSingle() : { data: null, error: null };
+      if (mappingError || (mapping && (mapping.app_id !== app.id || !["active", "shadow", "legacy"].includes(mapping.phase))) ||
+          (!mapping && (summary?.defaultEnvironmentId || summary?.defaultWorkEnvironmentId || summary?.multiEnvironmentEnabledAt))) {
+        environmentUnavailable();
+      }
+      const resources = await hydrateResources(app, mapping?.phase === "active"
+        ? { appId: app.id, mode: "active", environmentId: mapping.initial_environment_id }
+        : { appId: app.id, mode: "legacy", environmentId: null });
+      if (resources) {
+        if (!resources.bindings.some(b => b.purpose === "storage")) environmentUnavailable();
+        await pinStorage(app, resources, "storage", null);
+      }
       const ops = this.requireAppStorage(app);
       const quotaBytes = app.storage_quota_bytes ?? ops.defaultQuotaBytes;
-      if (isOverQuota(await usageForQuotaDecision(app, ops, quotaBytes), quotaBytes)) {
+      if (isOverQuota(await usageForQuotaDecision(app, ops, quotaBytes, resources), quotaBytes)) {
         // 409 rather than 403: the app is who it says it is, it just has no
         // room. A 403 would send whoever debugs it hunting for a policy bug.
         throw new ApiError(409, "app_storage_quota_exceeded", "this app is over its storage quota");
       }
-      const credentials = await ops.assume(app);
+      const credentials = await ops.assume(app, undefined, resources);
       return { credentials };
     },
 
@@ -3189,7 +3234,8 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission || permission.level !== "admin") return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      await hydrateResources(app, target);
       validateAllocatedAppIdentity(app, true);
       const originDomain = appDeploymentOriginHost(appFunctionTargetFromRow(app), app.fc_endpoint, envFor(app));
       const admin = await serviceRoleClient("app deployment lifecycle");
@@ -3229,6 +3275,7 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(409, "app_uninstall_required", "Uninstall the deployment successfully before deleting this app.");
         }
       };
+      await hydrateResources(existing, environment);
       validateAllocatedAppIdentity(existing);
       appDeploymentOriginHost(appFunctionTargetFromRow(existing), existing.fc_endpoint, envFor(existing));
       assertUninstalled(existing);
@@ -3252,7 +3299,9 @@ export function makeAppsRepo(host: any) {
       assertUninstalled(lockedApp);
       // Repeat the archive sweep before discarding the lifecycle manifest.
       // An upload can have arrived after the uninstall completed.
-      await cleanupStagedAppArchives(admin, appId, AbortSignal.timeout(20_000));
+      const resources = await hydrateResources(existing, environment);
+      if (resources && (resources.functionId || fence?.generation !== resources.generation)) environmentUnavailable();
+      await cleanupStagedAppArchives(admin, appId, AbortSignal.timeout(20_000), resources);
       const teardownInput = {
         appId,
         ...appFunctionTargetFromRow(existing),
