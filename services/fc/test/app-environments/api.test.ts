@@ -60,7 +60,17 @@ test("a1_api dual gateway / partial, disabled and fail closed", async (t) => {
   data = { ...evidence, state: "wait" };
   await check({}, "wait");
   data = { ...evidence, edges: [], gateways: [] };
-  await check({}, "ready");
+  const unconfigured = buildApiReader("dev", { platform, rpc: async () => ({ data, error: null }) });
+  assert.equal((await unconfigured(a)).state, "block");
+  // Losing platform rows must not hide a gateway that still grants access.
+  await check({}, "block");
+  await rm(file);
+  assert.equal((await reader(a)).state, "block");
+  for (const empty of ["", "  ", "[]"]) {
+    await writeFile(file, empty, { mode: 0o600 });
+    assert.equal((await reader(a)).state, "block");
+  }
+  await check({ edges: [], gateways: [] }, "ready");
   data = null;
   await check({}, "block");
   assert.deepEqual([...new Set(calls)], ["app_environment_api_evidence"]);

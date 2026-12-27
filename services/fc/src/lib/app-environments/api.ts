@@ -117,7 +117,9 @@ export function buildApiReader(deployment: Deployment, adapter?: Source) {
       if (error || !valid(e, appId)) return { state: "block" };
       if (e.state === "wait") return e;
       if (e.state !== "ready") return { state: "block" };
-      return e.gateways.length ? { ...e, observedAt: await observe(s, deployment, e) } : e;
+      // An empty platform set can also mean lost associations. Only a
+      // matching independent observation establishes the absence of grants.
+      return { ...e, observedAt: await observe(s, deployment, e) };
     } catch {
       return { state: "block" };
     }
