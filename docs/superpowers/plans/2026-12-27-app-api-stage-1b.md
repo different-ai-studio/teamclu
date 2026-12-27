@@ -10,7 +10,7 @@
 
 **Spec:** [Stage 1B 设计](../specs/2026-12-27-app-api-stage-1b.md) · [Stage 1A 结项](../../verification/2026-12-27-app-api-stage-1a-closeout.md)
 
-**状态　计划待评审，未开始实施。** 基线 `339b88df0` 与 teamclu-k8s `50f466d2`。以下路径相对 TeamClu 根目录，K8S 表示 teamclu-k8s，K 表示其 `gateway/apps-internal-kong/dev/`。F 表示 `services/fc/`，L 表示 F 下的 `src/lib/app-api/`，T 表示 F 下的 `test/app-api/`。新文件和命令由相应任务创建。
+**状态　计划已确认，实施中。已授权仅新增同团队 QA C，结果见[验证记录](../../verification/app-api-stage-1b-hangzhou.md)。** 基线 `339b88df0` 与 teamclu-k8s `50f466d2`。以下路径相对 TeamClu 根目录，K8S 表示 teamclu-k8s，K 表示其 `gateway/apps-internal-kong/dev/`。F 表示 `services/fc/`，L 表示 F 下的 `src/lib/app-api/`，T 表示 F 下的 `test/app-api/`。新文件和命令由相应任务创建。
 
 ## Global Constraints
 
@@ -118,7 +118,7 @@
 
 ## Task 9 · 真实新增 App、免重启与选择性撤权
 
-**文件** 新建 T 下 `onboarding-evidence.test.ts`，更新任务 0 记录。**角色** 原调用方 A、原提供方 B1、新的同团队 QA C。C 同时作为新提供方 B2 和第二调用方。C 必须是无旧键、无旧回执的独立 QA App。既有授权仅覆盖原 A/B，本计划没有扩展权限。执行时单独确认 C 与测试团队，未获准仅做 A/B 回归并将热加标为待验。
+**文件** 新建 T 下 `onboarding-evidence.test.ts`，更新任务 0 记录。**角色** 原调用方 A、原提供方 B1、新的同团队 QA C。C 同时作为新提供方 B2 和第二调用方。C 必须是无旧键、无旧回执的独立 QA App。执行授权已覆盖原 A/B 及同一团队唯一新增的 QA C，开始前核对身份。
 
 - [ ] 测试证据校验器先拒绝只有 Pod Ready、重启计数重置、缺采样、B1 曾失败或仅 Secret 写入成功的记录。校验连续时间线、唯一请求 ID、版本和指纹，不记录敏感数据。执行 T 下 onboarding-evidence 测试。
 - [ ] **固定基线。** 在不涉及客户的私网环境建立 A→B1 GET 精确授权。先连续 60 秒每秒 1 次 200。记录 Kong Pod UID、容器 ID、restartCount、StartedAt、Deployment generation、ReplicaSet、镜像、工作进程标识和配置版本，持续 watch 到验收结束。确认没有自动重载、手动 reload 或受控发布。采样缺失不得算通过。
