@@ -2,6 +2,7 @@ import { readRepository } from "../../src/lib/app-environments/repository-eviden
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classify, type Snapshot } from "../../src/lib/app-environments/classify.js";
+import { stage } from "../../src/lib/app-environments/shadow.js";
 import { collect, collectAll } from "../../src/lib/app-environments/inventory.js";
 import { buildReader, type Source } from "../../src/lib/app-environments/evidence.js";
 import { listVersions, readCompute, placement } from "../../src/lib/app-environments/cloud-evidence.js";
@@ -484,4 +485,41 @@ test("a1_inventory unavailable transport blocks while private, missing and empty
     assert.equal(classify(snapshot).branch, null);
     assert.ok(!JSON.stringify(snapshot).includes("DO_NOT_PRINT"));
   }
+});
+
+test("a1_inventory T1 before T2 deployment and T3 draft stage the same receipt with a watermark", async () => {
+  const t1 = "2026-10-01T10:00:00Z";
+  const t2 = "2026-10-02T10:00:00Z";
+  const t3 = "2026-10-03T10:00:00Z";
+  const s: Source = {
+    ...source(),
+    status: "live",
+    history: [{ id: b, kind: "deploy", status: "succeeded" }],
+    priorAuth: "none",
+    variables: t1,
+    deployed: t2,
+  };
+  const reader = buildReader("dev", {
+    ...fixture(s),
+    cloud: async () => ({ resources: [], runtime: { state: "serving", id: b } }),
+  });
+  const calls = [];
+  for (const updated of [t1, t3]) {
+    s.variables = updated;
+    s.revision = (updated === t1 ? "1" : "2").repeat(64);
+    const snap = await collect(reader, a);
+    await stage(snap, classify(snap), async (_name, { p_plan: plan }) => {
+      calls.push([
+        plan.historical.id,
+        plan.historical.config.variablesRevision,
+        plan.current.variablesRevision,
+        plan.warnings.includes("variables_changed"),
+      ]);
+      return { data: team, error: null };
+    });
+  }
+  assert.deepEqual(calls, [
+    [b, t1, t1, false],
+    [b, t2, t3, true],
+  ]);
 });

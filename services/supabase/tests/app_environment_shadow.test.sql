@@ -1,6 +1,6 @@
 -- a1_shadow
 begin;
-select plan(35);
+select plan(41);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -28,6 +28,11 @@ select $plan$
   "resources":[{"kind":"function","id":"fn-1","account":"old","region":"cn"},
     {"kind":"storage","id":"shared","account":"old","region":"cn","prefix":"apps/a/"}]
 }$plan$::jsonb as p \gset
+-- T1 was the last variable change before deployment T2.
+update amux.apps set env_updated_at='2026-10-01T10:00:00Z',env_deployed_at='2026-10-02T10:00:00Z' where id=:'a';
+select amux.app_environment_inventory(:'a')->'variables' as t1,
+  amux.app_environment_inventory(:'a')->'deployed' as t2 \gset
+select jsonb_set(jsonb_set(:'p','{current,variablesRevision}',:'t1'),'{historical,config,variablesRevision}',:'t1') as p \gset
 select amux.app_environment_source_revision(:'a') as rev, amux.app_environment_source_revision(:'b') as revb \gset
 select ok(not has_function_privilege('authenticated','amux.stage_app_environment(uuid,text,jsonb)','execute'),'service only');
 set local role service_role;
@@ -74,10 +79,29 @@ drop trigger stop_stage on amux.app_environment_migrations;
 select amux.stage_app_environment(:'b',:'revb',:'pb') as secondid \gset
 select isnt(:'secondid'::uuid,:'eid'::uuid,'same receipt names across apps isolated');
 insert into amux.app_env_vars(app_id,key,value) values (:'a','PRIVATE','never_print');
-select amux.app_environment_source_revision(:'a') as newrev \gset
+select config_ref as original_config,desired_config_ref as original_draft from amux.app_environment_deployments d
+  join amux.app_environments e on e.id=d.environment_id where d.id=:'live' \gset
+-- At T3, a fresh inventory can only infer T2 as the historical watermark.
+update amux.apps set env_updated_at='2026-10-03T10:00:00Z' where id=:'a';
+select amux.app_environment_source_revision(:'a') as newrev,
+  amux.app_environment_inventory(:'a')->'variables' as t3 \gset
+select jsonb_set(jsonb_set(replace(:'p','fn-1','fn-3')::jsonb,'{current,variablesRevision}',:'t3'),
+  '{historical,config,variablesRevision}',:'t2') as draft \gset
 select throws_ok(format('select amux.stage_app_environment(%L,%L,%L)',:'a',:'newrev',:'pb'),'23505',null,'refresh conflict');
 select is((select source_revision from amux.app_environment_migrations where app_id=:'a'),:'rev','old checkpoint preserved');
-select is(amux.stage_app_environment(:'a',:'newrev',replace(:'p','fn-1','fn-3')::jsonb),:'eid'::uuid,'refresh');
+select is(amux.stage_app_environment(:'a',:'newrev',:'draft'),:'eid'::uuid,'refresh after T3 draft');
+select is(amux.stage_app_environment(:'a',:'newrev',:'draft'),:'eid'::uuid,'same draft can be replayed');
+select ok((select checkpoint#>'{deployed,variablesRevision}'=:'t1'::jsonb
+  and checkpoint#>'{current,variablesRevision}'=:'t3'::jsonb from amux.app_environment_migrations where app_id=:'a'),
+  'keeps T1 and records draft T3 separately');
+select is((select config_ref from amux.app_environment_deployments where id=:'live'),:'original_config','same deployment config');
+select isnt((select desired_config_ref from amux.app_environments where id=:'eid'),:'original_draft','draft changed');
+select throws_ok(format('select amux.stage_app_environment(%L,%L,%L)',:'a',:'newrev',
+  jsonb_set(:'draft','{historical,config,auth}','"platform"')),
+  'P0001','shadow_deployment_conflict','real historical auth change rejected');
+select throws_ok(format('select amux.stage_app_environment(%L,%L,%L)',:'a',:'newrev',
+  jsonb_set(:'draft','{historical,config,variablesRevision}','"2026-09-01T10:00:00Z"')),
+  'P0001','shadow_deployment_conflict','historical variable claim other than T2 rejected');
 select is((select external_id from amux.app_environment_bindings where environment_id=:'eid' and purpose='function'),'fn-3','refresh replaces obsolete resource');
 select ok((select name='renamed' and branch='custom' and current_deployment_id=:'live' and latest_attempt_id=:'attempt'
   from amux.app_environments where id=:'eid'),'preserve edits and deployment IDs');

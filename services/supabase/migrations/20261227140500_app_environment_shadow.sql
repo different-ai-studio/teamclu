@@ -101,7 +101,19 @@ begin
        exists (select from jsonb_array_elements(cfg->'credentialRefs') x where jsonb_typeof(x)<>'string')
       then raise exception 'shadow_not_ready'; end if;
   end loop;
+  -- A newer draft hides the last variable change before deployment. In that
+  -- case inventory can report only the deployment watermark. For the same
+  -- receipt and watermark keep the original reference (including JSON null).
+  -- Other historical fields still participate in the immutable config hash.
+  if prior=m.checkpoint->>'historicalId' and a.env_updated_at>a.env_deployed_at
+     and m.checkpoint->'deployedAt'=inv->'deployed'
+     and p_plan#>'{current,variablesRevision}'=inv->'variables'
+     and h#>'{config,variablesRevision}'=inv->'deployed'
+     and m.checkpoint#>'{deployed,variablesRevision}' is not null then
+    h := jsonb_set(h,'{config,variablesRevision}',m.checkpoint#>'{deployed,variablesRevision}');
+  end if;
   cp := jsonb_build_object('stage','shadow','group',p_plan->>'group','warnings',p_plan->'warnings',
+    'historicalId',prior,'deployedAt',inv->'deployed',
     'recovery',recovery,'current',p_plan->'current','deployed',h->'config','status',a.fc_status,
     'provision',a.provision_status,'servingId',serving,'attemptId',attempt);
   if env is null then
