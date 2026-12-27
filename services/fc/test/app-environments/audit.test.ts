@@ -15,7 +15,6 @@ const hash = "a".repeat(64),
   secret = "secret-sentinel",
   platform = "https://fixture.invalid";
 const current = { auth: "platform" as const, variablesRevision: null, credentialRefs: [hash] };
-const proof = { entry: hash, access: hash, tasks: hash, observedAt: new Date().toISOString(), mutations: 0 };
 const edge = {
   routeId: route,
   gatewayId: gateway,
@@ -115,8 +114,7 @@ function snap(appId = a, mapped = false): Snapshot {
       failures: [],
     },
     target: target(appId, mapped),
-    api: { ...api(appId, mapped, mapped), observedAt: proof.observedAt },
-    proof: { ...proof },
+    api: api(appId, mapped, mapped),
   };
 }
 
@@ -135,7 +133,7 @@ test("a1_audit T01 reject missing or duplicate environments and changed defaults
   }
   assert.equal(compare(snap(), snap(a, true), id).status, "PASS");
 });
-test("a1_audit T02 reject unexpected deployment, latest attempt and audit-only mutations", () => {
+test("a1_audit T02 reject unexpected deployment, latest attempt and failed probes", () => {
   for (const patch of [
     { servingId: b },
     { attemptId: b },
@@ -147,7 +145,7 @@ test("a1_audit T02 reject unexpected deployment, latest attempt and audit-only m
     assert.equal(compare(snap(), after, id).status, "FAILED");
   }
   const after = snap(a, true);
-  after.proof.mutations = 1;
+  after.audit.failures.push("compute");
   assert.equal(compare(snap(), after, id).status, "FAILED");
 });
 test("a1_audit T03 historical exception must be unchanged", () => {
@@ -177,7 +175,6 @@ test("a1_audit T05 T06 redact all values and preserve ordering of history only",
     after = snap(a, true);
   before.audit.vars = [hash, "b".repeat(64)];
   after.audit.vars = [...before.audit.vars].reverse();
-  after.proof.observedAt = new Date().toISOString();
   assert.equal(compare(before, after, id).status, "PASS");
   before.audit.history = [a, b].map((id) => ({ id, kind: "deploy", status: "succeeded" }));
   after.audit.history = [...before.audit.history].reverse();
@@ -185,37 +182,48 @@ test("a1_audit T05 T06 redact all values and preserve ordering of history only",
   assert.equal(result.status, "FAILED");
   assert.ok(!JSON.stringify(result).includes(secret));
 });
-test("a1_audit T07 T08 T09 T10 missing proofs, access expansion, changed entry, tasks and gateway", () => {
-  for (const key of ["access", "tasks", "entry"]) {
-    const after = snap(a, true);
-    after.proof[key] = "c".repeat(64);
-    assert.equal(compare(snap(), after, id).status, "FAILED");
+test("a1_audit T07 T08 T09 T10 access expansion, changed resources, tasks and gateway", () => {
+  for (const resource of [
+    { kind: "cron", id: a, version: "enabled" },
+    { kind: "endpoint", id: "changed.example" },
+  ] as const) {
+    const changed = snap(a, true);
+    changed.resources = [resource];
+    assert.equal(compare(snap(), changed, id).status, "FAILED");
   }
   const after = snap(a, true);
   after.audit.effective.push({ userId: a, direct: "admin", inherited: null, delegated: false });
   assert.equal(compare(snap(), after, id).status, "FAILED");
-  assert.equal(compare(snap(), { ...snap(a, true), proof: null }, id).status, "BLOCKED");
+  assert.equal(compare(snap(), { ...snap(a, true), api: { state: "block" } }, id).status, "BLOCKED");
   const expanded = snap(a, true);
-  expanded.api = { ...api(a), edges: [{ ...edge, actual: [b] }], observedAt: proof.observedAt };
+  expanded.api = { ...api(a), edges: [{ ...edge, actual: [b] }] };
   assert.equal(compare(snap(), expanded, id).status, "FAILED");
 });
 
-test("a1_audit complete census, refresh mapping-dependent proof before staging a closed component, verify and fail closed", async (t) => {
+test("a1_audit native identity from inventory must match the creation mapping", () => {
+  const native = snap(a, true);
+  Object.assign(native.target, { mode: "environment_code", phase: "active", revision: "creation-v1" });
+  native.native = { initialId: id, code: native.target.code };
+  assert.equal(compare(native, structuredClone(native), id).status, "PASS");
+  for (const identity of [undefined, { initialId: other, code: native.target.code }]) {
+    const changed = structuredClone(native);
+    changed.native = identity;
+    assert.equal(compare(native, changed, id).status, "FAILED");
+  }
+});
+
+test("a1_audit inventory, shadow and verify need no external observation files", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "a1-")),
     out = join(dir, "out"),
     checkpointDir = join(dir, "private");
   t.after(() => rm(dir, { recursive: true, force: true }));
   for (const d of [out, checkpointDir]) await mkdir(d, { mode: 0o700 });
-  const apiReadback = join(dir, "api.json"),
-    operationsReadback = join(dir, "ops.json");
   const env = {
     SUPABASE_URL: platform,
     APP_ENVIRONMENT_AUDIT_KEY: "d".repeat(64),
     APP_INVENTORY_PINS: JSON.stringify({
       dev: {
         platform,
-        apiReadback,
-        operationsReadback,
         checkpointDir,
         profiles: { default: {} },
         commit: "a".repeat(40),
@@ -230,17 +238,16 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
     tampered = false;
   const stop = new AbortController();
   const services: Services = {
+    read: async (id) => snap(id),
+    gateways: async () => {
+      throw Error("only activation checks live gateways");
+    },
     inventory: async () => ({ snapshots: ids.map((x) => snap(x)), orphans: [] }),
     target: async (x) => ({ ...target(x, mapped.has(x)), ...(tampered ? { workId: null } : {}) }),
-    api: buildApiReader(
-      "dev",
-      {
-        platform,
-        file: apiReadback,
-        rpc: async (_, args) => ({ data: api(args.p_app_id, mapped.size === 2, staged), error: null }),
-      },
-      { runId: "run1" },
-    ),
+    api: buildApiReader("dev", {
+      platform,
+      rpc: async (_, args) => ({ data: api(args.p_app_id, mapped.size === 2, staged), error: null }),
+    }),
     stage: async (s) => {
       stop.abort();
       calls.push(s.appId);
@@ -254,20 +261,6 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
   };
   const exec = (cmd: string, ...flags: string[]) =>
     run([cmd, "--deployment", "dev", "--run-id", "run1", "--out", out, ...flags], services, env);
-  const startedAt = new Date().toISOString();
-  const refresh = async () =>
-    writeFile(
-      operationsReadback,
-      JSON.stringify({
-        deployment: "dev",
-        platform,
-        runId: "run1",
-        startedAt,
-        records: ids.map((appId) => ({ appId, ...proof, observedAt: new Date().toISOString() })),
-      }),
-      { mode: 0o600 },
-    );
-  await refresh();
   assert.equal(await exec("verify"), 1);
   assert.equal(await exec("inventory", "--apply"), 1);
   assert.equal(await exec("inventory"), 0);
@@ -286,26 +279,8 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
   const interrupted = JSON.parse(await readFile(join(out, "run1-shadow.json"), "utf8"));
   assert.equal(interrupted.totals.UNPROCESSED, 1);
   assert.equal(interrupted.totals.SKIPPED, 1);
-  assert.equal(await exec("shadow", "--apply"), 2);
-  assert.deepEqual(calls, [a, b]);
-  const refreshApi = () =>
-    writeFile(
-      apiReadback,
-      JSON.stringify(
-        ids.map((appId) => {
-          const { staged, ...record } = api(appId);
-          return { ...record, platform, deployment: "dev", runId: "run1", observedAt: new Date().toISOString() };
-        }),
-      ),
-      { mode: 0o600 },
-    );
-  await refreshApi();
-  await refresh();
   assert.equal(await exec("shadow", "--apply"), 0);
   assert.deepEqual(calls, [a, b, a + "," + b]);
-  assert.equal(await exec("verify"), 2); // pre-stage observations cannot verify its effects
-  await refresh();
-  await refreshApi();
   assert.equal(await exec("verify"), 0);
   for (const ext of ["json", "md"]) {
     const report = await readFile(join(out, "run1-verify." + ext), "utf8");
@@ -316,26 +291,19 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
     env,
   );
   assert.ok(await store.load("verify"));
-  for (const kind of ["throw", "error", "invalid-readback"]) {
+  for (const kind of ["throw", "error", "invalid-response"]) {
     await t.test("gateway " + kind + " stops before probing second app", async () => {
       const probes: string[] = [];
       const original = services.api;
-      const previous = await readFile(apiReadback, "utf8");
-      if (kind === "invalid-readback") await writeFile(apiReadback, "{");
-      services.api = buildApiReader(
-        "dev",
-        {
-          platform,
-          file: apiReadback,
-          rpc: async (_, args) => {
-            probes.push(args.p_app_id);
-            if (kind === "throw") throw Error(secret);
-            if (kind === "error") return { data: null, error: secret };
-            return { data: api(args.p_app_id), error: null };
-          },
+      services.api = buildApiReader("dev", {
+        platform,
+        rpc: async (_, args) => {
+          probes.push(args.p_app_id);
+          if (kind === "throw") throw Error(secret);
+          if (kind === "error") return { data: null, error: secret };
+          return { data: { appId: args.p_app_id }, error: null };
         },
-        { runId: "run1" },
-      );
+      });
       try {
         assert.equal(await exec("verify"), 1);
         assert.deepEqual(probes, [a]);
@@ -347,7 +315,6 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
         assert.ok(!JSON.stringify(report).includes(secret));
       } finally {
         services.api = original;
-        await writeFile(apiReadback, previous);
       }
     });
   }
@@ -401,11 +368,6 @@ test("a1_audit complete census, refresh mapping-dependent proof before staging a
     );
     await assert.rejects(store.load("verify"));
   });
-  const before = await readFile(operationsReadback, "utf8");
-  await writeFile(operationsReadback, before.replace('"mutations":0', '"mutations":1'));
-  assert.equal(await exec("verify"), 1);
-  await assert.rejects(store.load("verify"));
-  await refresh();
   const old = env.SUPABASE_URL;
   env.SUPABASE_URL = "https://other.invalid";
   assert.equal(await exec("verify"), 1);

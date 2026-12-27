@@ -108,21 +108,7 @@ export type Target = {
   deployments: object[];
   targetRevision: string;
 };
-export type Proof = {
-  native?: {
-    initialId: string;
-    code: string;
-    sourceRevision: string;
-    targetRevision: string;
-    businessOperation: string;
-  };
-  entry: string;
-  access: string;
-  tasks: string;
-  observedAt: string;
-  mutations: number;
-};
-export type Snapshot = InventorySnapshot & { target: Target; api: ApiResult; proof: Proof };
+export type Snapshot = InventorySnapshot & { target: Target; api: ApiResult };
 export type Check = {
   appId: string;
   status: "PASS" | "PASS_WITH_WARNINGS" | "FAILED" | "BLOCKED" | "SKIPPED" | "UNPROCESSED";
@@ -130,11 +116,6 @@ export type Check = {
   changedFields: string[];
 };
 export const digestPattern = /^[a-f0-9]{64}$/;
-export function fresh(iso: string) {
-  const age = Date.now() - Date.parse(iso);
-  return typeof iso === "string" && age >= 0 && age <= 300000 && new Date(iso).toISOString() === iso;
-}
-
 // Sort only sets. Keep duplicates, tuple positions, lifecycle history and release order.
 const sets = new Set([
   "resources",
@@ -193,10 +174,7 @@ export function fingerprint(s: Snapshot) {
     },
     vars: s.audit?.vars,
     history: s.audit?.history,
-    entry: s.proof?.entry,
-    ...(s.target?.mode === "environment_code" ? { native: s.proof?.native } : {}),
-    permissions: s.proof?.access,
-    tasks: s.proof?.tasks,
+    ...(s.native ? { native: s.native, targetRevision: s.target.targetRevision } : {}),
     edges: api && [api.appIds, api.gateways, api.edges],
   };
   return Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, digest({ [k]: v })]));
@@ -325,7 +303,6 @@ export function check(
 export type Baseline = ReturnType<typeof fingerprint>;
 export function reconcile(before: Baseline, s: Snapshot, initialId?: string, requireStaged = true): Check {
   const t = s.target,
-    p = s.proof,
     api = s.api;
   if (
     !t ||
@@ -335,7 +312,6 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
   )
     return check(s, "FAILED", "invalid_target");
   if (s.audit?.failures?.length) return check(s, "FAILED", "probe_failed");
-  if (p?.mutations > 0) return check(s, "FAILED", "external_mutation");
   if (
     !s.audit ||
     ![
@@ -356,11 +332,7 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
     !s.repository ||
     !s.current ||
     !uuid.test(s.teamId) ||
-    !digestPattern.test(s.sourceRevision) ||
-    !p ||
-    p.mutations !== 0 ||
-    !fresh(p.observedAt) ||
-    ![p.entry, p.access, p.tasks].every((x) => digestPattern.test(x))
+    !digestPattern.test(s.sourceRevision)
   )
     return check(s, "BLOCKED", "evidence_missing");
   if (!api || api.state === "block" || !("appIds" in api) || api.appId !== s.appId)
@@ -368,18 +340,15 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
   const decision = classify(s);
   if (decision.disposition !== "ready") return check(s, "BLOCKED", "source_unready");
   const changes = before ? discrepancies(fingerprint(s), before) : [];
-  if (t.mode === "environment_code") {
-    const n = p.native;
+  if (t.mode === "environment_code" || s.native) {
+    const n = s.native;
     if (
+      t.mode !== "environment_code" ||
       !n ||
-      typeof n.businessOperation !== "string" ||
-      !digestPattern.test(n.businessOperation) ||
       !uuid.test(n.initialId) ||
       n.initialId !== t.initialId ||
       n.code !== t.code ||
       !/^e-[0-9a-hjkmnp-tv-z]{12}$/.test(t.code) ||
-      n.sourceRevision !== s.sourceRevision ||
-      n.targetRevision !== t.targetRevision ||
       (initialId !== undefined && initialId !== t.initialId) ||
       t.count !== 1 ||
       t.multi !== false ||
@@ -395,8 +364,7 @@ export function reconcile(before: Baseline, s: Snapshot, initialId?: string, req
       return check(s, "FAILED", "native_unverified");
   } else if (initialId !== undefined) changes.push(...targetChanges(s, initialId));
   if (changes.length) return check(s, "FAILED", "drift", changes);
-  if (requireStaged && (api.state !== "ready" || !fresh(api.observedAt) || !api.staged))
-    return check(s, "BLOCKED", "api_unstaged");
+  if (requireStaged && (api.state !== "ready" || !api.staged)) return check(s, "BLOCKED", "api_unstaged");
   return {
     appId: s.appId,
     status: decision.warnings.length ? "PASS_WITH_WARNINGS" : "PASS",

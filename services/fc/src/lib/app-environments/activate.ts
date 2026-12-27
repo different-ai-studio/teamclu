@@ -1,7 +1,8 @@
-import { digest, digestPattern, fresh, reconcile, type Check, type Snapshot } from "./audit.js";
+import { digest, digestPattern, reconcile, type Check, type Snapshot } from "./audit.js";
 import type { auditRun, Options } from "./audit-run.js";
 import type { Inventory, Receipt, Services } from "./cli.js";
-import { uuid } from "./inventory.js";
+import type { ApiEvidence } from "./api.js";
+import { uuid, type InventorySnapshot } from "./inventory.js";
 
 export class CutoverBusy extends Error {}
 
@@ -36,33 +37,9 @@ function ensure(ok: unknown): asserts ok {
   if (!ok) throw Error("cutover_mismatch");
 }
 
-type Barrier = { receipt: string; after: number };
-async function barrier(store: Store, c: Cutover, create: boolean) {
-  const name = "committed-" + c.appId;
-  let b: Barrier;
-  try {
-    b = await store.load<Barrier>(name, c.runId);
-  } catch (e) {
-    if (e.code !== "ENOENT" || !create) throw e;
-    // changedAt is inside the SQL transaction. Start the post-commit
-    // observation window only after reading its committed receipt.
-    b = { receipt: digest(c), after: Date.now() };
-    await store.save(name, b, true);
-  }
-  ensure(b.receipt === digest(c) && Number.isSafeInteger(b.after));
-  return b.after;
-}
-
 // A fresh census can contain already migrated apps. Require the previous
 // authenticated intent and successful readback, never adopt a competing run.
-export async function activeEvidence(
-  opts: Options,
-  store: Store,
-  row: Snapshot,
-  c: Cutover,
-  prior: boolean,
-  create = false,
-) {
+export async function activeEvidence(opts: Options, store: Store, row: Snapshot, c: Cutover, prior: boolean) {
   const t = row.target;
   ensure(
     c &&
@@ -92,7 +69,8 @@ export async function activeEvidence(
       p.initialId === c.initialId &&
       p.sourceRevision === c.sourceRevision &&
       p.targetRevision === c.targetRevision &&
-      p.apiRevision === c.apiRevision,
+      p.apiRevision === c.apiRevision &&
+      digest(p.appIds) === digest(row.api.appIds),
   );
   if (c.runId !== opts.runId) {
     const original = await store.load<Inventory>("inventory", c.runId);
@@ -101,16 +79,13 @@ export async function activeEvidence(
         reconcile(original.rows[row.appId].fields, row, c.initialId).status.startsWith("PASS"),
     );
   }
-  const after = await barrier(store, c, create && c.runId === opts.runId);
-  return (
-    Math.min(Date.parse(row.api.observedAt), Date.parse(row.proof.observedAt)) >
-    Math.max(after, Date.parse(c.changedAt), Date.parse(p.checkedAt))
-  );
+  return true;
 }
 
 async function checked(store: Store, c: Cutover) {
   try {
-    return (await store.load<string>("checked-" + c.appId)) === digest(c);
+    ensure((await store.load<string>("checked-" + c.appId)) === digest(c));
+    return true;
   } catch (e) {
     if (e.code !== "ENOENT") throw e;
     return false;
@@ -166,7 +141,7 @@ export async function activate(
     const ids = Object.keys(original.rows).sort();
     for (const id of ids) checks.set(id, pending(id));
     // A failed verify revokes all authority to switch. Resume may still
-    // reconstruct a lost observation boundary against the shadow and the
+    // validate a committed writer against the shadow and the
     // accepted per-app intent, then require another successful verify.
     const recoveryOnly = opts.command === "resume" && (await store.verifyInvalidated());
     const approved = await store.load<Record<string, Receipt>>(recoveryOnly ? "shadow" : "verify");
@@ -174,97 +149,68 @@ export async function activate(
       ids.length && ids.every((id) => uuid.test(id)) && digest(Object.keys(approved).sort()) === digest(ids),
     );
     await store.authorize();
-    // One transition at most per full census. The next iteration immediately
-    // probes the committed writer before considering another application.
-    let switched: string;
-    for (;;) {
-      current = switched;
-      for (const id of ids) checks.set(id, pending(id));
-      const { snapshots, orphans } = await io.inventory();
-      orphanCount = orphans.length;
-      const byId = new Map(snapshots.map((s) => [s.appId, s]));
-      for (const id of byId.keys()) if (!checks.has(id)) checks.set(id, pending(id));
-      const orphanDrift = digest({ orphans }) !== original.orphans;
-      const drift =
-        byId.size !== snapshots.length || digest([...byId.keys()].sort()) !== digest(ids) || orphanDrift;
-      if (drift) {
-        for (const id of checks.keys()) {
-          if (!original.rows[id] || snapshots.filter((s) => s.appId === id).length !== 1 || orphanDrift)
-            checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
-        }
+    const active = new Set<string>();
+    const unchecked = new Map<string, Cutover>();
+    function owns(id: string, c: Cutover | null) {
+      return (
+        c?.deployment === opts.deployment &&
+        c.runId === opts.runId &&
+        c.appId === id &&
+        c.initialId === approved[id].initialId &&
+        c.phase === "active" &&
+        c.generation === 1 &&
+        c.frozen === false
+      );
+    }
+    // Match each fresh row to the authenticated component, even if a probe
+    // returns the same revision with different ownership or membership.
+    async function probe(
+      id: string,
+      censusRow?: { snapshot: InventorySnapshot; receipt: Cutover | null },
+    ): Promise<ApiEvidence> {
+      current = id;
+      const p = approved[id],
+        base = original.rows[id];
+      const c = censusRow ? censusRow.receipt : impacted?.appId === id ? impacted : await io.cutover(id);
+      const owned = owns(id, c);
+      const previous = impacted;
+      if (!censusRow && owned && !previous) {
+        impacted = c;
+        if (await checked(store, c)) impacted = previous;
       }
-      // Even if membership drift prevents further switches, a committed
-      // writer must be reconciled first. Do not select one of several rows.
-      let batch: Awaited<ReturnType<Store["observationBatch"]>>;
-      let recovered = false;
-      let next: Receipt;
-      const observations: string[] = [];
-      for (const id of switched ? [switched, ...ids.filter((i) => i !== switched)] : ids) {
-        current = id;
-        const s = byId.get(id),
-          p = approved[id],
-          base = original.rows[id];
-        const c = await io.cutover(id);
-        const owned =
-          c?.deployment === opts.deployment &&
-          c.runId === opts.runId &&
-          c.appId === id &&
-          c.initialId === p.initialId &&
-          c.phase === "active" &&
-          c.generation === 1 &&
-          c.frozen === false;
-        if ((drift || recoveryOnly) && !owned && !impacted) continue;
-        // A writer awaiting its first successful probe is still at risk.
-        // A checked writer is only implicated by its own contradictory evidence.
-        const previouslyChecked = owned && (await checked(store, c));
-        if (owned && !previouslyChecked) impacted = c;
-        ensure(s && (!drift || snapshots.filter((item) => item.appId === id).length === 1));
-        batch ??= await store.observationBatch([...byId.keys()], original.startedAt);
-        const proof = batch.records.get(id);
-        if (!proof) {
-          if (impacted) return fail();
-          checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_observations"] });
-          continue;
-        }
-        // A confirmed side effect is sufficient to stop this writer even
-        // when subsequent platform or gateway probes would be unavailable.
-        if (owned && proof.mutations > 0) {
-          impacted = c;
-          return fail();
-        }
-        const t = await io.target(id);
-        const row: Snapshot = { ...s, target: t, proof, api: await io.api(id) };
-        if (owned) impacted = c;
-        const result = reconcile(base.fields, row, p.initialId);
-        checks.set(id, result);
+      const s = censusRow?.snapshot ?? (await io.read(id));
+      const t = await io.target(id);
+      const api = await io.api(id);
+      if (owned) impacted ??= c;
+      const row: Snapshot = { ...s, target: t, api };
+      const result = reconcile(base.fields, row, p.initialId);
+      checks.set(id, result);
+      ensure(
+        result.status.startsWith("PASS") &&
+          s.appId === id &&
+          s.deployment === opts.deployment &&
+          p.appId === id &&
+          p.initialId === t.initialId &&
+          p.code === t.code &&
+          p.sourceRevision === s.sourceRevision &&
+          base.sourceRevision === s.sourceRevision &&
+          (!base.initialId || base.initialId === p.initialId) &&
+          digestPattern.test(p.targetRevision) &&
+          api.state === "ready" &&
+          p.apiRevision === api.revision &&
+          digest(p.appIds) === digest(api.appIds),
+      );
+      if (t.phase === "shadow") {
         ensure(
-          result.status.startsWith("PASS") &&
-            s.deployment === opts.deployment &&
-            p.appId === id &&
-            p.initialId === t.initialId &&
-            p.code === t.code &&
-            p.sourceRevision === s.sourceRevision &&
-            base.sourceRevision === s.sourceRevision &&
-            (!base.initialId || base.initialId === p.initialId) &&
-            digestPattern.test(p.targetRevision) &&
-            row.api.state === "ready" &&
-            p.apiRevision === row.api.revision &&
-            row.api.appIds.every((i) => byId.has(i)) &&
-            row.proof.observedAt >= p.observedAt &&
-            row.api.observedAt >= p.apiObservedAt,
+          c === null &&
+            !active.has(id) &&
+            p.phase === "shadow" &&
+            p.generation === 0 &&
+            p.targetRevision === t.targetRevision,
         );
-        observations.push(row.proof.observedAt, row.api.observedAt);
-        if (t.phase === "shadow") {
-          ensure(
-            c === null &&
-              switched !== id &&
-              p.phase === "shadow" &&
-              p.generation === 0 &&
-              p.targetRevision === t.targetRevision,
-          );
-          next ??= p;
-          checks.set(id, pending(id));
-        } else if (t.mode === "environment_code") {
+        checks.set(id, pending(id));
+      } else {
+        if (t.mode === "environment_code") {
           ensure(
             c === null &&
               p.phase === "active" &&
@@ -280,43 +226,117 @@ export async function activate(
                   p.targetRevision === c.targetRevision &&
                   c.runId === opts.runId)),
           );
-          if (!(await activeEvidence(opts, store, row, c, base.active === true, true))) {
-            if (drift) return fail();
-            checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_post_commit"] });
-            return finish(2);
-          }
-          if (recoveryOnly) {
-            recovered = true;
-            checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_verify"] });
-          } else if (c.runId === opts.runId && !previouslyChecked)
-            await store.save("checked-" + id, digest(c));
+          await activeEvidence(opts, store, row, c, base.active === true);
         }
-        if (orphanDrift)
-          checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
+        active.add(id);
+      }
+      impacted = previous;
+      return api;
+    }
+    async function census() {
+      const { snapshots, orphans } = await io.inventory();
+      orphanCount = orphans.length;
+      const byId = new Map<string, InventorySnapshot>();
+      const duplicates = new Set<string>();
+      for (const row of snapshots) {
+        if (byId.has(row.appId)) duplicates.add(row.appId);
+        byId.set(row.appId, row);
+        if (!checks.has(row.appId)) checks.set(row.appId, pending(row.appId));
+      }
+      const orphanDrift = digest({ orphans }) !== original.orphans;
+      const evidence: ApiEvidence[] = [];
+      let drift = orphanDrift;
+      // Recover a commit interrupted before its checked marker. Discover it
+      // before probing any member, including those earlier in sort order.
+      const receipts = new Map<string, Cutover | null>();
+      unchecked.clear();
+      for (const id of ids) {
+        current = id;
+        const c = await io.cutover(id);
+        receipts.set(id, c);
+        if (!owns(id, c)) continue;
+        impacted = c;
+        if (!(await checked(store, c))) unchecked.set(id, c);
         impacted = undefined;
       }
-      if (drift) return finish(1);
-      if (recoveryOnly) return finish(recovered ? 2 : 1);
-      if (!batch?.complete) return finish(2);
-      switched = undefined;
-      if (signal?.aborted || !observations.every(fresh)) return finish(2);
-      await store.authorize();
-      ensure(digest(await store.load("verify")) === digest(approved));
-      if (!next) return finish(0);
-      current = next.appId;
-      if (
-        !ids.every(
-          (id) =>
-            approved[id].phase !== "shadow" ||
-            checks.get(id).status !== "UNPROCESSED" ||
-            [approved[id].checkedAt, approved[id].observedAt, approved[id].apiObservedAt].every(fresh),
-        )
-      ) {
-        checks.set(current, { ...pending(current), status: "BLOCKED", reasonCodes: ["refresh_verify"] });
-        return finish(2);
+      const remaining = new Set(checks.keys());
+      async function inspect(id: string) {
+        current = id;
+        remaining.delete(id);
+        const s = byId.get(id);
+        const c = receipts.get(id);
+        if (!s || !original.rows[id] || duplicates.has(id)) {
+          checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
+          drift = true;
+          if (owns(id, c)) impacted ??= c;
+          ensure(!impacted);
+          return;
+        }
+        evidence.push(await probe(id, { snapshot: s, receipt: c }));
+        if (orphanDrift)
+          checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
       }
-      await store.save("accepted-" + current, next);
-      if (signal?.aborted || !observations.every(fresh)) return finish(2);
+      for (const [id, c] of unchecked) {
+        impacted = c;
+        for (const member of approved[id].appIds) if (remaining.has(member)) await inspect(member);
+        impacted = undefined;
+      }
+      for (const id of remaining) await inspect(id);
+      if (drift) return false;
+      try {
+        await io.gateways(evidence);
+      } catch {
+        for (const row of evidence)
+          checks.set(row.appId, {
+            ...pending(row.appId),
+            status: "FAILED",
+            reasonCodes: ["gateway_unverified"],
+          });
+        return false;
+      }
+      return true;
+    }
+    const approvalDigest = digest(approved);
+    async function authorize() {
+      await store.authorize();
+      ensure(digest(await store.load("verify")) === approvalDigest);
+    }
+    async function component(p: Receipt) {
+      for (const id of p.appIds) await probe(id);
+    }
+    const members = new Set<string>();
+    for (const id of ids) {
+      if (members.has(id)) continue;
+      const p = approved[id];
+      ensure(p.appIds.includes(id));
+      const membership = digest(p.appIds);
+      for (const member of p.appIds) {
+        ensure(
+          !members.has(member) &&
+            approved[member]?.apiRevision === p.apiRevision &&
+            digest(approved[member].appIds) === membership,
+        );
+        members.add(member);
+      }
+    }
+    if (!(await census())) return finish(1);
+    if (recoveryOnly) {
+      for (const id of active)
+        checks.set(id, { ...pending(id), status: "BLOCKED", reasonCodes: ["refresh_verify"] });
+      return finish(active.size ? 2 : 1);
+    }
+    await authorize();
+    for (const [id, c] of unchecked) await store.save("checked-" + id, digest(c));
+    for (const id of ids) {
+      if (signal?.aborted) return finish(2);
+      if (active.has(id)) continue;
+      const next = approved[id];
+      await component(next);
+      if (active.has(id)) continue;
+      current = id;
+      await authorize();
+      await store.save("accepted-" + id, next);
+      if (signal?.aborted) return finish(2);
       // CAS in SQL handles a racing worker. Never retry a transport error here.
       let reply: number,
         lost = false;
@@ -339,20 +359,18 @@ export async function activate(
           frozen: false,
         };
       const c = await io.cutover(current);
-      ensure(
-        c &&
-          c.appId === current &&
-          c.initialId === next.initialId &&
-          c.runId === opts.runId &&
-          c.deployment === opts.deployment &&
-          c.generation === 1 &&
-          c.phase === "active",
-      );
+      ensure(owns(id, c));
       impacted = c;
       ensure(lost || reply === 1);
-      await barrier(store, c, true);
-      switched = current;
+      active.add(id);
+      // Keep the new writer at risk until all associated members agree.
+      await component(next);
+      await store.save("checked-" + id, digest(c));
+      impacted = undefined;
     }
+    if (!(await census())) return finish(1);
+    await authorize();
+    return finish(signal?.aborted ? 2 : 0);
   } catch {
     return fail();
   }

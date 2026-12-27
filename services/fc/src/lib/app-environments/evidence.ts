@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Snapshot, Resource } from "./classify.js";
-import { type EvidenceReader, type Cursor, uuid } from "./inventory.js";
+import { type EvidenceReader, type InventorySnapshot, type Cursor, uuid } from "./inventory.js";
 import { readCatalog, scanOrphans, placement, type Placement } from "./cloud-evidence.js";
 import { auditRows, type RelatedRows } from "./audit.js";
 import { readInventoryRepository } from "../app-platform/deps.js";
@@ -178,7 +178,7 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
     s.deployed && (!s.variables || Date.parse(s.variables) <= Date.parse(s.deployed))
       ? s.variables
       : (s.deployed ?? null);
-  const snapshot: Snapshot & { teamId: string; audit: ReturnType<typeof auditRows> } = {
+  const snapshot: InventorySnapshot & { teamId: string; audit: ReturnType<typeof auditRows> } = {
     audit: auditRows(s),
     appId: s.appId,
     teamId: s.teamId,
@@ -247,6 +247,9 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
         /* do not fall back */
       }
       const { snapshot, receipt, operations, conflicts, resources } = assemble(s, deployment, p);
+      if (s.functionNamingMode === "environment_code") {
+        snapshot.native = { initialId: s.environmentId, code: s.environmentCode };
+      }
       const { audit } = snapshot;
       if (!p || conflicts.includes("profile")) {
         audit.failures.push("profile");

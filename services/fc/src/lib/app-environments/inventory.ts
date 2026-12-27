@@ -1,7 +1,11 @@
 import type { Snapshot } from "./classify.js";
 
 import type { Audit } from "./audit.js";
-export type InventorySnapshot = Snapshot & { teamId?: string; audit?: Audit };
+export type InventorySnapshot = Snapshot & {
+  teamId?: string;
+  audit?: Audit;
+  native?: { initialId: string; code: string };
+};
 export type Cursor = { teamId: string; appId: string };
 export type Orphan = {
   account: string;

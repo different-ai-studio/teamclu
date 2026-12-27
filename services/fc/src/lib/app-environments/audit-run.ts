@@ -2,7 +2,7 @@ import { createHmac, createPublicKey, randomUUID, verify } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { digest, digestPattern, fresh, type Check, type Proof } from "./audit.js";
+import { digest, digestPattern, type Check } from "./audit.js";
 import { uuid } from "./inventory.js";
 
 export type Options = {
@@ -79,16 +79,12 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
   async function validatePaths() {
     const out = await privateDir(resolve(opts.out));
     ensure(outside(out, root) && outside(root, out));
-    for (const path of [
-      pin.apiReadback,
-      pin.operationsReadback,
-      ...(pin.devAcceptance ? [pin.devAcceptance] : []),
-    ]) {
+    if (pin.devAcceptance) {
+      const path = pin.devAcceptance;
       ensure(isAbsolute(path));
       const directory = await realpath(dirname(path));
       ensure(outside(out, directory) && outside(root, directory));
     }
-    ensure(pin.operationsReadback !== pin.apiReadback);
     return out;
   }
   const identity = {
@@ -97,6 +93,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
     commit: pin.commit,
     buildDigest: pin.buildDigest,
     pinDigest: digest(pin),
+    schema: "a1-batch-v1",
   };
   const mac = (data: unknown) =>
     createHmac("sha256", Buffer.from(key, "hex")).update(JSON.stringify(data)).digest("hex");
@@ -118,6 +115,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
             commit: body.commit,
             buildDigest: body.buildDigest,
             pinDigest: body.pinDigest,
+            schema: body.schema,
           }),
     );
     return body.data;
@@ -130,38 +128,6 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
   // Distinguish an authenticated invalidation from corruption or a missing file.
   async function verifyInvalidated() {
     return (await checkpoint("verify")) === null;
-  }
-  // A stale or missing row blocks the whole batch. Keep valid observations
-  // available for the independent safety check of each committed writer.
-  async function observationBatch(ids: string[], expectedStart?: string) {
-    await validatePaths();
-    const data = await read(pin.operationsReadback);
-    ensure(data.platform === platform && data.deployment === deployment && data.runId === runId);
-    const startedAt: string = data.startedAt;
-    ensure(
-      new Date(startedAt).toISOString() === startedAt && (!expectedStart || expectedStart === startedAt),
-    );
-    const records = new Map<string, Proof>();
-    ensure(Array.isArray(data.records));
-    const seen = new Set<string>();
-    for (const row of data.records) {
-      const id = row?.appId;
-      if (typeof id !== "string" || !uuid.test(id)) continue;
-      if (seen.has(id)) {
-        records.delete(id);
-        continue;
-      }
-      seen.add(id);
-      if (fresh(row.observedAt) && row.observedAt >= startedAt) records.set(id, row);
-    }
-    const complete =
-      data.records.length === ids.length && records.size === ids.length && ids.every((id) => records.has(id));
-    return { startedAt, records, complete };
-  }
-  async function observations(ids: string[], expectedStart?: string) {
-    const { startedAt, records, complete } = await observationBatch(ids, expectedStart);
-    ensure(complete);
-    return { startedAt, records };
   }
   async function report(checks: Check[], code: number, orphanCount: number) {
     const rows = checks.map((c) => ({ ...c, appId: mac([deployment, c.appId]).slice(0, 24) }));
@@ -259,8 +225,6 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
     save,
     load,
     verifyInvalidated,
-    observationBatch,
-    observations,
     report,
     candidate,
     validatePaths,

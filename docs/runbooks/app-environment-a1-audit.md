@@ -13,8 +13,6 @@
     "commit": "<40 lowercase hex>",
     "buildDigest": "<64 lowercase hex>",
     "checkpointDir": "/private/a1/checkpoints",
-    "operationsReadback": "/private/a1/observations/ops.json",
-    "apiReadback": "/private/a1/observations/gateways.json",
     "profiles": {
       "default": {
         "account": "<original account number>",
@@ -40,68 +38,27 @@
 ```
 
 - prod 使用独立 prod 键和运行 ID。platform 必须唯一等于 SUPABASE_URL。每个 profile 均按原账号独立维护，空 profile 使用 default。dbHost 取 URL.host。fileBuckets、history 和 markerHash 可省。history 只接受经独立核验的成功部署回执，容器使用 image-sha256 和裸 SHA256。revision 也可为原始 sha256:… 或 null。无证明不得补写。
-- 将检查点和报告分别放在 Git 外两个互不嵌套的现有 0700 目录中。读回文件使用另一受控目录中的绝对路径，以当前用户拥有的 0600 普通文件原子替换。所有上级目录均由可信运维身份控制。每个文件上限 16 MiB。外部读回的真实性由采集者负责，工具不签发这些证据。不得从工具报告、客户端请求或待验证的数据库投影填充实测结果。
-- 同一运行仅更新读回文件内容。不得变更 pins、密钥、运行起点、构建或目标。同一 run ID 串行运行一个采集进程。使用独立运行 ID 重建发生源漂移的基线，保留原记录。HMAC 保护私有文件完整性，不能防止有权控制密钥的操作员伪造证据或回放整套旧文件。
+- 将检查点和报告分别放在 Git 外两个互不嵌套的现有 0700 目录中。Prod 的独立 QA 签核文件另存于受控目录，必须是当前用户拥有的 0600 普通文件。同一运行保持目标、密钥、构建与 pins 不变，每个运行 ID 仅允许一个执行进程。
+- 本版检查点格式为 a1-batch-v1。未接管的旧演练请使用新运行 ID 从盘点开始。不要跨版本混用检查点。若发现已提交的旧版接管，先核实原始回执，禁止重置状态或重复切换。
 
-## 两个只读证据文件
+## 批次核验与职责
 
-operationsReadback 由独立运维审计和 QA 采集。全量每应用一行，包括未部署和已卸载应用。所有时间采用 UTC ISO 毫秒，观测时间须在过去五分钟内。startedAt 不晚于首次清单采集，同一运行保持不变。
+迁移工具从平台和云资源直接读数。无需持续生成业务或网关 JSON 文件，也没有五分钟刷新要求。HMAC 保护本地检查点完整性，独立 QA 签核仍有时效。只在受控执行环境注入权限，不在运行中的业务服务启动第二个发布器。
 
-```json
-{
-  "platform": "https://platform.invalid",
-  "deployment": "dev",
-  "runId": "dev-001",
-  "startedAt": "2026-12-27T01:00:00.000Z",
-  "records": [
-    {
-      "appId": "00000000-0000-0000-00a1-000000000001",
-      "observedAt": "2026-12-27T01:01:00.000Z",
-      "entry": "<64 lowercase hex>",
-      "access": "<64 lowercase hex>",
-      "tasks": "<64 lowercase hex>",
-      "mutations": 0
-    }
-  ]
-}
-```
+| 时点 | 谁检查什么 | 不通过时 |
+|---|---|---|
+| 迁移前 | QA 留存静态和 Data 样例的旧 URL、登录回跳、退出、有效 Session、旧客户端、匿名和组织内外权限、Cron 计划与执行基线。内部 API 负责人抽测有授权和无授权的安全请求 | 缺基线或探针可能改业务数据时暂停 |
+| activate 或 resume 开始 | CLI 全量核对清单、孤立对象、物理归属、平台权限、API 授权意图与已发布集合，集中只读核对关联 Kong | 不切换新应用 |
+| 每次切换前后 | CLI 重读当前应用及授权双端传递关联的所有成员，核验目标、源修订、组件成员和授权。事务内按代次、锁和数据库修订切换，外部探测在锁外 | 停止后续写入，按原回执核实是否需要冻结 |
+| 批次结束 | CLI 再做全量对账与集中 Kong 核对。QA 复测基线和允许、拒绝调用，运维对照整个窗口的云审计、仓库、网关、部署、对象、凭据和任务记录 | 有非预期写入、重复执行或缺证均不得签核。部分业务异常可能到此时才发现 |
 
-- entry、access、tasks 各为独立实测结果的 SHA256 小写十六进制。统一固定采样身份、请求与排序规则，按完整 ID 排序集合并排除采集时间。entry 覆盖实际主机、私有回源、版本、旧客户端和有效会话的入口结果。access 覆盖匿名、组织内外、直接和继承权限、登录与退出、路径规则、各网关启停及实际授权。tasks 覆盖逐项 Cron 启停、重复调度和业务执行结果分类。只记录非敏感结果的摘要，绝不记录请求体、凭据、Cookie、签名链接或业务内容。缺少任何必测样本时不签发该项。
-- mutations 为从 startedAt 到 observedAt 的累计非预期写操作数。独立核查云审计、仓库、网关、部署、对象、凭据签发、任务和权限变更。即使结果被恢复也要计数。审计未覆盖全部时段或来源时不得报零。新建应用和验收测试没有自动豁免，安排在独立时段。旧集合增删一律失败。
+**Kong 只读范围。** 无关联网关时不发 Admin 请求。有关联时，沿用 Cloud API 的可信 registry 配置、APP_API_GATEWAY_ENVIRONMENT_ID、APP_API_STAGE_ONE_ENABLED、APP_API_KONG_MODE、APP_API_DIRECT_KONG_ENABLED=true 和受信的 APP_API_DIRECT_KONG_ADMIN_ORIGIN。保留现有允许名单，不得临时扩大。受控进程需可读 app_api_registry 和 Kong Admin 的路由、服务、插件、消费者及 ACL，只发 GET。禁止通过重发路由或重签凭据来消除差异。配置读回不验证实际凭据能否调用，QA 仍须验证实际请求并留存脱敏结果。
 
-apiReadback 由独立网关运维采集。每条观测必须带上与本次 --run-id 一致的 runId。缺失或跨运行的观测即使在五分钟内也会被审计拒绝。每应用一行，包括空网关及无关联应用。每条记录均按以下结构，空关联时 appIds 仅含自身，gateways 和 edges 均为空数组。不同网关和禁用路由分别保留，部分生效时保留实际子集。
-
-```json
-[
-  {
-    "deployment": "dev",
-    "platform": "https://platform.invalid",
-    "runId": "dev-001",
-    "observedAt": "2026-12-27T01:01:00.000Z",
-    "appId": "00000000-0000-0000-00a1-000000000001",
-    "state": "ready",
-    "revision": "<64 lowercase hex>",
-    "appIds": ["00000000-0000-0000-00a1-000000000001", "00000000-0000-0000-00a1-000000000002"],
-    "gateways": ["00000000-0000-0000-00a1-000000000003"],
-    "edges": [{
-      "routeId": "00000000-0000-0000-00a1-000000000004",
-      "gatewayId": "00000000-0000-0000-00a1-000000000003",
-      "providerAppId": "00000000-0000-0000-00a1-000000000001",
-      "method": "GET",
-      "path": "/internal/api/v1/items",
-      "enabled": true,
-      "intended": ["00000000-0000-0000-00a1-000000000002"],
-      "actual": []
-    }]
-  }
-]
-```
-
-所有 UUID 数组升序且唯一，edges 按 routeId 升序。revision 取同一观测窗口的 amux.app_environment_api_evidence 完整关联修订。actual 由独立网关读回及实际请求验证。不得复制数据库推断结果，不传 staged。旧应用尚未登记时该 RPC 返回 wait，inventory 只冻结旧路由、授权摘要和运维实测。直到关联全部登记、读回完成并比对通过，工具才会登记边。
+当前适配器只支持已登记的杭州 Dev 单一 registry 网关。P0 记录过两个关联网关，接管前应重查。多网关、静态模式、Prod 有关联但无可信适配器或读回失败时，停止本次全量接管。不得删除关联、套用 Dev 地址或将数据库回执当成实际网关证据。
 
 ## 执行与恢复
 
-在 services/fc 下运行。先准备 operationsReadback。已有映射时同步准备 apiReadback。
+在 services/fc 下运行。以下源码命令需要开发依赖。使用匹配构建的运行镜像时，用 `node dist/lib/app-environments/cli.js` 替换源码启动命令。
 
 ```sh
 node --import tsx src/lib/app-environments/cli.ts inventory --deployment dev --run-id dev-001 --out /private/a1/reports
@@ -109,41 +66,43 @@ node --import tsx src/lib/app-environments/cli.ts shadow --deployment dev --run-
 node --import tsx src/lib/app-environments/cli.ts shadow --deployment dev --run-id dev-001 --out /private/a1/reports --apply
 ```
 
-首次登记产生新初始 ID，关联修订随之变化。若返回 api_unverified，按新修订刷新两个文件，用相同参数重跑 shadow --apply。每组所有应用完成登记后才会补齐关联。成功后再次独立采集两个文件，观测时间必须覆盖 shadow 完成时刻，再执行复核。
+首次登记会改变关联修订。工具重新读取全部关联成员，在双端齐备后登记映射。若提示 api_unverified，先核实平台映射、授权和未决操作。完成后复核候选。
 
 ```sh
 node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-id dev-001 --out /private/a1/reports
 ```
 
-- shadow --apply 写入候选，后续 activate 和 resume 也会写库。inventory 与 shadow 预检通过只说明可以准备候选。verify 比较原始字段摘要、重新采集的全量物理证据、实际迁移表、双默认值、绑定、配置、版本、授权及独立读回。任一缺失不得据此放行。历史变量水位无法与已保存的旧修订唯一对应时保守报差异，需另行查证。
+- shadow --apply 写入候选，后续 activate 和 resume 也会写库。inventory 与 shadow 预检通过只说明可以准备候选。verify 比较原始字段摘要、重新采集的全量物理证据、实际迁移表、双默认值、绑定、配置、版本、平台授权和关联修订。Kong 实况由 activate 和 resume 在批次边界验证，单独 verify 成功不能代替批次通过或业务验收。任一缺失不得据此放行。历史变量水位无法与已保存的旧修订唯一对应时保守报差异，需另行查证。
 - 退出 0 表示该步骤全量 PASS 或 PASS_WITH_WARNINGS。退出 2 表示 BLOCKED、SKIPPED 或 UNPROCESSED。退出 1 表示探测异常、目标或证据无效、清单或数据差异。失败后停止，检查文件权限、运行身份、证据和受控日志。SIGINT 或 SIGTERM 在步骤边界停止。已提交的候选按固定初始映射重读，原 run ID 重试。禁止手改检查点、删除映射、重放外部写入或自动覆盖旧基线。
-- 报告使用按部署生成的 ID 摘要及固定分类。私有目录中的 inventory 为不可覆盖的原始字段摘要，candidate 文件记录逐应用映射，shadow 与 verify 保存最近成功的整批回执。再次写入 shadow 会使旧验收失效，失败或中断的 verify 不保留此前成功。验收进程通过 auditRun(options, process.env).load("inventory") 和 load("verify") 读取受保护数据。Receipt 包含完整 appId、initialId、code、sourceRevision、targetRevision、apiRevision、generation、phase 和三个时间戳。切换前仍须按原清单重新采集，在锁内比对 sourceRevision、amux.app_environment_audit 返回的 targetRevision 和完整关联修订。严禁将报告或旧回执单独作为放行依据。
+- 报告使用按部署生成的 ID 摘要及固定分类。私有目录中的 inventory 为不可覆盖的原始字段摘要，candidate 文件记录逐应用映射，shadow 与 verify 保存最近成功的整批回执。再次写入 shadow 会使旧验收失效，失败或中断的 verify 不保留此前成功。验收进程通过 auditRun(options, process.env).load("inventory") 和 load("verify") 读取受保护数据。Receipt 包含完整 appId、initialId、code、sourceRevision、targetRevision、apiRevision、generation、phase、appIds 和 checkedAt。切换前仍须按原清单重新采集，在锁内比对 sourceRevision、amux.app_environment_audit 返回的 targetRevision 和完整关联修订。严禁将报告或旧回执单独作为放行依据。
 
 ## 历史版本首次发布
 
-A1 迁移不更新 FC。历史部署的 `not_rebuildable` 仅提示缺少可验证的重建依据。即使当前实例仍在服，或 OSS 有旧 ZIP，也不能据此认定可以回滚。接管与首次发布均无需独立恢复证明。实际资源归属、独立读回、授权与 Dev 签核仍按原规则校验。
+A1 迁移不更新 FC。历史部署的 `not_rebuildable` 仅提示缺少可验证的重建依据。即使当前实例仍在服，或 OSS 有旧 ZIP，也不能据此认定可以回滚。接管与首次发布均无需独立恢复证明。实际资源归属、集中网关验证、授权与 Dev 签核仍按原规则校验。
 
 完成接管验收后，存量应用沿用现有发布预检和 FC LATEST 原地更新流程，不改绑 HTTP Trigger 或域名。切换代次、租约、冻结或云端结果未决仍可能阻止写入。只在隔离测试应用演练首次发布。更新可能覆盖旧代码并使旧凭据失效，迁移的逻辑退回无法还原业务版本。凭据复用归 A2，FC Version 和 Alias 手动回滚归 C1。
 
 ## 全量切换
 
-先完成 Gate 1，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。保持独立采集进程连续刷新两份读回。各主机时钟必须同步，观测时间取实际探测起点，不能取文件写入时间。
+先完成 Gate 1，确认兼容 Cloud API 全量部署、旧 worker 已排空或受代次保护，保持新创建模式关闭。迁移 20261227141200 改变源修订，先按上文重新执行 inventory、shadow 预检、shadow --apply、verify。确认已留存 QA 基线并暂停冲突管理写入。
 
 ```sh
 node --import tsx src/lib/app-environments/cli.ts activate --deployment dev --run-id dev-001 --out /private/a1/reports --apply
-node --import tsx src/lib/app-environments/cli.ts resume --deployment dev --run-id dev-001 --out /private/a1/reports --apply
+# 仅在中断后确认现场，再用以下命令续跑
+# node --import tsx src/lib/app-environments/cli.ts resume --deployment dev --run-id dev-001 --out /private/a1/reports --apply
 node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-id dev-001 --out /private/a1/reports
 ```
 
-- 正常只执行 activate 和最后的 verify。中断后才执行 resume。每轮全量检查，按完整 UUID 顺序最多切一个应用。accepted 文件保存该次切换前的验收，committed 记录读到数据库提交回执的时间，checked 记录切换后复核成功的回执摘要。两项观测必须严格晚于提交回执、验收及首次读到已提交状态的时间。数据库和文件都必须保存。应答丢失先读回执和现场，同一动作已提交就不再调用。运行中的应用仍沿用原地址。
-- 退出 2 时，refresh_post_commit 要求重新实测入口、权限、任务、业务操作和网关，再用相同参数 resume。首次读回执前进程崩溃时，第一次 resume 会先建立观测时间边界。refresh_verify 表示候选验收超过五分钟，刷新两项读回并重新 verify 后 resume。cutover_busy 等待写操作结束，再核对源修订。禁止并行启动相同 run 的进程。全量复采成本随应用数增加，窗口不足时分次续跑，禁止漏项。
-- 应用新增、删除、归属变化、孤立对象变化或源漂移均停止。先独立调查，未接管时只废弃未激活候选。使用新的 run ID 和全量清单重走所有步骤，沿用同一受控检查点目录、发布身份和密钥。既有 active 应用须从新清单开始就已激活，原 run 的 accepted、committed、checked、原始字段摘要及数据库回执全部匹配才计入，禁止重复切换。若漂移发生在切换后复核前，缺原验收、现场已变化或无法证明连续性，必须暂停切换、人工对账并制定前滚迁移，禁止补写成功文件。
-- 正常 Cron 领取、运行日志和存储用量计量不改变配置摘要，可继续 resume。请求体、请求头、计划或配额变更仍会改变摘要。切换事务单独记录调度游标、运行记录及存储计量水位，任一变化都会拒绝回退。独立观测仍须核验漏跑、重复执行与非预期写入。
+- 正常只执行 activate 和最后的 verify。核对 activate 或续跑的最终退出码及批次报告。中断后先对账，再用原运行 ID 执行 resume。accepted 保存单次切换前的验收，checked 保存已核实的切换回执摘要。应答丢失先读数据库回执和现场，不重放已提交操作。保留数据库回执和本地检查点。
+- 退出 2 时，refresh_verify 表示此前验收已失效，解决异常并重新 verify 后 resume。cutover_busy 表示等候写操作结束并重核源修订。
+- 退出 1 且出现 gateway_unverified 表示无法核实网关配置，须暂停并检查关联和 Admin 可达性，已提交的应用不会自动退回。未通过批次不得开启新建模式。
+- 应用新增、删除、归属变化、孤立对象变化或源漂移均停止。先独立调查，未接管时只废弃未激活候选。使用新的 run ID 和全量清单重走所有步骤，沿用同一受控检查点目录、发布身份和密钥。既有 active 应用须从新清单开始就已激活，原 run 的 accepted、checked、原始字段摘要及数据库回执全部匹配才计入，禁止重复切换。若漂移发生在切换后复核前，缺原验收、现场已变化或无法证明连续性，必须暂停切换、人工对账并制定前滚迁移，禁止补写成功文件。
+- 正常 Cron 领取、运行日志和存储用量计量不改变配置摘要，可继续 resume。请求体、请求头、计划或配额变更仍会改变摘要。切换事务单独记录调度游标、运行记录及存储计量水位，任一变化都会拒绝回退。集中验收仍须核验漏跑、重复执行与非预期写入。
 - 切换后现场矛盾时，工具停止并调用 freeze_environment_writes 冻结该次接管的管理写入，回读 frozen=true 才报告 writes_frozen。freeze_unconfirmed、进程崩溃、观测链路中断或无法辨认回执时，操作员须立即在管理入口停写，查 app_environment_cutover 和 app_environment_audit 并由 DBA 核实冻结范围。保留健康访问，记录最后阶段和写入方。没有自动解冻或回滚。旧投影、源、授权、代次完全一致且无新操作、审批或多环境历史时，DBA 可单独评估 revert_app_environment。取回执的 appId、sourceRevision、generation、resultRevision、apiRevision、initialId、deployment、runId 顺序传参。回退后须验证 shadow 和代次 2，禁止重置代次重跑。冻结后需受控人工前滚，禁止恢复整库或回滚业务版本。
 
 ## 新建与增量
 
-全量接管并复核后再由部署负责人开启新创建模式。刷新全量清单，任何新增都使用新 run 重新核对，旧窗口产生的应用按同一流程切换。新模式应用在 operationsReadback 对应记录增加 native 对象，包含 initialId、code、sourceRevision、targetRevision、businessOperation。由独立 QA 核对创建或 Copy 的真实业务记录、初始映射、e- 地址实测和资源归属，businessOperation 取该证据 SHA256 小写十六进制，同一运行保持不变。严禁将非预期写入排除在 mutations 外。必须同时满足 environment_code、creation-v1、单一活动初始环境、双默认值、独立入口与网关实测。仍要完成全量影子和复核步骤，新模式应用不会再次切换。无法核实则阻断。
+全量接管并复核后再由部署负责人开启新创建模式。刷新全量清单，任何新增都使用新 run 重新核对，旧窗口产生的应用按同一流程切换。新模式应用须核对平台返回的环境身份、creation-v1、单一活动初始环境、双默认值、源与目标修订及资源归属。QA 对照真实创建或 Copy 记录，复测 e- 地址。不得将非预期写入归为测试操作。新建应用无需再次切换，增量窗口仍须完成整批核验。
 
 ## Prod 签核
 

@@ -4,9 +4,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { setTimeout as delay } from "node:timers/promises";
 import { options, run, type Services } from "../../src/lib/app-environments/cli.js";
-import type { Cutover } from "../../src/lib/app-environments/activate.js";
+import { CutoverBusy, type Cutover } from "../../src/lib/app-environments/activate.js";
 import type { Target } from "../../src/lib/app-environments/audit.js";
 
 const [a, b, x, y] = [1, 2, 3, 4].map((n) => "00000000-0000-0000-00a1-00000000000" + n);
@@ -19,15 +18,12 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
   t.after(() => rm(root, { recursive: true, force: true }));
   const out = join(root, "out"),
     checkpointDir = join(root, "private"),
-    operationsReadback = join(root, "ops"),
     devAcceptance = join(root, "qa");
   for (const d of [out, checkpointDir]) await mkdir(d, { mode: 0o700 });
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pin = {
     platform,
     checkpointDir,
-    operationsReadback,
-    apiReadback: join(root, "api"),
     commit: "a".repeat(40),
     buildDigest: hash,
     profiles: { default: {} },
@@ -83,42 +79,10 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
   const state = {
     runId: "batch",
     lost: false,
-    refresh: true,
-    mutation: false,
-    native: false,
+    linked: false,
     source: hash,
     api: hash,
   };
-  const startedAt = now();
-  let observedAt = startedAt;
-  async function refresh() {
-    await delay(3);
-    observedAt = now();
-    const records = ids.map((appId) => ({
-      appId,
-      observedAt,
-      entry: hash,
-      access: hash,
-      tasks: hash,
-      mutations: state.mutation && appId === a ? 1 : 0,
-      ...(state.native && appId === b
-        ? {
-            native: {
-              initialId: y,
-              code: targets.get(b).code,
-              sourceRevision: hash,
-              targetRevision: hash,
-              businessOperation: hash,
-            },
-          }
-        : {}),
-    }));
-    await writeFile(
-      operationsReadback,
-      JSON.stringify({ deployment, platform, runId: state.runId, startedAt, records }),
-      { mode: 0o600 },
-    );
-  }
   async function qa(patch = {}, tamper = false) {
     const body = {
       verdict: "PASS",
@@ -143,53 +107,61 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
       mode: 0o600,
     });
   }
+  const probes: string[] = [];
+  const snapshot = (appId: string): Awaited<ReturnType<Services["read"]>> => ({
+    appId,
+    ...(targets.get(appId)?.mode === "environment_code"
+      ? { native: { initialId: y, code: targets.get(appId).code } }
+      : {}),
+    orgId: x,
+    teamId: y,
+    deployment,
+    sourceRevision: state.source,
+    profile: null,
+    status: null,
+    provision: "ready",
+    resources: [],
+    operations: [],
+    conflicts: [],
+    historical: null,
+    runtime: { state: "absent" },
+    latestAttempt: null,
+    current,
+    repository: { state: "empty" },
+    grants: [],
+    audit: {
+      creator: null,
+      access: [],
+      members: [],
+      delegates: [],
+      vars: [],
+      history: [],
+      effective: [],
+      repository: "empty",
+      failures: [],
+    },
+  });
   const services: Services = {
     inventory: async () => {
-      if (db.size && state.refresh) await refresh();
-      return {
-        snapshots: ids.map((appId) => ({
-          appId,
-          orgId: x,
-          teamId: y,
-          deployment,
-          sourceRevision: state.source,
-          profile: null,
-          status: null,
-          provision: "ready",
-          resources: [],
-          operations: [],
-          conflicts: [],
-          historical: null,
-          runtime: { state: "absent" },
-          latestAttempt: null,
-          current,
-          repository: { state: "empty" },
-          grants: [],
-          audit: {
-            creator: null,
-            access: [],
-            members: [],
-            delegates: [],
-            vars: [],
-            history: [],
-            effective: [],
-            repository: "empty",
-            failures: [],
-          },
-        })),
-        orphans: [],
-      };
+      probes.push("inventory");
+      return { snapshots: ids.map(snapshot), orphans: [] };
+    },
+    read: async (id) => {
+      probes.push("read-" + id);
+      return snapshot(id);
+    },
+    gateways: async (evidence) => {
+      probes.push("gateways-" + evidence.length);
     },
     target: async (id) => structuredClone(targets.get(id)),
     api: async (appId) => ({
       appId,
-      appIds: [appId],
+      appIds: state.linked ? [a, b] : [appId],
       state: "ready",
       revision: state.api,
       gateways: [],
       edges: [],
       staged: true,
-      observedAt,
     }),
     stage: async () => assert.fail(),
     stageEdges: async () => assert.fail(),
@@ -200,6 +172,7 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
     },
     activate: async (req) => {
       const { appId } = req;
+      probes.push("switch-" + appId);
       calls.push(appId);
       assert.equal(req.generation, 0);
       assert.equal(req.targetRevision, hash);
@@ -231,15 +204,14 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
       signal,
     );
   async function prepare() {
-    await refresh();
     assert.equal(await invoke("inventory", false), 0);
     assert.equal(await invoke("shadow"), 0);
-    await refresh();
     assert.equal(await invoke("verify", false), 0);
   }
   return {
     out,
-    operationsReadback,
+    probes,
+    checkpointDir,
     prepare,
     invoke,
     services,
@@ -248,7 +220,6 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
     calls,
     db,
     frozen,
-    refresh,
     qa,
     ids,
   };
@@ -261,17 +232,11 @@ test("a1_activate T07 explicit apply, no target selection", () => {
     assert.equal(options([...args, "--apply"]).command, cmd);
   }
 });
-test("a1_activate T08 committed but reply lost, fresh independent observations required, never replay", async (t) => {
+test("a1_activate T08 committed but reply lost, direct readback, never replay", async (t) => {
   const f = await setup(t);
   await f.prepare();
   f.state.lost = true;
-  f.state.refresh = false;
-  assert.equal(await f.invoke("activate"), 2);
-  assert.deepEqual(f.calls, [a]);
-  assert.equal(await f.invoke("resume"), 2);
-  f.state.lost = false;
-  f.state.refresh = true;
-  await f.refresh();
+  assert.equal(await f.invoke("activate"), 0);
   assert.equal(await f.invoke("resume"), 0);
   assert.equal(await f.invoke("resume"), 0);
   assert.deepEqual(f.calls, [a, b]);
@@ -300,15 +265,15 @@ test("a1_activate T09 prod requires independent QA and all ten cases bound to th
   await f.qa();
   assert.equal(await f.invoke("activate"), 0);
 });
-test("a1_activate T10 post-switch side effect freezes only affected writer and stops", async (t) => {
+test("a1_activate T10 post-switch source drift freezes only affected writer and stops", async (t) => {
   const f = await setup(t);
   await f.prepare();
-  f.state.mutation = true;
+  const read = f.services.read;
+  f.services.read = async (id) => ({ ...(await read(id)), sourceRevision: f.db.has(id) ? result : hash });
   assert.equal(await f.invoke("activate"), 1);
   assert.deepEqual(f.frozen, [a]);
   assert.deepEqual(f.calls, [a]);
-  f.state.mutation = false;
-  await f.refresh();
+  f.services.read = read;
   assert.equal(await f.invoke("resume"), 1);
   assert.deepEqual(f.calls, [a]);
 });
@@ -328,25 +293,26 @@ test("a1_activate full preflight and receipt binding", async (t) => {
   assert.equal(await f.invoke("activate"), 1);
   f.state.source = hash;
   assert.deepEqual(f.calls, []);
-  f.state.refresh = false;
-  assert.equal(await f.invoke("activate"), 2);
-  await f.refresh();
+  const controller = new AbortController();
+  const rpc = f.services.activate;
+  f.services.activate = async (req) => {
+    const n = await rpc(req);
+    controller.abort();
+    return n;
+  };
+  assert.equal(await f.invoke("activate", true, controller.signal), 2);
   f.db.get(a).runId = "other";
   assert.equal(await f.invoke("resume"), 1);
   assert.deepEqual(f.calls, [a]);
   assert.deepEqual(f.frozen, []);
 });
-test("a1_activate native creation needs independent proof, counted without replay", async (t) => {
+test("a1_activate native creation counted without replay", async (t) => {
   const f = await setup(t);
   Object.assign(f.targets.get(b), { mode: "environment_code", phase: "active", revision: "creation-v1" });
-  await f.refresh();
-  assert.notEqual(await f.invoke("inventory", false), 0);
-  f.state.native = true;
   await f.prepare();
   assert.equal(await f.invoke("activate"), 0);
   assert.deepEqual(f.calls, [a]);
-  f.state.native = false;
-  await f.refresh();
+  f.targets.get(b).revision = hash;
   assert.notEqual(await f.invoke("verify", false), 0);
 });
 test("a1_activate interrupted worker reads back commit then resume, later census can retain prior writers", async (t) => {
@@ -395,22 +361,6 @@ test("a1_activate newer deployment, changed endpoint or generation after commit 
     assert.deepEqual(f.frozen, [a]);
   }
 });
-test("a1_activate post-commit census drift cannot hide an unsafe writer", async (t) => {
-  for (const duplicate of [false, true]) {
-    const f = await setup(t);
-    await f.prepare();
-    const rpc = f.services.activate;
-    f.services.activate = async (req) => {
-      const result = await rpc(req);
-      f.ids.push(duplicate ? a : x);
-      f.state.mutation = !duplicate;
-      return result;
-    };
-    assert.equal(await f.invoke("activate"), 1);
-    assert.deepEqual(f.calls, [a]);
-    assert.deepEqual(f.frozen, [a]);
-  }
-});
 test("a1_activate post-commit new arrival blocks the batch but retains a verified safe writer", async (t) => {
   const f = await setup(t);
   await f.prepare();
@@ -421,95 +371,216 @@ test("a1_activate post-commit new arrival blocks the batch but retains a verifie
     return result;
   };
   assert.equal(await f.invoke("activate"), 1);
-  assert.deepEqual(f.calls, [a]);
+  assert.deepEqual(f.calls, [a, b]);
   assert.deepEqual(f.frozen, []);
   const report = JSON.parse(await readFile(join(f.out, "batch-activate.json"), "utf8"));
-  assert.equal(report.totals.PASS_WITH_WARNINGS, 1);
+  assert.equal(report.totals.PASS_WITH_WARNINGS, 2);
   assert.equal(report.totals.FAILED, 1);
 });
-test("a1_activate crash before durable observation boundary, invalidated verify cannot authorize a second writer", async (t) => {
+test("a1_activate crash before checked marker, invalidated verify cannot authorize a second writer", async (t) => {
   const f = await setup(t);
   await f.prepare();
   f.state.lost = true;
-  f.state.refresh = false;
   const read = f.services.cutover;
   f.services.cutover = async (id) => {
     if (f.db.size) throw Error();
     return read(id);
   };
   assert.equal(await f.invoke("activate"), 1);
-  f.services.cutover = read;
   assert.notEqual(await f.invoke("verify", false), 0);
-  assert.equal(await f.invoke("resume"), 2);
-  assert.deepEqual(f.calls, [a]);
-  await f.refresh();
+  f.services.cutover = read;
   assert.equal(await f.invoke("resume"), 2);
   assert.deepEqual(f.calls, [a]);
   assert.equal(await f.invoke("verify", false), 0);
-  f.state.lost = false;
-  f.state.refresh = true;
   assert.equal(await f.invoke("resume"), 0);
   assert.deepEqual(f.calls, [a, b]);
   assert.deepEqual(f.frozen, []);
 });
-for (const invalid of ["absent", "expired", "duplicate", "A contradiction"]) {
-  test("a1_activate checked writer and second observation " + invalid, async (t) => {
+for (const linked of [true, false]) {
+  test("a1_activate two full censuses and gateway checks with scoped reads, linked=" + linked, async (t) => {
     const f = await setup(t);
+    f.state.linked = linked;
     await f.prepare();
-    const controller = new AbortController();
-    const rpc = f.services.activate;
-    f.services.activate = async (req) => {
-      const generation = await rpc(req);
-      controller.abort();
-      return generation;
-    };
-    assert.equal(await f.invoke("activate", true, controller.signal), 2);
-    assert.deepEqual(f.calls, [a]);
-    f.state.refresh = false;
-    await f.refresh();
-    const file = JSON.parse(await readFile(f.operationsReadback, "utf8"));
-    if (invalid === "expired") file.records[1].observedAt = new Date(Date.now() - 301000).toISOString();
-    else if (invalid === "duplicate") file.records.push(file.records[1]);
-    else file.records.pop();
-    if (invalid === "A contradiction") file.records[0].mutations = 1;
-    await writeFile(f.operationsReadback, JSON.stringify(file));
-    assert.equal(await f.invoke("resume"), invalid === "A contradiction" ? 1 : 2);
-    assert.deepEqual(f.calls, [a]);
-    assert.deepEqual(f.frozen, invalid === "A contradiction" ? [a] : []);
+    f.probes.length = 0;
+    t.mock.method(Date, "now", () => Date.parse("2099-01-01T00:00:00.000Z"));
+    assert.equal(await f.invoke("activate"), 0);
+    const census = ["inventory", "gateways-2"];
+    const steps = [a, b].flatMap((id) => {
+      const ids = (linked ? [a, b] : [id]).map((member) => "read-" + member);
+      return [...ids, "switch-" + id, ...ids];
+    });
+    assert.deepEqual(f.probes, [...census, ...steps, ...census]);
   });
 }
-test("a1_activate unverified writer with no own proof freezes on resume", async (t) => {
+for (const post of [false, true]) {
+  test("a1_activate component membership drift around SQL, post=" + post, async (t) => {
+    const f = await setup(t);
+    f.state.linked = true;
+    await f.prepare();
+    const read = f.services.read;
+    f.services.read = async (id) => {
+      if (id === b && !!f.db.size === post) f.state.linked = false;
+      return read(id);
+    };
+    assert.equal(await f.invoke("activate"), 1);
+    assert.deepEqual(f.calls, post ? [a] : []);
+    assert.deepEqual(f.frozen, post ? [a] : []);
+  });
+  test("a1_activate gateway failure, post=" + post, async (t) => {
+    const f = await setup(t);
+    await f.prepare();
+    f.services.gateways = async () => {
+      if (!!f.db.size === post) throw Error();
+    };
+    assert.equal(await f.invoke("activate"), 1);
+    assert.deepEqual(f.calls, post ? [a, b] : []);
+  });
+}
+test("a1_activate final census catches later drift in a checked writer", async (t) => {
   const f = await setup(t);
   await f.prepare();
-  f.state.refresh = false;
-  assert.equal(await f.invoke("activate"), 2);
-  await f.refresh();
-  const file = JSON.parse(await readFile(f.operationsReadback, "utf8"));
-  file.records.shift();
-  await writeFile(f.operationsReadback, JSON.stringify(file));
-  assert.equal(await f.invoke("resume"), 1);
-  assert.deepEqual(f.calls, [a]);
-  assert.deepEqual(f.frozen, [a]);
-});
-test("a1_activate checked writer freezes on known mutations before a failing API probe", async (t) => {
-  const f = await setup(t);
-  await f.prepare();
-  const controller = new AbortController();
   const rpc = f.services.activate;
   f.services.activate = async (req) => {
-    const generation = await rpc(req);
-    controller.abort();
-    return generation;
+    const n = await rpc(req);
+    if (req.appId === b) f.targets.get(a).defaultId = y;
+    return n;
   };
-  assert.equal(await f.invoke("activate", true, controller.signal), 2);
-  f.state.mutation = true;
-  let probes = 0;
-  f.services.api = async () => {
-    probes++;
-    throw Error("unavailable");
+  assert.equal(await f.invoke("activate"), 1);
+  assert.deepEqual(f.calls, [a, b]);
+  assert.deepEqual(f.frozen, [a]);
+});
+test("a1_activate verify tampering before the next switch blocks SQL", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const read = f.services.read;
+  f.services.read = async (id) => {
+    if (id === b) await writeFile(join(f.checkpointDir, "batch.verify.json"), "{}");
+    return read(id);
+  };
+  assert.equal(await f.invoke("activate"), 1);
+  assert.deepEqual(f.calls, [a]);
+  assert.deepEqual(f.frozen, []);
+});
+test("a1_activate final orphan drift blocks completion without freezing safe writers", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const inventory = f.services.inventory;
+  f.services.inventory = async () => {
+    const data = await inventory();
+    if (f.db.size)
+      data.orphans.push({
+        account: "owner",
+        region: "region",
+        bucket: "bucket",
+        prefix: "prefix",
+        versions: 1,
+        deletes: 0,
+      });
+    return data;
+  };
+  assert.equal(await f.invoke("activate"), 1);
+  assert.deepEqual(f.calls, [a, b]);
+  assert.deepEqual(f.frozen, []);
+});
+test("a1_activate duplicate ownership discovered by full final scan freezes the affected writer", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const inventory = f.services.inventory;
+  f.services.inventory = async () => {
+    const data = await inventory();
+    if (f.db.size) data.snapshots[1].conflicts = ["ownership"];
+    return data;
+  };
+  assert.equal(await f.invoke("activate"), 1);
+  assert.deepEqual(f.calls, [a, b]);
+  assert.deepEqual(f.frozen, [b]);
+});
+test("a1_activate resume inspects a lost commit before unavailable Kong blocks the next writer", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const read = f.services.cutover;
+  const gateways = f.services.gateways;
+  f.state.lost = true;
+  f.services.cutover = async (id) => {
+    if (f.db.size) throw Error();
+    return read(id);
+  };
+  assert.equal(await f.invoke("activate"), 1);
+  f.services.cutover = read;
+  const api = f.services.api;
+  const reads: string[] = [];
+  f.services.api = async (id) => {
+    reads.push(id);
+    return api(id);
+  };
+  f.services.gateways = async () => {
+    throw Error("sentinel");
   };
   assert.equal(await f.invoke("resume"), 1);
-  assert.deepEqual(f.frozen, [a]);
+  assert.deepEqual(reads, [a, b]);
   assert.deepEqual(f.calls, [a]);
-  assert.equal(probes, 0);
+  assert.deepEqual(f.frozen, []);
+  const report = JSON.parse(await readFile(join(f.out, "batch-resume.json"), "utf8"));
+  assert.equal(report.totals.FAILED, 2);
+  assert.deepEqual(report.rows[0].reasonCodes, ["gateway_unverified"]);
+  f.services.gateways = gateways;
+  assert.equal(await f.invoke("resume"), 0);
+  assert.deepEqual(f.calls, [a, b]);
 });
+test("a1_activate busy SQL leaves the row pending until an explicit resume", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  const rpc = f.services.activate;
+  f.services.activate = async () => {
+    throw new CutoverBusy();
+  };
+  assert.equal(await f.invoke("activate"), 2);
+  assert.deepEqual(f.frozen, []);
+  f.services.activate = rpc;
+  assert.equal(await f.invoke("resume"), 0);
+  assert.deepEqual(f.calls, [a, b]);
+});
+test("a1_activate resume rejects changed durable cutover identity after a successful check", async (t) => {
+  const f = await setup(t);
+  await f.prepare();
+  assert.equal(await f.invoke("activate"), 0);
+  f.db.get(a).changedAt = "2020-01-01T00:00:00.000Z";
+  assert.equal(await f.invoke("resume"), 1);
+  assert.deepEqual(f.frozen, [a]);
+  assert.deepEqual(f.calls, [a, b]);
+});
+for (const [writer, linked] of [
+  [a, true],
+  [b, true],
+  [a, false],
+] as const) {
+  test(
+    "a1_activate resume protects an unchecked writer across physical drift, writer=" +
+      writer +
+      " linked=" +
+      linked,
+    async (t) => {
+      const f = await setup(t);
+      f.state.linked = linked;
+      await f.prepare();
+      const read = f.services.cutover;
+      f.state.lost = true;
+      f.services.cutover = async (id) => {
+        if (f.db.has(writer)) throw Error("disconnected after commit");
+        return read(id);
+      };
+      assert.equal(await f.invoke("activate"), 1);
+      assert.deepEqual(f.frozen, []);
+      f.services.cutover = read;
+      const inventory = f.services.inventory;
+      f.services.inventory = async () => {
+        const data = await inventory();
+        data.snapshots.find((s) => s.appId !== writer).runtime = { state: "unknown" };
+        return data;
+      };
+      assert.equal(await f.invoke("resume"), 1);
+      assert.deepEqual(f.calls, writer === a ? [a] : [a, b]);
+      assert.deepEqual(f.frozen, linked ? [writer] : []);
+    },
+  );
+}
