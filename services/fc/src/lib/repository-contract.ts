@@ -1308,3 +1308,15 @@ export interface CatalogRepository {
   catalog(action: CatalogAction, scope: { appId: string } | { teamId: string },
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
+
+export type OperationAction = 'preview' | 'own' | 'bind' | 'grant' | 'revoke' | 'withdraw' | 'retire';
+export type RequestAction = 'create' | 'list' | 'cancel' | 'inbox' | 'decision';
+export type CatalogAccessInput = {
+  gatewayEnvironmentId: string;
+  callerAppId?: string;
+  approvedOperationIds?: string[];
+  [key: string]: unknown;
+};
+export interface CatalogAccessRepository {
+  catalogAccess(action: OperationAction | RequestAction, appId: string, input: CatalogAccessInput): Promise<Record<string, unknown>>;
+}
