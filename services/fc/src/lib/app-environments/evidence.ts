@@ -160,7 +160,17 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
   // matched receipt may establish what is serving after an unsuccessful update.
   const rev = revision(s);
   const pinned = p?.history?.[s.appId];
-  const receipt = pinned ?? s.receipts?.find((r) => r.operation === last?.id && r.revision === rev?.value);
+  // A contradictory receipt is never equivalent to missing evidence.
+  const current = last ? s.receipts?.filter((r) => r.operation === last.id) ?? [] : [];
+  if (current.length > 1) conflicts.push("runtime");
+  const recorded = current[0];
+  if (recorded && pinned && (
+    recorded.attempt !== pinned.attempt || recorded.functionId !== pinned.functionId ||
+    recorded.revision !== pinned.revision || recorded.artifact !== pinned.artifact ||
+    recorded.kind !== pinned.kind || (pinned.operation && pinned.operation !== recorded.operation) ||
+    (pinned.markerHash && recorded.markerHash && pinned.markerHash !== recorded.markerHash)
+  )) conflicts.push("runtime");
+  const receipt = recorded ? { ...recorded, markerHash: recorded.markerHash ?? pinned?.markerHash } : pinned;
   if (receipt && (receipt.revision !== (rev?.value ?? null) || !uuid.test(receipt.attempt)))
     conflicts.push("runtime");
   const hadService =
@@ -169,7 +179,7 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
     (status === "deploy_error" && !!(s.endpoint || s.deployed || s.priorAuth || receipt));
   const archive = uuid.test(last?.archive) ? last.archive : null;
   const id = receipt?.attempt || (status === "live" || status === "uninstalled" ? archive || last?.id : null);
-  if (hadService && !uuid.test(id)) conflicts.push("evidence");
+  if (hadService && !uuid.test(id) && !(status === "live" && !receipt && !id)) conflicts.push("evidence");
   if (s.artifact && !rev) conflicts.push("evidence");
   const failed = archive || s.attempt || last?.id;
   // env_deployed_at is a watermark, not the revision of an env row. Keep
@@ -178,6 +188,7 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
     s.deployed && (!s.variables || Date.parse(s.variables) <= Date.parse(s.deployed))
       ? s.variables
       : (s.deployed ?? null);
+  const priorConfig = s.priorAuth ? { auth: s.priorAuth, variablesRevision: priorVariables } : null;
   const snapshot: InventorySnapshot & { teamId: string; audit: ReturnType<typeof auditRows> } = {
     audit: auditRows(s),
     appId: s.appId,
@@ -206,7 +217,7 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
             id,
             revision: rev,
             recovery: "missing",
-            config: s.priorAuth ? { auth: s.priorAuth, variablesRevision: priorVariables } : null,
+            config: priorConfig,
           }
         : null,
     latestAttempt:
@@ -216,7 +227,7 @@ function assemble(s: Source, deployment: Deployment, p?: Placement) {
           ? { id, result: "success" }
           : null,
   };
-  return { snapshot, receipt, operations, conflicts, resources };
+  return { snapshot, receipt, operations, conflicts, resources, priorConfig };
 }
 
 export function buildReader(deployment: Deployment, providers?: Adapters): EvidenceReader {
@@ -246,7 +257,7 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
       } catch {
         /* do not fall back */
       }
-      const { snapshot, receipt, operations, conflicts, resources } = assemble(s, deployment, p);
+      const { snapshot, receipt, operations, conflicts, resources, priorConfig } = assemble(s, deployment, p);
       if (s.functionNamingMode === "environment_code") {
         snapshot.native = { initialId: s.environmentId, code: s.environmentCode };
       }
@@ -265,6 +276,16 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
         if (cloud.value.runtime.state === "absent" && s.endpoint) conflicts.push("runtime");
         snapshot.runtime = cloud.value.runtime;
         resources.push(...cloud.value.resources);
+        if (snapshot.runtime.state === "serving" && snapshot.runtime.adopted) {
+          // A scoped observation is not the Git revision or the last release attempt.
+          snapshot.historical = {
+            id: snapshot.runtime.id,
+            revision: null,
+            config: priorConfig,
+            recovery: "retained_instance",
+          };
+          snapshot.latestAttempt = null;
+        }
         if (snapshot.historical && snapshot.runtime.state === "serving")
           snapshot.historical.recovery = "retained_instance";
       } else audit.failures.push("compute");

@@ -139,7 +139,7 @@ export type LogsDriver =
 // Inventory is optional. No provider fallback may infer resource ownership.
 export type InventoryPin = { account: string; region: string; bucket: string; fileBuckets?: string[] };
 export type InventoryCloudSource = Pick<Source,
-  "appId" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
+  "appId" | "status" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
   "bucket" | "runtime" | "customDomain" | "verifiedAt">;
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
