@@ -1,3 +1,4 @@
+import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { AppWindow, Check, Download, Loader2, Plus, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -98,6 +99,7 @@ function AppRowBody({
  */
 export function AppLibraryView() {
   const { t } = useTranslation()
+  const [apiOpen, setApiOpen] = React.useState(false)
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? '')
   const items = useAppsStore((s) => s.items)
   const loading = useAppsStore((s) => s.loading)
@@ -172,7 +174,11 @@ export function AppLibraryView() {
           {t('apps.libraryTitle', '所有应用')}
           <span className="ml-1.5 font-mono text-[11px] font-normal tabular-nums text-faint">· {items.length}</span>
         </div>
-        <div className="relative w-40">
+        <Button size="sm" variant="outline" disabled={!teamId} onClick={() => setApiOpen(true)}>
+          {t('internalApi.title', '内部 API')}
+        </Button>
+        {apiOpen && <InternalApiDialog teamId={teamId} close={() => setApiOpen(false)} />}
+        <div className="relative min-w-0 w-40">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
           <Input
             value={query}

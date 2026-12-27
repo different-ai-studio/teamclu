@@ -1331,3 +1331,13 @@ export type CatalogAccessInput = {
 export interface CatalogAccessRepository {
   catalogAccess(action: OperationAction | RequestAction, appId: string, input: CatalogAccessInput): Promise<Record<string, unknown>>;
 }
+
+export type ConfirmationAction = 'propose' | 'list' | 'get' | 'approve' | 'reject' | 'status';
+export interface ConfirmationRepository {
+  confirmation(action: ConfirmationAction, teamId: string, input: Record<string, unknown>,
+    controllerUnavailable?: boolean): Promise<Record<string, unknown>>;
+}
+
+export interface DiagnosticRepository {
+  diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
+}

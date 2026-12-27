@@ -1,0 +1,863 @@
+import * as React from 'react'
+import { useTranslation } from 'react-i18next'
+import { Dialog, DialogTitle, DialogContent, DialogDescription } from '@/components/ui/dialog'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { getBackend } from '@/lib/backend'
+import { useAuthStore } from '@/stores/auth-store'
+import { useCurrentTeamStore } from '@/stores/current-team'
+import type {
+  AccessRequest,
+  CatalogDetail,
+  Change,
+  Confirmation,
+  DocumentDiff,
+  Diagnosis,
+} from '@/lib/backend/internal-api'
+
+const api = () => getBackend().apps.internalApi
+const card = 'space-y-2 rounded-[14px] border border-border bg-paper p-3 break-words'
+const row = 'flex flex-wrap items-center gap-2'
+const mono = 'font-mono text-[11.5px] break-all'
+const useLabel = () => {
+  const { t } = useTranslation()
+  return (key: string) => t('internalApi.' + key)
+}
+type Scope = { teamId: string; appId?: string; userId: string }
+
+export function InternalApiDialog({
+  teamId,
+  appId,
+  close,
+}: {
+  teamId: string
+  appId?: string
+  close: () => void
+}) {
+  const current = useCurrentTeamStore((s) => s.team?.id)
+  const userId = useAuthStore((s) => s.session?.user.id)
+  const l = useLabel()
+  if (!userId || current !== teamId) return null
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close()
+      }}
+    >
+      <DialogContent className="flex max-h-[85vh] flex-col gap-2 sm:max-w-3xl">
+        <DialogTitle className="text-[15px]">{l('title')}</DialogTitle>
+        <DialogDescription className="text-[12px]">{l('intro')}</DialogDescription>
+        <AppInternalApiTab teamId={teamId} userId={userId} appId={appId} />
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+// Every query lives in a keyed subtree. A late reply cannot outlive its team,
+// account, app, page, or selected operation.
+function Read<T>({ load, children }: { load: () => Promise<T>; children: (data: T) => React.ReactNode }) {
+  const l = useLabel()
+  const [query] = React.useState(() => load)
+  const [result, set] = React.useState<{ data: T } | { failed: true }>()
+  React.useEffect(() => {
+    let active = true
+    query().then(
+      (data) => {
+        if (active) set({ data })
+      },
+      () => {
+        if (active) set({ failed: true })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [query])
+  if (!result) return <p role="status">{l('loading')}</p>
+  return 'failed' in result ? <p role="alert">{l('readError')}</p> : <>{children(result.data)}</>
+}
+type Submit = (run: () => Promise<unknown>) => void
+const SubmitContext = React.createContext<Submit>(() => {})
+function Action({
+  name,
+  run,
+  disabled,
+  confirm = false,
+}: {
+  name: string
+  run: () => Promise<unknown>
+  disabled?: boolean
+  confirm?: boolean
+}) {
+  const l = useLabel()
+  const submit = React.useContext(SubmitContext)
+  const [armed, set] = React.useState(false)
+  return (
+    <span className={row}>
+      <Button
+        size="sm"
+        variant="outline"
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          if (confirm && !armed) set(true)
+          else submit(run)
+        }}
+      >
+        {armed && l('confirm')}
+        {l(name)}
+      </Button>
+      {armed && (
+        <Button size="sm" variant="ghost" onClick={() => set(false)}>
+          {l('back')}
+        </Button>
+      )}
+    </span>
+  )
+}
+function Check({
+  checked,
+  change,
+  children,
+  disabled,
+}: {
+  checked: boolean
+  change: (value: boolean) => void
+  children: React.ReactNode
+  disabled?: boolean
+}) {
+  return (
+    <label className={row}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => change(e.target.checked)}
+      />
+      {children}
+    </label>
+  )
+}
+type View = 'catalog' | 'documents' | 'requests' | 'inbox' | 'confirmations'
+export function AppInternalApiTab(scope: Scope) {
+  return <Workspace key={JSON.stringify([scope.teamId, scope.userId, scope.appId])} {...scope} />
+}
+function Workspace({ teamId, userId, appId }: Scope) {
+  const l = useLabel()
+  const [view, select] = React.useState<View>('catalog')
+  const [revision, refresh] = React.useReducer((n) => n + 1, 0)
+  const [status, set] = React.useState<'busy' | 'saved' | 'writeError' | 'capacity' | null>(null)
+  const locked = React.useRef(false)
+  const submit: Submit = async (run) => {
+    if (locked.current) return
+    locked.current = true
+    set('busy')
+    try {
+      await run()
+      set('saved')
+    } catch (error) {
+      set(
+        error instanceof Error &&
+          ['Internal API provider capacity reached', 'app_api_provider_limit'].includes(error.message)
+          ? 'capacity'
+          : 'writeError',
+      )
+    } finally {
+      refresh()
+      locked.current = false
+    }
+  }
+  function content(admin?: string, name?: string) {
+    const tabs: View[] = admin
+      ? ['catalog', 'documents', 'requests', 'inbox', 'confirmations']
+      : ['catalog', 'confirmations']
+    const current = tabs.includes(view) ? view : 'catalog'
+    return (
+      <>
+        {admin && (
+          <div>
+            {name} · <span className={mono}>{admin}</span> · {l('single')}
+          </div>
+        )}
+        <nav className={row}>
+          {tabs.map((v) => (
+            <Button
+              key={v}
+              size="sm"
+              variant={v === current ? 'secondary' : 'ghost'}
+              aria-pressed={v === current}
+              onClick={() => {
+                select(v)
+                set(null)
+              }}
+            >
+              {l(v)}
+            </Button>
+          ))}
+          <Button
+            size="sm"
+            variant="outline"
+            className="ml-auto"
+            onClick={() => {
+              refresh()
+              set(null)
+            }}
+          >
+            {l('refresh')}
+          </Button>
+        </nav>
+        <div key={current}>
+          {current === 'catalog' && <Catalog team={teamId} admin={admin} />}
+          {admin && current === 'documents' && <Documents app={admin} />}
+          {admin && (current === 'inbox' || current === 'requests') && (
+            <Requests app={admin} kind={current} />
+          )}
+          {current === 'confirmations' && <Confirmations team={teamId} user={userId} />}
+        </div>
+      </>
+    )
+  }
+  return (
+    <SubmitContext.Provider value={submit}>
+      <fieldset disabled={status === 'busy'} className="min-w-0 space-y-3 overflow-y-auto text-[12.5px]">
+        {status && <p role={status === 'writeError' ? 'alert' : 'status'}>{l(status)}</p>}
+        <div key={revision} className="space-y-3">
+          {appId ? (
+            <Read load={() => getBackend().apps.getApp(appId)}>
+              {(app) =>
+                app?.teamId === teamId && app.id === appId ? (
+                  content(app.canManageDeployment ? appId : undefined, app.name)
+                ) : (
+                  <p>{l('readError')}</p>
+                )
+              }
+            </Read>
+          ) : (
+            content()
+          )}
+        </div>
+      </fieldset>
+    </SubmitContext.Provider>
+  )
+}
+function Next({ cursor, next }: { cursor: string | null; next: (cursor: string) => void }) {
+  const l = useLabel()
+  return cursor ? (
+    <Button size="sm" variant="outline" onClick={() => next(cursor)}>
+      {l('next')}
+    </Button>
+  ) : null
+}
+function Catalog({ team, admin }: { team: string; admin?: string }) {
+  const l = useLabel()
+  const [query, set] = React.useState('')
+  const [q, search] = React.useState('')
+  const [cursor, page] = React.useState('')
+  const [id, open] = React.useState('')
+  if (id)
+    return (
+      <div className="space-y-2">
+        <Button size="sm" variant="ghost" onClick={() => open('')}>
+          {l('back')}
+        </Button>
+        <Read key={id} load={() => api().detail(team, id)}>
+          {(op) => (
+            <div className={card}>
+              <strong>
+                {op.appName} · {op.appId}
+              </strong>
+              <p className={mono}>
+                {op.method} {op.path} · v{op.version}
+              </p>
+              <p>
+                {op.summary} {op.description}
+              </p>
+              <details>
+                <summary>{l('schemas')}</summary>
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[11px]">
+                  {JSON.stringify(
+                    {
+                      operationId: op.operationId,
+                      parameters: op.parameters,
+                      requestBody: op.requestBody,
+                      responses: op.responses,
+                    },
+                    null,
+                    2,
+                  )}
+                </pre>
+              </details>
+              {admin &&
+                (admin === op.appId ? <Provider app={admin} id={op.id} /> : <Caller app={admin} op={op} />)}
+            </div>
+          )}
+        </Read>
+      </div>
+    )
+  return (
+    <div className="space-y-2">
+      <form
+        className={row}
+        onSubmit={(e) => {
+          e.preventDefault()
+          search(query.trim())
+          page('')
+        }}
+      >
+        <Input
+          aria-label={l('search')}
+          className="flex-1"
+          placeholder={l('search')}
+          maxLength={200}
+          value={query}
+          onChange={(e) => set(e.target.value)}
+        />
+        <Button size="sm" variant="outline">
+          {l('search')}
+        </Button>
+      </form>
+      <Read key={JSON.stringify([q, cursor])} load={() => api().catalog(team, q, cursor)}>
+        {(data) => (
+          <>
+            {!data.items.length && <p>{l('empty')}</p>}
+            {data.items.map((op) => (
+              <button
+                key={op.id}
+                className="block w-full rounded-lg px-3 py-2 text-left hover:bg-selected"
+                onClick={() => open(op.id)}
+              >
+                <span className="font-semibold">{op.appName}</span> ·{' '}
+                <span className={mono}>
+                  {op.method} {op.path}
+                </span>
+                <span className="ml-2 text-muted-foreground">
+                  {l('published')} v{op.version} · {l(op.deploymentState)}
+                </span>
+                <span className="block break-words">{op.summary}</span>
+              </button>
+            ))}
+            <Next cursor={data.nextCursor} next={page} />
+          </>
+        )}
+      </Read>
+    </div>
+  )
+}
+function Guard() {
+  const l = useLabel()
+  return <p className="rounded-lg bg-panel p-2 text-ink-2">{l('guard')}</p>
+}
+function Provider({ app, id }: { app: string; id: string }) {
+  const l = useLabel()
+  const [caller, set] = React.useState('')
+  return (
+    <Read load={() => api().preview(app, id)}>
+      {(b) => (
+        <>
+          <div>
+            {l('existing')} · {l(b.state)} · {l(b.preparationState ?? 'unknown')}
+          </div>
+          <p>
+            {l('gateway')} ·{' '}
+            {(b.preparationState === 'ready' || b.preparationState === 'disabled') &&
+            b.desiredGeneration != null &&
+            b.appliedGeneration != null &&
+            b.appliedGeneration >= b.desiredGeneration
+              ? l('gateway_confirmed')
+              : l('unknown')}
+          </p>
+          {!b.enabled && <p>{l('notGranted')}</p>}
+          {b.enabled &&
+            b.callerAppIds.map((c) => (
+              <div className={row} key={c}>
+                <span className={mono}>{c}</span>
+                {b.bound && b.state === 'active' && (
+                  <Action confirm name="revoke" run={() => api().revoke(app, b, c)} />
+                )}
+              </div>
+            ))}
+          <p>{l('revoking')}</p>
+          {b.state === 'active' && (
+            <>
+              <Guard />
+              <p>{l('deploy')}</p>
+              {!b.bound && b.routeVersion > 0 ? (
+                <Action confirm name="bind" run={() => api().change(app, b, 'bind')} />
+              ) : (
+                <>
+                  <div className={row}>
+                    <Input
+                      className="flex-1"
+                      placeholder={l('caller')}
+                      aria-label={l('caller')}
+                      value={caller}
+                      onChange={(e) => set(e.target.value.trim())}
+                    />
+                    <Action
+                      key={caller}
+                      name="grant"
+                      confirm
+                      disabled={!caller || caller === app || (b.enabled && b.callerAppIds.includes(caller))}
+                      run={() => api().grant(app, b, caller)}
+                    />
+                  </div>
+                  <Action confirm name="retire" run={() => api().change(app, b, 'retire')} />
+                </>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </Read>
+  )
+}
+function Caller({ app, op }: { app: string; op: CatalogDetail }) {
+  const l = useLabel()
+  const [purpose, set] = React.useState('')
+  return (
+    <>
+      <p>{l('deploy')}</p>
+      <Read load={() => api().access(app, op.id)}>
+        {(b) =>
+          b.granted ? (
+            <Action confirm name="withdraw" run={() => api().withdraw(app, b)} />
+          ) : (
+            b.state === 'active' && (
+              <div className={row}>
+                <Input
+                  className="flex-1"
+                  aria-label={l('purpose')}
+                  placeholder={l('purpose')}
+                  value={purpose}
+                  maxLength={1000}
+                  onChange={(e) => set(e.target.value)}
+                />
+                <Action
+                  name="create"
+                  disabled={!purpose.trim()}
+                  run={() => api().create(app, op.appId, [op.id], purpose.trim())}
+                />
+              </div>
+            )
+          )
+        }
+      </Read>
+      <Read load={() => api().diagnose(app, op.id)}>{(d) => <Status data={d} />}</Read>
+    </>
+  )
+}
+function Status({ data: d }: { data: Diagnosis }) {
+  const l = useLabel()
+  return (
+    <>
+      <dl className="grid gap-2 sm:grid-cols-2">
+        {[
+          ['desired', d.desired ? 'granted' : 'notGranted'],
+          [
+            'deployment',
+            d.waitingDeployment ? 'waiting_' + d.waitingDeployment : (d.preparationState ?? 'unknown'),
+          ],
+          ['gateway', d.reason],
+          ['effective', d.effective === null ? 'unknown' : d.effective ? 'applied' : 'notApplied'],
+          ['probe', 'notTested'],
+        ].map(([label, value]) => (
+          <div key={label} className={card}>
+            <dt className="text-muted-foreground">{l(label)}</dt>
+            <dd>{l(value)}</dd>
+          </div>
+        ))}
+      </dl>
+      <p>{l('revoking')}</p>
+      <Guard />
+    </>
+  )
+}
+function Changes({ changes }: { changes: Change[] }) {
+  const l = useLabel()
+  return (
+    <section>
+      <h3 className="font-semibold">{l('changes')}</h3>
+      {changes.map((c) => (
+        <div key={c.id} className="border-b border-border-soft py-2">
+          {l(c.change)} ·{' '}
+          <span className={mono}>
+            {c.method} {c.path}
+          </span>{' '}
+          · {l('impact')} {c.affectedCallerCount}
+          <p className={mono}>{c.callerAppIds?.join(', ')}</p>
+        </div>
+      ))}
+    </section>
+  )
+}
+function Documents({ app }: { app: string }) {
+  const l = useLabel()
+  const [content, set] = React.useState('')
+  const [policy, setPolicy] = React.useState('')
+  const [notes, setNotes] = React.useState('')
+  const [visible, consent] = React.useState(false)
+  const [diff, show] = React.useState<DocumentDiff>()
+  const [busy, working] = React.useState(false)
+  const [failed, fail] = React.useState(false)
+  const active = React.useRef(false)
+  React.useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+  async function draft() {
+    working(true)
+    fail(false)
+    consent(false)
+    show(undefined)
+    try {
+      const validation = await api().validate(app, content)
+      if (!active.current) return
+      const doc = await api().draft(app, content, validation.version)
+      if (!active.current) return
+      show(await api().diff(app, doc.documentId))
+    } catch {
+      fail(true)
+    } finally {
+      working(false)
+    }
+  }
+  const removed = diff?.changes.filter((c) => c.change === 'removed' && c.retirementPreview) ?? []
+  return (
+    <div className={card}>
+      <textarea
+        className="h-32 w-full rounded-lg border p-2 font-mono text-[11.5px]"
+        aria-label={l('content')}
+        placeholder={l('content')}
+        value={content}
+        disabled={busy}
+        onChange={(e) => {
+          set(e.target.value)
+          show(undefined)
+        }}
+      />
+      <Button size="sm" variant="outline" disabled={!content.trim() || busy} onClick={draft}>
+        {l('draft')}
+      </Button>
+      {failed && <p role="alert">{l('writeError')}</p>}
+      {diff && (
+        <>
+          <p className={mono}>
+            v{diff.baseVersion} → v{diff.version} · {diff.digest}
+          </p>
+          <Changes changes={diff.changes} />
+          <Input
+            value={policy}
+            placeholder={l('policy')}
+            aria-label={l('policy')}
+            maxLength={2000}
+            onChange={(e) => setPolicy(e.target.value)}
+          />
+          <Input
+            value={notes}
+            placeholder={l('notes')}
+            aria-label={l('notes')}
+            maxLength={2000}
+            onChange={(e) => setNotes(e.target.value)}
+          />
+          <Check checked={visible} change={consent}>
+            {l('visibility')}
+          </Check>
+          <Action
+            name="publish"
+            disabled={!visible || !policy.trim() || !notes.trim()}
+            run={() =>
+              api().publish(app, diff.documentId, {
+                expectedVersion: diff.version,
+                digest: diff.digest,
+                compatibilityPolicy: policy.trim(),
+                migrationNotes: notes.trim(),
+                confirmTeamVisibility: true,
+                ...(removed.length
+                  ? {
+                      retirementPreviews: Object.fromEntries(
+                        removed.map((c) => [c.id, c.retirementPreview!]),
+                      ),
+                    }
+                  : {}),
+              })
+            }
+          />
+        </>
+      )}
+    </div>
+  )
+}
+function Requests({ app, kind }: { app: string; kind: 'requests' | 'inbox' }) {
+  const [cursor, page] = React.useState('')
+  const l = useLabel()
+  return (
+    <Read key={cursor} load={() => api().requests(app, kind, cursor)}>
+      {(data) => (
+        <div className="space-y-2">
+          {!data.items.length && <p>{l('empty')}</p>}
+          {data.items.map((req) => (
+            <RequestCard key={req.id} app={app} req={req} inbox={kind === 'inbox'} />
+          ))}
+          <Next cursor={data.nextCursor} next={page} />
+        </div>
+      )}
+    </Read>
+  )
+}
+function RequestCard({ app, req, inbox }: { app: string; req: AccessRequest; inbox: boolean }) {
+  const l = useLabel()
+  const [ids, set] = React.useState<string[]>([])
+  const pending = req.status === 'pending'
+  const canDecide = pending && inbox && !!req.previewToken
+  return (
+    <section className={card}>
+      <p>
+        {l('caller')} {req.callerAppId} → {l('target')} {req.targetAppId}
+      </p>
+      <p>
+        {l('purpose')} · {req.purpose}
+      </p>
+      <p>
+        {l(req.status === 'partial' ? 'partialApproval' : req.status)} ·{' '}
+        <time className={mono}>{new Date(req.createdAt).toLocaleString()}</time>
+      </p>
+      {req.items.map((op) => {
+        const id = op.operationId
+        const label = (
+          <span className={mono}>
+            {op.method} {op.path} · v{op.documentVersion} · {l(op.unavailable ? 'unavailable' : op.status)}
+          </span>
+        )
+        return canDecide ? (
+          <Check
+            key={id}
+            disabled={op.unavailable}
+            checked={ids.includes(id)}
+            change={(checked) => set(checked ? [...ids, id] : ids.filter((x) => x !== id))}
+          >
+            {label}
+          </Check>
+        ) : (
+          <div key={id}>
+            {label}
+            {!inbox && op.status === 'approved' && <RequestDiagnosis app={app} operation={id} />}
+          </div>
+        )
+      })}
+      {canDecide && (
+        <>
+          <p>{l('selection')}</p>
+          <Guard />
+          <p>{l('deploy')}</p>
+          <div className={row}>
+            <Action
+              key={ids.join()}
+              name="decision"
+              confirm
+              disabled={!ids.length}
+              run={() => api().decision(app, req, ids)}
+            />
+            <Action name="reject" confirm run={() => api().decision(app, req, [])} />
+          </div>
+        </>
+      )}
+      {pending && !inbox && <Action name="cancel" confirm run={() => api().cancel(app, req)} />}
+    </section>
+  )
+}
+function RequestDiagnosis({ app, operation }: { app: string; operation: string }) {
+  const l = useLabel()
+  const [open, toggle] = React.useState(false)
+  return (
+    <details onToggle={(e) => toggle(e.currentTarget.open)}>
+      <summary>{l('gateway')}</summary>
+      {open && <Read load={() => api().diagnose(app, operation)}>{(d) => <Status data={d} />}</Read>}
+    </details>
+  )
+}
+function Confirmations({ team, user }: { team: string; user: string }) {
+  const l = useLabel()
+  const [id, inspect] = React.useState('')
+  if (id)
+    return (
+      <div className="space-y-2">
+        <Button size="sm" variant="ghost" onClick={() => inspect('')}>
+          {l('back')}
+        </Button>
+        <Read key={id} load={() => api().confirmation(team, id)}>
+          {(c) =>
+            c.id === id && c.teamId === team && c.reviewerUserId === user && c.agentUserId !== user ? (
+              <Review c={c} />
+            ) : (
+              <p>{l('ineligible')}</p>
+            )
+          }
+        </Read>
+      </div>
+    )
+  return (
+    <Read load={() => api().confirmations(team)}>
+      {(data) => (
+        <div className="space-y-2">
+          {!data.items.length && <p>{l('empty')}</p>}
+          {data.items
+            .filter((c) => c.teamId === team)
+            .map((c) => (
+              <div className={card} key={c.id}>
+                <strong>{l(c.action)}</strong> · {c.appId} · {l(c.status)}
+                <p className={mono}>
+                  {l('expires')} {new Date(c.expiresAt).toLocaleString()}
+                </p>
+                <Button size="sm" variant="outline" onClick={() => inspect(c.id)}>
+                  {l('inspect')}
+                </Button>
+              </div>
+            ))}
+        </div>
+      )}
+    </Read>
+  )
+}
+function Review({ c }: { c: Confirmation }) {
+  const l = useLabel()
+  const [visible, consent] = React.useState(false)
+  const [expired, expire] = React.useState(false)
+  const end = Date.parse(c.expiresAt)
+  React.useEffect(() => {
+    if (!(end > Date.now())) return
+    const interval = setInterval(() => {
+      if (Date.now() >= end) expire(true)
+    }, 1000)
+    return () => clearInterval(interval)
+  }, [end])
+  if (expired || !(end > Date.now()) || c.status !== 'pending' || !c.digest || !c.agentUserId)
+    return <p>{l('ineligible')}</p>
+  const { preview: p, input, action } = c
+  const publication = p.documentOperations
+  const hasPublication =
+    Array.isArray(publication) &&
+    publication.length > 0 &&
+    publication.every(
+      (op) =>
+        op?.appId === p.targetAppId &&
+        typeof op.method === 'string' &&
+        op.method.length > 0 &&
+        typeof op.path === 'string' &&
+        op.path.startsWith('/internal/api/v1/'),
+    )
+  const purpose = input.purpose ?? p.request?.purpose
+  const review = (choice: 'approve' | 'reject') => {
+    if (choice === 'approve' && action === 'publish' && (!visible || !hasPublication)) return Promise.reject()
+    if (Date.now() >= end) {
+      expire(true)
+      return Promise.reject()
+    }
+    return api().review(c.teamId, c.id, choice, c.digest)
+  }
+  return (
+    <div className={card}>
+      <h3 className="text-[13px] font-semibold">
+        {l(action)} · {l('single')}
+      </h3>
+      <p>
+        {l('agent')} {c.agentUserId} · {l('expires')} {new Date(end).toLocaleString()}
+      </p>
+      <p>
+        {l('target')} {p.targetAppId} · v{p.publishedVersion}
+      </p>
+      {p.callerAppId && (
+        <p>
+          {l('caller')} {p.callerAppId}
+        </p>
+      )}
+      {p.deployment?.appId === c.appId && (
+        <p>
+          {l(p.deployment.role === 'caller' ? 'caller' : 'target')} {p.deployment.appId} ·{' '}
+          {l(p.deployment.state)} ·{' '}
+          {l(
+            p.deployment.requiresDeployment == null
+              ? 'deploymentUnknown'
+              : p.deployment.requiresDeployment
+                ? 'deploymentRequired'
+                : 'deploymentCurrent',
+          )}
+        </p>
+      )}
+      {purpose && (
+        <p>
+          {l('purpose')} · {purpose}
+        </p>
+      )}
+      {p.operations.map((op) => (
+        <div key={op.operationId} className="border-t py-2">
+          <span className={mono}>
+            {op.method} {op.path}
+          </span>
+          <p>
+            {l('existing')} ·{' '}
+            {(op.enabled && op.callerAppIds?.join(', ')) || l(op.granted ? 'granted' : 'notGranted')}
+          </p>
+          <p>
+            {l('proposed')} ·{' '}
+            {l(
+              action === 'decision'
+                ? input.approvedOperationIds?.includes(op.operationId)
+                  ? 'grant'
+                  : 'reject'
+                : action,
+            )}
+          </p>
+        </div>
+      ))}
+      {p.changes && <Changes changes={p.changes} />}
+      {input.documentId && (
+        <p className={mono}>
+          {l('document')} · {input.documentId} · v{input.expectedVersion} · {input.digest}
+        </p>
+      )}
+      {action === 'publish' && (
+        <>
+          <p>
+            {l('policy')} · {input.compatibilityPolicy}
+          </p>
+          <p>
+            {l('notes')} · {input.migrationNotes}
+          </p>
+          {hasPublication ? (
+            <section>
+              <h4 className="font-semibold">{l('publicPreview')}</h4>
+              <pre
+                dir="ltr"
+                className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-panel p-2 font-mono text-[11px]"
+              >
+                {JSON.stringify(publication, null, 2)}
+              </pre>
+            </section>
+          ) : (
+            <p role="alert">{l('publicationMissing')}</p>
+          )}
+          <Check checked={visible} change={consent}>
+            {l('visibility')}
+          </Check>
+        </>
+      )}
+      <p>{l('deploy')}</p>
+      <p>{l('revoking')}</p>
+      <Guard />
+      <p className={mono}>
+        {l('digest')} · {c.digest}
+      </p>
+      <div className={row}>
+        <Action
+          name="approve"
+          disabled={action === 'publish' && (!visible || !hasPublication)}
+          run={() => review('approve')}
+        />
+        <Action name="reject" run={() => review('reject')} />
+      </div>
+    </div>
+  )
+}

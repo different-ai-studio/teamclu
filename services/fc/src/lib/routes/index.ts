@@ -1,3 +1,5 @@
+import { registerApiDiagnostics } from "./app-api-diagnostics.js";
+import { registerApiConfirmations } from "./app-api-confirmations.js";
 import { registerApiRequests } from "./app-api-requests.js";
 import { registerApiCatalog } from "./app-api-catalog.js";
 import { registerAppApiStageOne } from "./app-api-stage-one.js";
@@ -47,6 +49,8 @@ import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
 export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
   registerApiCatalog(router, stageOneManagement);
+  registerApiDiagnostics(router, stageOneManagement);
+  registerApiConfirmations(router, stageOneManagement);
   registerApiRequests(router, stageOneManagement);
   registerAppApiStageOne(router, stageOneManagement);
   registerAuth(router);

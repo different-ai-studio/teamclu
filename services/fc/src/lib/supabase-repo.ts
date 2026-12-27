@@ -1,3 +1,5 @@
+import { makeDiagnosticRepo } from "./supabase-repo/app-api-diagnostics.js";
+import { makeConfirmationRepo } from "./supabase-repo/app-api-confirmations.js";
 import { makeCatalogAccessRepo } from "./supabase-repo/app-api-requests.js";
 import { makeCatalogRepo } from "./supabase-repo/app-api-catalog.js";
 import { makeStageOneManagementRepo } from "./supabase-repo/app-api-stage-one.js";
@@ -5141,6 +5143,8 @@ export function createSupabaseBusinessRepository(options) {
 
 
     ...makeCatalogRepo({ getCurrentUser, serviceRoleClient }),
+    ...makeDiagnosticRepo({ getCurrentUser, serviceRoleClient }),
+    ...makeConfirmationRepo({ getCurrentUser, serviceRoleClient }),
     ...makeCatalogAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }),
 

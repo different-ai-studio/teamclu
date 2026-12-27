@@ -10372,6 +10372,219 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/teams/{teamId}/api-confirmations:
+    get:
+      operationId: listApiConfirmations
+      summary: List proposals assigned to the signed-in reviewer
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+      responses:
+        "200":
+          description: List proposals assigned to the signed-in reviewer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiReviewInbox" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: proposeApiConfirmation
+      summary: Submit an Agent proposal without granting access
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiProposal" }
+      responses:
+        "200":
+          description: Submit an Agent proposal without granting access.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiConfirmationReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-confirmations/status:
+    get:
+      operationId: getApiConfirmationByKey
+      summary: Resolve an uncertain submission using the originating Agent key
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: query
+          name: idempotencyKey
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        "200":
+          description: Resolve an uncertain submission using the originating Agent key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiConfirmationReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-confirmations/{id}/status:
+    get:
+      operationId: getApiConfirmationStatus
+      summary: Get a minimal receipt as the originating Agent
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Get a minimal receipt as the originating Agent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiConfirmationReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-confirmations/{id}:
+    get:
+      operationId: reviewApiConfirmation
+      summary: Read the proposed change as the designated human reviewer
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Read the proposed change as the designated human reviewer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiReview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-confirmations/{id}/approve:
+    post:
+      operationId: approveApiConfirmation
+      summary: Apply the reviewed change once after rechecking permissions
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiReviewDecision" }
+      responses:
+        "200":
+          description: Apply the reviewed change once after rechecking permissions.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiReview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/api-confirmations/{id}/reject:
+    post:
+      operationId: rejectApiConfirmation
+      summary: Reject a proposal without changing access
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/ApiCatalogIdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApiReviewDecision" }
+      responses:
+        "200":
+          description: Reject a proposal without changing access.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiReview" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/access/{operationId}/diagnose:
+    get:
+      operationId: diagnoseInternalApiAccess
+      summary: Read caller-specific deployment and gateway evidence without invoking the App
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: operationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Read caller-specific deployment and gateway evidence without invoking the App.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiAccessDiagnosis" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/internal-api/access/{operationId}/invoke:
+    post:
+      operationId: invokeInternalApiAccess
+      summary: Reserved for a trusted private execution service and currently disabled
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - in: path
+          name: operationId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/operations/{id}/preview:
     get:
       operationId: previewApiOperation
@@ -14424,6 +14637,80 @@ components:
           type: object
           description: Published response schemas and examples, excluding live business data.
           additionalProperties: { type: object }
+    ApiConfirmationAction:
+      type: string
+      enum: [publish, bind, grant, revoke, withdraw, retire, create, decision, cancel]
+    ApiProposal:
+      type: object
+      additionalProperties: false
+      required: [appId, reviewerUserId, action, input]
+      properties:
+        appId: { type: string, format: uuid }
+        reviewerUserId: { type: string, format: uuid }
+        action: { $ref: "#/components/schemas/ApiConfirmationAction" }
+        input:
+          type: object
+          description: |
+            Include resource UUIDs and the fields for one action only. Publish takes documentId,
+            confirmTeamVisibility, compatibilityPolicy and migrationNotes. Bind, retire and
+            withdraw take operationId. Grant and revoke also take callerAppId. Create takes
+            targetAppId, operationIds and purpose. Cancel takes requestId. Decision takes
+            requestId and approvedOperationIds. The server freezes versions and available
+            previews before review. No caller-supplied identity, gateway, URLs or credentials.
+    ApiReviewDecision:
+      type: object
+      additionalProperties: false
+      required: [digest]
+      properties:
+        digest: { $ref: "#/components/schemas/ApiPreviewToken" }
+    ApiConfirmationReceipt:
+      type: object
+      required: [id, teamId, appId, action, status, expiresAt]
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        appId: { type: string, format: uuid }
+        action: { $ref: "#/components/schemas/ApiConfirmationAction" }
+        status: { type: string, enum: [pending, approved, rejected, expired] }
+        expiresAt: { type: string, format: date-time }
+    ApiReview:
+      allOf:
+        - $ref: "#/components/schemas/ApiConfirmationReceipt"
+        - type: object
+          required: [reviewerUserId, agentUserId, digest, input, preview, gatewayEnvironmentId]
+          properties:
+            agentUserId: { type: string, format: uuid }
+            reviewerUserId: { type: string, format: uuid }
+            gatewayEnvironmentId: { type: string, format: uuid }
+            digest: { $ref: "#/components/schemas/ApiPreviewToken" }
+            input: { type: object }
+            preview: { type: object }
+    ApiReviewInbox:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ApiReview" }
+    ApiAccessDiagnosis:
+      type: object
+      required: [operationId, method, path, desired, effective, preparationState, waitingDeployment, reason, desiredGeneration, appliedGeneration, lastProbeAt, guardVerified, invokeEnabled]
+      properties:
+        operationId: { type: string, format: uuid }
+        method: { $ref: "#/components/schemas/ApiCatalogMethod" }
+        path: { type: string }
+        desired: { type: boolean }
+        effective:
+          type: [boolean, "null"]
+          description: Gateway configuration evidence only. Null when unconfirmed.
+        desiredGeneration: { type: [integer, "null"] }
+        appliedGeneration: { type: [integer, "null"] }
+        preparationState: { type: [string, "null"] }
+        waitingDeployment: { type: [string, "null"], enum: [caller, provider, both, null] }
+        reason: { type: string, enum: [no_match, credentials_pending, acl_pending, unknown, gateway_confirmed, withdrawal_pending] }
+        lastProbeAt: { type: "null" }
+        guardVerified: { type: "null" }
+        invokeEnabled: { type: boolean, const: false }
     ApiPreviewToken:
       type: string
       pattern: '^[0-9a-f]{64}$'
@@ -14555,6 +14842,7 @@ components:
       properties:
         operation: { $ref: "#/components/schemas/OperationRef" }
         status: { $ref: "#/components/schemas/GrantStatus" }
+        waitingDeployment: { type: [string, "null"], enum: [caller, provider, both, null] }
         reason: { type: string, enum: [no_match, credentials_pending, acl_pending, signature_failed, business_error, unknown] }
     EnrollmentView:
       type: object
@@ -17025,6 +17313,12 @@ components:
           type: string
           default: text
         metadata:
+          description: >-
+            Free-form; stored and fanned out as sent. `permission_mode`
+            (`default` or `full_access`) on a message that mentions an agent is
+            the mode the sender's client showed. The agent's daemon applies it
+            before prompting, only when the session has no permission record
+            yet, and takes `full_access` from a team member only.
           type:
             - object
             - "null"
