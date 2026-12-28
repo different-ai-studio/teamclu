@@ -40,6 +40,20 @@ function mount(pod, container, path) {
   return named(pod.volumes, m.name);
 }
 
+// Walk nested pod templates, projected sources and ServiceAccount references.
+// Only the two exact env entries already checked below may reference this Secret.
+function checkEvidenceRefs(value, secretName, allowed) {
+  if (!value || typeof value !== 'object' || allowed.has(value)) return;
+  for (const [field, child] of Object.entries(value)) {
+    if (/secret/i.test(field) && !allowed.has(child)) {
+      for (const ref of Array.isArray(child) ? child : [child]) {
+        check(ref !== secretName && ref?.name !== secretName && ref?.secretName !== secretName);
+      }
+    }
+    checkEvidenceRefs(child, secretName, allowed);
+  }
+}
+
 function inspect({ items, review }) {
   check(Array.isArray(items) && !items.some((x) => x.kind === 'Secret'));
   function resource(kind, name, namespace = ns) {
@@ -66,6 +80,9 @@ function inspect({ items, review }) {
   const w = named(pod.containers, 'writer');
   for (const x of items) {
     if (x.metadata.namespace !== ns) continue;
+    if (x.kind === 'HorizontalPodAutoscaler' || x.kind === 'ScaledObject') {
+      check(x.spec.scaleTargetRef.name !== writer);
+    }
     const other =
       x.kind === 'Pod' ? x.spec : (x.spec?.jobTemplate?.spec?.template?.spec ?? x.spec?.template?.spec);
     if (!other) continue;
@@ -121,17 +138,23 @@ function inspect({ items, review }) {
   for (const x of items) {
     if (!['RoleBinding', 'ClusterRoleBinding'].includes(x.kind) || x === rb) continue;
     check(
-      !x.subjects?.some(
-        (s) =>
-          (s.kind === 'ServiceAccount' &&
-            s.name === writer &&
-            (s.namespace ?? x.metadata.namespace) === ns) ||
-          s.name === 'system:serviceaccount:' + ns + ':' + writer ||
-          (s.kind === 'Group' &&
-            ['system:authenticated', 'system:serviceaccounts', 'system:serviceaccounts:' + ns].includes(
-              s.name,
-            )),
-      ),
+      !(
+        x.kind === 'RoleBinding' &&
+        x.metadata.namespace === ns &&
+        x.roleRef.kind === 'Role' &&
+        x.roleRef.name === writer
+      ) &&
+        !x.subjects?.some(
+          (s) =>
+            (s.kind === 'ServiceAccount' &&
+              s.name === writer &&
+              (s.namespace ?? x.metadata.namespace) === ns) ||
+            s.name === 'system:serviceaccount:' + ns + ':' + writer ||
+            (s.kind === 'Group' &&
+              ['system:authenticated', 'system:serviceaccounts', 'system:serviceaccounts:' + ns].includes(
+                s.name,
+              )),
+        ),
     );
   }
 
@@ -199,6 +222,7 @@ function inspect({ items, review }) {
         same(ce.APP_API_STAGE_ONE_PUBLISHER_ENABLED, { value: 'false' })),
   );
   stage = 'loopback evidence peer';
+  check(cp.containers.length === 2 && !cp.initContainers?.length && !cp.ephemeralContainers?.length);
   const peer = one(cp.containers, (c) => c !== cloud && c.env?.some((e) => e.name === token));
   const ref = review.tokenRef;
   check(
@@ -209,6 +233,11 @@ function inspect({ items, review }) {
       same(ce[token], { valueFrom: { secretKeyRef: { name: ref.name, key: ref.key } } }) &&
       same(env(peer)[token], ce[token]),
   );
+
+  const allowed = new Set([cloud, peer].map((c) => named(c.env, token).valueFrom.secretKeyRef));
+  for (const x of items) {
+    if (x.metadata.namespace === ns) checkEvidenceRefs(x, ref.name, allowed);
+  }
 
   stage = 'Kong projected keys';
   const kp = resource('Deployment', kong).spec.template.spec;

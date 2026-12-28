@@ -158,10 +158,105 @@ test('checks a disabled candidate without granting live readiness', () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /STATIC_ONLY/);
 });
+test('keeps namespace-local writer constraints separate from unrelated resources', () => {
+  const { input, items } = fixture();
+  items.push(
+    {
+      ...items[3],
+      metadata: { namespace: 'other', name: 'other' },
+      subjects: [{ kind: 'ServiceAccount', name: 'other', namespace: 'other' }],
+    },
+    {
+      kind: 'HorizontalPodAutoscaler',
+      metadata: { namespace: ns, name: 'other' },
+      spec: { scaleTargetRef: { kind: 'Deployment', name: 'cloud-api' } },
+    },
+  );
+  const result = run(input);
+  assert.equal(result.status, 0, result.stderr);
+});
 for (const [label, mutate] of [
+  [
+    'KEDA writer scaler',
+    ({ items }) =>
+      items.push({
+        kind: 'ScaledObject',
+        metadata: { namespace: ns, name: 'scale' },
+        spec: { scaleTargetRef: { name: writer } },
+      }),
+  ],
+  [
+    'ephemeral peer',
+    ({ items }) => (items.at(-1).spec.template.spec.ephemeralContainers = [container('other', {})]),
+  ],
   [
     'old writer deployment',
     ({ items }) => items.push({ ...items[0], metadata: { namespace: ns, name: 'old' } }),
+  ],
+  [
+    'writer role bound to another account',
+    ({ items }) =>
+      items.push({
+        ...items[3],
+        metadata: { namespace: ns, name: 'extra' },
+        subjects: [{ kind: 'ServiceAccount', name: 'other', namespace: ns }],
+      }),
+  ],
+  [
+    'writer HPA',
+    ({ items }) =>
+      items.push({
+        kind: 'HorizontalPodAutoscaler',
+        metadata: { namespace: ns, name: 'extra' },
+        spec: {
+          scaleTargetRef: { apiVersion: 'apps/v1', kind: 'Deployment', name: writer },
+          minReplicas: 2,
+          maxReplicas: 3,
+        },
+      }),
+  ],
+  [
+    'unreviewed token alias sidecar',
+    ({ items }) =>
+      items
+        .at(-1)
+        .spec.template.spec.containers.push(container('other', { ALIAS: ref('evidence', 'token') })),
+  ],
+  [
+    'unreviewed sidecar without token',
+    ({ items }) => items.at(-1).spec.template.spec.containers.push(container('other', {})),
+  ],
+  [
+    'unreviewed init container',
+    ({ items }) => (items.at(-1).spec.template.spec.initContainers = [container('other', {})]),
+  ],
+  [
+    'token alias in trusted peer',
+    ({ sidecar }) => sidecar.env.push({ name: 'ALIAS', ...ref('evidence', 'token') }),
+  ],
+  [
+    'evidence via unrelated envFrom',
+    ({ items }) =>
+      items.push({
+        kind: 'Pod',
+        metadata: { namespace: ns, name: 'other' },
+        spec: {
+          containers: [{ image: 'test', name: 'other', envFrom: [{ secretRef: { name: 'evidence' } }] }],
+        },
+      }),
+  ],
+  [
+    'evidence projected volume',
+    ({ wp }) => (wp.volumes = [{ name: 'bad', projected: { sources: [{ secret: { name: 'evidence' } }] } }]),
+  ],
+  [
+    'evidence Secret volume',
+    ({ wp }) => (wp.volumes = [{ name: 'bad', secret: { secretName: 'evidence' } }]),
+  ],
+  ['evidence image pull secret', ({ wp }) => (wp.imagePullSecrets = [{ name: 'evidence' }])],
+  [
+    'evidence CSI secret',
+    ({ wp }) => (wp.volumes = [{ name: 'bad', csi: { nodePublishSecretRef: { name: 'evidence' } } }]),
   ],
   ['rolling writer', ({ items }) => (items[0].spec.strategy.type = 'RollingUpdate')],
   [

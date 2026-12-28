@@ -14,7 +14,7 @@ jq -n --slurpfile list candidate-list.json --slurpfile review reviewed.json \
   '{items:$list[0].items,review:$review[0]}' | node scripts/check-app-api-stage-4b3.mjs
 ```
 
-- `candidate-list.json` 是固定 Git 修订的本地渲染结果，用 Kubernetes List 的 `items` 数组承载。合并上述两个 Dev 入口、独立准入资源及相关写入器权限绑定，展开嵌套 List。包含所有可能的旧写入器工作负载、Role、RoleBinding、ServiceAccount、Kong 实际引用的生成 ConfigMap。不要传入集群转储。先做 Kubernetes schema 校验。
+- `candidate-list.json` 是固定 Git 修订的本地渲染结果，用 Kubernetes List 的 `items` 数组承载。合并上述两个 Dev 入口、独立准入资源及相关写入器权限绑定，展开嵌套 List。包含所有可能的旧写入器工作负载、HPA、KEDA ScaledObject、Role、RoleBinding、ServiceAccount、Kong 实际引用的生成 ConfigMap。写入器不得被自动扩缩，专用 Role 只允许原绑定。Cloud API Pod 仅含已审的主容器和证据服务，禁止额外初始化或临时容器。专用令牌 Secret 在 Dev 清单中仅可用于双方约定的变量，检查范围包括别名、envFrom、卷、投射及镜像拉取引用。现场仍须复核准入注入后的 Pod 和自定义控制器。不要传入集群转储。先做 Kubernetes schema 校验。
 - `reviewed.json` 由评审方从独立已验收制品提供。字段 `images` 为 Cloud API、Kong、写入器、同 Pod 证据服务依次排列的完整镜像引用数组，均锁定 sha256。`policy` 是批准的 ValidatingAdmissionPolicy 完整 spec，`proof` 是批准的 Kong ConfigMap 完整 data，`tokenRef` 仅含证据专用 Secret 的 name 和 key。记录来源修订和评审记录，不得从待测清单自行生成基准。测试夹具是合成结构，不能用作部署或评审材料。
 - 退出 1 表示首个阻断阶段，退出 0 仅为 `STATIC_ONLY`。工具按现有资源命名和明确关闭的首批候选检查，拒绝等价但未审查的其他布局。它校对结构、引用、版本标记和制品一致性，不能判断材料完整性、运行 CEL/Lua、验证令牌、判断真实流量或证明旧进程退出。运行时变更或重新渲染后重新评审。
 
