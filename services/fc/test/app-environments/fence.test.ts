@@ -1,3 +1,4 @@
+import { makeFcOps } from "../../src/lib/app-platform/aliyun/fc.js";
 import { createHash } from "node:crypto";
 import { sealV2 } from "../../src/lib/provisioning/environment-secrets.js";
 import { test } from "node:test";
@@ -52,7 +53,7 @@ function fixture(failure?: string, container = false) {
   const state: any = {
     app_secret_mode: [{ singleton: true, enabled: false }],
     apps: [{ id: appId, org_id: "00000000-0000-4000-8000-000000000005", function_naming_mode: "legacy", app_code: "a-k7m2q9vx4n8p", name: "Managed", slug: "managed",
-      team_id: "team-1", created_by_actor_id: "actor-app-1", type: "static_web", runtime: "node",
+      team_id: "team-1", created_by_actor_id: "actor-app-1", type: "static_web", runtime: container ? "container" : "node",
       fc_function_name: "managed", provision_status: "ready", fc_status: "awaiting_build",
       deploy_token: token, deploy_attempt_id: attempt, auth_mode: "none", start_spec: null,
       default_environment_id: environmentId, default_work_environment_id: environmentId, multi_environment_enabled_at: null }],
@@ -84,11 +85,11 @@ function fixture(failure?: string, container = false) {
             external_id: "project/store", subpath: "managed", resource_locator: "log:project/store" },
           { purpose: "function_address", is_exclusive: true, account_id: "123", region: "cn-hangzhou", generation: 0, infra_profile: null,
             external_id: "managed", subpath: "", resource_locator: "function_address:managed" },
-        ] : container ? [] : [{
+        ] : [...(container ? [] : [{
           purpose: "artifact", is_exclusive: true, account_id: "123", region: "cn-hangzhou", generation: 3, infra_profile: null,
           external_id: "archive", resource_locator: "oss:archive",
           subpath: function_naming_mode === "environment_code" ? "env-deployments/" + environmentId + "/" : "apps/" + id + "/",
-        }, ...(state.serving ? [
+        }]), ...(state.serving ? [
           { ...pin, purpose: "function", external_id: "fn1", resource_locator: "function:fn1", evidence: { functionName: fc_function_name } },
           { ...pin, purpose: "function_address", external_id: fc_function_name, resource_locator: "function_address:" + fc_function_name },
         ] : [])] }, error: null };
@@ -162,7 +163,10 @@ function fixture(failure?: string, container = false) {
       throw Object.assign(new Error("group scoped"), { code: "AccessDenied", statusCode: 403 });
     }
     return {
-      codeChecksum: "123", runtime: "custom.debian10", customRuntimeConfig: declaration.start, environmentVariables: writes.at(-1) ?? state.serving,
+      codeChecksum: "123",
+      ...(container ? { runtime: "custom-container", customContainerConfig: { port: 8080 } }
+        : { runtime: "custom.debian10", customRuntimeConfig: declaration.start }),
+      environmentVariables: writes.at(-1) ?? state.serving,
       functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
     };
   }, startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
@@ -190,6 +194,11 @@ function fixture(failure?: string, container = false) {
           async ensureFunction(name, args) {
             assert.equal(name, state.apps[0].fc_function_name);
             writes.push(args.env);
+            if (state.fcClient) {
+              return makeFcOps(state.fcClient, {
+                bucket: "archive", region: "cn-hangzhou", role: undefined, readArchiveChecksum: async () => "123",
+              }).ensureFunction(name, args);
+            }
             if (state.failWrite) throw new Error("failed");
             assert.deepEqual(args.expectedFunction, { id: state.serving ? "fn1" : null, account: "123", region: "cn-hangzhou" });
             operations.push("write");
@@ -291,6 +300,63 @@ test("a1_fence stale active build finishes atomically without a separate lock re
     },
   }, "a", { fcStatus: "building", deployStartedAt: new Date(1), deployToken: "token" });
   assert.equal(result, "reclaimed");
+});
+
+test("FC rejection only releases the fence for a conclusive UpdateFunction response", async t => {
+  const cases = [
+    { status: 400, code: "InvalidArgument", rejected: true },
+    { status: 403, code: "AccessDenied", rejected: true, lower: true },
+    { status: 409, code: "InvalidArgument" },
+    { status: 400, code: "Other" },
+    { status: 400, code: "InvalidArgument", missing: true },
+    { status: 400, code: "InvalidArgument", conflictingStatus: true },
+    { status: 400, code: "InvalidArgument", conflictingCode: true },
+    { status: 400, code: "InvalidArgument", nonSdk: true },
+    { status: 400, code: "InvalidArgument", wrongCode: true },
+    { status: 400, code: "InvalidArgument", readback: true },
+    { status: 400, code: "InvalidArgument", create: true },
+    { status: 503, code: "ServiceUnavailable" },
+    { status: 408, code: "RequestTimeout" },
+    { status: 400, code: "InvalidArgument", container: true, rejected: true },
+    { status: 503, code: "ServiceUnavailable", container: true },
+  ];
+  for (const c of cases) await t.test(JSON.stringify(c), async () => {
+    const f = fixture("verified", c.container);
+    if (!c.create) await f.serving({}, []);
+    const activeToken = f.state.apps[0].deploy_token;
+    const error = Object.assign(new Error("private-sdk-body"), {
+      name: c.nonSdk ? "Error" : "ClientError", statusCode: c.status, code: c.code,
+      data: c.missing ? undefined : { ...(c.conflictingStatus ? { statusCode: 500 } : {}),
+        ...(c.conflictingCode ? { code: "Other" } : {}),
+        ...(c.lower ? { code: c.code } : { Code: c.wrongCode ? "Other" : c.code }), Message: "private-sdk-body" },
+    });
+    let calls = 0;
+    f.state.fcClient = {
+      async getFunction(name: string) {
+        if (c.create) throw { statusCode: 404, code: "FunctionNotFound" };
+        if (calls) throw error;
+        return { body: { functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name } };
+      },
+      async updateFunctionWithOptions() {
+        calls++;
+        if (c.readback) return { body: { functionId: "fn1", codeChecksum: "123" } };
+        throw error;
+      },
+      async createFunctionWithOptions() { calls++; throw error; },
+    };
+    await assert.rejects(f.finalize(c.container ? { image: "registry.example/apps/a:v1" } : {}), (e: any) => {
+      assert.equal(e.code, c.rejected ? "function_update_rejected" : "provider_outcome_unknown");
+      assert.ok(!JSON.stringify(e).includes("private-sdk-body"));
+      assert.equal(e.cause, undefined);
+      return true;
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(f.results, c.rejected ? ["failed"] : []);
+    if (!c.rejected) {
+      assert.equal(f.state.apps[0].fc_status, "deploying");
+      assert.equal(f.state.apps[0].deploy_token, activeToken);
+    }
+  });
 });
 
 test("a1_fence origin timeout and unavailable readiness after write freeze until reconciliation", async () => {
