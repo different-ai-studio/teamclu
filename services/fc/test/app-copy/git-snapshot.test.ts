@@ -79,3 +79,24 @@ test("rejects gitlinks and does not overwrite unrelated target refs", async t =>
   git(f.source, "commit", "-m", "gitlink");
   await assert.rejects(inspectPinnedGit(f.from, git(f.source, "rev-parse", "HEAD")), { code: "app_copy_unsupported_git_object" });
 });
+
+test("copies a published snapshot again without sending its shallow boundary", async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.source, "seed"), "original");
+  f.commit();
+  await writeFile(join(f.source, "seed"), "published");
+  const sha = f.commit();
+  const { treeId } = await inspectPinnedGit(f.from, sha);
+  const first = await transferPinnedGit(f.from, sha, f.to, "main", treeId);
+  const next = join(f.target, "..", "next");
+  git(f.source, "init", "--bare", "-b", "main", next);
+  const repeat = () => transferPinnedGit(f.to, first.targetCommitSha, { url: next }, "main", treeId);
+
+  assert.deepEqual(await repeat(), first);
+  assert.equal(git(next, "rev-parse", "--is-shallow-repository"), "false");
+  assert.equal(git(next, "rev-list", "--parents", "--all"), first.targetCommitSha);
+  assert.equal(git(next, "rev-parse", "main^{tree}"), treeId);
+  git(next, "fsck", "--full");
+  assert.deepEqual(await repeat(), first);
+  assert.equal(git(f.target, "rev-parse", "main"), first.targetCommitSha);
+});
