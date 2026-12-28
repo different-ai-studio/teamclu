@@ -38,7 +38,7 @@ function setup() {
     fcFunctionName: 'e-0123456789ab',
     profile: null,
   };
-  const state = { rows: [binding], afterVerify: () => {}, now: 0, reject: false };
+  const state = { rows: [binding], afterVerify: () => {}, afterSend: () => {}, now: 0, reject: false };
   const sent: Record<string, string>[] = [];
   const reads: Record<string, unknown>[] = [];
   const scope = { lease: randomUUID(), hash: snapshotHash, generation: gatewayGeneration, current: async () => {} };
@@ -51,7 +51,7 @@ function setup() {
       },
       originConfig: () => config,
       async verifyOrigin(endpoint, target) {
-        assert.equal(endpoint, upstreamOrigin);
+        assert.equal(endpoint, state.rows.find((row) => row.targetAppId === target.appId)?.upstreamOrigin);
         assert.equal(target.fcFunctionName, 'e-0123456789ab');
         state.afterVerify();
       },
@@ -64,6 +64,7 @@ function setup() {
         assert.equal(init.method, 'POST');
         const body = JSON.parse(String(init.body));
         sent.push(body);
+        state.afterSend();
         if (state.reject) throw Error('sensitive: ' + body.token);
         return Response.json({ ok: true });
       },
@@ -197,3 +198,38 @@ test('reject competing attempts, mixed snapshots and non-dev private endpoints b
     assert.equal(sent.length, 0);
   }
 });
+
+for (const mode of ['revoked', 'partial', 'lease', 'unchanged']) {
+  test('queued origin is rechecked after the first four uploads: ' + mode, async () => {
+    const { state, binding, sent, worker, scope } = setup();
+    for (let i = 1; i < 5; i++) {
+      state.rows.push({
+        ...binding,
+        targetAppId: randomUUID(),
+        targetAppEnvironmentId: randomUUID(),
+        attemptId: randomUUID(),
+        requestId: randomUUID(),
+        gatewayHost: 'e-' + randomUUID().replaceAll('-', '') + '.gateway.test',
+        upstreamOrigin: 'https://fc-' + i + '.cn-hangzhou-vpc.fcapp.run',
+      });
+    }
+    const fifth = state.rows[4];
+    if (mode === 'partial') state.rows.push({ ...fifth, requestId: randomUUID() });
+    state.afterSend = () => {
+      if (sent.length !== 1) return;
+      if (mode === 'revoked' || mode === 'partial') state.rows.splice(4, 1);
+      if (mode === 'lease')
+        scope.current = async () => {
+          throw Error('expired');
+        };
+    };
+    if (mode === 'unchanged') {
+      await worker().renew();
+      assert.equal(sent.length, 5);
+    } else {
+      await assert.rejects(mode === 'lease' ? worker().prepare(structuredClone(state.rows), scope) : worker().renew());
+      assert.equal(sent.length, 4);
+      assert.ok(sent.every((body) => body.attemptId !== fifth.attemptId));
+    }
+  });
+}

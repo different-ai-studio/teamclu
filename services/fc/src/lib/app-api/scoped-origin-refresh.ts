@@ -151,39 +151,56 @@ export function createScopedOriginRefresh(gateway: string, deps: Dependencies) {
       }).catch(() => {
         if (scope) unavailable();
       });
-      if (scope) await scope.current();
-      // One fresh transaction for the whole cohort after the provider round trips.
-      const current = await discover(scope, expected);
-      if (scope && !isDeepStrictEqual(first.rows, current.rows)) unavailable();
+      // Never queue a signer behind an upload using the previous wave's authority.
+      const pending = [...verified.keys()];
+      const waveSize = 4;
       const issued = now();
-      await refreshTargets([...verified.keys()], async (row) => {
+      let failed = verified.size !== first.targets.size;
+      for (let start = 0; start < pending.length; start += waveSize) {
         signal.throwIfAborted();
-        if (
-          !isDeepStrictEqual(row, current.targets.get(row.attemptId)) ||
-          !isDeepStrictEqual(first.requests.get(row.attemptId), current.requests.get(row.attemptId))
-        )
-          unavailable();
-        const { target, config } = verified.get(row)!;
-        const originHost = new URL(row.upstreamOrigin).hostname;
-        const token = await signOriginToken(config, target, originHost);
-        signal.throwIfAborted();
-        const response = await deps.send(DEV_KONG_ADMIN_ORIGIN + '/teamclu/origin-token', {
-          method: 'POST',
-          redirect: 'error',
-          signal,
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            environmentId: gateway,
-            targetAppId: row.targetAppId,
-            attemptId: row.attemptId,
-            originHost,
-            token,
+        if (scope) await scope.current();
+        const current = await discover(scope, expected);
+        if (scope && !isDeepStrictEqual(first.rows, current.rows)) unavailable();
+        const wave = pending.slice(start, start + waveSize);
+        const results = await Promise.allSettled(
+          wave.map(async (row) => {
+            signal.throwIfAborted();
+            if (
+              !isDeepStrictEqual(row, current.targets.get(row.attemptId)) ||
+              !isDeepStrictEqual(first.requests.get(row.attemptId), current.requests.get(row.attemptId))
+            )
+              unavailable();
+            const { target, config } = verified.get(row)!;
+            const originHost = new URL(row.upstreamOrigin).hostname;
+            const token = await signOriginToken(config, target, originHost);
+            signal.throwIfAborted();
+            const response = await deps.send(DEV_KONG_ADMIN_ORIGIN + '/teamclu/origin-token', {
+              method: 'POST',
+              redirect: 'error',
+              signal,
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                environmentId: gateway,
+                targetAppId: row.targetAppId,
+                attemptId: row.attemptId,
+                originHost,
+                token,
+              }),
+            });
+            if (
+              response.status !== 200 ||
+              response.redirected ||
+              !isDeepStrictEqual(await response.json(), { ok: true })
+            )
+              unavailable();
           }),
-        });
-        if (response.status !== 200 || response.redirected || !isDeepStrictEqual(await response.json(), { ok: true }))
-          unavailable();
-      });
-      if (verified.size !== first.targets.size) unavailable();
+        );
+        if (results.some((result) => result.status === 'rejected')) {
+          if (scope) unavailable();
+          failed = true;
+        }
+      }
+      if (failed) unavailable();
       if (!scope) due = issued + 20000;
     } catch {
       unavailable();
