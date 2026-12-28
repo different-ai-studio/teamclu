@@ -58,7 +58,7 @@
 
 [Task 1–3 本地验证记录](../../verification/app-api-stage-4b3.md) · [Kong v2 联调契约](../../specs/2026-12-28-app-api-kong-v2-contract.md)
 
-勾选仅表示本地子项通过。Task 2 与 3 各保留一个未完成项，分别跟踪插件制品及真实热加载。Task 6 须处理已领取但尚未登记的外部写入。确认无引用并完成撤出前，保留原任务与键标识，禁止报告外部释放。
+勾选仅表示本地子项通过。Task 2 已取得本地 arm64 插件镜像与验证记录。Task 3 的常驻热加载仍需验收。Task 6 须处理已领取但尚未登记的外部写入。确认无引用并完成撤出前，保留原任务与键标识，禁止报告外部释放。
 
 ### Task 1 · 固定身份、放置和目标地址
 
@@ -71,7 +71,7 @@
 
 - [x] 修改 examples/internal-api/{guard,guard.test,caller}.mjs，新增 T/scoped-jwt.test.ts。固定 v1 样本仍能用于原绑定。v2 断言错误受众、其他环境、错误签发方或公钥、过期、缺少身份、伪造身份头、错误方法路径、v1 降级均拒绝。执行 `node --test examples/internal-api/guard.test.mjs` 和 FC 专项。
 - [x] 与插件方冻结 v2 测试向量。沿用 X-TeamClu-Origin-Token、RS256、issuer teamclu-app-internal-kong、最长 60 秒和唯一 jti。aud 为目标应用环境 UUID，签名声明包含 ver=2、callerAppId、callerAppEnvironmentId、targetAppId、targetAppEnvironmentId、gatewayEnvironmentId、callerReservationId、method、path。插件由已认证 Consumer 和受信服务配置得到双端信息，拒绝无映射和非唯一映射。清除入站伪造身份头及 Basic 凭据，保留独立登录语义。
-- [ ] v2 guard 从部署配置读取目标 App、环境、网关与对应 kid 和 JWKS，校验原始请求和签名声明一致。调用方按平台给出的目标绑定选择该网关凭据，不允许自由指定 URL 或重定向。插件仓库需提供 schema、handler、密钥加载及缓存失效测试和可复现实验镜像摘要。能力探测缺失时 v2 不发布。提交 `feat(app-api): verify scoped gateway assertions`。
+- [x] v2 guard 从部署配置读取目标 App、环境、网关与对应 kid 和 JWKS，校验原始请求和签名声明一致。调用方按平台给出的目标绑定选择该网关凭据，不允许自由指定 URL 或重定向。插件仓库需提供 schema、handler、密钥加载及缓存失效测试和可复现实验镜像摘要。能力探测缺失时 v2 不发布。提交 `feat(app-api): verify scoped gateway assertions`。
 
 ### Task 3 · 按环境生成和热加载凭据
 
@@ -79,21 +79,23 @@
 - [x] 修改 F/{runtime-types,caller-credentials,deploy-receipt,provider-readiness}.ts、W/src/{main,store}.ts。新增 M/*_app_api_scoped_key_jobs.sql。在新增 F/scoped-key-jobs.ts 导出 ScopedKeyJob 并实现 reserveScopedKey(tx: SnapshotTransaction, binding: ScopedBinding): Promise<ScopedKeyJob>。沿用 environment-issuance.ts 现有发行接口。预留输入增加 expectedGeneration 与 expectedBindingRevision 两个十进制字符串。返回绑定、jobId、generation 和 keyId，只有写入器领取任务时取得 lease。在 M 的密钥任务表先保留 reservationId 及随机 keyId，定义仅服务可调用的完成函数 app_api_finish_scoped_key(job_id uuid, lease uuid, thumbprint text) returns uuid，原子写入同一 reservationId 的 provider 并核对是否已撤出。写入器 CAS 按同一 job 恢复已写入的键并核对指纹，最后登记 provider。避免需要先登记指纹才能创建密钥的循环。
 - [ ] v2 文件名只接受 `v2-<随机UUID>`，位于 /run/secrets/app-jwt 下，旧 appId-v1 不改。调用方沿用 issueEnvironmentCaller，用户名取独立登记 ID，部署认证材料按网关分组。由各自部署策略确认注入。先核对密钥挂载、插件可签发、App 公钥与部署 attempt，再允许开路。普通加钥不重启 Kong，首次升级插件单独测。提交 `feat(app-api): project isolated runtime credentials`。
 
+[Task 4–5 本地验证记录](../../verification/app-api-stage-4b3-projection.md)。真实观察器传输、FC 入口令牌周期刷新、ACK 准入和在服代理均须在联调前接入验证。当前服务器缺少可信适配器时拒绝启用 v2。标记结果不明的写入仍遵守既有持久围栏，只有确认旧写入已停止后才能恢复。
+
 ### Task 4 · 编译隔离路由并保留旧流量
 
-- [ ] 新增 T/scoped-kong.test.ts，修改 T/{kong-snapshot,kong-registry,direct-kong-admin}.test.ts。先证明按 App ID 分组会合并 A.Test 和 A.Prod。断言相同路径不同 Host 保留两条路由，未授权的调用身份不能进入另一环境。执行 FC 专项和 `node --import tsx --test test/app-api/{kong-snapshot,kong-registry,direct-kong-admin}.test.ts`。
-- [ ] 修改 F/{kong-route-spec,kong-registry,kong-snapshot,kong-admin,kong-publication}.ts。新增判别类型 ScopedRoute，version=2，持有目标 ScopedBinding、gatewayHost、upstreamOrigin、attemptId、routeId、bindingVersion、method、path、keyId、获准 Caller 绑定列表。实现 compileScopedKongRoute(input: ScopedRoute): KongRouteSpec。以 Host、方法和字面路径共同匹配，禁止路径别名、转发凭据、用户自报源站和省略环境的降级。
-- [ ] Consumer 用户名与 ACL 组分别用 `<reservationId>` 和 `env-<reservationId>`。校验 v1/v2 名称及标签全局无碰撞。按 gateway、team、target environment、route、bindingVersion 派生服务名，包含完整签名和入口配置的非秘密快照摘要。共享网关同代合并 v1/v2 完整清单，禁止一个版本的差集删除另一版本或不属于平台的对象。任何缺项阻止新开路，独立撤权仍执行。
-- [ ] 修改 services/fc/src/lib/app-environments/{api,kong}.ts 和 test/app-environments/api.test.ts，环境证据按完整绑定读回，不能只查 providerAppId。读回逐项检查路由表达式、ACL、认证、签名插件、目标源站、入口保护和凭据版本。提交 `feat(app-api): reconcile versioned Kong routes without cross-environment collisions`。
+- [x] 新增 T/scoped-kong.test.ts，修改 T/{kong-snapshot,kong-registry,direct-kong-admin}.test.ts。先证明按 App ID 分组会合并 A.Test 和 A.Prod。断言相同路径不同 Host 保留两条路由，未授权的调用身份不能进入另一环境。执行 FC 专项和 `node --import tsx --test test/app-api/{kong-snapshot,kong-registry,direct-kong-admin}.test.ts`。
+- [x] 修改 F/{kong-route-spec,kong-registry,kong-snapshot,kong-admin,kong-publication}.ts。新增判别类型 ScopedRoute，version=2，持有目标 ScopedBinding、gatewayHost、upstreamOrigin、attemptId、routeId、bindingVersion、method、path、keyId、获准 Caller 绑定列表。实现 compileScopedKongRoute(input: ScopedRoute): KongRouteSpec。以 Host、方法和字面路径共同匹配，禁止路径别名、转发凭据、用户自报源站和省略环境的降级。
+- [x] Consumer 用户名与 ACL 组分别用 `<reservationId>` 和 `env-<reservationId>`。校验 v1/v2 名称及标签全局无碰撞。按 gateway、team、target environment、route、bindingVersion 派生服务名，包含完整签名和入口配置的非秘密快照摘要。共享网关同代合并 v1/v2 完整清单，禁止一个版本的差集删除另一版本或不属于平台的对象。任何缺项阻止新开路，独立撤权仍执行。
+- [x] 修改 services/fc/src/lib/app-environments/{api,kong}.ts 和 test/app-environments/api.test.ts，环境证据按完整绑定读回，不能只查 providerAppId。读回逐项检查路由表达式、ACL、认证、签名插件、目标源站、入口保护和凭据版本。提交 `feat(app-api): reconcile versioned Kong routes without cross-environment collisions`。
 
 ### Task 5 · Cloud API 直管和独立证据
 
-- [ ] 新增 P/app_api_scoped_projection.sql、T/scoped-projection.test.ts。给定两个已验证部署和零网关 ACK，必须可以生成首次发布任务；缺任一部署证据时不得开放。有 Admin 写成功但缺读回、回执乱序、相同制品新 attempt、租约超时、丢失响应、先撤后到时不得错误就绪。执行对应 SQL 和 FC 专项。
-- [ ] 新增 M/*_app_api_scoped_projection.sql 与 F/scoped-projection.ts。ScopedAttempt 绑定 edgeId、requestId、两端部署 ID 和代次、身份修订与指纹、routeId、bindingVersion、gatewayEnvironmentId、gatewayGeneration、projectionGeneration 和 snapshotHash。实现 buildScopedProjection(tx: SnapshotTransaction, gatewayEnvironmentId: string, generation: string): Promise<ScopedAttempt[]>。用十进制字符串跨进程传递 bigint，旧 number 边界必须先验证安全整数。
-- [ ] 授权、撤权、身份变化、部署成功切换、环境冻结和下线在同一事务标记该网关待协调。先推进网关期望代，再据 app_api_begin_environment_edge 采集当代挑战；重试复用同一请求，代次变化重取挑战。按 B1 双端锁序复核，网关排队与租约领取不得反向持锁。保持按网关单写，投影代次与 B1 generation 分离。
-- [ ] 可信部署观察器分别核对 Caller 已部署凭据、Provider 公钥指纹及 readiness、当前 deployment/attempt、制品和源站。仅两端观察通过的意图可以进入待发布集合。禁止以 gatewaysReady 或 app_api_environment_edge_ready 作为第一次发布的必要条件。禁止仅回显数据库挑战作为外部证据。
-- [ ] 修改 F/{direct-kong-controller,direct-kong-runtime,direct-kong-admin}.ts 和 services/fc/src/lib/supabase-repo/app-api-kong-controller.ts。控制器租约内执行差异写入，每次变更前复核代次，写后全量读回并记录观测时间和摘要。实现 confirmScopedProjection(attempt: ScopedAttempt, observation: KongObservation): Promise<boolean>，KongObservation 记录网关、代次、观察到的配置摘要、代理结果与观测时间。网关实际配置和独立受信探针都匹配才提交 gateway ACK。探针使用仅隔离测试代理可达的固定 GET /internal/api/v1/teamclu-readiness，保留现有未签名 nonce 探测语义，不为普通调用者添加通用路由。真实业务方法仅在隔离 QA 样例执行。禁止为验证而重放写请求。
-- [ ] 写结果不明时先重读，租约失效后停止写入，下一持有者重新对账。失败发布保留原在服指针，已撤销内容不得因失败补偿恢复。每次重复 ACK 都检查现行意图。提交 `feat(app-api): observe scoped deployment and gateway evidence`。
+- [x] 新增 P/app_api_scoped_projection.sql、T/scoped-projection.test.ts。给定两个已验证部署和零网关 ACK，必须可以生成首次发布任务；缺任一部署证据时不得开放。有 Admin 写成功但缺读回、回执乱序、相同制品新 attempt、租约超时、丢失响应、先撤后到时不得错误就绪。执行对应 SQL 和 FC 专项。
+- [x] 新增 M/*_app_api_scoped_projection.sql 与 F/scoped-projection.ts。ScopedAttempt 绑定 edgeId、requestId、两端部署 ID 和代次、身份修订与指纹、routeId、bindingVersion、gatewayEnvironmentId、gatewayGeneration、projectionGeneration 和 snapshotHash。实现 buildScopedProjection(tx: SnapshotTransaction, gatewayEnvironmentId: string, generation: string): Promise<ScopedAttempt[]>。用十进制字符串跨进程传递 bigint，旧 number 边界必须先验证安全整数。
+- [x] 授权、撤权、身份变化、部署成功切换、环境冻结和下线在同一事务标记该网关待协调。先推进网关期望代，再据 app_api_begin_environment_edge 采集当代挑战；重试复用同一请求，代次变化重取挑战。按 B1 双端锁序复核，网关排队与租约领取不得反向持锁。保持按网关单写，投影代次与 B1 generation 分离。
+- [x] 可信部署观察器分别核对 Caller 已部署凭据、Provider 公钥指纹及 readiness、当前 deployment/attempt、制品和源站。仅两端观察通过的意图可以进入待发布集合。禁止以 gatewaysReady 或 app_api_environment_edge_ready 作为第一次发布的必要条件。禁止仅回显数据库挑战作为外部证据。
+- [x] 修改 F/{direct-kong-controller,direct-kong-runtime,direct-kong-admin}.ts 和 services/fc/src/lib/supabase-repo/app-api-kong-controller.ts。控制器租约内执行差异写入，每次变更前复核代次，写后全量读回并记录观测时间和摘要。实现 confirmScopedProjection(attempt: ScopedAttempt, observation: KongObservation): Promise<boolean>，KongObservation 记录网关、代次、观察到的配置摘要、代理结果与观测时间。网关实际配置和独立受信探针都匹配才提交 gateway ACK。探针使用仅隔离测试代理可达的固定 GET /internal/api/v1/teamclu-readiness，保留现有未签名 nonce 探测语义，不为普通调用者添加通用路由。真实业务方法仅在隔离 QA 样例执行。禁止为验证而重放写请求。
+- [x] 写结果不明时先重读，租约失效后停止写入，下一持有者重新对账。失败发布保留原在服指针，已撤销内容不得因失败补偿恢复。每次重复 ACK 都检查现行意图。提交 `feat(app-api): observe scoped deployment and gateway evidence`。
 
 ### Task 6 · 选择性撤权、撤出及失败恢复
 
