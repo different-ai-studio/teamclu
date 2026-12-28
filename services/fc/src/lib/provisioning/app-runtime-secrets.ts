@@ -1,3 +1,4 @@
+import type { readStageOneDeploymentEnrollment } from "../app-api/deploy-receipt.js";
 import { randomBytes } from "node:crypto";
 import { APP_CRON_SIGNING_KEY_ENV, APP_CRON_SIGNING_KEY_KIND } from "../app-cron-signing.js";
 import { ApiError } from "../http-utils.js";
@@ -6,6 +7,7 @@ import type { BoundRuntime } from "./app-database-secret.js";
 import { APP_ACTION_TOKEN_KIND, APP_STORAGE_TOKEN_KIND, constantTimeEquals } from "./app-secrets.js";
 import { ensureSecret, initialEnvironmentId, readSecret, secretModeEnabled } from "./environment-secrets.js";
 
+type Enrollment = Awaited<ReturnType<typeof readStageOneDeploymentEnrollment>>;
 type Context = {
   admin: Parameters<typeof readSecret>[0];
   appId: string;
@@ -14,6 +16,8 @@ type Context = {
   database?: { database: string; schema: string; role: string; password: string; env: NodeJS.ProcessEnv };
   storage: boolean;
   action: boolean;
+  caller?: NonNullable<Enrollment>["caller"];
+  readEnrollment?(): Promise<Enrollment>;
   checkFence(): Promise<void>;
 };
 
@@ -68,6 +72,19 @@ export async function resolveRuntimeSecrets(ctx: Context) {
       const connection = appConnectionString(withDatabaseName(adminUrl, database), role, schema, saved);
       const expected = resolveAppConnectionString(connection, adminUrl, readAppsAppUrl(profile), profile);
       if (!constantTimeEquals(expected, env.DATABASE_URL)) unavailable();
+    }
+    // The enrollment RPC rechecks the grant and the scoped secret, including
+    // revocation. Never inject an unplanned or stale Caller after migrations.
+    if (ctx.caller) {
+      const current = await ctx.readEnrollment?.();
+      const caller = current?.caller;
+      if (!current || !caller || caller.id !== ctx.caller.id || caller.revision !== ctx.caller.revision ||
+          caller.secretId !== ctx.caller.secretId || caller.ciphertextHash !== ctx.caller.ciphertextHash ||
+          (caller.appEnvironmentId !== undefined && caller.appEnvironmentId !== appEnvironmentId) ||
+          env.TEAMCLU_INTERNAL_API_USERNAME !== current.env.TEAMCLU_INTERNAL_API_USERNAME ||
+          !constantTimeEquals(current.env.TEAMCLU_INTERNAL_API_PASSWORD, env.TEAMCLU_INTERNAL_API_PASSWORD)) unavailable();
+    } else if (env.TEAMCLU_INTERNAL_API_USERNAME !== undefined || env.TEAMCLU_INTERNAL_API_PASSWORD !== undefined) {
+      unavailable();
     }
     await ctx.checkFence();
   }

@@ -1883,10 +1883,11 @@ export function makeAppsRepo(host: any) {
         let providerInvoked = false;
         try {
           verificationSignal?.throwIfAborted();
-          const enrollment = stageOne
+          const readEnrollment = async () => stageOne
             ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne, appId,
               forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
             : null;
+          const enrollment = await readEnrollment();
           verificationSignal?.throwIfAborted();
           if (!enrollment) clearDeadline?.();
           if (enrollment && !existing.deploy_attempt_id) {
@@ -1935,6 +1936,7 @@ export function makeAppsRepo(host: any) {
           const scoped = runtime === undefined ? undefined : await resolveRuntimeSecrets({
             admin: lifecycleAdmin, appId, appEnvironmentId: resources!.environmentId, runtime, checkFence,
             storage: !!cloud.appStorage && callbacks, action: callbacks,
+            caller: enrollment?.caller, readEnrollment,
             database: databasePassword === undefined ? undefined : {
               database: resources!.database, schema: resources!.schema, role: resources!.role,
               password: databasePassword, env: envFor(existing),

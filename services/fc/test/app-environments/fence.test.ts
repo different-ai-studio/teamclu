@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { sealV2 } from "../../src/lib/provisioning/environment-secrets.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assertFence, operationFence, environmentCommit } from "../../src/lib/app-environments/fence.js";
@@ -68,10 +70,15 @@ function fixture(failure?: string, container = false) {
   const results: string[] = [];
   const operations: string[] = [];
   db.rpc = async (name, args) => {
+    if (name === "app_api_stage_one_deploy_enrollment") {
+      const caller = state.enrollment;
+      const revoked = state.app_secrets.find(row => row.id === caller?.secretId)?.revoked_at;
+      return { data: { caller: revoked ? { ...caller, ciphertext: null } : caller, signingKey: null }, error: null };
+    }
     if (name === "read_app_environment_resources") {
       const { id, org_id, slug, app_code, function_naming_mode, fc_function_name } = state.apps[0];
       return { data: { app: { id, org_id, slug, app_code, function_naming_mode, fc_function_name, infra_profile: null },
-        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: state.serving ? previous : null,
+        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: state.serving ? state.app_environment_deployments[0].verified_id : null,
         bindings: failure === "log-drift" ? [
           { purpose: "log", account_id: "123", region: "cn-hangzhou", generation: 0, infra_profile: null,
             external_id: "project/store", subpath: "managed", resource_locator: "log:project/store" },
@@ -155,7 +162,7 @@ function fixture(failure?: string, container = false) {
       throw Object.assign(new Error("not deployed"), { code: "FunctionNotFound" });
     }
     return {
-      runtime: "custom.debian10", customRuntimeConfig: declaration.start, environmentVariables: writes.at(-1) ?? state.serving,
+      codeChecksum: "123", runtime: "custom.debian10", customRuntimeConfig: declaration.start, environmentVariables: writes.at(-1) ?? state.serving,
       functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
     };
   }, startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
@@ -169,6 +176,7 @@ function fixture(failure?: string, container = false) {
       assert.ok(operations.includes("reserve_environment_database"));
       assert.equal(input.resources.databasePin.instance, "db-a");
     }
+    if (state.dropEnrollmentBeforeWrite) state.enrollment = null;
     if (state.revokeBeforeWrite) state.app_secrets[0].revoked_at = "now";
     effects++;
     consumed = input.ossObjectName;
@@ -473,4 +481,66 @@ test("A2 finalize reuses credentials through redeploy and failed FC writes, reje
       }
     }
   }
+});
+
+test("A2 finalize checks the serving receipt after ACK reset and rechecks Caller before FC", async t => {
+  const gateway = "00000000-0000-4000-8000-000000000007";
+  const id = "00000000-0000-4000-8000-000000000008";
+  const secretId = "00000000-0000-4000-8000-000000000009";
+  const settings = {
+    APP_API_GATEWAY_ENVIRONMENT_ID: gateway, APP_API_KONG_MODE: "static", APP_API_STAGE_ONE_ENABLED: "true",
+    APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const prior = process.env[key];
+    t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+    process.env[key] = value;
+  }
+  for (const reason of ["same", "new", "withdrawn", "shadow", "legacy-mode", "drift", "missing", "hash", "shadow-drift",
+    "orphan", "late-withdrawal", "late-revocation"]) await t.test(reason, async () => {
+    const f = fixture("verified");
+    const { state, appId } = f;
+    state.app_secret_mode[0].enabled = reason !== "legacy-mode";
+    const appEnvironmentId = state.app_environments[0].id;
+    const kind = "app_api_caller:" + gateway + ":" + appId + ":v1";
+    const password = Buffer.alloc(32, 5).toString("base64url");
+    const username = "app-" + id;
+    const ciphertext = sealV2({ appId, appEnvironmentId, kind }, secretId, password);
+    const revision = "sha256:" + "a".repeat(64);
+    state.app_api_callers = [{ id, environment_id: gateway, app_id: appId, app_environment_id: appEnvironmentId,
+      username, secret_id: secretId, secret_kind: kind, credential_revision: 1, deployed_revision: null, deployed_attempt_id: null }];
+    state.enrollment = reason === "withdrawn" ? null : { id, username, revision: 1, secretKind: kind,
+      ciphertext, secretId, appEnvironmentId, encryptionVersion: 2 };
+    await f.serving(reason === "new" ? {} : {
+      TEAMCLU_DEPLOY_MARKER: "previous", TEAMCLU_INTERNAL_API_USERNAME: username,
+      TEAMCLU_INTERNAL_API_PASSWORD: ["drift", "shadow-drift", "legacy-mode"].includes(reason) ? "different" : password,
+      TEAMCLU_INTERNAL_API_DEPLOY_REVISION: revision, TEAMCLU_INTERNAL_API_BUILD_REVISION: revision,
+    }, [{ id: secretId, app_id: appId, app_environment_id: appEnvironmentId, kind, ciphertext,
+      encryption_version: 2, credential_revision: 1, revoked_at: null }]);
+    const deployment = state.app_environment_deployments[0];
+    const attempt = deployment.verified_id;
+    if (reason.startsWith("shadow")) {
+      const hash = createHash("sha256").update(Buffer.from(appId.replaceAll("-", ""), "hex")).update(attempt).digest("hex");
+      Object.assign(deployment, { generation: 0, source_ref: attempt, idempotency_key: "shadow:" + attempt,
+        verified_id: hash.slice(0,32).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5") });
+    }
+    state.app_api_stage_one_deploy_receipts = ["new", "orphan"].includes(reason) ? [] : [{
+      app_id: appId, attempt_id: attempt, environment_id: gateway, app_environment_id: appEnvironmentId,
+      caller_id: id, caller_revision: 1, app_revision: revision, build_revision: revision,
+      caller_ciphertext_hash: reason === "hash" ? "wrong" : createHash("sha256").update(ciphertext).digest("hex"),
+      function_name: "managed", provider_function_id: "fn1", provider_deploy_marker: "previous",
+      artifact_kind: "fc-zip-checksum", artifact_identity: "123",
+    }];
+    if (reason === "missing") delete state.serving.TEAMCLU_INTERNAL_API_USERNAME;
+    state.dropEnrollmentBeforeWrite = reason === "late-withdrawal";
+    state.revokeBeforeWrite = reason === "late-revocation";
+    if (["same", "new", "withdrawn", "shadow", "legacy-mode"].includes(reason)) {
+      await f.finalize();
+      assert.equal(f.writes.length, 1);
+      assert.ok(f.writes[0].TEAMCLU_INTERNAL_API_PASSWORD === (reason === "withdrawn" ? undefined : password));
+    } else {
+      await assert.rejects(f.finalize());
+      assert.equal(f.writes.length, 0);
+    }
+  });
 });

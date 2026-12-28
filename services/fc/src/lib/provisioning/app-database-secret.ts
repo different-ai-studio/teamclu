@@ -3,7 +3,9 @@ import { uuid } from "../app-environments/inventory.js";
 import { functionBinding, type ResourceTarget } from "../app-environments/resources.js";
 import { ApiError } from "../http-utils.js";
 import { needsDatabase } from "../validation/app-type.js";
-import { ensureSecret, initialEnvironmentId, readSecret } from "./environment-secrets.js";
+import { callerCredentialKind } from "../app-api/caller-credentials.js";
+import { constantTimeEquals } from "./app-secrets.js";
+import { ensureSecret, initialEnvironmentId, openScoped, readSecret } from "./environment-secrets.js";
 import { checkedPgNames, pgEndpoints } from "./pg-name.js";
 import {
   appConnectionString, connectForProvisioning, readAppsAdminUrl, readAppsAppUrl,
@@ -46,6 +48,32 @@ type ServingCaller = {
   id: string; gatewayId: string; attemptId: string; revision: number; appRevision: string; ciphertextHash: string;
 };
 
+// Starting a lifecycle clears the old ACK. The current A1 deployment still
+// identifies the serving attempt, independently of the next authorization.
+async function servingCaller(admin: Admin, r: ResourceTarget, attemptId: string,
+  receipt: { caller_id: string; environment_id: string; app_revision: string },
+  values: Record<string, string>): Promise<ServingCaller> {
+  const { appId, environmentId: appEnvironmentId } = r;
+  const gatewayId = receipt.environment_id;
+  const kind = callerCredentialKind(gatewayId, appId);
+  const { data: c, error } = await admin.from("app_api_callers")
+    .select("id,username,secret_id,secret_kind,credential_revision")
+    .eq("app_id", appId).eq("app_environment_id", appEnvironmentId)
+    .eq("environment_id", gatewayId).eq("id", receipt.caller_id).maybeSingle();
+  if (error || !c?.secret_id || c.secret_kind !== kind || c.username !== "app-" + c.id ||
+      c.username !== values.TEAMCLU_INTERNAL_API_USERNAME) unavailable();
+  const result = await admin.from("app_secrets")
+    .select("id,app_id,app_environment_id,kind,ciphertext,credential_revision,encryption_version,revoked_at")
+    .eq("id", c.secret_id).eq("app_id", appId).eq("app_environment_id", appEnvironmentId).eq("kind", kind).maybeSingle();
+  const secret = result.data;
+  if (result.error || !secret || secret.credential_revision !== c.credential_revision) unavailable();
+  const password = openScoped({ appId, appEnvironmentId, kind }, secret);
+  if (!password || typeof values.TEAMCLU_INTERNAL_API_PASSWORD !== "string" ||
+      !constantTimeEquals(password, values.TEAMCLU_INTERNAL_API_PASSWORD)) unavailable();
+  return { id: c.id, gatewayId, attemptId, revision: c.credential_revision, appRevision: receipt.app_revision,
+    ciphertextHash: createHash("sha256").update(secret.ciphertext).digest("hex") };
+}
+
 /** Use only the protected A1 snapshot under its operation fence. A provider
  * outage, dangling binding or stray function never counts as a first deploy. */
 export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
@@ -82,6 +110,11 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
       .eq("app_id", r.appId).eq("attempt_id", attempt).maybeSingle() : { data: null, error: null };
     if (error || (receipt && (receipt.function_name !== r.functionName ||
         receipt.provider_function_id !== r.functionId || receipt.provider_deploy_marker !== values.TEAMCLU_DEPLOY_MARKER))) unavailable();
+    // Preflight supplies its own independently scanned Caller and checks
+    // both FC values. Finalize must resolve the historic binding itself.
+    if (!caller && receipt?.caller_id && attempt) caller = await servingCaller(admin, r, attempt, receipt, values);
+    if (!caller && (values.TEAMCLU_INTERNAL_API_USERNAME !== undefined ||
+        values.TEAMCLU_INTERNAL_API_PASSWORD !== undefined)) unavailable();
     // A deployed Caller must be proven by this exact verified attempt. A
     // Forge Git revision may differ from the build revision in source_ref.
     if (caller && (!attempt || caller.attemptId !== attempt || !receipt ||
