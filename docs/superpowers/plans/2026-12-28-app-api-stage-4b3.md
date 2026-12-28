@@ -109,7 +109,9 @@
 
 ### Task 7 · 隔离真实 Kong 和联合矩阵
 
-- [ ] 新增 T/scoped-kong-live.test.ts、T/scoped-kong-fixture.ts。一次性数据库模式 Kong，固定版本及插件摘要、本地 HTTPS 上游、合成 A/B 各两个环境和外团队拒绝夹具。旧 v1 保留流量与 v2 共存，禁止使用真实用户凭据。先在仅 v1 的代理运行并确认拒绝 v2，再安装兼容插件重跑。执行 `APP_API_SCOPED_LIVE=1 node --import tsx --test test/app-api/scoped-kong-live.test.ts`。显式启用后缺镜像、无插件、不可达或用例跳过均失败。
+[本地结果](../../verification/app-api-stage-4b3.md)已覆盖真实代理、回执联调和并发。API3 真实回滚未交付，升级全量仍有 48 个与 A2 对照相同的失败文件。以下未勾选项保留联合验收缺口。
+
+- [x] 新增 T/scoped-kong-live.test.ts、T/scoped-kong-fixture.ts。一次性数据库模式 Kong，固定版本及插件摘要、本地 HTTPS 上游、合成 A/B 各两个环境和外团队拒绝夹具。旧 v1 保留流量与 v2 共存，禁止使用真实用户凭据。先在仅 v1 的代理运行并确认拒绝 v2，再安装兼容插件重跑。执行 `APP_API_SCOPED_LIVE=1 node --import tsx --test test/app-api/scoped-kong-live.test.ts`。显式启用后缺镜像、无插件、不可达或用例跳过均失败。
 - [ ] API2 使用下表逐条断言 HTTP 和上游命中计数。拒绝项必须没有业务处理。旧管理接口验证覆盖多环境任一端缺 ID。API3 记录每次变更的期望代、应用代、attempt、请求 ID、首次拒绝时间和回执，区分最终一致窗口与稳定失败。
 
 | 用例 | 验收 |
@@ -122,7 +124,7 @@
 | 热加钥、撤销一方、全部撤销 | 连续保留流量无失败、Kong 进程标识与启动时间不变。收敛后被撤方拒绝，剩余方成功，最终空路由关闭 |
 
 - [ ] 从 services/fc 执行 `pnpm typecheck && pnpm test`，W 执行 `pnpm typecheck && pnpm test`，根目录执行 `node --test examples/internal-api/*.test.mjs`。在空库、已切换 A2 的 4B.2 升级库及分离 owner 夹具运行完整 pgTAP，独立临时库各跑 P/app_api_environment_{edge,retirement,withdrawal}_race.sh，设置 A1_DISPOSABLE_DATABASE=1 和 PGDATABASE。只报告实际结果与跳过项。
-- [ ] 新增 docs/verification/app-api-stage-4b3.md。记录版本摘要、矩阵证据、测试计数、失败恢复、脱敏输出与清理记录。提交 `test(app-api): verify API2 and API3 through isolated Kong`。
+- [x] 新增 docs/verification/app-api-stage-4b3.md。记录版本摘要、矩阵证据、测试计数、失败恢复、脱敏输出与清理记录。提交 `test(app-api): verify API2 and API3 through isolated Kong`。
 
 ### Task 8 · 杭州 dev 联合验收与回退预案（另行授权）
 
