@@ -55,7 +55,8 @@ revoke all on function amux.app_api_scoped_job_json(amux.app_api_scoped_key_jobs
   from public,anon,authenticated,service_role;
 
 create function amux.app_api_reserve_scoped_key(
-  p_gateway uuid,p_team uuid,p_app uuid,p_env uuid,p_reservation uuid,p_revision integer
+  p_gateway uuid,p_team uuid,p_app uuid,p_env uuid,p_reservation uuid,p_revision integer,
+  p_generation bigint,p_binding_revision bigint
 ) returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
 declare s amux.app_api_scoped_key_slots; j amux.app_api_scoped_key_jobs; rid uuid;
 begin
@@ -63,6 +64,7 @@ begin
   select * into s from amux.app_api_scoped_key_slots
     where (gateway_environment_id,team_id,app_id,app_environment_id)=(p_gateway,p_team,p_app,p_env);
   if not found or p_revision is distinct from 1 or p_reservation is null
+    or (s.generation,s.binding_revision) is distinct from (p_generation,p_binding_revision)
     or exists(select from amux.app_api_identity_retirements where reservation_id=p_reservation)
     or exists(select from amux.app_api_enrollments where reservation_id=p_reservation)
   then raise exception 'invalid_key_scope' using errcode='PT409'; end if;
@@ -160,14 +162,30 @@ end $$;
 
 create function app_api_writer.app_api_scoped_key_complete(p_job_id uuid,p_lease uuid,p_public_key_pem text,p_thumbprint text)
 returns boolean language plpgsql security definer set search_path=pg_catalog as $$
-declare j amux.app_api_scoped_key_jobs;
+declare j amux.app_api_scoped_key_jobs; body text; der bytea; modulus text; jwk text;
 begin
   -- The writer emits canonical 3072-bit RSA SPKI (e=65537), 8x64 + 52 base64 characters.
-  -- FC verifies the JWK thumbprint against this PEM before using the public key.
+  -- Verify this exact encoding before committing an immutable provider. FC independently
+  -- imports the SPKI and verifies the thumbprint again before deployment.
   if p_thumbprint is null or p_thumbprint !~ '^[A-Za-z0-9_-]{43}$' or p_public_key_pem is null
     or length(p_public_key_pem)<>625
     or p_public_key_pem !~ E'^-----BEGIN PUBLIC KEY-----\n([A-Za-z0-9+/]{64}\n){8}[A-Za-z0-9+/]{51}=\n-----END PUBLIC KEY-----\n$'
   then return false; end if;
+  -- DER = fixed AlgorithmIdentifier and RSA INTEGER header (including the
+  -- sign octet), 384 unsigned modulus octets, INTEGER 65537. Check base64
+  -- round-trip too, since the decoder accepts nonzero unused padding bits.
+  body:=replace(substring(p_public_key_pem from 28 for 572),E'\n','');
+  der:=decode(body,'base64');
+  if replace(encode(der,'base64'),E'\n','')<>body
+    or substring(der from 1 for 33)<>decode('308201a2300d06092a864886f70d01010105000382018f003082018a0282018100','hex')
+    or get_byte(der,33)<128 or get_byte(der,416)%2=0
+    or substring(der from 418)<>decode('0203010001','hex')
+  then return false; end if;
+  -- RFC 7638 canonical members and unpadded base64url, without JSON whitespace.
+  modulus:=translate(encode(substring(der from 34 for 384),'base64'),E'+/=\n','-_');
+  jwk:='{"e":"AQAB","kty":"RSA","n":"'||modulus||'"}';
+  if translate(encode(sha256(convert_to(jwk,'UTF8')),'base64'),'+/=','-_')<>p_thumbprint
+    then return false; end if;
   j:=amux.app_api_lock_scoped_job(p_job_id,p_lease);
   if j.id is null then return false; end if;
   update amux.app_api_scoped_key_jobs set public_key_pem=p_public_key_pem where id=j.id;
@@ -204,8 +222,8 @@ revoke all on function amux.app_api_lock_scoped_job(uuid,uuid),amux.app_api_fini
   app_api_writer.app_api_scoped_key_claim(text,integer),
   app_api_writer.app_api_scoped_key_complete(uuid,uuid,text,text),
   app_api_writer.app_api_scoped_key_fail(uuid,uuid,text),
-  amux.app_api_reserve_scoped_key(uuid,uuid,uuid,uuid,uuid,integer),
+  amux.app_api_reserve_scoped_key(uuid,uuid,uuid,uuid,uuid,integer,bigint,bigint),
   amux.app_api_scoped_public_key(uuid,uuid,uuid)
   from public,anon,authenticated,service_role;
-grant execute on function amux.app_api_reserve_scoped_key(uuid,uuid,uuid,uuid,uuid,integer),
+grant execute on function amux.app_api_reserve_scoped_key(uuid,uuid,uuid,uuid,uuid,integer,bigint,bigint),
   amux.app_api_scoped_public_key(uuid,uuid,uuid) to service_role;
