@@ -1321,6 +1321,15 @@ export interface EnvironmentAccessRepository {
   setAppEnvironmentPermission(input: EnvironmentPermissionInput): Promise<{ bindingRevision: string }>;
 }
 
+/** Runtime routes use the path and the matching environment credential.
+ * Omitting the path is reserved for fixed-initial callbacks. */
+export interface AppRuntimeRepository {
+  mintAppStorageCredentials(appId: string, token: string, appEnvironmentId?: string): Promise<{credentials: unknown} | null>;
+  postAppServerAction(appId: string, token: string, input: {name?: unknown; data?: unknown; clientId?: unknown; subject?: unknown},
+    appEnvironmentId?: string): Promise<{outcome: string; action: {id: string; status: string} | null}>;
+  getAppServerAction(appId: string, token: string, actionId: string, appEnvironmentId?: string): Promise<unknown>;
+}
+
 /** One request's selection. Do not mutate a shared repository or gateway scope. */
 export interface AppEnvironmentRepository {
   withAppEnvironment(appEnvironmentId: string): this;

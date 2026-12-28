@@ -95,7 +95,7 @@ export function validateAppOrigin(target: OriginTarget, readConfig: InfraProfile
     if (publicDomain && config.routeDomain === publicDomain) throw new Error("route domain");
     const host = appManagedOriginHost(target, { APPS_FC_ROUTE_DOMAIN: config.routeDomain });
     if (!host) throw new Error("origin hostname");
-    originJwks(config, target.appId);
+    originJwks(config, target.appId, target.originEnvironmentId);
     return { config, host };
   } catch {
     // Parser/provider messages and their causes can contain supplied secrets.
@@ -155,7 +155,7 @@ export async function verifyAppPrivateOrigin(
   profile?: InfraProfile,
 ): Promise<void> {
   const functionName = resolveAppFunctionName(target);
-  const keyDigest = createHash("sha256").update(JSON.stringify(originJwks(config, target.appId))).digest("hex");
+  const keyDigest = createHash("sha256").update(JSON.stringify(originJwks(config, target.appId, target.originEnvironmentId))).digest("hex");
   const key = JSON.stringify([profile ?? null, region, functionName, endpoint, target.appId, keyDigest]);
   const now = Date.now();
   let entry = verifiedPrivateOrigins.get(key);
@@ -176,7 +176,7 @@ export async function verifyAppPrivateOrigin(
   }
 }
 
-type OriginRow = { environment_code?: string; app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
+type OriginRow = { origin_environment_id?: string; environment_code?: string; app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
 type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null, profile?: InfraProfile, signal?: AbortSignal) => Promise<OriginSecuritySummary>;
 const readProviderOrigin: OriginReader = async (functionName, host, target, config, region, profile, signal) => {
   const { platform } = resolveAppPlatform(profile);
@@ -191,7 +191,7 @@ export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader
   let legacy = false;
   try {
     if (!row.fc_endpoint) return summary;
-    const target = appFunctionTargetFromRow(row);
+    const target = { ...appFunctionTargetFromRow(row), ...(row.origin_environment_id && {originEnvironmentId:row.origin_environment_id}) };
     const name = resolveAppFunctionName({ ...target, fcFunctionName: row.fc_function_name });
     const profile = row.infra_profile ?? null;
     const env = infraEnv(profile);

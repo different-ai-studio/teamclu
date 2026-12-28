@@ -1,5 +1,5 @@
 import { acceptLegacySession, type EntryBinding } from "./app-environments/entry.js";
-import { hkdfSync, randomUUID } from "node:crypto";
+import { createHash, hkdfSync, randomUUID } from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { ApiError } from "./http-utils.js";
 
@@ -67,7 +67,24 @@ export const APP_AUTH_LOGOUT_PATH = "/__teamclu/auth/logout";
 
 export type WecomSessionScope = { orgId: string; tenantId: string; linkedAt?: string };
 export type SsoSessionClaims = { sub: string; email: string; wecom?: WecomSessionScope };
-export type AppSessionClaims = {
+type TicketScope = Pick<EntryBinding, "environmentId" | "sessionVersion">;
+
+export function ticketScope(entry: TicketScope): TicketScope {
+  return entry.environmentId ? {environmentId: entry.environmentId, sessionVersion: entry.sessionVersion ?? "0"} : {};
+}
+
+export function matchesEntry(ticket: TicketScope & {aid?: unknown; appId?: string}, entry?: EntryBinding) {
+  if (ticket.environmentId !== undefined || ticket.sessionVersion !== undefined) {
+    return !!ticket.environmentId && ticket.environmentId === entry?.environmentId &&
+      ticket.sessionVersion === (entry?.sessionVersion ?? "0");
+  }
+  if (!entry?.environmentId && !entry?.initialEnvironmentId) return true;
+  return (entry.sessionVersion ?? "0") === "0" &&
+    acceptLegacySession(ticket.appId ?? str(ticket.aid), entry.environmentId ?? "", entry.initialEnvironmentId ?? "");
+}
+
+export type AppSessionClaims = TicketScope & {
+  sessionId?: string;
   sub: string;
   email: string;
   appId: string;
@@ -75,7 +92,7 @@ export type AppSessionClaims = {
   /** Epoch seconds. Exposed so the gateway can decide on sliding renewal. */
   expiresAt: number;
 };
-export type AuthCodeClaims = {
+export type AuthCodeClaims = TicketScope & {
   sub: string;
   email: string;
   appId: string;
@@ -90,7 +107,7 @@ export type AuthCodeClaims = {
  * The PKCE verifier never goes in the URL; the signed cookie is the only place
  * the callback can recover it.
  */
-export type LoginStateClaims = {
+export type LoginStateClaims = TicketScope & {
   appId: string;
   redirect: string;
   next: string;
@@ -184,7 +201,14 @@ export function mintAppSession(
   claims: Omit<AppSessionClaims, "expiresAt">,
   ttlSeconds = APP_TTL_SECONDS,
 ): Promise<{ token: string; expiresAt: number }> {
-  return mint(AUD_APP, { sub: claims.sub, email: claims.email, aid: claims.appId, ...(claims.wecom ? { wecom: claims.wecom } : {}) }, ttlSeconds);
+  return mint(AUD_APP, {
+    ...ticketScope(claims),
+    ...(claims.environmentId && { sid: claims.sessionId ?? randomUUID() }),
+    sub: claims.sub,
+    email: claims.email,
+    aid: claims.appId,
+    ...(claims.wecom ? { wecom: claims.wecom } : {}),
+  }, ttlSeconds);
 }
 
 /**
@@ -201,6 +225,7 @@ export function mintAuthCode(
     {
       sub: claims.sub,
       email: claims.email,
+      ...ticketScope(claims),
       aid: claims.appId,
       redirect: claims.redirect,
       jti: randomUUID(),
@@ -217,6 +242,7 @@ export function mintLoginState(
   return mint(
     AUD_LOGIN_STATE,
     {
+      ...ticketScope(claims),
       aid: claims.appId,
       redirect: claims.redirect,
       next: claims.next,
@@ -245,7 +271,7 @@ async function verify(token: string, audience: string): Promise<Record<string, u
       audience,
       algorithms: ["HS256"],
     });
-    return payload as Record<string, unknown>;
+    return typeof payload.exp === "number" ? payload as Record<string, unknown> : null;
   } catch {
     return null;
   }
@@ -306,8 +332,12 @@ export async function verifyAppSession(
   };
   if (!claims.sub || !claims.appId) return null;
   if (!expectedAppId || claims.appId !== expectedAppId) return null;
-  if (entry && (entry.environmentId !== undefined || entry.initialEnvironmentId !== undefined) &&
-      !acceptLegacySession(claims.appId, entry.environmentId ?? "", entry.initialEnvironmentId ?? "")) return null;
+  if (!matchesEntry(payload, entry)) return null;
+  if (entry?.environmentId) {
+    claims.sessionId = str(payload.sid) || createHash("sha256").update(token).digest("hex");
+    if (entry.sessionActive && !await entry.sessionActive(claims.sessionId)) return null;
+    Object.assign(claims, ticketScope(entry));
+  }
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
     if (!scope) return null;
@@ -337,7 +367,7 @@ function sweepSpentCodes(now = Date.now()): void {
  */
 export async function consumeAuthCode(
   token: string,
-  expected: { appId: string; redirect: string; orgId?: string | null },
+  expected: EntryBinding & { appId: string; redirect: string; orgId?: string | null },
   consumeWecomCode?: ConsumeWecomAppCode,
 ): Promise<AuthCodeClaims | null> {
   const payload = await verify(token, AUD_CODE);
@@ -352,7 +382,7 @@ export async function consumeAuthCode(
   };
   if (!claims.sub || !claims.appId || !claims.redirect || !claims.jti) return null;
   if (claims.appId !== expected.appId) return null;
-  if (claims.redirect !== expected.redirect) return null;
+  if (!matchesEntry(payload, expected) || claims.redirect !== expected.redirect) return null;
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
     if (!scope || !hasSessionEmail(payload, scope) || scope.orgId !== expected.orgId || !consumeWecomCode ||
@@ -372,6 +402,7 @@ export async function verifyLoginState(token: string): Promise<LoginStateClaims 
   const payload = await verify(token, AUD_LOGIN_STATE);
   if (!payload) return null;
   const claims: LoginStateClaims = {
+    ...ticketScope(payload),
     appId: str(payload.aid),
     redirect: str(payload.redirect),
     next: str(payload.next),

@@ -1,3 +1,4 @@
+import type { AppRuntimeRepository } from "../repository-contract.js";
 import { parseEnvironmentOverride } from "../app-permission.js";
 import { validEnvironmentBranch } from "../app-environments/create.js";
 import { isBindingRevision } from "../app-environments/access.js";
@@ -154,6 +155,15 @@ function environmentRequest(handler: (ctx: any) => Promise<any>) {
     }
     return handler({ ...ctx, json, repository: ctx.repository.withAppEnvironment(id) });
   };
+}
+
+function runtimePath(ctx: any) {
+  for (const key of ["appEnvironmentId", "environmentId"]) {
+    if (ctx.query?.has(key) || (ctx.json && Object.hasOwn(ctx.json, key))) {
+      throw new ApiError(400, "validation_failed", "Runtime scope is determined by the route and token");
+    }
+  }
+  return ctx.params.appEnvironmentId === undefined ? undefined : appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
 }
 
 export function registerApps(router, tickDeps: any = appTickDeps()) {
@@ -838,7 +848,8 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // service-role repository and authenticates NOTHING; the repository's
   // token check is the whole gate. Rate-limited per app, not per visitor —
   // there is no visitor.
-  router.post("/v1/apps/:appId/server-actions", { auth: "app-token" }, async (ctx) => {
+  const postRuntimeAction = async (ctx: any) => {
+    const target = runtimePath(ctx);
     const appId = decodeURIComponent(ctx.params.appId);
     const token = bearerOf(ctx.getHeader("authorization"));
     if (!token) throw new ApiError(401, "unauthorized", "app action token required");
@@ -849,7 +860,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new ApiError(400, "invalid_body", "a JSON object");
     }
-    const { outcome, action } = await ctx.repository.postAppServerAction(appId, token, body);
+    const { outcome, action } = await (ctx.repository as AppRuntimeRepository).postAppServerAction(appId, token, body, target);
     switch (outcome) {
       case "created":
       case "duplicate":
@@ -864,32 +875,40 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
         throw new ApiError(429, "daily_cap", "this app has taken all the actions it may today");
     }
     throw new ApiError(500, "internal_error", "unknown outcome");
-  });
+  };
+  router.post("/v1/apps/:appId/server-actions", { auth: "app-token" }, postRuntimeAction);
+  router.post("/v1/apps/:appId/environments/:appEnvironmentId/server-actions", { auth: "app-token" }, postRuntimeAction);
 
-  router.get("/v1/apps/:appId/server-actions/:actionId", { auth: "app-token" }, async (ctx) => {
+  const getRuntimeAction = async (ctx: any) => {
+    const target = runtimePath(ctx);
     const appId = decodeURIComponent(ctx.params.appId);
     const actionId = decodeURIComponent(ctx.params.actionId);
     const token = bearerOf(ctx.getHeader("authorization"));
     if (!token) throw new ApiError(401, "unauthorized", "app action token required");
     if (!UUID_RE.test(actionId)) throw new ApiError(404, "not_found", "no such action");
-    const out = await ctx.repository.getAppServerAction(appId, token, actionId);
+    const out = await (ctx.repository as AppRuntimeRepository).getAppServerAction(appId, token, actionId, target);
     if (!out) throw new ApiError(404, "not_found", "no such action");
     return { body: out };
-  });
+  };
+  router.get("/v1/apps/:appId/server-actions/:actionId", { auth: "app-token" }, getRuntimeAction);
+  router.get("/v1/apps/:appId/environments/:appEnvironmentId/server-actions/:actionId", { auth: "app-token" }, getRuntimeAction);
 
   // The deployed app asking for its own credentials. `auth: "app-token"` gets a
   // service-role repository and authenticates NOTHING - mintAppStorageCredentials
   // does the constant-time token compare, and a mismatch is indistinguishable
   // from an unknown app on purpose.
-  router.post("/v1/apps/:appId/storage/sts", { auth: "app-token" }, async (ctx) => {
+  const runtimeSts = async (ctx: any) => {
+    const target = runtimePath(ctx);
     const appId = decodeURIComponent(ctx.params.appId);
     const header = ctx.getHeader("authorization") ?? "";
     const token = /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim() ?? "";
     if (!token) throw new ApiError(401, "unauthorized", "app storage token required");
-    const out = await ctx.repository.mintAppStorageCredentials(appId, token);
+    const out = await (ctx.repository as AppRuntimeRepository).mintAppStorageCredentials(appId, token, target);
     if (!out) throw new ApiError(401, "unauthorized", "app storage token is not valid");
     return { body: out.credentials };
-  });
+  };
+  router.post("/v1/apps/:appId/storage/sts", { auth: "app-token" }, runtimeSts);
+  router.post("/v1/apps/:appId/environments/:appEnvironmentId/storage/sts", { auth: "app-token" }, runtimeSts);
 
 }
 

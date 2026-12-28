@@ -11920,11 +11920,61 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/server-actions:
+    post:
+      operationId: postAppEnvironmentServerAction
+      summary: The app's backend posts an action into its main session
+      description: Requires the serving environment’s own runtime token. No default lookup.
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RuntimeEnvironment"
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, clientId]
+              properties:
+                name: { type: string, pattern: "^[a-z][a-z0-9_.-]{0,63}$" }
+                data: {}
+                clientId: { type: string, pattern: "^[A-Za-z0-9_.:-]{1,128}$" }
+                subject:
+                  type: object
+                  properties:
+                    ref: { type: [string, "null"], maxLength: 200 }
+                    label: { type: [string, "null"], maxLength: 200 }
+      responses:
+        "202":
+          description: Stored (or the earlier action with this clientId).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string }
+                  status: { type: string }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/server-actions:
     post:
       operationId: postAppServerAction
       summary: The app's backend posts an action into its main session
       description: |
+        Compatibility route pinned to the original environment.
         docs/specs/2026-11-29-app-agent-session-design.md section 11. The
         caller is the deployed app, presenting `TEAMCLU_ACTION_TOKEN` from its
         function env; there is no platform visitor. `subject` is what the app
@@ -11974,10 +12024,49 @@ paths:
           $ref: "#/components/responses/Error"
         "429":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/server-actions/{actionId}:
+    get:
+      operationId: getAppEnvironmentServerAction
+      summary: One of the app's server actions, as its backend reads it
+      description: Requires the serving environment’s own runtime token. No default lookup.
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RuntimeEnvironment"
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "400": { $ref: "#/components/responses/Error" }
+        "200":
+          description: The action.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, status]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  status: { type: string, enum: [queued, delivered, done, failed, expired] }
+                  reply: { type: [string, "null"] }
+                  result: {}
+                  subjectRef: { type: [string, "null"] }
+                  createdAt: { type: string, format: date-time }
+                  finishedAt: { type: [string, "null"], format: date-time }
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/server-actions/{actionId}:
     get:
       operationId: getAppServerAction
       summary: One of the app's server actions, as its backend reads it
+      description: Compatibility route pinned to the original environment.
       tags: [Apps]
       security:
         - appActionToken: []
@@ -14414,11 +14503,37 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/storage/sts:
+    post:
+      operationId: mintAppEnvironmentStorageCredentials
+      summary: Temporary OSS credentials for the app itself
+      description: Requires the serving environment’s own runtime token. No default lookup.
+      tags: [Apps]
+      security:
+        - appStorageToken: []
+      parameters:
+        - $ref: "#/components/parameters/RuntimeEnvironment"
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "400": { $ref: "#/components/responses/Error" }
+        "200":
+          description: Credentials scoped to this app's prefix.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppStorageCredentials"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/storage/sts:
     post:
       operationId: mintAppStorageCredentials
       summary: Temporary OSS credentials for the app itself
       description: |
+        Compatibility route pinned to the original environment.
         A ROUTE WHOSE CALLER IS NOT A PERSON (with the two server-action
         routes, which use their own token). The deployed
         app presents the per-app token that finalize sealed and injected into
@@ -14469,12 +14584,17 @@ components:
       description: |
         The per-app action token (`TEAMCLU_ACTION_TOKEN`), NOT a user access
         token and not the storage token: each identifies a deployed app for one
-        purpose only. Regenerated on every deploy with no grace for the old one.
+        purpose only. A2 preserves the credential across deployments in one environment.
   headers:
     RequestId:
       schema:
         type: string
   parameters:
+    RuntimeEnvironment:
+      name: appEnvironmentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     AppEnvironmentId:
       name: appEnvironmentId
       in: query

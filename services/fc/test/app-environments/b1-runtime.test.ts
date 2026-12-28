@@ -182,7 +182,7 @@ test("secondary finalize injects only its identity, rejects reserved overrides b
 test("service finalizes the authorized projection with the claimed variables, credentials and FC receipt", async t => {
   const { appsRepo } = await import("../fixtures/apps-repository.js");
   const { preflightAppDeploy } = await import("../../src/lib/provisioning/app-deploy-preflight.js");
-  const config = { ...env, TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, APPS_CLOUD_API_URL: "https://example.invalid" };
+  const config = { ...env, AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test", TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, APPS_CLOUD_API_URL: "https://example.invalid" };
   for (const [k,v] of Object.entries(config)) {
     const saved = process.env[k];
     t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });
@@ -248,6 +248,8 @@ test("service finalizes the authorized projection with the claimed variables, cr
   const input = { declaration, deployToken: token, revision, gitCommitSha, image };
   await service.finalizeDeploy(appId, input);
   assert.equal(sent.deploymentEnvironmentId, environmentId);
+  assert.equal(sent.platformAuthEnv.APP_PUBLIC_URL, "https://" + code + ".apps.test");
+  assert.equal(sent.storageEnv.TEAMCLU_ACTION_URL, config.APPS_CLOUD_API_URL + "/v1/apps/" + appId + "/environments/" + environmentId + "/server-actions");
   assert.equal(sent.fcFunctionName, code);
   assert.equal(sent.userEnv.KEY, "private");
   assert.ok(rows.length && rows.every(r => r.app_environment_id === environmentId));

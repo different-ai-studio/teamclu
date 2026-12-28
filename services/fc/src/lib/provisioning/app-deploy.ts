@@ -644,6 +644,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   }
 
   const target = { appId: input.appId, slug: input.slug,
+    ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
     ...(input.environmentCode !== undefined ? { environmentCode: input.environmentCode } : {}),
     ...(input.functionNamingMode !== undefined ? { functionNamingMode: input.functionNamingMode } : {}),
@@ -871,8 +872,14 @@ export function readAppsCloudApiUrl(env: NodeJS.ProcessEnv = process.env): strin
   return (env.APPS_CLOUD_API_URL ?? "").trim().replace(/\/+$/, "");
 }
 
+function runtimeBase(input: {cloudApiUrl:string; appId:string; appEnvironmentId?:string}) {
+  const base = input.cloudApiUrl + "/v1/apps/" + input.appId;
+  return input.appEnvironmentId ? base + "/environments/" + input.appEnvironmentId : base;
+}
+
 /** The env an app needs to fetch and use its own STS credentials. */
 export function buildAppStorageEnv(input: {
+  appEnvironmentId?: string;
   appId: string;
   token: string;
   bucket: string;
@@ -884,7 +891,7 @@ export function buildAppStorageEnv(input: {
   return {
     TEAMCLU_APP_ID: input.appId,
     TEAMCLU_STORAGE_TOKEN: input.token,
-    TEAMCLU_STORAGE_STS_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/storage/sts`,
+    TEAMCLU_STORAGE_STS_URL: `${runtimeBase(input)}/storage/sts`,
     TEAMCLU_STORAGE_BUCKET: input.bucket,
     TEAMCLU_STORAGE_PREFIX: input.prefix,
     TEAMCLU_STORAGE_REGION: input.region,
@@ -899,6 +906,7 @@ export function buildAppStorageEnv(input: {
  * turning it on needs no redeploy.
  */
 export function buildAppActionEnv(input: {
+  appEnvironmentId?: string;
   appId: string;
   token: string;
   cloudApiUrl: string;
@@ -906,7 +914,7 @@ export function buildAppActionEnv(input: {
   return {
     TEAMCLU_APP_ID: input.appId,
     TEAMCLU_ACTION_TOKEN: input.token,
-    TEAMCLU_ACTION_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/server-actions`,
+    TEAMCLU_ACTION_URL: `${runtimeBase(input)}/server-actions`,
   };
 }
 

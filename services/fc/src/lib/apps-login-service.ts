@@ -1,8 +1,8 @@
-import { entryBinding, readEntryRows } from "./app-environments/entry.js";
+import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
 import { createHash, randomBytes } from "node:crypto";
 
 import { WECOM_APP_COMPLETE, WECOM_APP_FLOW_TTL_SECONDS, type WecomAppFlow, type WecomAppMode } from "./sso/wecom-app-flow.js";
-import { appOrigins } from "./apps-public-host.js";
+import { appOrigins, parseAppPublicHost } from "./apps-public-host.js";
 import { esc, mark, page, redirect, safeNext, statusIcon, type PageApp } from "./apps-auth-page.js";
 import {
   APP_AUTH_CALLBACK_PATH,
@@ -13,6 +13,8 @@ import {
   clearSessionCookie,
   isWecomPlaceholderEmail,
   mintLoginState,
+  ticketScope,
+  matchesEntry,
   mintAuthCode,
   mintSsoSession,
   readCookie,
@@ -51,13 +53,12 @@ import { resolveFeatures } from "./routes/config.js";
  * Every step is a plain `<form>` POST or a redirect.
  */
 
-export type LoginApp = {
+export type LoginApp = EntryBinding & {
   id: string;
   slug: string;
   appCode?: string | null;
   usesAppCodeDomain?: boolean;
   functionNamingMode?: string;
-  environmentCode?: string;
   /**
    * `apps.name`. Every page names the app so the visitor can tell what is
    * asking them to sign in; the slug stands in when it is blank.
@@ -97,7 +98,7 @@ export type LoginApp = {
   customDomainVerifiedAt?: string | null;
 };
 
-export type LookupLoginApp = (appId: string) => Promise<LoginApp | null>;
+export type LookupLoginApp = (appId: string, code?: string) => Promise<LoginApp | null>;
 
 /**
  * Columns the login service reads from `amux.apps`.
@@ -125,15 +126,25 @@ export function makeSupabaseLoginAppLookup(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getClient: () => any,
 ): LookupLoginApp {
-  return async (appId: string) => {
+  return async (appId: string, code?: string) => {
     if (!UUID_RE.test(appId)) return null;
     const client = getClient();
-    const { data, error } = await readEntryRows(client, LOGIN_APP_COLUMNS,
+    const { data: row, error } = await readEntryRows(client, LOGIN_APP_COLUMNS,
       q => q.eq("id", appId).maybeSingle());
     if (error) throw new Error(`login app lookup failed: ${error.message}`);
-    if (!data) return null;
+    if (!row) return null;
+    let requestedId: string | undefined;
+    if (code) {
+      const match = await client.from("app_environments").select("id")
+        .eq("app_id", appId).eq("code", code).maybeSingle();
+      if (match.error || !match.data?.id) return null;
+      requestedId = match.data.id;
+    }
+    const resolved = await servingEntry(client, row, requestedId);
+    if (!resolved || (code && resolved.binding.environmentCode !== code)) return null;
+    const {row: data, binding} = resolved;
     return {
-      ...entryBinding(data),
+      ...binding,
       ...(data.function_naming_mode ? { functionNamingMode: data.function_naming_mode } : {}),
       id: data.id,
       slug: data.slug,
@@ -292,7 +303,13 @@ async function loadContext(
   const appId = params.get("app")?.trim() ?? "";
   if (!appId) return { error: "缺少应用参数。", status: 400 };
 
-  const app = await deps.lookupApp(appId);
+  const redirect = params.get("r");
+  let code: string | undefined;
+  if (redirect) {
+    try { code = parseAppPublicHost(new URL(redirect).host, env)?.environmentCode; }
+    catch { return {error:"登录请求的返回地址与该应用不符。",status:400}; }
+  }
+  const app = await deps.lookupApp(appId, code);
   // Same answer for "no such app" and "this app has no login": the login
   // service is unauthenticated, and telling them apart would turn it into an
   // app-existence oracle for anyone who can guess ids.
@@ -923,11 +940,13 @@ async function contextFromLoginState(
   env: NodeJS.ProcessEnv,
 ): Promise<LoginContext | { error: string; status: number }> {
   if (!state) return { error: "登录状态已失效，请重新开始。", status: 400 };
-  return loadContext(
+  const ctx = await loadContext(
     new URLSearchParams({ app: state.appId, r: state.redirect, next: state.next }),
     deps,
     env,
   );
+  if (!("error" in ctx) && !matchesEntry(state, ctx.app)) return {error:"登录状态已失效，请重新开始。",status:400};
+  return ctx;
 }
 
 async function authRepository(deps: LoginServiceDeps): Promise<PhoneAuthRepository | null> {
@@ -1104,6 +1123,7 @@ async function handleOAuthStart(
   const verifier = pkceVerifier();
   const state = randomBytes(24).toString("base64url");
   const loginState = await mintLoginState({
+    ...ticketScope(ctx.app),
     appId: ctx.app.id,
     redirect: ctx.origin,
     next: ctx.next,
@@ -1183,6 +1203,7 @@ async function bounceWithCode(
   const { token } = await mintAuthCode({
     sub: user.sub,
     email: user.email,
+    ...ticketScope(ctx.app),
     appId: ctx.app.id,
     redirect: ctx.origin,
     wecom: user.wecom,

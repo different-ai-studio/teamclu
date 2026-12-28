@@ -882,6 +882,9 @@ test("only the machine routes are registered outside the user JWT", async () => 
     ["/v1/internal/app-cron/tick", "cron-tick"],
     // The deployed app fetching its own storage credentials.
     ["/v1/apps/:appId/storage/sts", "app-token"],
+    ["/v1/apps/:appId/environments/:appEnvironmentId/storage/sts", "app-token"],
+    ["/v1/apps/:appId/environments/:appEnvironmentId/server-actions", "app-token"],
+    ["/v1/apps/:appId/environments/:appEnvironmentId/server-actions/:actionId", "app-token"],
     // The deployed app posting and reading its server actions (spec 2026-11-29 §11).
     ["/v1/apps/:appId/server-actions", "app-token"],
     ["/v1/apps/:appId/server-actions/:actionId", "app-token"],

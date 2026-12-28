@@ -1,3 +1,4 @@
+import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
 import { immutableImageDigest } from "../../provisioning/apps-registry.js";
 import { resolveRuntimeTarget } from "../../app-environments/runtime.js";
 import { environmentPilotEnabled } from "../../app-environments/access.js";
@@ -173,7 +174,6 @@ import {
 import {
   APP_ACTION_TOKEN_KIND,
   APP_STORAGE_TOKEN_KIND,
-  authenticateRuntimeToken,
   deleteAppSecretSupabase,
   open as openAppSecret,
   putAppSecretSupabase,
@@ -624,6 +624,7 @@ export function makeAppsRepo(host: any) {
       await putAppSecretSupabase(admin, app.id, APP_STORAGE_TOKEN_KIND, token);
     }
     return buildAppStorageEnv({
+      appEnvironmentId: scoped ? resources?.environmentId : undefined,
       appId: app.id,
       token,
       bucket: appStorage.bucketFor(app),
@@ -638,9 +639,9 @@ export function makeAppsRepo(host: any) {
    * Action callbacks require a public URL. Only the legacy writer may
    * omit the token on a sealing failure (spec 2026-11-29 §11).
    */
-  async function buildActionEnvForFinalize(app, signal?: AbortSignal, scoped?: Record<string, string>) {
+  async function buildActionEnvForFinalize(app, signal?: AbortSignal, scoped?: Record<string, string>, appEnvironmentId?: string) {
     const cloudApiUrl = readAppsCloudApiUrl();
-    if (scoped) return cloudApiUrl ? buildAppActionEnv({ appId: app.id, token: scoped.TEAMCLU_ACTION_TOKEN, cloudApiUrl }) : undefined;
+    if (scoped) return cloudApiUrl ? buildAppActionEnv({ appId: app.id, appEnvironmentId, token: scoped.TEAMCLU_ACTION_TOKEN, cloudApiUrl }) : undefined;
     if (!cloudApiUrl || !readAppSecretsEncryptionKey()) return undefined;
     try {
       const token = randomBytes(32).toString("base64url");
@@ -827,6 +828,7 @@ export function makeAppsRepo(host: any) {
       ? await resolveRuntimeTarget(target, owner, deploymentId, admin, process.env, app)
       : await resourceTarget(target, deploymentId, admin, process.env, app);
     app.environment_code = resources.environmentCode;
+    if (resources.initial === false) app.origin_environment_id = resources.environmentId;
     return resources;
   }
 
@@ -2019,7 +2021,7 @@ export function makeAppsRepo(host: any) {
           // reaches the function at all, so an app that has never been redeployed
           // is still protected the moment auth_mode flips.
           let platformAuthEnv: Record<string, string> | undefined;
-          if ((existing.auth_mode ?? "none") === "platform") {
+          if (resources?.initial === false || (existing.auth_mode ?? "none") === "platform") {
             platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain,
               functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code });
           }
@@ -2062,7 +2064,7 @@ export function makeAppsRepo(host: any) {
           });
           const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources, credentials?.values);
           verificationSignal?.throwIfAborted();
-          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, credentials?.values);
+          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, credentials?.values, resources?.environmentId);
           verificationSignal?.throwIfAborted();
           let cronSigningKey = credentials?.values[APP_CRON_SIGNING_KEY_ENV];
           // Only the compatibility protocol permits optional unsigned Cron.
@@ -3029,9 +3031,9 @@ export function makeAppsRepo(host: any) {
      * whole gate, so it must stay boring: constant-time compare, one failure
      * shape, no token in any error or log.
      */
-    async mintAppStorageCredentials(appId: string, token: string) {
+    async mintAppStorageCredentials(appId: string, token: string, appEnvironmentId?: string) {
       const admin = await serviceRoleClient("mint app storage credentials");
-      const identity = await authenticateRuntimeToken(admin, appId, APP_STORAGE_TOKEN_KIND, token);
+      const identity = await runtimeIdentity(admin, appId, APP_STORAGE_TOKEN_KIND, token, appEnvironmentId);
       if (!identity) return null;
       const { data: app, error } = await admin
         .from("apps")
@@ -3040,6 +3042,23 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (error) throw error;
       if (!app) return null;
+      if (identity.multi) {
+        // Never reserve resources or update the shared usage cache here.
+        const resources = await resourceTarget({appId, mode:"active", environmentId:identity.environmentId!}, null, admin);
+        if (!resources.currentDeploymentId || !resources.bindings.some(b => b.purpose === "storage") ||
+            resources.infraProfile !== app.infra_profile) environmentUnavailable();
+        app.function_naming_mode = resources.functionNamingMode;
+        const ops = this.requireAppStorage(app);
+        if (ops.bucketFor(app) !== resources.fileBucket || !ops.verifyBucket) environmentUnavailable();
+        await ops.verifyBucket(resources, "storage");
+        const quota = app.storage_quota_bytes ?? ops.defaultQuotaBytes;
+        if (quota > 0 && isOverQuota((await ops.measure(resources.fileBucket, resources.filePrefix)).bytes, quota)) {
+          throw new ApiError(409, "app_storage_quota_exceeded", "this app is over its storage quota");
+        }
+        const fresh = await runtimeIdentity(admin, appId, APP_STORAGE_TOKEN_KIND, token, appEnvironmentId);
+        if (!fresh?.multi || fresh.environmentId !== resources.environmentId) return null;
+        return {credentials: await ops.assume(app, undefined, resources)};
+      }
       // Runtime tokens authenticate only their app. Never follow a caller's
       // environment parameter or either mutable default.
       const summary = (await environmentSummaries([app.id], admin)).get(app.id);

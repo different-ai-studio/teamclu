@@ -26,6 +26,11 @@ function fixture(mode = "environment_code") {
   const state = { apps: [row], app_environments: [initial, { ...initial, id: otherId, code: "e-0123456789ac" }],
     app_environment_migrations: [mapping] };
   const db = appsSupabase({ sharedState: state });
+  const rpc = db.rpc.bind(db);
+  db.rpc = async (name, args) => name !== "runtime_entry" ? rpc(name, args) : {
+    data: { ...row, initial_environment_id: initialId, app_environment_id: initial.id,
+      session_version:"0", multi:false, code:initial.code }, error:null,
+  };
   return { db, row, initial, mapping };
 }
 
@@ -39,7 +44,7 @@ test("a1_entry preserves migrated aliases, current policy and verified custom do
   const { db, row, mapping } = fixture("app_code");
   const lookup = makeSupabaseVanityLookup(() => db, env);
   for (const host of ["a-0123456789ab.apps.test", "demo-188fea38.apps.test", "demo.example.org"]) {
-    assert.deepEqual(await resolveEntry(host, lookup, env), { appId, environmentId: initialId, origin: "https://" + host });
+    assert.deepEqual(await resolveEntry(host, lookup, env), { appId, appEnvironmentId: initialId, environmentId: initialId, origin: "https://" + host });
     assert.equal((await lookup(host))?.authMode, "platform");
   }
   assert.equal(await lookup("e-0123456789ab.apps.test"), null);
@@ -52,7 +57,7 @@ test("a1_entry preserves migrated aliases, current policy and verified custom do
 test("a1_entry environment code, login and Traefik agree; unknown, stale and non-initial hosts fail closed", async () => {
   const { db, initial } = fixture();
   const lookup = makeSupabaseVanityLookup(() => db, env);
-  assert.deepEqual(await resolveEntry("E-0123456789AB.apps.test:443", lookup, env), { appId, environmentId: initialId, origin });
+  assert.deepEqual(await resolveEntry("E-0123456789AB.apps.test:443", lookup, env), { appId, appEnvironmentId: initialId, environmentId: initialId, origin });
   for (const host of ["e-0123456789ac.apps.test", "e-0123456789ad.apps.test", "demo-188fea38.apps.test", "a-0123456789ab.apps.test"]) {
     assert.equal(await lookup(host), null);
   }
@@ -109,10 +114,10 @@ test("a1_entry a miss before creation cannot mask an environment host; updated p
 });
 
 test("a1_entry a common legacy slug resolves past the first fifty owners and duplicate prefixes stay closed", async () => {
-  const { row } = fixture("legacy");
+  const { row, db: source } = fixture("legacy");
   const rows = Array.from({ length: 60 }, (_, i) => ({ ...row, id: "00000000-0000-4000-8000-" + String(i).padStart(12, "0") }));
   rows.push(row);
-  const db = { from() {
+  const db = { rpc: source.rpc, from() {
     let hits = rows;
     const q = {
       select() { return q; },
@@ -148,7 +153,7 @@ test("a1_entry a PostgREST relationship error only falls back on a proven pre-ex
   } };
   const lookup = makeSupabaseVanityLookup(() => db, env);
   assert.deepEqual(await resolveEntry("demo-188fea38.apps.test", lookup, env),
-    { appId, environmentId: null, origin: "https://demo-188fea38.apps.test" });
+    { appId, appEnvironmentId: null, environmentId: null, origin: "https://demo-188fea38.apps.test" });
   expanded = true;
   await assert.rejects(lookup("demo-188fea38.apps.test"), /missing relationship/);
 });

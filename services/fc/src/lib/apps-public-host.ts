@@ -153,6 +153,8 @@ export function appOrigins(
     usesAppCodeDomain?: boolean;
     functionNamingMode?: string;
     environmentCode?: string | null;
+    environmentId?: string;
+    initialEnvironmentId?: string;
     customDomain?: string | null;
     customDomainVerifiedAt?: string | null;
   },
@@ -166,7 +168,7 @@ export function appOrigins(
   // An unverified domain is stored but not served, so it is not an origin the
   // login service may return a visitor to either — the same gate that keeps a
   // certificate from being issued for it.
-  if (app.customDomain && app.customDomainVerifiedAt) {
+  if ((!app.environmentId || app.environmentId === app.initialEnvironmentId) && app.customDomain && app.customDomainVerifiedAt) {
     out.push(`https://${app.customDomain.toLowerCase()}`);
   }
   return out;

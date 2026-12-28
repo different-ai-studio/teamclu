@@ -133,6 +133,7 @@ export async function handleActionGateway(
     });
   }
 
+  if (app.multi) return problem(503, "app_environment_unavailable", "Scoped actions unavailable");
   if (!deps.actions) return problem(404, "not_found", "this deployment does not take app actions");
   if (!sameAppRequest(req, app, env)) {
     return problem(403, "cross_origin", "actions are accepted only from this app's own pages");

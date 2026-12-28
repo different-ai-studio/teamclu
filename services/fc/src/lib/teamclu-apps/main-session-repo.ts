@@ -10,10 +10,8 @@
  * service role.
  */
 import { ApiError } from "../http-utils.js";
-import {
-  APP_ACTION_TOKEN_KIND,
-  authenticateRuntimeToken,
-} from "../provisioning/app-secrets.js";
+import { runtimeIdentity } from "../app-environments/runtime-auth.js";
+import { APP_ACTION_TOKEN_KIND } from "../provisioning/app-secrets.js";
 import { appIso } from "../supabase-repo/shared.js";
 
 const ACTION_STATUSES = ["queued", "delivered", "done", "failed", "expired"] as const;
@@ -118,10 +116,13 @@ export function makeAppMainSessionRepo(host: {
    * failure shape for a wrong token and an unknown app, and no token in any
    * error or log.
    */
-  async function assertActionToken(appId: string, token: string): Promise<void> {
-    if (!await authenticateRuntimeToken(supabase, appId, APP_ACTION_TOKEN_KIND, token)) {
+  async function assertActionToken(appId: string, token: string, appEnvironmentId?: string): Promise<void> {
+    const identity = await runtimeIdentity(supabase, appId, APP_ACTION_TOKEN_KIND, token, appEnvironmentId);
+    if (!identity) {
       throw new ApiError(401, "unauthorized", "app action token is not valid");
     }
+    // Never dispatch or read a scoped action through an app-wide session.
+    if (identity.multi) throw new ApiError(503, "app_environment_unavailable", "Scoped actions unavailable");
   }
 
   return {
@@ -173,8 +174,9 @@ export function makeAppMainSessionRepo(host: {
       appId: string,
       token: string,
       input: { name?: unknown; data?: unknown; clientId?: unknown; subject?: unknown },
+      appEnvironmentId?: string,
     ): Promise<{ outcome: ServerPostOutcome; action: { id: string; status: string } | null }> {
-      await assertActionToken(appId, token);
+      await assertActionToken(appId, token, appEnvironmentId);
       const name = typeof input.name === "string" ? input.name : "";
       if (!SERVER_ACTION_NAME_RE.test(name)) {
         throw new ApiError(400, "invalid_name", "name must match ^[a-z][a-z0-9_.-]{0,63}$");
@@ -219,8 +221,8 @@ export function makeAppMainSessionRepo(host: {
       return { outcome, action: a ? { id: String(a.id), status: String(a.status) } : null };
     },
 
-    async getAppServerAction(appId: string, token: string, actionId: string) {
-      await assertActionToken(appId, token);
+    async getAppServerAction(appId: string, token: string, actionId: string, appEnvironmentId?: string) {
+      await assertActionToken(appId, token, appEnvironmentId);
       const { data, error } = await supabase.rpc("get_app_server_action", {
         p_app_id: appId,
         p_action_id: actionId,

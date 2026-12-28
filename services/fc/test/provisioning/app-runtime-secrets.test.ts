@@ -12,6 +12,7 @@ import { resolveRuntimeSecrets } from "../../src/lib/provisioning/app-runtime-se
 
 process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
+const initialEntry = {data:{id:"a", initial_environment_id:"e", app_environment_id:"e", session_version:"0", multi:false}, error:null};
 function fixture() {
   const state = {
     app_secret_mode: [{ singleton: true, enabled: true }],
@@ -67,6 +68,7 @@ test("A1 Action submit and query authenticate only the initial environment, incl
   const { ctx, rows } = fixture();
   const calls: string[] = [];
   ctx.admin.rpc = async (name) => {
+    if (name === "runtime_entry") return initialEntry;
     calls.push(name);
     return { data: { outcome: "created", action: { id: "1", status: "queued" } }, error: null };
   };
@@ -103,7 +105,8 @@ test("A2 Action never authenticates an inactive environment or an unknown App", 
   const { ctx, state } = fixture();
   const { values } = await resolveRuntimeSecrets(ctx);
   let calls = 0;
-  ctx.admin.rpc = async () => {
+  ctx.admin.rpc = async (name) => {
+    if (name === "runtime_entry") return initialEntry;
     calls++;
     return { data: { outcome: "created" }, error: null };
   };

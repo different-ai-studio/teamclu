@@ -1,9 +1,14 @@
+import { runtimeEntry } from "./runtime-auth.js";
 import { appOrigins } from "../apps-public-host.js";
 import type { LookupVanityApp } from "../apps-vanity.js";
 import { environmentCode } from "./create.js";
 import { environmentUnavailable } from "./resolve.js";
 
 export type EntryBinding = {
+  sessionVersion?: string;
+  sessionActive?: (sessionId: string, logout?: boolean) => Promise<boolean>;
+  authorizeEntry?: (userId: string) => Promise<boolean>;
+  multi?: boolean;
   environmentId?: string;
   initialEnvironmentId?: string;
   environmentCode?: string;
@@ -58,5 +63,44 @@ export async function resolveEntry(host: string, lookup: LookupVanityApp = defau
   if (!app) return null;
   const name = host.split(":")[0].trim().toLowerCase();
   const origin = appOrigins(app, env).find(url => new URL(url).hostname === name);
-  return origin ? { appId: app.id, environmentId: app.environmentId ?? null, origin } : null;
+  return origin ? { appId: app.id, appEnvironmentId: app.environmentId ?? null, environmentId: app.environmentId ?? null, origin } : null;
+}
+
+/** Pin a resolved host to a fresh serving snapshot. The lookup above only
+ * discovers candidates. Recheck host ownership against this returned row. */
+export async function servingEntry(db: any, row: any, requestedId?: string) {
+  if (!row.multi_environment_enabled_at && row.app_environment_migrations?.phase !== "active") {
+    const binding = entryBinding(row);
+    return requestedId && binding.environmentId !== requestedId ? null : { row, binding };
+  }
+  if (!row.multi_environment_enabled_at) {
+    const initial = entryBinding(row);
+    if (requestedId && requestedId !== initial.environmentId) return null;
+  }
+  const snapshot = await runtimeEntry(db, row.id, requestedId);
+  if (!snapshot) return null;
+  const environmentId = snapshot.app_environment_id;
+  const restricted = environmentId !== snapshot.initial_environment_id;
+  const binding: EntryBinding = {
+    environmentId, initialEnvironmentId: snapshot.initial_environment_id,
+    environmentCode: environmentCode(snapshot.code), sessionVersion: snapshot.session_version,
+    multi: snapshot.multi,
+    async sessionActive(sessionId, logout = false) {
+      const {data, error} = await db.rpc("entry_session_active", {
+        p_environment: environmentId, p_session: sessionId, p_logout: logout,
+      });
+      if (error) environmentUnavailable();
+      return data === true;
+    },
+    ...(restricted && { async authorizeEntry(userId: string) {
+      const current = await runtimeEntry(db, row.id, environmentId, userId);
+      return current?.session_version === snapshot.session_version;
+    }}),
+  };
+  // A test site always requires membership, including otherwise public paths.
+  // Retain the original path rules for the second, site-level check.
+  if (restricted && snapshot.auth_mode !== "platform") {
+    Object.assign(snapshot, {auth_mode:"platform", auth_scope:"all", auth_rules:[], auth_audience:"any"});
+  }
+  return {row: {...row, ...snapshot}, binding};
 }
