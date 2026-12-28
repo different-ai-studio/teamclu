@@ -234,6 +234,13 @@ function inspect({ items, review }) {
       same(env(peer)[token], ce[token]),
   );
 
+  // Kubelet expands $(VAR) in these fields. Also block direct shell references
+  // and explicit lookups such as printenv, without evaluating shell syntax.
+  const tokenName = new RegExp(`\\b${token}\\b`);
+  for (const c of [cloud, peer]) {
+    const fields = [...c.env.map((e) => e.value), ...(c.command ?? []), ...(c.args ?? [])];
+    check(!fields.some((value) => tokenName.test(value)));
+  }
   const allowed = new Set([cloud, peer].map((c) => named(c.env, token).valueFrom.secretKeyRef));
   for (const x of items) {
     if (x.metadata.namespace === ns) checkEvidenceRefs(x, ref.name, allowed);

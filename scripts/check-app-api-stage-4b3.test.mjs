@@ -175,6 +175,33 @@ test('keeps namespace-local writer constraints separate from unrelated resources
   const result = run(input);
   assert.equal(result.status, 0, result.stderr);
 });
+test('allows unrelated variable expansions in the reviewed containers', () => {
+  const { input, cloud, sidecar } = fixture();
+  cloud.env.push({ name: 'ALIAS', value: `$(${token}_TTL)` });
+  sidecar.command = ['server'];
+  sidecar.args = ['--port=$(PORT)'];
+  const result = run(input);
+  assert.equal(result.status, 0, result.stderr);
+});
+test('blocks a direct shell reference to the evidence token', () => {
+  const { input, sidecar } = fixture();
+  sidecar.command = ['sh', '-c', `echo "$${token}"`];
+  assert.equal(run(input).status, 1);
+});
+for (const name of ['cloud', 'sidecar']) {
+  for (const field of ['env', 'command', 'args']) {
+    test(`blocks evidence token expansion in ${name} ${field}`, () => {
+      const f = fixture();
+      const value = `$(${token})`;
+      if (field === 'env') f[name].env.push({ name: 'ALIAS', value });
+      else f[name][field] = ['other', `--sensitive=${value}`];
+      const result = run(f.input);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /BLOCKED.*loopback evidence peer/);
+      assert.doesNotMatch(result.stderr, /sensitive/);
+    });
+  }
+}
 for (const [label, mutate] of [
   [
     'KEDA writer scaler',
