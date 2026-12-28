@@ -1330,8 +1330,24 @@ export interface AppRuntimeRepository {
   getAppServerAction(appId: string, token: string, actionId: string, appEnvironmentId?: string): Promise<unknown>;
 }
 
+export type RecycleRequest = {
+  appId: string;
+  appEnvironmentId: string | null;
+  action: "delete" | "restore" | "purge";
+  confirmation?: { operationId: string; revision: string };
+};
+
+export type RecycleReceipt = {
+  operationId: string;
+  revision: string;
+  lifecycle: "active" | "recycled" | "purging";
+  deletedAt: string | null;
+  purgeAfter: string | null;
+};
+
 /** One request's selection. Do not mutate a shared repository or gateway scope. */
 export interface AppEnvironmentRepository {
+  recycleApp(request: RecycleRequest): Promise<RecycleReceipt>;
   /** Validates management reads before the caller-scoped Action query. */
   actionScope(appId: string, level: "read" | "write" | "admin"): Promise<string | null>;
   withAppEnvironment(appEnvironmentId: string): this;

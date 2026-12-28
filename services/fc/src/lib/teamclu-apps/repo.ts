@@ -130,11 +130,11 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     const admin = await serviceRoleClient("read app for agent git credential");
     const { data, error } = await admin
       .from("apps")
-      .select("id")
+      .select("id, recycle_batch_id")
       .eq("id", appId)
       .maybeSingle();
     if (error) throw error;
-    if (!data) return null;
+    if (!data || data.recycle_batch_id) return null;
     const teamId = await appTeamId(admin, appId);
     return teamId ? { app: await withForgeRepo(admin, data), teamId } : null;
   }

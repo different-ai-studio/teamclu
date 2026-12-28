@@ -10354,6 +10354,11 @@ paths:
       operationId: deleteApp
       summary: Delete an app (admin required)
       description: |
+        For sticky multi-environment pilots, omit appEnvironmentId. This recycles all
+        remaining active environments together for 720 hours, preserves earlier
+        batches and freezes repository access. Retry DELETE for a refreshed receipt.
+        The following behavior applies to legacy single-environment apps.
+
         Requires `admin` permission (the creator is treated as admin). A deployed app
         must be manually uninstalled successfully first; otherwise returns 409
         `app_uninstall_required`. Never-deployed apps can be deleted directly.
@@ -10369,14 +10374,17 @@ paths:
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":
-          description: App deleted.
+          description: App deleted or pilot batch recycled.
           content:
             application/json:
               schema:
-                type: object
-                required: [ok]
-                properties:
-                  ok: { type: boolean, enum: [true] }
+                oneOf:
+                  - $ref: "#/components/schemas/AppRecycleReceipt"
+                  - type: object
+                    required: [ok]
+                    properties:
+                      ok: { type: boolean, enum: [true] }
+        "400": { description: Invalid target. }
         "403":
           $ref: "#/components/responses/Error"
           description: >-
@@ -13464,6 +13472,122 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+    delete:
+      operationId: recycleAppEnvironment
+      tags: [Apps]
+      summary: Recycle an offline environment for 720 hours.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/restore:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: restoreAppEnvironment
+      tags: [Apps]
+      summary: Restore only the unexpired batch without deploying.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/purge:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: purgeAppEnvironment
+      tags: [Apps]
+      summary: Confirm early permanent cleanup of the exact unexpired batch.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, revision]
+              properties:
+                operationId: { type: string, format: uuid }
+                revision: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/restore:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    post:
+      operationId: restoreApp
+      tags: [Apps]
+      summary: Restore only the unexpired batch without deploying.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/purge:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    post:
+      operationId: purgeApp
+      tags: [Apps]
+      summary: Confirm early permanent cleanup of the exact unexpired batch.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, revision]
+              properties:
+                operationId: { type: string, format: uuid }
+                revision: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
   /v1/apps/{appId}/environment-defaults:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -14817,6 +14941,15 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    AppRecycleReceipt:
+      type: object
+      required: [operationId, revision, lifecycle, deletedAt, purgeAfter]
+      properties:
+        operationId: { type: string, format: uuid }
+        revision: { type: string, pattern: "^[a-f0-9]{64}$" }
+        lifecycle: { type: string, enum: [active, recycled, purging] }
+        deletedAt: { type: [string, "null"], format: date-time }
+        purgeAfter: { type: [string, "null"], format: date-time }
     AppEnvironmentRecord:
       type: object
       required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]

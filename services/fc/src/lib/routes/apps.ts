@@ -1,7 +1,7 @@
 import type { AppRuntimeRepository } from "../repository-contract.js";
 import { parseEnvironmentOverride } from "../app-permission.js";
 import { validEnvironmentBranch } from "../app-environments/create.js";
-import { isBindingRevision } from "../app-environments/access.js";
+import { environmentPilotEnabled, isBindingRevision } from "../app-environments/access.js";
 import { cleanupStagedAppArchives } from "../app-platform/deps.js";
 import { validateAppCopyInput } from "../app-copy/service.js";
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
@@ -259,10 +259,36 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
 
   router.delete("/v1/apps/:appId", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
+    if (environmentPilotEnabled(appId.toLowerCase()) && (ctx.query?.has?.("environmentId") || (ctx.json && Object.keys(ctx.json).length))) {
+      throw new ApiError(400, "validation_failed", "Unexpected application deletion target");
+    }
     const ok = await ctx.repository.deleteApp(appId);
     if (!ok) throw new ApiError(404, "not_found", "app not found");
-    return { body: { ok: true } };
+    return { body: ok === true ? { ok: true } : ok };
   }));
+
+  function recycle(action: "delete" | "restore" | "purge") {
+    return async (ctx: any) => {
+      const body = ctx.json ?? {};
+      if (ctx.query.has("appEnvironmentId") || ctx.query.has("environmentId")
+          || typeof body !== "object" || Array.isArray(body)
+          || (action === "purge" ? Object.keys(body).length !== 2 || typeof body.revision !== "string"
+            || !/^[a-f0-9]{64}$/.test(body.revision) : Object.keys(body).length !== 0)) {
+        throw new ApiError(400, "validation_failed", "Use only path IDs and the exact batch confirmation");
+      }
+      return { body: await ctx.repository.recycleApp({
+        appId: appUuid(ctx.params.appId, "appId"),
+        appEnvironmentId: ctx.params.appEnvironmentId ? appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") : null,
+        action, confirmation: action === "purge"
+          ? { operationId: appUuid(body.operationId, "operationId"), revision: body.revision } : undefined,
+      }) };
+    };
+  }
+  router.delete("/v1/apps/:appId/environments/:appEnvironmentId", recycle("delete"));
+  for (const prefix of ["/v1/apps/:appId", "/v1/apps/:appId/environments/:appEnvironmentId"]) {
+    router.post(prefix + "/restore", recycle("restore"));
+    router.post(prefix + "/purge", recycle("purge"));
+  }
 
   router.post("/v1/apps/:appId/undeploy", environmentRequest(async (ctx) => {
     const out = await ctx.repository.undeployApp(decodeURIComponent(ctx.params.appId));

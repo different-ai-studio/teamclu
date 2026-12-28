@@ -1,3 +1,4 @@
+import { recycleBatch } from "../../app-environments/recycle.js";
 import { activateEnvironmentLogin } from "../../app-environments/uninstall.js";
 import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../../app-environments/service-scope.js";
 import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
@@ -3605,7 +3606,19 @@ export function makeAppsRepo(host: any) {
       return { app: await this.getApp(appId), operation: operationView(operation) };
     },
 
+    async recycleApp(request: import("../../repository-contract.js").RecycleRequest) {
+      const receipt = await recycleBatch(host, request);
+      if (!receipt) environmentUnavailable();
+      return receipt;
+    },
+
     async deleteApp(appId: string) {
+      if (environmentPilotEnabled(appId.toLowerCase())) {
+        const receipt = await recycleBatch(host, {
+          appId: appId.toLowerCase(), appEnvironmentId: null, action: "delete",
+        }, this.appEnvironmentId);
+        if (receipt) return receipt;
+      }
       const { data: found, error: selErr } = await supabase
         .from("apps")
         .select(
