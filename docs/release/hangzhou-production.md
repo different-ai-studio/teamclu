@@ -49,6 +49,59 @@ Include these sections in the release plan and carry them into the source PR.
    verification. Recheck the plan if the selected source or production
    prerequisites change before merge.
 
+## Hotfix
+
+Use a hotfix when a production incident needs a code fix before the next
+scheduled release. If a known-good release can restore service safely, use
+the rollback procedure below. If the impact can wait, include the fix in the
+next verified [dev promotion](#plan-a-dev-promotion).
+
+### Plan and release a hotfix
+
+1. Assign one release owner for the affected component and coordinate with any
+   production rollout already in progress. Record the incident, affected
+   components, running source SHA and image digest, and the known-good digest
+   and configuration. Agree on rollout and rollback criteria before merging.
+2. Branch from the latest `main` and prepare a minimal PR back to `main`.
+   Compare the candidate with the running version, including any commits on
+   `main` that have yet to deploy. If the candidate includes unapproved
+   changes, revise the release plan before proceeding. Use the incident
+   reproduction or a focused regression test to verify the fix. Record the
+   target environment, deployment dependencies and smoke checks in the PR.
+   Check which workflows the merge triggers and confirm that their deployment
+   targets match the approved scope before merging.
+3. Merge the reviewed PR after CI passes. Use the image artifact for the exact
+   merge SHA and deploy the reviewed digest through GitOps. If the fix needs
+   a database migration, follow [database planning](#plan-the-database-release)
+   and complete [preflight, apply, and ledger verification](#merge-the-database-release-and-verify-the-ledger)
+   before rolling out code that depends on the migration. For Cloud API, use
+   the [existing rollout steps](#release-cloud-api).
+4. Verify Argo CD is `Synced` and `Healthy` at the reviewed revision or an
+   equivalent descendant. Check that the Ready Pods run the expected digest,
+   rerun the incident smoke check, and record the results and release links.
+
+### Roll back a hotfix
+
+If the rollout fails, the original fault persists, or the agreed smoke checks
+fail, pause further rollout. Recheck the live Argo revision and operation
+state, running digest, and database ledger if a migration was involved. Once
+the previous operation is terminal, restore the known-good digest and any
+required matching configuration through a reviewed GitOps PR if they are
+compatible with the current schema. Verify Argo, the running digest and the
+same smoke checks after rollback. If the old version cannot run on the current
+schema, coordinate a forward fix or a separately approved restore with the
+DBA and platform owner. Follow the [migration recovery procedure](#retry-and-rollback)
+for a failed or uncertain migration.
+
+### Sync the hotfix back to dev
+
+After production verification, open a `main` → `dev` PR linked to the hotfix
+and merge it with a merge commit after the dev checks pass. Resolve conflicts
+so that `dev` retains the fix and its existing changes. If production required
+a source revert or follow-up fix, reconcile that outcome in the sync PR.
+Verify the resulting `dev` revision and confirm the next promotion candidate
+still contains the intended fix.
+
 ## Release from GitHub
 
 1. Merge the reviewed source PR in [TeamClu](https://github.com/different-ai-studio/teamclu)

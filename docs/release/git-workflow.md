@@ -11,7 +11,7 @@ to plan and execute a Hangzhou production promotion.
 | --- | --- | --- | --- |
 | Day-to-day work | Latest upstream `dev` | `dev` | Squash merge |
 | Production promotion | Reviewed, tested `dev` SHA | `main` | Merge commit |
-| Production hotfix or standalone release bump | Latest `main` | `main` | Use the reviewed PR's merge method |
+| [Production hotfix](hangzhou-production.md#hotfix) or standalone release bump | Latest `main` | `main` | Use the reviewed PR's merge method |
 | Sync a production-only change back | `main` | `dev` | Merge commit |
 
 Use a task branch for each change. Pushes and force-pushes directly to `dev`
