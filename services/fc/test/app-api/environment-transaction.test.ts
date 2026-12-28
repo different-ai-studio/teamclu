@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveApiGrantInTransaction } from '../../src/lib/app-api/environment-transaction.js';
+import { prepareApiGrantInTransaction, resolveApiGrantInTransaction } from '../../src/lib/app-api/environment-transaction.js';
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const input = {
@@ -148,4 +148,72 @@ test('legacy inputs cannot omit either application environment', async () => {
   for (const key of ['callerAppEnvironmentId', 'targetAppEnvironmentId']) {
     await assert.rejects(resolveApiGrantInTransaction(tx, { ...input, [key]: undefined }), { statusCode: 422 });
   }
+});
+
+function preparation() {
+  const { tx, scope, target } = fixture();
+  const placement = {
+    caller: { appId: id(2), appEnvironmentId: id(12), gatewayEnvironmentIds: [id(6), id(5)] },
+    target: { appId: id(1), appEnvironmentId: id(11), gatewayEnvironmentIds: [id(5)] },
+  };
+  const endpoints = [id(8), id(2), id(12), id(1), id(11), id(3), 'GET', '/internal/api/v1/orders'];
+  const bootstrap = { ...scope };
+  const result = { edge_id: id(30) };
+  const steps: string[] = [];
+  const connection = {
+    ...tx,
+    async query(sql: string, values: unknown[]) {
+      if (sql.includes('app_api_bootstrap_environment_edge')) {
+        steps.push('bootstrap');
+        assert.deepEqual(values, [...endpoints, [id(6), id(5)], [id(5)]]);
+        return { rows: [{ scope: bootstrap }] };
+      }
+      if (sql.includes('app_api_prepare_environment_edge')) {
+        steps.push('prepare');
+        assert.deepEqual([...values.slice(0, 8), JSON.parse(String(values[8])), values[9]], [...endpoints, scope, id(30)]);
+        return { rows: [result] };
+      }
+      if (sql.includes('app_api_resolve_environment_edge')) steps.push('resolve');
+      return tx.query(sql, values);
+    },
+  };
+  return { connection, placement, scope, target, bootstrap, result, steps };
+}
+
+test('service prepares only after bootstrap and locked recheck using full trusted placement', async () => {
+  const { connection, placement, scope, steps } = preparation();
+  const spoofed = { ...input, gatewayEnvironmentId: id(6), placement: {}, callerGateways: [id(6)] };
+  assert.equal(await prepareApiGrantInTransaction(connection, spoofed, placement, id(30), scope), id(30));
+  assert.deepEqual(steps, ['bootstrap', 'resolve', 'prepare']);
+});
+
+test('rejects placement scoped to a sibling before any initialization', async () => {
+  const { connection, placement, steps } = preparation();
+  placement.caller.appEnvironmentId = id(99);
+  await assert.rejects(prepareApiGrantInTransaction(connection, input, placement, id(30)), { statusCode: 409 });
+  assert.deepEqual(steps, []);
+});
+
+test('stale confirmation, changed bootstrap and lost admin never reach prepare', async () => {
+  for (const reason of ['confirmation', 'bootstrap', 'admin']) {
+    const { connection, placement, scope, steps, bootstrap, target } = preparation();
+    if (reason === 'bootstrap') bootstrap.bindingVersion++;
+    if (reason === 'admin') target.effectiveRole = 'none';
+    const expected = reason === 'confirmation' ? { ...scope, routeId: id(90) } : undefined;
+    await assert.rejects(prepareApiGrantInTransaction(connection, input, placement, id(30), expected),
+      { statusCode: reason === 'admin' ? 403 : 409 });
+    assert.ok(!steps.includes('prepare'));
+  }
+});
+
+test('propagates SQL errors and mismatched returned IDs so the transaction owner rolls back', async () => {
+  const { connection, placement, result } = preparation();
+  result.edge_id = id(90);
+  await assert.rejects(prepareApiGrantInTransaction(connection, input, placement, id(30)), { statusCode: 409 });
+  const failure = new Error('edge_conflict');
+  const failing = { ...connection, async query(sql: string, values: unknown[]) {
+    if (sql.includes('app_api_prepare_environment_edge')) throw failure;
+    return connection.query(sql, values);
+  } };
+  await assert.rejects(prepareApiGrantInTransaction(failing, input, placement, id(30)), failure);
 });

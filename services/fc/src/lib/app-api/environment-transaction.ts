@@ -82,3 +82,41 @@ export async function resolveApiGrantInTransaction(
   }
   return context;
 }
+
+type Placement = Pick<EnvironmentSnapshot, 'appId' | 'appEnvironmentId' | 'gatewayEnvironmentIds'>;
+
+function candidates(placement: Placement, appId: string, environmentId: string) {
+  if (placement.appId !== appId || placement.appEnvironmentId !== environmentId) throw conflict();
+  return placement.gatewayEnvironmentIds.map(stageOneUuid);
+}
+
+/**
+ * Service only. Supply both complete sets from trusted platform placement, separately
+ * from request data. The owner of tx must roll back on every rejection, including
+ * confirmation mismatches after bootstrap has initialized previously absent policy.
+ */
+export async function prepareApiGrantInTransaction(
+  tx: SnapshotTransaction & { readonly teamId: string }, input: ApiEdgeInput,
+  placement: { caller: Placement; target: Placement }, requestId: string, expected?: ApiGrantContext,
+): Promise<string> {
+  const request = { ...input };
+  const { callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId, operationId, method, path } = request;
+  const args = [
+    stageOneUuid(tx.actorId), stageOneUuid(callerAppId), stageOneUuid(callerAppEnvironmentId),
+    stageOneUuid(targetAppId), stageOneUuid(targetAppEnvironmentId), stageOneUuid(operationId), method, path,
+  ];
+  const edgeId = stageOneUuid(requestId);
+  const bootstrap = await tx.query(
+    'select amux.app_api_bootstrap_environment_edge($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid[],$10::uuid[]) as scope',
+    [...args, candidates(placement.caller, callerAppId, callerAppEnvironmentId),
+      candidates(placement.target, targetAppId, targetAppEnvironmentId)],
+  );
+  const context = await resolveApiGrantInTransaction(tx, request, expected);
+  if (bootstrap.rows.length !== 1 || !isDeepStrictEqual(bootstrap.rows[0].scope, context)) throw conflict();
+  const { rows } = await tx.query(
+    'select amux.app_api_prepare_environment_edge($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::uuid) as edge_id',
+    [...args, JSON.stringify(context), edgeId],
+  );
+  if (rows.length !== 1 || rows[0].edge_id !== edgeId) throw conflict();
+  return edgeId;
+}
