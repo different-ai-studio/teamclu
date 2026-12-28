@@ -42,10 +42,15 @@ function receiptAttempt(r: ResourceTarget, deployment: {
   return null;
 }
 
+type ServingCaller = {
+  id: string; gatewayId: string; attemptId: string; revision: number; appRevision: string; ciphertextHash: string;
+};
+
 /** Use only the protected A1 snapshot under its operation fence. A provider
  * outage, dangling binding or stray function never counts as a first deploy. */
 export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
-  read: (name: string, region: string, profile: string | null) => Promise<any>): Promise<BoundRuntime> {
+  read: (name: string, region: string, profile: string | null) => Promise<any>,
+  caller?: ServingCaller): Promise<BoundRuntime> {
   try {
     if (await initialEnvironmentId(admin, r.appId) !== r.environmentId) unavailable();
     const id = r.currentDeploymentId;
@@ -54,7 +59,7 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
     try {
       raw = await read(r.functionName, r.region, r.infraProfile);
     } catch (error) {
-      if (!id && (error as { code?: string })?.code === "FunctionNotFound") return null;
+      if (!id && !caller && (error as { code?: string })?.code === "FunctionNotFound") return null;
       unavailable();
     }
     if (!id) unavailable();
@@ -72,10 +77,20 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
     // binding. When Stage One also recorded a provider marker it must agree.
     const attempt = receiptAttempt(r, deployment.data, body);
     const { data: receipt, error } = attempt ? await admin.from("app_api_stage_one_deploy_receipts")
-      .select("function_name, provider_function_id, provider_deploy_marker, artifact_kind, artifact_identity")
+      .select("function_name,provider_function_id,provider_deploy_marker,artifact_kind,artifact_identity," +
+        "app_environment_id,environment_id,caller_id,caller_revision,caller_ciphertext_hash,app_revision,build_revision")
       .eq("app_id", r.appId).eq("attempt_id", attempt).maybeSingle() : { data: null, error: null };
     if (error || (receipt && (receipt.function_name !== r.functionName ||
         receipt.provider_function_id !== r.functionId || receipt.provider_deploy_marker !== values.TEAMCLU_DEPLOY_MARKER))) unavailable();
+    // A deployed Caller must be proven by this exact verified attempt. A
+    // Forge Git revision may differ from the build revision in source_ref.
+    if (caller && (!attempt || caller.attemptId !== attempt || !receipt ||
+        receipt.app_environment_id !== r.environmentId || receipt.environment_id !== caller.gatewayId ||
+        receipt.caller_id !== caller.id || receipt.caller_revision !== caller.revision ||
+        receipt.caller_ciphertext_hash !== caller.ciphertextHash || receipt.app_revision !== caller.appRevision ||
+        receipt.app_revision !== values.TEAMCLU_INTERNAL_API_DEPLOY_REVISION ||
+        receipt.build_revision !== values.TEAMCLU_INTERNAL_API_BUILD_REVISION ||
+        (deployment.data.generation > 0 && deployment.data.source_ref?.toLowerCase() !== receipt.build_revision))) unavailable();
     if (receipt) {
       const artifact = receipt.artifact_identity;
       const matches = receipt.artifact_kind === "fc-zip-checksum"

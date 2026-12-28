@@ -55,7 +55,7 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
   const creation = await admin.from("app_environment_creation").select("enabled").eq("singleton",true).maybeSingle();
   check(!creation.error && creation.data?.enabled === true);
   const apps = await scan(admin, "apps",
-    "id,org_id,slug,infra_profile,fc_status,deployed_type,app_code,function_naming_mode,fc_function_name,fc_region,oss_bucket," +
+    "id,org_id,slug,infra_profile,fc_status,deployed_type,deployed_revision,app_code,function_naming_mode,fc_function_name,fc_region,oss_bucket," +
       "default_environment_id,default_work_environment_id,multi_environment_enabled_at");
   const mappings = await scan(admin, "app_environment_migrations", "app_id,initial_environment_id,phase", ["app_id"]);
   const environments = await scan(admin, "app_environments", "id,app_id,lifecycle,generation,binding_revision,current_deployment_id");
@@ -63,7 +63,7 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
   const jobs = await scan(admin, "app_cron_jobs", "id,app_id,enabled", ["id"], "enabled");
   const variables = await scan(admin, "app_env_vars", "app_id,key,is_secret,ciphertext", ["app_id","key"], "is_secret");
   const callers = await scan(admin, "app_api_callers",
-    "id,app_id,environment_id,app_environment_id,secret_id,secret_kind,username,credential_revision,deployed_attempt_id,deployed_revision");
+    "id,app_id,environment_id,app_environment_id,secret_id,secret_kind,username,credential_revision,deployed_attempt_id,deployed_revision,deployed_app_revision");
   const secrets: SecretRow[] = await scan(admin, "app_secrets",
     "id,app_id,app_environment_id,kind,ciphertext,encryption_version,credential_revision,revoked_at");
 
@@ -95,8 +95,11 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
     check(s && s.app_id === c.app_id && s.app_environment_id === c.app_environment_id &&
       c.secret_kind === s.kind && c.credential_revision === s.credential_revision &&
       c.username === "app-" + c.id && s.kind === callerCredentialKind(c.environment_id,c.app_id));
+    if (c.deployed_revision === null) check(c.deployed_app_revision === null && c.deployed_attempt_id === null);
+    else check(c.deployed_revision === s.credential_revision && c.deployed_app_revision && c.deployed_attempt_id);
     callerKinds.add(s.kind);
-    record("c",c.id,c.app_id,c.environment_id,c.secret_id,c.username,c.deployed_attempt_id);
+    record("c",c.id,c.app_id,c.environment_id,c.secret_id,c.username,c.deployed_attempt_id,
+      c.deployed_revision,c.deployed_app_revision);
   }
   const byApp = new Map<string,Map<string, SecretRow>>();
   for (const row of secrets) {
@@ -118,7 +121,7 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
       app.multi_environment_enabled_at === null && app.default_environment_id === environmentId &&
       app.default_work_environment_id === environmentId);
     record("a",appId,app.org_id,app.slug,app.infra_profile,app.fc_status,app.deployed_type,
-      app.app_code,app.function_naming_mode,app.fc_function_name,app.fc_region,app.oss_bucket);
+      app.app_code,app.function_naming_mode,app.fc_function_name,app.fc_region,app.oss_bucket,app.deployed_revision);
     const values = new Map<string,string>();
     for (const [kind,row] of byApp.get(appId) ?? []) {
       const appEnvironmentId = applicationKind(kind) ? null : environmentId;
@@ -129,6 +132,10 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
     }
     const resources = await resourceTarget({ appId, environmentId, mode: "active" },null,admin,env,app);
     check(resources.generation === e.generation && resources.currentDeploymentId === e.current_deployment_id);
+    const active = callers.filter(c => c.app_id === appId && c.deployed_revision !== null);
+    const caller = active[0];
+    check(active.length <= 1 && (!caller ||
+      (app.fc_status === "live" && caller.deployed_app_revision === app.deployed_revision)));
     let username: unknown, password: unknown;
     const runtime = await readBoundRuntime(admin, resources, async (...params) => {
       const raw = await read(...params);
@@ -136,13 +143,16 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
       username = vars?.TEAMCLU_INTERNAL_API_USERNAME;
       password = vars?.TEAMCLU_INTERNAL_API_PASSWORD;
       return raw;
+    }, caller && {
+      id: caller.id, gatewayId: caller.environment_id, attemptId: caller.deployed_attempt_id,
+      revision: caller.deployed_revision, appRevision: caller.deployed_app_revision,
+      ciphertextHash: digest(byId.get(caller.secret_id).ciphertext),
     });
     check(runtime || app.fc_status !== "live");
     if (runtime) serving++;
-    const active = callers.filter(c => c.app_id === appId && c.deployed_revision != null);
-    if (active.length || username !== undefined || password !== undefined) {
-      check(active.length === 1 && active[0].username === username && typeof password === "string" &&
-        constantTimeEquals(values.get(active[0].secret_kind), password));
+    if (caller || username !== undefined || password !== undefined) {
+      check(caller && caller.username === username && typeof password === "string" &&
+        constantTimeEquals(values.get(caller.secret_kind), password));
     }
     for (const [key,kind] of tokens) {
       const deployed = runtime?.[key], saved = values.get(kind);

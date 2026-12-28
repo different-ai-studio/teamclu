@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { seal } from "../../src/lib/provisioning/environment-secrets.js";
 import { preflight } from "../../src/lib/app-environments/secret-preflight.js";
 
@@ -9,7 +9,7 @@ function fixture() {
   const env = { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_OSS_BUCKET: "archive",
     APP_SECRETS_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
   const name = "e-k7m2q9vx4n8p";
-  const app = { id: appId, slug: "demo", org_id: randomUUID(), infra_profile: null, app_code: "a-k7m2q9vx4n8p",
+  const app = { id: appId, deployed_revision: "a".repeat(40), slug: "demo", org_id: randomUUID(), infra_profile: null, app_code: "a-k7m2q9vx4n8p",
     fc_status: "live", deployed_type: "static_web", fc_region: env.APPS_REGION, fc_function_name: name,
     function_naming_mode: "environment_code", oss_bucket: null, default_environment_id: id, default_work_environment_id: id,
     multi_environment_enabled_at: null };
@@ -31,7 +31,7 @@ function fixture() {
     app_secrets: [secret("storage_token",values.TEAMCLU_STORAGE_TOKEN),secret("cron_signing_key",values.TEAMCLU_CRON_SIGNING_KEY)],
     app_env_vars: [{ app_id: appId, key: "NAME", is_secret: true, ciphertext: seal("env:NAME","",env) }],
     app_cron_jobs: [{ id: randomUUID(), app_id: appId, enabled: true }], app_api_callers: [],
-    app_environment_deployments: [{ environment_id: id, verified_id: deployment, generation: 1, idempotency_key: deployment }],
+    app_environment_deployments: [{ environment_id: id, verified_id: deployment, source_ref: "b".repeat(40), generation: 1, idempotency_key: deployment }],
     app_api_stage_one_deploy_receipts: [],
   };
   const snapshot = { ...app };
@@ -39,7 +39,7 @@ function fixture() {
     async rpc(method, args) {
       assert.equal(method, "read_app_environment_resources");
       assert.deepEqual(args, { p_app: appId, p_environment: id });
-      return { data: { app: snapshot, environmentId: id, code: name, generation: 1, bindings, currentDeploymentId: deployment }, error: null };
+      return { data: { app: snapshot, environmentId: id, code: name, generation: 1, bindings, currentDeploymentId: rows.app_environment_deployments[0].verified_id }, error: null };
     },
     from(table) {
       let data = rows[table];
@@ -49,7 +49,9 @@ function fixture() {
           return this;
         }, order() { return this; },
         eq(key, value) { data = data.filter(row => row[key] === value); return this; },
-        async maybeSingle() { return { data: data[0] ?? null, error: null }; },
+        async maybeSingle() {
+          return { data: data[0] ? Object.fromEntries(this.keys.map(k => [k.trim(),data[0][k.trim()]])) : null, error: null };
+        },
         async range(start) {
           if (!data) throw Error(values.TEAMCLU_STORAGE_TOKEN);
           const page = data.slice(start,start+1).map(row => Object.fromEntries(this.keys.map(k => [k,row[k]])));
@@ -58,7 +60,7 @@ function fixture() {
       };
     },
   };
-  const read = async () => ({ functionName: name, functionId: "bound", functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
+  const read = async () => ({ codeChecksum: "123", functionName: name, functionId: "bound", functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
     environmentVariables: values });
   return { rows, app, values, admin, env, read, secret, run: () => preflight(admin, read, env) };
 }
@@ -103,8 +105,16 @@ test("reject omitted pages, failed reads, stale runtime, revocation, unsigned Cr
     { message: "secret_preflight_failed" });
 });
 
-test("match the deployed caller by its exact gateway and Secret ID", async () => {
+function withCaller(shadow = false) {
   const f = fixture();
+  const deployment = f.rows.app_environment_deployments[0];
+  const attempt = deployment.verified_id;
+  if (shadow) {
+    const hex = createHash("sha256").update(Buffer.from(f.app.id.replaceAll("-", ""), "hex")).update(attempt).digest("hex");
+    const local = [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20,32)].join("-");
+    Object.assign(deployment,{ verified_id: local, generation: 0, idempotency_key: "shadow:" + attempt, source_ref: attempt });
+    f.rows.app_environments[0].current_deployment_id = local;
+  }
   for (const active of [true,false]) {
     const gateway = randomUUID(), id = randomUUID(), password = randomBytes(32).toString("base64url");
     const kind = "app_api_caller:" + gateway + ":" + f.app.id + ":v1";
@@ -112,13 +122,49 @@ test("match the deployed caller by its exact gateway and Secret ID", async () =>
     f.rows.app_secrets.push(row);
     f.rows.app_api_callers.push({ id, app_id: f.app.id, environment_id: gateway, app_environment_id: row.app_environment_id,
       username: "app-" + id, secret_id: row.id, secret_kind: kind, credential_revision: 1,
-      deployed_revision: active ? 1 : null, deployed_attempt_id: active ? f.rows.app_environments[0].current_deployment_id : null });
+      deployed_revision: active ? 1 : null, deployed_app_revision: active ? f.app.deployed_revision : null,
+      deployed_attempt_id: active ? attempt : null });
     if (active) {
+      f.values.TEAMCLU_DEPLOY_MARKER = "c".repeat(32);
+      f.values.TEAMCLU_INTERNAL_API_DEPLOY_REVISION = f.app.deployed_revision;
+      f.values.TEAMCLU_INTERNAL_API_BUILD_REVISION = "b".repeat(40);
+      f.rows.app_api_stage_one_deploy_receipts.push({
+        app_id: f.app.id, app_environment_id: row.app_environment_id, attempt_id: attempt, environment_id: gateway,
+        caller_id: id, caller_revision: 1, caller_ciphertext_hash: createHash("sha256").update(row.ciphertext).digest("hex"),
+        function_name: f.app.fc_function_name, provider_function_id: "bound", provider_deploy_marker: f.values.TEAMCLU_DEPLOY_MARKER,
+        artifact_kind: "fc-zip-checksum", artifact_identity: "123", app_revision: f.app.deployed_revision,
+        build_revision: f.values.TEAMCLU_INTERNAL_API_BUILD_REVISION,
+      });
       f.values.TEAMCLU_INTERNAL_API_USERNAME = "app-" + id;
       f.values.TEAMCLU_INTERNAL_API_PASSWORD = password;
     }
   }
+  return f;
+}
+
+test("match the deployed caller by its exact gateway and Secret ID", async () => {
+  const f = withCaller();
   assert.equal((await f.run()).secrets,4);
   f.values.TEAMCLU_INTERNAL_API_USERNAME = f.rows.app_api_callers[1].username;
   await assert.rejects(f.run(), { message: "secret_preflight_failed" });
 });
+
+for (const shadow of [false,true]) {
+  test((shadow ? "shadow" : "native") + " requires the current caller receipt even on a same-version retry", async () => {
+    assert.equal((await withCaller(shadow).run()).secrets,4);
+    for (const corrupt of [
+      f => f.rows.app_api_stage_one_deploy_receipts.pop(),
+      f => f.rows.app_api_callers[0].deployed_attempt_id = null,
+      f => f.rows.app_api_callers[0].deployed_attempt_id = f.rows.app_api_stage_one_deploy_receipts[0].attempt_id = randomUUID(),
+      f => f.rows.app_api_callers[0].deployed_app_revision = "d".repeat(40),
+      f => f.rows.app_api_stage_one_deploy_receipts[0].app_revision = "d".repeat(40),
+      f => f.rows.app_api_stage_one_deploy_receipts[0].caller_id = f.rows.app_api_callers[1].id,
+      f => f.rows.app_api_stage_one_deploy_receipts[0].caller_ciphertext_hash = "1".repeat(64),
+      f => f.values.TEAMCLU_INTERNAL_API_DEPLOY_REVISION = "d".repeat(40),
+    ]) {
+      const f = withCaller(shadow);
+      corrupt(f);
+      await assert.rejects(f.run(), { message: "secret_preflight_failed" });
+    }
+  });
+}

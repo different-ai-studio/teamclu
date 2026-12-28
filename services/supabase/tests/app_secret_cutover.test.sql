@@ -32,6 +32,50 @@ update amux.apps set default_environment_id=amux.initial_app_environment(id),def
 select amux.stage_api_environment_edges(array[:'a'::uuid,:'b']);
 select throws_ok('select pg_temp.switch()','55000','invalid_secret','unbound V1');
 select amux.backfill_app_secret_bindings();
+select deployed_attempt_id live_attempt from amux.app_api_callers where app_id=:'a' \gset
+insert into amux.app_environment_deployments(id,environment_id,source_ref,idempotency_key,status,verified_at)
+ values(amux.shadow_deployment_id(:'a',:'live_attempt'),:'ea',:'live_attempt','shadow:'||:'live_attempt','succeeded',now());
+update amux.app_environments set current_deployment_id=amux.shadow_deployment_id(:'a',:'live_attempt') where id=:'ea';
+savepoint receipt;
+update amux.app_api_callers set deployed_attempt_id=null;
+select throws_ok('select pg_temp.switch()','55000','invalid_caller','historical deployed caller without an attempt');
+rollback to receipt;
+delete from amux.app_api_stage_one_deploy_receipts where attempt_id=:'live_attempt';
+select throws_ok('select pg_temp.switch()','55000','invalid_caller','missing stage one receipt');
+rollback to receipt;
+select pg_temp.secret_check_id() stale_revision \gset
+update amux.app_api_callers set deployed_app_revision=repeat('d',40);
+select isnt(pg_temp.secret_check_id(),:'stale_revision','batch binds the App revision even with an unchanged attempt');
+select throws_ok('select pg_temp.switch()','55000','invalid_caller','caller revision differs from App');
+rollback to receipt;
+update amux.app_api_callers set deployed_attempt_id=null;
+select pg_temp.secret_check_id() historical \gset
+update amux.app_api_callers set deployed_revision=null,deployed_app_revision=null;
+select throws_ok(format('select pg_temp.cutover(true,%L)',:'historical'),'55000','preflight_changed','late historical ACK change without an attempt');
+rollback to receipt;
+select pg_temp.secret_check_id() stale_caller \gset
+update amux.app_api_callers set deployed_revision=null,deployed_app_revision=null;
+select throws_ok(format('select pg_temp.cutover(true,%L)',:'stale_caller'),'55000','preflight_changed','late ACK removal');
+rollback to receipt;
+update amux.app_environment_deployments set source_ref=gen_random_uuid()::text where environment_id=:'ea';
+select throws_ok('select pg_temp.switch()','55000','invalid_caller','shadow attempt drift');
+rollback to receipt;
+insert into amux.app_environment_deployments(id,environment_id,generation,source_ref,idempotency_key,status,verified_at)
+ select attempt_id,:'ea',1,build_revision,attempt_id::text,'succeeded',now() from amux.app_api_stage_one_deploy_receipts
+ where attempt_id=:'live_attempt';
+update amux.app_environments set current_deployment_id=:'live_attempt',generation=1 where id=:'ea';
+savepoint native;
+insert into amux.app_api_environments(name) values('idle') returning id idle \gset
+select id from amux.app_api_ensure_caller(:'idle',:'a','idle',gen_random_uuid()::text);
+select is(pg_temp.switch(),'enabled','native current receipt and second idle gateway');
+rollback to native;
+select gen_random_uuid() retry \gset
+insert into amux.app_environment_deployments(id,environment_id,generation,source_ref,idempotency_key,status,verified_at)
+ select :'retry',:'ea',2,build_revision,:'retry','succeeded',now() from amux.app_api_stage_one_deploy_receipts
+ where attempt_id=:'live_attempt';
+update amux.app_environments set current_deployment_id=:'retry',generation=2 where id=:'ea';
+select throws_ok('select pg_temp.switch()','55000','invalid_caller','matching old credentials do not prove a new attempt');
+rollback to receipt;
 select throws_ok('select pg_temp.cutover(null,pg_temp.secret_check_id())','55000','writers_not_drained','explicit drain');
 select throws_ok('select pg_temp.cutover(true,null)','55000','preflight_changed','missing preflight');
 select pg_temp.secret_check_id() stale \gset
