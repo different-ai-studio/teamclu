@@ -7,7 +7,7 @@ import { finalizeDeploy, type FinalizeDeps, type FinalizeInput } from '../../src
 import { installOriginEnv } from '../fixtures/apps-origin-auth/config.js';
 import { scopedObserverFixture } from './scoped-observer-fixture.js';
 
-function setup(provider = false) {
+function setup(provider = false, update = false, revoke = false) {
   const { attempt, env, callerLive, targetLive } = scopedObserverFixture();
   const { teamId, caller: binding, gatewayHost } = attempt;
   const attemptId = provider ? attempt.targetDeploymentId : attempt.callerDeploymentId;
@@ -66,7 +66,8 @@ function setup(provider = false) {
   };
   const events: string[] = [];
   const writes: Record<string, string>[] = [];
-  let body: any;
+  if (update) resources.functionId = 'fn';
+  let body: any = update ? { layers: [] } : undefined;
   const ops = makeFcOps(
     {
       async getFunction() {
@@ -75,12 +76,19 @@ function setup(provider = false) {
           body: {
             ...body,
             functionId: 'fn',
+            functionName: code,
+            functionArn: 'acs:fc:' + resources.region + ':' + resources.account + ':functions/' + code,
             state: 'Active',
             lastUpdateStatus: 'Successful',
             codeChecksum: '1234567890',
             layers: body.layers.map((arn: string) => ({ arn })),
           },
         };
+      },
+      async updateFunctionWithOptions(_: string, request: any) {
+        events.push('update');
+        body = request.body;
+        writes.push(body.environmentVariables);
       },
       async createFunctionWithOptions(request: any) {
         events.push('write');
@@ -94,6 +102,10 @@ function setup(provider = false) {
       region: app.fc_region,
       async readArchiveChecksum(key) {
         assert.equal(key, resources.artifactKey);
+        if (revoke) {
+          events.push('revoke');
+          material.callers[0].secret.revoked_at = 'now';
+        }
         return '1234567890';
       },
     },
@@ -108,7 +120,8 @@ function setup(provider = false) {
       },
     },
     fcOps: {
-      ensureFunction: ops.ensureFunction,
+      ensureFunction: ops.ensureFunction.bind(ops),
+      ensureScopedFunction: ops.ensureScopedFunction,
       ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
       ensureCustomDomain: async (_, domain) => 'http://' + domain,
       readHttpTriggerId: async () => 'trigger',
@@ -243,4 +256,22 @@ test('ordinary B1 ignores a forged dependency on finalize input', async (t) => {
   await f.release();
   assert.deepEqual(f.events, ['verify', 'write']);
   assert.ok(!Object.keys(f.writes[0]).some((k) => k.startsWith('TEAMCLU_INTERNAL_API_')));
+});
+
+for (const update of [false, true]) {
+  test('revocation during OSS checksum blocks FC ' + (update ? 'update' : 'create'), async (t) => {
+    t.after(installOriginEnv());
+    const f = setup(false, update, true);
+    await assert.rejects(f.release(), { providerOutcome: 'not_written', code: 'app_runtime_identity_unverified' });
+    assert.deepEqual(f.events, ['read', 'verify', 'revoke', 'read']);
+    assert.equal(f.writes.length, 0);
+  });
+}
+
+test('scoped deployments fail before dispatch on an adapter without a write guard', async (t) => {
+  t.after(installOriginEnv());
+  const f = setup();
+  delete f.deps.fcOps.ensureScopedFunction;
+  await assert.rejects(f.release(), { providerOutcome: 'not_written' });
+  assert.equal(f.writes.length, 0);
 });

@@ -23,8 +23,10 @@ export type ScopedDeploymentSource = {
   } | null>;
 };
 
+export class ScopedWriteRejected extends ApiError {}
+
 function unavailable(): never {
-  throw new ApiError(409, 'app_runtime_identity_unverified', 'Scoped deployment could not be verified');
+  throw new ScopedWriteRejected(409, 'app_runtime_identity_unverified', 'Scoped deployment could not be verified');
 }
 
 export async function prepareScopedDeployment(
