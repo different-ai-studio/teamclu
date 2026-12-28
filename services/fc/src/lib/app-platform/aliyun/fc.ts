@@ -16,7 +16,7 @@ import {
   type AppStartSpec,
 } from "../../provisioning/app-runtime-spec.js";
 import type { FunctionDeployVerifier } from "../provider.js";
-import { FunctionNotReadyError, type FunctionReadiness } from "../provider.js";
+import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionReadiness } from "../provider.js";
 
 type FcClientInstance = InstanceType<typeof FcClient.default>;
 
@@ -472,6 +472,18 @@ function deploymentVerifier(
 }
 
 const RECONCILE_DELAYS_MS = [0, 500, 1_000, 2_000];
+
+// Only the direct response to a single UpdateFunction write can establish rejection.
+// FC SDK ClientError carries HTTP status on the exception and the service code in data.
+function rejectedUpdate(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name !== "ClientError") return false;
+  const { statusCode, code, data } = error as { statusCode?: unknown; code?: unknown; data?: Record<string, unknown> };
+  if (!data || (data.statusCode !== undefined && data.statusCode !== statusCode) ||
+      (data.Code ?? data.code) !== code ||
+      (data.code !== undefined && data.code !== code)) return false;
+  return (statusCode === 400 && code === "InvalidArgument") ||
+    (statusCode === 403 && code === "AccessDenied");
+}
 
 function ambiguousWriteFailure(error: any): boolean {
   if (Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500) return false;
@@ -944,6 +956,9 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           functionName, new $fc.UpdateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
         ));
       } catch (error) {
+        if (args.expectedFunction?.id && !signal?.aborted && rejectedUpdate(error)) {
+          throw new FunctionUpdateRejectedError();
+        }
         await reconcileTimedOutWrite(client, functionName, body, error, signal);
       }
       return args.verifyDeployment ? deploymentVerifier(client, functionName, body, response, signal) : undefined;

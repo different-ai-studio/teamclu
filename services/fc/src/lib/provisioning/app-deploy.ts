@@ -14,7 +14,7 @@ import {
   resolveAppConnectionString,
 } from "./app-postgres.js";
 import { runAppMigrations, type AppMigration } from "./app-migrations.js";
-import { FunctionNotReadyError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
+import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -568,6 +568,10 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     const result = await applyDeployment(deps, input, () => { dispatched = true; });
     return { ...result, providerOutcome: "confirmed" };
   } catch (error) {
+    if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {
+      throw Object.assign(new ApiError(502, "function_update_rejected", error.message),
+        { providerOutcome: "not_written" as const });
+    }
     // Once the write was submitted, later failures (including origin
     // reconciliation and readback) cannot establish that the old code serves.
     if (dispatched || input.verificationSignal?.aborted || (error as any)?.providerOutcomeUnknown) {
@@ -755,6 +759,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     }
   } catch (error) {
     verificationSignal?.throwIfAborted();
+    if (error instanceof FunctionUpdateRejectedError && input.requireConfirmedDeployment) throw error;
     if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);
   }

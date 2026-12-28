@@ -40,6 +40,14 @@ export type FunctionReadiness =
   | { status: "failed"; reason: string }
   | { status: "timeout"; reason?: string };
 
+/** The update was conclusively rejected before being applied. Never attach the SDK request or error. */
+export class FunctionUpdateRejectedError extends Error {
+  constructor() {
+    super("The provider rejected the function update");
+    this.name = "FunctionUpdateRejectedError";
+  }
+}
+
 /** The compute platform says a function failed to start or to apply its last update. */
 export class FunctionNotReadyError extends Error {
   constructor(readonly functionName: string, readonly reason: string) {
