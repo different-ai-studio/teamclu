@@ -1,8 +1,8 @@
 # Stage 4B.3 · 本地验证
 
-**Task 7 本地部分已确认结项。** 结项证据为下文无延迟复验。真实部署生命周期、升级库全量回归及杭州 dev 联合验收仍未完成。
+**Task 7 本地部分已确认结项。** 结项证据为下文无延迟复验。2026-12-29 的[运行时与分离 owner 升级记录](app-api-stage-4b3-runtime.md)更新了下文的依赖状态。4B.2 已结项。真实部署生命周期、已切换 A2 的全量回归及杭州 dev 联合验收仍未完成。
 
-## API3 联合验收
+## API3 联合验收（Task 7 时点）
 
 多环境任务已确认以下分工和双链路夹具。D1 在 dev 已通过。D2 已验证独立部署、同名表、文件和变量隔离、跨 schema 拒绝、STS 和更新连续性。[Cron 修复 #2776](https://github.com/different-ai-studio/teamclu/pull/2776) 已合并，仍需部署复测。D3 回收和 C1.2 真实切换与回滚尚未完成。
 
@@ -54,7 +54,7 @@ select current_database(), session_user, current_user,
 ### 2026-12-28 B1 核对（首次复验时的历史状态）
 
 - [B1 #2769](https://github.com/different-ai-studio/teamclu/pull/2769) 和[成员权限修复 #2771](https://github.com/different-ai-studio/teamclu/pull/2771) 已合入 dev。多环境任务已开始试点，Test 手动 Cron 曾返回 302，[修复 #2776](https://github.com/different-ai-studio/teamclu/pull/2776) 核对时仍开放。未取得 D1 权限、D2 双环境独立部署、D3 回收全部通过的证据。
-- [4B.2 #2770](https://github.com/different-ai-studio/teamclu/pull/2770) 尚未合并。仍需确认迁移和 owner 权限，区分已切换 A2 的 48 个基线失败与真实升级风险，完成 B1 与 API2/API3 联合切换。保留既有网关依赖拦截。
+- [4B.2 #2770](https://github.com/different-ai-studio/teamclu/pull/2770) 在 Task 7 时尚未合并。当时仍需确认迁移和 owner 权限，区分已切换 A2 的 48 个基线失败与真实升级风险，完成 B1 与 API2/API3 联合切换。保留既有网关依赖拦截。
 - 真实切流和手动回滚依赖多环境 C1.2。需用实际发版、回滚、下线与重新发行复验旧回执和身份隔离，再按 Task 8 核对代理探针、写入器、真实请求及清理记录。不能以本地投影或模拟回滚代替。
 
 ## Task 7 · 隔离真实 Kong 联合验收
