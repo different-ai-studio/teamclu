@@ -32,7 +32,7 @@ async function verifyRoles(tx: postgres.TransactionSql, names: Names) {
         select from pg_auth_members m join pg_roles r on r.oid = m.member
         where m.roleid in ${tx(roles.map(role => role.oid))}
           and r.rolname <> current_user and not r.rolsuper
-      ) as foreign_member,
+      ) as unexpected_role_grant,
       exists (
         select from pg_shdepend d
         join pg_database db on db.datname = current_database()
@@ -52,7 +52,7 @@ async function verifyRoles(tx: postgres.TransactionSql, names: Names) {
             else obj.schema is not distinct from ${names.schema}
           end
       ) as foreign_dependency`;
-  if (!check.schema_exists || check.foreign_dependency || check.foreign_member || roles.some(role => role.privileged)) conflict();
+  if (!check.schema_exists || check.foreign_dependency || check.unexpected_role_grant || roles.some(role => role.privileged)) conflict();
   return roles;
 }
 
@@ -97,11 +97,11 @@ export async function retireAppDatabaseRoles(target: Target, env: NodeJS.Process
           // Signal as the role itself. An App provisioner may have SET membership
           // without inherited privileges or the cluster-wide pg_signal_backend grant.
           await tx`set local role ${tx(role.name)}`;
-          const sessions = await tx`
+          const terminatedBackends = await tx`
             select pg_terminate_backend(pid, 1000) as exited
             from pg_stat_activity where usesysid = ${role.oid} and pid <> pg_backend_pid()`;
           await tx`reset role`;
-          if (sessions.some(session => !session.exited)) throw unavailable();
+          if (terminatedBackends.some(backend => !backend.exited)) throw unavailable();
         }
 
         // An open transaction could have committed DDL while we drained it.
