@@ -76,7 +76,7 @@ export interface AppLifecycleHooks {
   /** A successful seed or reseed made this repository usable. */
   repoReady?(appId: string): Promise<void>;
   /** Who can reach one app changed: a grant, its visibility, or it was just created. */
-  appAccessChanged(appId: string): Promise<void>;
+  appAccessChanged(appId: string, freezeBatch?: string): Promise<void>;
 
   // --- code access ---
   /** Whether this deployment hosts the app's repo and issues its credentials. */

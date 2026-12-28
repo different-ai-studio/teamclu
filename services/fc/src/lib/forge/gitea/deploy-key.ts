@@ -174,6 +174,10 @@ function jitTitleMintedAt(title: string): number | null {
   return Number.isFinite(mintedAt) ? mintedAt : null;
 }
 
+export function jitDeployKeyIds(keys: { id: number; title: string }[]): number[] {
+  return keys.filter(k => jitTitleMintedAt(k.title) !== null).map(k => k.id);
+}
+
 /** ids of JIT keys minted at least `ttlMs` ago. Foreign titles are left alone. */
 export function expiredJitDeployKeyIds(
   keys: { id: number; title: string }[],

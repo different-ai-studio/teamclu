@@ -28,6 +28,15 @@ select throws_ok(format('select amux.environment_recycle(%L,%L,%L,''delete'',''{
 select throws_ok(format('select amux.environment_recycle(%L,%L,null,''delete'',''{"legacySelector":"ignored"}'')',:'admin',:'a'),'PT400',null,'no legacy selector on sticky apps');
 insert into amux.app_forge_repos(app_id,remote_url) values(:'a','https://fixture.invalid/repo.git');
 savepoint conflicts;
+update amux.app_forge_repos set auth_kind='gitea_deploy_key' where app_id=:'a';
+select pg_temp.recycle(null) hosted \gset
+select throws_ok('select pg_temp.recycle(null,''restore'')','PT409',null,'pending JIT revocation blocks restoration');
+select throws_ok(format('select pg_temp.recycle(null,''purge'',%L)',:'hosted'),'PT409',null,'pending JIT revocation blocks purge');
+select ok(not amux.confirm_recycle_git_freeze(:'a',gen_random_uuid()),'wrong batch cannot acknowledge');
+select ok(amux.confirm_recycle_git_freeze(:'a',(:'hosted'::jsonb->>'operationId')::uuid),'confirmed revocation');
+select is(pg_temp.recycle(null,'restore')->>'lifecycle','active','confirmed freeze allows restore');
+select is((select git_credential_epoch::text from amux.apps where id=:'a'),:'hosted'::jsonb->>'operationId','restore cannot reset issuance epoch');
+rollback to conflicts;
 insert into amux.app_member_access(app_id,member_id,permission_level) values(:'a','00000000-0000-0010-0000-000000000402','admin');
 select amux.set_app_environment_permission(:'admin',:'a',:'et','00000000-0000-0010-0000-000000000402','read',binding_revision)
  from amux.app_environments where id=:'et';

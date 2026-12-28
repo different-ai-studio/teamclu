@@ -32,7 +32,7 @@ import {
   revokeAllDeployKeys,
   revokeOwnJitDeployKey,
 } from "./gitea/deploy-key.js";
-import { makeDeployKeyExpirySweep } from "./gitea/deploy-key-expiry.js";
+import { freezeDeployKeys, makeDeployKeyExpirySweep } from "./gitea/deploy-key-expiry.js";
 import { makeCopyReader, makeReaderSweep, type CopyReader } from "./gitea/copy-reader.js";
 import { reconcileGiteaApps } from "./gitea/sync.js";
 import { giteaAccountAuthEnabled, makeGiteaSyncRunner } from "./gitea/sync-runner.js";
@@ -155,7 +155,19 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         }
       },
 
-      appAccessChanged: (appId) => sync.app(appId),
+      async appAccessChanged(appId, freezeBatch) {
+        await sync.app(appId);
+        if (!freezeBatch) return;
+        try {
+          const admin = await ctx.serviceRoleClient("freeze application deploy keys");
+          const app = await readForgeApp(admin, appId);
+          if (app && hostsRepo(app)) {
+            await freezeDeployKeys(admin, repoClient(app), appId, freezeBatch, AbortSignal.timeout(8000));
+          }
+        } catch {
+          throw new ApiError(503, "git_freeze_pending", "Repository frozen on the platform. Retry DELETE to confirm SSH key revocation.");
+        }
+      },
       teamAccessChanged: (teamId) => sync.team(teamId),
 
       /**
@@ -220,6 +232,12 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
           // gitHttpUrl (spec §6). Absent → the checkout stays on SSH as before.
           ...giteaAccountFields(app),
         };
+      },
+
+      async discardIssuedCredential(app, credential) {
+        if (hostsRepo(app) && typeof credential.deployKeyId === "number") {
+          await repoClient(app).deleteDeployKey(app.id, credential.deployKeyId);
+        }
       },
 
       async revokeCredential(app, actorId, credentialId) {

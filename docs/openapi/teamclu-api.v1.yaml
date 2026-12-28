@@ -10357,6 +10357,9 @@ paths:
         For sticky multi-environment pilots, omit appEnvironmentId. This recycles all
         remaining active environments together for 720 hours, preserves earlier
         batches and freezes repository access. Retry DELETE for a refreshed receipt.
+        If SSH key revocation cannot be confirmed, 503 git_freeze_pending means
+        the platform freeze has committed. Restore and cleanup wait for verification.
+        Retry DELETE or let the heartbeat complete verification.
         The following behavior applies to legacy single-environment apps.
 
         Requires `admin` permission (the creator is treated as admin). A deployed app

@@ -9,7 +9,7 @@ import { environmentUnavailable } from "./resolve.js";
 export async function recycleBatch(host: {
   getCurrentUser: () => Promise<any>;
   serviceRoleClient: (purpose: string) => Promise<any>;
-  forge: { appAccessChanged: (id: string) => Promise<void> };
+  forge: { appAccessChanged: (id: string, freezeBatch?: string) => Promise<void> };
 }, request: RecycleRequest, legacySelector?: string | null): Promise<RecycleReceipt | null> {
   const { appId, appEnvironmentId, action, confirmation } = request;
   if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment unavailable");
@@ -25,7 +25,7 @@ export async function recycleBatch(host: {
   const lifecycle = { delete:"recycled", restore:"active", purge:"purging" }[action];
   if (result?.lifecycle !== lifecycle || !result.operationId || !/^[a-f0-9]{64}$/.test(result.revision)
       || (action !== "restore" && (!result.deletedAt || !result.purgeAfter))) environmentUnavailable();
-  if (!appEnvironmentId && action !== "purge") await host.forge.appAccessChanged(appId);
+  if (!appEnvironmentId && action !== "purge") await host.forge.appAccessChanged(appId, action === "delete" ? result.operationId : undefined);
   return { lifecycle:result.lifecycle, operationId:result.operationId, revision:result.revision,
     deletedAt:result.deletedAt, purgeAfter:result.purgeAfter };
 }

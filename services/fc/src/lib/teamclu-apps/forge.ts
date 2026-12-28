@@ -18,6 +18,8 @@ export interface TeamCluForge extends AppLifecycleHooks {
   memberWriteRevoked(appId: string, memberId: string): Promise<void>;
   /** A credential for `actorId` to clone (and unless `readOnly`, push) a hosted repo; null if none applies. */
   issueCredential(app: AppRepoRow, actorId: string, opts: { readOnly: boolean }): Promise<Record<string, unknown> | null>;
+  /** Only for internally minted credentials that failed the final issuance check. */
+  discardIssuedCredential(app: AppRepoRow, credential: Record<string, unknown>): Promise<void>;
   /** Hand back a credential `issueCredential` gave `actorId`. False when it was already gone. */
   revokeCredential(app: AppRepoRow, actorId: string, credentialId: number): Promise<boolean>;
 }
@@ -47,6 +49,7 @@ export function noTeamCluForge(): TeamCluForgeFactory {
     async teamAccessChanged() {},
     async memberWriteRevoked() {},
     async issueCredential() { return null; },
+    async discardIssuedCredential() {},
     async revokeCredential() { return false; },
   });
 }
