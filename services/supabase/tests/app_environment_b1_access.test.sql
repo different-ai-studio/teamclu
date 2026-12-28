@@ -118,5 +118,9 @@ select throws_ok(format('select amux.set_app_environment_permission(%L,%L,%L,%L,
 from amux.app_environments where id=:'prod';
 update amux.app_grants set level='read' where app_id=:'app' and principal_user_id=:'bob_user';
 select is(amux.effective_environment_role(:'bob',:'app',:'prod'),'read','matching rejoined member gets new role');
+update amux.app_environments set frozen=true where id=:'prod';
+select throws_ok(format('select amux.set_app_environment_permission(%L,%L,%L,%L,%L,%s)',
+  :'creator',:'app',:'prod',:'bob','none',binding_revision),'PT409',null,'frozen environment rejects permission writes')
+from amux.app_environments where id=:'prod';
 select * from finish();
 rollback;

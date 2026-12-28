@@ -1,7 +1,3 @@
-alter table amux.app_environments
-  add column frozen boolean not null default false,
-  add column protected boolean not null default false;
-
 create table amux.app_environment_gateways (
   app_id uuid not null,
   app_environment_id uuid not null,
@@ -117,6 +113,11 @@ begin
     else aids:=array[old.app_id,new.app_id];
   end case;
   if users is not null then
+    -- A native delegate need not hold any direct grant. Follow the same
+    -- single hop as effective_environment_role when its identity changes.
+    if tg_table_name<>'app_delegations' then
+      users:=users||array(select principal_user_id from amux.app_delegations where delegate_user_id=any(users));
+    end if;
     aids:=array(select id from amux.apps where created_by_user_id=any(users)
       union select app_id from amux.app_grants where principal_user_id=any(users));
   end if;
@@ -190,11 +191,17 @@ begin
   if e.lifecycle not in ('provisioning','active','recycled','purging','purged') then
     raise exception 'unknown_lifecycle' using errcode='PT409';
   end if;
-  gateways:=array(select gateway_environment_id from amux.app_environment_gateways
-    where app_id=aid and app_environment_id=eid order by gateway_environment_id);
+  -- A retained migration link cannot authorize a withdrawn enrollment.
+  gateways:=array(select g.gateway_environment_id from amux.app_environment_gateways g
+    where g.app_id=aid and g.app_environment_id=eid and exists(
+      select from amux.app_api_enrollments n where n.app_id=aid and n.app_environment_id=eid
+      and n.environment_id=g.gateway_environment_id and n.state='ready')
+    order by g.gateway_environment_id);
   -- A1's irreversible emergency stop preserves the original audit digest.
   -- Advance the effective revision without rewriting that frozen evidence.
-  if (select frozen from amux.app_environment_cutovers where app_id=aid order by generation desc limit 1) then
+  -- Lock the receipt itself: the stop bit does not update the app or
+  -- environment rows. A pre-freeze REPEATABLE READ must fail with 40001.
+  if (select frozen from amux.app_environment_cutovers where app_id=aid order by generation desc limit 1 for share) then
     e.binding_revision:=e.binding_revision+1;
     e.frozen:=true;
   end if;
