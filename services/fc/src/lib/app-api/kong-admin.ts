@@ -357,15 +357,15 @@ export function createKongAdminAdapter(
           // can strand an ACL on an inert service with no signer or an older one.
           const stranded=caller && !groups.includes(group);
           const allow=acl[0]?.config?.allow;
-          if (stranded) {
-            if (!Array.isArray(allow) || !allow.includes(group) || allow.length>100 ||
+          if (stranded ? !acl.length : !jwt.length) throw blocked();
+          if (acl.length) {
+            if (!Array.isArray(allow) || !allow.length || (stranded && !allow.includes(group)) || allow.length>100 ||
                 !inert(acl[0].config.deny)) throw blocked();
             for (const g of allow) {
               if (typeof g!=='string' || !g.startsWith('env-')) throw blocked();
               assertUuid(g.slice(4));
             }
-          } else if (!jwt.length || (acl.length && (!Array.isArray(allow) ||
-              !allow.every(g=>groups.includes(g))))) throw blocked();
+          }
           // Dedicated inert services only. ACL first so a retry can still
           // identify the exact signer after the first deletion succeeds.
           for (const p of [...acl,...jwt]) {

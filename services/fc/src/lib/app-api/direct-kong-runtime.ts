@@ -261,7 +261,7 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
     reader:()=>createDirectKongReader(environmentId,transport),
     report:event=>console.info('[fc] scoped withdrawal',event),
   });
-  drain.schedule(withdrawals.runOnce, 2000, '[fc] scoped withdrawal unavailable');
+  if (management.defaultAccess || probes) drain.schedule(withdrawals.runOnce, 2000, '[fc] scoped withdrawal unavailable');
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
   if (!management.disabled) drain.schedule(dynamic ? refreshRegistry : refresh, dynamic ? 2000 : 25000, '[fc] private FC origin refresh unavailable');
   return drain.stop;

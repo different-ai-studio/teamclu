@@ -252,3 +252,16 @@ for (const interruption of ['missing signer', 'previous signer']) {
     assert.ok(rows.has('/consumers/' + b.reservationId));
   });
 }
+
+for (const binding of [first.target, b]) {
+  test('withdraws ' + binding.role + ' from an inert service with ACL ahead of signer', async () => {
+    const {admin, rows, plugin} = fixture(first);
+    const signer = plugin(0,'kong-upstream-jwt')!;
+    signer.config.callers = signer.config.callers.filter((r) => r.reservation_id === b.reservationId);
+    await withdrawals.withdrawScopedBinding(admin, current, [], binding);
+    await withdrawals.verifyScopedWithdrawal(admin, binding);
+    assert.equal(plugin(0,'acl'), undefined);
+    assert.equal(plugin(0,'kong-upstream-jwt'), undefined);
+    assert.ok(rows.has('/consumers/'+a.reservationId));
+  });
+}

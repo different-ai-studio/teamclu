@@ -202,7 +202,7 @@ test('startup without certificates schedules non-overlapping claims and 25s refr
     APP_API_DIRECT_KONG_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
   });
   assert.ok(stop);
-  t.after(stop);
+  t.after(async()=>{release();await stop();});
   await scheduled.get(2000)!();
   await scheduled.get(25000)!();
   await new Promise(resolve => setImmediate(resolve));
@@ -255,6 +255,7 @@ test('list-free dev runtime schedules registry renewals and no readiness or refr
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const name = new URL(input).pathname.split('/').at(-1)!;
     calls.push(name);
+    if(name==='app_api_withdrawal_metrics')return Response.json({pendingCount:0,oldestPendingAt:null});
     return Response.json(name === 'app_api_default_shutdown' ? true : []);
   });
   for (const disabled of [false, true]) {
@@ -266,8 +267,8 @@ test('list-free dev runtime schedules registry renewals and no readiness or refr
     await new Promise(resolve => setImmediate(resolve));
     await stop();
     assert.deepEqual(calls.splice(0).sort(), (disabled
-      ? ['app_api_default_shutdown', 'app_api_stage_one_publisher_direct_claim']
-      : ['app_api_default_readiness_candidates', 'app_api_registry', 'app_api_stage_one_publisher_direct_claim']).sort());
+      ? ['app_api_default_shutdown', 'app_api_stage_one_publisher_direct_claim', 'app_api_withdrawal_metrics']
+      : ['app_api_default_readiness_candidates', 'app_api_registry', 'app_api_stage_one_publisher_direct_claim', 'app_api_withdrawal_metrics']).sort());
   }
 });
 
