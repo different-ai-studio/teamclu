@@ -47,7 +47,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { OssHistoryProvider } from '@/lib/history/oss-provider'
 import { Button } from "@/components/ui/button";
-import { relativePathUnder } from "@/lib/fs-path";
+import { useEditorDisplayPath } from "@/lib/ui/editor-display-path";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -115,7 +115,7 @@ function ImageViewer({
   // webview cannot decode gets the "cannot preview" page, not a broken image.
   const [decodeFailed, setDecodeFailed] = useState(false);
   const isSvg = filename.toLowerCase().endsWith(".svg");
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath);
+  const displayPath = useEditorDisplayPath(filePath);
 
   const handleZoomIn = () => setZoom((prev) => Math.min(prev + 25, 300));
   const handleZoomOut = () => setZoom((prev) => Math.max(prev - 25, 25));
@@ -124,9 +124,6 @@ function ImageViewer({
     setZoom(100);
     setRotation(0);
   };
-
-  const displayPath =
-    (workspacePath && relativePathUnder(filePath, workspacePath)) || filePath;
 
   if (decodeFailed) {
     return (
@@ -143,7 +140,7 @@ function ImageViewer({
         {/* Full file path */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <Image className="h-4 w-4 text-muted-foreground shrink-0" />
-          <span className="text-xs text-muted-foreground truncate">{displayPath}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{displayPath}</span>
         </div>
 
         {/* Zoom controls */}
@@ -496,8 +493,7 @@ export function FileEditor({
   // Git HEAD content for git gutter decorations
   const [gitHeadContent, setGitHeadContent] = useState<string | null>(null);
   const workspacePath = useWorkspaceStore((s) => s.workspacePath);
-  const displayPath =
-    (workspacePath && filePath && relativePathUnder(filePath, workspacePath)) || (filePath ?? "");
+  const displayPath = useEditorDisplayPath(filePath);
 
   // The team's real knowledge dir (`~/.amuxd[-<brand>]/teams/<id>/shared/
   // knowledge`) — the directory the OSS sync engine owns, resolved by absolute
@@ -781,7 +777,7 @@ export function FileEditor({
     return (
       <span
         className={cn(
-          "inline-flex items-center gap-1 text-xs",
+          "inline-flex shrink-0 items-center gap-1 text-xs",
           saveStatus === "saved" && "text-green-500",
           saveStatus === "modified" && "text-amber-500",
           saveStatus === "saving" && "text-blue-500",
@@ -822,7 +818,7 @@ export function FileEditor({
         {/* Full file path with status indicator */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
-          <span className="text-xs text-muted-foreground truncate">{displayPath}</span>
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{displayPath}</span>
           {isMarkdown && wikiOwned ? (
             <span className="shrink-0 font-mono text-[11px] text-faint">
               {t("teamShare.wikiReadOnly", "Read-only")}
