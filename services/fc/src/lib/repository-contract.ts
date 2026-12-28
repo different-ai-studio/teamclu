@@ -1318,6 +1318,15 @@ export type EnvironmentPermissionInput = {
 };
 
 export interface EnvironmentAccessRepository {
+  listAppEnvironmentPermissions(appId: string): Promise<Array<{
+    appEnvironmentId: string;
+    name: string;
+    memberId: string;
+    level: EnvironmentPermissionInput["level"];
+    effectiveRole: import("./app-permission.js").EnvironmentRole;
+    bindingRevision: string;
+    editable: boolean;
+  }>>;
   setAppEnvironmentPermission(input: EnvironmentPermissionInput): Promise<{ bindingRevision: string }>;
 }
 

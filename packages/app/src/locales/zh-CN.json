@@ -2382,6 +2382,12 @@
     },
     "access": {
       "tabTitle": "协作权限",
+      "inherit": "继承应用权限",
+      "none": "无权限",
+      "effective": "有效权限",
+      "stale": "环境或成员权限已变化，请刷新后再修改。",
+      "unavailable": "无法确认环境权限，请刷新。",
+      "refresh": "刷新",
       "tabDescription": "团队里谁能改这个应用。跟线上站点的登录无关 —— 那在「应用权限」。"
     },
     "auth": {

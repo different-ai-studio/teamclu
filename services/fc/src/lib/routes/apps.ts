@@ -613,6 +613,12 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   router.patch("/v1/apps/:appId/environments/:appEnvironmentId", management("patch"));
   router.patch("/v1/apps/:appId/environment-defaults", management("defaults"));
 
+  router.get("/v1/apps/:appId/environment-permissions", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected permission selector");
+    const items = await ctx.repository.listAppEnvironmentPermissions(appUuid(ctx.params.appId, "appId"));
+    return { body: { items } };
+  });
+
   router.put("/v1/apps/:appId/environments/:appEnvironmentId/permissions/:memberId", async (ctx) => {
     const body = ctx.json ?? {};
     if (ctx.query.has("appEnvironmentId") || Object.keys(body).some(k => k !== "level" && k !== "expectedRevision")

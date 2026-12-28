@@ -15,9 +15,12 @@ import {
 import { getBackend } from '@/lib/backend'
 import { cn } from '@/lib/utils'
 import { useAppsStore } from '@/stores/apps-store'
+import { EnvironmentPermissions } from './EnvironmentPermissions'
 import { AppTabShell } from './AppTabShell'
 import type {
   AppAccessCandidate,
+  AppEnvironmentPermission,
+  EnvironmentPermissionLevel,
   AppMemberAccessRow,
   AppPermissionLevel,
   AppRow,
@@ -54,7 +57,7 @@ export function AppAccessTabContent({ appId }: { appId: string }) {
         '团队里谁能改这个应用。跟线上站点的登录无关 —— 那在「应用权限」。',
       )}
     >
-      {(app) => <AccessBody app={app} />}
+      {(app) => <AccessBody key={app.id} app={app} />}
     </AppTabShell>
   )
 }
@@ -75,34 +78,67 @@ function AccessBody({ app }: { app: AppRow }) {
   const [grantKind, setGrantKind] = React.useState<GrantKind>('member')
   const invalidateAppSummary = useAppsStore((s) => s.invalidateAppSummary)
 
-  // `quiet`: a refresh after a change — no spinner, and a failure keeps what
-  // is on screen rather than blanking it.
+  const [permissions, setPermissions] = React.useState<AppEnvironmentPermission[]>([])
+  const [permissionError, setPermissionError] = React.useState<'stale' | 'unavailable' | null>(null)
+  const multi = !!app.multiEnvironmentEnabledAt
+  const request = React.useRef<symbol | null>(null)
+
   const load = React.useCallback(async (quiet = false) => {
+    const id = Symbol()
+    request.current = id
     if (!quiet) setLoading(true)
     try {
       const [teamMembers, grants] = await Promise.all([
         getBackend().actors.listTeamActorsForAppAccess(app.teamId),
         getBackend().apps.listAppAccess(app.id),
       ])
+      if (id !== request.current) return
+      const snapshot = multi && grants ? await getBackend().apps.listAppEnvironmentPermissions(app.id) : []
+      if (id !== request.current) return
+      setPermissionError(null)
+      setPermissions(snapshot)
       setMembers(teamMembers)
       setRows(grants ?? [])
       // Null is 404, which is also what a member without `admin` is told: the
       // ability to READ the grant list is the same permission as changing it.
       setCanManage(grants !== null)
     } catch (e) {
+      if (id !== request.current || (quiet && !multi)) return
       console.error('[AppAccessTab] failed to load access', e)
-      if (quiet) return
+      if (multi) setPermissionError('unavailable')
+      setPermissions([])
       setMembers([])
       setRows([])
       setCanManage(false)
     } finally {
-      if (!quiet) setLoading(false)
+      if (id === request.current) setLoading(false)
     }
-  }, [app.id, app.teamId])
+  }, [app.id, app.teamId, multi])
 
   React.useEffect(() => {
     void load()
+    return () => { request.current = null }
   }, [load])
+
+  const savePermission = async (
+    appId: string, environmentId: string, memberId: string,
+    level: EnvironmentPermissionLevel, revision: string,
+  ) => {
+    if (!canManage || saving || !multi || app.id !== appId) return
+    setSaving(true)
+    try {
+      await getBackend().apps.setAppEnvironmentPermission(appId, environmentId, memberId, level, revision)
+      invalidateAppSummary()
+      await load(true)
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      setPermissions([])
+      setPermissionError(status === 409 ? 'stale' : 'unavailable')
+      if (status === 403 || status === 404) await load(true)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   // The server's name first: the caller's directory hides agents it may not
   // talk to, and those rows used to show as a bare id.
@@ -171,11 +207,12 @@ function AccessBody({ app }: { app: AppRow }) {
         })
         toast.success(t('apps.controlPanel.accessGranted', '已授权'))
         invalidateAppSummary()
-        // A person's level moves their agents' inherited rows with it.
-        void load(true)
       }
+      // A person's level moves their agents' inherited rows with it.
+      if (row || multi) await load(true)
     } catch (e) {
       failed(e)
+      if (multi) await load(true)
     } finally {
       setSaving(false)
     }
@@ -186,11 +223,13 @@ function AccessBody({ app }: { app: AppRow }) {
     try {
       const row = await getBackend().apps.setAppAccess(app.id, memberId, level)
       if (row) {
+        invalidateAppSummary()
         setRows((prev) => (prev ?? []).map((r) => (r.memberId === memberId ? row : r)))
-        void load(true)
       }
+      if (row || multi) await load(true)
     } catch (e) {
       failed(e)
+      if (multi) await load(true)
     } finally {
       setSaving(false)
     }
@@ -204,10 +243,11 @@ function AccessBody({ app }: { app: AppRow }) {
         setRows((prev) => (prev ?? []).filter((r) => r.memberId !== memberId))
         toast.success(t('apps.controlPanel.accessRevoked', '已撤销'))
         invalidateAppSummary()
-        void load(true)
       }
+      if (ok || multi) await load(true)
     } catch (e) {
       failed(e)
+      if (multi) await load(true)
     } finally {
       setSaving(false)
     }
@@ -218,6 +258,19 @@ function AccessBody({ app }: { app: AppRow }) {
       <div className="flex items-center gap-2 py-4 text-[13px] text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" />
         {t('common.loading', 'Loading…')}
+      </div>
+    )
+  }
+
+  if (permissionError) {
+    return (
+      <div role="alert" className="flex items-center gap-2 text-[13px] text-muted-foreground">
+        {permissionError === 'stale'
+          ? t('apps.access.stale', '环境或成员权限已变化，请刷新后再修改。')
+          : t('apps.access.unavailable', '无法确认环境权限，请刷新。')}
+        <Button type="button" variant="outline" size="sm" onClick={() => void load()}>
+          {t('apps.access.refresh', '刷新')}
+        </Button>
       </div>
     )
   }
@@ -245,7 +298,7 @@ function AccessBody({ app }: { app: AppRow }) {
       {grantedRows.length > 0 ? (
         <ul className="divide-y divide-border-soft rounded-lg border border-border-soft">
           {grantedRows.map((row) => (
-            <li key={row.memberId} className="flex items-center justify-between gap-3 px-3 py-2.5">
+            <li key={row.memberId} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
               <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] text-foreground">
                 <span className="truncate">{memberName(row)}</span>
                 {isAgent(row) && <AgentBadge />}
@@ -277,6 +330,17 @@ function AccessBody({ app }: { app: AppRow }) {
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
+              {multi && permissions.filter(p => p.memberId === row.memberId).map(p => (
+                <div key={p.appEnvironmentId} className="w-full border-t border-dashed border-border-soft pt-2">
+                  <EnvironmentPermissions
+                    {...p}
+                    appId={app.id}
+                    expectedRevision={p.bindingRevision}
+                    editable={p.editable && !saving}
+                    onSave={savePermission}
+                  />
+                </div>
+              ))}
             </li>
           ))}
         </ul>

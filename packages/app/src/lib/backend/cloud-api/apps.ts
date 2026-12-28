@@ -24,6 +24,7 @@ import type {
   AppGitCredential,
   AppGitHead,
   AppMembership,
+  AppEnvironmentPermission,
   AppMemberAccessRow,
   AppPermissionLevel,
   AppCustomDomain,
@@ -219,6 +220,23 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
       }
+    },
+    async listAppEnvironmentPermissions(appId) {
+      try {
+        const page = await client.get<Page<AppEnvironmentPermission>>(
+          `/v1/apps/${encodeURIComponent(appId)}/environment-permissions`,
+        );
+        return page.items;
+      } catch (e) {
+        if (e instanceof CloudApiError && e.status === 404) return [];
+        throw e;
+      }
+    },
+    async setAppEnvironmentPermission(appId, appEnvironmentId, memberId, level, expectedRevision) {
+      return client.put<{ bindingRevision: string }>(
+        `/v1/apps/${encodeURIComponent(appId)}/environments/${encodeURIComponent(appEnvironmentId)}/permissions/${encodeURIComponent(memberId)}`,
+        { level, expectedRevision },
+      );
     },
     async setAppAccess(appId, memberId, permissionLevel: AppPermissionLevel) {
       try {

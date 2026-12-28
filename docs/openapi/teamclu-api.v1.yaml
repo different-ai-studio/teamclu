@@ -13630,6 +13630,43 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environment-permissions:
+    get:
+      operationId: listAppEnvironmentPermissions
+      tags: [Apps]
+      summary: Read environment overrides for direct application members
+      description: |
+        Pilot only. Direct application admins may read visible active environments
+        and each direct member's effective role in one snapshot. No target selectors.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: Non-cacheable permission snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [appEnvironmentId, name, memberId, level, effectiveRole, bindingRevision, editable]
+                      properties:
+                        appEnvironmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        memberId: { type: string, format: uuid }
+                        level: { type: string, enum: [inherit, none, read, write, admin] }
+                        effectiveRole: { type: string, enum: [none, read, write, admin] }
+                        bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                        editable: { type: boolean }
+        "400": { description: Unexpected selector. }
+        "403": { description: Direct application admin required. }
+        "404": { description: Application or pilot unavailable. }
+        "503": { description: Permission verification unavailable. }
   /v1/apps/{appId}/environments/{appEnvironmentId}/permissions/{memberId}:
     put:
       operationId: setAppEnvironmentPermission

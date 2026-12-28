@@ -107,3 +107,36 @@ test("environment role reads preserve explicit none and fail closed on invalid s
   assert.equal(await effectiveEnvironmentRole(actor("none"), appId, appEnvironmentId), "none");
   await assert.rejects(effectiveEnvironmentRole(actor("owner"), appId, appEnvironmentId), { statusCode: 503 });
 });
+
+test("permission list is pilot-only, non-cacheable, actor-bound and rejects target selectors", async () => {
+  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+  const api = new Hono();
+  const items = [{ appEnvironmentId, name: "Test", memberId, level: "none", effectiveRole: "none",
+    editable: true, bindingRevision: expectedRevision }];
+  let forbidden = false;
+  const repository = appsRepo(appsSupabase({ calls: [], actorRow: { id: memberId } }), {
+    createServiceRoleClient: () => ({ async rpc(name: string, args: any) {
+      assert.equal(name, "list_app_environment_permissions");
+      assert.deepEqual(args, { p_caller_user_id: "user-app-1", p_app_id: appId });
+      return forbidden ? { error: { code: "PT403" } } : { data: items };
+    } }),
+  });
+  registerApps(createHonoRouterAdapter(api, { createRepository: () => repository, createAuthRepository: () => ({}) }));
+  const get = (query = "") => api.request(`/v1/apps/${appId}/environment-permissions${query}`,
+    { headers: { authorization: "Bearer fixture" } });
+  try {
+    delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+    assert.equal((await get()).status, 404);
+    process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
+    assert.equal((await get("?appEnvironmentId=" + initialId)).status, 400);
+    const res = await get();
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    assert.deepEqual(await res.json(), { items });
+    forbidden = true;
+    assert.equal((await get()).status, 403);
+  } finally {
+    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
+  }
+});

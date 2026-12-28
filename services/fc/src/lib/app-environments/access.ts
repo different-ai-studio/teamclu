@@ -31,23 +31,42 @@ export function makeEnvironmentAccessRepo({ getCurrentUser, serviceRoleClient }:
   getCurrentUser: () => Promise<any>;
   serviceRoleClient: (purpose: string) => Promise<any>;
 }): EnvironmentAccessRepository {
+  async function permissions(appId: string, operation: string, params: object = {}) {
+    const identity = await getCurrentUser();
+    const userId = identity?.data?.user?.id;
+    if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
+    if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
+    const service = await serviceRoleClient("manage environment permissions");
+    const { data, error } = await service.rpc(operation, {
+      p_caller_user_id: userId, p_app_id: appId, ...params,
+    });
+    if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Direct application admin required");
+    if (error?.code === "PT404") throw new ApiError(404, "not_found", "App environment or member not found");
+    if (error?.code === "PT409" || error?.code === "55P03") {
+      throw new ApiError(409, "app_environment_conflict", "Refresh environment permissions and retry");
+    }
+    if (error) environmentUnavailable();
+    return data;
+  }
+
   return {
-    async setAppEnvironmentPermission({ appId, appEnvironmentId, memberId, level, expectedRevision }) {
-      const identity = await getCurrentUser();
-      const userId = identity?.data?.user?.id;
-      if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
-      if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
-      const service = await serviceRoleClient("manage environment permissions");
-      const { data, error } = await service.rpc("set_app_environment_permission", {
-        p_caller_user_id: userId, p_app_id: appId, p_app_environment_id: appEnvironmentId,
-        p_member_id: memberId, p_level: level, p_expected_revision: expectedRevision,
+    async listAppEnvironmentPermissions(appId) {
+      const rows = await permissions(appId, "list_app_environment_permissions");
+      if (!Array.isArray(rows)) environmentUnavailable();
+      return rows.map(row => {
+        if (!row || typeof row.appEnvironmentId !== "string" || typeof row.name !== "string"
+            || typeof row.memberId !== "string" || !isBindingRevision(row.bindingRevision)
+            || (row.level !== "inherit" && !isEnvironmentRole(row.level))
+            || !isEnvironmentRole(row.effectiveRole) || typeof row.editable !== "boolean") environmentUnavailable();
+        const { appEnvironmentId, name, memberId, level, effectiveRole, bindingRevision, editable } = row;
+        return { appEnvironmentId, name, memberId, level, effectiveRole, bindingRevision, editable };
       });
-      if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Direct application admin required");
-      if (error?.code === "PT404") throw new ApiError(404, "not_found", "App environment or member not found");
-      if (error?.code === "PT409" || error?.code === "55P03") {
-        throw new ApiError(409, "app_environment_conflict", "Refresh environment permissions and retry");
-      }
-      if (error || !isBindingRevision(data?.bindingRevision)) environmentUnavailable();
+    },
+    async setAppEnvironmentPermission({ appId, appEnvironmentId, memberId, level, expectedRevision }) {
+      const data = await permissions(appId, "set_app_environment_permission", {
+        p_app_environment_id: appEnvironmentId, p_member_id: memberId, p_level: level, p_expected_revision: expectedRevision,
+      });
+      if (!isBindingRevision(data?.bindingRevision)) environmentUnavailable();
       return { bindingRevision: data.bindingRevision };
     },
   };

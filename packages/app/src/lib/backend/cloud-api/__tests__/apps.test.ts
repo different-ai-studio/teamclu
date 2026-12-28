@@ -126,3 +126,18 @@ it("skips origin readback only for explicit lightweight detail reads", async () 
     ["/v1/apps/a%2Fb"],
   ]);
 });
+
+it("reads pilot overrides and sends only the selected level and exact revision to the targeted path", async () => {
+  const revision = "9007199254740993";
+  const get = vi.fn().mockResolvedValueOnce({ items: [{ bindingRevision: revision }] })
+    .mockRejectedValueOnce(new CloudApiError(404, "not_found", "not in pilot", null));
+  const put = vi.fn().mockRejectedValue(new CloudApiError(409, "app_environment_conflict", "stale", null));
+  const apps = createAppsModule({ get, put } as unknown as CloudApiClient);
+  const rows = await apps.listAppEnvironmentPermissions("app 1");
+  expect(get).toHaveBeenCalledWith("/v1/apps/app%201/environment-permissions");
+  await expect(apps.setAppEnvironmentPermission("app 1", "env/1", "member 1", "none", rows[0]!.bindingRevision))
+    .rejects.toMatchObject({ status: 409 });
+  expect(put).toHaveBeenCalledWith("/v1/apps/app%201/environments/env%2F1/permissions/member%201",
+    { level: "none", expectedRevision: revision });
+  await expect(apps.listAppEnvironmentPermissions("app 2")).resolves.toEqual([]);
+});

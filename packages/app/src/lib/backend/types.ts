@@ -1381,6 +1381,7 @@ export interface AppUndeployOperation {
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
 export interface AppRow {
+  multiEnvironmentEnabledAt?: string | null;
   copyDeploymentPending?: true;
   /** Direct target admins only, from the pinned snapshot while setup is pending. */
   copyPendingMigrationNames?: string[];
@@ -1533,6 +1534,17 @@ export interface AppMembership {
  * `admin`). They were `view` | `prompt` | `admin` before 2026-11-17.
  */
 export type AppPermissionLevel = "read" | "write" | "admin";
+
+export type EnvironmentPermissionLevel = AppPermissionLevel | "none" | "inherit";
+export interface AppEnvironmentPermission {
+  appEnvironmentId: string;
+  name: string;
+  memberId: string;
+  level: EnvironmentPermissionLevel;
+  effectiveRole: AppPermissionLevel | "none";
+  bindingRevision: string;
+  editable: boolean;
+}
 
 /** Row from `GET /v1/apps/:id/access` or `PUT …/access/:memberId`. */
 export interface AppMemberAccessRow {
@@ -1963,6 +1975,9 @@ export interface AppsBackend {
   getGitHead(appId: string, opts?: { compare?: boolean }): Promise<AppGitHead | null>;
   /** Whether the caller is a member of the app's team (platform-auth templates). */
   getAppMembership(appId: string): Promise<AppMembership | null>;
+  listAppEnvironmentPermissions(appId: string): Promise<AppEnvironmentPermission[]>;
+  setAppEnvironmentPermission(appId: string, appEnvironmentId: string, memberId: string,
+    level: EnvironmentPermissionLevel, expectedRevision: string): Promise<{ bindingRevision: string }>;
   /** List per-member grants (creator or app admin only). Null on 404. */
   listAppAccess(appId: string): Promise<AppMemberAccessRow[] | null>;
   /**
