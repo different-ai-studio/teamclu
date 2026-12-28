@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { uuid } from "../app-environments/inventory.js";
 import { functionBinding, type ResourceTarget } from "../app-environments/resources.js";
 import { ApiError } from "../http-utils.js";
 import { needsDatabase } from "../validation/app-type.js";
@@ -15,6 +16,30 @@ export type BoundRuntime = Readonly<Partial<Record<typeof keys[number], string>>
 
 function unavailable(): never {
   throw new ApiError(409, "app_runtime_identity_unverified", "Cannot verify the current App runtime credentials.");
+}
+
+/** Native A1 stores the revision in source_ref. Shadow deployments use
+ * shadow_deployment_id(app, source_ref), where source_ref is the original
+ * attempt UUID or an observed legacy instance without an attempt. */
+function receiptAttempt(r: ResourceTarget, deployment: {
+  verified_id: string; source_ref: string; generation: number; idempotency_key: string;
+}, body: any): string | null {
+  const { verified_id: id, source_ref: source, generation, idempotency_key: key } = deployment;
+  if (generation > 0 && generation <= r.generation && key === id) return id;
+  if (generation !== 0 || !source || key !== "shadow:" + source) unavailable();
+  const scoped = createHash("sha256").update(Buffer.from(r.appId.replaceAll("-", ""), "hex"))
+    .update(source).digest("hex").slice(0, 32);
+  if (id.replaceAll("-", "") !== scoped) unavailable();
+  if (uuid.test(source)) return source;
+
+  // Mirror the inventory's legacy-adoption observation. It is not a UUID
+  // and must never be submitted to the receipt table's attempt_id filter.
+  const container = body.customContainerConfig;
+  const version = container ? /@sha256:([a-f0-9]{64})$/.exec(container.resolvedImageUri)?.[1] : body.codeChecksum;
+  if (!version) unavailable();
+  const identity = JSON.stringify([r.account, r.region, r.appId, r.functionId, container ? "image" : "zip", version]);
+  if (source !== "legacy-adoption:" + createHash("sha256").update(identity).digest("hex")) unavailable();
+  return null;
 }
 
 /** Use only the protected A1 snapshot under its operation fence. A provider
@@ -40,14 +65,15 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
         (body.lastUpdateStatus != null && body.lastUpdateStatus !== "Successful") ||
         !values || typeof values !== "object" || Array.isArray(values) ||
         (values.TEAMCLU_APP_ID !== undefined && values.TEAMCLU_APP_ID !== r.appId)) unavailable();
-    const deployment = await admin.from("app_environment_deployments").select("verified_id")
+    const deployment = await admin.from("app_environment_deployments").select("verified_id, source_ref, generation, idempotency_key")
       .eq("environment_id", r.environmentId).eq("verified_id", id).maybeSingle();
     if (deployment.error || deployment.data?.verified_id !== id) unavailable();
     // Ordinary A1 commits have a verified environment pointer and function
     // binding. When Stage One also recorded a provider marker it must agree.
-    const { data: receipt, error } = await admin.from("app_api_stage_one_deploy_receipts")
+    const attempt = receiptAttempt(r, deployment.data, body);
+    const { data: receipt, error } = attempt ? await admin.from("app_api_stage_one_deploy_receipts")
       .select("function_name, provider_function_id, provider_deploy_marker, artifact_kind, artifact_identity")
-      .eq("app_id", r.appId).eq("attempt_id", id).maybeSingle();
+      .eq("app_id", r.appId).eq("attempt_id", attempt).maybeSingle() : { data: null, error: null };
     if (error || (receipt && (receipt.function_name !== r.functionName ||
         receipt.provider_function_id !== r.functionId || receipt.provider_deploy_marker !== values.TEAMCLU_DEPLOY_MARKER))) unavailable();
     if (receipt) {
