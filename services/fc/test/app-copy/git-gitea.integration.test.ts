@@ -144,3 +144,99 @@ test("real Gitea snapshots reconcile a lost repository creation response and cle
   assert.equal((await api(`${sourcePath}/contents/later.txt`, "GET")).status, 200);
   assert.deepEqual(unexpectedCredentialUses, []);
 });
+
+test(
+  "owner Code Read Team grants pull only and releases archived repos",
+  {
+    skip:
+      !url || !tokenFile || !sourceTokenFile || !process.env.APP_COPY_TEST_READER_ID
+        ? "requires local copyreader with read:user and read:repository"
+        : false,
+  },
+  async (t) => {
+    const { copyForgeFromEnv } = await import("../../src/lib/forge/copy-config.js");
+    const { forgeFromEnv } = await import("../../src/lib/forge/index.js");
+    const { makeGiteaClient } = await import("../../src/lib/forge/gitea/client.js");
+    const origin = new URL(url!).origin;
+    assert.match(new URL(origin).hostname, /^(?:127\.0\.0\.1|localhost|\[::1\])$/);
+    const token = (await readFile(tokenFile!, "utf8")).trim();
+    const readerToken = (await readFile(sourceTokenFile!, "utf8")).trim();
+    const id = randomUUID();
+    const org_id = randomUUID();
+    const owner = giteaOrgName(org_id);
+    const config = { url: origin, token, owner };
+    const bot = makeGiteaClient(config);
+    const api = (path: string, method = "GET", body?: unknown, auth = token) =>
+      fetch(origin + "/api/v1" + path, {
+        method,
+        redirect: "error",
+        body: JSON.stringify(body),
+        headers: { authorization: "token " + auth, "content-type": "application/json" },
+      });
+    await bot.ensureOrg(owner);
+    t.after(async () => {
+      await api("/orgs/" + owner, "DELETE");
+    });
+    const result = await api("/orgs/" + owner + "/repos", "POST", {
+      name: appRepoName(id),
+      private: true,
+      auto_init: true,
+    });
+    assert.equal(result.status, 201);
+    const repo = (await result.json()) as { ssh_url: string; full_name: string };
+    const admin = {
+      from(table: string) {
+        return {
+          select() {
+            return this;
+          },
+          eq() {
+            return this;
+          },
+          maybeSingle() {
+            return {
+              data:
+                table === "app_lifecycle_operations"
+                  ? null
+                  : table === "apps"
+                    ? {
+                        id,
+                        org_id,
+                        created_at: new Date().toISOString(),
+                        slug: "example",
+                        provision_status: "ready",
+                      }
+                    : { app_id: id, remote_url: repo.ssh_url, auth_kind: GITEA_AUTH_KIND },
+            };
+          },
+        };
+      },
+    };
+    const env = {
+      GITEA_URL: origin,
+      GITEA_TOKEN: token,
+      GITEA_OWNER: owner,
+      GITEA_ACCOUNT_AUTH: "off",
+      GITEA_APP_COPY_READ_ID: process.env.APP_COPY_TEST_READER_ID,
+      GITEA_APP_COPY_READ_TOKEN: readerToken,
+      GITEA_APP_COPY_READ_LOGIN: "copyreader",
+      GITEA_APP_COPY_READ_SINCE: "2020-01-01T00:00:00Z",
+    };
+    const read = (name: string) => api("/repos/" + name, "GET", undefined, readerToken);
+    assert.equal((await read(repo.full_name)).status, 404);
+    const copy = copyForgeFromEnv(env)!;
+    await copy.onPublished!(admin, id, AbortSignal.timeout(10000));
+    assert.equal((await read(repo.full_name)).status, 200);
+    const forge = forgeFromEnv(env)({ serviceRoleClient: async () => admin });
+    await forge.repoReady!(id);
+    const source = { appId: id, orgId: org_id, gitAuthKind: GITEA_AUTH_KIND, gitRemoteUrl: repo.ssh_url };
+    assert.ok((await copy.git.pinSource(source)).commitSha);
+    const mismatch = copyForgeFromEnv({ ...env, GITEA_APP_COPY_READ_ID: "999999" })!;
+    await assert.rejects(mismatch.git.pinSource(source), { code: "app_copy_source_reader_unavailable" });
+    const effective = (await (await read(repo.full_name)).json()) as { permissions: unknown };
+    assert.deepEqual(effective.permissions, { pull: true, push: false, admin: false });
+    await forge.releaseRepo({ id, git_auth_kind: GITEA_AUTH_KIND, git_remote_url: repo.ssh_url });
+    assert.equal((await api("/repos/" + owner + "/deleted-" + appRepoName(id))).status, 200);
+    assert.equal((await read(owner + "/deleted-" + appRepoName(id))).status, 404);
+  },
+);

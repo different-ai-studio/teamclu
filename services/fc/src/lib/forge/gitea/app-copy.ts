@@ -42,6 +42,7 @@ function normalizedBase(raw: string): string {
 
 export function makeGitCopyForge(config: GiteaConfig, options: {
   sourceReadToken: string;
+  verifyReader?: (signal: AbortSignal) => Promise<void>;
   accountAuth?: boolean;
   fetch?: typeof fetch;
 }) {
@@ -106,6 +107,10 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
 
   async function readSource(source: GitCopySource, signal?: AbortSignal) {
     const owner = sourceOwner(source);
+    if (options.verifyReader) {
+      const timeout = AbortSignal.timeout(10_000);
+      await options.verifyReader(signal ? AbortSignal.any([signal, timeout]) : timeout).catch(sourceReaderUnavailable);
+    }
     const repo = await readRepo(owner, source.appId, signal, "source");
     if (repo?.private !== true || repo.name !== appRepoName(source.appId)) sourceUnavailable();
     // Gitea's Git endpoints authorize the account's repository role, even for

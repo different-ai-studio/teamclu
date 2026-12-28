@@ -32,6 +32,7 @@ import {
   revokeOwnJitDeployKey,
 } from "./gitea/deploy-key.js";
 import { makeDeployKeyExpirySweep } from "./gitea/deploy-key-expiry.js";
+import { makeCopyReader, makeReaderSweep, type CopyReader } from "./gitea/copy-reader.js";
 import { reconcileGiteaApps } from "./gitea/sync.js";
 import { giteaAccountAuthEnabled, makeGiteaSyncRunner } from "./gitea/sync-runner.js";
 import {
@@ -57,6 +58,7 @@ export interface GiteaForgeOptions {
   accountAuth?: boolean;
   /** Tests shorten how long a team re-sync is waited for. */
   teamSyncWaitMs?: number;
+  copyReader?: CopyReader;
 }
 
 /**
@@ -128,6 +130,16 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         // `details`, not a bare 4th-argument object — ApiError reads only
         // `options.details` / `options.cause`, so the errored row was dropped.
         return new ApiError(502, "gitea_provision_failed", message, { details });
+      },
+
+      async repoReady(appId) {
+        if (!opts.copyReader) return;
+        try {
+          const admin = await ctx.serviceRoleClient("sync copy reader after seed");
+          await opts.copyReader.sync(admin, appId, AbortSignal.timeout(5000));
+        } catch {
+          console.warn("[copy-reader] seed sync failed, will retry", appId);
+        }
       },
 
       appAccessChanged: (appId) => sync.app(appId),
@@ -291,6 +303,13 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         } catch {
           // Best effort, like the keys.
         }
+        if (opts.copyReader) {
+          try {
+            await opts.copyReader.detach(repoGitea.owner, app.id, AbortSignal.timeout(3000));
+          } catch {
+            console.warn("[copy-reader] verify revocation manually", app.id);
+          }
+        }
         try {
           await revokeAllDeployKeys(repoGitea, app.id);
           const patched = await repoGitea.archiveAndRenameAppRepo(app.id);
@@ -312,7 +331,11 @@ export function forgeFromEnv(env: NodeJS.ProcessEnv = process.env): TeamCluForge
   const resolved = readGiteaConfig(env);
   return resolved.error
     ? makeGiteaForge({ unavailableReason: resolved.error })
-    : makeGiteaForge({ gitea: makeGiteaClient(resolved.config) });
+    : makeGiteaForge({
+        gitea: makeGiteaClient(resolved.config),
+        accountAuth: giteaAccountAuthEnabled(env),
+        copyReader: makeCopyReader(resolved.config, env),
+      });
 }
 
 /** Every tenth minute: often enough that a failed request-path sync heals quickly, rarely enough to stay cheap. */
@@ -323,7 +346,7 @@ export function isGiteaReconcileMinute(now: Date): boolean {
 export interface ForgeHeartbeatOptions {
   /** Expired-JIT-key sweep; absent with no Gitea configured. */
   deployKeySweep?: ((client: any, deadline: number) => Promise<any>) | null;
-  /** Repair pass; absent when GITEA_ACCOUNT_AUTH is off or no Gitea is configured. */
+  /** Repair pass for business access, the platform reader, or both. */
   reconcile?: ((client: any, deadline: number) => Promise<unknown>) | null;
 }
 
@@ -362,11 +385,18 @@ export function forgeHeartbeatFromEnv(env: NodeJS.ProcessEnv = process.env): For
   const resolved = readGiteaConfig(env);
   if (resolved.error) return null;
   const gitea = makeGiteaClient(resolved.config);
+  const reader = makeCopyReader(resolved.config, env);
+  const sweep = reader && makeReaderSweep(reader.sync);
+  const accountAuth = giteaAccountAuthEnabled(env);
   return makeForgeHeartbeat({
     deployKeySweep: makeDeployKeyExpirySweep({ gitea }),
-    reconcile: giteaAccountAuthEnabled(env)
-      ? (admin, deadline) => reconcileGiteaApps({ gitea, admin, log: (m) => console.warn(m) }, { deadline })
-      : null,
+    reconcile: !accountAuth && !sweep ? null : async (admin, deadline) => {
+      const [users, copyReader] = await Promise.all([
+        accountAuth ? reconcileGiteaApps({ gitea, admin, log: (m) => console.warn(m) }, { deadline }) : {},
+        sweep?.(admin, deadline).catch(() => ({ error: "copy reader sweep failed" })),
+      ]);
+      return copyReader ? { ...users, copyReader } : users;
+    },
   });
 }
 

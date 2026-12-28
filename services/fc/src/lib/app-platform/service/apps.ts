@@ -1352,6 +1352,7 @@ export function makeAppsRepo(host: any) {
       // visibility is read access for the whole org in the forge too).
       if (Object.keys(tenantSet).length > 0) await tenant.updated(data, patch);
       const presented = await this.presentApp({ ...data, environment_code: cur.environment_code });
+      if (set.provision_status === "ready") await forge.repoReady?.(appId);
       if (tenantBefore !== null) {
         const after = (await tenant.fields([data]))[0];
         if (JSON.stringify(after) !== tenantBefore) await forge.appAccessChanged(appId);
