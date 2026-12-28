@@ -15,7 +15,7 @@ create table amux.app_environment_operations (
   app_id uuid not null, environment_id uuid not null, generation bigint not null,
   kind text not null check(kind in ('deploy','undeploy')),
   actor_id uuid not null, binding_revision bigint not null,
-  attempt_id uuid, token text, request_key text not null, source_ref text,
+  attempt_id uuid, token text, request_key text not null, begin_hash text not null, source_ref text, source_sha text,
   state text not null check(state in ('reserved','uploading','awaiting_build','building','deploying','pending','succeeded','failed','cancelled')),
   snapshot jsonb not null default '{}', request_hash text, result_hash text,
   started_at timestamptz not null default clock_timestamp(), lease_until timestamptz, finished_at timestamptz,
@@ -160,6 +160,7 @@ begin
   if not found or o.finished_at is not null or o.lease_until<=clock_timestamp()
     or s->>'generation' is distinct from o.generation::text or s->>'bindingRevision' is distinct from o.binding_revision::text
     or s->>'effectiveRole' is distinct from 'admin' or s->>'lifecycle'<>'active' or (s->>'frozen')::boolean
+    or (s->>'protected')::boolean
     or exists(select from amux.environment_gateway_dependencies where app_id=p_app)
     or (o.kind='deploy' and not exists(select from amux.app_environments where id=p_environment and latest_attempt_id=o.attempt_id))
     then raise exception 'stale_environment_operation' using errcode='55000'; end if;
@@ -245,6 +246,10 @@ begin
   if s->>'effectiveRole'='none' or s->>'lifecycle'<>'active' then raise exception 'not_found' using errcode='PT404'; end if;
   if not coalesce(s->>'effectiveRole'='admin' or p_action='runtime' or
       (p_action='list' and s->>'effectiveRole'='write'),false) then raise exception 'forbidden' using errcode='PT403'; end if;
+  -- Protected environments can prepare drafts, never publish directly.
+  if (s->>'protected')::boolean and p_action not in ('runtime','read','list','put','delete') then
+    raise exception 'protected_environment' using errcode='PT409';
+  end if;
   if (s->>'frozen')::boolean or a.copy_deployment_pending
     or not exists(select from amux.app_secret_mode where singleton and enabled for share)
     or exists(select from amux.environment_gateway_dependencies where app_id=p_app)
@@ -292,15 +297,18 @@ begin
     return result;
   end if;
   if p_action='begin' then
+    -- The first admission advanced generation. Only a byte-equivalent
+    -- canonical JSON request can recover its still-current fence.
+    if o.request_key=p_input->>'idempotencyKey' then
+      if o.actor_id<>actor or o.begin_hash<>digest then
+        raise exception 'operation_key_conflict' using errcode='PT409';
+      end if;
+      perform amux.assert_environment_fence(a.id,e.id,o.id,e.generation);
+      return amux.operation_fence(o);
+    end if;
     if p_input->>'expectedRevision' is distinct from s->>'revision' or nullif(p_input->>'idempotencyKey','') is null
       or not coalesce(op_kind in ('deploy','undeploy'),false) then raise exception 'snapshot_stale' using errcode='PT409'; end if;
     if o.id is not null then
-      if o.request_key=p_input->>'idempotencyKey' and o.kind=op_kind and o.actor_id=actor
-        and o.token is not distinct from p_input->>'token' and o.source_ref is not distinct from p_input->>'revision'
-        and o.attempt_id::text is not distinct from p_input->>'attemptId' then
-        perform amux.assert_environment_fence(a.id,e.id,o.id,e.generation);
-        return amux.operation_fence(o);
-      end if;
       if o.kind<>'deploy' or o.lease_until is null or o.lease_until>clock_timestamp() or o.state='deploying' then
         raise exception 'lifecycle_conflict' using errcode='55000';
       end if;
@@ -317,8 +325,8 @@ begin
     update amux.app_environments set generation=generation+1,
       latest_attempt_id=case when op_kind='deploy' then (p_input->>'attemptId')::uuid else latest_attempt_id end where id=e.id;
     insert into amux.app_environment_operations(app_id,environment_id,generation,actor_id,binding_revision,kind,request_key,
-      token,attempt_id,source_ref,state,lease_until)
-      values(a.id,e.id,e.generation+1,actor,e.binding_revision,op_kind,p_input->>'idempotencyKey',
+      begin_hash,source_sha,token,attempt_id,source_ref,state,lease_until)
+      values(a.id,e.id,e.generation+1,actor,e.binding_revision,op_kind,p_input->>'idempotencyKey',digest,p_input->>'gitCommitSha',
         case when op_kind='deploy' then p_input->>'token' end,
         case when op_kind='deploy' then (p_input->>'attemptId')::uuid end,p_input->>'revision',
         case when op_kind='deploy' then 'reserved' else 'pending' end,
@@ -337,6 +345,10 @@ begin
     raise exception 'stale_environment_operation' using errcode='55000';
   end if;
   perform amux.assert_environment_fence(a.id,e.id,o.id,e.generation);
+  if (p_action in ('upload','claim') or (p_action='assert' and p_input ? 'gitCommitSha'))
+    and o.source_sha is distinct from p_input->>'gitCommitSha' then
+    raise exception 'stale_environment_operation' using errcode='55000';
+  end if;
   if p_action='assert' then return 'true';
   elsif p_action='upload' and o.state='reserved' then
     update amux.app_environment_operations set state='uploading',snapshot=jsonb_strip_nulls(jsonb_build_object(
@@ -389,6 +401,7 @@ begin
   if not found then raise exception 'stale_environment_operation' using errcode='55000'; end if;
   if terminal='succeeded' then update amux.app_environments set current_deployment_id=o.attempt_id where id=e.id; end if;
   update amux.app_environment_operations set state=terminal,finished_at=clock_timestamp(),result_hash=digest where id=o.id;
+  if p_action='cancel' then return 'true'; end if;
   return to_jsonb(a)||projection_data||jsonb_build_object('environment_code',e.code,'deploy_token',null,'deploy_attempt_id',e.latest_attempt_id);
 exception when unique_violation then raise exception 'lifecycle_conflict' using errcode='55000';
 end $$;

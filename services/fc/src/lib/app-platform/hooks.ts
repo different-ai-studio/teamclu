@@ -87,14 +87,13 @@ export interface AppLifecycleHooks {
   // --- deploy ---
   /**
    * Check a deploy's revision against the hosted repo, at each stage of the
-   * deploy. Called only for an app this forge hosts (`hostsRepo`); throws an
-   * ApiError to refuse. Every other app names its revision by content digest,
-   * which the platform checks itself.
+   * deploy. A scoped deploy must additionally verify the selected remote
+   * branch, including imported repositories that use content digests.
    */
   deployGuard(
     app: AppRepoRow,
     stage: "preflight" | "deploy" | "finalize",
-    deploy: { revision: string; gitCommitSha?: string | null },
+    deploy: { revision: string; gitCommitSha?: string | null; boundBranch?: string | null },
   ): Promise<void>;
 
   // --- credentials for a repo hosted elsewhere (an app imported over http(s)) ---
@@ -138,7 +137,11 @@ export function noForge(): AppLifecycleHooksFactory {
     async appAccessChanged() {},
     hostsRepo: () => false,
     async repoHead() { return null; },
-    async deployGuard() {},
+    async deployGuard(_app, _stage, deploy) {
+      if (deploy.boundBranch !== undefined) {
+        throw new ApiError(503, "repo_hosting_unavailable", "Cannot verify the environment branch");
+      }
+    },
     async storeExternalCredential() {
       throw new ApiError(503, "repo_credentials_unavailable", "this deployment keeps no repository credentials");
     },

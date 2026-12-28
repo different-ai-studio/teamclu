@@ -60,7 +60,11 @@ test("secondary cancellation, build callbacks and variables use scoped credentia
       projection: { environment_code: "e-123456789abc", deploy_token: "second" } } };
     if (args.p_action === "put") return { data: args.p_input };
     if (args.p_action === "list") return { data: { items: [], canWrite: true } };
-    if (args.p_action === "cancel") assert.deepEqual(args.p_input, fence);
+    if (args.p_action === "cancel") {
+      assert.deepEqual(args.p_input, fence);
+      return { data: true };
+    }
+    assert.equal(args.p_action, "delete");
     return { data: true };
   };
   const repo = appsRepo(db).withAppEnvironment(second);
@@ -112,4 +116,41 @@ test("preflight rejects mixing a gateway identifier and an explicit application 
   });
   assert.equal(res.status, 400);
   assert.equal(called, false);
+});
+
+test("upload resolves the branch from the authorized snapshot, ignoring client branch hints", async t => {
+  const appId = "00000000-0000-4000-8000-000000000001";
+  const environmentId = "00000000-0000-4000-8000-000000000002";
+  const saved = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+  t.after(() => {
+    if (saved === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = saved;
+  });
+  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
+  const state = {
+    apps: [{ id: appId, team_id: "team-1", created_by_actor_id: "actor-app-1", name: "test", slug: "test",
+      default_environment_id: environmentId, default_work_environment_id: environmentId,
+      multi_environment_enabled_at: "2026-01-01", git_remote_url: "https://github.com/example/demo.git" }],
+    app_environments: [{ id: environmentId, app_id: appId }],
+    app_environment_migrations: [{ app_id: appId, initial_environment_id: environmentId, phase: "active" }],
+  };
+  const db = appsSupabase({ sharedState: state });
+  const rpc = db.rpc.bind(db);
+  const preflightToken = Buffer.from(JSON.stringify({ issuedAt: Date.now() })).toString("base64url");
+  db.rpc = async (name: string, args: any) => {
+    if (name !== "environment_operation") return rpc(name, args);
+    assert.equal(args.p_action, "read");
+    return { data: { revision: "v", branch: "team/test",
+      projection: { environment_code: "e-123456789abc", deploy_token: preflightToken } } };
+  };
+  const urls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    urls.push(url);
+    return Response.json({ name: "team/test", commit: { sha: "b".repeat(40) } });
+  });
+  const repo = appsRepo(db).withAppEnvironment(environmentId);
+  const input = { branch: "main", preflightToken, gitCommitSha: "a".repeat(40), revision: "sha256:" + "c".repeat(64),
+    declaration: { build: { kind: "container" }, start: { port: 8080 } } };
+  await assert.rejects(repo.deployApp(appId, input), { code: "revision_mismatch" });
+  assert.deepEqual(urls, ["https://api.github.com/repos/example/demo/branches/team%2Ftest"]);
 });

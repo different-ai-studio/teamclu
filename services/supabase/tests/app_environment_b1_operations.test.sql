@@ -32,6 +32,27 @@ select is(pg_temp.op(:'et','list')->'items','[]'::jsonb,'empty second');
 select pg_temp.op(:'et','put','{"key":"COLOR","value":"red","is_secret":false}');
 select is(pg_temp.op(:'ea','list')->'items'->0->>'value','blue','same key isolated');
 select is(pg_temp.op(:'et','read')->'projection'->>'fc_endpoint',null,'no inherited projection');
+savepoint protected;
+update amux.app_environments set protected=true where id=:'ea';
+select lives_ok(format('select pg_temp.op(%L,''put'',%L)',:'ea','{"key":"COLOR","value":"draft","is_secret":false}'),'protected draft variables permitted');
+select throws_ok(format('select pg_temp.start(%L,''direct'')',:'ea'),'PT409',null,'protected release requires approval');
+rollback to protected;
+savepoint lost;
+select jsonb_build_object('kind','deploy','expectedRevision',pg_temp.op(:'ea','read')->>'revision','idempotencyKey','lost',
+ 'token','first','attemptId',gen_random_uuid(),'revision','abc','gitCommitSha',repeat('a',40)) original \gset
+select pg_temp.op(:'ea','begin',:'original') owner \gset
+select lives_ok(format('select pg_temp.op(%L,''begin'',%L)',:'ea',:'original'),'lost begin response retries with original revision');
+select is((select count(*) from amux.app_environment_operations where environment_id=:'ea'),1::bigint,'one owner');
+select throws_ok(format('select pg_temp.op(%L,''begin'',%L)',:'ea',:'original'::jsonb||jsonb_build_object('expectedRevision',pg_temp.op(:'ea','read')->>'revision','gitCommitSha',repeat('b',40))),
+ 'PT409',null,'different input with same key');
+select throws_ok(format('select pg_temp.op(%L,''upload'',%L)',:'ea',:'owner'::jsonb||jsonb_build_object('gitCommitSha',repeat('b',40))),
+ '55000','stale_environment_operation','branch head cannot be substituted after admission');
+select throws_ok(format('select pg_temp.op(%L,''begin'',%L)',:'ea',:'original'::jsonb||'{"idempotencyKey":"fresh"}'),
+ 'PT409',null,'new operation must pass revision gate');
+update amux.app_environments set frozen=true where id=:'ea';
+update amux.app_environments set frozen=false where id=:'ea';
+select throws_ok(format('select pg_temp.op(%L,''begin'',%L)',:'ea',:'original'),'55000','stale_environment_operation','retry must still own a current fence');
+rollback to lost;
 select pg_temp.start(:'ea','same') f1 \gset
 select pg_temp.start(:'et','same') f2 \gset
 select isnt(:'f1'::jsonb->>'attemptId',:'f2'::jsonb->>'attemptId','same key independent attempts');
@@ -78,7 +99,7 @@ select throws_ok(format('select pg_temp.op(%L,''finish'',%L)',:'ea',:'c1'::jsonb
 select pg_temp.op(:'ea','finish',:'c3'::jsonb||'{"status":"failed"}');
 select ok((select current_deployment_id=(:'f1'::jsonb->>'attemptId')::uuid and latest_attempt_id=(:'f3'::jsonb->>'attemptId')::uuid from amux.app_environments where id=:'ea'),'rejected deployment preserves serving version');
 select pg_temp.start(:'ea','last') f4 \gset
-select pg_temp.op(:'ea','cancel',:'f4');
+select is(pg_temp.op(:'ea','cancel',:'f4'),'true'::jsonb,'successful cancellation returns true to FC');
 select is((select count(*) from amux.app_environment_operations where finished_at is null),0::bigint,'released only known failures');
 select pg_temp.start(:'ea','abandoned') abandoned \gset
 update amux.app_environment_operations set lease_until=clock_timestamp()-interval '1 second' where finished_at is null;

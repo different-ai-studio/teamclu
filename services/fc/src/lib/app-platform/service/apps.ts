@@ -1609,13 +1609,13 @@ export function makeAppsRepo(host: any) {
         existing.fc_status = "deploy_error";
       }
       const revision = String(input?.revision ?? "");
-      // A hosted repo's forge vouches for the revision; every other app names
-      // it by content digest.
-      if (forge.hostsRepo(existing)) {
-        await forge.deployGuard(existing, "preflight", { revision, gitCommitSha: input.gitCommitSha });
-      } else if (!revision.startsWith("sha256:")) {
+      const hosted = forge.hostsRepo(existing);
+      if (!hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires a content digest");
       }
+      if (hosted || ops) await forge.deployGuard(existing, "preflight", {
+        revision, gitCommitSha: input.gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+      });
       validateAppOrigin({ ...target, slug: existing.slug }, existing.infra_profile);
       const info = await this.getAppRuntimeInfo(appId);
       if (!info) return null;
@@ -1631,7 +1631,7 @@ export function makeAppsRepo(host: any) {
         }
         if (ops) {
           if (scoped.state !== "reserved") throw new ApiError(409, "deploy_in_progress", "Upload already started");
-          await ops.transition("assert", scoped.operation);
+          await ops.transition("assert", scoped.operation, { gitCommitSha: input.gitCommitSha });
         } else if (environment.environmentId) {
           await reserveEnvironmentDeploy(await serviceRoleClient("verify preflight reservation"),
             environment.environmentId, existing, existing.deploy_token, existing.deploy_attempt_id, callerUserId);
@@ -1640,7 +1640,7 @@ export function makeAppsRepo(host: any) {
       }
       const attemptId = randomUUID();
       if (ops) {
-        await ops.beginEnvironmentOperation("deploy", scoped.revision, attemptId, { token: result.token, attemptId, revision });
+        await ops.beginEnvironmentOperation("deploy", scoped.revision, attemptId, { token: result.token, attemptId, revision, gitCommitSha: input.gitCommitSha });
         return { ...result, attemptId };
       }
       if (environment.environmentId) {
@@ -1680,7 +1680,7 @@ export function makeAppsRepo(host: any) {
     },
 
     async deployApp(appId: string, input: { gitCommitSha?: string; revision?: string; declaration?: unknown; preflightToken?: string; useAppCodeDomain?: boolean }) {
-      // Optional: only a Gitea-managed app pins its deploy to a forge commit.
+      // Legacy imports may omit the SHA. An environment-bound deploy must pin the selected branch.
       const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
       // What the checkout declares, read by the daemon before it asked for a
       // deploy. It decides which handle this deploy carries — an OSS upload or
@@ -1711,11 +1711,13 @@ export function makeAppsRepo(host: any) {
       }
       if (isAppDeployPreflightExpired(input.preflightToken)) throw new ApiError(409, "preflight_expired", "preflight expired; retry");
       const revision = String(input.revision ?? "");
-      if (forge.hostsRepo(existing)) {
-        await forge.deployGuard(existing, "deploy", { revision, gitCommitSha });
-      } else if (!revision.startsWith("sha256:")) {
+      const hosted = forge.hostsRepo(existing);
+      if (!hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires its content digest");
       }
+      if (hosted || ops) await forge.deployGuard(existing, "deploy", {
+        revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+      });
       if (existing.provision_status !== "ready") {
         throw new ApiError(409, "app_not_ready", "app must be seeded (provision_status=ready) before deploy");
       }
@@ -1749,11 +1751,12 @@ export function makeAppsRepo(host: any) {
         throw new ApiError(409, "stage_one_deploy_attempt_required", "An App archive requires a current deploy preflight");
       }
       if (ops) await ops.transition("upload", scoped.operation, {
-        archiveAttemptId, useAppCodeDomain: existing.uses_app_code_domain === true || input.useAppCodeDomain === true,
+        archiveAttemptId, gitCommitSha, useAppCodeDomain: existing.uses_app_code_domain === true || input.useAppCodeDomain === true,
       });
       const lifecycle = ops ? { id: scoped.operation.operationId } : await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: input.preflightToken });
       const deployToken = input.preflightToken;
       const deployStartedAt = new Date().toISOString();
+      let recordingUpload = false;
       try {
         if (archiveAttemptId && !ops) {
           const { data, error } = await lifecycleAdmin.from("app_lifecycle_operations")
@@ -1788,6 +1791,9 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive upload did not match the reserved attempt");
         }
         if (ops) {
+          // A lost RPC response may already have advanced the operation.
+          // Never reject that upload or mask a later presentation failure.
+          recordingUpload = true;
           const row = await ops.transition("uploaded", scoped.operation, {
             fc_function_name: r.fcFunctionName, fc_region: r.fcRegion,
           });
@@ -1827,6 +1833,7 @@ export function makeAppsRepo(host: any) {
         };
       } catch (e: any) {
         if (ops) {
+          if (recordingUpload) throw e;
           await ops.transition("rejectUpload", scoped.operation);
           if (e instanceof ApiError) throw e;
           throw new ApiError(502, "deploy_failed", "Could not issue upload handle");
@@ -1910,7 +1917,9 @@ export function makeAppsRepo(host: any) {
         assertNoUnexpectedOriginEntries(info.originSecurity);
         verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment);
         const forgeHosted = forge.hostsRepo(existing);
-        if (forgeHosted) await forge.deployGuard(existing, "finalize", { revision, gitCommitSha });
+        if (forgeHosted || ops) await forge.deployGuard(existing, "finalize", {
+          revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+        });
         const writer = await this.appDeployWriter(existing);
         const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
         let { data: lifecycle, error: lifecycleError } = ops
@@ -1954,7 +1963,7 @@ export function makeAppsRepo(host: any) {
         // AND main's state/lifecycle checks before FC or storage mutation.
         verificationSignal?.throwIfAborted();
         const { data: claimed, error: claimError } = ops
-          ? { data: await ops.transition("claim", scoped.operation, { requestHash, revision }), error: null }
+          ? { data: await ops.transition("claim", scoped.operation, { requestHash, revision, gitCommitSha }), error: null }
           : await writer.from("apps")
           .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)

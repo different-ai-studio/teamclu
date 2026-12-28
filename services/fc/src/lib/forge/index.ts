@@ -251,7 +251,18 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         return { ...head, deployedSha, undeployedCommits };
       },
 
-      async deployGuard(app, stage, { revision, gitCommitSha }) {
+      async deployGuard(app, stage, { revision, gitCommitSha, boundBranch }) {
+        if (boundBranch !== undefined) {
+          if (!boundBranch || !hooks.environmentBranches) {
+            throw new ApiError(409, "branch_missing", "A verified environment branch is required");
+          }
+          const branches = await hooks.environmentBranches(app);
+          const head = await branches.head(boundBranch);
+          if (!head || gitCommitSha !== head || (hostsRepo(app) && revision !== head)) {
+            throw new ApiError(409, "revision_mismatch", "The checkout must match the environment branch HEAD");
+          }
+          return;
+        }
         // A Gitea-managed app deploys a commit of its repo, and only the one at
         // the branch head: what is live is always something the repo holds.
         // The daemon checks the same before it asks (crates/teamclu-apps

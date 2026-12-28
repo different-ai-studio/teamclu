@@ -39,7 +39,7 @@ export function environmentOperations(db: Client, user: string, target: Target) 
       return current;
     },
     async beginEnvironmentOperation(kind: "deploy" | "undeploy", expectedRevision: string, idempotencyKey: string,
-      deploy?: { token: string; attemptId: string; revision: string }) {
+      deploy?: { token: string; attemptId: string; revision: string; gitCommitSha?: string }) {
       const fence = await rpc("begin", { kind, expectedRevision, idempotencyKey, ...deploy });
       validate(fence);
       if (deploy && (fence.token !== deploy.token || fence.attemptId !== deploy.attemptId)) environmentUnavailable();
