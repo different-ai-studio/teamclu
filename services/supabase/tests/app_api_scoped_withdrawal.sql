@@ -55,12 +55,15 @@ insert into amux.app_api_environment_edges(id,actor_id,team_id,caller_app_id,cal
  target_app_id,target_app_environment_id,gateway_environment_id,operation_id,method,path,initial_scope)
  select gen_random_uuid(),gen_random_uuid(),:'team',:'a',id,:'b',:'eb',:'env',gen_random_uuid(),'GET','/items','{}'
  from amux.app_environments where id in (:'ea',:'et');
+update amux.app_environments set protected=true where id=:'eb';
 select jsonb_build_object('kind','undeploy','idempotencyKey','with-edge',
  'expectedRevision',amux.environment_operation(:'admin',:'a',:'et','read','{}')->>'revision') edge_request \gset
 select amux.environment_operation(:'admin',:'a',:'et','begin',:'edge_request') edge_fence \gset
 select is((select caller_app_environment_id from amux.app_api_environment_edges where revoked_at is null),
  :'ea'::uuid,'sibling grant stays active on the same gateway');
-select is((select request_id from amux.app_api_environment_edge_audit where action='revoke'),
+select is((select count(*) from amux.app_api_environment_edge_audit where action='revoke'),0::bigint,
+ 'caller undeploy never impersonates a target admin even when target is protected');
+select is((select request_id from amux.app_api_environment_edge_audit where action='undeploy'),
  (:'edge_fence'::jsonb->>'operationId')::uuid,'retiring grant is revoked with uninstall audit');
 rollback to scoped_edges;
 select jsonb_build_object('kind','undeploy','idempotencyKey','off',
@@ -135,6 +138,16 @@ select ok(amux.app_api_confirm_scoped_withdrawal(:'caller_proof',clock_timestamp
 select is(amux.app_api_scoped_withdrawal_challenges(:'op',:'env'),'[]'::jsonb,'lost ACK is visible on re-read');
 select is(amux.app_api_confirm_scoped_withdrawal(:'provider_proof',clock_timestamp()),false,'expired lease does not prove removal');
 select ok(amux.app_api_request_scoped_removal(:'provider_proof',clock_timestamp()),'explicit writer reconciliation');
+savepoint stale_request;
+update amux.app_api_scoped_withdrawals set removal_requested_at=clock_timestamp()-interval '61 seconds'
+ where operation_id=:'op' and gateway_environment_id=:'gw2';
+select amux.app_api_scoped_withdrawal_challenges(:'op',:'gw2')->0 retry_proof \gset
+select is(:'retry_proof'::jsonb->>'removalRequestedAt',null,'expired handoff requires a new observation');
+select ok(amux.app_api_request_scoped_removal(:'retry_proof',clock_timestamp()),'retry after fresh observation');
+select ok((select removal_requested_at>clock_timestamp()-interval '60 seconds'
+ from amux.app_api_scoped_withdrawals where operation_id=:'op' and gateway_environment_id=:'gw2'),
+ 'request freshness is restored');
+rollback to stale_request;
 savepoint republished;
 select amux.app_api_queue_scoped_gateway(:'gw2',:'team',:'a');
 select ok(pg_temp.publish_withdrawal(:'gw2'),'next publication');

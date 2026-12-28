@@ -54,6 +54,13 @@ begin
   return new;
 end $$;
 
+-- Lifecycle invalidation is independent of the target administrator's
+-- explicit revoke. Record the operation and its actor as such.
+alter table amux.app_api_environment_edge_audit
+  drop constraint app_api_environment_edge_audit_action_check,
+  add constraint app_api_environment_edge_audit_action_check
+    check(action in ('prepare','begin','caller','provider','gateway','revoke','undeploy'));
+
 -- Runs after api_uninstall_guard, under the same B1 app and environment locks.
 -- A placement or any history of scoped use makes all identities in this
 -- operation subject to the stronger proof. Staging-only 4B.2 stays unchanged.
@@ -75,7 +82,7 @@ begin
       returning id
   )
   insert into amux.app_api_environment_edge_audit(edge_id,request_id,actor_id,action)
-    select id,new.id,new.actor_id,'revoke' from revoked;
+    select id,new.id,new.actor_id,'undeploy' from revoked;
 
   insert into amux.app_api_scoped_withdrawals(request_id,operation_id,gateway_environment_id,team_id,app_id,
     app_environment_id,generation,binding_revision,reservation_id,role,revision,version,secret_id,
@@ -160,7 +167,8 @@ create view amux.app_api_withdrawal_proofs as
       'role',w.role,'revision',w.revision,'version',w.version,'keyId',w.key_id,'secretId',w.secret_id,
       'thumbprint',w.thumbprint,'jobId',w.job_id,'gatewayGeneration',g.generation::text,
       'snapshotHash',r.snapshot_hash,'suspendedAt',w.suspended_at,'removalRequestedAt',
-      case when w.removed_at is not null or (w.removal_generation,w.removal_hash)=(g.generation,r.snapshot_hash)
+      case when w.removed_at is not null or (w.removal_requested_at>clock_timestamp()-interval '60 seconds'
+        and (w.removal_generation,w.removal_hash)=(g.generation,r.snapshot_hash))
         then w.removal_requested_at end,
       'removedAt',w.removed_at,'kind',case when w.role='provider' and w.thumbprint is null
         then 'pendingKey' else 'identity' end) proof
@@ -219,7 +227,7 @@ begin
   if enqueue then
     if w.job_id is null or w.removed_at is not null then return false; end if;
     update amux.app_api_scoped_withdrawals set
-      removal_requested_at=coalesce((evidence->>'removalRequestedAt')::timestamptz,clock_timestamp()),
+      removal_requested_at=coalesce((evidence->>'removalRequestedAt')::timestamptz,observed),
       removal_generation=(evidence->>'gatewayGeneration')::bigint,removal_hash=evidence->>'snapshotHash'
       where request_id=w.request_id;
     return true;
