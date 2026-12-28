@@ -1,3 +1,4 @@
+import { prepareScopedDeployment, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
 import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
 import { parseEnvKey } from "../app-env.js";
 import { checkedPgNames, pgEndpoints } from "./pg-name.js";
@@ -400,6 +401,8 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
 }
 
 export interface FinalizeDeps {
+  /** Trusted B1 operation only. Never populated from the finalize request. */
+  scopedDeployment?: ScopedDeploymentSource;
   /** Read fresh origin configuration for every finalize attempt. */
   readOriginAuth?: () => OriginAuthConfig;
   /**
@@ -651,6 +654,9 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
+  const injectScoped = deps.scopedDeployment
+    ? await prepareScopedDeployment(deps.scopedDeployment, input, deps.env) : undefined;
+
   const target = { appId: input.appId, slug: input.slug,
     ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
@@ -776,6 +782,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
   );
   if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
+  if (injectScoped) await injectScoped(env);
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
