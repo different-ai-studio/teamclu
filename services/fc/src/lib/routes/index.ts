@@ -1,3 +1,4 @@
+import { purgeHostedRepository } from "../forge/inventory.js";
 import { registerApiDiagnostics } from "./app-api-diagnostics.js";
 import { registerApiConfirmations } from "./app-api-confirmations.js";
 import { registerApiRequests } from "./app-api-requests.js";
@@ -61,7 +62,7 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerAccount(router);
   registerTeams(router);
   registerSessions(router);
-  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable, appCopyTick }));
+  registerApps(router, appTickDeps({ purgeHostedRepository, forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable, appCopyTick }));
   registerAppGitRoutes(router);
   registerGit(router);
   registerMessages(router);

@@ -1,4 +1,4 @@
-import { appRepoName, readGiteaConfig, repoOwnerFromRemote } from "./gitea/client.js";
+import { appRepoName, giteaOrgName, readGiteaConfig, repoOwnerFromRemote } from "./gitea/client.js";
 import type { RepositoryEvidence, Lookup } from "../app-environments/repository-evidence.js";
 import type { Source } from "../app-environments/evidence.js";
 
@@ -102,4 +102,35 @@ export async function readRepository(
             : "transport",
     };
   }
+}
+
+/** Only the server-derived private repository on our configured forge.
+ * Never send the management token to a remote supplied by a caller. */
+export async function purgeHostedRepository(appId: string, orgId: string, remote: string, signal: AbortSignal,
+  env = process.env, request: typeof fetch = fetch, verifyOnly = false, pin?: (id: number | null) => Promise<void>) {
+  const { config } = readGiteaConfig(env);
+  const owner = repoOwnerFromRemote(remote);
+  const full = owner + "/" + appRepoName(appId);
+  if (!config || !owner || ![config.owner, giteaOrgName(orgId)].includes(owner) ||
+      !/^[\w-][\w.-]*$/.test(owner) || !matchesHost(remote, full, config.url, env)) throw Error("unverified_repository");
+  const url = config.url + "/api/v1/repos/" + full;
+  const call = (method: string) => request(url, {
+    method, redirect: "error", signal, headers: { Authorization: "token " + config.token },
+  });
+  const read = async () => {
+    const response = await call("GET");
+    if (response.status === 404) return null;
+    if (!response.ok) throw Error("repository_unavailable");
+    const repo = await response.json() as { id: number; full_name: string; private: boolean; owner: { login: string } };
+    if (repo.full_name !== full || repo.private !== true || repo.owner?.login !== owner ||
+        !Number.isSafeInteger(repo.id) || repo.id <= 0) throw Error("repository_mismatch");
+    return repo.id;
+  };
+  const id = await read();
+  // Persist the provider ID before the first destructive call. On replay
+  // absence is success only if this batch previously verified ownership.
+  await pin?.(id);
+  if (id === null) return;
+  if (verifyOnly || await read() !== id || !(await call("DELETE")).ok || await read() !== null)
+    throw Error("repository_not_removed");
 }

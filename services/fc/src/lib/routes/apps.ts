@@ -853,7 +853,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     // The forge's first slot (deploy key expiry) runs before the platform's jobs.
     const forgeBefore = forgeHeartbeat?.before ? await forgeHeartbeat.before(client, started) : {};
     const cleanup = await runAppUndeployTick({
-      store: makeUndeployStore(client),
+      store: makeUndeployStore(client, tickDeps.purgeHostedRepository),
       deps: (profile: string | null) => ({
         ...tickDeps.makeAppUndeployDeps(profile),
         deleteStagedArchives: (appId, signal, resources) => cleanupStagedAppArchives(client, appId, signal, resources, true),

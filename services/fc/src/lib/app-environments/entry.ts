@@ -77,6 +77,11 @@ export async function servingEntry(db: any, row: any, requestedId?: string) {
     const initial = entryBinding(row);
     if (requestedId && requestedId !== initial.environmentId) return null;
   }
+  // A stale runtime response must not re-open the permanently retired
+  // legacy host. Explicit sibling hosts still resolve independently.
+  const mapping = row.app_environment_migrations;
+  if (mapping?.app_environments?.lifecycle === "purged" &&
+      (!requestedId || requestedId === mapping.initial_environment_id)) return null;
   const snapshot = await runtimeEntry(db, row.id, requestedId);
   if (!snapshot) return null;
   const environmentId = snapshot.app_environment_id;

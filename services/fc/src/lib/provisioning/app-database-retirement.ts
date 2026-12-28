@@ -255,3 +255,40 @@ export function suspendEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, 
 export function resumeEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, operation: string, password: string) {
   return changeEnvironmentLogin(target, env, operation, password);
 }
+
+/** Permanent B1 cleanup. Unlike A1 retirement this never assumes ownership
+ * of a live login or moves objects to an archive role. RESTRICT rolls back
+ * the transaction if a dependency was not included in this allocation. */
+export async function purgeEnvironmentDatabase(target: Target, env: NodeJS.ProcessEnv, operation: string, verifyOnly = false) {
+  const admin = readAppsAdminUrl(env);
+  const pin = target.resources?.databasePin;
+  if (!admin || !pin || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(operation)) conflict();
+  const names = checkedPgNames(target);
+  checkPgAdmin(target, admin);
+  if (pin.instance !== env.APPS_RDS_INSTANCE_ID || pin.database !== names.database || pin.schema !== names.schema ||
+    pin.role !== names.role || pin.reader !== names.reader) conflict();
+  const sql = connectForProvisioning(withDatabaseName(admin, names.database));
+  try {
+    await sql.begin(async tx => {
+      await transactionLocks(tx, names);
+      const roles = await verifyRoles(tx, names);
+      const [schema] = await tx`select nspowner=current_user::regrole as owned
+        from pg_namespace where nspname=${names.schema}`;
+      if (!roles.length && !schema) return;
+      if (verifyOnly || !schema?.owned || !roles.some(r => r.name === names.role)) conflict();
+      for (const role of roles) {
+        const [row] = await tx`select shobj_description(oid,'pg_authid') as tag,
+          exists(select from pg_stat_activity where usesysid=${role.oid}) as busy
+          from pg_roles where oid=${role.oid}`;
+        if (role.login || row.busy || !row.tag?.startsWith("teamclu-offline:" + operation + ":")) conflict();
+      }
+      for (const role of roles) {
+        const [grant] = await tx`select pg_has_role(${role.oid}::oid,'USAGE') as inherited`;
+        if (!grant.inherited) await tx`grant ${tx(role.name)} to current_user with inherit true`;
+        await tx`drop owned by ${tx(role.name)} restrict`;
+        await tx`drop role ${tx(role.name)}`;
+      }
+      await tx`drop schema ${tx(names.schema)} restrict`;
+    });
+  } catch { conflict(); } finally { await sql.end({ timeout: 1 }); }
+}

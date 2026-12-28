@@ -62,3 +62,18 @@ export interface EnvironmentBranches {
   head(branch: string): Promise<string | null>;
   create(branch: string, sha: string): Promise<void>;
 }
+
+/** Only a whole-app purge may reach the forge adapter. Imported remotes
+ * belong to their owners and are detached by the database transaction. */
+export type PurgeRepository = (appId: string, orgId: string, remote: string, signal: AbortSignal,
+  env?: NodeJS.ProcessEnv, request?: typeof fetch, verifyOnly?: boolean, pin?: (id: number | null) => Promise<void>) => Promise<void>;
+export async function retireRepository(remove: PurgeRepository | undefined,
+  job: { appId: string; environmentId: string | null; repository: { remote: string; hosted: boolean } | null },
+  orgId: string, signal: AbortSignal, verifyOnly: boolean, pin: (id: number | null) => Promise<void>) {
+  if (!job.repository) return;
+  if (job.environmentId !== null || !job.repository.remote || typeof job.repository.hosted !== "boolean")
+    throw Error("repository_scope_mismatch");
+  if (!job.repository.hosted) return;
+  if (!remove) throw Error("repository_cleanup_unavailable");
+  await remove(job.appId, orgId, job.repository.remote, signal, undefined, undefined, verifyOnly, pin);
+}
