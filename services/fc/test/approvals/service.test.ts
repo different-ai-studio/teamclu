@@ -38,6 +38,7 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
   const rejectCalls: string[] = [];
   const sessionEvents: SessionApprovalEvent[] = [];
   let failSessionPost = false;
+  let failDelivery = false;
   let finishCalls = 0;
   const due = new Set<string>();
   const store: ApprovalStore = {
@@ -105,6 +106,7 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       rejectCalls.push(id);
       const r = rows.get(id)!;
       rows.set(id, { ...r, status: "rejected" });
+      if (r.session_id) due.add(id);
       return "rejected";
     },
     finish: async (id, status, result) => {
@@ -113,6 +115,8 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       const r = rows.get(id)!;
       if (r.status !== "executing") return false;
       rows.set(id, { ...r, status, result_summary: result });
+      // The database owes the session every outcome until it is acknowledged.
+      if (r.session_id) due.add(id);
       return true;
     },
     takeDueNotices: async () => [...due].map((id) => rows.get(id)!),
@@ -131,6 +135,12 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
         throw new Error("session post failed");
       }
       sessionEvents.push(event);
+      if (failDelivery) {
+        failDelivery = false;
+        const delivered = Promise.reject(new Error("agent not reached"));
+        delivered.catch(() => {});
+        return { delivered };
+      }
     },
   });
   return {
@@ -141,6 +151,7 @@ function world(opts: { currentPhone?: string; writeStatus?: number; noOtherAppro
       due.add(id);
     },
     failNextSessionPost: () => { failSessionPost = true; },
+    failNextDelivery: () => { failDelivery = true; },
     as: (who: keyof typeof people) => (caller = people[who]),
     changePhone: (p: string) => (phone = p),
     seedUnrelated: (n: number, actionId = action.id) => {
@@ -378,4 +389,51 @@ test("a notice that cannot be posted stays due and does not hold up the others",
   await w.service.deliverDueNotices();
   assert.equal(w.due.size, 0);
   assert.equal(w.sessionEvents.length, 4);
+});
+
+/** The approver's call does not wait for the acknowledgement. */
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+for (const [kind, status] of [["approve", "succeeded"], ["reject", "rejected"]] as const) {
+  test(`${kind}: an announced result is acknowledged and not sent again`, async () => {
+    const w = world();
+    const { request } = await w.service.submit(TEAM, submitBody);
+    w.as("lead");
+    await w.service[kind](TEAM, request.id, { note: "x" });
+    await settled();
+    assert.equal(w.due.size, 0);
+    await w.service.deliverDueNotices();
+    assert.equal(w.sessionEvents.length, 2);
+  });
+
+  for (const how of ["failNextSessionPost", "failNextDelivery"] as const) {
+    test(`${kind}: the result is retried after ${how}`, async () => {
+      const w = world();
+      const { request } = await w.service.submit(TEAM, submitBody);
+      w.as("lead");
+      w[how]();
+      const done = await w.service[kind](TEAM, request.id, { note: "x" });
+      await settled();
+      assert.equal(done.status, status);
+      assert.deepEqual([...w.due], [request.id]);
+
+      const writes = w.writes.length;
+      await w.service.deliverDueNotices();
+      assert.equal(w.due.size, 0);
+      assert.equal(w.sessionEvents.at(-1)!.request.status, status);
+      assert.equal(w.sessionEvents.at(-1)!.wake, true);
+      assert.equal(w.writes.length, writes, "retrying the notice must not repeat the business write");
+    });
+  }
+}
+
+test("a retry that does not reach the agent stays owed", async () => {
+  const w = world();
+  const { request } = await w.service.submit(TEAM, submitBody);
+  w.expire(request.id);
+  w.failNextDelivery();
+  await w.service.deliverDueNotices();
+  assert.deepEqual([...w.due], [request.id]);
+  await w.service.deliverDueNotices();
+  assert.equal(w.due.size, 0);
 });

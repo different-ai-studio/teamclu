@@ -160,7 +160,7 @@ describe('ApprovalActionsSection', () => {
   it('keeps patterns and custom templates when only a label is edited', async () => {
     approvals.testRead.mockResolvedValueOnce({ values: { phone: '138' }, fields: { phone: 'phone' }, missing: [] })
     render(<ApprovalActionsSection />)
-    fireEvent.click(within(await screen.findByTestId('approval-action-customer.update_phone')).getByRole('button'))
+    fireEvent.click(within(await screen.findByTestId('approval-action-customer.update_phone')).getByRole('button', { name: '修改' }))
     fireEvent.change(screen.getByLabelText('phone 的显示名称'), { target: { value: '手机号' } })
     fireEvent.click(button('下一步'))
     fireEvent.change(screen.getByLabelText('客户编号'), { target: { value: 'C1' } })
@@ -195,7 +195,7 @@ describe('ApprovalActionsSection', () => {
 
   it('does not turn direct calls on when an existing connection is edited', async () => {
     render(<ApprovalActionsSection />)
-    fireEvent.click(within(await screen.findByTestId('approval-conn-c1')).getByRole('button'))
+    fireEvent.click(within(await screen.findByTestId('approval-conn-c1')).getByRole('button', { name: '修改' }))
     fireEvent.click(button('保存连接'))
     await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c1', expect.objectContaining({ directCalls: false })))
   })
@@ -227,5 +227,72 @@ describe('ApprovalActionsSection', () => {
     render(<ApprovalActionsSection />)
     expect(await screen.findByTestId('approval-rule-r9')).toHaveTextContent('所有写请求 /customers/*')
     expect(screen.queryByTestId('approval-action-api.rule_9')).toBeNull()
+  })
+
+  const row = async (id: string) => within(await screen.findByTestId(id))
+  const ACTION_ROW = 'approval-action-customer.update_phone'
+
+  it('disables an action after confirming, from the stored copy', async () => {
+    render(<ApprovalActionsSection />)
+    fireEvent.click((await row(ACTION_ROW)).getByRole('button', { name: '停用' }))
+    const dialog = within(await screen.findByRole('alertdialog'))
+    expect(dialog.getByText('停用“修改客户手机号”？')).toBeInTheDocument()
+    expect(dialog.queryByRole('alert')).toBeNull()
+    expect(approvals.putAction).not.toHaveBeenCalled()
+
+    // Someone else renamed it after this page loaded.
+    approvals.listActions.mockResolvedValueOnce([{ ...PHONE, name: '改手机号' }])
+    fireEvent.click(dialog.getByRole('button', { name: '停用' }))
+    await waitFor(() => expect(approvals.putAction).toHaveBeenCalledWith('t1', PHONE.code, {
+      name: '改手机号', connectionId: 'c1', params: PHONE.params,
+      readRequest: PHONE.readRequest, writeRequest: PHONE.writeRequest, status: 'inactive',
+    }))
+    expect(approvals.putActionRoles).not.toHaveBeenCalled()
+  })
+
+  it('changes nothing when disabling is cancelled', async () => {
+    render(<ApprovalActionsSection />)
+    fireEvent.click((await row('approval-conn-c1')).getByRole('button', { name: '停用' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(approvals.updateConnection).not.toHaveBeenCalled()
+  })
+
+  it('warns that direct calls would skip approval once the action is off', async () => {
+    approvals.listConnections.mockResolvedValueOnce([{ ...CONNECTION, directCalls: true } as never])
+    render(<ApprovalActionsSection />)
+    fireEvent.click((await row(ACTION_ROW)).getByRole('button', { name: '停用' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('不经审批直接执行')
+  })
+
+  it('enables an action again, but not one that has no roles yet', async () => {
+    const off = { ...PHONE, status: 'inactive' }
+    approvals.listActions.mockResolvedValueOnce([
+      off,
+      { ...off, id: 'a2', code: 'customer.half', roles: { submit: [], approve: [] } },
+    ])
+    render(<ApprovalActionsSection />)
+    expect((await row('approval-action-customer.half')).queryByRole('button', { name: '启用' })).toBeNull()
+    fireEvent.click((await row(ACTION_ROW)).getByRole('button', { name: '启用' }))
+    await waitFor(() => expect(approvals.putAction).toHaveBeenCalledWith('t1', PHONE.code, expect.objectContaining({ status: 'active' })))
+  })
+
+  it('disables a connection without touching its credential or direct calls', async () => {
+    render(<ApprovalActionsSection />)
+    fireEvent.click((await row('approval-conn-c1')).getByRole('button', { name: '停用' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '停用' }))
+    await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c1', {
+      name: '客户系统', baseUrl: 'https://crm.example.com', authHeader: 'Authorization', status: 'inactive',
+    }))
+  })
+
+  it('keeps a disabled connection disabled when it is edited', async () => {
+    approvals.listConnections.mockResolvedValueOnce([{ ...CONNECTION, status: 'inactive' }])
+    render(<ApprovalActionsSection />)
+    const conn = await row('approval-conn-c1')
+    expect(conn.getByText(/未启用/)).toBeInTheDocument()
+    fireEvent.click(conn.getByRole('button', { name: '修改' }))
+    fireEvent.click(button('保存连接'))
+    await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c1', expect.objectContaining({ status: 'inactive' })))
   })
 })

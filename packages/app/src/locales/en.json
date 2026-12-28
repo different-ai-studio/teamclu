@@ -1054,6 +1054,8 @@
       "declaredHint": "Declared by the app's backend; the platform did not verify it"
     },
     "skillApproval": {
+      "decidedBy": "Decided by",
+      "rejectNote": "Reason for rejection",
       "pending": "Pending",
       "rejected": "Rejected",
       "expired": "Expired",
@@ -1909,6 +1911,7 @@
     "searchPlaceholder": "Search sessions...",
     "sessions": "Sessions",
     "approvals": "Awaiting me",
+    "approvalsCount": "{{count}} awaiting approval",
     "active": "Active",
     "noConversations": "No conversations",
     "noSessionsFound": "No sessions found",
@@ -4505,6 +4508,14 @@
       }
     },
     "approvalActions": {
+      "disable": "Disable",
+      "disableTitle": "Disable “{{name}}”?",
+      "disableConnHint": "Actions and direct calls that use this connection stop. A waiting request is voided instead of carried out, even if approved. You can enable it again at any time.",
+      "disableActionHint": "Nobody can submit it, and waiting requests can no longer be approved and will expire. You can enable it again at any time.",
+      "disableActionDirect": "Note: this connection allows direct calls. Once disabled, the same change is carried out without approval unless an API rule matches it.",
+      "turnedOn": "Enabled",
+      "turnedOff": "Disabled",
+      "gone": "This item no longer exists. Refresh and try again.",
       "title": "Approval Actions",
       "description": "A skill proposes a change, the chosen roles approve it, and the cloud carries it out. Write credentials stay in the cloud.",
       "noTeam": "Join or create a team to configure approval actions.",
@@ -5311,6 +5322,28 @@
     "listEmpty": "No threads yet"
   },
   "approvals": {
+    "outcome": {
+      "businessRejected": "The business system refused the change",
+      "businessError": "The business system failed; the change may have been made",
+      "noResponse": "The business system did not answer; the change may have been made",
+      "timedOut": "Execution timed out; the change may have been made",
+      "notSent": "The business system could not be reached; nothing was sent",
+      "blocked": "The business system's address is not allowed; nothing was sent",
+      "readFailed": "Reading the current data failed; nothing was sent",
+      "dataChanged": "The data changed while waiting for approval; nothing was sent",
+      "actionChanged": "The action or connection was reconfigured while waiting; nothing was sent",
+      "directOff": "Direct calls were turned off for this connection; nothing was sent",
+      "requesterLost": "The requester may no longer submit this action",
+      "actionOff": "The approval action is disabled",
+      "internal": "The cloud hit an error while processing",
+      "succeeded": "Approved and carried out",
+      "failed": "Approved, but the change failed",
+      "stale": "The request was voided; nothing was carried out",
+      "unknown": "Result unknown; check the business system"
+    },
+    "newTitle": "New approval request",
+    "newBodyMany": "{{count}} requests are waiting for your approval",
+    "view": "View",
     "requester": "Requested by",
     "requesterGone": "No longer in the team",
     "nameUnavailable": "Name unavailable",

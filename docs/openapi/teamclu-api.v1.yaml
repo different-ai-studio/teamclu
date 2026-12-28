@@ -705,6 +705,8 @@ paths:
         Requires team owner or admin. Returns 403 when the caller lacks
         `canManageTeam`. Returns 400 when `code` fails format validation;
         409 when the code is already taken in the org.
+        Only a human member may call: an agent gets 403 `human_member_required`
+        even when it holds the owner or admin role.
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -741,6 +743,8 @@ paths:
         403 (系统角色不可修改). Soft-deactivate via `status: inactive`; hard delete
         is `DELETE` on this path. Returns 403 when the caller lacks
         `canManageTeam`.
+        Only a human member may call: an agent gets 403 `human_member_required`
+        even when it holds the owner or admin role.
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -781,6 +785,8 @@ paths:
         bindings (response includes binding count), or is still granted on a
         document library or an agent. Use `PATCH` with `status: inactive` to
         retire a role without deleting it.
+        Only a human member may call: an agent gets 403 `human_member_required`
+        even when it holds the owner or admin role.
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -849,6 +855,8 @@ paths:
         Returns 403 `step_up_required` when a session minted by WeCom sign-in
         grants or revokes `owner`/`admin` without a recent mailbox
         re-verification (`/v1/auth/step-up`).
+        Only a human member may call: an agent gets 403 `human_member_required`
+        even when it holds the owner or admin role.
       tags: [Teams]
       parameters:
         - $ref: "#/components/parameters/TeamId"

@@ -41,6 +41,7 @@ import { SessionDrawer } from "@/components/session-drawer/SessionDrawer";
 import { useOneSessionSidePanel } from "@/components/session-drawer/use-one-side-panel";
 import { useTauriBodyClass } from "@/hooks/use-tauri-body-class";
 import { useMemberPresenceHeartbeat } from "@/hooks/use-member-presence-heartbeat";
+import { usePendingApprovalsRefresh } from "@/hooks/use-pending-approvals-refresh";
 import { useExtensionSessionCleanup } from "@/hooks/use-extension-session-cleanup";
 import { useFileTabSync } from "@/hooks/use-file-editor-state";
 import { AppSidebar } from "@/components/app-sidebar";
@@ -436,6 +437,8 @@ function AppContent() {
   // account is not in. Wait for the team to catch up.
   const currentTeamUserId = useCurrentTeamStore((s) => s.teamUserId);
   const teamLagsUser = Boolean(userId && currentTeamUserId && currentTeamUserId !== userId);
+  // Embed mode has no approvals list to open.
+  usePendingApprovalsRefresh(embedMode || teamLagsUser ? null : currentTeamId, userId);
   const prevChatIdentityRef = useRef<string | null>(null);
   useEffect(() => {
     if (teamLagsUser) return;

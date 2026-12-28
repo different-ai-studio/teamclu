@@ -1075,20 +1075,20 @@ export function createSupabaseBusinessRepository(options) {
   }
 
   /** The bearer caller's actor in `teamId`, or null; same lookup as the `resolveCallerActorForTeam` method, for the module hosts below. */
-  async function callerActorForTeam(teamId: string): Promise<{ id: string } | null> {
+  async function callerActorForTeam(teamId: string): Promise<{ id: string; actorType: string | null } | null> {
     const { data: userData, error: userErr } = await getCurrentUser();
     if (userErr) throw userErr;
     const userId = userData?.user?.id;
     if (!userId) return null;
     const { data, error } = await supabase
       .from("actors")
-      .select("id")
+      .select("id, actor_type")
       .eq("team_id", teamId)
       .eq("user_id", userId)
       .limit(1)
       .maybeSingle();
     if (error) throw error;
-    return data ? { id: data.id } : null;
+    return data ? { id: data.id, actorType: data.actor_type ?? null } : null;
   }
 
   async function requireAttachmentTeamAccess(path: string) {

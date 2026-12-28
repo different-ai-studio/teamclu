@@ -11,6 +11,8 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+vi.mock("@/hooks/use-actor-display-name", () => ({ useActorDisplayName: () => "王主管" }));
+
 afterEach(cleanup);
 
 const REQUEST = {
@@ -59,5 +61,26 @@ describe("skill approvals in the message list", () => {
     expect(screen.getByText(/13800000000/)).toBeInTheDocument();
     expect(screen.getByText(/13900000000/)).toBeInTheDocument();
     expect(screen.getByText("请到业务系统核对")).toBeInTheDocument();
+  });
+
+  const show = (extra: Record<string, unknown>) => {
+    const [msg] = adaptTeamcluMessages([approvalMessage({ ...REQUEST, ...extra })]);
+    render(<SkillApprovalCard request={msg.skillApproval!} />);
+  };
+
+  it("says who rejected it and why", () => {
+    show({ status: "rejected", decidedByActorId: "a-lead", decisionNote: "号码不对", result: null });
+    expect(screen.getByText("王主管")).toBeInTheDocument();
+    expect(screen.getByText(/拒绝原因/)).toHaveTextContent("拒绝原因: 号码不对");
+  });
+
+  it("explains a failed change with the business system's status", () => {
+    show({ status: "failed", result: { reason: "rejected_by_business_system", httpStatus: 422 } });
+    expect(screen.getByText("业务系统拒绝了这次修改 (HTTP 422)")).toBeInTheDocument();
+  });
+
+  it("shows no decision lines while it is pending", () => {
+    show({ status: "pending", decidedByActorId: null, decisionNote: null, result: null });
+    expect(screen.queryByText(/审批人|审批说明|拒绝原因/)).not.toBeInTheDocument();
   });
 });

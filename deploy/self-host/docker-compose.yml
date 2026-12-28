@@ -545,6 +545,9 @@ services:
       # 32-byte base64 AES-GCM key for app_secrets at rest. Blank disables
       # secret storage until encrypt/decrypt is wired.
       APP_SECRETS_ENCRYPTION_KEY: "${APP_SECRETS_ENCRYPTION_KEY:-}"
+      # Internal hostnames skill approvals may call, comma separated. Blank keeps
+      # private, loopback and metadata addresses refused.
+      APPROVAL_EGRESS_ALLOW_HOSTS: "${APPROVAL_EGRESS_ALLOW_HOSTS:-}"
       # Optional partner-integration features, all off unless set here. This
       # `environment:` map is an explicit allowlist — a var absent from it never
       # reaches the container, no matter what the box's .env says.

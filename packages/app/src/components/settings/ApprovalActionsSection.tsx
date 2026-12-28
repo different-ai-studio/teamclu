@@ -17,6 +17,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { ApprovalActionWizard } from './ApprovalActionWizard'
 import { ApprovalRulesCard } from './ApprovalRulesCard'
 import { SectionHeader, SettingCard } from './shared'
@@ -35,6 +45,8 @@ function Field({
     </label>
   )
 }
+
+type Target = { kind: 'action'; item: ApprovalAction } | { kind: 'connection'; item: ApprovalConnection }
 
 export function ApprovalActionsSection() {
   const { t } = useTranslation()
@@ -58,6 +70,9 @@ export function ApprovalActionsSection() {
   const [connDirect, setConnDirect] = React.useState(true)
   const [connStatus, setConnStatus] = React.useState<string | null>(null)
 
+  // The target outlives the open flag so the text stays put while the dialog closes.
+  const [disabling, setDisabling] = React.useState<Target | null>(null)
+  const [disableOpen, setDisableOpen] = React.useState(false)
   const [wizard, setWizard] = React.useState<{ action: ApprovalAction | null } | null>(null)
 
   const load = React.useCallback(async () => {
@@ -123,7 +138,12 @@ export function ApprovalActionsSection() {
     setConnStatus(t('settings.approvalActions.saving', '正在保存…'))
     try {
       const input = { name, baseUrl, authHeader, directCalls: connDirect, ...(secret ? { secret } : {}) }
-      if (editingConnId) await getBackend().approvals.updateConnection(teamId, editingConnId, input)
+      if (editingConnId) {
+        // The Cloud API reads a missing status as active, which would turn a
+        // disabled connection back on.
+        const status = connections?.find((c) => c.id === editingConnId)?.status === 'inactive' ? 'inactive' : 'active'
+        await getBackend().approvals.updateConnection(teamId, editingConnId, { ...input, status })
+      }
       else await getBackend().approvals.createConnection(teamId, input)
       toast.success(t('settings.approvalActions.connUpdated', '业务连接已保存'))
       setConnDialogOpen(false)
@@ -133,6 +153,38 @@ export function ApprovalActionsSection() {
       setConnStatus(message)
       toast.error(message)
     } finally {
+      setBusy(false)
+    }
+  }
+
+  const setStatus = async (target: Target, status: 'active' | 'inactive') => {
+    if (!teamId) return
+    setBusy(true)
+    try {
+      const api = getBackend().approvals
+      // A write replaces the whole record: start from the stored one, not from
+      // what this page read earlier.
+      if (target.kind === 'action') {
+        const a = (await api.listActions(teamId)).find((x) => x.id === target.item.id)
+        if (!a) throw new Error(t('settings.approvalActions.gone', '这一项已不存在，请刷新后再试'))
+        await api.putAction(teamId, a.code, {
+          name: a.name, connectionId: a.connectionId, params: a.params,
+          readRequest: a.readRequest, writeRequest: a.writeRequest, status,
+        })
+      } else {
+        const c = (await api.listConnections(teamId)).find((x) => x.id === target.item.id)
+        if (!c) throw new Error(t('settings.approvalActions.gone', '这一项已不存在，请刷新后再试'))
+        await api.updateConnection(teamId, c.id, { name: c.name, baseUrl: c.baseUrl, authHeader: c.authHeader, status })
+      }
+      toast.success(
+        status === 'active'
+          ? t('settings.approvalActions.turnedOn', '已启用')
+          : t('settings.approvalActions.turnedOff', '已停用'),
+      )
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    } finally {
+      await load()
       setBusy(false)
     }
   }
@@ -172,6 +224,30 @@ export function ApprovalActionsSection() {
   const rules = actions?.filter((a) => a.kind === 'api') ?? []
   const changes = actions?.filter((a) => a.kind !== 'api') ?? []
   const connectionName = (id: string) => connections?.find((c) => c.id === id)?.name
+  // With direct calls on, a disabled action no longer holds back the write it covered.
+  const opensDirectCalls =
+    disabling?.kind === 'action' &&
+    connections?.find((c) => c.id === disabling.item.connectionId)?.directCalls === true
+  const statusButton = (target: Target) => {
+    const active = target.item.status === 'active'
+    // An action saved halfway has no roles yet; 修改 finishes it.
+    if (!active && target.kind === 'action' && !(target.item.roles.submit.length && target.item.roles.approve.length)) return null
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onClick={() => {
+          if (!active) return void setStatus(target, 'active')
+          setDisabling(target)
+          setDisableOpen(true)
+        }}
+      >
+        {active ? t('settings.approvalActions.disable', '停用') : t('settings.approvalActions.enable', '启用')}
+      </Button>
+    )
+  }
   const roleNames = (ids: string[]) => roles.filter((r) => ids.includes(r.id)).map((r) => r.name).join(', ') || '—'
 
   return (
@@ -217,22 +293,30 @@ export function ApprovalActionsSection() {
                   <p className="truncate font-mono text-[11px] text-faint">{c.baseUrl}</p>
                   <p className="font-mono text-[11px] text-muted-foreground">{c.authHeader || 'Authorization'}</p>
                   <p className="text-[12px] text-muted-foreground">
-                    {c.directCalls
-                      ? t('settings.approvalActions.directOn', '允许直接调用')
-                      : t('settings.approvalActions.directOff', '仅限已配置的动作')}
+                    {[
+                      c.status === 'active' ? null : t('settings.approvalActions.inactive', '未启用'),
+                      c.directCalls
+                        ? t('settings.approvalActions.directOn', '允许直接调用')
+                        : t('settings.approvalActions.directOff', '仅限已配置的动作'),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
                 </div>
                 {canManageTeam ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => openConnection(c)}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    {t('settings.approvalActions.edit', '修改')}
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {statusButton({ kind: 'connection', item: c })}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => openConnection(c)}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {t('settings.approvalActions.edit', '修改')}
+                    </Button>
+                  </div>
                 ) : null}
               </li>
             ))}
@@ -288,16 +372,19 @@ export function ApprovalActionsSection() {
                   <p className="font-mono text-[11px] text-faint">{a.code}</p>
                 </div>
                 {canManageTeam ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => setWizard({ action: a })}
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                    {t('settings.approvalActions.edit', '修改')}
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {statusButton({ kind: 'action', item: a })}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => setWizard({ action: a })}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {t('settings.approvalActions.edit', '修改')}
+                    </Button>
+                  </div>
                 ) : null}
               </li>
             ))}
@@ -374,6 +461,32 @@ export function ApprovalActionsSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={disableOpen} onOpenChange={setDisableOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('settings.approvalActions.disableTitle', '停用“{{name}}”？', { name: disabling?.item.name ?? '' })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {disabling?.kind === 'connection'
+                ? t('settings.approvalActions.disableConnHint', '使用这个连接的动作和直接调用都会停止。等待审批的申请即使批准也不会执行，会作废。可以随时重新启用。')
+                : t('settings.approvalActions.disableActionHint', '停用后不能再发起，等待审批的申请也不能批准，到期后自动过期。可以随时重新启用。')}
+            </AlertDialogDescription>
+            {opensDirectCalls ? (
+              <p role="alert" className="text-[12.5px] font-medium text-foreground">
+                {t('settings.approvalActions.disableActionDirect', '注意：这个动作的连接允许直接调用。停用后，除非有接口规则匹配，同样的修改会不经审批直接执行。')}
+              </p>
+            ) : null}
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel', '取消')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => disabling && void setStatus(disabling, 'inactive')}>
+              {t('settings.approvalActions.disable', '停用')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
