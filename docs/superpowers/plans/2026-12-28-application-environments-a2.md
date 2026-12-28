@@ -68,3 +68,4 @@
 - [ ] 复核所有读写方，旧版本不再覆盖后才撤旧外键，启用新 RESTRICT、条件唯一索引和必填约束，禁止 V1 新增或覆盖，校验固定归属及版本。删除依赖先确认授权撤销与网关状态，不扩大级联。上线前排空旧写入与在途操作，保持现有读取。
 - [ ] 隔离库依次运行自动迁移、V1 样本回填、手动切换、pgTAP、失败重试与并发，验证凭据和有效授权不变。执行 npm run typecheck、node --import tsx --test "test/**/*.test.ts"、git diff --check，核实权限与迁移清单。
 - [ ] 记录逐步 Dev 验收、停止条件、旧读兼容边界、只读审计、撤销后的新版本重发、禁止旧写入器回退、Prod 独立授权与未测项。提交 test(db): gate and rehearse A2 secret cutover。
+- [ ] 复审补充。为 T6 增加 src/lib/app-environments/secret-preflight.ts 与 test/app-environments/secret-preflight.test.ts。提供只读、服务端内部的命令入口，使用可信 A1 固定目标和 readBoundRuntime，分页核对在服凭据、活动 Cron 的签名密钥及所有存量密文可解析。报告只输出计数和非敏感检查标识，拒绝遗漏、漂移或不匹配。测试读失败、缺签名、吊销、跨应用和正常路径。SQL 仍须独立验证行及作用域，操作者在排空后仅凭同一批通过的预检结果显式切换。禁止把核对结果当作持续有效的授权。
