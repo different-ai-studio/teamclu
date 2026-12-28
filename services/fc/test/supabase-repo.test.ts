@@ -3627,6 +3627,7 @@ test("apps: deleteApp requires completed uninstall, archives workspace, and remo
     seed: {
       apps: [{
         ...GITEA_MANAGED_APP,
+        type: "static_web",
         workspace_id: "ws-1",
         fc_function_name: "tc-app-app-1",
         fc_status: "uninstalled",

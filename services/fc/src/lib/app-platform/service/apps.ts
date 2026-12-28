@@ -98,6 +98,8 @@ import {
   parseAppDataSql,
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
+import { readAppsAdminUrl } from "../../provisioning/app-postgres.js";
+import { retireAppDatabaseRoles } from "../../provisioning/app-database-retirement.js";
 import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
 import { resolveRuntimeSecrets } from "../../provisioning/app-runtime-secrets.js";
 import { secretModeEnabled } from "../../provisioning/environment-secrets.js";
@@ -3309,7 +3311,7 @@ export function makeAppsRepo(host: any) {
       const { data: found, error: selErr } = await supabase
         .from("apps")
         .select(
-          "id, infra_profile, slug, name, app_code, function_naming_mode, uses_app_code_domain, fc_status, fc_endpoint, env_deployed_at, start_spec, undeploy_operation, fc_function_name, auth_mode, oauth_client_id, custom_domain",
+          "id, org_id, infra_profile, slug, name, app_code, function_naming_mode, uses_app_code_domain, fc_status, fc_endpoint, env_deployed_at, start_spec, undeploy_operation, fc_function_name, auth_mode, oauth_client_id, custom_domain",
         )
         .eq("id", appId)
         .maybeSingle();
@@ -3348,7 +3350,7 @@ export function makeAppsRepo(host: any) {
       if (fence) await assertFence(fence, admin);
       // Recheck under the lifecycle lock to prevent a concurrent deploy race.
       const { data: lockedApp, error: lockedError } = await admin.from("apps")
-        .select("fc_status, fc_endpoint, env_deployed_at, start_spec, undeploy_operation")
+        .select("fc_status, fc_endpoint, env_deployed_at, start_spec, undeploy_operation, type, deployed_type, copy_deployment_pending")
         .eq("id", appId).maybeSingle();
       if (lockedError) throw lockedError;
       if (!lockedApp) throw new ApiError(404, "not_found", "app not found");
@@ -3358,6 +3360,19 @@ export function makeAppsRepo(host: any) {
       const resources = await hydrateResources(existing, environment);
       if (resources && (resources.functionId || fence?.generation !== resources.generation)) environmentUnavailable();
       await cleanupStagedAppArchives(admin, appId, AbortSignal.timeout(20_000), resources);
+      // An uninstalled Legacy App can have a database without A1/A2 bindings.
+      // A Copy can reserve a schema before its first deployment.
+      const env = envFor(existing);
+      const hadDeployment = lockedApp.fc_status === "uninstalled";
+      const databaseApp = needsDatabase(lockedApp.type ?? "")
+        || (lockedApp.deployed_type != null && needsDatabase(lockedApp.deployed_type));
+      // Check the database even for a currently static App when configured:
+      // changing App type can leave the old schema and role behind.
+      if (resources?.databasePin || lockedApp.copy_deployment_pending
+          || (hadDeployment && (databaseApp || readAppsAdminUrl(env)))) {
+        if (fence) await assertFence(fence, admin);
+        await retireAppDatabaseRoles({ orgId: existing.org_id, appId, slug: existing.slug, resources }, env);
+      }
       const teardownInput = {
         appId,
         ...appFunctionTargetFromRow(existing),

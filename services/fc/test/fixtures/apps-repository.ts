@@ -381,6 +381,11 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
       state.app_lifecycle_operations ??= [];
       const active=state.app_lifecycle_operations.find(r=>r.app_id===args.p_app_id && r.status!=='succeeded');
       if (name==='begin_app_lifecycle') {
+        if (active?.kind === "delete" && args.p_kind === "delete" && active.status === "failed" && !active.in_flight) {
+          active.status = "pending";
+          active.error = null;
+          return { data: active, error: null };
+        }
         if(active) return {data:null,error:{code:'55000'}};
         const op={id:'operation-'+(state.app_lifecycle_operations.length+1),app_id:args.p_app_id,kind:args.p_kind,token:args.p_token,status:'pending',in_flight:false,steps:{},snapshot:{}};
         state.app_lifecycle_operations.push(op);return {data:op,error:null};

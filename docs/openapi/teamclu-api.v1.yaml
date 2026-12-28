@@ -10359,8 +10359,10 @@ paths:
         `app_uninstall_required`. Never-deployed apps can be deleted directly.
         Deletion does not initiate deployment cleanup. It revokes Gitea deploy
         keys and archives the repo under a `deleted-` prefix.
-        Postgres schema, local workdirs, and linked sessions (app_id nulled) are
-        kept. The orphaned workspace row is archived with the archived repo URL.
+        Dedicated Postgres login roles are removed before the app record is deleted.
+        Postgres schema, data, migration history, local workdirs, and linked
+        sessions (app_id nulled) are kept. The orphaned workspace row is archived
+        with the archived repo URL.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppEnvironmentId"
@@ -10385,6 +10387,9 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+          description: The database role cleanup could not complete. The app can be deleted again.
   /v1/teams/{teamId}/api-confirmations:
     get:
       operationId: listApiConfirmations
