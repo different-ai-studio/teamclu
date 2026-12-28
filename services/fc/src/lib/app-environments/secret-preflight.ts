@@ -1,10 +1,10 @@
-import { createClient } from "@supabase/supabase-js";
+import { createServiceRoleClient } from "../supabase.js";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { callerCredentialKind } from "../app-api/caller-credentials.js";
 import { infraEnv } from "../app-platform/infra.js";
 import { readBoundRuntime, verifyServingDatabase } from "../provisioning/app-database-secret.js";
-import { readAppFunction } from "../provisioning/app-runtime-info.js";
+import { appFunctionExists, readAppFunction } from "../provisioning/app-runtime-info.js";
 import { constantTimeEquals } from "../provisioning/app-secrets.js";
 import {
   applicationKind, open, openScoped, requireAppSecretsEncryptionKey, secretModeEnabled, type SecretRow,
@@ -49,7 +49,7 @@ const tokens = [
   ["TEAMCLU_CRON_SIGNING_KEY", "cron_signing_key"],
 ] as const;
 
-async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
+async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv, exists: typeof appFunctionExists) {
   requireAppSecretsEncryptionKey(env);
   check(!await secretModeEnabled(admin));
   const creation = await admin.from("app_environment_creation").select("enabled").eq("singleton",true).maybeSingle();
@@ -143,11 +143,11 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
       username = vars?.TEAMCLU_INTERNAL_API_USERNAME;
       password = vars?.TEAMCLU_INTERNAL_API_PASSWORD;
       return raw;
-    }, caller && {
+    }, { exists, caller: caller && {
       id: caller.id, gatewayId: caller.environment_id, attemptId: caller.deployed_attempt_id,
       revision: caller.deployed_revision, appRevision: caller.deployed_app_revision,
       ciphertextHash: digest(byId.get(caller.secret_id).ciphertext),
-    });
+    } });
     check(runtime || app.fc_status !== "live");
     if (runtime) serving++;
     if (caller || username !== undefined || password !== undefined) {
@@ -170,17 +170,18 @@ async function audit(admin: Admin, read: Read, env: NodeJS.ProcessEnv) {
     checkId: digest("a2-v1|" + hashes.sort().join("")) };
 }
 
-export async function preflight(admin: Admin, read: Read, env = process.env) {
-  try { return await audit(admin,read,env); }
+export async function preflight(admin: Admin, read: Read, env = process.env, exists = appFunctionExists) {
+  try { return await audit(admin,read,env,exists); }
   catch { throw Error("secret_preflight_failed"); }
+}
+
+export function runPreflight(fetchImpl?: typeof fetch) {
+  return preflight(createServiceRoleClient(fetchImpl), readAppFunction);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const admin = createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    }).schema("amux");
-    console.log(JSON.stringify(await preflight(admin,readAppFunction)));
+    console.log(JSON.stringify(await runPreflight()));
   } catch {
     console.error("secret_preflight_failed");
     process.exitCode = 1;

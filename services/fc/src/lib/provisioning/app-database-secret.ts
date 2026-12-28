@@ -78,19 +78,20 @@ async function servingCaller(admin: Admin, r: ResourceTarget, attemptId: string,
  * outage, dangling binding or stray function never counts as a first deploy. */
 export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
   read: (name: string, region: string, profile: string | null) => Promise<any>,
-  caller?: ServingCaller): Promise<BoundRuntime> {
+  { caller, exists }: {
+    caller?: ServingCaller;
+    exists?: (name: string, region: string, profile: string | null) => Promise<boolean>;
+  } = {}): Promise<BoundRuntime> {
   try {
     if (await initialEnvironmentId(admin, r.appId) !== r.environmentId) unavailable();
     const id = r.currentDeploymentId;
     if (!!id !== !!r.functionId) unavailable();
-    let raw;
-    try {
-      raw = await read(r.functionName, r.region, r.infraProfile);
-    } catch (error) {
-      if (!id && !caller && (error as { code?: string })?.code === "FunctionNotFound") return null;
-      unavailable();
+    if (!id) {
+      // Only a definitive negative from the publisher's scoped lookup is safe.
+      if (caller || !exists || await exists(r.functionName, r.region, r.infraProfile) !== false) unavailable();
+      return null;
     }
-    if (!id) unavailable();
+    const raw = await read(r.functionName, r.region, r.infraProfile);
     functionBinding(r, raw);
     const body = raw?.body ?? raw;
     const values = body.environmentVariables;

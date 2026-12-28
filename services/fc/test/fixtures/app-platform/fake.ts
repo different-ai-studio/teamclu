@@ -66,6 +66,7 @@ export function createFakeAppPlatform(options: FakeAppPlatformOptions = {}): {
   const privateOrigin = (name: string) => `https://${name}.private-origin.fake`;
 
   const ops = (computeOptions: ComputeOptions = {}): ComputeOps => ({
+    async functionExists(name) { return state.functions.has(name); },
     async ensureFunction(name, args) {
       state.calls.push(`ensureFunction ${name}`);
       state.functions.set(name, { ...args, options: computeOptions });

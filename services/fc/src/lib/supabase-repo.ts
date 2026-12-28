@@ -180,7 +180,7 @@ import {
   readEnvelope as readTeamEnvEnvelope,
 } from "./validation/team-env-secrets.js";
 import { readRuntimeCatalog as defaultReadRuntimeCatalog } from "./provisioning/app-runtime-catalog.js";
-import { readAppFunction as defaultReadAppFunction, validateAppOrigin as defaultValidateAppOrigin, readAppOriginSecurity as defaultReadAppOriginSecurity } from "./provisioning/app-runtime-info.js";
+import { appFunctionExists as defaultAppFunctionExists, readAppFunction as defaultReadAppFunction, validateAppOrigin as defaultValidateAppOrigin, readAppOriginSecurity as defaultReadAppOriginSecurity } from "./provisioning/app-runtime-info.js";
 import {
   needsDatabase,
   readAppsCloudApiUrl,
@@ -643,6 +643,7 @@ export function createSupabaseBusinessRepository(options) {
     // The ones above are the default profile's. Absent: every app is default.
     appPlatformFor,
     readRuntimeCatalog = defaultReadRuntimeCatalog,
+    appFunctionExists = defaultAppFunctionExists,
     readAppFunction = defaultReadAppFunction,
     validateAppOrigin = defaultValidateAppOrigin,
     readAppOriginSecurity = defaultReadAppOriginSecurity,
@@ -5170,6 +5171,7 @@ export function createSupabaseBusinessRepository(options) {
       appLogDestination,
       appPlatformFor,
       readRuntimeCatalog,
+      appFunctionExists,
       readAppFunction,
       validateAppOrigin,
       readAppOriginSecurity,

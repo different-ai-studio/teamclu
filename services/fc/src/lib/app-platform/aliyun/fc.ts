@@ -753,7 +753,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       ossBucketName: cfg.bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
     });
   }
-  async function functionExists(functionName: string, signal?: AbortSignal): Promise<boolean> {
+  async function functionExists(functionName: string, signal?: AbortSignal, legacy404 = false): Promise<boolean> {
     if (cfg.resourceGroupId) {
       // A group-scoped caller gets 403 from GetFunction until the function
       // exists in its group. ListFunctions can check the group explicitly.
@@ -763,15 +763,21 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       const { body }: any = await verificationCall(signal, () => signal
         ? client.listFunctionsWithOptions(request, {}, VERIFICATION_READ_RUNTIME)
         : client.listFunctions(request));
-      if (!Array.isArray(body?.functions)) throw new Error("FC function list response is invalid");
-      return body.functions.some((item: { functionName?: string }) => item?.functionName === functionName);
+      // An incomplete or unexpected result cannot prove vacancy.
+      if (!Array.isArray(body?.functions) || body.nextToken || body.functions.length > 1 ||
+          (body.functions.length === 1 && body.functions[0]?.functionName !== functionName)) {
+        throw new Error("FC function list response is invalid");
+      }
+      return body.functions.length === 1;
     }
     try {
       await getFunctionForVerification(client, functionName, signal);
       return true;
     } catch (error) {
       if (signal?.aborted) throw new FunctionReadbackTimeoutError();
-      if (isNotFound(error)) return false;
+      // Older unscoped publish adapters also report bare HTTP 404. A2 requires explicit absence.
+      if (legacy404 && isNotFound(error)) return false;
+      if (error?.code === "FunctionNotFound" || error?.data?.Code === "FunctionNotFound") return false;
       throw error;
     }
   }
@@ -867,10 +873,11 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   }
 
   return {
+    functionExists,
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       const tagEnvironment = cfg.tagEnvironment;
       const signal = args.verifyDeployment ? args.verificationSignal : undefined;
-      const exists = await functionExists(functionName, signal);
+      const exists = await functionExists(functionName, signal, true);
       const expected = args.expectedFunction;
       if (expected) {
         if (exists !== !!expected.id) throw new ApiError(409, "function_binding_conflict", "FC ownership changed");

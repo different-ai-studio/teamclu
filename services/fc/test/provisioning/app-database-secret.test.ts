@@ -48,7 +48,14 @@ function fixture(adminUrl = "postgres://admin.internal/postgres", appUrl = "post
 test("runtime is limited to the current verified environment, function ID, account and App", async () => {
   const { state, context: { resources, admin }, serving } = fixture();
   const missing = async () => { throw { code: "FunctionNotFound" }; };
-  assert.equal(await readBoundRuntime(admin, resources, missing), null);
+  const denied = async () => { throw { code: "AccessDenied", statusCode: 403 }; };
+  assert.equal(await readBoundRuntime(admin, resources, denied, { exists: async (name, region, profile) => {
+    assert.deepEqual([name, region, profile], ["fn", "cn-hangzhou", null]);
+    return false;
+  } }), null);
+  for (const exists of [async () => true, denied, async () => undefined as any]) {
+    await assert.rejects(readBoundRuntime(admin, resources, missing, { exists }));
+  }
   const raw = serving();
   const read = (patch: object) => readBoundRuntime(admin, resources, async () => ({ body: { ...raw, ...patch } }));
   assert.deepEqual(await read({}), { TEAMCLU_STORAGE_TOKEN: "synthetic" });
