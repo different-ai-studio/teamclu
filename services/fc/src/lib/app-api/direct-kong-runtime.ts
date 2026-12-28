@@ -1,3 +1,4 @@
+import { createScopedEvidence } from './scoped-evidence.js';
 import {createScopedWithdrawalController,type WithdrawalProbes} from './scoped-withdrawal.js';
 import { createScopedObserver, type ScopedObserverDependencies } from './scoped-observer.js';
 import { createProviderReadiness } from './provider-readiness.js';
@@ -190,7 +191,12 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
   if (inventory && (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== legacyEndpoint)) {
     throw Error('Invalid direct Kong inventory configuration');
   }
-  if (env.APP_API_SCOPED_KONG_ENABLED==='true' && (!scoped || !management.defaultAccess)) {
+  const shutdown = new AbortController();
+  if (env.APP_API_SCOPED_EVIDENCE_TOKEN !== undefined) {
+    if (!management.defaultAccess) throw Error('Invalid scoped evidence configuration');
+    ({ scoped, probes } = createScopedEvidence(environmentId, env.APP_API_SCOPED_EVIDENCE_TOKEN, shutdown.signal));
+  }
+  if (env.APP_API_SCOPED_KONG_ENABLED==='true' && (!scoped || !probes || !management.defaultAccess)) {
     throw Error('Scoped observer required');
   }
   const transport = { origin: DEV_KONG_ADMIN_ORIGIN };
@@ -245,10 +251,6 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
     if (prepared) await refreshTargets(cohort, async target => { await refreshTarget(target); });
     else await renew(cohort, refreshTarget);
   }
-  if (dynamic && !management.disabled) {
-    const readiness = createProviderReadiness(management,rpc,shared.send);
-    drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
-  }
   const controller = createDirectController(env, {
     rpc,
     reader: () => createDirectKongReader(environmentId,transport),
@@ -256,6 +258,10 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
     admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
     checkKeys: dynamic ? refreshRegistry : refresh,
   })!;
+  if (dynamic && !management.disabled) {
+    const readiness = createProviderReadiness(management,rpc,shared.send);
+    drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
+  }
   const withdrawals=createScopedWithdrawalController({
     gatewayEnvironmentId:environmentId,rpc,probes,
     reader:()=>createDirectKongReader(environmentId,transport),
@@ -264,5 +270,8 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
   if (management.defaultAccess || probes) drain.schedule(withdrawals.runOnce, 2000, '[fc] scoped withdrawal unavailable');
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
   if (!management.disabled) drain.schedule(dynamic ? refreshRegistry : refresh, dynamic ? 2000 : 25000, '[fc] private FC origin refresh unavailable');
-  return drain.stop;
+  return () => {
+    shutdown.abort();
+    return drain.stop();
+  };
 }

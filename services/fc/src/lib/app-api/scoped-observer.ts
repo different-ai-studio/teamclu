@@ -7,8 +7,8 @@ import { scopedProviderJwks } from './scoped-key-jobs.js';
 import { assertUuid } from './runtime-types.js';
 import type { ScopedAttempt } from './scoped-projection.js';
 
-type Scope = { appId: string; appEnvironmentId: string; gatewayEnvironmentId: string };
-type DeploymentReadback = {
+export type Scope = { appId: string; appEnvironmentId: string; gatewayEnvironmentId: string };
+export type DeploymentReadback = {
   teamId: string; appId: string; appEnvironmentId: string; deploymentId: string;
   snapshotRevision: string; artifact: readonly (string | null)[]; upstreamOrigin?: string;
   variables: Record<string, string>;
