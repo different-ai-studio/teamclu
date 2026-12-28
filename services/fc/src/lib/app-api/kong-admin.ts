@@ -347,22 +347,32 @@ export function createKongAdminAdapter(
           }
           const attached=plugins.filter(p=>p.service?.id===serviceId);
           const acl=attached.filter(p=>p.name==='acl'), jwt=attached.filter(p=>p.name==='kong-upstream-jwt');
-          if (acl.length>1 || jwt.length!==1) throw blocked();
-          const config=jwt[0].config;
-          if (config?.version!==2 || config.gateway_environment_id!==environmentId ||
+          if (acl.length>1 || jwt.length>1) throw blocked();
+          const config=jwt[0]?.config;
+          if (jwt.length && (config?.version!==2 || config.gateway_environment_id!==environmentId ||
               !Array.isArray(config.callers) || !config.callers.length || config.callers.length>100 ||
-              !config.callers.every(object)) throw blocked();
-          const groups=config.callers.map(c=>'env-'+c.reservation_id);
-          if (caller && !groups.includes(group)) throw blocked();
-          if (acl.length && (!Array.isArray(acl[0].config?.allow) ||
-              !acl[0].config.allow.every(g=>groups.includes(g)))) throw blocked();
+              !config.callers.every(object))) throw blocked();
+          const groups=jwt.length?config.callers.map(c=>'env-'+c.reservation_id):[];
+          // Publication writes the ACL before the signer. An interrupted write
+          // can strand an ACL on an inert service with no signer or an older one.
+          const stranded=caller && !groups.includes(group);
+          const allow=acl[0]?.config?.allow;
+          if (stranded) {
+            if (!Array.isArray(allow) || !allow.includes(group) || allow.length>100 ||
+                !inert(acl[0].config.deny)) throw blocked();
+            for (const g of allow) {
+              if (typeof g!=='string' || !g.startsWith('env-')) throw blocked();
+              assertUuid(g.slice(4));
+            }
+          } else if (!jwt.length || (acl.length && (!Array.isArray(allow) ||
+              !allow.every(g=>groups.includes(g))))) throw blocked();
           // Dedicated inert services only. ACL first so a retry can still
           // identify the exact signer after the first deletion succeeds.
           for (const p of [...acl,...jwt]) {
             requireVersion(p,true);
             assertUuid(p.id);
             if (relation(p,'service')!==serviceId || !inert(p.route) || !inert(p.consumer)) throw blocked();
-            removals.push('/plugins/'+p.id);
+            if (!stranded || p.name==='acl') removals.push('/plugins/'+p.id);
           }
         }
       }

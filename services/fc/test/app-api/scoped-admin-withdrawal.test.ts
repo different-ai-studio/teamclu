@@ -231,3 +231,24 @@ test('lease loss after the ACL delete leaves a recoverable signer and does not t
   await withdrawals.withdrawScopedBinding(admin, current, [], a);
   assert.equal(rows.has('/consumers/' + a.reservationId), false);
 });
+
+for (const interruption of ['missing signer', 'previous signer']) {
+  test('withdraws a stranded ACL after interrupted publication with ' + interruption, async () => {
+    const { admin, rows, plugin, names, writes } = fixture(first);
+    const signer = plugin(0, 'kong-upstream-jwt')!;
+    if (interruption === 'missing signer') {
+      rows.delete('/services/' + names[0] + '/plugins/' + signer.id);
+      rows.delete('/routes/' + names[0]);
+    } else {
+      signer.config.callers = signer.config.callers.filter((r) => r.reservation_id === b.reservationId);
+      await assert.rejects(admin.checkScopedWithdrawal!(a, current));
+      assert.deepEqual(writes, []);
+    }
+    const before = structuredClone(plugin(0, 'kong-upstream-jwt'));
+    await withdrawals.withdrawScopedBinding(admin, current, [], a);
+    await withdrawals.verifyScopedWithdrawal(admin, a);
+    assert.equal(plugin(0, 'acl'), undefined);
+    assert.deepEqual(plugin(0, 'kong-upstream-jwt'), before);
+    assert.ok(rows.has('/consumers/' + b.reservationId));
+  });
+}
