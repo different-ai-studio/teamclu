@@ -100,7 +100,9 @@ test('same App and path on distinct Hosts retain independent signed routes and c
     const plugin = (n: string) => spec.plugins.find((p) => p.name === n)!.config;
     assert.deepEqual(plugin('acl').allow, ['env-' + row.callers[0].reservationId]);
     assert.equal(plugin('basic-auth').hide_credentials, true);
-    assert.equal(plugin('teamclu-fc-origin').attemptId, row.attemptId);
+    assert.deepEqual(plugin('teamclu-fc-origin'), {
+      environmentId, targetAppId: provider, originHost: new URL(row.upstreamOrigin).hostname, attemptId: row.attemptId,
+    });
     assert.equal(plugin('kong-upstream-jwt').target_app_environment_id, row.target.appEnvironmentId);
     assert.equal(plugin('kong-upstream-jwt').version, 2);
     assert.equal(JSON.stringify(spec).includes(password), false);
@@ -430,4 +432,10 @@ test('mixed dev gateway validates both inventories in a single reader', async (t
   await assert.rejects(verifyGateways('dev', [{ ...rows[0], edges: [] }], mixed, admin));
   await assert.rejects(verifyGateways('dev', rows, { ...mixed, evidence: { ...evidence, routes: [qa] } }, admin));
   await assert.rejects(verifyGateways('prod', rows, mixed, admin));
+});
+
+test('one serving attempt cannot identify two application environments', () => {
+  assert.throws(() => mergeKongSnapshot(legacy, {
+    ...scoped, routes: [prod, { ...qa, attemptId: prod.attemptId }],
+  }));
 });

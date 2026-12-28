@@ -87,7 +87,9 @@ export function compileScopedKongRoute(input: ScopedRoute): KongRouteSpec {
     [gatewayEnvironmentId,teamId,appEnvironmentId,routeId,bindingVersion].join('\0')).digest('hex').slice(0,32);
   return emit(input,name,[...environmentOwnerTags(gatewayEnvironmentId),SCOPED_TAG],
     callers.map(c=>'env-'+c.reservationId).sort(),
-    {environmentId:gatewayEnvironmentId,targetAppId:appId,targetAppEnvironmentId:appEnvironmentId,
+    // The existing origin token cache keys on the globally unique serving
+    // attempt. Only the RS256 signer schema accepts a target environment.
+    {environmentId:gatewayEnvironmentId,targetAppId:appId,
       originHost:new URL(upstreamOrigin).hostname,attemptId},signer);
 }
 

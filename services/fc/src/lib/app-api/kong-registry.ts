@@ -107,6 +107,7 @@ export function validateScopedRegistry(gateway:string, legacy: ApprovedRoute[], 
     pin('host',gatewayHost,owner);
     pin('origin',upstreamOrigin,owner);
     pin('key',route.keyId,owner);
+    pin('attempt',attemptId,owner);
     pin('deployment',owner,JSON.stringify([gatewayHost,upstreamOrigin,attemptId]));
     for (const b of [target,...callers]) {
       const identity=JSON.stringify(bindingIdentity(b));

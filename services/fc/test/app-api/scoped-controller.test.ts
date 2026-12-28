@@ -4,14 +4,15 @@ import {randomUUID} from 'node:crypto';
 import {scopedObserverFixture} from './scoped-observer-fixture.js';
 import {createScopedObserver} from '../../src/lib/app-api/scoped-observer.js';
 import {createDirectController} from '../../src/lib/app-api/direct-kong-controller.js';
-import type {KongPublicationAdmin} from '../../src/lib/app-api/kong-publication.js';
+import {hashKongSnapshot,type KongPublicationAdmin} from '../../src/lib/app-api/kong-publication.js';
 
-function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'revoked'|'uncertain'|'broken'|'paused'|'switch') {
+function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'revoked'|'uncertain'|'broken'|'paused'|'switch'|'legacy-on'|'legacy-off') {
   const {attempt,env,deps}=scopedObserverFixture();
   const environmentId=attempt.gatewayEnvironmentId;
   const config={...env, APP_API_DIRECT_KONG_ENABLED:'true',APP_API_STAGE_ONE_ENABLED:'true',
-    APP_API_GATEWAY_ENVIRONMENT_ID:environmentId, APP_API_SCOPED_KONG_ENABLED:mode==='paused'?undefined:String(mode!=='disabled'&&mode!=='switch')};
+    APP_API_GATEWAY_ENVIRONMENT_ID:environmentId, APP_API_SCOPED_KONG_ENABLED:mode==='paused'?undefined:String(mode!=='disabled'&&mode!=='switch'&&mode!=='legacy-off')};
   const calls:string[]=[], confirmations:unknown[]=[];
+  const hashes:unknown[]=[];
   const sides=new Set(),routes=new Set<string>();
   const observer=createScopedObserver(deps,config);
   const admin:KongPublicationAdmin={environmentId,
@@ -36,12 +37,13 @@ function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'re
       async probe(a){calls.push('probe');return mode!=='probe'&&observer.probe(a);}},
     async rpc(name,args){
       calls.push(name);
+      if(name.endsWith('_prepare'))hashes.push(args.p_snapshot_hash);
       if(name.endsWith('_direct_claim'))return [{id:randomUUID(),generation:5,environment_id:environmentId,
-        publisher_snapshot_hash:mode==='switch'?'a'.repeat(64):null,scoped_required:true,state:'running',lease_token:randomUUID()}];
+        publisher_snapshot_hash:mode==='switch'?'a'.repeat(64):null,scoped_required:!mode.startsWith("legacy-"),state:'running',lease_token:randomUUID()}];
       if(name.endsWith('_snapshot'))return {routes:[],callers:[]};
       if(name==='app_api_registry')return [];
       if(name==='app_api_scoped_manifest'&&mode==='broken')throw Error('unavailable');
-      if(name==='app_api_scoped_manifest')return mode==='revoked'||mode==='paused'?[]:[{...attempt,deploymentsReady:sides.size===2}];
+      if(name==='app_api_scoped_manifest')return mode.startsWith('legacy-')||mode==='revoked'||mode==='paused'?[]:[{...attempt,deploymentsReady:sides.size===2}];
       if(name==='app_api_observe_scoped_deployment'){sides.add(args.p_side);return true;}
       if(name==='app_api_finish_scoped_projection'){
         confirmations.push(args);
@@ -51,7 +53,7 @@ function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'re
       return true;
     },
   })!;
-  return {controller,confirmations,calls,routes,sides};
+  return {controller,confirmations,calls,routes,sides,hashes,environmentId};
 }
 test('first mixed publication verifies proxy before atomic ACK and retries lost responses verbatim',async()=>{
   for(const mode of ['ok','lost'] as const){
@@ -110,4 +112,17 @@ test('prepared mixed generation is superseded if paused retry would change the d
   assert.ok(!retry.calls.includes('app_api_stage_one_publisher_prepare'));
   assert.ok(!retry.calls.includes('app_api_stage_one_publisher_direct_finish'));
   assert.equal(retry.routes.size,0);
+});
+
+test('legacy-only retries retain the original digest in both admission modes',async()=>{
+  for(const mode of ['legacy-on','legacy-off'] as const){
+    const legacy=setup(mode);
+    await legacy.controller.runOnce();
+    assert.deepEqual(legacy.hashes,[hashKongSnapshot({
+      mode:'stage-one-internal',generation:5,environmentId:legacy.environmentId,routes:[],callers:[],
+    })]);
+    assert.ok(legacy.calls.includes('app_api_stage_one_publisher_direct_finish'));
+    assert.ok(!legacy.calls.includes('app_api_scoped_manifest'));
+    assert.equal(legacy.confirmations.length,0);
+  }
 });

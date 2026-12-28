@@ -32,7 +32,7 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
   const scopedFlag = env.APP_API_SCOPED_KONG_ENABLED;
   if (scopedFlag !== undefined && !['true','false'].includes(scopedFlag)) throw Error('Invalid scoped mode');
   if (scopedFlag==='true' && (!deps.scoped || !config.defaultAccess)) throw Error('Scoped observer required');
-  const admit = scopedFlag==='true' && !config.disabled;
+
   const inventory = dynamic ? new Map() : readKongInventory(env, environmentId);
   if ([...inventory.keys()].some(id => !appAllowlist?.has(id))) throw Error('Unlisted Kong target');
   const leaseSeconds = 60;
@@ -71,6 +71,11 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
       },
     });
 
+    // Only the SQL job knows if an empty inventory means a withdrawal or a
+    // pure v1 gateway. Never change a prepared v1 digest on a flag change.
+    if (scopedFlag==='true' && typeof job.scoped_required!=='boolean') throw Error('Scoped migration required');
+    const mixed = job.scoped_required === true;
+    const admit = mixed && scopedFlag==='true' && !config.disabled;
     const generation = String(job.generation);
     const repo = scopedControllerRepository(deps.rpc,environmentId,generation);
     const confirmations: {requestId:string; observedAt:string; probe:boolean}[] = [];
@@ -81,7 +86,6 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
     try {
       // A complete intent view permits withdrawals even with admission paused or a missing key.
       const readManifest = async () => parseScopedManifest(await repo.manifest(),environmentId,generation);
-      const mixed = admit || job.scoped_required === true;
       let candidates: Awaited<ReturnType<typeof readManifest>> = [];
       let incomplete = false;
       if (mixed) {
