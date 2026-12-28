@@ -87,3 +87,16 @@ test('default snapshot rejects a cross-team grant before opening any mixed crede
   };
   assert.throws(() => buildKongSnapshot(environmentId, 1, rows, inventory, {}, scope), /registry scope/i);
 });
+
+test('scoped caller opens only the joined ID and application environment, corruption aborts publication', async () => {
+  const { sealV2 } = await import('../../src/lib/provisioning/environment-secrets.js');
+  const appEnvironmentId = uuid(8), secretId = uuid(9);
+  const row = { ...callerRow, appEnvironmentId, secretId, encryptionVersion: 2,
+    ciphertext: sealV2({ appId: caller, appEnvironmentId, kind: secretKind }, secretId, password, sealEnv) };
+  const publish = patch => buildKongSnapshot(environmentId, 1, {
+    routes: [routeRow], callers: [{ ...row, ...patch }],
+  }, inventory, env, allowlist);
+  assert.ok(publish({}).snapshot.callers[0].password === password);
+  for (const patch of [{ secretId: id }, { appEnvironmentId: environmentId }, { encryptionVersion: 3 },
+    { ciphertext: callerRow.ciphertext }, { secretKind: 'storage_token' }]) assert.throws(() => publish(patch));
+});

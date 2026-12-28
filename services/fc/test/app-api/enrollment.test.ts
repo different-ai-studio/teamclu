@@ -1,3 +1,4 @@
+import { legacyCallerMode } from './caller-mode-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../src/app.js';
@@ -20,7 +21,7 @@ function harness(data: any = view, code?: string, defaultAccess = false, disable
     createAuthRepository: () => ({}),
     createRepository: () => makeStageOneManagementRepo({
       getCurrentUser: async () => ({ data: { user: { id: userId } } }),
-      serviceRoleClient: async () => ({
+      serviceRoleClient: async () => ({ from: legacyCallerMode,
         async rpc(name, args) {
           calls.push({ name, args });
           return { data, error: code ? { code, message: 'secret' } : null };

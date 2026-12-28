@@ -1,4 +1,4 @@
-import { sealedCallerCandidate } from '../app-api/caller-credentials.js';
+import { sealedCallerCandidates } from '../app-api/caller-credentials.js';
 import { operationView, requestView } from '../app-api/operation-routes.js';
 import { ApiError } from '../http-utils.js';
 import type { CatalogAccessRepository, OperationAction, RequestAction } from '../repository-contract.js';
@@ -31,7 +31,7 @@ export function makeCatalogAccessRepo({ getCurrentUser, serviceRoleClient }: {
           ? input.callerAppId : undefined;
         const { data, error } = await client.rpc(isRequest(action) ? 'app_api_requests' : 'app_api_operation', {
           p_caller_user_id: actor, p_app_id: appId, p_action: action, p_input: input,
-          p_ciphertexts: caller ? { [caller]: sealedCallerCandidate(input.gatewayEnvironmentId, caller) } : {},
+          p_ciphertexts: caller ? await sealedCallerCandidates(client, input.gatewayEnvironmentId, [caller]) : {},
         });
         if (error) throw error;
         return isRequest(action) ? requestView(action, data, appId, input) : operationView(action, data, input.operationId);

@@ -1,3 +1,4 @@
+import { legacyCallerMode } from './caller-mode-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../src/app.js';
@@ -16,7 +17,7 @@ function fixture(config = {}, override = {}, denyAction = null) {
     createRepository: ({ accessToken }) => makeConfirmationRepo({
       getCurrentUser: async () => ({ data: { user: accessToken === 'expired' ? null :
         { id: accessToken === 'agent' ? id(7) : id(3) } } }),
-      serviceRoleClient: async () => ({ async rpc(name, params) {
+      serviceRoleClient: async () => ({ from: legacyCallerMode, async rpc(name, params) {
         assert.equal(name, 'app_api_confirmations');
         calls.push(params);
         if (params.p_action === denyAction) return { error:{code:'PT403',message:'internal_sql_error'} };

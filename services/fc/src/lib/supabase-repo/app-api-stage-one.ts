@@ -1,4 +1,4 @@
-import { sealedCallerCandidate } from '../app-api/caller-credentials.js';
+import { sealedCallerCandidates } from '../app-api/caller-credentials.js';
 import { enrollmentView, type RegistryScope } from '../app-api/enrollment-types.js';
 import { ApiError } from '../http-utils.js';
 import { stageOneRouteCollection, stageOnePutReceipt } from '../app-api/stage-one.js';
@@ -10,7 +10,7 @@ type Deps = {
 };
 /** The SQL RPC owns current provider-admin, delegation and same-team checks. */
 export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }: Deps): StageOneManagementRepository {
-  async function rpc(name: string, args: Record<string, unknown>, candidates?: () => Record<string, string>) {
+  async function rpc(name: string, args: Record<string, unknown>, candidates?: (service: any) => Promise<Record<string, unknown>>) {
     let identity: any;
     try { identity = await getCurrentUser(); } catch { /* Treat failed verification as unauthenticated. */ }
     if (identity?.error || !identity?.data?.user?.id) throw new ApiError(401, 'unauthorized', 'Verified user required');
@@ -19,7 +19,7 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
     try {
       const service = await serviceRoleClient('manage internal API authorizations');
       result = await service.rpc(name, { ...args, p_caller_user_id: identity.data.user.id,
-        ...(candidates && { p_ciphertexts: candidates() }) });
+        ...await candidates?.(service) });
       if (result.error) throw result.error;
     } catch (error) {
       const code = (error as { code?: string })?.code;
@@ -51,8 +51,10 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
       if (registry === 'default') throw new ApiError(404, 'not_found', 'Manual enrollment is unavailable');
       return enrollmentView(await rpc('app_api_enroll_role', {
         ...scope(appId, environmentId, registry), p_role: role, p_idempotency_key: idempotencyKey,
-        p_ciphertext: role === 'caller' ? sealedCallerCandidate(environmentId, appId) : null, p_provider_limit: 4,
-      }), appId, environmentId);
+        p_provider_limit: 4,
+      }, async service => ({
+        p_ciphertext: role === 'caller' ? (await sealedCallerCandidates(service, environmentId, [appId]))[appId] : null,
+      })), appId, environmentId);
     },
     async applyEnrollmentAction({ appId, environmentId, scope: registry, role, idempotencyKey, expectedVersion, action, attemptId }) {
       return enrollmentView(await rpc(registry === 'default' ? 'app_api_default_enrollment_action' : 'app_api_enrollment_action', {
@@ -77,9 +79,9 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
       if (registry === 'default') {
         // Generate after authentication. Only SQL can persist a missing identity
         // after checking current ownership, version and idempotency under lock.
-        return stageOnePutReceipt(await rpc('app_api_default_put_route', fields, () => input.enabled
-          ? Object.fromEntries(input.callerAppIds.map(id => [id, sealedCallerCandidate(environmentId, id)]))
-          : {}));
+        return stageOnePutReceipt(await rpc('app_api_default_put_route', fields, async service => ({
+          p_ciphertexts: await sealedCallerCandidates(service, environmentId, input.enabled ? input.callerAppIds : []),
+        })));
       }
       return stageOnePutReceipt(await rpc(registry ? 'app_api_registry_put_route' : 'app_api_stage_one_put_route', {
         ...fields,

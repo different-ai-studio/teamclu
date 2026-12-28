@@ -1,3 +1,4 @@
+import { legacyCallerMode } from './caller-mode-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -75,7 +76,7 @@ test('management HTTP permissions use the verified user and the transaction App 
           const userId = identities.get(accessToken ?? '');
           return { data: { user: userId ? { id: userId } : null } };
         },
-        serviceRoleClient: async () => ({
+        serviceRoleClient: async () => ({ from: legacyCallerMode,
           async rpc(name: string, args: Record<string, unknown>) {
             operations.push(name);
             try {
@@ -329,7 +330,7 @@ function defaultManagement(data: unknown, disabled = false, user: string | null 
     createAuthRepository: () => ({}),
     createRepository: () => makeStageOneManagementRepo({
       getCurrentUser: async () => ({ data: { user: user && { id: user } } }),
-      serviceRoleClient: async () => ({
+      serviceRoleClient: async () => ({ from: legacyCallerMode,
         async rpc(name: string, args: any) {
           calls.push({ name, args });
           return { data, error: user === V ? { code: 'PT403', message: 'raw-secret' } : null };
@@ -423,7 +424,7 @@ test('default provider capacity conflict emits a sanitized alert, other conflict
   for (const message of ['app_api_provider_limit', 'app_api_provider_limit raw-secret']) {
     const repo = makeStageOneManagementRepo({
       getCurrentUser: async () => ({ data: { user: { id: U } } }),
-      serviceRoleClient: async () => ({ rpc: async () => ({ error: { code: 'PT409', message, details: 'raw-secret' } }) }),
+      serviceRoleClient: async () => ({ from: legacyCallerMode, rpc: async () => ({ error: { code: 'PT409', message, details: 'raw-secret' } }) }),
     });
     await assert.rejects(repo.putStageOneRoute(B, R, { ...desired, method: 'GET' }, 0, 'capacity', E, undefined, 'default'),
       (error: any) => error.statusCode === 409 && !error.message.includes('raw-secret') &&

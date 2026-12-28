@@ -24,7 +24,14 @@ export function assertServiceEnvironment(identity: ServiceIdentity, environmentI
   if (!identity || identity.environmentId !== environmentId || !/^[A-Za-z0-9._-]{1,100}$/.test(identity.serviceId)) throw Error('service access denied');
 }
 export interface CredentialMetadata { appId: string; revision: number; deployedRevision: number | null }
+export interface CallerBinding {
+  secretId?: string;
+  appEnvironmentId?: string;
+  encryptionVersion?: number;
+}
 export interface CallerRow {
+  secret_id?: string | null;
+  app_environment_id?: string | null;
   id: string; environment_id: string; team_id?: string; app_id: string; username: string;
   secret_kind: string; credential_revision: number; deployed_revision: number | null;
   deployed_app_revision?: string | null;

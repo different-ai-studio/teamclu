@@ -166,8 +166,8 @@ select is(jsonb_array_length(amux.app_api_stage_one_publisher_source('00000000-0
 
 update amux.app_secrets set ciphertext='post-receipt replacement'
  where app_id='00000000-0000-0010-0000-000000000011';
-select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)->'routes','[]'::jsonb,
- 'publisher omits the route when its caller ciphertext changes after verified deployment');
+select is(amux.app_api_stage_one_publisher_source('00000000-0000-0010-0000-000000000101',2147483647)#>'{callers,0,ciphertext}','null'::jsonb,
+ 'publisher forces a retry instead of withdrawing a route on credential drift');
 update amux.app_secrets set ciphertext='synthetic ciphertext'
  where app_id='00000000-0000-0010-0000-000000000011';
 create temporary table receipt_test_saved as
