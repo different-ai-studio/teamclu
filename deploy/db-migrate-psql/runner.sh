@@ -20,6 +20,14 @@ esac
 : "${EXPECTED_LEDGER_MD5:?}"
 migration_role=${MIGRATION_DB_ROLE:-$EXPECTED_DB_USER}
 verify_dev_final_ledger=${DB_VERIFY_DEV_FINAL_LEDGER:-0}
+dev_host=pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com
+if [ "$EXPECTED_DB_HOST" = "$dev_host" ] || [ "$verify_dev_final_ledger" = 1 ]; then
+    [ "$EXPECTED_DB_HOST" = "$dev_host" ] &&
+        [ "$EXPECTED_DB_USER" = teamclu_platform_admin ] &&
+        [ "$EXPECTED_DB_NAME" = teamclu_platform ] &&
+        [ "${MIGRATION_DB_ROLE:-}" = teamclu_migration_owner ] &&
+        [ "$verify_dev_final_ledger" = 1 ] || die 'invalid Dev role contract'
+fi
 case "$verify_dev_final_ledger" in
     0|1) ;;
     *) die 'invalid final ledger verification option' ;;
@@ -104,11 +112,44 @@ SELECT current_database() AS database_name, current_user AS database_role,
        (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) AS tls;
 BEGIN READ ONLY;
 SET LOCAL ROLE :"migration_role";
+\if :verify_dev_final_ledger
+DO $$ BEGIN
+    IF session_user <> 'teamclu_platform_admin' OR current_user <> 'teamclu_migration_owner'
+      THEN RAISE EXCEPTION 'wrong migration identity'; END IF;
+    IF NOT has_schema_privilege('amux','CREATE')
+       OR NOT has_schema_privilege('public','CREATE')
+       OR NOT has_schema_privilege('ops_mcp_reader_admin','USAGE')
+       OR NOT has_function_privilege('ops_mcp_reader_admin.reconcile_business_reads()','EXECUTE')
+       OR NOT has_table_privilege('ops_mcp_reader_admin.frozen_read_scope','SELECT')
+       OR NOT has_table_privilege('ops_mcp_reader_admin.frozen_read_scope','INSERT')
+       OR NOT has_table_privilege('ops_mcp_reader_admin.frozen_read_scope','UPDATE')
+       OR NOT has_table_privilege('ops_mcp_reader_admin.frozen_read_scope','DELETE')
+    THEN RAISE EXCEPTION 'owner privilege drift'; END IF;
+END $$;
+SET LOCAL ROLE NONE;
+DO $$ BEGIN IF session_user <> 'teamclu_platform_admin' OR current_user <> session_user
+      THEN RAISE EXCEPTION 'wrong ledger identity'; END IF; END $$;
+\else
 SELECT current_user AS migration_role;
+\endif
 ROLLBACK;
 \if :apply
 SQL
 
+    owner_check=''
+    ledger_check=''
+    if [ "$verify_dev_final_ledger" = 1 ]; then
+        owner_check=$(cat <<'CHECK'
+    IF session_user <> 'teamclu_platform_admin' OR current_user <> 'teamclu_migration_owner'
+      THEN RAISE EXCEPTION 'wrong migration identity'; END IF;
+CHECK
+)
+        ledger_check=$(cat <<'CHECK'
+DO $$ BEGIN IF session_user <> 'teamclu_platform_admin' OR current_user <> session_user
+      THEN RAISE EXCEPTION 'wrong ledger identity'; END IF; END $$;
+CHECK
+)
+    fi
     for filename in $filenames; do
         encoded_sql=$(base64 <"$filename")
         # Server-side EXECUTE rejects embedded transaction control and psql
@@ -127,13 +168,18 @@ SELECT EXISTS(SELECT FROM _selfhost.schema_migrations WHERE filename = '$filenam
 SET LOCAL ROLE :"migration_role";
 DO \$teamclu\$
 BEGIN
+$owner_check
     EXECUTE convert_from(decode('$encoded_sql', 'base64'), 'UTF8');
-    IF to_regprocedure('ops_mcp_reader_admin.reconcile_business_reads()') IS NOT NULL THEN
+$owner_check
+    IF $verify_dev_final_ledger = 1 THEN
+        PERFORM ops_mcp_reader_admin.reconcile_business_reads();
+    ELSIF to_regprocedure('ops_mcp_reader_admin.reconcile_business_reads()') IS NOT NULL THEN
         PERFORM ops_mcp_reader_admin.reconcile_business_reads();
     END IF;
 END;
 \$teamclu\$;
 SET LOCAL ROLE NONE;
+$ledger_check
 INSERT INTO _selfhost.schema_migrations(filename) VALUES ('$filename');
 \endif
 COMMIT;
