@@ -63,3 +63,11 @@ test("a1_api RPC failures cannot establish absence", async () => {
     await assert.rejects(buildApiReader("prod", { platform, rpc })(a), /^Error: api_probe_failed$/);
   }
 });
+
+test("legacy evidence rejects scoped route data without full binding verification", async () => {
+  const reader = buildApiReader("dev", {
+    platform,
+    rpc: async () => ({ data: { ...evidence, edges: [{ ...first, version: 2, targetAppEnvironmentId: h }] }, error: null }),
+  });
+  await assert.rejects(reader(a), /api_probe_failed/);
+});

@@ -1,7 +1,7 @@
 import { readAppSecretsEncryptionKey, requireAppSecretsEncryptionKey } from '../provisioning/app-secrets.js';
 import { callerCredentialKind, openCaller } from './caller-credentials.js';
-import { compileKongRoute, type ApprovedRoute } from './kong-route-spec.js';
-import { hashKongSnapshot, prepareKongSnapshot, type ApprovedCaller } from './kong-publication.js';
+import { assertLegacyRoute, compileKongRoute, type ApprovedRoute } from './kong-route-spec.js';
+import { hashKongSnapshot, prepareKongSnapshot, type ApprovedCaller, type ApprovedKongSnapshot, type ScopedInventory } from './kong-publication.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
 import { appJwtSigningKey, assertUuid, type CallerBinding } from './runtime-types.js';
 
@@ -46,6 +46,11 @@ export function readKongInventory(env: NodeJS.ProcessEnv, environmentId: string)
   }
 }
 
+const legacyCallerFields = new Set([
+  'environmentId','teamId','appId','id','username','credentialRevision','secretKind','ciphertext',
+  'attemptId','appEnvironmentId','secretId','encryptionVersion','version',
+]);
+
 export function buildKongSnapshot(
   environmentId: string, generation: number, input: unknown, inventory: Inventory, env: NodeJS.ProcessEnv,
   scope: ReadonlySet<string> | { registry: ReadonlyMap<string, { teamId: string; callerAppIds: string[] }> },
@@ -54,6 +59,10 @@ export function buildKongSnapshot(
   if (!rows || !Array.isArray(rows.routes) || rows.routes.length > 1000 ||
       !Array.isArray(rows.callers) || rows.callers.length > 100000) throw Error('Invalid Kong rows');
 
+  if (Object.keys(rows).some(field=>field!=='routes' && field!=='callers') ||
+      rows.callers.some(c=>Object.keys(c).some(field=>!legacyCallerFields.has(field)) || ('version' in c && c.version!==1)))
+    throw Error('unexpected scoped inventory');
+  rows.routes.forEach(route=>assertLegacyRoute(route));
   const sourceCallers = new Map(rows.callers.map(caller => [caller.appId, caller]));
   if (sourceCallers.size !== rows.callers.length) throw Error('Duplicate Kong caller');
   if ('registry' in scope) {
@@ -149,4 +158,15 @@ export function buildKongSnapshot(
   const snapshot = { ...inputSnapshot, snapshotHash: hashKongSnapshot(inputSnapshot) };
   prepareKongSnapshot(snapshot);
   return { snapshot, signingKeys: [...keys.values()] };
+}
+
+
+/** Both complete inventories must be captured under the same gateway fence. */
+export function mergeKongSnapshot(legacy: ApprovedKongSnapshot, scoped: ScopedInventory): ApprovedKongSnapshot {
+  if (legacy.scoped !== undefined || !scoped) throw Error('complete scoped inventory required');
+  prepareKongSnapshot(legacy);
+  const snapshot = structuredClone({...legacy, scoped});
+  snapshot.snapshotHash = hashKongSnapshot(snapshot);
+  prepareKongSnapshot(snapshot);
+  return snapshot;
 }

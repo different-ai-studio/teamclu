@@ -1,6 +1,8 @@
+import { assertLegacyRoute, type ScopedRoute, type ApprovedRoute } from './kong-route-spec.js';
 import { APP_CODE_RE } from '../apps-public-host.js';
 import { registryGatewayHost, type StageOneManagementConfig } from './stage-one.js';
 import { assertUuid, appJwtSigningKey, type ServiceRpc } from './runtime-types.js';
+import type { ScopedBinding } from './scoped-bindings.js';
 
 // Match the transactional admission check in app_api_default_put_route.
 // Two 12s waves of four fit the 60s origin TTL and the dev shared dictionary.
@@ -23,6 +25,7 @@ export async function loadRegistry(config:StageOneManagementConfig,generation:nu
   const inventory = new Map<string,RegistryTarget>();
   const hosts = new Set<string>();
   for (const row of rows) {
+    assertLegacyRoute(row);
     const {teamId,targetAppId,appCode,fcEndpoint,functionName,appRevision,keyId,attemptId,thumbprint,callerAppIds} = row;
     assertUuid(teamId); assertUuid(targetAppId); assertUuid(attemptId);
     if ((row.environmentId !== undefined && row.environmentId !== config.environmentId) ||
@@ -68,6 +71,7 @@ export function assertRegistrySource(source:unknown, registry:ReadonlyMap<string
   const routes=(source as {routes:Record<string,unknown>[]})?.routes;
   if (!Array.isArray(routes)) throw Error('Invalid registry source');
   for(const row of routes){
+    assertLegacyRoute(row);
     const target=registry.get(String(row.targetAppId));
     if(!target || !(['targetAppId','teamId','appCode','attemptId','appRevision','functionName',
       'fcEndpoint','keyId','thumbprint'] as const).every(field=>target[field]===row[field])) {
@@ -75,4 +79,45 @@ export function assertRegistrySource(source:unknown, registry:ReadonlyMap<string
     }
   }
   return routes;
+}
+
+export function bindingIdentity(b: ScopedBinding) {
+  return [b.gatewayEnvironmentId,b.teamId,b.appId,b.appEnvironmentId,b.role,b.reservationId,
+    b.revision,b.secretId,b.keyId,b.thumbprint];
+}
+
+/** No role, placement, or secret may be rebound within one full gateway inventory. */
+export function validateScopedRegistry(gateway:string, legacy: ApprovedRoute[], routes:ScopedRoute[]) {
+  const values = new Map<string,string>();
+  function pin(field:string,id:string,value:string) {
+    const key=field+'/'+id;
+    if (values.has(key) && values.get(key)!==value) throw Error('conflicting registry '+field);
+    values.set(key,value);
+  }
+  for(const r of legacy) {
+    pin('host',r.gatewayHost,r.targetAppId);
+    pin('origin',r.upstreamOrigin,r.targetAppId);
+  }
+  const routeIds=new Set<string>(), approved=new Map<string,ScopedBinding>();
+  for (const route of routes) {
+    const {target,callers,routeId,gatewayHost,upstreamOrigin,attemptId}=route;
+    if (gateway!==target.gatewayEnvironmentId || routeIds.has(routeId)) throw Error('invalid scoped registry');
+    routeIds.add(routeId);
+    const owner='env/'+target.appEnvironmentId;
+    pin('host',gatewayHost,owner);
+    pin('origin',upstreamOrigin,owner);
+    pin('key',route.keyId,owner);
+    pin('deployment',owner,JSON.stringify([gatewayHost,upstreamOrigin,attemptId]));
+    for (const b of [target,...callers]) {
+      const identity=JSON.stringify(bindingIdentity(b));
+      pin('environment',b.appEnvironmentId,b.appId);
+      pin('registration',b.reservationId,identity);
+      pin(b.role,b.appEnvironmentId,identity);
+      if (b.role==='caller') {
+        pin('secret',b.secretId!,identity);
+        approved.set(b.reservationId,b);
+      }
+    }
+  }
+  return approved;
 }
