@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
 import { appsSupabase } from "../fixtures/apps-repository.js";
-import { readBoundRuntime, resolveDatabasePassword } from "../../src/lib/provisioning/app-database-secret.js";
+import { readBoundRuntime, resolveDatabasePassword, verifyServingDatabase } from "../../src/lib/provisioning/app-database-secret.js";
 import { pgNames, pgEndpoints } from "../../src/lib/provisioning/pg-name.js";
 import { connectForProvisioning, ensureAppSchema, provisionAppPostgres, withDatabaseName } from "../../src/lib/provisioning/app-postgres.js";
 import { runAppMigrations } from "../../src/lib/provisioning/app-migrations.js";
@@ -108,6 +108,9 @@ test("adopt only a verified in-service password and never reset a conflicting lo
   serving();
   const live = { ...context, deployedType: "data_app", runtime: { DATABASE_URL: c.connectionString } };
   const wrong = { ...live, runtime: { DATABASE_URL: c.connectionString.replace(password, "different") } };
+  await verifyServingDatabase(live);
+  await assert.rejects(verifyServingDatabase(wrong));
+  assert.equal(state.app_secrets.length, 0, "preflight must not adopt a serving password");
   await assert.rejects(resolveDatabasePassword(wrong));
   assert.equal(state.app_secrets.length, 0);
   assert.ok(password === await resolveDatabasePassword(live));

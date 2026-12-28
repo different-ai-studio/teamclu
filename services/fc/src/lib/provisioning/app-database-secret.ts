@@ -117,7 +117,7 @@ function validPassword(value: string) {
   return value;
 }
 
-async function resolvePassword(c: Context) {
+async function inspectPassword(c: Omit<Context, "checkFence">) {
   const { resources: r, appId, admin, runtime, env } = c;
   const { database, schema, role } = checkedPgNames(c);
   const adminUrl = readAppsAdminUrl(env), appUrl = readAppsAppUrl(env);
@@ -141,6 +141,22 @@ async function resolvePassword(c: Context) {
   const scope = { appId, appEnvironmentId: r.environmentId, kind: "database_password" };
   const saved = await readSecret(admin, scope);
   if (saved !== null && live !== undefined && saved !== live) unavailable();
+  return { database, schema, role, adminUrl, base, connection, scope, saved, live };
+}
+
+/** Before cutover a serving legacy App may not yet have a saved password.
+ * Check the same pinned login as release, without adopting or provisioning. */
+export async function verifyServingDatabase(c: Omit<Context, "checkFence">) {
+  try {
+    const { live, connection } = await inspectPassword(c);
+    if (!live) unavailable();
+    await probeAppLogin(connection(live), c.resources);
+  } catch { unavailable(); }
+}
+
+async function resolvePassword(c: Context) {
+  const { resources: r, appId, admin, runtime } = c;
+  const { database, schema, role, adminUrl, base, connection, scope, saved, live } = await inspectPassword(c);
   const [state] = await usingDb(adminUrl, sql => sql`
     select exists(select from pg_catalog.pg_database where datname = ${database}) as db,
       (select rolcanlogin from pg_catalog.pg_roles where rolname = ${role}) as login`);
