@@ -10,6 +10,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Invalid Dev identities must fail before any connection attempt.
+(
+    export EXPECTED_DB_HOST=pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com
+    export EXPECTED_DB_NAME=teamclu_platform EXPECTED_DB_USER=teamclu_platform_admin
+    export EXPECTED_LEDGER_COUNT=1 EXPECTED_LEDGER_MD5=invalid DB_VERIFY_DEV_FINAL_LEDGER=1
+    for mode in preflight apply; do
+        for role in unset '' teamclu_platform_admin; do
+            export MIGRATION_DB_ROLE="$role"
+            if [[ "$role" == unset ]]; then unset MIGRATION_DB_ROLE; fi
+            if sh "$runner" "$mode" >"$work/dev.log" 2>&1; then
+                echo "accepted invalid Dev migration role" >&2
+                exit 1
+            fi
+            grep -q 'invalid Dev role contract' "$work/dev.log"
+        done
+    done
+)
+
 initdb --no-locale -U migration_test_admin -A trust -D "$work/db" >/dev/null
 pg_ctl -D "$work/db" -l "$work/postgresql.log" -w \
   -o "-h '' -k $work -p 55417" start >/dev/null
