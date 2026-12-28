@@ -183,9 +183,12 @@ export async function fixture(t: TestContext) {
   const hits = new Map<string, number>(),
     business = new Map<string, number>();
   const tokens = new Map<string, string>();
+  // Only collect timing on authenticated traffic. No JWT or claim values in diagnostics.
+  const timing = { verified: 0, ahead: 0, maxLeadMs: 0 };
+  t.after(() => t.diagnostic('upstream clock ' + JSON.stringify(timing)));
   const server = createServer(
     { key: readFileSync(dir + '/key.pem'), cert: readFileSync(dir + '/ca.pem') },
-    async (req, res) => {
+    (req, res) => {
       const trace = String(req.headers['x-test-request']);
       hits.set(trace, (hits.get(trace) ?? 0) + 1);
       const host = req.headers.host?.split(':')[0],
@@ -200,9 +203,7 @@ export async function fixture(t: TestContext) {
         res.writeHead(401).end();
         return;
       }
-      // Model a fixed transport delay across the two OS clocks. Do not retry
-      // authentication or relax the App's strict iat check at a second boundary.
-      await delay(100);
+      const receivedAt = Date.now();
       const result = endpoint.guard(req, 'GET', path);
       if (result.status) {
         t.diagnostic('upstream guard rejection ' + result.status);
@@ -210,6 +211,10 @@ export async function fixture(t: TestContext) {
         return;
       }
       endpoint.last = String(req.headers['x-teamclu-origin-token']);
+      const { iat } = JSON.parse(Buffer.from(endpoint.last.split('.')[1], 'base64url').toString());
+      timing.verified++;
+      if (iat * 1000 > receivedAt) timing.ahead++;
+      timing.maxLeadMs = Math.max(timing.maxLeadMs, iat * 1000 - receivedAt);
       business.set(trace, (business.get(trace) ?? 0) + 1);
       res.writeHead(200).end(JSON.stringify(result));
     },

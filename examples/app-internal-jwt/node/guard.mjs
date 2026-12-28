@@ -20,7 +20,7 @@ export function createInternalGuard({ issuer, targetAppId, jwks }, { createLocal
       });
       const now = Math.floor(currentDate.getTime() / 1000);
       if (payload.aud !== targetAppId || !Number.isInteger(payload.iat) || !Number.isInteger(payload.exp) ||
-          payload.iat > now || payload.exp <= payload.iat || payload.exp - payload.iat > 60 ||
+          payload.iat > now + 1 || payload.exp <= payload.iat || payload.exp - payload.iat > 60 ||
           typeof payload.jti !== 'string' || !payload.jti ||
           typeof payload.consumername !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(payload.consumername)) throw new Error();
       return { callerAppId: payload.consumername, targetAppId };

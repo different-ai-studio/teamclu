@@ -18,7 +18,7 @@ Cloud API 使用 services/fc/src/lib/app-api/scoped-jwt-contract.ts 的 scopedSi
 
 1. Basic Auth 隐藏凭据，ACL 按当前调用方登记 ID 放行。handler 优先级 900，读取 Kong 认证 Consumer 的 username，按 reservation_id 唯一匹配。丢弃传入的同名断言及伪造身份头，禁止从请求头获得签发身份。独立的 teamclu-fc-origin 继续使用 X-Teamclu-Origin-Authorization，登录 JWT 不参与内部签发。
 2. RS256，kid 等于 key_id。iss 等于 issuer，aud 为目标应用环境 UUID 字符串，iat 与 exp 为整数秒，0 < exp - iat ≤ 60，jti 每次新 UUID。ver 为数字 2。callerReservationId、callerAppId、callerAppEnvironmentId 来自匹配项。targetAppId、targetAppEnvironmentId、gatewayEnvironmentId、method、path 来自已核对请求的配置。可省略 consumername，存在时必须等于 callerReservationId。仅将断言写入指定 header。无法匹配、读取或签名则拒绝转发。
-3. App 以部署绑定选择版本。以签名中的网关定位受信 JWKS，校验目标、受众、签名、时间和原始请求。用户名、用户登录头和外部声明不能替代验签。
+3. App 以部署绑定选择版本。以签名中的网关定位受信 JWKS，校验目标、受众、签名、时间和原始请求。内网 RS256 的 v1、v2 验签以本机 Unix 整秒为 now，仅允许 iat ≤ now + 1，容纳跨秒取整差异。仍要求 exp > now、0 < exp − iat ≤ 60，存在 nbf 时要求 nbf ≤ now。该容差不应用于登录或 FC 入口令牌。用户名、用户登录头和外部声明不能替代验签。
 4. 缓存只保存成功读取的不可变键，至少按网关、目标环境、kid 和路径隔离。缺文件时拒绝并允许下一请求重读。缓存命中仍逐请求检查当前映射。旧授权撤出后不得使用缓存绕过 ACL。
 
 ## 联调门槛
