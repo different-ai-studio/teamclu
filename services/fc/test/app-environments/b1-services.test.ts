@@ -212,3 +212,15 @@ test("data and logs use the selected physical reader and verified FC ID",async()
   missingReader=true;
   await assert.rejects(repo.withAppEnvironment(ids[1]).resolveAppDataTarget(appId,"write"),{code:"app_environment_unavailable"});
 });
+
+test("single A1 lists Cron rows whose FK backfill was deferred by a freeze", async () => {
+  const {db,state}=fixture();
+  Object.assign(state.apps[0],{multi_environment_enabled_at:null,default_environment_id:ids[0]});
+  state.app_environments.pop();
+  state.app_cron_jobs.pop();
+  Object.assign(state.app_cron_jobs[0],{environment_id:null});
+  Object.assign(state,{app_cron_runs:[{id:"run",app_id:appId,job_id:ids[0],environment_id:null}]});
+  const repo=appsRepo(db);
+  assert.equal((await repo.listAppCronJobs(appId))?.length,1);
+  assert.equal((await repo.listAppCronRuns(appId,ids[0],10))?.length,1);
+});

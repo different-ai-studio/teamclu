@@ -151,14 +151,11 @@ export async function runDueAppCronJobs(deps: AppCronDeps): Promise<AppCronTickR
   const now = deps.now ?? new Date();
   const limit = Math.min(deps.limit ?? MAX_JOBS_PER_TICK, MAX_JOBS_PER_TICK);
 
-  const { data, error } = await db
-    .from("app_cron_jobs")
-    .select(JOB_COLUMNS)
-    .eq("enabled", true)
-    .not("next_run_at", "is", null)
-    .lte("next_run_at", now.toISOString())
-    .order("next_run_at", { ascending: true })
-    .limit(limit);
+  // Apply eligibility before the batch limit so frozen environments
+  // cannot starve later jobs. claimJob rechecks ownership and due time.
+  const { data, error } = await db.rpc("due_environment_cron", {
+    p_now: now.toISOString(), p_limit: limit,
+  });
   if (error) throw error;
 
   const jobs: JobRow[] = data ?? [];

@@ -891,6 +891,20 @@ export function makeAppsRepo(host: any) {
     } };
   }
 
+  async function cronListFilter(app: { id: string }, id: string | null,
+    permission: { level: AppPermissionLevel; callerUserId: string }) {
+    const scope = environmentPilotEnabled(app.id)
+      ? await serviceAccess(app, id, permission, "read")
+      : await resolveAuthorizedTarget(app.id, id, "detail");
+    const selected = scope.target.environmentId;
+    const multi = "resources" in scope ? !!scope.resources : !!scope.summary?.multiEnvironmentEnabledAt;
+    // A1 may still have pre-migration rows while configuration is frozen.
+    // Even if a second environment appears mid-read, never include its rows.
+    return (query: any) => selected && !multi
+      ? query.or(`environment_id.eq.${selected},environment_id.is.null`)
+      : restrictJob(query, selected);
+  }
+
   function restrictJob(query: any, id?: string | null) {
     return id ? query.eq("environment_id", id) : query;
   }
@@ -3398,14 +3412,11 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      const { target } = environmentPilotEnabled(app.id)
-        ? await serviceAccess(app, this.appEnvironmentId, permission, "read")
-        : await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
-
-      const { data, error } = await restrictJob(supabase
+      const filter = await cronListFilter(app, this.appEnvironmentId, permission);
+      const { data, error } = await filter(supabase
         .from("app_cron_jobs")
         .select("*")
-        .eq("app_id", appId), target.environmentId)
+        .eq("app_id", appId))
         .order("created_at", { ascending: true });
       if (error) throw error;
       return (data ?? []).map(mapAppCronJobRow);
@@ -3536,14 +3547,11 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      const { target } = environmentPilotEnabled(app.id)
-        ? await serviceAccess(app, this.appEnvironmentId, permission, "read")
-        : await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
-
-      const { data, error } = await restrictJob(supabase
+      const filter = await cronListFilter(app, this.appEnvironmentId, permission);
+      const { data, error } = await filter(supabase
         .from("app_cron_runs")
         .select("id, job_id, started_at, finished_at, status, response_status, duration_ms, error")
-        .eq("app_id", appId), target.environmentId)
+        .eq("app_id", appId))
         .eq("job_id", jobId)
         .order("started_at", { ascending: false })
         .limit(Math.min(Math.max(limit, 1), 100));

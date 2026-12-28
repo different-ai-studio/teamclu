@@ -1,6 +1,6 @@
 -- a1_activate
 begin;
-select plan(102);
+select plan(107);
 \set org '00000000-0000-0000-00a1-000000000001'
 \set team '00000000-0000-0000-00a1-000000000002'
 \set creator '00000000-0000-0000-00a1-000000000003'
@@ -45,8 +45,13 @@ select throws_ok(replace(:'activate',:'eid',:'b'),'55000','cutover_mismatch','wr
 select throws_ok(replace(:'activate',',0,',',1,'),'55000','cutover_mismatch','wrong generation');
 select throws_ok(replace(:'activate',quote_literal(:'rev'),'null'),'55000','cutover_mismatch','null revision');
 savepoint drift;
+insert into amux.sessions(team_id,created_by_actor_id,mode,title) values(:'team',:'actor','collab','Before cutover') returning id sid \gset
+insert into amux.app_agent_sessions(app_id,session_id,agent_actor_id,enabled,server_actions_enabled,created_by_user_id)
+ values(:'a',:'sid',:'actor',true,true,:'creator');
+select action->>'id' aid from amux.post_app_server_action(:'a','sample','{}','before') \gset
 insert into amux.app_cron_jobs(app_id,name,schedule_expr,next_run_at,body,headers)
  values(:'a','job','* * * * *',now(),'private_payload','{"Authorization":"private_header"}') returning id as job \gset
+insert into amux.app_cron_runs(app_id,job_id,status) values(:'a',:'job','success');
 select amux.app_environment_source_revision(:'a') as static_rev \gset
 select ok(amux.app_environment_inventory(:'a')::text !~ 'private_payload|private_header','no Cron secrets in inventory');
 select amux.stage_app_environment(:'a',:'static_rev',:'p');
@@ -55,11 +60,18 @@ update amux.app_cron_jobs set last_run_at=now(),next_run_at=now()+interval '1 mi
 select is(amux.app_environment_source_revision(:'a'),:'static_rev','real claim during shadow preserves config');
 select lives_ok(format('select amux.activate_app_environment(%L,%L,0,%L,%L,%L,''dev'',''cron'')',
  :'a',:'static_rev',:'static_target',:'cron_api',:'eid'),'switch after scheduler claim');
+select ok((select environment_id=:'eid' from amux.app_cron_jobs where id=:'job')
+ and (select environment_id=:'eid' from amux.app_agent_sessions where app_id=:'a'),'activation pins existing services');
 select amux.app_environment_audit(:'a')->>'targetRevision' as cron_active \gset
 select format('select amux.revert_app_environment(%L,%L,1,%L,%L,%L,''dev'',''cron'')',
  :'a',:'static_rev',:'cron_active',:'cron_api',:'eid') as cron_revert \gset
 savepoint running;
 select lives_ok(:'cron_revert','revert eligible before execution');
+select ok(amux.get_app_server_action(:'a',:'aid') is not null,'revert restores historical action lookup');
+select is((select outcome from amux.post_app_server_action(:'a','sample','{}','before')),'duplicate','revert retains deduplication');
+select is((select action->>'session_id' from amux.post_app_server_action(:'a','sample','{}','after')),:'sid','revert retains original session');
+select ok((select environment_id is null from amux.app_cron_jobs where id=:'job')
+ and (select environment_id is null from amux.app_cron_runs where job_id=:'job'),'revert restores legacy scheduling and run ownership');
 rollback to running;
 update amux.app_cron_jobs set last_run_at=clock_timestamp(),next_run_at=now()+interval '2 minutes',updated_at=clock_timestamp() where id=:'job';
 select throws_ok(:'cron_revert','55000','cutover_mismatch','claim alone blocks revert');

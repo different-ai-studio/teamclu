@@ -142,6 +142,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
         if (wanted && actorRow.actor_type && actorRow.actor_type !== wanted) return null;
         return actorRow;
       };
+      let initialCronScope: string | undefined;
       const matchRows = () => {
         let rows = PROJECTED_TABLES.has(table)
           ? [...(projectedTables(state, actorRow, "user-app-1") as any)[table]]
@@ -160,6 +161,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           if (col.startsWith("app_links.")) continue;
           rows = rows.filter((r) => r[col as string] === val);
         }
+        if (initialCronScope) rows = rows.filter(r => r.environment_id == null || r.environment_id === initialCronScope);
         for (const [col, val] of Object.entries(ctx.neqFilters)) rows = rows.filter(r => r[col] !== val);
         for (const [col, val] of Object.entries(ctx.isFilters)) {
           rows = rows.filter((r) => (val === null ? r[col as string] == null : r[col as string] === val));
@@ -196,6 +198,12 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           : Object.fromEntries(ctx.columns.split(",").map((column: string) => column.trim()).map((column: string) => [column, row[column]]));
       };
       const builder: any = {
+        or(filter: string) {
+          const match = /^environment_id[.]eq[.]([^,]+),environment_id[.]is[.]null$/.exec(filter);
+          if (!match) throw new Error("unsupported test filter");
+          initialCronScope = match[1];
+          return builder;
+        },
         not(col: string, operator: string, val: any) {
           if (operator !== "is") throw new Error("unsupported test filter");
           ctx.neqFilters[col] = val;

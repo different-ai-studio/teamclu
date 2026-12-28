@@ -200,6 +200,15 @@ begin
      execute format('update amux.%I set environment_id=$1 where app_id=$2 and environment_id is null',t)
        using new.initial_environment_id,new.app_id;
    end loop;
+ elsif tg_op='UPDATE' and old.phase='active' and new.phase='shadow'
+     and new.cutover_generation=2 and new.initial_environment_id=old.initial_environment_id
+     and exists(select from amux.apps where id=new.app_id and multi_environment_enabled_at is null) then
+   -- Reverse only A1's first cutover, under switch_app_environment's table
+   -- locks. Clear dependent runs before jobs to preserve the composite FK.
+   foreach t in array array['app_cron_runs','app_cron_jobs','app_actions','app_agent_sessions'] loop
+     execute format('update amux.%I set environment_id=null where app_id=$1 and environment_id=$2',t)
+       using new.app_id,new.initial_environment_id;
+   end loop;
  end if;
  return new;
 end $$;
@@ -229,6 +238,11 @@ declare multi boolean; initial_id uuid;
 begin
  select a.multi_environment_enabled_at is not null into multi from amux.apps a where id=new.app_id for share;
  select initial_environment_id into initial_id from amux.app_environment_migrations where app_id=new.app_id and phase='active';
+ -- Only the nested A1 revert may release an existing initial binding.
+ if tg_op='UPDATE' and not multi and pg_trigger_depth()>1 and old.app_id=new.app_id
+    and new.environment_id is null and exists(select from amux.app_environment_migrations
+      where app_id=new.app_id and phase='shadow' and cutover_generation=2 and initial_environment_id=old.environment_id)
+    then return new; end if;
  if not multi and tg_table_name='app_cron_runs' then
     select environment_id into initial_id from amux.app_cron_jobs where id=new.job_id and app_id=new.app_id;
  end if;
@@ -281,6 +295,19 @@ create table amux.environment_cron_claims(
 alter table amux.environment_cron_claims enable row level security;
 revoke all on amux.environment_cron_claims from public,anon,authenticated,service_role;
 alter table amux.app_cron_runs add column claim_id uuid unique references amux.environment_cron_claims(id);
+
+-- This read only selects candidates. Claim and consume both recheck the
+-- live binding. Keep legacy schedules advancing even on failed executions.
+create function amux.due_environment_cron(p_now timestamptz,p_limit integer)
+returns setof amux.app_cron_jobs language sql stable security definer set search_path=pg_catalog as $$
+ select j.* from amux.app_cron_jobs j join amux.apps a on a.id=j.app_id
+ where j.enabled and j.next_run_at<=p_now and
+   (a.multi_environment_enabled_at is null or
+     (j.environment_id is not null and amux.runtime_entry(j.app_id,j.environment_id,null) is not null))
+ order by j.next_run_at,j.id limit least(50,greatest(0,p_limit))
+$$;
+revoke all on function amux.due_environment_cron(timestamptz,integer) from public,anon,authenticated;
+grant execute on function amux.due_environment_cron(timestamptz,integer) to service_role;
 
 create function amux.claim_environment_cron(p_app uuid,p_environment uuid,p_job uuid,p_due timestamptz,p_next timestamptz,p_user uuid default null)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$

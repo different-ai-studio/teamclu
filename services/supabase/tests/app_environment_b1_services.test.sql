@@ -101,7 +101,23 @@ select is(amux.manage_environment_cron(:'admin',:'a',:'ea',:'added','delete',nul
 select throws_ok(format('select amux.manage_environment_cron(%L,%L,%L,%L,%L,null)',:'agent_user',:'a',:'et',:'added','delete'),
  'PT404',null,'lost access cannot mutate cron');
 select ok(amux.manage_environment_cron(:'admin',:'a',:'et',:'added','delete',null) is not null,'authorized deletion');
+insert into amux.app_cron_jobs(app_id,environment_id,name,schedule_expr,path)
+ select :'a',:'et','blocked-'||i,'* * * * *','/blocked' from generate_series(1,50) i;
+update amux.app_cron_jobs set enabled=true,next_run_at=now()-interval '1 hour' where path='/blocked';
+update amux.app_cron_jobs set enabled=true,next_run_at=now() where environment_id=:'ea' returning id healthy \gset
+select is((select count(*) from amux.due_environment_cron(now(),50) where path='/blocked'),50::bigint,'oldest batch is due before freeze');
+insert into amux.app_cron_jobs(app_id,name,schedule_expr,path,enabled,next_run_at)
+ values(:'b','other','* * * * *','/other',true,now()+interval '1 second') returning id other_job \gset
+savepoint offline;
+update amux.app_environments set current_deployment_id=null where id=:'et';
+select results_eq($$select id from amux.due_environment_cron(now()+interval '1 second',50)$$,
+ array[:'healthy'::uuid,:'other_job'::uuid],'offline batch cannot starve same-app or other-app jobs');
+rollback to offline;
 update amux.app_environments set frozen=true where id=:'et';
+select is(amux.claim_environment_cron(:'a',:'et',(select id from amux.app_cron_jobs where path='/blocked' limit 1),
+ now()-interval '1 hour',now()+interval '1 minute'),null,'freeze between selection and claim blocks execution');
 select is(amux.claim_environment_cron(:'a',:'et',:'job',null,null,:'admin'),null,'stale job');
+select results_eq('select id from amux.due_environment_cron(now(),50)',array[:'healthy'::uuid],'50 blocked jobs cannot starve the next eligible job');
+select ok(not has_function_privilege('authenticated','amux.due_environment_cron(timestamptz,integer)','execute'),'private scheduler');
 select * from finish();
 rollback;
