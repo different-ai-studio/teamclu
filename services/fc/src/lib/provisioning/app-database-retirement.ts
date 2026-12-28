@@ -1,3 +1,4 @@
+import { workbenchRolePredicate } from "./app-sql-reader-catalog.js";
 import type postgres from "postgres";
 import { ApiError } from "../http-utils.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
@@ -149,10 +150,10 @@ export async function retireAppDatabaseRoles(target: Target, env: NodeJS.Process
 
 // A marker is consumed exactly once. An unrelated NOLOGIN (manual suspension,
 // Copy bootstrap, or a stale uninstall) never authorizes role activation.
-async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, operation: string, password?: string) {
+async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, operation: string | null, password?: string) {
   const admin = readAppsAdminUrl(env);
   const pin = target.resources?.databasePin;
-  if (!admin || !pin || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(operation)
+  if (!admin || !pin || (operation !== null && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(operation))
     || (password !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(password))) conflict();
   const names = checkedPgNames(target);
   checkPgAdmin(target, admin);
@@ -160,14 +161,31 @@ async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, op
     pin.role !== names.role || pin.reader !== names.reader) conflict();
   const marker = "teamclu-offline:" + operation + ":";
   const active = "teamclu-active:" + operation + ":";
-  const reader = target.resources?.readerRevision
-    ? automaticWorkbenchPassword(appSqlWorkbenchConfig(env), target) : undefined;
+  const config = appSqlWorkbenchConfig(env);
+  const reader = target.resources?.readerRevision ? automaticWorkbenchPassword(config, target) : undefined;
   const sql = connectForProvisioning(withDatabaseName(admin, names.database));
   try {
     const blocked = await sql.begin(async tx => {
       await transactionLocks(tx, names);
       const roles = await verifyRoles(tx, names);
       if (!roles.some(r => r.name === names.role)) conflict();
+      if (password === undefined) {
+        // Check before accepting the uninstall and again under the same
+        // advisory locks as the DDL. Never take over a manual reader.
+        const existing = roles.find(r => r.name === names.reader);
+        if (existing) {
+          const [row] = await tx`select shobj_description(r.oid,'pg_authid') as tag,
+            (${workbenchRolePredicate(tx)}) as scoped from pg_roles r where r.oid=${existing.oid}`;
+          const expected = "teamclu-app-sql-v1:" + target.orgId;
+          if (!automaticWorkbenchPassword(config, target) || (existing.login
+            ? !row?.scoped || row.tag !== expected
+            : !operation || row?.tag !== marker + expected)) conflict();
+        }
+        if (operation === null) {
+          if (!roles.every(role => role.login)) conflict();
+          return roles;
+        }
+      }
       if (password !== undefined && roles.every(r => r.login)) {
         // Lost ACK after the DB transaction. Never alter a subsequent login.
         const [row] = await tx`select shobj_description(oid,'pg_authid') as tag from pg_roles where rolname=${names.role}`;
@@ -200,6 +218,7 @@ async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, op
       if (password !== undefined && reader) await provisionWorkbenchReader(tx, target, reader);
       return roles;
     });
+    if (operation === null) return;
     if (password !== undefined) {
       await probeAppLogin(appConnectionString(withDatabaseName(admin, names.database), names.role, names.schema, password), names);
       return;
@@ -223,6 +242,10 @@ async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, op
     // PostgreSQL diagnostics can contain the complete password statement.
     conflict();
   } finally { await sql.end({ timeout: 1 }); }
+}
+
+export function checkEnvironmentSuspension(target: Target, env: NodeJS.ProcessEnv) {
+  return changeEnvironmentLogin(target, env, null);
 }
 
 export function suspendEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, operation: string) {

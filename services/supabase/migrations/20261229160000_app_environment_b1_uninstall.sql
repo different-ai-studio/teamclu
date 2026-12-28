@@ -97,6 +97,9 @@ end $$;
 create trigger checkpoint_uninstall before insert or update on amux.app_environment_operations
   for each row when (new.kind='undeploy') execute function amux.checkpoint_uninstall();
 
+-- Recovery scheduling must not expire or extend the deployment fence.
+alter table amux.app_environment_operations add column activation_retry_at timestamptz;
+
 create function amux.environment_uninstall(p_action text,p_input jsonb) returns jsonb
 language plpgsql security definer set search_path=pg_catalog as $$
 declare o amux.app_environment_operations; s jsonb; lease jsonb; step text:=p_input->>'step';
@@ -104,14 +107,24 @@ declare o amux.app_environment_operations; s jsonb; lease jsonb; step text:=p_in
   next_step text; affected int; expiry timestamptz; restore_id uuid; credential amux.app_secrets;
 begin
   if p_action='list' then
-    return coalesce((select jsonb_agg(f) from (
-      select case when q.kind='deploy' then (amux.operation_fence(q)-'token')||'{"activation":true}'::jsonb
-        else amux.operation_fence(q) end f from amux.app_environment_operations q
+    -- Reserve activation retries before dispatch. Even if the worker dies
+    -- or the authorization check fails, the next batch can make progress.
+    with candidates as materialized (
+      select q.id,q.kind,coalesce(q.activation_retry_at,q.lease_until,q.started_at) as due_at,
+        case when q.kind='deploy' then (amux.operation_fence(q)-'token')||'{"activation":true}'::jsonb
+          else amux.operation_fence(q) end f
+      from amux.app_environment_operations q
       where (q.kind='undeploy' or q.snapshot ? 'activation') and q.finished_at is null and not q.snapshot ? 'inFlight'
         and (q.lease_until is null or q.lease_until<=clock_timestamp())
+        and (q.activation_retry_at is null or q.activation_retry_at<=clock_timestamp())
         and p_input->'apps' ? q.app_id::text
-      order by q.lease_until nulls first,q.started_at limit 4
-    ) candidates),'[]'::jsonb);
+      order by due_at,q.id limit 4 for update skip locked
+    ), reserved as (
+      update amux.app_environment_operations q set activation_retry_at=clock_timestamp()+interval '1 minute'
+        from candidates c where c.id=q.id and c.kind='deploy'
+    )
+    select coalesce(jsonb_agg(f order by due_at,id),'[]'::jsonb) into s from candidates;
+    return s;
   end if;
   if p_action='restore' then
     o:=amux.lock_runtime_deploy((p_input->>'operationId')::uuid,(p_input->>'generation')::bigint);
@@ -145,7 +158,7 @@ begin
     update amux.app_environment_runtime set projection=projection||jsonb_build_object('fc_status','live',
       'fc_endpoint',o.snapshot->'activation') where environment_id=o.environment_id;
     update amux.app_environments set current_deployment_id=o.attempt_id where id=o.environment_id;
-    update amux.app_environment_operations set snapshot=snapshot-'activation',state='succeeded',finished_at=clock_timestamp()
+    update amux.app_environment_operations set snapshot=snapshot-'activation',state='succeeded',finished_at=clock_timestamp(),activation_retry_at=null
       where id=o.id;
     return 'true';
   end if;

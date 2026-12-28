@@ -107,7 +107,7 @@ import {
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
 import { readAppsAdminUrl } from "../../provisioning/app-postgres.js";
-import { retireAppDatabaseRoles } from "../../provisioning/app-database-retirement.js";
+import { checkEnvironmentSuspension, retireAppDatabaseRoles } from "../../provisioning/app-database-retirement.js";
 import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
 import { resolveRuntimeSecrets } from "../../provisioning/app-runtime-secrets.js";
 import { secretModeEnabled } from "../../provisioning/environment-secrets.js";
@@ -3573,6 +3573,14 @@ export function makeAppsRepo(host: any) {
       if (ops) {
         const current = await ops.read(app);
         if (!["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status) || current.operation?.attemptId) {
+          // A stale pre-FC attempt can be reclaimed during admission. Check
+          // any still-serving deployment even if its projection says building.
+          if (app.fc_status !== "not_deployed") {
+            const resources = await hydrateResources(app, target);
+            if (resources?.databasePin && resources.currentDeploymentId) await checkEnvironmentSuspension({
+              appId: resources.appId, orgId: resources.orgId, resources, slug: app.slug,
+            }, envFor(app));
+          }
           const fence = await ops.beginEnvironmentOperation("undeploy", current.revision, randomUUID());
           await ops.read(app);
           if (app.undeploy_operation?.id !== fence.operationId) environmentUnavailable();

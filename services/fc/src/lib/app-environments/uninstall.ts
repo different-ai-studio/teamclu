@@ -91,8 +91,7 @@ export function environmentQueue(db: any) {
           }
           if (step === "aliases" || step === "versions") {
             if (!deps.deleteChildren) environmentUnavailable();
-            dispatched = true;
-            return deps.deleteChildren(r, step, controller.signal);
+            return deps.deleteChildren(r, step, controller.signal, () => { dispatched = true; });
           }
           const target = step === "originDomain" ? origin : r.functionName;
           if (!target) return;
@@ -118,7 +117,7 @@ export function environmentQueue(db: any) {
           // A generic SDK error can arrive after the provider accepted a
           // delete. Retry only a known rejection or a failed pre-write check.
           const denied = error?.statusCode === 403 && ["AccessDenied", "Forbidden"].includes(error?.code);
-          const unknown = error instanceof CleanupOutcomeUnknown || (dispatched && !denied);
+          const unknown = dispatched ? !denied : step === "database" && error instanceof CleanupOutcomeUnknown;
           await rpc(unknown ? "unknown" : "failed", request);
           return "pending";
         } finally { clearTimeout(timer); }

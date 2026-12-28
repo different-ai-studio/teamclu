@@ -38,6 +38,9 @@ test("explicit environment admin schedules only the selected deployment", async 
   let started = false;
   const operation = { id: operationId, appId, status: "pending" };
   db.rpc = async (name: string, args: any) => {
+    if (name === "read_app_environment_resources") return { data: { app: { id: appId, org_id: orgId, slug: "test",
+      app_code: "a-k7m2q9vx4n8p", infra_profile: null, function_naming_mode: "environment_code", fc_function_name: code,
+      fc_region: "cn-hangzhou" }, environmentId, code, initial: false, generation, currentDeploymentId: null, bindings: [] } };
     if (name !== "environment_operation") return rpc(name, args);
     assert.equal(args.p_environment, environmentId);
     assert.equal(args.p_user, "user-app-1");
@@ -106,6 +109,20 @@ test("worker resumes completed steps and keeps shared OAuth, artifacts and sibli
     throw Object.assign(Error(), { statusCode: 403, code: "AccessDenied" });
   } } });
   assert.equal(calls.at(-1), "failed:function");
+  const { deleteChildren } = await import("../../src/lib/app-platform/aliyun/inventory.js");
+  for (const beforeWrite of [true,false]) {
+    calls.length = 0;
+    const client: any = {
+      async getFunction() { return { body: { functionId: "target-id", functionName: code, functionArn: "acs:fc:cn-hangzhou:123:functions/" + code } }; },
+      async listAliases() {
+        if (beforeWrite) throw Error("failed read");
+        return { body: { aliases: [{ aliasName: "old" }] } };
+      },
+      async deleteAlias() { throw Error("lost reply"); },
+    };
+    await runAppUndeployTick({ store: makeUndeployStore(db), deps: { ...deps, deleteChildren: (...args) => deleteChildren(client, ...args) } });
+    assert.equal(calls.at(-1), beforeWrite ? "failed:aliases" : "unknown:aliases");
+  }
 });
 
 const adminUrl = process.env.TEST_APP_ROLE_RETIREMENT_PG_URL;
@@ -245,3 +262,44 @@ test("B1 verifies the deployment's pinned HTTP trigger ID even on a same-name re
   r.bindings[0].external_id = "new";
   assert.ok(await verifyRemoval(client, r, "httpTrigger", code));
 });
+
+for (const mode of ["missing-key", "manual", "absent"]) {
+  test("reader preflight preserves credentials and ownership: " + mode, { skip: !adminUrl }, async () => {
+    const { suspendEnvironmentRoles, resumeEnvironmentRoles, checkEnvironmentSuspension } =
+      await import("../../src/lib/provisioning/app-database-retirement.js");
+    const profile = { APPS_DB_ADMIN_URL: adminUrl, APPS_DB_APP_URL: adminUrl, APPS_RDS_INSTANCE_ID: "db",
+      ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_SQL_WORKBENCH_LOGGING_VERIFIED: "1",
+      APPS_SQL_WORKBENCH_CONTROL_URL: adminUrl, APPS_SQL_WORKBENCH_COORDINATION_KEY: "fixture",
+      APPS_SQL_WORKBENCH_READER_KEY: mode === "manual" ? "7".repeat(64) : undefined };
+    const envId = randomUUID();
+    const target = { orgId, appId, slug: "sample" };
+    const names = pgNames(target, envId);
+    const resources = { ...target, ...names, environmentId: envId, functionNamingMode: "environment_code" as const,
+      databasePin: databaseReservation(names, null, profile) };
+    const selected = { ...target, resources };
+    const pw = "z".repeat(43);
+    const conn = await provisionAppPostgres(adminUrl!, { ...selected, password: "retained",
+      workbenchReaderPassword: mode === "absent" ? undefined : pw });
+    const sql = postgres(adminUrl!);
+    const readerUrl = new URL(conn.connectionString);
+    readerUrl.username = names.reader;
+    readerUrl.password = pw;
+    const app = postgres(conn.connectionString), reader = postgres(readerUrl.toString());
+    try {
+      if (mode === "manual") await sql.unsafe(`comment on role ${names.reader} is 'owned-by-operator'`);
+      if (mode === "absent") {
+        await checkEnvironmentSuspension(selected, profile);
+        await suspendEnvironmentRoles(selected, profile, operationId);
+        await resumeEnvironmentRoles(selected, profile, operationId, "rotated");
+        assert.equal((await sql`select * from pg_roles where rolname=${names.reader}`).length, 0);
+        return;
+      }
+      await assert.rejects(suspendEnvironmentRoles(selected, profile, operationId), { code: "app_database_retirement_conflict" });
+      await assert.rejects(checkEnvironmentSuspension(selected, profile), { code: "app_database_retirement_conflict" });
+      await app`select 1`;
+      await reader`select 1`;
+      const [{ tag }] = await sql`select shobj_description(oid,'pg_authid') as tag from pg_roles where rolname=${names.reader}`;
+      assert.equal(tag, mode === "manual" ? "owned-by-operator" : "teamclu-app-sql-v1:" + orgId);
+    } finally { await Promise.all([sql.end(), app.end(), reader.end()]); }
+  });
+}

@@ -331,7 +331,7 @@ export async function deleteChildren(
   client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain" |
     "listAliases" | "listFunctionVersions" | "deleteAlias" | "deleteFunctionVersion">,
   r: import("../../app-environments/resources.js").ResourceTarget,
-  step: "aliases" | "versions", signal: AbortSignal,
+  step: "aliases" | "versions", signal: AbortSignal, beforeDelete?: () => void,
 ) {
   verify(r.bindings.some(b => b.purpose === "function" && b.is_exclusive && b.external_id === r.functionId));
   const name = r.functionName;
@@ -348,6 +348,7 @@ export async function deleteChildren(
       verify(id && (step === "aliases" ? /^[A-Za-z0-9_-]+$/.test(id) : /^[0-9]+$/.test(id)));
       if (!await verifyRemoval(client, r, "function", name)) return;
       signal.throwIfAborted();
+      beforeDelete?.();
       if (step === "aliases") await client.deleteAlias(name, id);
       else await client.deleteFunctionVersion(name, id);
     }

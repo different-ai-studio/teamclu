@@ -135,6 +135,25 @@ select is(amux.runtime_entry(:'a',:'ea',null),null,'confirmed function hidden wh
 select throws_ok(format('select pg_temp.start(%L,''race'',''undeploy'')',:'ea'),'55000',null,'no concurrent stop during activation');
 select ok(not amux.drain_environment_operations(:'a',(:'mr'::jsonb->>'operationId')::uuid),'activation blocks purge');
 select amux.drain_environment_operations(:'a',(:'mr'::jsonb->>'operationId')::uuid,true);
+savepoint fairness;
+-- Three deliberately stale activation jobs plus one valid activation. Even
+-- failures before a credential can be read must yield queue space.
+insert into amux.app_environments(app_id,name,branch) values(:'a','third','main'),(:'b','other','main');
+with extra as (
+  insert into amux.app_environment_deployments(environment_id,status,generation)
+    select id,'running',1 from amux.app_environments where id not in (:'ea',:'et') returning id,environment_id
+)
+insert into amux.app_environment_operations(app_id,environment_id,generation,kind,actor_id,binding_revision,
+  attempt_id,token,request_key,begin_hash,state,snapshot)
+select e.app_id,e.id,1,'deploy',gen_random_uuid(),0,x.id,x.id::text,'stale','hash','deploying','{"activation":"old"}'
+  from extra x join amux.app_environments e on e.id=x.environment_id;
+select pg_temp.start(:'et','fifth','undeploy') fifth \gset
+select jsonb_build_object('apps',array[:'a',:'b']) pilots \gset
+select amux.environment_uninstall('list',:'pilots') batch \gset
+select is((select count(*) from jsonb_array_elements(:'batch') f where f ? 'activation'),4::bigint,'activation batch filled');
+select is(amux.environment_uninstall('list',:'pilots'),jsonb_build_array(:'fifth'::jsonb),'lost or failed batch does not starve fifth uninstall');
+select ok(amux.environment_uninstall('claim',:'fifth') is not null,'fifth can proceed');
+rollback to fairness;
 select amux.environment_uninstall('list',jsonb_build_object('apps',array[:'a']))->0 act \gset
 select is(:'act'::jsonb->>'activation','true','crash recovery queued');
 select is(amux.environment_uninstall('activate',:'act')->>'restore',:'old_main'::jsonb->>'operationId','login requires confirmed receipt');

@@ -40,7 +40,7 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
 function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
   let archiveClient: ReturnType<typeof getAppsS3Client> | undefined;
   return {
-    deleteChildren: (r, step, signal) => deleteChildren(getFcClient(profile), r, step, signal),
+    deleteChildren: (r, step, signal, beforeDelete) => deleteChildren(getFcClient(profile), r, step, signal, beforeDelete),
     verifyRemoval: (resources, step, target) => verifyRemoval(getFcClient(profile), resources, step, target),
     configured: () => !!resolveFcEndpoint(undefined, env),
     joinsPrivateNetwork: () => !!readAppsFcVpcConfig(env),
