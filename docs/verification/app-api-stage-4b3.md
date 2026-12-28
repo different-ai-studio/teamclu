@@ -1,5 +1,39 @@
 # Stage 4B.3 · 本地验证
 
+**Task 7 本地部分已确认结项。** 结项证据为下文无延迟复验。真实部署生命周期、升级库全量回归及杭州 dev 联合验收仍未完成。
+
+## API3 联合验收
+
+多环境任务已确认以下分工和双链路夹具。D1 在 dev 已通过。D2 已验证独立部署、同名表、文件和变量隔离、跨 schema 拒绝、STS 和更新连续性。[Cron 修复 #2776](https://github.com/different-ai-studio/teamclu/pull/2776) 已合并，仍需部署复测。D3 回收和 C1.2 真实切换与回滚尚未完成。
+
+1. 多环境侧核验提供方环境 Admin、普通成员、受保护变更拦截和真实部署，交付两端环境 ID、网关、attempt、generation、binding revision、制品摘要和切换记录。未授权使用已有网关依赖的 App 开第二环境。保留 B1 阻断，双方审核受控接线后再做线上验证。
+2. 在隔离的同团队样例上分别建立 A.Test → B.Prod 和 A.Prod → B.Test，方法与路径均为 `GET /internal/api/v1/items`。内部 API 侧从零授权开始核对凭据、Kong 期望代与实际代、真实 App 请求 ID、上游命中与验签。验证错误组合被拒绝，既有禁用记录不复活。
+3. 多环境侧执行相同制品重发、并发失败、切换和回滚。内部 API 侧核对旧回执无效，持续采样兄弟链路。单独撤权后记录首次拒绝和稳定拒绝，保留链路无失败。禁止以控制面写入时间代替生效时间。
+4. 下线时内部 API 侧按操作、环境、网关、身份、Secret、代次和绑定修订核对逐网关撤出 ACK。部分、未知或过期 ACK 保留引用并阻断复用。齐备后由多环境侧在成功事务内完成退役。重发须使用新身份和新值，旧身份不得恢复。最后核对存量基线和临时资源清理。
+
+## 4B.2 合并前分离角色演练
+
+使用本地隔离 PG 17.6，在 `7a86d0ca1` 的 304 条迁移上按顺序加载 [#2770](https://github.com/different-ai-studio/teamclu/pull/2770) 的 `cdc77d4cc` 五条 SQL。将 amux 表和 INVOKER 函数交给 NOLOGIN、NOINHERIT 的 `teamclu_migration_owner`，旧 DEFINER 和依赖视图保留原 owner。五条 SQL 连同同批次的 CREATE OR REPLACE 均执行成功。未模拟 RDS 事件触发器、真实旧 owner 全部权限或发布账本。
+
+| 新 owner 具备的跨角色权限 | 本地 pgTAP 结果 |
+| --- | --- |
+| 无下列三项 | 全量 181 个文件中 5 个新增文件失败，原 176 个通过 |
+| 仅两个快照函数可执行 | 新增 5 个文件中 4 个因依赖视图不可读失败 |
+| 仅锁函数和视图可用 | 新增 5 个文件中 3 个因快照读取函数不可执行失败 |
+| 三项齐备 | 全量 181/181，零隔离 |
+
+杭州 dev 需按下列只读查询独立回读。仅在目标数据库和对象归属均正确时评估缺项。不得向用户角色放权或修改旧 DEFINER 的所有者。
+
+```sql
+select current_database(), session_user, current_user,
+  has_function_privilege('teamclu_migration_owner',
+    'amux.lock_environment_snapshots(uuid[],uuid[])', 'EXECUTE') as can_lock,
+  has_function_privilege('teamclu_migration_owner',
+    'amux.read_environment_snapshot(uuid,uuid,uuid)', 'EXECUTE') as can_read,
+  has_table_privilege('teamclu_migration_owner',
+    'amux.environment_gateway_dependencies', 'SELECT') as can_check_dependencies;
+```
+
 ## Task 7 后续复验与结项评估
 
 **时钟偏差修复在本地通过。Stage 4B.3 仍待 API3 和杭州 dev 联合验收。** 复验代码为 `43fc501dd..1c996529d`。本次未部署、推送、开启平台 invoke 或修改共享环境。
@@ -17,7 +51,7 @@
 
 示例 14/14、写入器 11/11、FC 3,762 通过和 58 跳过、应用单测 5,745 通过和 9 跳过。FC 和写入器类型检查通过。FC 跳过项含需显式开启的实环境测试和本地 Supabase HTTP 不可达项。
 
-### 2026-12-28 B1 核对
+### 2026-12-28 B1 核对（首次复验时的历史状态）
 
 - [B1 #2769](https://github.com/different-ai-studio/teamclu/pull/2769) 和[成员权限修复 #2771](https://github.com/different-ai-studio/teamclu/pull/2771) 已合入 dev。多环境任务已开始试点，Test 手动 Cron 曾返回 302，[修复 #2776](https://github.com/different-ai-studio/teamclu/pull/2776) 核对时仍开放。未取得 D1 权限、D2 双环境独立部署、D3 回收全部通过的证据。
 - [4B.2 #2770](https://github.com/different-ai-studio/teamclu/pull/2770) 尚未合并。仍需确认迁移和 owner 权限，区分已切换 A2 的 48 个基线失败与真实升级风险，完成 B1 与 API2/API3 联合切换。保留既有网关依赖拦截。

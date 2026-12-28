@@ -109,6 +109,8 @@
 
 ### Task 7 · 隔离真实 Kong 和联合矩阵
 
+**本地部分已由用户确认结项。** 联合部分按[API3 双方分工与准入条件](../../verification/app-api-stage-4b3.md#api3-联合验收)继续。保留下面未完成的跨环境实测和全量升级验证，不据此开启平台 invoke。
+
 [本地结果](../../verification/app-api-stage-4b3.md)已覆盖真实代理、回执联调和并发。API3 真实回滚未交付，升级全量仍有 48 个与 A2 对照相同的失败文件。以下未勾选项保留联合验收缺口。
 
 - [x] 新增 T/scoped-kong-live.test.ts、T/scoped-kong-fixture.ts。一次性数据库模式 Kong，固定版本及插件摘要、本地 HTTPS 上游、合成 A/B 各两个环境和外团队拒绝夹具。旧 v1 保留流量与 v2 共存，禁止使用真实用户凭据。先在仅 v1 的代理运行并确认拒绝 v2，再安装兼容插件重跑。执行 `APP_API_SCOPED_LIVE=1 node --import tsx --test test/app-api/scoped-kong-live.test.ts`。显式启用后缺镜像、无插件、不可达或用例跳过均失败。
