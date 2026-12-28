@@ -1,3 +1,4 @@
+import { resumeEnvironmentRoles } from "./app-database-retirement.js";
 import type { OperationFence } from "../app-environments/operations.js";
 import { createHash, randomBytes } from "node:crypto";
 import { uuid } from "../app-environments/inventory.js";
@@ -242,6 +243,15 @@ async function resolvePassword(c: Context) {
         shobj_description(to_regrole(${role}), 'pg_authid') as role_tag`);
     if (state.login === false) {
       if (runtime) unavailable();
+      if (c.fence && existing.role_tag?.startsWith("teamclu-offline:")) {
+        const receipt = await admin.rpc?.("environment_uninstall", { p_action: "restore", p_input: c.fence });
+        if (receipt?.error || !uuid.test(receipt?.data)) unavailable();
+        const password = validPassword(saved ?? await ensureSecret(admin, scope, () => randomBytes(24).toString("base64url"), c.fence));
+        await c.checkFence();
+        await resumeEnvironmentRoles(c, c.env, receipt!.data, password);
+        await probeAppLogin(connection(password), r);
+        return password;
+      }
       const { data: copy, error } = await admin.from("app_copy_jobs").select("id, resources")
         .eq("target_app_id", appId).eq("target_org_id", r.orgId).eq("target_environment_id", r.environmentId)
         .eq("status", "succeeded").maybeSingle();

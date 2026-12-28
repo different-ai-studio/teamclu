@@ -9,6 +9,8 @@ export class CleanupOutcomeUnknown extends Error {
 }
 export type AppUndeployDeps = {
     resources?: ResourceTarget;
+    suspendDatabase?: (resources: ResourceTarget, slug: string, operationId: string) => Promise<void>;
+    deleteChildren?: (resources: ResourceTarget, step: "aliases" | "versions", signal: AbortSignal) => Promise<void>;
     verifyRemoval?: (r: ResourceTarget, step: UndeployStep, target: string) => Promise<boolean>;
     callTimeoutMs?: number;
     deadline?: number;

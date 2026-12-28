@@ -144,3 +144,75 @@ export async function retireAppDatabaseRoles(target: Target, env: NodeJS.Process
     throw unavailable();
   }
 }
+
+// A marker is consumed exactly once. An unrelated NOLOGIN (manual suspension,
+// Copy bootstrap, or a stale uninstall) never authorizes role activation.
+async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, operation: string, password?: string) {
+  const admin = readAppsAdminUrl(env);
+  const pin = target.resources?.databasePin;
+  if (!admin || !pin || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(operation)
+    || (password !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(password))) conflict();
+  const names = checkedPgNames(target);
+  checkPgAdmin(target, admin);
+  if (pin.instance !== env.APPS_RDS_INSTANCE_ID || pin.database !== names.database || pin.schema !== names.schema ||
+    pin.role !== names.role || pin.reader !== names.reader) conflict();
+  const marker = "teamclu-offline:" + operation + ":";
+  const sql = connectForProvisioning(withDatabaseName(admin, names.database));
+  try {
+    const blocked = await sql.begin(async tx => {
+      await transactionLocks(tx, names);
+      const roles = await verifyRoles(tx, names);
+      if (!roles.some(r => r.name === names.role)) conflict();
+      for (const role of roles) {
+        const [{ tag }] = await tx`select shobj_description(${role.oid}::oid, 'pg_authid') as tag`;
+        const original = tag ?? "";
+        if (password === undefined) {
+          if (!role.login) {
+            if (!original.startsWith(marker)) conflict();
+            continue;
+          }
+          if (original.startsWith("teamclu-offline:")) conflict();
+          // Reader has a separate platform-managed password. Only rotate
+          // the application password supplied to FC.
+          if (role.name === names.role) await tx`alter role ${tx(role.name)} nologin password null`;
+          else await tx`alter role ${tx(role.name)} nologin`;
+        } else {
+          if (role.login || !original.startsWith(marker)) conflict();
+          if (role.name === names.role) await tx.unsafe(`alter role ${names.role} login password '${password}'`);
+          else await tx`alter role ${tx(role.name)} login`;
+        }
+        const comment = password === undefined ? marker + original : original.slice(marker.length) || null;
+        const [statement] = await tx`select format('comment on role %I is %L',${role.name}::text,${comment}::text) as ddl`;
+        await tx.unsafe(statement.ddl);
+      }
+      return roles;
+    });
+    if (password !== undefined) return;
+    // NOLOGIN must commit before we drain. Recheck role OIDs under the
+    // provisioning locks after the commit and before signalling backends.
+    await sql.begin(async tx => {
+      await transactionLocks(tx, names);
+      const current = await verifyRoles(tx, names);
+      if (current.length !== blocked.length) conflict();
+      for (const role of current) {
+        if (role.login || !blocked.some(b => b.oid === role.oid && b.name === role.name)) conflict();
+        await tx`set local role ${tx(role.name)}`;
+        const stopped = await tx`select pg_terminate_backend(pid,1000) as done
+          from pg_stat_activity where usesysid=${role.oid} and pid<>pg_backend_pid()`;
+        await tx`reset role`;
+        if (stopped.some(row => !row.done)) conflict();
+      }
+    });
+  } catch {
+    // PostgreSQL diagnostics can contain the complete password statement.
+    conflict();
+  } finally { await sql.end({ timeout: 1 }); }
+}
+
+export function suspendEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, operation: string) {
+  return changeEnvironmentLogin(target, env, operation);
+}
+
+export function resumeEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, operation: string, password: string) {
+  return changeEnvironmentLogin(target, env, operation, password);
+}

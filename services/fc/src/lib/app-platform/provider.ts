@@ -98,6 +98,8 @@ export interface ComputeOps {
 }
 
 export interface ComputeDriver {
+  deleteChildren?(resources: import("../app-environments/resources.js").ResourceTarget,
+    step: "aliases" | "versions", signal: AbortSignal): Promise<void>;
   verifyRemoval?(resources: import("../app-environments/resources.js").ResourceTarget,
     step: string, target: string): Promise<boolean>;
   /**

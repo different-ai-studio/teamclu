@@ -3560,16 +3560,25 @@ export function makeAppsRepo(host: any) {
     },
 
     async undeployApp(appId: string) {
-      const { data: app, error } = await supabase.from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, fc_status, fc_endpoint, fc_function_name, env_deployed_at, custom_domain, uses_app_code_domain, deploy_started_at, deploy_token")
-        .eq("id", appId).maybeSingle();
+      const { data: app, error } = await supabase.from("apps").select(APP_COLUMNS).eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
-      if (!permission || permission.level !== "admin") return null;
-      const { target, summary } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
-      // The A1 undeploy worker only understands the fixed initial mapping.
+      if (!permission) return null;
+      const { target, ops, summary } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write", permission.callerUserId);
+      if (ops) {
+        const current = await ops.read(app);
+        if (!["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status) || current.operation?.attemptId) {
+          const fence = await ops.beginEnvironmentOperation("undeploy", current.revision, randomUUID());
+          await ops.read(app);
+          if (app.undeploy_operation?.id !== fence.operationId) environmentUnavailable();
+        }
+        if (!app.undeploy_operation || app.undeploy_operation.appId !== app.id) environmentUnavailable();
+        const [fields] = await tenantFactory(this).fields([app]);
+        return { app: { ...appView(await withRepo(app)), ...fields, canManageDeployment: true }, operation: app.undeploy_operation };
+      }
       if (summary?.multiEnvironmentEnabledAt) environmentUnavailable();
+      if (permission.level !== "admin") return null;
       await hydrateResources(app, target);
       validateAllocatedAppIdentity(app, true);
       const originDomain = appDeploymentOriginHost(appFunctionTargetFromRow(app), app.fc_endpoint, envFor(app));

@@ -11522,7 +11522,8 @@ paths:
       operationId: undeployApp
       summary: Uninstall deployment while retaining the app and its data
       description: >-
-        App administrator only. Stops new gateway requests and durably schedules
+        Requires app administrator access for legacy apps or administrator access to the
+        selected environment for multi-environment apps. Stops new requests and durably schedules
         cleanup of deployment resources. Retains code, sessions, files, database,
         login policy and scheduled-job definitions. A 202 is acceptance, not completion.
         Repeat requests return the same operation; failed cleanup may be retried.
