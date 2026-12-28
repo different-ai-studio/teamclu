@@ -317,6 +317,7 @@ export async function verifyRemoval(
   });
   if (trigger === null) return false;
   const stored = r.bindings.find(binding => binding.purpose === "trigger");
+  if (typeof r.generation === "string") verify(stored?.is_exclusive && stored.external_id);
   const t = trigger.body;
   verify(t?.triggerType === "http" && t.triggerName === "http" && t.triggerId &&
     (!stored || stored.external_id === t.triggerId) && (!t.targetArn || t.targetArn === arn) &&

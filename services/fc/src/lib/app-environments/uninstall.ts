@@ -1,3 +1,5 @@
+import { resumeEnvironmentRoles } from "../provisioning/app-database-retirement.js";
+import { openScoped } from "../provisioning/environment-secrets.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { infraEnv } from "../app-platform/infra.js";
 import { appDeploymentOriginHost } from "../apps-origin-auth.js";
@@ -10,15 +12,41 @@ import { verifiedResources } from "./resources.js";
 
 type Factory = AppUndeployDeps | ((profile: string | null) => AppUndeployDeps);
 
+type Activation = Omit<OperationFence, "token"> & { activation: true };
+
+/** The publishing request and heartbeat use the same restartable ACK path.
+ * Never accept a credential, role, database or endpoint from the client. */
+export async function activateEnvironmentLogin(db: any, fence: OperationFence | Activation) {
+  const { appId, environmentId, generation, operationId, attemptId } = fence;
+  if (!environmentPilotEnabled(appId) || !attemptId || !uuid.test(attemptId)) environmentUnavailable();
+  const p_input = { appId, environmentId, generation, operationId, attemptId, activation: true };
+  const rpc = (p_action: string) => lifecycleRpc(db, "environment_uninstall", { p_input, p_action });
+  const result = await rpc("activate");
+  const r = verifiedResources({ appId, environmentId, mode: "active" }, null, result?.resources, process.env);
+  if (!r.databasePin || r.readerRevision !== operationId || r.generation !== generation || r.currentDeploymentId ||
+      typeof r.initial !== "boolean" || (!r.initial && r.functionNamingMode !== "environment_code") ||
+      ![r.role, r.reader].every(name => r.bindings.some(b => b.purpose === "role" && b.external_id === r.databasePin!.instance + "/" + name)) ||
+      !r.functionId || !uuid.test(result.restore) || result.credential?.encryption_version !== 2 ||
+      result.credential?.credential_revision !== 1) environmentUnavailable();
+  const password = openScoped({ appId, appEnvironmentId: environmentId, kind: "database_password" }, result.credential);
+  await resumeEnvironmentRoles({ appId, orgId: r.orgId, resources: r, slug: result.resources.app.slug },
+    infraEnv(r.infraProfile), result.restore, password);
+  if (await rpc("activated") !== true) environmentUnavailable();
+}
+
 export function environmentQueue(db: any) {
   const rpc = (p_action: string, p_input: object) => lifecycleRpc(db, "environment_uninstall", { p_action, p_input });
   return {
     async list() {
       const apps = (process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS ?? "").toLowerCase().split(",")
         .map(id => id.trim()).filter(id => uuid.test(id));
-      return apps.length ? await rpc("list", { apps }) as OperationFence[] : [];
+      return apps.length ? await rpc("list", { apps }) as Array<OperationFence | Activation> : [];
     },
-    async uninstallEnvironment(fence: OperationFence, factory: Factory, deadline: number) {
+    async uninstallEnvironment(fence: OperationFence | Activation, factory: Factory, deadline: number) {
+      if ("activation" in fence) {
+        await activateEnvironmentLogin(db, fence);
+        return "activated";
+      }
       const { appId, environmentId, operationId, generation } = fence;
       if (!environmentPilotEnabled(appId) || !uuid.test(operationId) || fence.token !== null || fence.attemptId !== null) environmentUnavailable();
       const work = await rpc("claim", fence);
@@ -27,6 +55,7 @@ export function environmentQueue(db: any) {
       const r = verifiedResources({ appId, environmentId, mode: "active" }, null, resources, process.env);
       if (lease?.operationId !== operationId || lease.appId !== appId || lease.environmentId !== environmentId ||
           lease.generation !== generation || !uuid.test(lease.owner) || r.generation !== generation || !r.functionId ||
+          !r.bindings.some(b => b.purpose === "trigger" && b.is_exclusive && b.external_id) ||
           !r.currentDeploymentId || typeof r.initial !== "boolean" || (!r.initial && r.functionNamingMode !== "environment_code") ||
           r.bindings.some(b => ["function","trigger","endpoint","function_address","role","schema","database"].includes(b.purpose) && !b.is_exclusive))
         environmentUnavailable();
@@ -52,13 +81,17 @@ export function environmentQueue(db: any) {
         const request = { ...lease, step };
         await rpc("start", request);
         const controller = new AbortController();
+        let dispatched = false;
         const run = async () => {
           if (step === "database") {
             if (!deps.suspendDatabase) environmentUnavailable();
+            // The local DB adapter retries a committed NOLOGIN only after
+            // verifying the same durable marker and role ownership.
             return deps.suspendDatabase(r, slug, operationId);
           }
           if (step === "aliases" || step === "versions") {
             if (!deps.deleteChildren) environmentUnavailable();
+            dispatched = true;
             return deps.deleteChildren(r, step, controller.signal);
           }
           const target = step === "originDomain" ? origin : r.functionName;
@@ -68,6 +101,7 @@ export function environmentQueue(db: any) {
           if (!remove || !deps.verifyRemoval) environmentUnavailable();
           if (!await deps.verifyRemoval(r, step, target)) return;
           controller.signal.throwIfAborted();
+          dispatched = true;
           await remove(target);
           // The legacy adapter accepts a generic 404. Only an authoritative
           // read of this exact binding can confirm absence for B1.
@@ -81,8 +115,10 @@ export function environmentQueue(db: any) {
             timer = setTimeout(() => { reject(new CleanupOutcomeUnknown()); controller.abort(); }, maxMs);
           })]);
         } catch (error: any) {
-          const unknown = error instanceof CleanupOutcomeUnknown || /timeout|timedout|econn|epipe|socket/i.test(error?.code ?? "")
-            || error?.statusCode >= 500;
+          // A generic SDK error can arrive after the provider accepted a
+          // delete. Retry only a known rejection or a failed pre-write check.
+          const denied = error?.statusCode === 403 && ["AccessDenied", "Forbidden"].includes(error?.code);
+          const unknown = error instanceof CleanupOutcomeUnknown || (dispatched && !denied);
           await rpc(unknown ? "unknown" : "failed", request);
           return "pending";
         } finally { clearTimeout(timer); }

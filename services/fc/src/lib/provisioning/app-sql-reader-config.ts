@@ -26,9 +26,15 @@ export function appSqlWorkbenchConfig(env: NodeJS.ProcessEnv): AppSqlWorkbenchCo
   }
 }
 
-type ReaderTarget = { orgId: string; appId: string; resources?: { initial?: boolean; environmentId: string } };
+type ReaderTarget = { orgId: string; appId: string; resources?: { readerRevision?: string; initial?: boolean; environmentId: string } };
 
 export function automaticWorkbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: ReaderTarget): string | undefined {
+  if (target.resources?.readerRevision) {
+    if (!config?.readerKey) return undefined;
+    return createHmac("sha256", config.readerKey)
+      .update(`teamclu/app-sql-reader/v3:${target.orgId}:${target.appId}:${target.resources.environmentId}:${target.resources.readerRevision}`)
+      .digest("base64url");
+  }
   if (target.resources?.initial === false) {
     if (!config?.readerKey) return undefined;
     return createHmac("sha256", config.readerKey)
@@ -43,7 +49,7 @@ export function automaticWorkbenchPassword(config: AppSqlWorkbenchConfig | undef
 }
 
 export function workbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: ReaderTarget): string | undefined {
-  if (target.resources?.initial === false) return automaticWorkbenchPassword(config, target);
+  if (target.resources?.readerRevision || target.resources?.initial === false) return automaticWorkbenchPassword(config, target);
   const password = config?.passwords[target.appId];
   return typeof password === "string" && password ? password : automaticWorkbenchPassword(config, target);
 }

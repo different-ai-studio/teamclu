@@ -1,3 +1,4 @@
+import { activateEnvironmentLogin } from "../../app-environments/uninstall.js";
 import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../../app-environments/service-scope.js";
 import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
 import { immutableImageDigest } from "../../provisioning/apps-registry.js";
@@ -2206,7 +2207,9 @@ export function makeAppsRepo(host: any) {
                   !body.customContainerConfig?.resolvedImageUri?.endsWith("@sha256:" + digest)) throw unknownDeploymentOutcome();
             }
             if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
-            commit.bindFunction(proof);
+            if (owner && (typeof r.triggerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(r.triggerId)))
+              throw unknownDeploymentOutcome();
+            commit.bindFunction(owner ? { ...proof, triggerId: r.triggerId } : proof);
           }
           const deployment = {
             fc_status: "live",
@@ -2282,6 +2285,7 @@ export function makeAppsRepo(host: any) {
             });
           } else if (commit) {
             row = await commit.finish(lifecycleAdmin, deployment);
+            if (owner && resources?.restoreOperationId) await activateEnvironmentLogin(lifecycleAdmin, owner);
           } else {
             const { data, error } = await writer.from("apps").update(deployment)
               .eq("id", appId).eq("deploy_token", deployToken)

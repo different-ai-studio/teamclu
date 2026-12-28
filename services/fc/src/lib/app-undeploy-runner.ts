@@ -112,7 +112,7 @@ export async function runAppUndeployTick({ store, deps, maxTickMs = 45000 }: {
         for (const fence of await store.scoped.list()) {
             if (Date.now() >= deadline) break;
             try {
-                if (await store.scoped.uninstallEnvironment(fence, deps, deadline) === "offline") processed++;
+                if (await store.scoped.uninstallEnvironment(fence, deps, deadline) !== "pending") processed++;
             } catch {
                 console.warn("Could not verify or checkpoint environment uninstall", fence.operationId);
             }

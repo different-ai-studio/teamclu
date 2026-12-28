@@ -458,6 +458,7 @@ export interface FinalizeDeps {
      */
     waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
     ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
+    readHttpTriggerId?: (name: string, signal?: AbortSignal) => Promise<string>;
     ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
     ensureCustomDomain?: (functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
@@ -574,12 +575,19 @@ export function unknownDeploymentOutcome() {
 }
 
 export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
-  fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+  fcEndpoint: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
 }> {
   if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
   let dispatched = false;
   try {
     const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    if (input.deploymentEnvironmentId) {
+      const triggerId = await deps.fcOps.readHttpTriggerId?.(input.fcFunctionName, input.verificationSignal);
+      const old = input.resources?.bindings.find(b => b.purpose === "trigger");
+      if (!triggerId || !/^[A-Za-z0-9_-]{1,128}$/.test(triggerId) || (old && old.external_id !== triggerId))
+        throw unknownDeploymentOutcome();
+      return { ...result, triggerId, providerOutcome: "confirmed" };
+    }
     return { ...result, providerOutcome: "confirmed" };
   } catch (error) {
     if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {

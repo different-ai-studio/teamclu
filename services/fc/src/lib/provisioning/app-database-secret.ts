@@ -1,4 +1,3 @@
-import { resumeEnvironmentRoles } from "./app-database-retirement.js";
 import type { OperationFence } from "../app-environments/operations.js";
 import { createHash, randomBytes } from "node:crypto";
 import { uuid } from "../app-environments/inventory.js";
@@ -248,8 +247,9 @@ async function resolvePassword(c: Context) {
         if (receipt?.error || !uuid.test(receipt?.data)) unavailable();
         const password = validPassword(saved ?? await ensureSecret(admin, scope, () => randomBytes(24).toString("base64url"), c.fence));
         await c.checkFence();
-        await resumeEnvironmentRoles(c, c.env, receipt!.data, password);
-        await probeAppLogin(connection(password), r);
+        if (!existing.present || !existing.role_tag.startsWith("teamclu-offline:" + receipt!.data + ":")) unavailable();
+        // Keep both logins closed while migrations and the FC write run.
+        r.restoreOperationId = receipt!.data;
         return password;
       }
       const { data: copy, error } = await admin.from("app_copy_jobs").select("id, resources")

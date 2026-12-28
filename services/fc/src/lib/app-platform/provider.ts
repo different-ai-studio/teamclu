@@ -77,6 +77,7 @@ export interface ComputeOps {
   waitUntilReady(functionName: string, opts?: { requireReportedState?: boolean }): Promise<FunctionReadiness>;
   setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }>;
   deleteFunction(functionName: string): Promise<void>;
+  readHttpTriggerId?(name: string, signal?: AbortSignal): Promise<string>;
   deleteHttpTrigger(functionName: string): Promise<void>;
   ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }>;
   ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;

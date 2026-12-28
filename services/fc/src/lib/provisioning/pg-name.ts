@@ -49,6 +49,8 @@ export function orgDatabaseName(orgId: string): string {
 }
 
 export interface PgResources {
+  restoreOperationId?: string;
+  readerRevision?: string;
   databasePin?: PgReservation;
   appId: string;
   orgId: string;

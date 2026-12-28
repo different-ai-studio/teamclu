@@ -229,6 +229,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
             ensureFunction: (name, args) => secureFcOps().ensureFunction(name, args),
             waitUntilReady: (name, opts) => secureFcOps().waitUntilReady(name, opts),
             ensurePrivateOrigin: (name, target, signal) => secureFcOps().ensurePrivateOrigin(name, target, signal),
+            readHttpTriggerId: (name, signal) => secureFcOps().readHttpTriggerId!(name, signal),
             ensureHttpTrigger: (name, signal) => secureFcOps().ensureHttpTrigger(name, signal),
             ensureCustomDomain: (name, domain, target, signal) => secureFcOps().ensureCustomDomain(name, domain, target, signal),
             setMinInstances: (name, min, signal) => secureFcOps().setMinInstances(name, min, signal),

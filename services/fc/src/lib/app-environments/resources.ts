@@ -16,7 +16,7 @@ import type { Resource } from "./classify.js";
 type Binding = {
   purpose: Resource["kind"] | "function_address"; external_id: string; resource_locator: string; account_id: string;
   region: string; is_exclusive: boolean; infra_profile: string | null; generation: number | string; subpath: string; manager: string;
-  evidence: { functionName?: string; version?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
+  evidence: { readerRevision?: string; functionName?: string; version?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
 };
 type ResourceRow = {
   id: string; slug: string; org_id: string; app_code: string; infra_profile: string | null;
@@ -29,6 +29,8 @@ type Snapshot = {
 type Client = { rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }> };
 
 export type ResourceTarget = {
+  restoreOperationId?: string;
+  readerRevision?: string;
   deploymentAttemptId?: string;
   initial?: boolean;
   appId: string; orgId: string; environmentId: string; environmentCode: string; generation: number | string;
@@ -118,7 +120,10 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
   }
   if (functionId || seen.has("log")) check(seen.has("function_address"));
   check(functionId || !(currentDeploymentId || seen.has("trigger") || seen.has("endpoint")));
-  return { appId, orgId, environmentId, environmentCode: code, ...(s.initial !== undefined && { initial: s.initial }), generation, currentDeploymentId,
+  const revisions = new Set(bindings.filter(b => b.purpose === "role").map(b => b.evidence?.readerRevision));
+  const [readerRevision] = revisions;
+  check(revisions.size <= 1 && (readerRevision === undefined || uuid.test(readerRevision)));
+  return { appId, orgId, environmentId, ...(readerRevision && { readerRevision }), environmentCode: code, ...(s.initial !== undefined && { initial: s.initial }), generation, currentDeploymentId,
     functionNamingMode, infraProfile, account, region, functionName, functionId, database, schema, role,
     reader, ...(databasePin ? { databasePin } : {}), filePrefix, fileBucket, artifactBucket, artifactPrefix, artifactKey, bindings };
 }

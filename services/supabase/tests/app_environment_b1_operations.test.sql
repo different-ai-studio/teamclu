@@ -70,7 +70,7 @@ begin
 end $$;
 create function pg_temp.result(n text) returns jsonb language sql as $$
  select jsonb_build_object('status','succeeded','deployment',jsonb_build_object('runtime','container','fc_endpoint','https://fixture.invalid','fc_status','live','git_commit_sha','abc'),
- 'functionBinding',jsonb_build_object('name',n,'id',n,'account','123','region','cn-hangzhou'))
+ 'functionBinding',jsonb_build_object('name',n,'id',n,'triggerId','http-'||n,'account','123','region','cn-hangzhou'))
 $$;
 select pg_temp.claim(:'ea',:'f1','receipt-a') c1,pg_temp.claim(:'et',:'f2','receipt-test') c2 \gset
 select pg_temp.op(:'ea','claim',:'c1');

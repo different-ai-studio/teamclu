@@ -1039,6 +1039,13 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         if (!isNotFound(e)) throw e;
       }
     },
+    async readHttpTriggerId(functionName: string, signal?: AbortSignal) {
+      const body = (await verificationCall(signal, () => client.getTrigger(functionName, "http")) as any)?.body;
+      if (body?.triggerType !== "http" || body.triggerName !== "http" ||
+          (body.qualifier && body.qualifier !== "LATEST") ||
+          typeof body.triggerId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.triggerId)) throw driftError(["getTrigger"]);
+      return body.triggerId;
+    },
     async ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }> {
       requireOriginConfig(cfg);
       return writeHttpTrigger("ensureHttpTrigger", functionName, JSON.stringify({ authType: "anonymous", disableURLInternet: true, methods: HTTP_METHODS }), async () => {

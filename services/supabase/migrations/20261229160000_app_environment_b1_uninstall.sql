@@ -63,6 +63,8 @@ begin
   if tg_op='INSERT' then
     r:=amux.read_app_environment_resources(new.app_id,new.environment_id);
     if r->>'currentDeploymentId' is null or not exists(select from amux.app_environment_bindings
+        where environment_id=new.environment_id and purpose='trigger' and is_exclusive and external_id is not null)
+      or not exists(select from amux.app_environment_bindings
         where environment_id=new.environment_id and purpose='function' and is_exclusive)
       or exists(select from amux.app_environment_bindings where environment_id=new.environment_id
         and purpose in ('function','trigger','endpoint','function_address','role','schema','database') and not is_exclusive)
@@ -99,12 +101,13 @@ create function amux.environment_uninstall(p_action text,p_input jsonb) returns 
 language plpgsql security definer set search_path=pg_catalog as $$
 declare o amux.app_environment_operations; s jsonb; lease jsonb; step text:=p_input->>'step';
   owner uuid; required text[]:=array['httpTrigger','originDomain','aliases','versions','function'];
-  next_step text; affected int; expiry timestamptz;
+  next_step text; affected int; expiry timestamptz; restore_id uuid; credential amux.app_secrets;
 begin
   if p_action='list' then
     return coalesce((select jsonb_agg(f) from (
-      select amux.operation_fence(q) f from amux.app_environment_operations q
-      where q.kind='undeploy' and q.finished_at is null and not q.snapshot ? 'inFlight'
+      select case when q.kind='deploy' then (amux.operation_fence(q)-'token')||'{"activation":true}'::jsonb
+        else amux.operation_fence(q) end f from amux.app_environment_operations q
+      where (q.kind='undeploy' or q.snapshot ? 'activation') and q.finished_at is null and not q.snapshot ? 'inFlight'
         and (q.lease_until is null or q.lease_until<=clock_timestamp())
         and p_input->'apps' ? q.app_id::text
       order by q.lease_until nulls first,q.started_at limit 4
@@ -115,10 +118,36 @@ begin
     if o.state<>'deploying' or p_input is distinct from amux.operation_fence(o)
       or exists(select from amux.app_secrets where app_environment_id=o.environment_id and revoked_at is not null)
       then raise exception 'stale_environment_operation' using errcode='55000'; end if;
-    return (select to_jsonb(q.id) from amux.app_environment_operations q join amux.app_environments e on e.id=q.environment_id
+    select q.id into restore_id from amux.app_environment_operations q join amux.app_environments e on e.id=q.environment_id
       where q.environment_id=o.environment_id and q.kind='undeploy' and q.state='succeeded'
         and e.current_deployment_id is null and q.snapshot->'steps'->'database'->>'status'='succeeded'
-      order by q.generation desc limit 1);
+      order by q.generation desc limit 1;
+    if not found or o.snapshot ? 'activation' then raise exception 'stale_environment_operation' using errcode='55000'; end if;
+    update amux.app_environment_operations set snapshot=snapshot||jsonb_build_object('restore',restore_id) where id=o.id;
+    return to_jsonb(restore_id);
+  elsif p_action in ('activate','activated') then
+    o:=amux.lock_runtime_deploy((p_input->>'operationId')::uuid,(p_input->>'generation')::bigint);
+    if p_input is distinct from ((amux.operation_fence(o)-'token')||'{"activation":true}'::jsonb)
+      or o.state<>'deploying' or not o.snapshot ? 'activation' or not o.snapshot ? 'restore'
+      or exists(select from amux.app_environment_gateways where app_id=o.app_id)
+      or exists(select from amux.app_secrets where app_environment_id=o.environment_id and revoked_at is not null)
+      or not exists(select from amux.app_environment_deployments where environment_id=o.environment_id
+        and verified_id=o.attempt_id and generation=o.generation)
+      or not exists(select from amux.app_environments where id=o.environment_id and current_deployment_id is null)
+      then raise exception 'stale_environment_operation' using errcode='55000'; end if;
+    select * into credential from amux.app_secrets where app_id=o.app_id and app_environment_id=o.environment_id
+      and kind='database_password' and encryption_version=2 and revoked_at is null and credential_revision=1 for share;
+    if not found then raise exception 'invalid_runtime_secret' using errcode='55000'; end if;
+    if p_action='activate' then
+      return jsonb_build_object('resources',amux.read_app_environment_resources(o.app_id,o.environment_id),
+        'restore',o.snapshot->'restore','credential',to_jsonb(credential));
+    end if;
+    update amux.app_environment_runtime set projection=projection||jsonb_build_object('fc_status','live',
+      'fc_endpoint',o.snapshot->'activation') where environment_id=o.environment_id;
+    update amux.app_environments set current_deployment_id=o.attempt_id where id=o.environment_id;
+    update amux.app_environment_operations set snapshot=snapshot-'activation',state='succeeded',finished_at=clock_timestamp()
+      where id=o.id;
+    return 'true';
   end if;
   perform from amux.apps where id=(p_input->>'appId')::uuid and multi_environment_enabled_at is not null for update;
   if not found then raise exception 'stale_environment_operation' using errcode='55000'; end if;
@@ -176,8 +205,10 @@ begin
   elsif s->>'inFlight'=step and p_action in ('failed','unknown') then
     s:=jsonb_set(s-'owner',array['steps',step],'{"status":"failed"}')||
       jsonb_build_object('failure',case p_action when 'unknown' then 'provider_outcome_unknown' else 'cleanup_failed' end);
-    if p_action='failed' then s:=s-'inFlight'; end if;
-    expiry:=null;
+    if p_action='failed' then
+      s:=s-'inFlight';
+      expiry:=clock_timestamp()+interval '1 minute';
+    else expiry:=null; end if;
   else raise exception 'stale_environment_operation' using errcode='55000';
   end if;
   update amux.app_environment_operations set snapshot=s,lease_until=expiry where id=o.id;
@@ -187,3 +218,47 @@ end $$;
 revoke all on function amux.guard_uninstall_secret(),amux.install_uninstall_guard(),amux.after_secret_cutover(),
   amux.checkpoint_uninstall(),amux.environment_uninstall(text,jsonb) from public,anon,authenticated,service_role;
 grant execute on function amux.environment_uninstall(text,jsonb) to service_role;
+
+-- Both origin modes read the provider's HTTP trigger after deployment. A
+-- same-name replacement never silently overwrites the pinned identity.
+alter function amux.bind_environment_result(uuid,bigint,amux.apps,jsonb) rename to bind_environment_function_result;
+create function amux.bind_environment_result(env uuid,p_generation bigint,a amux.apps,p_result jsonb)
+returns void language plpgsql security definer set search_path=pg_catalog as $$
+declare proof jsonb:=p_result->'functionBinding'; tid text:=proof->>'triggerId';
+begin
+  perform amux.bind_environment_function_result(env,p_generation,a,p_result);
+  if tid is null or tid !~ '^[A-Za-z0-9_-]{1,128}$'
+    or exists(select from amux.app_environment_bindings where environment_id=env and purpose='trigger'
+      and (not is_exclusive or (external_id,account_id,region,infra_profile,resource_locator,subpath)
+        is distinct from (tid,proof->>'account',a.fc_region,a.infra_profile,'trigger:'||tid,''::text)))
+    then raise exception 'conflicting_trigger_binding' using errcode='55000'; end if;
+  insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,
+    infra_profile,manager,external_id,generation)
+    values(env,'trigger',proof->>'account',a.fc_region,'trigger:'||tid,a.infra_profile,'platform',tid,p_generation)
+    on conflict(environment_id,purpose,account_id,region,resource_locator,subpath) do nothing;
+end $$;
+
+-- A successful FC receipt is durable before LOGIN. Leave the same operation
+-- in charge until the login ACK. No interval exists where a late activator
+-- can race a new uninstall or the whole-app drain.
+create function amux.await_environment_login() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare endpoint text;
+begin
+  select projection->>'fc_endpoint' into strict endpoint from amux.app_environment_runtime where environment_id=new.environment_id;
+  if nullif(endpoint,'') is null then raise exception 'unverified_activation' using errcode='55000'; end if;
+  new.snapshot:=new.snapshot||jsonb_build_object('activation',endpoint);
+  new.finished_at:=null;
+  new.state:='deploying';
+  update amux.app_environment_bindings set evidence=coalesce(evidence,'{}')||jsonb_build_object('readerRevision',new.id)
+    where environment_id=new.environment_id and purpose='role';
+  update amux.app_environment_runtime set projection=projection||'{"fc_status":"deploying","fc_endpoint":null}'::jsonb
+    where environment_id=new.environment_id;
+  update amux.app_environments set current_deployment_id=null where id=new.environment_id;
+  return new;
+end $$;
+create trigger await_environment_login before update of state on amux.app_environment_operations
+  for each row when (new.kind='deploy' and new.state='succeeded' and old.snapshot ? 'restore' and not old.snapshot ? 'activation')
+  execute function amux.await_environment_login();
+revoke all on function amux.bind_environment_result(uuid,bigint,amux.apps,jsonb),amux.await_environment_login()
+  from public,anon,authenticated,service_role;

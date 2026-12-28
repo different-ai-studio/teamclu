@@ -32,13 +32,15 @@ begin
 end $$;
 create function pg_temp.result(n text) returns jsonb language sql as $$
  select jsonb_build_object('status','succeeded','deployment',jsonb_build_object('runtime','container','fc_endpoint','https://fixture.invalid','fc_status','live','git_commit_sha','abc'),
- 'functionBinding',jsonb_build_object('name',n,'id',n,'account','123','region','cn-hangzhou'))
+ 'functionBinding',jsonb_build_object('name',n,'id',n,'triggerId','http-'||n,'account','123','region','cn-hangzhou'))
 $$;
 select ok(not has_function_privilege('authenticated','amux.runtime_entry(uuid,uuid,uuid)','execute'),'private snapshot');
 select is(amux.runtime_entry(:'a',:'et',null),null,'no receipt');
 select pg_temp.claim(:'et',pg_temp.start(:'et','test'),:'n') c \gset
 select pg_temp.op(:'et','claim',:'c');
+select throws_ok(format('select pg_temp.op(%L,''finish'',%L)',:'et',:'c'::jsonb||(pg_temp.result(:'n')#-'{functionBinding,triggerId}')),'55000',null,'missing trigger refused');
 select pg_temp.op(:'et','finish',:'c'::jsonb||pg_temp.result(:'n'));
+select is((select external_id from amux.app_environment_bindings where environment_id=:'et' and purpose='trigger'),'http-'||:'n','trigger id pinned');
 select pg_temp.claim(:'ea',pg_temp.start(:'ea','original'),'receipt-a') m \gset
 select pg_temp.op(:'ea','claim',:'m');
 select pg_temp.op(:'ea','finish',:'m'::jsonb||pg_temp.result('receipt-a'));
@@ -67,6 +69,8 @@ select (:'w'::jsonb->'lease')||'{"step":"httpTrigger"}' step \gset
 select amux.environment_uninstall('start',:'step');
 select amux.environment_uninstall('failed',:'step');
 select is((amux.runtime_app(:'a',:'et')).fc_status,'uninstall_failed','not offline on failure');
+select is(amux.environment_uninstall('claim',:'f'),null,'failed jobs yield a slot to other jobs');
+update amux.app_environment_operations set lease_until=clock_timestamp()-interval '1 second' where id=(:'f'::jsonb->>'operationId')::uuid;
 select amux.environment_uninstall('claim',:'f') retry \gset
 select throws_ok(format('select amux.environment_uninstall(''start'',%L)',:'step'),'55000',null,'stale lease');
 select (:'retry'::jsonb->'lease') lease \gset
@@ -98,6 +102,45 @@ select isnt(amux.environment_runtime_secret(:'d','action_token',jsonb_build_obje
 select pg_temp.op(:'et','finish',:'d2'::jsonb||jsonb_set(pg_temp.result(:'n'),'{functionBinding,id}','"new-id"'));
 select ok(amux.runtime_entry(:'a',:'et',null) is not null,'new function live');
 select ok(not enabled,'cron remains disabled') from amux.app_cron_jobs where environment_id=:'et';
+-- Independent reinstall after a confirmed database pause.
+savepoint database_reinstall;
+insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,external_id)
+ values(:'et','role','123','cn-hangzhou','role:instance/app','instance/app');
+select pg_temp.start(:'et','db-off','undeploy') off2 \gset
+select amux.environment_uninstall('claim',:'off2')->'lease' db_lease \gset
+select amux.environment_uninstall('start',:'db_lease'::jsonb||'{"step":"database"}');
+select amux.environment_uninstall('complete',:'db_lease'::jsonb||'{"step":"database"}');
+select pg_temp.complete(:'db_lease');
+select pg_temp.start(:'et','db-live') dbf \gset
+select pg_temp.claim(:'et',:'dbf',:'n') dbc \gset
+select pg_temp.op(:'et','claim',:'dbc');
+select throws_ok(format('select amux.environment_uninstall(''restore'',%L)',:'dbf'),'55000',null,'revoked secrets bar role activation');
+rollback to database_reinstall;
+-- Use a separate deployment with no revocations for the positive case.
+select pg_temp.op(:'ea','cancel',:'parallel');
+insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,external_id)
+ values(:'ea','role','123','cn-hangzhou','role:instance/initial','instance/initial');
+select pg_temp.start(:'ea','main-off','undeploy') old_main \gset
+select amux.environment_uninstall('claim',:'old_main')->'lease' ml \gset
+select amux.environment_uninstall('start',:'ml'::jsonb||'{"step":"database"}');
+select amux.environment_uninstall('complete',:'ml'::jsonb||'{"step":"database"}');
+select pg_temp.complete(:'ml');
+select pg_temp.start(:'ea','main-live') mr \gset
+select pg_temp.claim(:'ea',:'mr','receipt-a') mc \gset
+select pg_temp.op(:'ea','claim',:'mc');
+select is(amux.environment_uninstall('restore',:'mr'),:'old_main'::jsonb->'operationId','restore matches exact successful stop');
+select amux.environment_runtime_secret(:'mr','database_password',jsonb_build_object('id',gen_random_uuid(),'ciphertext','new'));
+select pg_temp.op(:'ea','finish',:'mc'::jsonb||pg_temp.result('receipt-a'));
+select is(amux.runtime_entry(:'a',:'ea',null),null,'confirmed function hidden while login is suspended');
+select throws_ok(format('select pg_temp.start(%L,''race'',''undeploy'')',:'ea'),'55000',null,'no concurrent stop during activation');
+select ok(not amux.drain_environment_operations(:'a',(:'mr'::jsonb->>'operationId')::uuid),'activation blocks purge');
+select amux.drain_environment_operations(:'a',(:'mr'::jsonb->>'operationId')::uuid,true);
+select amux.environment_uninstall('list',jsonb_build_object('apps',array[:'a']))->0 act \gset
+select is(:'act'::jsonb->>'activation','true','crash recovery queued');
+select is(amux.environment_uninstall('activate',:'act')->>'restore',:'old_main'::jsonb->>'operationId','login requires confirmed receipt');
+select amux.environment_uninstall('activated',:'act');
+select ok(amux.runtime_entry(:'a',:'ea',null) is not null,'activated login enables entry');
+select throws_ok(format('select amux.environment_uninstall(''activate'',%L)',:'act'),'55000',null,'no late activation');
 select pg_temp.start(:'et','unknown','undeploy') u \gset
 select amux.environment_uninstall('claim',:'u')->'lease'||'{"step":"httpTrigger"}'::jsonb next_req \gset
 select amux.environment_uninstall('start',:'next_req');

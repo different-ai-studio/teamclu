@@ -32,7 +32,7 @@ begin
 end $$;
 create function pg_temp.result(n text) returns jsonb language sql as $$
  select jsonb_build_object('status','succeeded','deployment',jsonb_build_object('runtime','container','fc_endpoint','https://fixture.invalid','fc_status','live','git_commit_sha','abc'),
- 'functionBinding',jsonb_build_object('name',n,'id',n,'account','123','region','cn-hangzhou'))
+ 'functionBinding',jsonb_build_object('name',n,'id',n,'triggerId','http-'||n,'account','123','region','cn-hangzhou'))
 $$;
 select ok(not has_function_privilege('authenticated','amux.runtime_entry(uuid,uuid,uuid)','execute'),'private snapshot');
 select is(amux.runtime_entry(:'a',:'et',null),null,'no receipt');

@@ -237,7 +237,7 @@ test("service finalizes the authorized projection with the claimed variables, cr
     finalizeDeploy: async (input: any) => {
       sent = input;
       await input.verifyRuntimeSecrets({ ...input.storageEnv, ...input.cronSigningEnv, TEAMCLU_APP_ENVIRONMENT_ID: environmentId });
-      return { providerOutcome: "confirmed", fcEndpoint: "https://example.invalid",
+      return { providerOutcome: "confirmed", triggerId: "trigger-id", fcEndpoint: "https://example.invalid",
         deploymentEvidence: { functionId: "test-id", artifactKind: "image-sha256", artifactIdentity: digest, deployMarker: marker } };
     },
   }).withAppEnvironment(environmentId);
@@ -254,6 +254,7 @@ test("service finalizes the authorized projection with the claimed variables, cr
   assert.equal(sent.userEnv.KEY, "private");
   assert.ok(rows.length && rows.every(r => r.app_environment_id === environmentId));
   assert.equal(receipt.functionBinding.id, "test-id");
+  assert.equal(receipt.functionBinding.triggerId, "trigger-id");
   assert.equal(receipt.status, "succeeded");
   assert.ok(!JSON.stringify(receipt).includes("private"));
   receipt = undefined;
@@ -356,6 +357,7 @@ test("B1 container requires matching immutable FC proof, including both readback
           };
         },
         waitUntilReady: async () => ({ status: "ready" }),
+        readHttpTriggerId: async () => "trigger-id",
         ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
         ensureCustomDomain: async (_: string, domain: string) => "http://" + domain,
       },
@@ -366,6 +368,7 @@ test("B1 container requires matching immutable FC proof, including both readback
       requireConfirmedDeployment: true, declaration: { build: { kind: "container", output: "." }, start: { port: 8080 } } });
     if (mode === "match") {
       assert.equal((await result).deploymentEvidence?.artifactIdentity, digest);
+      assert.equal((await result).triggerId, "trigger-id");
       assert.deepEqual(reads, [true, false]);
     } else await assert.rejects(result, { providerOutcome: "unknown" });
   }
