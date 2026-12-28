@@ -28,6 +28,7 @@ select is(amux.read_app_environment_resources(:'b',:'et'),null,'no cross app rea
 select throws_ok(format('select pg_temp.op(%L,''put'',%L)',:'et','{"key":"TEAMCLU_APP_ENVIRONMENT_ID","value":"forged","is_secret":false}'),'23514',null,'reserved key');
 select pg_temp.start(:'et','test') f \gset
 select (:'f'::jsonb->>'operationId') op,(:'f'::jsonb->>'generation') g \gset
+select is(jsonb_typeof(amux.read_environment_deploy_target(:'f')->'generation'),'string','bigint returned exactly');
 select is(amux.read_environment_deploy_target(:'f')->>'initial','false','target bound to secondary');
 select throws_ok(format('select amux.read_environment_deploy_target(%L)',:'f'::jsonb||jsonb_build_object('environmentId',:'ea')),'55000',null,'mixed operation rejected');
 select pg_temp.op(:'et','upload',:'f'::jsonb||jsonb_build_object('archiveAttemptId',:'f'::jsonb->>'attemptId'));

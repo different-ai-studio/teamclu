@@ -24,11 +24,15 @@ language sql stable security definer set search_path=pg_catalog as $$
       'id',a.id,'org_id',a.org_id,'slug',a.slug,'app_code',a.app_code,'infra_profile',a.infra_profile,
       'function_naming_mode',a.function_naming_mode,'fc_function_name',a.fc_function_name,
       'fc_region',a.fc_region,'oss_bucket',a.oss_bucket),
-    'initial',e.id=m.initial_environment_id,'environmentId',e.id,'code',e.code,'generation',e.generation,'currentDeploymentId',e.current_deployment_id,
+    'initial',e.id=m.initial_environment_id,'environmentId',e.id,'code',e.code,'generation',
+        case when a.multi_environment_enabled_at is null then to_jsonb(e.generation) else to_jsonb(e.generation::text) end,
+        'currentDeploymentId',e.current_deployment_id,
     'bindings',coalesce((select jsonb_agg(jsonb_build_object(
       'purpose',b.purpose,'is_exclusive',b.is_exclusive,'external_id',b.external_id,'resource_locator',b.resource_locator,
       'account_id',b.account_id,'region',b.region,'infra_profile',b.infra_profile,'subpath',b.subpath,
-      'generation',b.generation,'evidence',b.evidence,'manager',b.manager) order by b.id)
+      'generation',
+        case when a.multi_environment_enabled_at is null then to_jsonb(b.generation) else to_jsonb(b.generation::text) end,
+        'evidence',b.evidence,'manager',b.manager) order by b.id)
       from amux.app_environment_bindings b where b.environment_id=e.id),'[]'::jsonb))
   from amux.runtime_app(p_app,p_environment) a join amux.app_environment_migrations m on m.app_id=a.id
     join amux.app_environments e on e.app_id=a.id

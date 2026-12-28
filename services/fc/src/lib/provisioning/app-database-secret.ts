@@ -25,11 +25,13 @@ function unavailable(): never {
  * shadow_deployment_id(app, source_ref), where source_ref is the original
  * attempt UUID or an observed legacy instance without an attempt. */
 function receiptAttempt(r: ResourceTarget, deployment: {
-  verified_id: string; source_ref: string; generation: number; idempotency_key: string;
+  verified_id: string; source_ref: string; generation: number | string; idempotency_key: string;
 }, body: any): string | null {
   const { verified_id: id, source_ref: source, generation, idempotency_key: key } = deployment;
-  if (generation > 0 && generation <= r.generation && key === id) return id;
-  if (generation !== 0 || !source || key !== "shadow:" + source) unavailable();
+  if (typeof generation === "number" ? !Number.isSafeInteger(generation) : !/^(0|[1-9][0-9]{0,18})$/.test(generation)) unavailable();
+  const versionNumber = BigInt(generation);
+  if (versionNumber > 0n && versionNumber <= BigInt(r.generation) && key === id) return id;
+  if (versionNumber !== 0n || !source || key !== "shadow:" + source) unavailable();
   const scoped = createHash("sha256").update(Buffer.from(r.appId.replaceAll("-", ""), "hex"))
     .update(source).digest("hex").slice(0, 32);
   if (id.replaceAll("-", "") !== scoped) unavailable();
@@ -106,7 +108,8 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
         (fence && (!r.initial || values.TEAMCLU_APP_ENVIRONMENT_ID !== undefined) &&
           values.TEAMCLU_APP_ENVIRONMENT_ID !== r.environmentId) ||
         (values.TEAMCLU_APP_ID !== undefined && values.TEAMCLU_APP_ID !== r.appId)) unavailable();
-    const deployment = await admin.from("app_environment_deployments").select("verified_id, source_ref, generation, idempotency_key")
+    const deployment = await admin.from("app_environment_deployments").select(
+      fence ? "verified_id, source_ref, generation::text, idempotency_key" : "verified_id, source_ref, generation, idempotency_key")
       .eq("environment_id", r.environmentId).eq("verified_id", id).maybeSingle();
     if (deployment.error || deployment.data?.verified_id !== id) unavailable();
     // Ordinary A1 commits have a verified environment pointer and function

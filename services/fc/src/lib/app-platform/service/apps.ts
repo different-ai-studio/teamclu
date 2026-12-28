@@ -1,3 +1,4 @@
+import { immutableImageDigest } from "../../provisioning/apps-registry.js";
 import { resolveRuntimeTarget } from "../../app-environments/runtime.js";
 import { environmentPilotEnabled } from "../../app-environments/access.js";
 import { environmentOperations, type EnvironmentOperations, type OperationFence } from "../../app-environments/operations.js";
@@ -1899,6 +1900,9 @@ export function makeAppsRepo(host: any) {
         const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
         const existing = await withRepo(found);
         const scoped = await ops?.read(existing);
+        if (ops && image && !immutableImageDigest(image)) {
+          throw new ApiError(409, "image_binding_conflict", "This environment requires an immutable image digest");
+        }
         const requestHash = environment.environmentId ? finalizeRequestHash(input) : "";
         if (!existing.deploy_token || existing.deploy_token !== deployToken) {
           if (environment.environmentId && !existing.deploy_token) {
@@ -2115,7 +2119,20 @@ export function makeAppsRepo(host: any) {
           const r = await cloud.finalizeDeploy(providerInput);
           if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
           if (resources && commit) {
-            const proof = functionBinding(resources, await readAppFunction(resources.functionName, resources.region, resources.infraProfile));
+            const raw = await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
+            const proof = functionBinding(resources, raw);
+            if (owner && image) {
+              const body = raw?.body ?? raw;
+              const evidence = r.deploymentEvidence;
+              const digest = immutableImageDigest(image);
+              if (!digest || evidence?.artifactKind !== "image-sha256" || evidence.artifactIdentity !== digest ||
+                  body.state !== "Active" || body.lastUpdateStatus !== "Successful" ||
+                  !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
+                  body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
+                  body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
+                  body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId ||
+                  !body.customContainerConfig?.resolvedImageUri?.endsWith("@sha256:" + digest)) throw unknownDeploymentOutcome();
+            }
             if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
             commit.bindFunction(proof);
           }

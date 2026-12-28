@@ -1,3 +1,4 @@
+import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
 import { parseEnvKey } from "../app-env.js";
 import { checkedPgNames, pgEndpoints } from "./pg-name.js";
 import { checkedLogDestination } from "./app-logs.js";
@@ -301,6 +302,7 @@ export interface StartDeployDeps {
   mintImagePush?: (
     appId: string,
     gitCommitSha: string | null | undefined,
+    tag?: string,
   ) => Promise<ImagePushHandle>;
   /** Why `mintImagePush` is absent, for the error a container app gets. */
   imagePushUnavailable?: string;
@@ -377,6 +379,14 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
           : "container deploys are not configured on this deployment",
       );
     }
+    const r = input.resources;
+    if (r?.deploymentAttemptId || r?.initial === false) {
+      if (!r.deploymentAttemptId) throw new ApiError(409, "image_binding_conflict", "Missing deployment attempt");
+      const tag = environmentImageTag(r.environmentId, r.deploymentAttemptId);
+      const image = await deps.mintImagePush(input.appId, input.gitCommitSha, tag);
+      if (!image.reference.endsWith(":" + tag)) throw new ApiError(409, "image_binding_conflict", "Incorrect deployment tag");
+      return { ...base, image };
+    }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
   const ossObjectName = input.resources ? input.resources.artifactKey : appOssObjectName(input.appId, input.archiveAttemptId);
@@ -418,6 +428,8 @@ export interface FinalizeDeps {
    * either: `startDeploy` refuses one before a build ever runs.
    */
   ownsImage?: (appId: string, image: string) => boolean;
+  /** B1 only. Confirm that this attempt pushed the specified immutable manifest. */
+  verifyImagePush?: (appId: string, image: string, tag: string) => Promise<boolean>;
   /**
    * Whether the app function joins the private network the apps database is
    * on (`ComputeDriver.joinsPrivateNetwork`). Checked only when APPS_DB_APP_URL
@@ -588,7 +600,7 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
 async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
   const { verificationSignal } = input;
   verificationSignal?.throwIfAborted();
-  if (input.deploymentEnvironmentId !== undefined || input.resources?.initial === false) {
+  if (input.deploymentEnvironmentId !== undefined || input.resources?.deploymentAttemptId || input.resources?.initial === false) {
     if (!input.deploymentEnvironmentId || input.resources?.environmentId !== input.deploymentEnvironmentId ||
         input.resources.functionName !== input.fcFunctionName || !input.verifyRuntimeSecrets || input.stageOneEnv) {
       throw new ApiError(409, "app_runtime_identity_unverified", "Invalid deployment target");
@@ -615,6 +627,16 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       "validation_failed",
       "image must name this app's own repository in this deployment's registry — finalize with the reference the build reported",
     );
+  }
+
+  const scopedContainer = input.deploymentEnvironmentId && input.declaration && isContainerKind(input.declaration.build.kind);
+  const digest = scopedContainer && input.image ? immutableImageDigest(input.image) : undefined;
+  if (scopedContainer) {
+    const attempt = input.resources?.deploymentAttemptId;
+    if (!input.image || !digest || !attempt || !input.requireConfirmedDeployment || !deps.ownsImage ||
+        !await deps.verifyImagePush?.(input.appId, input.image, environmentImageTag(input.deploymentEnvironmentId!, attempt))) {
+      throw new ApiError(409, "image_binding_conflict", "Cannot verify the immutable image for this deployment attempt");
+    }
   }
 
   if (input.stageOneEnv && input.image && !/@sha256:[a-f0-9]{64}$/i.test(input.image)) {
@@ -741,7 +763,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
 
   // Ordinary A1 ZIPs need the same acknowledged archive and paired readbacks
   // as enrolled apps. FC may omit both status fields for an archive write.
-  const verifyDeployment = !!input.stageOneEnv || (
+  const verifyDeployment = !!scopedContainer || !!input.stageOneEnv || (
     !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
   );
   if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
@@ -767,6 +789,8 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
+      if (scopedContainer && (readyEvidence.artifactKind !== "image-sha256" ||
+          readyEvidence.artifactIdentity !== digest)) throw new Error("Container digest mismatch");
     } else {
       await waitForFunction(deps, input.fcFunctionName, input.requireConfirmedDeployment);
     }

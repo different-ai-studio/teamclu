@@ -90,6 +90,10 @@ test("verified resource snapshot must agree with the deploy generation, address 
   const { admin } = fixture();
   assert.equal(await readBoundRuntime(admin, resources, async () => assert.fail(), { fence, exists: async () => false }), null);
   await assert.rejects(resolveRuntimeTarget(target, fence, randomUUID(), db, env));
+  const exact = { ...data, generation: "9007199254740993" };
+  const huge = await resolveRuntimeTarget(target, { ...fence, generation: exact.generation }, null,
+    { rpc: async () => ({ data: exact, error: null }) }, env);
+  assert.equal(huge.generation, "9007199254740993");
   data.generation++;
   await assert.rejects(get());
   data.generation--;
@@ -199,6 +203,9 @@ test("service finalizes the authorized projection with the claimed variables, cr
   await admin.from("apps").insert(app);
   const secret = admin.rpc.bind(admin);
   let claimed: any, sent: any, receipt: any;
+  const digest = "a".repeat(64), marker = "b".repeat(32);
+  const image = "registry.invalid/project/demo@sha256:" + digest;
+  let resolved = image;
   admin.rpc = async (name: string, args: any) => {
     if (name === "environment_operation") {
       assert.equal(args.p_environment, environmentId);
@@ -224,18 +231,21 @@ test("service finalizes the authorized projection with the claimed variables, cr
   t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: gitCommitSha } }));
   const repo = appsRepo(admin, {
     appFunctionExists: async () => false,
-    readAppFunction: async () => ({ functionName: code, functionId: "test-id", functionArn: "acs:fc:cn-hangzhou:123:functions/" + code }),
+    readAppFunction: async () => ({ functionName: code, functionId: "test-id", state: "Active", lastUpdateStatus: "Successful",
+      customContainerConfig: { resolvedImageUri: resolved }, environmentVariables: { TEAMCLU_DEPLOY_MARKER: marker,
+        TEAMCLU_APP_ENVIRONMENT_ID: environmentId, TEAMCLU_APP_ID: appId }, functionArn: "acs:fc:cn-hangzhou:123:functions/" + code }),
     finalizeDeploy: async (input: any) => {
       sent = input;
       await input.verifyRuntimeSecrets({ ...input.storageEnv, ...input.cronSigningEnv, TEAMCLU_APP_ENVIRONMENT_ID: environmentId });
-      return { providerOutcome: "confirmed", fcEndpoint: "https://example.invalid" };
+      return { providerOutcome: "confirmed", fcEndpoint: "https://example.invalid",
+        deploymentEvidence: { functionId: "test-id", artifactKind: "image-sha256", artifactIdentity: digest, deployMarker: marker } };
     },
   }).withAppEnvironment(environmentId);
   const service = { ...repo, isAppCreator: async () => true, resolveAppCallerPermissionForApp: async () => ({ level: "admin", callerUserId: "user" }), getAppRuntimeInfo: async () => ({ originSecurity: { driftFields: [] }, currentDeployment: null }),
     presentApp: async (row: any) => row };
   await service.putAppEnv(appId, "KEY", { value: "private", isSecret: true });
   assert.equal(claimed.value, null);
-  const input = { declaration, deployToken: token, revision, gitCommitSha, image: "registry.invalid/project/demo:tag" };
+  const input = { declaration, deployToken: token, revision, gitCommitSha, image };
   await service.finalizeDeploy(appId, input);
   assert.equal(sent.deploymentEnvironmentId, environmentId);
   assert.equal(sent.fcFunctionName, code);
@@ -244,4 +254,117 @@ test("service finalizes the authorized projection with the claimed variables, cr
   assert.equal(receipt.functionBinding.id, "test-id");
   assert.equal(receipt.status, "succeeded");
   assert.ok(!JSON.stringify(receipt).includes("private"));
+  receipt = undefined;
+  resolved = "registry.invalid/project/demo@sha256:" + "d".repeat(64);
+  await assert.rejects(service.finalizeDeploy(appId, input), { code: "provider_outcome_unknown" });
+  assert.equal(receipt, undefined);
+});
+
+test("same SHA uses distinct B1 push tags and validates manifest ownership without redirects", async t => {
+  const { setAppPlatformForTests } = await import("../../src/lib/app-platform/index.js");
+  const { createFakeAppPlatform } = await import("../fixtures/app-platform/fake.js");
+  const { makeDeployDeps, resetAppPlatformDepsForTests } = await import("../../src/lib/app-platform/deps.js");
+  const { resolveRuntimeTarget } = await import("../../src/lib/app-environments/runtime.js");
+  const { installOriginEnv } = await import("../fixtures/apps-origin-auth/config.js");
+  t.after(installOriginEnv());
+  const fake = createFakeAppPlatform({ region: env.APPS_REGION });
+  setAppPlatformForTests(() => ({ platform: fake.platform }));
+  t.after(() => { setAppPlatformForTests(null); resetAppPlatformDepsForTests(); });
+  for (const [k,v] of Object.entries({ APPS_REGISTRY_HOST: "registry.example", APPS_REGISTRY_USERNAME: "build",
+    APPS_REGISTRY_PASSWORD: "fixture-password", APPS_REGISTRY_NAMESPACE: "demo" })) {
+    const saved = process.env[k];
+    t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });
+    process.env[k] = v;
+  }
+  const deps = makeDeployDeps();
+  const code = "e-k7m2q9vx4n8p";
+  const app = { id: appId, org_id: orgId, slug: "demo", app_code: "a-k7m2q9vx4n8p",
+    infra_profile: null, function_naming_mode: "environment_code", fc_function_name: code, fc_region: env.APPS_REGION };
+  const gitCommitSha = "a".repeat(40);
+  async function push(id: string, attempt: string) {
+    const owner = { ...fence, environmentId: id, attemptId: attempt };
+    const data = { app, environmentId: id, code, initial: false, generation: 1, bindings: [], currentDeploymentId: null };
+    const resources = await resolveRuntimeTarget({ ...target, environmentId: id }, owner, null,
+      { rpc: async () => ({ data, error: null }) }, env);
+    const input = { resources, appId, region: env.APPS_REGION, functionNamingMode: "environment_code", environmentCode: code,
+      gitCommitSha, buildKind: "container" };
+    const result = await deps.startDeploy!(input);
+    return { reference: result.image!.reference, resources };
+  }
+  const [a,b,c] = await Promise.all([push(initial, fence.attemptId), push(environmentId, fence.attemptId), push(environmentId, randomUUID())]);
+  assert.equal(new Set([a.reference, b.reference, c.reference]).size, 3);
+  assert.equal((await push(environmentId, fence.attemptId)).reference, b.reference);
+  const old = await deps.startDeploy!({ appId, region: env.APPS_REGION, buildKind: "container", gitCommitSha });
+  assert.equal(old.image!.reference, "registry.example/demo/tc-app-" + appId + ":" + gitCommitSha);
+  const digest = "b".repeat(64), repo = "registry.example/demo/tc-app-" + appId;
+  const image = repo + "@sha256:" + digest;
+  const release = (reference: string) => deps.finalizeDeploy!({
+    appId, slug: "demo", appType: "static_web", functionNamingMode: "environment_code", environmentCode: code,
+    resources: b.resources, deploymentEnvironmentId: environmentId, verifyRuntimeSecrets: async () => {},
+    fcFunctionName: code, ossObjectName: "", image: reference, requireConfirmedDeployment: true,
+    declaration: { build: { kind: "container", output: "." }, start: { port: 8080 } },
+  });
+  const calls: any[] = [];
+  let status = 200, manifest = "f".repeat(64);
+  t.mock.method(globalThis, "fetch", async (url: string, options: any) => {
+    calls.push({ url: String(url), method: options.method, redirect: options.redirect });
+    if (status === 0) throw new Error("transport includes fixture-password");
+    return new Response(null, { status, headers: { "Docker-Content-Digest": "sha256:" + manifest } });
+  });
+  for (const ref of [b.reference, repo + ":tag@sha256:" + digest, "evil.example/demo/tc-app-" + appId + "@sha256:" + digest]) {
+    await assert.rejects(release(ref), { providerOutcome: "not_written" });
+  }
+  assert.equal(calls.length, 0);
+  await assert.rejects(release(image), { providerOutcome: "not_written" });
+  assert.deepEqual(calls, [{ url: "https://registry.example/v2/demo/tc-app-" + appId + "/manifests/" + b.reference.split(":")[1],
+    method: "HEAD", redirect: "error" }]);
+  manifest = digest;
+  status = 302;
+  await assert.rejects(release(image), { providerOutcome: "not_written" });
+  status = 0;
+  await assert.rejects(release(image), (error: any) => error.code === "image_binding_conflict" && !String(error).includes("fixture-password"));
+  assert.equal(fake.state.functions.size, 0);
+  // Matching HEAD reaches the fake provider, whose missing readback cannot confirm a deployment.
+  status = 200;
+  await assert.rejects(release(image), { providerOutcome: "unknown" });
+  assert.equal(fake.state.functions.get(code)?.image, image);
+});
+
+test("B1 container requires matching immutable FC proof, including both readbacks", async t => {
+  const { installOriginEnv } = await import("../fixtures/apps-origin-auth/config.js");
+  const { finalizeDeploy } = await import("../../src/lib/provisioning/app-deploy.js");
+  const { resolveRuntimeTarget } = await import("../../src/lib/app-environments/runtime.js");
+  t.after(installOriginEnv());
+  const code = "e-k7m2q9vx4n8p", digest = "a".repeat(64);
+  const app = { id: appId, org_id: orgId, slug: "demo", app_code: "a-k7m2q9vx4n8p",
+    infra_profile: null, function_naming_mode: "environment_code", fc_function_name: code, fc_region: env.APPS_REGION };
+  const data = { app, environmentId, code, initial: false, generation: 1, bindings: [], currentDeploymentId: null };
+  const resources = await resolveRuntimeTarget(target, fence, null, { rpc: async () => ({ data, error: null }) }, env);
+  for (const mode of ["missing", "different", "changed", "match"]) {
+    const reads: boolean[] = [];
+    const deps = {
+      ownsImage: () => true, verifyImagePush: async () => true,
+      fcOps: {
+        ensureFunction: async (_name: string, args: any) => {
+          if (!args.verifyDeployment || mode === "missing") return;
+          return async (wait: boolean) => {
+            reads.push(wait);
+            return { functionId: "id", deployMarker: "a".repeat(32), artifactKind: "image-sha256" as const,
+              artifactIdentity: mode === "different" || (mode === "changed" && !wait) ? "b".repeat(64) : digest };
+          };
+        },
+        waitUntilReady: async () => ({ status: "ready" }),
+        ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+        ensureCustomDomain: async (_: string, domain: string) => "http://" + domain,
+      },
+    };
+    const result = finalizeDeploy(deps, { appId, slug: "demo", appType: "static_web", functionNamingMode: "environment_code",
+      environmentCode: code, resources, deploymentEnvironmentId: environmentId, verifyRuntimeSecrets: async () => {},
+      fcFunctionName: code, ossObjectName: "", image: "registry.example/demo/tc-app-" + appId + "@sha256:" + digest,
+      requireConfirmedDeployment: true, declaration: { build: { kind: "container", output: "." }, start: { port: 8080 } } });
+    if (mode === "match") {
+      assert.equal((await result).deploymentEvidence?.artifactIdentity, digest);
+      assert.deepEqual(reads, [true, false]);
+    } else await assert.rejects(result, { providerOutcome: "unknown" });
+  }
 });

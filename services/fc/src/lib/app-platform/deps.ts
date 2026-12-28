@@ -36,6 +36,7 @@ import type { AppStorageOps } from "../provisioning/app-storage.js";
 import {
   appImageReference,
   appImageTag,
+  verifyEnvironmentImagePush,
   imageBelongsToApp,
   resolveAppsRegistry,
 } from "../provisioning/apps-registry.js";
@@ -154,12 +155,12 @@ export function makeDeployDeps(profile?: InfraProfile) {
   const registry = resolveAppsRegistry();
   const registryConfig = registry.config;
   const mintImagePush = registry.config
-    ? async (appId: string, gitCommitSha: string | null | undefined) => {
+    ? async (appId: string, gitCommitSha: string | null | undefined, tag?: string) => {
         const cfg = registry.config;
         return {
           // Pushed to the host the developer's machine can reach, pulled from
           // whichever host the function can — the same image either way.
-          reference: appImageReference(cfg, appId, appImageTag(gitCommitSha)),
+          reference: appImageReference(cfg, appId, tag ?? appImageTag(gitCommitSha)),
           registry: cfg.host,
           ...cfg.push,
         };
@@ -237,6 +238,9 @@ export function makeDeployDeps(profile?: InfraProfile) {
           joinsPrivateNetwork: () => platform.compute.joinsPrivateNetwork(),
           // Bound to this deployment's registry, so finalize can tell an image
           // this app's build pushed from any other the registry holds.
+          verifyImagePush: registryConfig
+            ? (appId, image, tag) => verifyEnvironmentImagePush(registryConfig, appId, image, tag)
+            : undefined,
           ownsImage: registryConfig
             ? (appId: string, image: string) => imageBelongsToApp(registryConfig, appId, image)
             : undefined,
