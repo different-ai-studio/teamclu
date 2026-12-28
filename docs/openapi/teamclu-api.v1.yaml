@@ -11836,6 +11836,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       responses:
         "200":
           description: The main session.
@@ -11851,6 +11852,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       requestBody:
         required: true
         content:
@@ -11881,6 +11883,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       responses:
         "200":
           description: The main session, disabled.
@@ -11899,6 +11902,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       requestBody:
         required: true
         content:
@@ -12105,6 +12109,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: status
           in: query
           schema: { type: string, enum: [queued, delivered, done, failed, expired] }
@@ -12132,6 +12137,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: actionId
           in: path
           required: true
@@ -12152,6 +12158,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: actionId
           in: path
           required: true

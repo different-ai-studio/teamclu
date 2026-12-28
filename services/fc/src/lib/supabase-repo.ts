@@ -4394,13 +4394,15 @@ export function createSupabaseBusinessRepository(options) {
           const admin = await serviceRoleClient("read app workspace context for a seated agent");
           const { data: appRow, error: appErr } = await admin
             .from("apps")
-            .select(`${APP_COLUMNS}, custom_domain, custom_domain_verified_at, storage_bytes, storage_quota_bytes, app_links!inner(team_id)`)
+            .select(`${APP_COLUMNS}, custom_domain, custom_domain_verified_at, storage_bytes, storage_quota_bytes, multi_environment_enabled_at, app_links!inner(team_id)`)
             .eq("id", sessionRow.app_id)
             .eq("app_links.team_id", sessionRow.team_id)
             .maybeSingle();
           if (appErr) throw appErr;
 
-          if (appRow) {
+          // This legacy roster has no verified environment selection. Never
+          // aggregate sibling job paths or expose the initial app projection.
+          if (appRow && !appRow.multi_environment_enabled_at) {
             const [envResult, cronResult] = await Promise.all([
               admin
                 .from("app_env_vars")

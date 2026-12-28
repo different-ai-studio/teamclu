@@ -73,6 +73,9 @@ export function assertSafeAppFilePath(path: string): string {
  * can still overflow once prefixed.
  */
 export function appFileKey(appId: string, path: string, resources?: ResourceTarget): string {
+  if (resources && /^(?:env-files|env-deployments|apps|app-files)\/[a-f0-9-]{36}\//i.test(path)) {
+    throw new Error("path must be relative to the file store");
+  }
   const key = `${appFilesPrefix(appId, resources)}${assertSafeAppFilePath(path)}`;
   if (Buffer.byteLength(key, "utf8") > 1024) {
     throw new Error("object key exceeds the 1024-byte limit");

@@ -35,6 +35,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PER_VISITOR_PER_MINUTE = 20;
 
 export type PostedAction = {
+  appEnvironmentId?: string;
   appId: string;
   userId: string;
   userEmail: string;
@@ -52,7 +53,7 @@ export type PostOutcome = "created" | "duplicate" | "no_main_session" | "agent_d
 export type AppActionsHook = {
   post(action: PostedAction): Promise<{ outcome: PostOutcome; action: { id: string; status: string } | null }>;
   /** The visitor's own action, or null. */
-  get(appId: string, actionId: string, userId: string): Promise<Record<string, unknown> | null>;
+  get(appId: string, actionId: string, userId: string, appEnvironmentId?: string): Promise<Record<string, unknown> | null>;
 };
 
 export type ActionGatewayApp = GateApp & {
@@ -133,7 +134,7 @@ export async function handleActionGateway(
     });
   }
 
-  if (app.multi) return problem(503, "app_environment_unavailable", "Scoped actions unavailable");
+  if (app.multi && !app.environmentId) return problem(503, "app_environment_unavailable", "Scoped actions unavailable");
   if (!deps.actions) return problem(404, "not_found", "this deployment does not take app actions");
   if (!sameAppRequest(req, app, env)) {
     return problem(403, "cross_origin", "actions are accepted only from this app's own pages");
@@ -149,7 +150,7 @@ export async function handleActionGateway(
   if (!UUID_RE.test(actionId)) return problem(404, "not_found", "no such action");
   const visitor = await resolveActionVisitor(req, app, deps, "/");
   if (!visitor.identity) return visitorProblem(visitor);
-  const action = await deps.actions.get(app.id, actionId, visitor.identity.userId);
+  const action = await deps.actions.get(app.id, actionId, visitor.identity.userId, ...(app.multi ? [app.environmentId] : []));
   if (!action) return problem(404, "not_found", "no such action");
   return json(action);
 }
@@ -185,6 +186,7 @@ async function postAction(req: Request, app: ActionGatewayApp, deps: ActionGatew
   const body = await readBody(req);
   if (!body) return problem(400, "invalid_body", `a JSON object of at most ${MAX_BODY_BYTES} bytes`);
 
+  if ("appEnvironmentId" in body || "environmentId" in body) return problem(400, "invalid_body", "Host selects the environment");
   const name = typeof body.name === "string" ? body.name : "";
   if (!NAME_RE.test(name)) return problem(400, "invalid_name", "name must match ^[a-z][a-z0-9_.-]{0,63}$");
   const clientId = typeof body.clientId === "string" ? body.clientId : "";
@@ -201,12 +203,13 @@ async function postAction(req: Request, app: ActionGatewayApp, deps: ActionGatew
   const { userId, email } = visitor.identity;
 
   const limited = deps.rateLimited ?? isRateLimited;
-  if (limited(`app-action:${app.id}:${userId}`, PER_VISITOR_PER_MINUTE)) {
+  if (limited(`app-action:${app.environmentId ?? app.id}:${userId}`, PER_VISITOR_PER_MINUTE)) {
     return problem(429, "rate_limited", "too many actions; try again in a minute");
   }
 
   const { outcome, action } = await deps.actions!.post({
     appId: app.id,
+    ...(app.multi && { appEnvironmentId: app.environmentId }),
     userId,
     userEmail: email,
     name,

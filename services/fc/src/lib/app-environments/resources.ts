@@ -137,7 +137,22 @@ export async function resourceTarget(target: Target, deploymentId: string | null
       ? await client.rpc("read_environment_deploy_target", { p_fence: fence })
       : await client.rpc("read_app_environment_resources", { p_app: appId, p_environment: environmentId });
     const s = data as Snapshot;
-    check(!error && s?.app?.id === appId && s.environmentId === environmentId);
+    if (error) environmentUnavailable();
+    return verifiedResources(target, deploymentId, s, env, observed, fence);
+  } catch {
+    environmentUnavailable();
+  }
+}
+
+/** Validate resources returned alongside an authorized environment projection
+ * without starting another database request. */
+export function verifiedResources(target: Target, deploymentId: string | null, s: Snapshot,
+  env: NodeJS.ProcessEnv, observed?: Partial<ResourceRow>, fence?: OperationFence): ResourceTarget {
+  const { appId, environmentId } = target;
+  check(target.mode === "active" && uuid.test(appId) && environmentId && uuid.test(environmentId));
+  check(deploymentId === null || uuid.test(deploymentId));
+  try {
+    check(s?.app?.id === appId && s.environmentId === environmentId);
     if (fence) {
       check(fence.appId === appId && fence.environmentId === environmentId && String(s.generation) === fence.generation);
       check(typeof s.initial === "boolean" && (s.initial || s.app.function_naming_mode === "environment_code"));

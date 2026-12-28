@@ -17,8 +17,8 @@ export async function runtimeEntry(db: any, appId: string, environmentId?: strin
 export async function runtimeIdentity(db: any, appId: string, kind: string, token: string, target?: string) {
   const identity = await authenticateRuntimeToken(db, appId, kind, token, target);
   if (!identity) return null;
-  if (!identity.environmentId) return target === undefined ? { ...identity, multi: false } : null;
+  if (!identity.environmentId) return target === undefined ? { ...identity, multi: false, quota: null } : null;
   const entry = await runtimeEntry(db, appId, target);
   if (!entry || entry.app_environment_id !== identity.environmentId) return null;
-  return { ...identity, multi: entry.multi as boolean };
+  return { ...identity, multi: entry.multi as boolean, quota: entry.storage_quota_bytes };
 }

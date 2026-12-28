@@ -301,13 +301,13 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   }));
 
   // ── An app's main session and visitor actions (spec 2026-11-29) ──────────
-  router.get("/v1/apps/:appId/agent", async (ctx) => {
+  router.get("/v1/apps/:appId/agent", environmentRequest(async (ctx) => {
     const out = await ctx.repository.getAppMainSession(decodeURIComponent(ctx.params.appId));
     if (!out) throw new ApiError(404, "not_found", "this app has no main session");
     return { body: out };
-  });
+  }));
 
-  router.put("/v1/apps/:appId/agent", async (ctx) => {
+  router.put("/v1/apps/:appId/agent", environmentRequest(async (ctx) => {
     const body = ctx.json ?? {};
     const out = await ctx.repository.enableAppMainSession(decodeURIComponent(ctx.params.appId), {
       sessionId: requireString(body.sessionId, "sessionId"),
@@ -315,42 +315,42 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       worktreePath: typeof body.worktreePath === "string" && body.worktreePath ? body.worktreePath : null,
     });
     return { body: out };
-  });
+  }));
 
   // Server actions on or off (spec 2026-11-29 §11.4). Needs admin; takes
   // effect at once, the token is already in the app's env.
-  router.put("/v1/apps/:appId/agent/server-actions", async (ctx) => {
+  router.put("/v1/apps/:appId/agent/server-actions", environmentRequest(async (ctx) => {
     const body = ctx.json ?? {};
     if (typeof body.enabled !== "boolean") {
       throw new ApiError(400, "validation_failed", "enabled must be true or false");
     }
     const out = await ctx.repository.setAppServerActions(decodeURIComponent(ctx.params.appId), body.enabled);
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/agent", async (ctx) => {
+  router.delete("/v1/apps/:appId/agent", environmentRequest(async (ctx) => {
     const out = await ctx.repository.disableAppMainSession(decodeURIComponent(ctx.params.appId));
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/actions", async (ctx) => {
+  router.get("/v1/apps/:appId/actions", environmentRequest(async (ctx) => {
     const out = await ctx.repository.listAppActions(decodeURIComponent(ctx.params.appId), {
       status: ctx.query?.get("status") || null,
       limit: parseLimit(ctx.query?.get("limit")),
     });
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/actions/:actionId", async (ctx) => {
+  router.get("/v1/apps/:appId/actions/:actionId", environmentRequest(async (ctx) => {
     const out = await ctx.repository.getAppAction(
       decodeURIComponent(ctx.params.appId),
       decodeURIComponent(ctx.params.actionId),
     );
     if (!out) throw new ApiError(404, "not_found", "no such action");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/actions/:actionId/ack", async (ctx) => {
+  router.post("/v1/apps/:appId/actions/:actionId/ack", environmentRequest(async (ctx) => {
     const body = ctx.json ?? {};
     const out = await ctx.repository.ackAppAction(
       decodeURIComponent(ctx.params.appId),
@@ -362,7 +362,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       },
     );
     return { body: out };
-  });
+  }));
 
   router.get("/v1/apps/:appId/sessions", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
@@ -853,7 +853,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const appId = decodeURIComponent(ctx.params.appId);
     const token = bearerOf(ctx.getHeader("authorization"));
     if (!token) throw new ApiError(401, "unauthorized", "app action token required");
-    if (isRateLimited(`app-server-action:${appId}`, SERVER_ACTIONS_PER_MINUTE)) {
+    if (isRateLimited(`app-server-action:${appId}:${target ?? "initial"}`, SERVER_ACTIONS_PER_MINUTE)) {
       throw new ApiError(429, "rate_limited", "too many server actions; try again in a minute");
     }
     const body = ctx.json;

@@ -77,6 +77,11 @@ function fixture() {
         {...base,purpose:"storage",resource_locator:"oss:files",external_id:"files",subpath:"env-files/"+environmentId+"/"},
       ]}};
     }
+    if (name==="scoped_post_app_server_action" || name==="scoped_get_app_server_action") {
+      assert.equal(args.p_environment,environmentId);
+      const action={id:appId,status:"queued"};
+      return {data:name.includes("post") ? {outcome:"created",action} : action};
+    }
     assert.equal(name,"runtime_entry");
     const id = args.p_environment ?? initialEnvironmentId;
     if (!flags.live || args.p_user && !flags.member) return {data:null};
@@ -144,7 +149,7 @@ test("Hono runtime routes reject swapped tokens, scope overrides and stale ident
     assert.equal((await request(endpoint+"?appEnvironmentId="+environmentId,environmentId+kind)).status,400);
     const valid=await request(endpoint,environmentId+kind);
     if(kind==="storage_token") assert.deepEqual(await valid.json(),{prefix:"env-files/"+environmentId+"/"});
-    else assert.equal(valid.status,503);
+    else assert.equal(valid.status,endpoint==="server-actions"?202:200);
     flags.live=false;
     assert.equal((await request(endpoint,environmentId+kind)).status,401);
     flags.live=true;

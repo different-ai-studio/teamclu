@@ -1332,6 +1332,8 @@ export interface AppRuntimeRepository {
 
 /** One request's selection. Do not mutate a shared repository or gateway scope. */
 export interface AppEnvironmentRepository {
+  /** Validates management reads before the caller-scoped Action query. */
+  actionScope(appId: string, level: "read" | "write" | "admin"): Promise<string | null>;
   withAppEnvironment(appEnvironmentId: string): this;
 }
 
