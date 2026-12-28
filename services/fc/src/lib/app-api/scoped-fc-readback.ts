@@ -98,6 +98,7 @@ export function createScopedFcReadback(
         receipt,
         variables,
         signal,
+        'exact-internal-api',
       );
       signal.throwIfAborted();
       if (!isDeepStrictEqual(live, await lookup())) throw Error();

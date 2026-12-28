@@ -351,6 +351,7 @@ async function realPeer(t: TestContext) {
     env,
     fc,
     callerLive,
+    targetLive,
     send,
     signals,
     observer: createScopedObserver(client.scoped, env),
@@ -387,6 +388,20 @@ test('peer authenticates both directions and checks protected GetFunction agains
   }
   drift();
   await assert.rejects(client.scoped.readDeployment(scope));
+});
+
+test('peer rejects surplus internal API variables on either side while allowing unrelated FC variables', async (t) => {
+  const { observer, attempt, callerLive, targetLive } = await realPeer(t);
+  for (const live of [callerLive, targetLive]) {
+    const variables: Record<string, string> = live.variables;
+    for (const suffix of ['PASSWORD', 'USERNAME', 'JWKS', 'UNKNOWN']) {
+      const key = 'TEAMCLU_INTERNAL_API_' + suffix;
+      variables[key] = 'legacy';
+      assert.equal(await observer.observe(attempt), false, key);
+      delete variables[key];
+    }
+  }
+  assert.equal(await observer.observe(attempt), true);
 });
 
 test('peer rejects replays, receipt injection, oversized payloads and unauthorized destinations', async (t) => {
