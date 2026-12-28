@@ -8,8 +8,8 @@ import { APP_MIGRATION_ADVISORY_NAMESPACE, type PgResources } from "./pg-name.js
  * Deploy-time database migrations for a data app.
  *
  * An app's own database is reachable from exactly two places: the deployed
- * function (whose DATABASE_URL carries a password minted per deploy and never
- * stored) and this service (APPS_DB_ADMIN_URL). No agent, daemon or person
+ * function (via DATABASE_URL) and this service (APPS_DB_ADMIN_URL).
+ * No agent, daemon or person
  * can open it, so a migration script checked into the app repo is something
  * nobody could run. The daemon reads the repo's `migrations/*.sql` at the
  * revision it built and sends them with finalize; this runs them before the
@@ -26,7 +26,7 @@ import { APP_MIGRATION_ADVISORY_NAMESPACE, type PgResources } from "./pg-name.js
  *     as that. `RESET ROLE` there falls to a role that can do less than the
  *     app, not more.
  *  2. **A failed migration leaves the live version serving.** Everything runs
- *     before the app role's password is rotated and before the function is
+ *     before any legacy password rotation and before the function is
  *     touched, and each file is one transaction. Rotating first would cut the
  *     old function off the database whether or not the migration then
  *     succeeded.
@@ -400,6 +400,7 @@ export interface RunAppMigrationsParams {
   appId: string;
   slug: string;
   migrations: AppMigration[];
+  databasePassword?: string;
   gitCommitSha?: string | null;
   workbenchReaderPassword?: string;
 }
@@ -452,7 +453,7 @@ export function sessionOn(sql: SessionSql, deadlineMs = MIGRATION_TRANSACTION_DE
 /**
  * Run a data app's migrations against its database, as described at the top
  * of this file. Ensures the org database, schema and role exist (creating the
- * role with a throwaway password on a first deploy, keeping the live one
+ * role with the durable password when enabled, keeping the live one
  * otherwise), mints the migrator role, applies, and removes the migrator.
  */
 export async function runAppMigrations(
@@ -468,8 +469,9 @@ export async function runAppMigrations(
     orgId: params.orgId,
     appId: params.appId,
     slug: params.slug,
-    password: randomBytes(18).toString("base64url"),
+    password: params.databasePassword ?? randomBytes(18).toString("base64url"),
     preserveExistingPassword: true,
+    ...(params.databasePassword !== undefined ? { verifyLogin: true } : {}),
     workbenchReaderPassword: params.workbenchReaderPassword,
   }, connect);
   assertSafe(conn.role);

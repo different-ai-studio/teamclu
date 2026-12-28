@@ -1015,3 +1015,27 @@ test("finalize still goes live when the wait times out or the state cannot be re
     assert.deepEqual(out, { fcEndpoint: "http://demo-3f1c9a2e.origins.test" });
   }
 });
+
+test("a durable database password reaches migrations and provisioning without rotation", async () => {
+  const appId = "3f1c9a2e-0000-4000-8000-000000000abc";
+  let migrated = false;
+  await finalizeDeploy({
+    appsAdminUrl: "postgres://host/postgres",
+    genPassword: () => assert.fail("must not rotate"),
+    runMigrations: async (_, p) => {
+      migrated = p.databasePassword === "stable";
+      return { applied: [] };
+    },
+    provisionDb: async (_, p) => {
+      assert.ok(migrated && p.password === "stable" && p.preserveExistingPassword);
+      return { schema: "app_demo", role: "app_role", database: "db", connectionString: "postgres://app_role:stable@host/db" };
+    },
+    fcOps: {
+      ensureFunction: async (_, args) => { assert.ok(args.env.DATABASE_URL.includes(":stable@")); },
+      ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+      ensureCustomDomain: async (_, domain) => "http://" + domain,
+    },
+  }, { appId, slug: "demo", orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", appType: "data_app",
+    fcFunctionName: "tc-app-" + appId, ossObjectName: "apps/a/code.zip", databasePassword: "stable",
+    migrations: [{ name: "0001_init.sql", sql: "select 1" }] });
+});

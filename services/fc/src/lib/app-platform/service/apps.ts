@@ -98,6 +98,8 @@ import {
   parseAppDataSql,
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
+import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
+import { secretModeEnabled } from "../../provisioning/environment-secrets.js";
 import { resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
 import { environmentUnavailable, resolveTarget, type Target } from "../../app-environments/resolve.js";
 import type { AppDataSqlRepository, AppEnvironmentRepository, AppEnvironmentSummary } from "../../repository-contract.js";
@@ -1785,7 +1787,7 @@ export function makeAppsRepo(host: any) {
         // visible to the caller → surface null so the route 404s.
         const { data: found, error: selErr } = await supabase
           .from("apps")
-          .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, deploy_use_app_code_domain, org_id, type, fc_function_name, fc_status, runtime, auth_mode, oauth_client_id, deploy_token, oss_bucket, custom_domain, deployed_revision, deploy_attempt_id")
+          .select("id, infra_profile, slug, app_code, function_naming_mode, uses_app_code_domain, deploy_use_app_code_domain, org_id, type, deployed_type, fc_function_name, fc_status, runtime, auth_mode, oauth_client_id, deploy_token, oss_bucket, custom_domain, deployed_revision, deploy_attempt_id")
           .eq("id", appId)
           .maybeSingle();
         if (selErr) throw selErr;
@@ -1912,11 +1914,22 @@ export function makeAppsRepo(host: any) {
           // in a different database and take the app live with no data. Deploy
           // where the data already is.
           const orgId = existing.org_id ?? null;
-          // A FRESH storage token every finalize, sealed and injected in the same
-          // breath. Reusing an existing one looks tempting and is the exact trap
-          // the app's Postgres password documents at app-postgres.ts:28 - a
-          // credential that is stored but never handed to the function is one the
-          // app cannot use, and the failure only shows up on the second deploy.
+          if (fence) await assertFence(fence, lifecycleAdmin);
+          const enabled = await secretModeEnabled(lifecycleAdmin);
+          if (enabled && (!resources || !fence || resources.orgId !== orgId ||
+              resources.functionName !== existing.fc_function_name || fence.appId !== appId)) environmentUnavailable();
+          const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!, readAppFunction) : undefined;
+          const databasePassword = runtime !== undefined && needsDatabase(existing.type)
+            ? await resolveDatabasePassword({
+              admin: lifecycleAdmin, resources: resources!, appId, orgId, slug: existing.slug, runtime,
+              deployedType: existing.deployed_type, env: envFor(existing),
+              checkFence: async () => {
+                verificationSignal?.throwIfAborted();
+                await assertFence(fence!, lifecycleAdmin);
+              },
+            })
+            : undefined;
+          verificationSignal?.throwIfAborted();
           if (fence) await assertFence(fence, lifecycleAdmin);
           const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources);
           verificationSignal?.throwIfAborted();
@@ -1957,6 +1970,7 @@ export function makeAppsRepo(host: any) {
             slug: existing.slug,
             orgId,
             appType: existing.type,
+            ...(databasePassword !== undefined ? { databasePassword } : {}),
             fcFunctionName: existing.fc_function_name,
             ossObjectName: resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
             platformAuthEnv,
