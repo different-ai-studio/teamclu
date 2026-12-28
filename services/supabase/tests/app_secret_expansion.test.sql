@@ -41,6 +41,14 @@ create temp table original as select id,updated_at,sha256(convert_to(ciphertext,
 insert into amux.app_environments(app_id,name) values(:'a','initial') returning id ea \gset
 insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
  values(:'a',:'ea','shadow','fixture');
+savepoint backfill_first;
+set local role service_role;
+select amux.backfill_app_secret_bindings();
+reset role;
+select ok(exists(select from amux.app_api_callers c join amux.app_secrets s on s.id=c.secret_id
+ where c.id=:'caller1' and c.app_environment_id=:'ea' and s.app_environment_id=:'ea'),
+ 'backfill binds the caller and its secret when A1 staging has not yet run');
+rollback to backfill_first;
 -- A1 staging can arrive before the next A2 backfill.
 update amux.app_api_callers set app_environment_id=:'ea' where id=:'caller1';
 set local role service_role;

@@ -106,15 +106,25 @@ create trigger guard_caller_secret_cascade before delete on amux.app_api_callers
 
 create function amux.backfill_app_secret_bindings() returns void
 language plpgsql security definer set search_path=pg_catalog as $$
+declare binding record;
 begin
+  -- Follow the legacy writer's Caller -> Secret lock order. A1 fills the
+  -- fixed environment, then bind_caller_secret binds its secret. Never
+  -- rescan for new callers after acquiring the remaining secret locks.
+  for binding in
+    select c.id,s.id as secret_id
+      from amux.app_api_callers c
+      join amux.app_secrets s on s.app_id=c.app_id and s.kind=c.secret_kind
+      where c.secret_id is null
+         or (c.app_environment_id is null and amux.initial_app_environment(c.app_id) is not null)
+      order by c.id for update of c
+  loop
+    update amux.app_api_callers set secret_id=binding.secret_id where id=binding.id;
+  end loop;
   update amux.app_secrets s set app_environment_id=m.initial_environment_id
     from amux.app_environment_migrations m
     where s.app_id=m.app_id and s.app_environment_id is null and s.encryption_version=1
       and amux.is_environment_secret(s.app_id,s.kind);
-  update amux.app_api_callers c set secret_id=s.id
-    from amux.app_secrets s
-    where c.app_id=s.app_id and c.secret_kind=s.kind
-      and (c.secret_id is null or (c.app_environment_id is null and s.app_environment_id is not null));
 end $$;
 
 revoke all on function amux.is_environment_secret(uuid,text),amux.bind_legacy_app_secret(),
