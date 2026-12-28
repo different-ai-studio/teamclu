@@ -7,7 +7,7 @@ const isTarget = host => typeof host === 'string' && host.length <= 253 &&
   /^e-[0-9a-f]{32}(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(host);
 
 function credentials(host, env) {
-  const scoped = env.TEAMCLU_INTERNAL_API_VERSION !== undefined ||
+  const scoped = env.TEAMCLU_INTERNAL_API_ATTEMPT_ID !== undefined || env.TEAMCLU_INTERNAL_API_VERSION !== undefined ||
     env.TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID !== undefined || env.TEAMCLU_INTERNAL_API_GATEWAYS !== undefined;
   if (!scoped) {
     if (!/^(a-[0-9a-hjkmnp-tv-z]{12}\.)?qa-app-api\.dev\.teamclu\.cn$/.test(host))
@@ -18,7 +18,7 @@ function credentials(host, env) {
   }
   try {
     if (env.TEAMCLU_INTERNAL_API_VERSION !== '2' || !isUuid(env.TEAMCLU_INTERNAL_API_APP_ID) ||
-        !isUuid(env.TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID) ||
+        !isUuid(env.TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID) || !isUuid(env.TEAMCLU_INTERNAL_API_ATTEMPT_ID) ||
         env.TEAMCLU_INTERNAL_API_ISSUER !== 'teamclu-app-internal-kong' ||
         !env.TEAMCLU_INTERNAL_API_DEPLOY_REVISION.trim() || !isTarget(host)) throw Error();
     const gateways = JSON.parse(env.TEAMCLU_INTERNAL_API_GATEWAYS);

@@ -15,9 +15,9 @@ function publicBinding(keyId, jwks) {
   return {key, thumbprint};
 }
 
-function providerBindings(env, appId, appEnvironmentId) {
+function providerBindings(env, appId, appEnvironmentId, attemptId) {
   const scoped = env.TEAMCLU_INTERNAL_API_VERSION !== undefined ||
-    appEnvironmentId !== undefined || env.TEAMCLU_INTERNAL_API_GATEWAYS !== undefined;
+    appEnvironmentId !== undefined || attemptId !== undefined || env.TEAMCLU_INTERNAL_API_GATEWAYS !== undefined;
   const byKey = new Map(), byGateway = new Map();
   if (!scoped) {
     const kid = appId + '-v1';
@@ -25,7 +25,7 @@ function providerBindings(env, appId, appEnvironmentId) {
     byKey.set(kid, binding);
     return {byKey, legacy: binding};
   }
-  if (env.TEAMCLU_INTERNAL_API_VERSION !== '2' || !isUuid(appEnvironmentId)) throw Error();
+  if (env.TEAMCLU_INTERNAL_API_VERSION !== '2' || !isUuid(appEnvironmentId) || !isUuid(attemptId)) throw Error();
   const gateways = JSON.parse(env.TEAMCLU_INTERNAL_API_GATEWAYS);
   const seen = new Set();
   for (const [gatewayEnvironmentId, entry] of Object.entries(gateways)) {
@@ -63,10 +63,11 @@ function verifyClaims(token, byKey) {
 export function createGuard(env = process.env) {
   const appId = env.TEAMCLU_INTERNAL_API_APP_ID, revision = env.TEAMCLU_INTERNAL_API_DEPLOY_REVISION;
   const appEnvironmentId = env.TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID;
+  const attemptId = env.TEAMCLU_INTERNAL_API_ATTEMPT_ID;
   let bindings;
   try {
     if (!isUuid(appId) || typeof revision !== 'string' || !revision.trim() || env.TEAMCLU_INTERNAL_API_ISSUER !== issuer) throw Error();
-    bindings = providerBindings(env, appId, appEnvironmentId);
+    bindings = providerBindings(env, appId, appEnvironmentId, attemptId);
   } catch {
     // JSON parser diagnostics can contain sibling caller credentials.
     throw Error('Invalid internal configuration');
@@ -99,7 +100,7 @@ export function createGuard(env = process.env) {
       const gatewayEnvironmentId = req.headers['x-teamclu-gateway-environment-id'];
       const binding = byGateway.get(gatewayEnvironmentId);
       if (!binding) return {status: 401};
-      return {status: 401, body: {appId, appEnvironmentId, gatewayEnvironmentId, revision, nonce, thumbprint: binding.thumbprint}};
+      return {status: 401, body: {appId, appEnvironmentId, gatewayEnvironmentId, attemptId, revision, nonce, thumbprint: binding.thumbprint}};
     }
   };
 }

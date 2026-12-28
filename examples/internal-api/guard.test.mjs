@@ -41,8 +41,9 @@ test('caller rejects untrusted upstream before attempting network access',async(
   await assert.rejects(callProvider('evil.example','GET',path),/Invalid internal request/);
 });
 
-const gateway=randomUUID(), second=randomUUID(), appEnvironmentId=randomUUID();
+const gateway=randomUUID(), second=randomUUID(), appEnvironmentId=randomUUID(), attemptId=randomUUID();
 const scopedEnv={
+  TEAMCLU_INTERNAL_API_ATTEMPT_ID:attemptId,
   TEAMCLU_INTERNAL_API_VERSION:'2', TEAMCLU_INTERNAL_API_APP_ID:aud,
   TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID:appEnvironmentId,
   TEAMCLU_INTERNAL_API_ISSUER:iss, TEAMCLU_INTERNAL_API_DEPLOY_REVISION:'build',
@@ -53,7 +54,7 @@ const v1Env={TEAMCLU_INTERNAL_API_ISSUER:iss,TEAMCLU_INTERNAL_API_APP_ID:aud,
 
 test('legacy binding rejects scoped claims and partial scoped deployments',()=>{
   assert.equal(guard(req(token({ver:2})),'GET',path).status,401);
-  for(const partial of [{TEAMCLU_INTERNAL_API_VERSION:'2'}, {TEAMCLU_INTERNAL_API_GATEWAYS:'{}'},
+  for(const partial of [{TEAMCLU_INTERNAL_API_ATTEMPT_ID:attemptId},{TEAMCLU_INTERNAL_API_VERSION:'2'}, {TEAMCLU_INTERNAL_API_GATEWAYS:'{}'},
     {TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID:appEnvironmentId}, {TEAMCLU_INTERNAL_API_VERSION:''}])
     assert.throws(()=>createGuard({...v1Env,...partial}));
 });
@@ -70,12 +71,14 @@ test('scoped readiness reports only the selected deployment proof and rejects in
     for(const id of [undefined,second,randomUUID(),gateway]){
       request.headers['x-teamclu-gateway-environment-id']=id;
       assert.deepEqual(guard(request,'GET',path),id===gateway?
-        {status:401,body:{appId:aud,appEnvironmentId,gatewayEnvironmentId:id,revision:'build',nonce,thumbprint}}:{status:401});
+        {status:401,body:{appId:aud,appEnvironmentId,gatewayEnvironmentId:id,attemptId,revision:'build',nonce,thumbprint}}:{status:401});
     }
   }
   for(const changes of [{thumbprint:'wrong'},{keyId:kid},{jwks:{keys:[jwk]}},{jwks:{keys:[...provider.jwks.keys,jwk]}}])
     assert.throws(()=>createGuard(withGateways({[gateway]:{provider:{...provider,...changes}}})));
   assert.throws(()=>createGuard(withGateways({[gateway]:{provider},[second]:{provider}})));
+  for(const invalid of [undefined,'bad',123])
+    assert.throws(()=>createGuard({...withGateways({[gateway]:{provider}}),TEAMCLU_INTERNAL_API_ATTEMPT_ID:invalid}));
   const nextId='v2-'+randomUUID();
   const duplicateKey={...provider,keyId:nextId,jwks:{keys:[{...jwk,kid:nextId}]}};
   assert.throws(()=>createGuard(withGateways({[gateway]:{provider},[second]:{provider:duplicateKey}})));
@@ -105,10 +108,12 @@ test('caller chooses one exact gateway binding and never follows a redirect',asy
     await assert.rejects(callProvider(address,'GET',path,config()),/Invalid/);
   for(const caller of [{...last,targets:[host]},{...last,username:'invalid'},{...last,password:''}])
     await assert.rejects(callProvider(host,'GET',path,config(caller)));
-  for(const partial of [{TEAMCLU_INTERNAL_API_VERSION:'2'},{TEAMCLU_INTERNAL_API_GATEWAYS:''},
+  for(const partial of [{TEAMCLU_INTERNAL_API_ATTEMPT_ID:attemptId},{TEAMCLU_INTERNAL_API_VERSION:'2'},{TEAMCLU_INTERNAL_API_GATEWAYS:''},
     {TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID:appEnvironmentId}])
     await assert.rejects(callProvider('qa-app-api.dev.teamclu.cn','GET',path,{
       TEAMCLU_INTERNAL_API_USERNAME:'example',TEAMCLU_INTERNAL_API_PASSWORD:'example',...partial}));
   await assert.rejects(callProvider(host,'GET',path,{...config(),TEAMCLU_INTERNAL_API_DEPLOY_REVISION:' '}));
+  for(const invalid of [undefined,'bad',123])
+    await assert.rejects(callProvider(host,'GET',path,{...config(),TEAMCLU_INTERNAL_API_ATTEMPT_ID:invalid}));
   assert.deepEqual(received,[[other,'Basic '+Buffer.from(last.username+':example2').toString('base64')]]);
 });

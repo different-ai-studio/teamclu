@@ -27,6 +27,7 @@ test('v2 guard binds the signed identity, deployment and literal route to one ga
   const other = '00000000-0000-4000-8000-000000000007';
   const guard = createGuard({
     TEAMCLU_INTERNAL_API_VERSION: '2',
+    TEAMCLU_INTERNAL_API_ATTEMPT_ID: randomUUID(),
     TEAMCLU_INTERNAL_API_APP_ID: identity.targetAppId,
     TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID: identity.targetAppEnvironmentId,
     TEAMCLU_INTERNAL_API_ISSUER: APP_INTERNAL_JWT_ISSUER,
