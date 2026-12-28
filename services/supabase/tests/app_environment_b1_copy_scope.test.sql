@@ -26,6 +26,46 @@ create function pg_temp.start(e uuid, pin jsonb default null) returns jsonb lang
   (select id from amux.teams where slug='copy-team'),e,'key','Copy','copy',pin)
 $$;
 select throws_ok(format('select pg_temp.start(%L)',:'eb'),'PT404',null,'foreign environment');
+savepoint activation;
+insert into amux.app_forge_repos(app_id,remote_url,auth_kind) values(:'b','https://fixture.invalid/repo-b.git','gitea_deploy_key');
+select amux.app_copy_scope(:'admin',:'b',:'dest',null,'implicit','Before B1','before-b1',null)->'source' implicit_scope \gset
+select amux.app_copy_scope(:'admin',:'b',:'dest',null,'implicit','Before B1','before-b1',:'implicit_scope'::jsonb||
+ jsonb_build_object('sha',repeat('a',40),'tree',repeat('b',40),'schemaRef',null,'repositoryId','17'))#>>'{job,id}' implicit_job \gset
+insert into amux.app_environments(app_id,name,branch) values(:'b','test','feature');
+select results_eq(format('select amux.app_copy_scope(%L,%L,%L,null,''implicit'',''Before B1'',''before-b1'',null)#>>''{job,id}''',
+ :'admin',:'b',:'dest'),array[:'implicit_job'],'same implicit request remains a status read across activation');
+rollback to activation;
+savepoint permissions;
+\set delegate '00000000-0000-0010-0000-000000000202'
+\set delegate_actor '00000000-0000-0010-0000-000000000402'
+insert into amux.app_member_access(app_id,member_id,permission_level) values(:'a',:'delegate_actor','admin');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name) values(gen_random_uuid(),:'dest','member',:'delegate','Delegate') returning id delegate_dest \gset
+insert into amux.members(id,status) values(:'delegate_dest','active');
+select amux.set_app_environment_permission(:'admin',:'a',:'et',:'delegate_actor','read',binding_revision)
+ from amux.app_environments where id=:'et';
+select is(amux.app_copy_scope(:'delegate',:'a',:'dest',:'et','d','D','d',null)#>'{source,variables}',
+ '{}'::jsonb,'read override excludes all variables despite direct app admin');
+select amux.set_app_environment_permission(:'admin',:'a',:'et',:'delegate_actor','write',binding_revision)
+ from amux.app_environments where id=:'et';
+select amux.app_copy_scope(:'delegate',:'a',:'dest',:'et','d','D','d',null)->'source' writable \gset
+select is(:'writable'::jsonb->'variables','{"COLOR":"green"}'::jsonb,'write permits non-secret values');
+select amux.app_copy_scope(:'delegate',:'a',:'dest',:'et','d','D','d',:'writable'::jsonb||
+ jsonb_build_object('sha',repeat('a',40),'tree',repeat('b',40),'schemaRef',null,'repositoryId','17'))#>>'{job,id}' dj \gset
+select amux.set_app_environment_permission(:'admin',:'a',:'et',:'delegate_actor','read',binding_revision)
+ from amux.app_environments where id=:'et';
+select throws_ok(format('select amux.app_copy_checked_source(%L,%L)',:'dj',:'delegate'),'22023','app_copy_source_changed','worker rejects downgraded export');
+select amux.set_app_environment_permission(:'admin',:'a',:'et',:'delegate_actor','none',binding_revision)
+ from amux.app_environments where id=:'et';
+select throws_ok(format('select amux.app_copy_scope(%L,%L,%L,%L,''d'',''D'',''d'',null)',:'delegate',:'a',:'dest',:'et'),
+ 'PT404','app_copy_source_not_found','retry still requires visibility');
+rollback to permissions;
+savepoint stopped;
+insert into amux.app_environment_cutovers(app_id,generation,initial_id,deployment,run_id,phase,
+ source_revision,target_revision,api_revision,result_revision,activity_revision)
+ values(:'a',1,:'ea','dev','fixture','active','s','t','a','r','v');
+update amux.app_environment_cutovers set frozen=true where app_id=:'a';
+select throws_ok(format('select pg_temp.start(%L)',:'et'),'PT409','lifecycle_conflict','effective emergency freeze before provider probe');
+rollback to stopped;
 savepoint orphan;
 insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator)
  values(:'et','schema','123','cn-hangzhou','schema:copy');
@@ -45,6 +85,18 @@ select throws_ok(format('select pg_temp.start(%L,%L)',:'et',:'pin'),'22023','app
 rollback to before_admission;
 select (pg_temp.start(:'et',:'pin')->'job'->>'id') job \gset
 select is(pg_temp.start(:'et')->'job'->>'id',:'job','retry does not reread HEAD');
+savepoint replay;
+update amux.app_environments set frozen=true where id=:'et';
+select results_eq(format('select pg_temp.start(%L)#>>''{job,id}''',:'et'),array[:'job'],'frozen replay');
+rollback to replay;
+update amux.app_environments set branch=null where id=:'et';
+select results_eq(format('select pg_temp.start(%L)#>>''{job,id}''',:'et'),array[:'job'],'unbound replay');
+rollback to replay;
+select amux.environment_operation(:'admin',:'a',:'et','begin',jsonb_build_object('kind','deploy',
+ 'expectedRevision',amux.environment_operation(:'admin',:'a',:'et','read','{}')->>'revision',
+ 'idempotencyKey','one','token','fixture','attemptId',gen_random_uuid(),'revision','abc'));
+select results_eq(format('select pg_temp.start(%L)#>>''{job,id}''',:'et'),array[:'job'],'deploy replay');
+rollback to replay;
 select throws_ok(format('select pg_temp.start(%L)',:'ea'),'23505','app_copy_idempotency_conflict','key includes selection');
 select throws_ok(format('select amux.environment_recycle(%L,%L,%L,''delete'',''{}'')',:'admin',:'a',:'et'),'PT409',null,'in-flight copy blocks recycling');
 insert into amux.app_cron_jobs(app_id,environment_id,name,schedule_expr,path)

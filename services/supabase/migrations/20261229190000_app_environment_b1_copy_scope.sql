@@ -1,5 +1,7 @@
 -- Keep the pin separate from worker checkpoints. Old jobs have no pin.
-alter table amux.app_copy_jobs add column source_pin jsonb;
+-- The original selector (including omission) is request identity, distinct
+-- from the resolved environment. A later B1 activation cannot change it.
+alter table amux.app_copy_jobs add column source_pin jsonb, add column source_selector uuid;
 
 -- A legacy client cannot silently export the initial environment after B1.
 alter function amux.app_copy_enqueue(uuid,uuid,uuid,text,text,text) rename to app_copy_enqueue_legacy;
@@ -26,7 +28,7 @@ $$;
 create function amux.copy_environment_source(p_user uuid,p_app uuid,p_environment uuid)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
 declare a amux.apps; e amux.app_environments; f amux.app_forge_repos; actor uuid;
-  initial_id uuid; vars jsonb; multi boolean;
+  initial_id uuid; vars jsonb; multi boolean; effective_role text;
 begin
   if not amux.app_copy_can_source(p_user,p_app) then
     raise exception 'app_copy_source_not_found' using errcode='PT404';
@@ -44,11 +46,21 @@ begin
   if multi then
     select x.id into actor from amux.actors x join amux.members m on m.id=x.id
       where x.team_id=a.team_id and x.user_id=p_user and m.status='active' for share of x,m;
-    if actor is null or amux.effective_environment_role(actor,p_app,e.id)='none' then
+    effective_role:=amux.effective_environment_role(actor,p_app,e.id);
+    if actor is null or coalesce(effective_role,'none')='none' then
       raise exception 'app_copy_source_not_found' using errcode='PT404';
     end if;
   end if;
-  if e.frozen or exists(select from amux.app_environment_drains where app_id=p_app)
+  -- Match read_environment_snapshot's effective stop, including A1 callers
+  -- without a team actor. Keep the existing shared locks (no lock upgrade).
+  if e.frozen or (select frozen from amux.app_environment_cutovers where app_id=p_app
+      order by generation desc limit 1 for share)
+    or exists(select from amux.app_lifecycle_operations where app_id=p_app and kind='delete' and status<>'succeeded')
+    or amux.environment_gateway_conflict(p_app)
+    or exists(select from amux.app_api_enrollments n where n.app_id=p_app and n.app_environment_id=e.id
+      and (n.state is distinct from 'ready' or not exists(select from amux.app_environment_gateways g
+        where g.app_id=p_app and g.app_environment_id=e.id and g.gateway_environment_id=n.environment_id)))
+    or exists(select from amux.app_environment_drains where app_id=p_app)
     or exists(select from amux.app_environment_operations where environment_id=e.id and finished_at is null) then
     raise exception 'lifecycle_conflict' using errcode='PT409';
   end if;
@@ -63,7 +75,10 @@ begin
   -- Only explicitly non-secret ordinary variables. Never export ciphertext,
   -- runtime projections, endpoints, Cron state, or identity-bearing settings.
   select coalesce(jsonb_object_agg(key,value),'{}') into vars from (
-    select key,value from amux.app_environment_variables where multi and environment_id=e.id and not is_secret
+    -- Same threshold as environment_operation('list'). The worker and
+    -- publication rebuild this filtered scope before comparing the pin.
+    select key,value from amux.app_environment_variables where multi and effective_role in ('write','admin')
+      and environment_id=e.id and not is_secret
     union all select key,value from amux.app_env_vars where not multi and app_id=p_app and not is_secret
   ) v where key ~ '^[A-Za-z_][A-Za-z0-9_]{0,127}$' and not starts_with(key,'TEAMCLU_')
     and key not in ('PORT','NODE_ENV','DATABASE_URL','APP_PUBLIC_URL','API_BASE','SUPABASE_URL','SUPABASE_ANON_KEY');
@@ -76,6 +91,21 @@ begin
       or exists(select from amux.app_environment_bindings where environment_id=e.id and purpose='schema'),
     'infraProfile',a.infra_profile,'gitRemoteUrl',f.remote_url,'gitAuthKind',f.auth_kind);
 end $$;
+
+-- A rebind must stop publication, but an authorized user still needs to
+-- see why the job failed. Never expose a removed or invisible source.
+create function amux.app_copy_status_authorized(p_id uuid,p_user uuid)
+returns boolean language sql security definer set search_path=pg_catalog as $$
+ select exists(select from amux.app_copy_jobs j join amux.apps a on a.id=j.source_app_id
+   join amux.app_environments e on e.app_id=a.id and e.id=(j.source_pin->>'appEnvironmentId')::uuid
+   where j.id=p_id and j.user_id=p_user and a.recycle_batch_id is null and e.lifecycle='active'
+   and amux.app_copy_authorized(p_user,a.id,j.target_team_id)
+   and (a.multi_environment_enabled_at is null or exists(select from amux.actors x
+      where x.team_id=a.team_id and x.user_id=p_user and x.actor_type='member'
+        and amux.effective_environment_role(x.id,a.id,e.id)<>'none')))
+$$;
+revoke all on function amux.app_copy_status_authorized(uuid,uuid) from public,anon,authenticated;
+grant execute on function amux.app_copy_status_authorized(uuid,uuid) to service_role;
 
 -- Null pin probes for an existing reservation before any provider I/O.
 -- Admission repeats all authorization and compares the entire locked scope.
@@ -92,11 +122,15 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(p_user::text||':'||p_key,0));
   select * into j from amux.app_copy_jobs where user_id=p_user and idempotency_key=p_key;
   if found then
-    if (j.source_app_id,j.target_team_id,j.name,j.source_pin->>'appEnvironmentId') is distinct from
-        (p_app,p_team,p_name,coalesce(p_environment::text,case when j.source_pin is not null then amux.initial_app_environment(p_app)::text end)) then
+    if (j.source_app_id,j.target_team_id,j.name,j.source_selector) is distinct from
+        (p_app,p_team,p_name,p_environment) then
       raise exception 'app_copy_idempotency_conflict' using errcode='23505';
     end if;
-    perform amux.copy_environment_source(p_user,p_app,p_environment);
+    -- Replay is a status read. Do not recapture the source or require it
+    -- to be eligible for a new job. Placement above covers legacy jobs.
+    if j.source_pin is not null and not amux.app_copy_status_authorized(j.id,p_user) then
+      raise exception 'app_copy_source_not_found' using errcode='PT404';
+    end if;
     return jsonb_build_object('job',j);
   end if;
   s:=amux.copy_environment_source(p_user,p_app,p_environment);
@@ -115,8 +149,8 @@ begin
     raise exception 'app_copy_name_conflict' using errcode='23505';
   end if;
   insert into amux.app_copy_jobs(user_id,source_app_id,source_type,target_team_id,target_org_id,target_actor_id,
-    name,target_slug,idempotency_key,source_pin)
-   values(p_user,p_app,s->>'sourceType',p_team,placement.org_id,placement.actor_id,p_name,p_slug,p_key,p_pin)
+    name,target_slug,idempotency_key,source_pin,source_selector)
+   values(p_user,p_app,s->>'sourceType',p_team,placement.org_id,placement.actor_id,p_name,p_slug,p_key,p_pin,p_environment)
    returning * into j;
   if j.target_environment_id is null then raise exception 'app_copy_source_changed' using errcode='22023'; end if;
   return jsonb_build_object('job',j);
@@ -248,18 +282,3 @@ begin
   return job;
 end;
 $$;
-
--- A rebind must stop publication, but an authorized user still needs to
--- see why the job failed. Never expose a removed or invisible source.
-create function amux.app_copy_status_authorized(p_id uuid,p_user uuid)
-returns boolean language sql security definer set search_path=pg_catalog as $$
- select exists(select from amux.app_copy_jobs j join amux.apps a on a.id=j.source_app_id
-   join amux.app_environments e on e.app_id=a.id and e.id=(j.source_pin->>'appEnvironmentId')::uuid
-   where j.id=p_id and j.user_id=p_user and a.recycle_batch_id is null and e.lifecycle='active'
-   and amux.app_copy_authorized(p_user,a.id,j.target_team_id)
-   and (a.multi_environment_enabled_at is null or exists(select from amux.actors x
-      where x.team_id=a.team_id and x.user_id=p_user and x.actor_type='member'
-        and amux.effective_environment_role(x.id,a.id,e.id)<>'none')))
-$$;
-revoke all on function amux.app_copy_status_authorized(uuid,uuid) from public,anon,authenticated;
-grant execute on function amux.app_copy_status_authorized(uuid,uuid) to service_role;

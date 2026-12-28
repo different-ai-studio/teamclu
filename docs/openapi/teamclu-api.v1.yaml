@@ -11479,8 +11479,11 @@ paths:
         publication can also fail the job with that code.
         Pilot apps can select appEnvironmentId once in the query or body. Required after multi-environment
         activation (409 app_environment_required). Requires read access to that source.
-        Copies its pinned branch revision and non-secret settings into a single default
-        environment on main. Credentials, files, business rows and access grants are excluded.
+        Copies its pinned branch revision into a single default environment on main.
+        Only environment writers and admins can copy non-secret variables. Read-only
+        sources omit all variables. Credentials, files, business rows and access grants
+        are excluded. An authorized retry returns the original job even if the source
+        is now deploying, frozen or unbound.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
