@@ -52,3 +52,87 @@ wait "$owner"
 wait "$waiter"
 cat "$scratch/waiter.log"
 [[ $(grep -c '^ok ' "$scratch/waiter.log") = 3 ]]
+
+# Admit a B1 preflight first. A delete must observe it after the admission
+# commits and persist its drain barrier while waiting for cancellation.
+user=00000000-0000-0000-00a1-000000000003
+drain=00000000-0000-0000-00a1-000000000007
+db <<SQL
+select amux.cancel_app_deploy_preflight('$app','winner');
+insert into amux.app_environments(app_id,name) values('00000000-0000-0000-00a1-000000000006','initial');
+insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
+ select app_id,id,'active',amux.app_environment_source_revision(app_id) from amux.app_environments where app_id<>'$app';
+update amux.apps set default_environment_id=amux.initial_app_environment(id),default_work_environment_id=amux.initial_app_environment(id);
+update amux.app_environment_creation set enabled=true;
+\i ../manual/app-secret-cutover-functions.psql
+select pg_temp.cutover(true,pg_temp.secret_check_id());
+insert into amux.app_environments(app_id,name) values('$app','test');
+SQL
+other=$(db -c "select id from amux.app_environments where app_id='$app' and name='test'")
+# Two admins read all + required. Changing scope and clearing rules are
+# individually valid but cannot both commit from the same auth snapshot.
+service="amux.environment_service('$user','$app','$other','admin',"
+db >/dev/null <<SQL
+select $service '{"auth_mode":"platform","auth_scope":"all","auth_rules":[{"path":"/private","auth":"required"}],"expected_auth_revision":"0"}');
+SQL
+PGAPPNAME=b1_auth_owner db < "$scratch/owner" > "$scratch/owner.log" &
+owner=$!
+exec 3>"$scratch/owner"
+cat >&3 <<SQL
+begin;
+select $service '{"auth_scope":"paths","expected_auth_revision":"1"}');
+select pg_advisory_xact_lock(16713);
+SQL
+await_condition "select exists(select from pg_locks where locktype='advisory' and objid=16713 and granted)"
+PGAPPNAME=b1_auth_waiter db 3>&- > "$scratch/auth.log" <<SQL &
+begin;
+set local statement_timeout='30s';
+select no_plan();
+select throws_ok(\$\$select $service '{"auth_rules":[],"expected_auth_revision":"1"}')\$\$,
+ 'PT409','auth_revision_conflict','blocked writer detects committed auth change');
+select is($service null)->'projection'->>'auth_scope','paths','winning scope retained');
+select is($service null)->'projection'->'auth_rules'->0->>'auth','required','required rule retained');
+select * from finish();
+rollback;
+SQL
+waiter=$!
+await_condition "select exists(select from pg_stat_activity w join pg_stat_activity o on o.pid=any(pg_blocking_pids(w.pid)) where w.application_name='b1_auth_waiter' and o.application_name='b1_auth_owner')"
+echo 'commit;' >&3
+exec 3>&-
+wait "$owner"
+wait "$waiter"
+cat "$scratch/auth.log"
+[[ $(grep -c '^ok ' "$scratch/auth.log") = 3 ]]
+
+begin_deploy() {
+  echo "select amux.environment_operation('$user','$app','$1','begin',jsonb_build_object('kind','deploy','token','$1','idempotencyKey','same','revision','sha','attemptId',gen_random_uuid(),'expectedRevision',amux.environment_operation('$user','$app','$1','read','{}')->>'revision'))"
+}
+PGAPPNAME=b1_owner db < "$scratch/owner" > "$scratch/owner.log" &
+owner=$!
+exec 3>"$scratch/owner"
+echo "begin; $(begin_deploy "$env"); select pg_advisory_xact_lock(16712);" >&3
+await_condition "select exists(select from pg_locks l join pg_stat_activity s using(pid) where s.application_name='b1_owner' and l.locktype='advisory' and l.objid=16712 and granted)"
+PGAPPNAME=b1_delete db 3>&- -c "select amux.drain_environment_operations('$app','$drain')" > "$scratch/drain.log" &
+waiter=$!
+await_condition "select exists(select from pg_stat_activity w join pg_stat_activity o on o.pid=any(pg_blocking_pids(w.pid)) where w.application_name='b1_delete' and o.application_name='b1_owner')"
+echo 'commit;' >&3
+exec 3>&-
+wait "$owner"
+wait "$waiter"
+[[ $(cat "$scratch/drain.log") == f ]]
+db > "$scratch/b1.log" <<SQL
+select no_plan();
+select throws_ok(\$\$$(begin_deploy "$other")\$\$,'55000','lifecycle_conflict','drain blocks sibling admission');
+select amux.environment_operation('$user','$app','$env','read','{}')->'operation' as fence \gset
+select amux.environment_operation('$user','$app','$env','cancel',:'fence');
+select ok(amux.drain_environment_operations('$app','$drain'),'delete can proceed only after drain');
+select ok(not amux.drain_environment_operations('$app',gen_random_uuid(),true),'different owner cannot release');
+select ok(amux.drain_environment_operations('$app','$drain',true),'owner releases');
+$(begin_deploy "$other");
+select throws_ok(format('select amux.environment_operation(%L,%L,%L,''upload'',%L)','$user','$app','$env',:'fence'),
+ '55000','stale_environment_operation','late callback cannot affect sibling');
+select is((select count(*) from amux.app_environment_operations where environment_id='$other' and finished_at is null),1::bigint,'sibling still owns lock');
+select * from finish();
+SQL
+cat "$scratch/b1.log"
+[[ $(grep -c '^ok ' "$scratch/b1.log") = 6 ]]

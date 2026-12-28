@@ -1,3 +1,5 @@
+import { isBindingRevision } from "./access.js";
+import type { OperationFence } from "./operations.js";
 import { createClient } from "@supabase/supabase-js";
 import { appComputeAccount } from "../app-platform/index.js";
 import { infraEnv } from "../app-platform/infra.js";
@@ -13,21 +15,25 @@ import type { Resource } from "./classify.js";
 
 type Binding = {
   purpose: Resource["kind"] | "function_address"; external_id: string; resource_locator: string; account_id: string;
-  region: string; is_exclusive: boolean; infra_profile: string | null; generation: number; subpath: string; manager: string;
-  evidence: { functionName?: string; version?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
+  region: string; is_exclusive: boolean; infra_profile: string | null; generation: number | string; subpath: string; manager: string;
+  evidence: { readerRevision?: string; functionName?: string; version?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
 };
 type ResourceRow = {
   id: string; slug: string; org_id: string; app_code: string; infra_profile: string | null;
   function_naming_mode: FunctionNamingMode; fc_function_name: string | null; fc_region: string | null; oss_bucket: string | null;
 };
 type Snapshot = {
-  app: ResourceRow; environmentId: string; code: string; generation: number;
+  initial?: boolean; app: ResourceRow; environmentId: string; code: string; generation: number | string;
   currentDeploymentId: string | null; bindings: Binding[];
 };
 type Client = { rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }> };
 
 export type ResourceTarget = {
-  appId: string; orgId: string; environmentId: string; environmentCode: string; generation: number;
+  restoreOperationId?: string;
+  readerRevision?: string;
+  deploymentAttemptId?: string;
+  initial?: boolean;
+  appId: string; orgId: string; environmentId: string; environmentCode: string; generation: number | string;
   currentDeploymentId: string | null; functionNamingMode: FunctionNamingMode;
   infraProfile: string | null; account: string; region: string; functionName: string; functionId: string | null;
   databasePin?: PgReservation;
@@ -50,10 +56,14 @@ export function databaseReservation(names: Pick<PgReservation, "database" | "sch
   return { database, schema, role, reader, profile, account, region, instance, endpoints };
 }
 
+function validGeneration(value: string | number) {
+  return typeof value === "number" ? Number.isSafeInteger(value) && value >= 0 : isBindingRevision(value);
+}
+
 function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.ProcessEnv): ResourceTarget {
   const { app, environmentId, generation, currentDeploymentId, bindings } = s;
   const { id: appId, org_id: orgId, infra_profile: infraProfile, slug, app_code: appCode } = app;
-  check(uuid.test(orgId) && Number.isSafeInteger(generation) && generation >= 0 && Array.isArray(bindings));
+  check(uuid.test(orgId) && validGeneration(generation) && Array.isArray(bindings));
   check(currentDeploymentId === null || uuid.test(currentDeploymentId));
   const code = environmentCode(s.code);
   const functionNamingMode = readFunctionNamingMode(app.function_naming_mode);
@@ -79,7 +89,7 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
   let databasePin: PgReservation | undefined;
   for (const b of bindings) {
     const { purpose, external_id: id, subpath } = b;
-    check(b.infra_profile === infraProfile && Number.isSafeInteger(b.generation) && b.generation >= 0 && b.generation <= generation);
+    check(b.infra_profile === infraProfile && validGeneration(b.generation) && BigInt(b.generation) <= BigInt(generation));
     if (purpose === "cron") continue;
     check(b.account_id === account && b.region === region && id);
     const kind = ["storage", "artifact"].includes(purpose) ? "oss" :
@@ -110,14 +120,17 @@ function resolveSnapshot(s: Snapshot, deploymentId: string | null, env: NodeJS.P
   }
   if (functionId || seen.has("log")) check(seen.has("function_address"));
   check(functionId || !(currentDeploymentId || seen.has("trigger") || seen.has("endpoint")));
-  return { appId, orgId, environmentId, environmentCode: code, generation, currentDeploymentId,
+  const revisions = new Set(bindings.filter(b => b.purpose === "role").map(b => b.evidence?.readerRevision));
+  const [readerRevision] = revisions;
+  check(revisions.size <= 1 && (readerRevision === undefined || uuid.test(readerRevision)));
+  return { appId, orgId, environmentId, ...(readerRevision && { readerRevision }), environmentCode: code, ...(s.initial !== undefined && { initial: s.initial }), generation, currentDeploymentId,
     functionNamingMode, infraProfile, account, region, functionName, functionId, database, schema, role,
     reader, ...(databasePin ? { databasePin } : {}), filePrefix, fileBucket, artifactBucket, artifactPrefix, artifactKey, bindings };
 }
 
 /** Internal use only after app authorization. A legacy/shadow request stays on the old adapters. */
 export async function resourceTarget(target: Target, deploymentId: string | null, db?: Client,
-  env: NodeJS.ProcessEnv = process.env, observed?: Partial<ResourceRow>): Promise<ResourceTarget> {
+  env: NodeJS.ProcessEnv = process.env, observed?: Partial<ResourceRow>, fence?: OperationFence): Promise<ResourceTarget> {
   const { appId, environmentId } = target;
   check(target.mode === "active" && uuid.test(appId) && environmentId && uuid.test(environmentId));
   check(deploymentId === null || uuid.test(deploymentId));
@@ -125,15 +138,41 @@ export async function resourceTarget(target: Target, deploymentId: string | null
     const client = db ?? createClient(env.SUPABASE_URL!, env.SUPABASE_SERVICE_ROLE_KEY!, {
       auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
     }).schema("amux");
-    const { data, error } = await client.rpc("read_app_environment_resources", { p_app: appId, p_environment: environmentId });
+    const { data, error } = fence
+      ? await client.rpc("read_environment_deploy_target", { p_fence: fence })
+      : await client.rpc("read_app_environment_resources", { p_app: appId, p_environment: environmentId });
     const s = data as Snapshot;
-    check(!error && s?.app?.id === appId && s.environmentId === environmentId);
+    if (error) environmentUnavailable();
+    return verifiedResources(target, deploymentId, s, env, observed, fence);
+  } catch {
+    environmentUnavailable();
+  }
+}
+
+/** Validate resources returned alongside an authorized environment projection
+ * without starting another database request. */
+export function verifiedResources(target: Target, deploymentId: string | null, s: Snapshot,
+  env: NodeJS.ProcessEnv, observed?: Partial<ResourceRow>, fence?: OperationFence): ResourceTarget {
+  const { appId, environmentId } = target;
+  check(target.mode === "active" && uuid.test(appId) && environmentId && uuid.test(environmentId));
+  check(deploymentId === null || uuid.test(deploymentId));
+  try {
+    check(s?.app?.id === appId && s.environmentId === environmentId);
+    if (fence) {
+      check(fence.appId === appId && fence.environmentId === environmentId && String(s.generation) === fence.generation);
+      check(typeof s.initial === "boolean" && (s.initial || s.app.function_naming_mode === "environment_code"));
+    }
     if (observed) {
       for (const key of Object.keys(s.app) as (keyof ResourceRow)[]) {
         check(!(key in observed) || (observed[key] ?? null) === s.app[key]);
       }
     }
-    return resolveSnapshot(s, deploymentId, infraEnv(s.app.infra_profile, env));
+    const resources = resolveSnapshot(s, deploymentId, infraEnv(s.app.infra_profile, env));
+    if (fence) {
+      check(fence.attemptId && uuid.test(fence.attemptId));
+      resources.deploymentAttemptId = fence.attemptId;
+    }
+    return resources;
   } catch {
     environmentUnavailable();
   }

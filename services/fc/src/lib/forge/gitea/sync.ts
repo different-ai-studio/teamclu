@@ -135,6 +135,7 @@ export async function syncAppToGitea(deps: GiteaSyncDeps, appId: string): Promis
 
   const desired = new Map<string, { level: GiteaCollaboratorPermission; actor: ActorRow }>();
   const want = (actorId: string, level: AppPermissionLevel) => {
+    if (access.repositoryFrozen) return;
     const actor = actors.get(actorId);
     // A grant to an agent that never got an account names nobody Gitea can
     // know; it starts working the moment the daemon claims one.
@@ -160,7 +161,7 @@ export async function syncAppToGitea(deps: GiteaSyncDeps, appId: string): Promis
   // ── Org visibility: members of any team in the org read through this team ──
   const teamName = giteaTeamName(access.teamId);
   let teamMembers: number | null = null;
-  if (access.teamVisible) {
+  if (access.teamVisible && !access.repositoryFrozen) {
     const teamId = await gitea.ensureReadTeam(owner, teamName);
     const done = pass?.teams.get(teamId);
     teamMembers = done ?? (await syncGiteaTeamMembers(deps, gitea, teamId, access.orgId, access.teamId, ensureUser));

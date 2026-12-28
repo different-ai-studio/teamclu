@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GetFunctionRequest } from "@alicloud/fc20230330";
+import { GetFunctionRequest, ListAliasesRequest, ListFunctionVersionsRequest } from "@alicloud/fc20230330";
 import { GetProjectRequest } from "@alicloud/sls20201230";
 import {
   GetBucketAclCommand,
@@ -46,6 +46,9 @@ export function aliyunInventory(profile: AppsOssProfile, pin: InventoryPin): Inv
   return {
     compute: (source, receipt) => readCloud(source, placement, receipt),
     storage: (source) => readStorage(source, placement),
+    async verifyBucket(bucket, signal) {
+      await bucketReader(placement,bucket,undefined,signal);
+    },
     async versions(bucket, prefix) {
       return listVersions(await bucketReader(placement, bucket), bucket, prefix);
     },
@@ -115,11 +118,11 @@ export async function verifiedBucket(profile: AppsOssProfile, account: string, r
   return bucketReader({ profile, account, region, bucket }, bucket, client);
 }
 
-async function bucketReader(p: Placement, Bucket: string, client = getAppsS3Client(p.profile)) {
+async function bucketReader(p: Placement, Bucket: string, client = getAppsS3Client(p.profile), signal?:AbortSignal) {
   verify(Bucket === p.bucket || p.fileBuckets?.includes(Bucket));
   const [acl, loc] = await Promise.all([
-    client.send(new GetBucketAclCommand({ Bucket })),
-    client.send(new GetBucketLocationCommand({ Bucket })),
+    client.send(new GetBucketAclCommand({ Bucket }), {abortSignal:signal}),
+    client.send(new GetBucketLocationCommand({ Bucket }), {abortSignal:signal}),
   ]);
   verify(acl.Owner?.ID === p.account && String(loc.LocationConstraint).replace(/^oss-/, "") === p.region);
   return client;
@@ -294,7 +297,8 @@ export async function verifyRemoval(
   if (fn !== null) {
     const body = fn.body;
     verify(body?.functionId === r.functionId && body.functionArn === arn && body.functionName === name &&
-      (!body.environmentVariables?.TEAMCLU_APP_ID || body.environmentVariables.TEAMCLU_APP_ID === r.appId));
+      (!body.environmentVariables?.TEAMCLU_APP_ID || body.environmentVariables.TEAMCLU_APP_ID === r.appId) &&
+      (!body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID || body.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID === r.environmentId));
   }
   if (step === "originDomain") {
     const domain = await client.getCustomDomain(target).catch(error => {
@@ -316,9 +320,40 @@ export async function verifyRemoval(
   });
   if (trigger === null) return false;
   const stored = r.bindings.find(binding => binding.purpose === "trigger");
+  if (typeof r.generation === "string") verify(stored?.is_exclusive && stored.external_id);
   const t = trigger.body;
   verify(t?.triggerType === "http" && t.triggerName === "http" && t.triggerId &&
     (!stored || stored.external_id === t.triggerId) && (!t.targetArn || t.targetArn === arn) &&
     (!t.qualifier || t.qualifier === "LATEST"));
   return true;
+}
+
+// An exclusive FC function owns its aliases and published versions. Re-list
+// the first page after each batch, so a partially deleted batch is resumable.
+export async function deleteChildren(
+  client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain" |
+    "listAliases" | "listFunctionVersions" | "deleteAlias" | "deleteFunctionVersion">,
+  r: import("../../app-environments/resources.js").ResourceTarget,
+  step: "aliases" | "versions", signal: AbortSignal, beforeDelete?: () => void,
+) {
+  verify(r.bindings.some(b => b.purpose === "function" && b.is_exclusive && b.external_id === r.functionId));
+  const name = r.functionName;
+  while (await verifyRemoval(client, r, "function", name)) {
+    signal.throwIfAborted();
+    const page = step === "aliases"
+      ? (await client.listAliases(name, new ListAliasesRequest({}))).body
+      : (await client.listFunctionVersions(name, new ListFunctionVersionsRequest({}))).body;
+    const ids = step === "aliases" && page && "aliases" in page ? page.aliases?.map(a => a.aliasName) :
+      step === "versions" && page && "versions" in page ? page.versions?.map(v => v.versionId) : undefined;
+    verify(ids && (ids.length || !page?.nextToken));
+    if (!ids.length) return;
+    for (const id of ids) {
+      verify(id && (step === "aliases" ? /^[A-Za-z0-9_-]+$/.test(id) : /^[0-9]+$/.test(id)));
+      if (!await verifyRemoval(client, r, "function", name)) return;
+      signal.throwIfAborted();
+      beforeDelete?.();
+      if (step === "aliases") await client.deleteAlias(name, id);
+      else await client.deleteFunctionVersion(name, id);
+    }
+  }
 }

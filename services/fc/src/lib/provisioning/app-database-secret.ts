@@ -1,3 +1,4 @@
+import type { OperationFence } from "../app-environments/operations.js";
 import { createHash, randomBytes } from "node:crypto";
 import { uuid } from "../app-environments/inventory.js";
 import { functionBinding, type ResourceTarget } from "../app-environments/resources.js";
@@ -24,11 +25,13 @@ function unavailable(): never {
  * shadow_deployment_id(app, source_ref), where source_ref is the original
  * attempt UUID or an observed legacy instance without an attempt. */
 function receiptAttempt(r: ResourceTarget, deployment: {
-  verified_id: string; source_ref: string; generation: number; idempotency_key: string;
+  verified_id: string; source_ref: string; generation: number | string; idempotency_key: string;
 }, body: any): string | null {
   const { verified_id: id, source_ref: source, generation, idempotency_key: key } = deployment;
-  if (generation > 0 && generation <= r.generation && key === id) return id;
-  if (generation !== 0 || !source || key !== "shadow:" + source) unavailable();
+  if (typeof generation === "number" ? !Number.isSafeInteger(generation) : !/^(0|[1-9][0-9]{0,18})$/.test(generation)) unavailable();
+  const versionNumber = BigInt(generation);
+  if (versionNumber > 0n && versionNumber <= BigInt(r.generation) && key === id) return id;
+  if (versionNumber !== 0n || !source || key !== "shadow:" + source) unavailable();
   const scoped = createHash("sha256").update(Buffer.from(r.appId.replaceAll("-", ""), "hex"))
     .update(source).digest("hex").slice(0, 32);
   if (id.replaceAll("-", "") !== scoped) unavailable();
@@ -78,12 +81,16 @@ async function servingCaller(admin: Admin, r: ResourceTarget, attemptId: string,
  * outage, dangling binding or stray function never counts as a first deploy. */
 export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
   read: (name: string, region: string, profile: string | null) => Promise<any>,
-  { caller, exists }: {
+  { caller, exists, fence }: {
+    fence?: OperationFence;
     caller?: ServingCaller;
     exists?: (name: string, region: string, profile: string | null) => Promise<boolean>;
   } = {}): Promise<BoundRuntime> {
   try {
-    if (await initialEnvironmentId(admin, r.appId) !== r.environmentId) unavailable();
+    if (fence) {
+      if (caller || r.initial === undefined || fence.appId !== r.appId || fence.environmentId !== r.environmentId ||
+          fence.generation !== String(r.generation)) unavailable();
+    } else if (await initialEnvironmentId(admin, r.appId) !== r.environmentId) unavailable();
     const id = r.currentDeploymentId;
     if (!!id !== !!r.functionId) unavailable();
     if (!id) {
@@ -98,8 +105,11 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
     if ((body.state != null && body.state !== "Active") ||
         (body.lastUpdateStatus != null && body.lastUpdateStatus !== "Successful") ||
         !values || typeof values !== "object" || Array.isArray(values) ||
+        (fence && (!r.initial || values.TEAMCLU_APP_ENVIRONMENT_ID !== undefined) &&
+          values.TEAMCLU_APP_ENVIRONMENT_ID !== r.environmentId) ||
         (values.TEAMCLU_APP_ID !== undefined && values.TEAMCLU_APP_ID !== r.appId)) unavailable();
-    const deployment = await admin.from("app_environment_deployments").select("verified_id, source_ref, generation, idempotency_key")
+    const deployment = await admin.from("app_environment_deployments").select(
+      fence ? "verified_id, source_ref, generation::text, idempotency_key" : "verified_id, source_ref, generation, idempotency_key")
       .eq("environment_id", r.environmentId).eq("verified_id", id).maybeSingle();
     if (deployment.error || deployment.data?.verified_id !== id) unavailable();
     // Ordinary A1 commits have a verified environment pointer and function
@@ -109,7 +119,7 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
       .select("function_name,provider_function_id,provider_deploy_marker,artifact_kind,artifact_identity," +
         "app_environment_id,environment_id,caller_id,caller_revision,caller_ciphertext_hash,app_revision,build_revision")
       .eq("app_id", r.appId).eq("attempt_id", attempt).maybeSingle() : { data: null, error: null };
-    if (error || (receipt && (receipt.function_name !== r.functionName ||
+    if (error || (fence && receipt?.caller_id) || (receipt && (receipt.function_name !== r.functionName ||
         receipt.provider_function_id !== r.functionId || receipt.provider_deploy_marker !== values.TEAMCLU_DEPLOY_MARKER))) unavailable();
     // Preflight supplies its own independently scanned Caller and checks
     // both FC values. Finalize must resolve the historic binding itself.
@@ -148,6 +158,7 @@ export async function readBoundRuntime(admin: Admin, r: ResourceTarget,
 }
 
 type Context = {
+  fence?: OperationFence;
   admin: Admin; resources: ResourceTarget; env: NodeJS.ProcessEnv; runtime: BoundRuntime;
   deployedType: string | null; appId: string; orgId: string; slug: string;
   checkFence(): Promise<void>;
@@ -176,7 +187,8 @@ async function inspectPassword(c: Omit<Context, "checkFence">) {
       pin.region !== r.region || pin.profile !== r.infraProfile ||
       pin.database !== database || pin.schema !== schema || pin.role !== role ||
       Boolean(runtime) !== Boolean(r.currentDeploymentId) ||
-      await initialEnvironmentId(admin, appId) !== r.environmentId) unavailable();
+      (c.fence ? c.fence.appId !== appId || c.fence.environmentId !== r.environmentId ||
+        c.fence.generation !== String(r.generation) : await initialEnvironmentId(admin, appId) !== r.environmentId)) unavailable();
   const base = withDatabaseName(adminUrl, database);
   const connection = (password: string) => appConnectionString(base, role, schema, password);
   let live: string | undefined;
@@ -188,8 +200,9 @@ async function inspectPassword(c: Omit<Context, "checkFence">) {
   } else if (runtime && needsDatabase(c.deployedType ?? "data_app")) unavailable();
 
   const scope = { appId, appEnvironmentId: r.environmentId, kind: "database_password" };
-  const saved = await readSecret(admin, scope);
-  if (saved !== null && live !== undefined && saved !== live) unavailable();
+  const saved = await readSecret(admin, scope, undefined, c.fence);
+  // Only a fixed A1 binding may predate durable database passwords.
+  if (live !== undefined && (saved !== null ? saved !== live : r.initial === false)) unavailable();
   return { database, schema, role, adminUrl, base, connection, scope, saved, live };
 }
 
@@ -215,7 +228,7 @@ async function resolvePassword(c: Context) {
     await probeAppLogin(connection(validPassword(password)), r);
     if (saved === null) {
       await c.checkFence();
-      if (await ensureSecret(admin, scope, () => password) !== password) unavailable();
+      if (await ensureSecret(admin, scope, () => password, c.fence) !== password) unavailable();
     }
     return password;
   }
@@ -229,6 +242,16 @@ async function resolvePassword(c: Context) {
         shobj_description(to_regrole(${role}), 'pg_authid') as role_tag`);
     if (state.login === false) {
       if (runtime) unavailable();
+      if (c.fence && existing.role_tag?.startsWith("teamclu-offline:")) {
+        const receipt = await admin.rpc?.("environment_uninstall", { p_action: "restore", p_input: c.fence });
+        if (receipt?.error || !uuid.test(receipt?.data)) unavailable();
+        const password = validPassword(saved ?? await ensureSecret(admin, scope, () => randomBytes(24).toString("base64url"), c.fence));
+        await c.checkFence();
+        if (!existing.present || !existing.role_tag.startsWith("teamclu-offline:" + receipt!.data + ":")) unavailable();
+        // Keep both logins closed while migrations and the FC write run.
+        r.restoreOperationId = receipt!.data;
+        return password;
+      }
       const { data: copy, error } = await admin.from("app_copy_jobs").select("id, resources")
         .eq("target_app_id", appId).eq("target_org_id", r.orgId).eq("target_environment_id", r.environmentId)
         .eq("status", "succeeded").maybeSingle();
@@ -239,7 +262,7 @@ async function resolvePassword(c: Context) {
   }
 
   await c.checkFence();
-  const password = validPassword(saved ?? await ensureSecret(admin, scope, () => randomBytes(24).toString("base64url")));
+  const password = validPassword(saved ?? await ensureSecret(admin, scope, () => randomBytes(24).toString("base64url"), c.fence));
   if (copyTag) {
     // Copy owns this exact pair, created transactionally with NOLOGIN.
     // Consume the bootstrap marker atomically with LOGIN. An operator

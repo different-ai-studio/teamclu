@@ -2382,6 +2382,12 @@
     },
     "access": {
       "tabTitle": "Collaborators",
+      "inherit": "Inherit from application",
+      "none": "No access",
+      "effective": "Effective role",
+      "stale": "The environment or member permissions changed. Refresh before editing.",
+      "unavailable": "Cannot verify environment permissions. Please refresh.",
+      "refresh": "Refresh",
       "tabDescription": "Who on the team can change this app. Nothing to do with signing in to the live site — that is App permissions."
     },
     "auth": {

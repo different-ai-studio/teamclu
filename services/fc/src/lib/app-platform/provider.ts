@@ -77,6 +77,7 @@ export interface ComputeOps {
   waitUntilReady(functionName: string, opts?: { requireReportedState?: boolean }): Promise<FunctionReadiness>;
   setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }>;
   deleteFunction(functionName: string): Promise<void>;
+  readHttpTriggerId?(name: string, signal?: AbortSignal): Promise<string>;
   deleteHttpTrigger(functionName: string): Promise<void>;
   ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }>;
   ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
@@ -98,6 +99,8 @@ export interface ComputeOps {
 }
 
 export interface ComputeDriver {
+  deleteChildren?(resources: import("../app-environments/resources.js").ResourceTarget,
+    step: "aliases" | "versions", signal: AbortSignal, beforeDelete: () => void): Promise<void>;
   verifyRemoval?(resources: import("../app-environments/resources.js").ResourceTarget,
     step: string, target: string): Promise<boolean>;
   /**
@@ -154,6 +157,7 @@ export type InventoryCloudSource = Pick<Source,
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
   storage(source: InventoryCloudSource): Promise<Resource[]>;
+  verifyBucket?(bucket: string, signal: AbortSignal): Promise<void>;
   versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean }[]>;
 }
 

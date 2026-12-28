@@ -59,13 +59,17 @@ export async function getAppSecretSupabase(admin: any, appId: string, kind: stri
   return (await readRuntimeToken(admin, appId, kind)).value;
 }
 
-async function readRuntimeToken(admin: any, appId: string, kind: string) {
+export async function readRuntimeToken(admin: any, appId: string, kind: string, appEnvironmentId?: string) {
   if (!runtimeToken(kind)) throw appSecretsUnavailable("unsupported token");
-  if (!await secretModeEnabled(admin)) return { environmentId: null, value: await readLegacyToken(admin, appId, kind) };
+  if (!await secretModeEnabled(admin)) {
+    if (appEnvironmentId !== undefined) return { environmentId: null, value: null };
+    return { environmentId: null, value: await readLegacyToken(admin, appId, kind) };
+  }
   const mapping = await admin.from("app_environment_migrations").select("initial_environment_id")
     .eq("app_id", appId).eq("phase", "active").maybeSingle();
   if (mapping.error) throw appSecretsUnavailable("binding lookup failed");
-  const environmentId: string | null = mapping.data?.initial_environment_id ?? null;
+  if (!mapping.data?.initial_environment_id) return { environmentId: null, value: null };
+  const environmentId = appEnvironmentId === undefined ? mapping.data.initial_environment_id : appEnvironmentId;
   if (!environmentId) return { environmentId: null, value: null };
   const active = await admin.from("app_environments").select("id")
     .eq("app_id", appId).eq("id", environmentId).eq("lifecycle", "active").maybeSingle();
@@ -76,9 +80,9 @@ async function readRuntimeToken(admin: any, appId: string, kind: string) {
 
 /** app-token routes run on a service-role repository. Never accept a scope
  * from the request. STS must also verify this identity against its storage pin. */
-export async function authenticateRuntimeToken(admin: any, appId: string, kind: string, token: string) {
+export async function authenticateRuntimeToken(admin: any, appId: string, kind: string, token: string, appEnvironmentId?: string) {
   if (!token) return null;
-  const { environmentId, value } = await readRuntimeToken(admin, appId, kind);
+  const { environmentId, value } = await readRuntimeToken(admin, appId, kind, appEnvironmentId);
   return value && constantTimeEquals(value, token) ? { environmentId } : null;
 }
 

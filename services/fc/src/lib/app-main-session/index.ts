@@ -28,7 +28,8 @@ export function makeAppActionsHook(deps: {
 }): AppActionsHook {
   return {
     async post(action) {
-      const { data, error } = await deps.getClient().rpc("post_app_action", {
+      const { data, error } = await deps.getClient().rpc(action.appEnvironmentId ? "scoped_post_app_action" : "post_app_action", {
+        ...(action.appEnvironmentId && { p_environment: action.appEnvironmentId }),
         p_app_id: action.appId,
         p_user_id: action.userId,
         p_user_email: action.userEmail,
@@ -62,8 +63,9 @@ export function makeAppActionsHook(deps: {
       };
     },
 
-    async get(appId, actionId, userId) {
-      const { data, error } = await deps.getClient().rpc("get_app_action_for_visitor", {
+    async get(appId, actionId, userId, environmentId) {
+      const { data, error } = await deps.getClient().rpc(environmentId ? "scoped_get_app_action_for_visitor" : "get_app_action_for_visitor", {
+        ...(environmentId && { p_environment: environmentId }),
         p_app_id: appId,
         p_action_id: actionId,
         p_user_id: userId,
@@ -86,19 +88,19 @@ export function makeAppActionsHook(deps: {
 const ACTION_LOGIN_TTL_MS = 30_000;
 const ACTION_LOGIN_CACHE_MAX = 5_000;
 
-export function makeActionLoginReader(getClient: () => Client): (appId: string) => Promise<boolean> {
+export function makeActionLoginReader(getClient: () => Client): (appId: string, environmentId?: string) => Promise<boolean> {
   const cache = new Map<string, { value: boolean; expiresAt: number }>();
-  return async (appId: string) => {
+  return async (appId: string, environmentId?: string) => {
     const now = Date.now();
-    const hit = cache.get(appId);
+    const hit = environmentId ? undefined : cache.get(appId);
     if (hit && hit.expiresAt > now) return hit.value;
     let value = false;
     try {
-      const { data, error } = await getClient()
+      const query = getClient()
         .from("app_agent_sessions")
         .select("enabled")
-        .eq("app_id", appId)
-        .maybeSingle();
+        .eq("app_id", appId);
+      const { data, error } = await (environmentId ? query.eq("environment_id", environmentId) : query).maybeSingle();
       if (error) throw new Error(error.message);
       value = data?.enabled === true;
     } catch (err) {
@@ -107,6 +109,7 @@ export function makeActionLoginReader(getClient: () => Client): (appId: string) 
         error: String(err),
       });
     }
+    if (environmentId) return value;
     if (cache.size >= ACTION_LOGIN_CACHE_MAX) cache.clear();
     cache.set(appId, { value, expiresAt: now + ACTION_LOGIN_TTL_MS });
     return value;
@@ -114,13 +117,13 @@ export function makeActionLoginReader(getClient: () => Client): (appId: string) 
 }
 
 /** Decorate an app lookup with `actionLogin`. */
-export function withActionLogin<A extends { id: string }, Args extends unknown[]>(
+export function withActionLogin<A extends { id: string; multi?: boolean; environmentId?: string }, Args extends unknown[]>(
   lookup: (...args: Args) => Promise<A | null>,
-  read: (appId: string) => Promise<boolean>,
+  read: (appId: string, environmentId?: string) => Promise<boolean>,
 ): (...args: Args) => Promise<(A & { actionLogin: boolean }) | null> {
   return async (...args: Args) => {
     const app = await lookup(...args);
     if (!app) return null;
-    return { ...app, actionLogin: await read(app.id) };
+    return { ...app, actionLogin: await read(app.id, app.multi ? app.environmentId : undefined) };
   };
 }

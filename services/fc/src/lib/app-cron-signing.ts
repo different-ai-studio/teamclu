@@ -173,10 +173,10 @@ export async function ensureAppCronSigningKey(admin: any, appId: string, env: No
 /** Only compatibility mode permits an unsigned dispatch. Mode lookup itself
  * must succeed before the legacy fallback is reachable. */
 export async function loadAppCronSigningKey(
-  db: any, appId: string, env: NodeJS.ProcessEnv = process.env, entryEnvironmentId?: string | null,
+  db: any, appId: string, env: NodeJS.ProcessEnv = process.env, entryEnvironmentId?: string | null, scoped = false,
 ): Promise<string | null> {
   if (await secretModeEnabled(db)) {
-    const appEnvironmentId = await initialEnvironmentId(db, appId);
+    const appEnvironmentId = scoped && entryEnvironmentId ? entryEnvironmentId : await initialEnvironmentId(db, appId);
     if (entryEnvironmentId !== undefined && appEnvironmentId !== entryEnvironmentId) {
       throw appSecretsUnavailable("cron environment mismatch");
     }
@@ -184,6 +184,7 @@ export async function loadAppCronSigningKey(
     if (!key) throw appSecretsUnavailable("missing signing key");
     return key;
   }
+  if (scoped) throw appSecretsUnavailable("scoped cron requires environment credentials");
   if (!readAppSecretsEncryptionKey(env)) return null;
   try {
     return await readLegacyToken(db, appId, APP_CRON_SIGNING_KEY_KIND, env);

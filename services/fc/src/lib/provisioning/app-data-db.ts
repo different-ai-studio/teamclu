@@ -789,6 +789,9 @@ export function makeAppDataOps(
   adminUrl: string, connect?: ConnectOrgDb, workbench?: AppSqlWorkbenchConfig,
 ): AppDataOps {
   const opts = { adminUrl, connect };
+  function coordinationScope(target: AppDataTarget) {
+    return target.resources ? target.appId + "/" + target.resources.environmentId : target.appId;
+  }
   function workbenchTarget(target: AppDataTarget) {
     const password = workbenchPassword(workbench, target);
     if (!workbench || typeof password !== "string" || !password) throw workbenchUnavailable();
@@ -798,12 +801,12 @@ export function makeAppDataOps(
     readTableDetails: (target, table) => readAppDataTableDetails(target, opts, table),
     async runSql(target, callerUserId, input) {
       const { controlUrl, coordinationKey, password } = workbenchTarget(target);
-      return withAppSqlOperation(controlUrl, coordinationKey, { appId: target.appId, callerUserId, operationId: input.operationId },
+      return withAppSqlOperation(controlUrl, coordinationKey, { appId: coordinationScope(target), callerUserId, operationId: input.operationId },
         signal => executeWorkbenchSql(adminUrl, target, password, input, signal));
     },
     async cancelSql(target, callerUserId, operationId) {
       const { controlUrl, coordinationKey } = workbenchTarget(target);
-      await cancelAppSqlOperation(controlUrl, coordinationKey, { appId: target.appId, callerUserId, operationId });
+      await cancelAppSqlOperation(controlUrl, coordinationKey, { appId: coordinationScope(target), callerUserId, operationId });
     },
     listTables: (target) => listTables(target, opts),
     readRows: (target, input) => readRows(target, opts, input),

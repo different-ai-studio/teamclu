@@ -882,6 +882,9 @@ test("only the machine routes are registered outside the user JWT", async () => 
     ["/v1/internal/app-cron/tick", "cron-tick"],
     // The deployed app fetching its own storage credentials.
     ["/v1/apps/:appId/storage/sts", "app-token"],
+    ["/v1/apps/:appId/environments/:appEnvironmentId/storage/sts", "app-token"],
+    ["/v1/apps/:appId/environments/:appEnvironmentId/server-actions", "app-token"],
+    ["/v1/apps/:appId/environments/:appEnvironmentId/server-actions/:actionId", "app-token"],
     // The deployed app posting and reading its server actions (spec 2026-11-29 §11).
     ["/v1/apps/:appId/server-actions", "app-token"],
     ["/v1/apps/:appId/server-actions/:actionId", "app-token"],
@@ -1219,7 +1222,7 @@ test('POST undeploy accepts an operation but never claims completion for 202',as
 
 test('authenticated heartbeat runs persistent cleanup with raw service client and no repository',async()=>{
  const {router,routes}=makeRouter();const tables:string[]=[];
- const client:any={rpc:async(name:string)=>{assert.equal(name,'report_expired_app_undeploy_calls');return {data:null,error:null}},from:(table:string)=>{tables.push(table);const q:any={then:(resolve:any)=>resolve({data:[],error:null})};for(const key of ['select','eq','in','order','limit','not','lte','delete','lt'])q[key]=()=>q;return q;}};
+ const client:any={rpc:async(name:string)=>{if(name==='due_environment_cron'){tables.push(name);return {data:[],error:null}}assert.equal(name,'report_expired_app_undeploy_calls');return {data:null,error:null}},from:(table:string)=>{tables.push(table);const q:any={then:(resolve:any)=>resolve({data:[],error:null})};for(const key of ['select','eq','in','order','limit','not','lte','delete','lt'])q[key]=()=>q;return q;}};
  const deployKeys = { scanned: 1, revoked: 1, failed: 0 };
  registerApps(router,{
    createServiceRoleClient:()=>client,
@@ -1228,7 +1231,7 @@ test('authenticated heartbeat runs persistent cleanup with raw service client an
  });
  const tick=findRoute(routes,'POST','/v1/internal/app-cron/tick');assert.equal(tick[3].auth,'cron-tick');
  const result=await tick[2]({repository:undefined});
- assert.equal(result.body.cleanup.processed,0);assert.ok(tables.includes('app_lifecycle_operations'));assert.ok(tables.includes('app_cron_jobs'));
+ assert.equal(result.body.cleanup.processed,0);assert.ok(tables.includes('app_lifecycle_operations'));assert.ok(tables.includes('due_environment_cron'));
  assert.deepEqual(result.body.deployKeys, deployKeys);
 });
 

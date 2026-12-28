@@ -48,6 +48,12 @@ export function schemaSnapshotDigest(snapshot: SchemaSnapshot): string {
   ])).digest("hex");
 }
 
+export function assertSourceSchema(snapshot: SchemaSnapshot | null, expected: string | null): void {
+  if ((snapshot ? schemaSnapshotDigest(snapshot) : null) !== expected) {
+    throw new ApiError(409, "app_copy_schema_changed", "Source schema or migration baseline changed after acceptance.");
+  }
+}
+
 async function usingConnection<T>(url: string, signal: AbortSignal | undefined, fn: (db: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
   const deadline = AbortSignal.timeout(TIMEOUT_MS);
   signal = signal ? AbortSignal.any([signal, deadline]) : deadline;

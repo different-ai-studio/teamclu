@@ -1,3 +1,4 @@
+import type { OperationFence } from "../app-environments/operations.js";
 import type { readStageOneDeploymentEnrollment } from "../app-api/deploy-receipt.js";
 import { randomBytes } from "node:crypto";
 import { APP_CRON_SIGNING_KEY_ENV, APP_CRON_SIGNING_KEY_KIND } from "../app-cron-signing.js";
@@ -9,6 +10,7 @@ import { ensureSecret, initialEnvironmentId, readSecret, secretModeEnabled } fro
 
 type Enrollment = Awaited<ReturnType<typeof readStageOneDeploymentEnrollment>>;
 type Context = {
+  fence?: OperationFence;
   admin: Parameters<typeof readSecret>[0];
   appId: string;
   appEnvironmentId: string;
@@ -37,7 +39,9 @@ export async function resolveRuntimeSecrets(ctx: Context) {
   const values: Record<string, string> = {};
   async function checkTarget() {
     await ctx.checkFence();
-    if (!await secretModeEnabled(admin) || await initialEnvironmentId(admin, appId) !== appEnvironmentId) unavailable();
+    if (ctx.fence) {
+      if (ctx.caller || ctx.fence.appId !== appId || ctx.fence.environmentId !== appEnvironmentId) unavailable();
+    } else if (!await secretModeEnabled(admin) || await initialEnvironmentId(admin, appId) !== appEnvironmentId) unavailable();
   }
   await checkTarget();
   // Validate all serving identities before allocating even one new credential.
@@ -45,14 +49,14 @@ export async function resolveRuntimeSecrets(ctx: Context) {
     const serving = runtime?.[name];
     if (!enabled && serving === undefined) continue;
     if (!enabled) unavailable();
-    const stored = await readSecret(admin, { appId, appEnvironmentId, kind });
+    const stored = await readSecret(admin, { appId, appEnvironmentId, kind }, undefined, ctx.fence);
     if (stored === "" || (serving !== undefined && (!stored || !constantTimeEquals(stored, serving)))) unavailable();
     if (stored !== null) values[name] = stored;
   }
   for (const [name, kind, enabled] of capabilities) {
     if (!enabled || values[name]) continue;
     await ctx.checkFence();
-    const value = await ensureSecret(admin, { appId, appEnvironmentId, kind }, () => randomBytes(32).toString("base64url"));
+    const value = await ensureSecret(admin, { appId, appEnvironmentId, kind }, () => randomBytes(32).toString("base64url"), ctx.fence);
     if (!value) unavailable();
     values[name] = value;
   }
@@ -60,13 +64,14 @@ export async function resolveRuntimeSecrets(ctx: Context) {
   // and reject any override in the fully composed environment.
   async function verify(env: Record<string, string>) {
     await checkTarget();
+    if (ctx.fence && env.TEAMCLU_APP_ENVIRONMENT_ID !== appEnvironmentId) unavailable();
     for (const [name, kind, enabled] of capabilities) {
       if (env[name] !== values[name]) unavailable();
-      if (enabled && !constantTimeEquals(values[name], await readSecret(admin, { appId, appEnvironmentId, kind }) ?? "")) unavailable();
+      if (enabled && !constantTimeEquals(values[name], await readSecret(admin, { appId, appEnvironmentId, kind }, undefined, ctx.fence) ?? "")) unavailable();
     }
     if (ctx.database) {
       const { database, schema, role, password, env: profile } = ctx.database;
-      const saved = await readSecret(admin, { appId, appEnvironmentId, kind: "database_password" });
+      const saved = await readSecret(admin, { appId, appEnvironmentId, kind: "database_password" }, undefined, ctx.fence);
       const adminUrl = readAppsAdminUrl(profile);
       if (!adminUrl || !saved || !constantTimeEquals(password, saved)) unavailable();
       const connection = appConnectionString(withDatabaseName(adminUrl, database), role, schema, saved);

@@ -42,6 +42,10 @@ function fixture(mode: string) {
   ];
   let pins = 0;
   client.rpc = async (name, args) => {
+    if (name === "runtime_entry") {
+      assert.equal(args.p_environment, null);
+      return {data:{id:appId, initial_environment_id:environmentId, app_environment_id:environmentId, session_version:"0", multi:false}};
+    }
     if (name === "read_app_environment_resources") {
       assert.equal(args.p_environment, environmentId);
       return { data: { app, code, environmentId, generation: 2, bindings, currentDeploymentId: null }, error: null };

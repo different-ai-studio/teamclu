@@ -202,8 +202,22 @@ export async function provisionAppPostgres(
   params: ProvisionAppPostgresParams,
   connect: (url: string) => ReturnType<typeof postgres> = connectForProvisioning,
 ): Promise<AppConnection> {
-  checkedPgNames(params);
+  const names = checkedPgNames(params);
   checkPgAdmin(params, adminUrl);
+  const restore = params.resources?.restoreOperationId;
+  if (restore) {
+    // Suspended redeploys use only the independent migrator role. Never
+    // recreate an absent role, repair grants or test LOGIN before FC ACK.
+    const { database, schema, role } = names;
+    const url = withDatabaseName(adminUrl, database);
+    const db = connect(url);
+    try {
+      const [row] = await db`select shobj_description(oid,'pg_authid') as tag from pg_catalog.pg_roles
+        where rolname=${role} and not rolcanlogin and to_regnamespace(${schema}) is not null`;
+      if (!row?.tag?.startsWith("teamclu-offline:" + restore + ":")) throw new Error("Unverified suspended role");
+      return { ...names, connectionString: appConnectionString(url, role, schema, params.password) };
+    } finally { await db.end({ timeout: 1 }); }
+  }
   const database = await ensureOrgDatabaseExists(adminUrl, params.orgId, connect);
   const orgDbUrl = withDatabaseName(adminUrl, database);
   const sql = connect(orgDbUrl);

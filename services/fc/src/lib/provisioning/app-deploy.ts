@@ -1,3 +1,5 @@
+import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
+import { parseEnvKey } from "../app-env.js";
 import { checkedPgNames, pgEndpoints } from "./pg-name.js";
 import { checkedLogDestination } from "./app-logs.js";
 import type { ResourceTarget } from "../app-environments/resources.js";
@@ -300,6 +302,7 @@ export interface StartDeployDeps {
   mintImagePush?: (
     appId: string,
     gitCommitSha: string | null | undefined,
+    tag?: string,
   ) => Promise<ImagePushHandle>;
   /** Why `mintImagePush` is absent, for the error a container app gets. */
   imagePushUnavailable?: string;
@@ -376,6 +379,14 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
           : "container deploys are not configured on this deployment",
       );
     }
+    const r = input.resources;
+    if (r?.deploymentAttemptId || r?.initial === false) {
+      if (!r.deploymentAttemptId) throw new ApiError(409, "image_binding_conflict", "Missing deployment attempt");
+      const tag = environmentImageTag(r.environmentId, r.deploymentAttemptId);
+      const image = await deps.mintImagePush(input.appId, input.gitCommitSha, tag);
+      if (!image.reference.endsWith(":" + tag)) throw new ApiError(409, "image_binding_conflict", "Incorrect deployment tag");
+      return { ...base, image };
+    }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
   const ossObjectName = input.resources ? input.resources.artifactKey : appOssObjectName(input.appId, input.archiveAttemptId);
@@ -417,6 +428,8 @@ export interface FinalizeDeps {
    * either: `startDeploy` refuses one before a build ever runs.
    */
   ownsImage?: (appId: string, image: string) => boolean;
+  /** B1 only. Confirm that this attempt pushed the specified immutable manifest. */
+  verifyImagePush?: (appId: string, image: string, tag: string) => Promise<boolean>;
   /**
    * Whether the app function joins the private network the apps database is
    * on (`ComputeDriver.joinsPrivateNetwork`). Checked only when APPS_DB_APP_URL
@@ -445,6 +458,7 @@ export interface FinalizeDeps {
      */
     waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
     ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
+    readHttpTriggerId?: (name: string, signal?: AbortSignal) => Promise<string>;
     ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
     ensureCustomDomain?: (functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
@@ -504,6 +518,7 @@ export interface FinalizeInput {
    */
   cronSigningEnv?: Record<string, string>;
   /** Server-side fence and credential recheck after migrations, before dispatch. */
+  deploymentEnvironmentId?: string;
   verifyRuntimeSecrets?: (env: Record<string, string>) => Promise<void>;
   /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
@@ -560,12 +575,19 @@ export function unknownDeploymentOutcome() {
 }
 
 export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
-  fcEndpoint: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+  fcEndpoint: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
 }> {
   if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
   let dispatched = false;
   try {
     const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    if (input.deploymentEnvironmentId) {
+      const triggerId = await deps.fcOps.readHttpTriggerId?.(input.fcFunctionName, input.verificationSignal);
+      const old = input.resources?.bindings.find(b => b.purpose === "trigger");
+      if (!triggerId || !/^[A-Za-z0-9_-]{1,128}$/.test(triggerId) || (old && old.external_id !== triggerId))
+        throw unknownDeploymentOutcome();
+      return { ...result, triggerId, providerOutcome: "confirmed" };
+    }
     return { ...result, providerOutcome: "confirmed" };
   } catch (error) {
     if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {
@@ -586,6 +608,13 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
 async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
   const { verificationSignal } = input;
   verificationSignal?.throwIfAborted();
+  if (input.deploymentEnvironmentId !== undefined || input.resources?.deploymentAttemptId || input.resources?.initial === false) {
+    if (!input.deploymentEnvironmentId || input.resources?.environmentId !== input.deploymentEnvironmentId ||
+        input.resources.functionName !== input.fcFunctionName || !input.verifyRuntimeSecrets || input.stageOneEnv) {
+      throw new ApiError(409, "app_runtime_identity_unverified", "Invalid deployment target");
+    }
+    for (const key of Object.keys(input.userEnv ?? {})) parseEnvKey(key);
+  }
   const log = input.resources?.bindings.find(b => b.purpose === "log")?.external_id;
   if (log) checkedLogDestination(log, deps.logDestination?.());
   // First, before anything is provisioned. `parseDeployedImage` has already
@@ -608,11 +637,22 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     );
   }
 
+  const scopedContainer = input.deploymentEnvironmentId && input.declaration && isContainerKind(input.declaration.build.kind);
+  const digest = scopedContainer && input.image ? immutableImageDigest(input.image) : undefined;
+  if (scopedContainer) {
+    const attempt = input.resources?.deploymentAttemptId;
+    if (!input.image || !digest || !attempt || !input.requireConfirmedDeployment || !deps.ownsImage ||
+        !await deps.verifyImagePush?.(input.appId, input.image, environmentImageTag(input.deploymentEnvironmentId!, attempt))) {
+      throw new ApiError(409, "image_binding_conflict", "Cannot verify the immutable image for this deployment attempt");
+    }
+  }
+
   if (input.stageOneEnv && input.image && !/@sha256:[a-f0-9]{64}$/i.test(input.image)) {
     throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
   const target = { appId: input.appId, slug: input.slug,
+    ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
     ...(input.environmentCode !== undefined ? { environmentCode: input.environmentCode } : {}),
     ...(input.functionNamingMode !== undefined ? { functionNamingMode: input.functionNamingMode } : {}),
@@ -663,7 +703,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     const databaseTarget = { orgId, appId: input.appId, slug: input.slug,
       ...(input.resources ? { resources: input.resources } : {}) };
     checkedPgNames(databaseTarget);
-    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
+    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), databaseTarget);
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
     // The compatibility path still rotates only after migrations.
@@ -706,6 +746,10 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
   if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
 
+  if (input.deploymentEnvironmentId) {
+    platform.TEAMCLU_APP_ID = input.appId;
+    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
+  }
   if (input.userEnv) {
     for (const [k, v] of Object.entries(input.userEnv)) {
       if (k in env || k in platform) continue; // platform wins, silently and always
@@ -728,7 +772,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
 
   // Ordinary A1 ZIPs need the same acknowledged archive and paired readbacks
   // as enrolled apps. FC may omit both status fields for an archive write.
-  const verifyDeployment = !!input.stageOneEnv || (
+  const verifyDeployment = !!scopedContainer || !!input.stageOneEnv || (
     !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
   );
   if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
@@ -754,6 +798,8 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
+      if (scopedContainer && (readyEvidence.artifactKind !== "image-sha256" ||
+          readyEvidence.artifactIdentity !== digest)) throw new Error("Container digest mismatch");
     } else {
       await waitForFunction(deps, input.fcFunctionName, input.requireConfirmedDeployment);
     }
@@ -834,8 +880,14 @@ export function readAppsCloudApiUrl(env: NodeJS.ProcessEnv = process.env): strin
   return (env.APPS_CLOUD_API_URL ?? "").trim().replace(/\/+$/, "");
 }
 
+function runtimeBase(input: {cloudApiUrl:string; appId:string; appEnvironmentId?:string}) {
+  const base = input.cloudApiUrl + "/v1/apps/" + input.appId;
+  return input.appEnvironmentId ? base + "/environments/" + input.appEnvironmentId : base;
+}
+
 /** The env an app needs to fetch and use its own STS credentials. */
 export function buildAppStorageEnv(input: {
+  appEnvironmentId?: string;
   appId: string;
   token: string;
   bucket: string;
@@ -847,7 +899,7 @@ export function buildAppStorageEnv(input: {
   return {
     TEAMCLU_APP_ID: input.appId,
     TEAMCLU_STORAGE_TOKEN: input.token,
-    TEAMCLU_STORAGE_STS_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/storage/sts`,
+    TEAMCLU_STORAGE_STS_URL: `${runtimeBase(input)}/storage/sts`,
     TEAMCLU_STORAGE_BUCKET: input.bucket,
     TEAMCLU_STORAGE_PREFIX: input.prefix,
     TEAMCLU_STORAGE_REGION: input.region,
@@ -862,6 +914,7 @@ export function buildAppStorageEnv(input: {
  * turning it on needs no redeploy.
  */
 export function buildAppActionEnv(input: {
+  appEnvironmentId?: string;
   appId: string;
   token: string;
   cloudApiUrl: string;
@@ -869,7 +922,7 @@ export function buildAppActionEnv(input: {
   return {
     TEAMCLU_APP_ID: input.appId,
     TEAMCLU_ACTION_TOKEN: input.token,
-    TEAMCLU_ACTION_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/server-actions`,
+    TEAMCLU_ACTION_URL: `${runtimeBase(input)}/server-actions`,
   };
 }
 

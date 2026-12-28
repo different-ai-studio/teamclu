@@ -17,10 +17,11 @@ export function environmentUnavailable(): never {
   throw new ApiError(503, "app_environment_unavailable", "Cannot verify the app environment");
 }
 
-/** After the ordinary app permission gate. A1 can serve only the initial identity. */
+/** After the ordinary app permission gate. Only active multi-environment apps may select a secondary identity. */
 export function resolveTarget(input: TargetInput): Target {
   const { appId, requestedId, initialId, enabledAt, phase, operation, authorizedIds } = input;
-  if (requestedId !== null && (!authorizedIds.has(requestedId) || requestedId !== initialId)) {
+  if (requestedId !== null && (!authorizedIds.has(requestedId) ||
+      (requestedId !== initialId && (phase !== "active" || enabledAt === null)))) {
     throw new ApiError(404, "not_found", "app environment not found");
   }
   if (requestedId === null && enabledAt !== null && operation !== "summary") {
@@ -34,6 +35,7 @@ export function resolveTarget(input: TargetInput): Target {
   if (operation === "summary" && requestedId === null) {
     return { appId, environmentId: null, mode: "active" };
   }
-  if (!authorizedIds.has(initialId)) throw new ApiError(404, "not_found", "app environment not found");
-  return { appId, environmentId: initialId, mode: "active" };
+  const environmentId = requestedId ?? initialId;
+  if (!authorizedIds.has(environmentId)) throw new ApiError(404, "not_found", "app environment not found");
+  return { appId, environmentId, mode: "active" };
 }

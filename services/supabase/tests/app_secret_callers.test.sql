@@ -1,5 +1,6 @@
 begin;
 select no_plan();
+\i ../manual/app-secret-cutover-functions.psql
 \i fixtures/app_api_1b.sql
 insert into amux.app_api_signing_keys(environment_id,team_id,app_id,key_id,public_key_pem) values
  (:'env',:'team',:'b',:'b'||'-v1',E'-----BEGIN PUBLIC KEY-----\nU1BLSQ==\n-----END PUBLIC KEY-----');
@@ -11,6 +12,11 @@ select ok(pg_temp.confirm(:'attempt'),'verified imported provider is ready');
 select amux.app_api_registry_put_route(:'admin',:'env',:'b',gen_random_uuid(),0,
  jsonb_build_object('method','GET','path','/internal/api/v1/items','callerAppIds',jsonb_build_array(:'a'),'enabled',true),
  'grant',null,:'teams')->>'state';
+create temp table pub as select * from amux.app_api_stage_one_publisher_direct_claim(:'env',60);
+select ok((select amux.app_api_stage_one_publisher_snapshot(environment_id,id,generation,lease_token) is not null from pub),'snapshot');
+select ok((select amux.app_api_stage_one_publisher_prepare(environment_id,id,generation,lease_token,repeat('e',64)) from pub),'prepare');
+select ok((select amux.app_api_stage_one_publisher_direct_finish(environment_id,id,generation,lease_token,true,repeat('e',64),null,
+ jsonb_build_array(jsonb_build_object('method','GET','path','/internal/api/v1/items','targetAppId',:'b','callerAppIds',jsonb_build_array(:'a')))) from pub),'ACK');
 create temp table original as
  select sha256(convert_to(amux.app_api_stage_one_publisher_source(:'env',2147483647)::text,'UTF8')) fingerprint,
   id,secret_id,username,credential_revision from amux.app_api_callers where app_id=:'a';
@@ -20,12 +26,13 @@ select ok((select (amux.app_api_stage_one_publisher_source(:'env',2147483647)#>'
  'ciphertext',s.ciphertext,'attemptId',c.deployed_attempt_id)
  from amux.app_api_callers c join amux.app_secrets s on s.id=c.secret_id where c.app_id=:'a'),
  'V1 has exactly the historical wire fields');
+update amux.app_environment_creation set enabled=true;
+insert into amux.app_environments(app_id,name) values(:'a','initial') returning id ea \gset
 insert into amux.app_environments(app_id,name) values(:'b','initial') returning id eb \gset
 insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
- values(:'b',:'eb','shadow','fixture');
-insert into amux.app_environments(app_id,name) values(:'a','initial') returning id ea \gset
-insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
- values(:'a',:'ea','shadow','fixture');
+ select app_id,id,'active',amux.app_environment_source_revision(app_id) from amux.app_environments;
+update amux.apps set default_environment_id=amux.initial_app_environment(id),default_work_environment_id=amux.initial_app_environment(id);
+select amux.stage_api_environment_edges(array[:'a'::uuid,:'b']);
 select amux.backfill_app_secret_bindings();
 select ok((select fingerprint=sha256(convert_to(amux.app_api_stage_one_publisher_source(:'env',2147483647)::text,'UTF8'))
   from original) and jsonb_array_length(amux.app_api_stage_one_publisher_source(:'env',2147483647)->'callers')=1,
@@ -34,9 +41,12 @@ select ok(has_function_privilege('service_role','amux.app_api_ensure_caller_v2(u
  and not has_function_privilege('authenticated','amux.app_api_ensure_caller_v2(uuid,uuid,uuid,text,uuid,text)','execute')
  and not has_function_privilege('anon','amux.app_api_ensure_caller_v2(uuid,uuid,uuid,text,uuid,text)','execute'),
  'V2 issuance is service-only');
--- Emulate the separate manual gate within this rolled back fixture only.
-alter table amux.app_secrets disable trigger bind_legacy_app_secret;
-update amux.app_secret_mode set enabled=true;
+-- Exercise the real cutover and its B1 hooks in this rollback-only fixture.
+select deployed_attempt_id live_attempt from amux.app_api_callers where app_id=:'a' \gset
+insert into amux.app_environment_deployments(id,environment_id,source_ref,idempotency_key,status,verified_at)
+ values(amux.shadow_deployment_id(:'a',:'live_attempt'),:'ea',:'live_attempt','shadow:'||:'live_attempt','succeeded',now());
+update amux.app_environments set current_deployment_id=amux.shadow_deployment_id(:'a',:'live_attempt') where id=:'ea';
+select is(pg_temp.cutover(true,pg_temp.secret_check_id()),'enabled','A2 installs scoped caller guards');
 insert into amux.app_api_environments(id,name) values(gen_random_uuid(),'second') returning id gateway \gset
 select throws_ok(format('select amux.app_api_ensure_caller(%L,%L,''k'',null)',:'env',:'a'),
  '23514','legacy_caller_disabled','legacy RPC fenced');
@@ -79,20 +89,28 @@ select throws_ok(format('select amux.app_api_bound_secret(jsonb_populate_record(
  from amux.app_api_callers c where id=%L',:'reused'),
  '23514','caller_secret_mismatch','missing ID after gate cannot fall back to kind');
 -- Finalize the second gateway using the actual enrollment and persisted hash.
-insert into receipt_test_attempts
- select 'v2',pg_temp.stage_start(:'a',x.id,'v2-token'),x.id,'v2-token'
- from (select gen_random_uuid() id) x;
+select gen_random_uuid() v2_attempt \gset
+select amux.reserve_environment_deploy(:'a',:'ea',null,'v2-token',:'v2_attempt','live',:'admin') v2_op \gset
+select amux.begin_app_lifecycle(:'a','deploy','v2-token')->>'id' started \gset
+update amux.app_lifecycle_operations set snapshot=snapshot||jsonb_build_object('archiveAttemptId',:'v2_attempt') where id=:'v2_op';
+update amux.apps set fc_status='awaiting_build',fc_region='cn-hangzhou' where id=:'a';
+select amux.reserve_environment_function(:'v2_op',1,'123','cn-hangzhou','receipt-a',null);
+update amux.apps set fc_status='deploying' where id=:'a';
+insert into receipt_test_attempts values('v2',:'v2_op',:'v2_attempt','v2-token');
 create function pg_temp.finish_v2(gateway uuid,app uuid,actor uuid,patch jsonb) returns jsonb
 language sql as $$
- select amux.app_api_stage_one_finalize_deploy(gateway,app,actor,t.operation,t.token,'receipt-a',t.attempt,
-  'sha256:'||repeat('c',64),
-  jsonb_build_object('id',c.id,'revision',c.credential_revision,'secretId',s.id,
+ select amux.finalize_environment_deploy(t.operation,1,jsonb_build_object(
+  'token',t.token,'attempt',t.attempt,'status','succeeded','requestHash',repeat('c',64),'revision','sha256:'||repeat('c',64),
+  'functionBinding',jsonb_build_object('name','receipt-a','id','provider-a','account','123','region','cn-hangzhou'),
+  'gateway',jsonb_build_object('p_environment_id',gateway,'p_user_id',actor,'p_function_name','receipt-a',
+   'p_build_revision','sha256:'||repeat('c',64),
+   'p_caller',jsonb_build_object('id',c.id,'revision',c.credential_revision,'secretId',s.id,
     'appEnvironmentId',s.app_environment_id,'encryptionVersion',s.encryption_version,
-    'ciphertextHash',encode(sha256(convert_to(s.ciphertext,'UTF8')),'hex'))||patch,null,
-  jsonb_build_object('functionId','provider-a','deployMarker',md5(t.label),
-    'artifactKind','fc-zip-checksum','artifactIdentity','1234567890'),
-  jsonb_build_object('fc_endpoint','https://fixture.invalid','runtime','node','uses_app_code_domain',false,'start_spec','{}'::jsonb,
-    'env_deployed_at',now(),'deployed_revision','sha256:'||repeat('c',64),'deployed_auth_mode','none','deployed_type','static_web'))
+    'ciphertextHash',encode(sha256(convert_to(s.ciphertext,'UTF8')),'hex'))||patch,
+   'p_evidence',jsonb_build_object('functionId','provider-a','deployMarker',md5(t.label),
+    'artifactKind','fc-zip-checksum','artifactIdentity','1234567890')),
+  'deployment',jsonb_build_object('fc_status','live','fc_endpoint','https://fixture.invalid','runtime','node','uses_app_code_domain',false,'start_spec','{}'::jsonb,
+    'env_deployed_at',now(),'deployed_revision','sha256:'||repeat('c',64),'deployed_auth_mode','none','deployed_type','static_web')))
  from receipt_test_attempts t cross join amux.app_api_callers c join amux.app_secrets s on s.id=c.secret_id
  where t.label='v2' and c.app_id=app and c.environment_id=gateway
 $$;

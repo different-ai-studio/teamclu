@@ -10354,6 +10354,15 @@ paths:
       operationId: deleteApp
       summary: Delete an app (admin required)
       description: |
+        Use the app path alone. Query parameters and body selectors return 400.
+        For sticky multi-environment pilots, this recycles all
+        remaining active environments together for 720 hours, preserves earlier
+        batches and freezes repository access. Retry DELETE for a refreshed receipt.
+        If SSH key revocation cannot be confirmed, 503 git_freeze_pending means
+        the platform freeze has committed. Restore and cleanup wait for verification.
+        Retry DELETE or let the heartbeat complete verification.
+        The following behavior applies to legacy single-environment apps.
+
         Requires `admin` permission (the creator is treated as admin). A deployed app
         must be manually uninstalled successfully first; otherwise returns 409
         `app_uninstall_required`. Never-deployed apps can be deleted directly.
@@ -10365,18 +10374,20 @@ paths:
         with the archived repo URL.
       tags: [Apps]
       parameters:
-        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":
-          description: App deleted.
+          description: App deleted or pilot batch recycled.
           content:
             application/json:
               schema:
-                type: object
-                required: [ok]
-                properties:
-                  ok: { type: boolean, enum: [true] }
+                oneOf:
+                  - $ref: "#/components/schemas/AppRecycleReceipt"
+                  - type: object
+                    required: [ok]
+                    properties:
+                      ok: { type: boolean, enum: [true] }
+        "400": { description: Invalid target. }
         "403":
           $ref: "#/components/responses/Error"
           description: >-
@@ -11466,9 +11477,17 @@ paths:
         request returns the same copy job. Reusing it for different input returns 409.
         An existing destination slug returns 409 app_copy_name_conflict. A racing
         publication can also fail the job with that code.
+        Pilot apps can select appEnvironmentId once in the query or body. Required after multi-environment
+        activation (409 app_environment_required). Requires read access to that source.
+        Copies its pinned branch revision into a single default environment on main.
+        Only environment writers and admins can copy non-secret variables. Read-only
+        sources omit all variables. Credentials, files, business rows and access grants
+        are excluded. An authorized retry returns the original job even if the source
+        is now deploying, frozen or unbound.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - in: header
           name: Idempotency-Key
           required: true
@@ -11481,6 +11500,7 @@ paths:
               type: object
               required: [targetTeamId, name, sharedContentConfirmed]
               properties:
+                appEnvironmentId: { type: string, format: uuid }
                 targetTeamId: { type: string, format: uuid }
                 name: { type: string, minLength: 1, maxLength: 120 }
                 sharedContentConfirmed: { type: boolean, const: true }
@@ -11522,7 +11542,8 @@ paths:
       operationId: undeployApp
       summary: Uninstall deployment while retaining the app and its data
       description: >-
-        App administrator only. Stops new gateway requests and durably schedules
+        Requires app administrator access for legacy apps or administrator access to the
+        selected environment for multi-environment apps. Stops new requests and durably schedules
         cleanup of deployment resources. Retains code, sessions, files, database,
         login policy and scheduled-job definitions. A 202 is acceptance, not completion.
         Repeat requests return the same operation; failed cleanup may be retried.
@@ -11836,6 +11857,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       responses:
         "200":
           description: The main session.
@@ -11851,6 +11873,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       requestBody:
         required: true
         content:
@@ -11881,6 +11904,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       responses:
         "200":
           description: The main session, disabled.
@@ -11899,6 +11923,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
       requestBody:
         required: true
         content:
@@ -11920,11 +11945,61 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/server-actions:
+    post:
+      operationId: postAppEnvironmentServerAction
+      summary: The app's backend posts an action into its main session
+      description: Requires the serving environment’s own runtime token. No default lookup.
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RuntimeEnvironment"
+        - $ref: "#/components/parameters/AppId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, clientId]
+              properties:
+                name: { type: string, pattern: "^[a-z][a-z0-9_.-]{0,63}$" }
+                data: {}
+                clientId: { type: string, pattern: "^[A-Za-z0-9_.:-]{1,128}$" }
+                subject:
+                  type: object
+                  properties:
+                    ref: { type: [string, "null"], maxLength: 200 }
+                    label: { type: [string, "null"], maxLength: 200 }
+      responses:
+        "202":
+          description: Stored (or the earlier action with this clientId).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string }
+                  status: { type: string }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/server-actions:
     post:
       operationId: postAppServerAction
       summary: The app's backend posts an action into its main session
       description: |
+        Compatibility route pinned to the original environment.
         docs/specs/2026-11-29-app-agent-session-design.md section 11. The
         caller is the deployed app, presenting `TEAMCLU_ACTION_TOKEN` from its
         function env; there is no platform visitor. `subject` is what the app
@@ -11974,10 +12049,49 @@ paths:
           $ref: "#/components/responses/Error"
         "429":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/server-actions/{actionId}:
+    get:
+      operationId: getAppEnvironmentServerAction
+      summary: One of the app's server actions, as its backend reads it
+      description: Requires the serving environment’s own runtime token. No default lookup.
+      tags: [Apps]
+      security:
+        - appActionToken: []
+      parameters:
+        - $ref: "#/components/parameters/RuntimeEnvironment"
+        - $ref: "#/components/parameters/AppId"
+        - name: actionId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "400": { $ref: "#/components/responses/Error" }
+        "200":
+          description: The action.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, status]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  status: { type: string, enum: [queued, delivered, done, failed, expired] }
+                  reply: { type: [string, "null"] }
+                  result: {}
+                  subjectRef: { type: [string, "null"] }
+                  createdAt: { type: string, format: date-time }
+                  finishedAt: { type: [string, "null"], format: date-time }
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/server-actions/{actionId}:
     get:
       operationId: getAppServerAction
       summary: One of the app's server actions, as its backend reads it
+      description: Compatibility route pinned to the original environment.
       tags: [Apps]
       security:
         - appActionToken: []
@@ -12016,6 +12130,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: status
           in: query
           schema: { type: string, enum: [queued, delivered, done, failed, expired] }
@@ -12043,6 +12158,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: actionId
           in: path
           required: true
@@ -12063,6 +12179,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: actionId
           in: path
           required: true
@@ -13293,6 +13410,309 @@ paths:
                       $ref: "#/components/schemas/AppCronRunOutcome"
         "401":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      operationId: listAppEnvironments
+      tags: [Apps]
+      summary: List visible active environments for a pilot app
+      responses:
+        "404": { description: App or environment unavailable. }
+        "200":
+          description: Hidden or unavailable defaults are null.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentList" }
+    post:
+      operationId: createAppEnvironment
+      tags: [Apps]
+      summary: Register an existing branch or create a new branch at an exact commit. Reuse requires omitting createFromSha.
+      description: Pilot only. Direct App Admin required. Use only path IDs to identify the target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, branch, idempotencyKey]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
+                branch: { type: string, minLength: 1 }
+                idempotencyKey: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
+                createFromSha: { type: string, pattern: '^[a-f0-9]{40}$' }
+      responses:
+        "200":
+          description: Committed environment state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentRecord" }
+        "400": { description: Invalid input or duplicate target. }
+        "403": { description: Insufficient permission. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: "Conflicting registration, branch, lifecycle or revision." }
+        "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: updateAppEnvironment
+      tags: [Apps]
+      summary: Rename or bind an existing branch without deploying.
+      description: Pilot only. Direct App Admin required. Use only path IDs to identify the target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
+                branch: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Committed environment state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentRecord" }
+        "400": { description: Invalid input or duplicate target. }
+        "403": { description: Insufficient permission. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: "Conflicting registration, branch, lifecycle or revision." }
+        "503": { description: Verification unavailable. Retry with the same input. }
+    delete:
+      operationId: recycleAppEnvironment
+      tags: [Apps]
+      summary: Recycle an offline environment for 720 hours.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/restore:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: restoreAppEnvironment
+      tags: [Apps]
+      summary: Restore only the unexpired batch without deploying.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/purge:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: purgeAppEnvironment
+      tags: [Apps]
+      summary: Confirm early permanent cleanup of the exact unexpired batch.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, revision]
+              properties:
+                operationId: { type: string, format: uuid }
+                revision: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/restore:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    post:
+      operationId: restoreApp
+      tags: [Apps]
+      summary: Restore only the unexpired batch without deploying.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/purge:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    post:
+      operationId: purgeApp
+      tags: [Apps]
+      summary: Confirm early permanent cleanup of the exact unexpired batch.
+      description: Pilot only. Direct app and target admin required. Use only path IDs. Retry DELETE to refresh a confirmation revision.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, revision]
+              properties:
+                operationId: { type: string, format: uuid }
+                revision: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Batch state. Purging reserves cleanup and does not indicate completion.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppRecycleReceipt" }
+        "400": { description: Invalid request or target. }
+        "403": { description: Missing administrator permission. }
+        "404": { description: Unavailable target. }
+        "409": { description: Lifecycle conflict or stale confirmation. }
+        "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/environment-defaults:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    patch:
+      operationId: updateAppEnvironmentDefaults
+      tags: [Apps]
+      summary: Set either or both default pointers independently.
+      description: Pilot only. Direct App Admin required. Use only path IDs to identify the target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                defaultEnvironmentId: { type: string, format: uuid }
+                defaultWorkEnvironmentId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Committed environment state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentList" }
+        "400": { description: Invalid input or duplicate target. }
+        "403": { description: Insufficient permission. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: "Conflicting registration, branch, lifecycle or revision." }
+        "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environment-permissions:
+    get:
+      operationId: listAppEnvironmentPermissions
+      tags: [Apps]
+      summary: Read environment overrides for direct application members
+      description: |
+        Pilot only. Direct application admins may read visible active environments
+        and each direct member's effective role in one snapshot. No target selectors.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: Non-cacheable permission snapshot.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [appEnvironmentId, name, memberId, level, effectiveRole, bindingRevision, editable]
+                      properties:
+                        appEnvironmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        memberId: { type: string, format: uuid }
+                        level: { type: string, enum: [inherit, none, read, write, admin] }
+                        effectiveRole: { type: string, enum: [none, read, write, admin] }
+                        bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+                        editable: { type: boolean }
+        "400": { description: Unexpected selector. }
+        "403": { description: Direct application admin required. }
+        "404": { description: Application or pilot unavailable. }
+        "503": { description: Permission verification unavailable. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/permissions/{memberId}:
+    put:
+      operationId: setAppEnvironmentPermission
+      summary: Set or remove an environment override for an existing app member
+      description: |
+        Pilot only. Requires direct application admin access. The path is the only
+        target selector. Inherit removes the override. None explicitly denies access.
+        Revisions are nonnegative bigint values encoded as decimal strings.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AppAccessMemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [level, expectedRevision]
+              properties:
+                level: { type: string, enum: [inherit, none, read, write, admin] }
+                expectedRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      responses:
+        "200":
+          description: The current environment revision after applying the change.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bindingRevision]
+                properties:
+                  bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/access:
     get:
       operationId: listAppAccess
@@ -14264,11 +14684,37 @@ paths:
           $ref: "#/components/responses/Error"
         "503":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/storage/sts:
+    post:
+      operationId: mintAppEnvironmentStorageCredentials
+      summary: Temporary OSS credentials for the app itself
+      description: Requires the serving environment’s own runtime token. No default lookup.
+      tags: [Apps]
+      security:
+        - appStorageToken: []
+      parameters:
+        - $ref: "#/components/parameters/RuntimeEnvironment"
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "400": { $ref: "#/components/responses/Error" }
+        "200":
+          description: Credentials scoped to this app's prefix.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppStorageCredentials"
+        "401":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/storage/sts:
     post:
       operationId: mintAppStorageCredentials
       summary: Temporary OSS credentials for the app itself
       description: |
+        Compatibility route pinned to the original environment.
         A ROUTE WHOSE CALLER IS NOT A PERSON (with the two server-action
         routes, which use their own token). The deployed
         app presents the per-app token that finalize sealed and injected into
@@ -14319,12 +14765,17 @@ components:
       description: |
         The per-app action token (`TEAMCLU_ACTION_TOKEN`), NOT a user access
         token and not the storage token: each identifies a deployed app for one
-        purpose only. Regenerated on every deploy with no grace for the old one.
+        purpose only. A2 preserves the credential across deployments in one environment.
   headers:
     RequestId:
       schema:
         type: string
   parameters:
+    RuntimeEnvironment:
+      name: appEnvironmentId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     AppEnvironmentId:
       name: appEnvironmentId
       in: query
@@ -14539,6 +14990,34 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    AppRecycleReceipt:
+      type: object
+      required: [operationId, revision, lifecycle, deletedAt, purgeAfter]
+      properties:
+        operationId: { type: string, format: uuid }
+        revision: { type: string, pattern: "^[a-f0-9]{64}$" }
+        lifecycle: { type: string, enum: [active, recycled, purging] }
+        deletedAt: { type: [string, "null"], format: date-time }
+        purgeAfter: { type: [string, "null"], format: date-time }
+    AppEnvironmentRecord:
+      type: object
+      required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]
+      properties:
+        appEnvironmentId: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        branch: { type: [string, "null"] }
+        bindingRevision: { type: string, pattern: '^[0-9]+$' }
+        lifecycle: { type: string }
+    AppEnvironmentList:
+      type: object
+      required: [items, defaultEnvironmentId, defaultWorkEnvironmentId]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AppEnvironmentRecord" }
+        defaultEnvironmentId: { type: [string, "null"], format: uuid }
+        defaultWorkEnvironmentId: { type: [string, "null"], format: uuid }
     ApiCatalogMethod:
       type: string
       enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]
@@ -15923,6 +16402,18 @@ components:
         stage:
           type: string
           enum: [queued, snapshot_pinned, snapshot_validated, git_ready, schema_ready, verified, cleanup, complete]
+        source:
+          type: object
+          additionalProperties: false
+          required: [appEnvironmentId, branch, sha, tree, servingSha]
+          properties:
+            appEnvironmentId: { type: string, format: uuid }
+            branch: { type: string }
+            sha: { type: string }
+            tree: { type: string }
+            servingSha:
+              type: [string, "null"]
+              description: Serving Git revision at acceptance, null when unavailable.
         targetAppId:
           type: string
           format: uuid

@@ -12,6 +12,7 @@ import {
   readCookie,
   serializeSessionCookie,
   shouldRenew,
+  ticketScope,
   verifyAppSession,
 } from "./apps-auth-session.js";
 import { esc, page, redirect, safeNext, statusIcon } from "./apps-auth-page.js";
@@ -164,7 +165,7 @@ function currentOrigin(app: GateApp, env: NodeJS.ProcessEnv, host: string): stri
       return false;
     }
   });
-  return match ?? origins[0];
+  return match ?? (app.environmentId ? null : origins[0]);
 }
 
 /**
@@ -191,10 +192,15 @@ async function handleCallback(
     app.id,
     app,
   );
-  if (existing && await liveWecomSession(existing, deps)) return redirect(`${origin}${next}`);
+  if (existing && await liveWecomSession(existing, deps)) {
+    if (app.authorizeEntry && !await app.authorizeEntry(existing.sub)) return environmentDenied();
+    return redirect(`${origin}${next}`);
+  }
 
   const claims = await consumeAuthCode(url.searchParams.get("code") ?? "", {
     appId: app.id,
+    ...ticketScope(app),
+    initialEnvironmentId: app.initialEnvironmentId,
     redirect: origin,
     orgId: app.orgId,
   }, deps.consumeWecomAppCode);
@@ -211,10 +217,12 @@ async function handleCallback(
     );
   }
 
+  if (app.authorizeEntry && !await app.authorizeEntry(claims.sub)) return environmentDenied();
   const session = await mintAppSession({
     sub: claims.sub,
     email: claims.email,
     appId: app.id,
+    ...ticketScope(app),
     wecom: claims.wecom,
   });
   return redirect(`${origin}${next}`, [
@@ -233,6 +241,10 @@ function handleLogout(app: GateApp, origin: string, env: NodeJS.ProcessEnv, secu
   const domain = loginDomain(env);
   const target = domain ? `https://${domain}/logout` : `${origin}/`;
   return redirect(target, [clearSessionCookie(APP_COOKIE, secure)]);
+}
+
+function environmentDenied(): Response {
+  return page("无权访问", `${statusIcon("lock")}<h1>无权访问此应用环境</h1><p class="sub">请联系应用管理员获取访问权限。</p>`, 403);
 }
 
 function accessDeniedPage(email: string, missingRole: boolean): Response {
@@ -265,7 +277,7 @@ export async function applyAuthGate(
   const secure = deps.secureCookies ?? true;
   const url = new URL(req.url);
   const path = url.pathname;
-  const host = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || url.host;
+  const host = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || req.headers.get("host") || url.host;
   const needsLogin = app.authMode === "platform";
 
   // The gateway's own paths are claimed even on an app with no wall. Handing
@@ -275,6 +287,10 @@ export async function applyAuthGate(
     const origin = currentOrigin(app, env, host);
     if (!origin) return answered(misconfigured("未配置应用域名"));
     if (path === APP_AUTH_LOGOUT_PATH) {
+      if (app.sessionActive) {
+        const session = await verifyAppSession(readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "", app.id, app);
+        if (session?.sessionId) await app.sessionActive(session.sessionId, true);
+      }
       return answered(handleLogout(app, origin, env, secure));
     }
     if (!needsLogin && !app.actionLogin) return answered(redirect(`${origin}/`));
@@ -282,6 +298,7 @@ export async function applyAuthGate(
     return answered(await handleCallback(url, req, app, origin, env, secure, deps));
   }
 
+  if (app.environmentId && !currentOrigin(app, env, host)) return answered(new Response(null, {status:404}));
   if (!needsLogin) return PROCEED_ANONYMOUS;
 
   const origin = currentOrigin(app, env, host);
@@ -292,7 +309,7 @@ export async function applyAuthGate(
   // audience / roles its own rule asks for. A public path still resolves
   // audience/roles of null, which is what the anonymous branch below wants.
   const policy = resolvePathPolicy(url.pathname, app.authScope, app.authRules);
-  const protectedPath = policy.requiresLogin;
+  const protectedPath = !!app.authorizeEntry || policy.requiresLogin;
 
   const candidateSession = await verifyAppSession(
     readCookie(req.headers.get("cookie"), APP_COOKIE) ?? "",
@@ -301,6 +318,9 @@ export async function applyAuthGate(
   );
   const session = candidateSession && await liveWecomSession(candidateSession, deps) ? candidateSession : null;
 
+  if (session && app.authorizeEntry && !await app.authorizeEntry(session.sub)) {
+    return answered(environmentDenied());
+  }
   // Admission is decided before it is acted on, because a public path and a
   // protected one need the SAME answer to "may this person be named to the
   // app" — they only differ in what happens when the answer is no.
@@ -430,7 +450,7 @@ async function renewalCookie(
   secure: boolean,
 ): Promise<string | null> {
   if (!shouldRenew(session.expiresAt)) return null;
-  const fresh = await mintAppSession({ sub: session.sub, email: session.email, appId: app.id, wecom: session.wecom });
+  const fresh = await mintAppSession({ ...ticketScope(app), sessionId: session.sessionId, sub: session.sub, email: session.email, appId: app.id, wecom: session.wecom });
   return serializeSessionCookie(APP_COOKIE, fresh.token, APP_TTL_SECONDS, secure);
 }
 
@@ -474,7 +494,7 @@ export async function resolveActionVisitor(
 ): Promise<ActionVisitor> {
   const env = deps.env ?? process.env;
   const url = new URL(req.url);
-  const host = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || url.host;
+  const host = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || req.headers.get("host") || url.host;
   const origin = currentOrigin(app, env, host);
   if (!origin || !loginDomain(env)) {
     return { identity: null, loginUrl: null, denied: "misconfigured" };
@@ -489,6 +509,9 @@ export async function resolveActionVisitor(
     return { identity: null, loginUrl: loginUrl(app, origin, safeNext(pagePath), env), denied: null };
   }
 
+  if (app.authorizeEntry && !await app.authorizeEntry(session.sub)) {
+    return { identity: null, loginUrl: null, denied: "missing_role" };
+  }
   if (app.authMode !== "platform") {
     return { identity: { userId: session.sub, email: session.email, orgId: null }, loginUrl: null, denied: null };
   }

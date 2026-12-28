@@ -78,3 +78,10 @@ export async function callCallerAppAccess(client: any, appId: string): Promise<C
   if (!level) return null;
   return { level, delegated: row.delegated === true, isCreator: row.is_creator === true };
 }
+
+export type EnvironmentRole = AppPermissionLevel | "none";
+
+export function parseEnvironmentOverride(value: unknown): EnvironmentRole | "inherit" {
+  if (value === "inherit" || value === "none" || isAppPermissionLevel(value)) return value;
+  throw new ApiError(400, "validation_failed", "Invalid environment permission");
+}

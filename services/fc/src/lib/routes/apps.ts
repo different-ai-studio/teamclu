@@ -1,3 +1,7 @@
+import type { AppRuntimeRepository } from "../repository-contract.js";
+import { parseEnvironmentOverride } from "../app-permission.js";
+import { validEnvironmentBranch } from "../app-environments/create.js";
+import { isBindingRevision } from "../app-environments/access.js";
 import { cleanupStagedAppArchives } from "../app-platform/deps.js";
 import { validateAppCopyInput } from "../app-copy/service.js";
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
@@ -140,7 +144,13 @@ function environmentRequest(handler: (ctx: any) => Promise<any>) {
       ids.push(appEnvironmentId);
       json = payload;
     }
+    if (query?.has?.("gatewayEnvironmentId") || (json && Object.hasOwn(json, "gatewayEnvironmentId"))) {
+      throw new ApiError(400, "validation_failed", "A gateway cannot select an application environment");
+    }
     if (!ids.length) return handler(ctx);
+    if (query?.has?.("environmentId") || (json && Object.hasOwn(json, "environmentId"))) {
+      throw new ApiError(400, "validation_failed", "Use appEnvironmentId alone to select an application environment");
+    }
     if (ids.length !== 1) throw new ApiError(400, "validation_failed", "Specify appEnvironmentId once");
     const id = appUuid(ids[0], "appEnvironmentId");
     if (typeof ctx.repository.withAppEnvironment !== "function") {
@@ -148,6 +158,15 @@ function environmentRequest(handler: (ctx: any) => Promise<any>) {
     }
     return handler({ ...ctx, json, repository: ctx.repository.withAppEnvironment(id) });
   };
+}
+
+function runtimePath(ctx: any) {
+  for (const key of ["appEnvironmentId", "environmentId", "gatewayEnvironmentId"]) {
+    if (ctx.query?.has(key) || (ctx.json && Object.hasOwn(ctx.json, key))) {
+      throw new ApiError(400, "validation_failed", "Runtime scope is determined by the route and token");
+    }
+  }
+  return ctx.params.appEnvironmentId === undefined ? undefined : appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
 }
 
 export function registerApps(router, tickDeps: any = appTickDeps()) {
@@ -211,7 +230,14 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     requireAppCopyWorker(tickDeps.appCopyAvailable);
     const appId = appUuid(ctx.params.appId, "appId");
     const body = ctx.json ?? {};
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const ids = query.getAll("appEnvironmentId");
+    if (Object.hasOwn(body, "appEnvironmentId")) ids.push(body.appEnvironmentId);
+    if (ids.length > 1 || ["environmentId", "gatewayEnvironmentId"].some(k => query.has(k) || Object.hasOwn(body, k))) {
+      throw new ApiError(400, "validation_failed", "Specify appEnvironmentId once");
+    }
     const input = {
+      ...(ids.length ? { appEnvironmentId: appUuid(ids[0], "appEnvironmentId") } : {}),
       targetTeamId: appUuid(body.targetTeamId, "targetTeamId"),
       name: body.name,
       sharedContentConfirmed: body.sharedContentConfirmed,
@@ -241,12 +267,40 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: out };
   }));
 
-  router.delete("/v1/apps/:appId", environmentRequest(async (ctx) => {
+  function validateLifecycleInput(ctx: any, purge = false) {
+    const body = ctx.json ?? {};
+    if (ctx.event?.rawQueryString || ctx.query?.toString()
+        || typeof body !== "object" || Array.isArray(body)
+        || (purge ? Object.keys(body).length !== 2 || typeof body.revision !== "string"
+          || !/^[a-f0-9]{64}$/.test(body.revision) : Object.keys(body).length !== 0)) {
+      throw new ApiError(400, "validation_failed", "Use only path IDs and the exact batch confirmation");
+    }
+    return purge ? { operationId: appUuid(body.operationId, "operationId"), revision: body.revision } : undefined;
+  }
+
+  router.delete("/v1/apps/:appId", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
+    validateLifecycleInput(ctx);
     const ok = await ctx.repository.deleteApp(appId);
     if (!ok) throw new ApiError(404, "not_found", "app not found");
-    return { body: { ok: true } };
-  }));
+    return { body: ok === true ? { ok: true } : ok };
+  });
+
+  function recycle(action: "delete" | "restore" | "purge") {
+    return async (ctx: any) => {
+      const confirmation = validateLifecycleInput(ctx, action === "purge");
+      return { body: await ctx.repository.recycleApp({
+        appId: appUuid(ctx.params.appId, "appId"),
+        appEnvironmentId: ctx.params.appEnvironmentId ? appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") : null,
+        action, confirmation,
+      }) };
+    };
+  }
+  router.delete("/v1/apps/:appId/environments/:appEnvironmentId", recycle("delete"));
+  for (const prefix of ["/v1/apps/:appId", "/v1/apps/:appId/environments/:appEnvironmentId"]) {
+    router.post(prefix + "/restore", recycle("restore"));
+    router.post(prefix + "/purge", recycle("purge"));
+  }
 
   router.post("/v1/apps/:appId/undeploy", environmentRequest(async (ctx) => {
     const out = await ctx.repository.undeployApp(decodeURIComponent(ctx.params.appId));
@@ -285,13 +339,13 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   }));
 
   // ── An app's main session and visitor actions (spec 2026-11-29) ──────────
-  router.get("/v1/apps/:appId/agent", async (ctx) => {
+  router.get("/v1/apps/:appId/agent", environmentRequest(async (ctx) => {
     const out = await ctx.repository.getAppMainSession(decodeURIComponent(ctx.params.appId));
     if (!out) throw new ApiError(404, "not_found", "this app has no main session");
     return { body: out };
-  });
+  }));
 
-  router.put("/v1/apps/:appId/agent", async (ctx) => {
+  router.put("/v1/apps/:appId/agent", environmentRequest(async (ctx) => {
     const body = ctx.json ?? {};
     const out = await ctx.repository.enableAppMainSession(decodeURIComponent(ctx.params.appId), {
       sessionId: requireString(body.sessionId, "sessionId"),
@@ -299,42 +353,42 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       worktreePath: typeof body.worktreePath === "string" && body.worktreePath ? body.worktreePath : null,
     });
     return { body: out };
-  });
+  }));
 
   // Server actions on or off (spec 2026-11-29 §11.4). Needs admin; takes
   // effect at once, the token is already in the app's env.
-  router.put("/v1/apps/:appId/agent/server-actions", async (ctx) => {
+  router.put("/v1/apps/:appId/agent/server-actions", environmentRequest(async (ctx) => {
     const body = ctx.json ?? {};
     if (typeof body.enabled !== "boolean") {
       throw new ApiError(400, "validation_failed", "enabled must be true or false");
     }
     const out = await ctx.repository.setAppServerActions(decodeURIComponent(ctx.params.appId), body.enabled);
     return { body: out };
-  });
+  }));
 
-  router.delete("/v1/apps/:appId/agent", async (ctx) => {
+  router.delete("/v1/apps/:appId/agent", environmentRequest(async (ctx) => {
     const out = await ctx.repository.disableAppMainSession(decodeURIComponent(ctx.params.appId));
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/actions", async (ctx) => {
+  router.get("/v1/apps/:appId/actions", environmentRequest(async (ctx) => {
     const out = await ctx.repository.listAppActions(decodeURIComponent(ctx.params.appId), {
       status: ctx.query?.get("status") || null,
       limit: parseLimit(ctx.query?.get("limit")),
     });
     return { body: out };
-  });
+  }));
 
-  router.get("/v1/apps/:appId/actions/:actionId", async (ctx) => {
+  router.get("/v1/apps/:appId/actions/:actionId", environmentRequest(async (ctx) => {
     const out = await ctx.repository.getAppAction(
       decodeURIComponent(ctx.params.appId),
       decodeURIComponent(ctx.params.actionId),
     );
     if (!out) throw new ApiError(404, "not_found", "no such action");
     return { body: out };
-  });
+  }));
 
-  router.post("/v1/apps/:appId/actions/:actionId/ack", async (ctx) => {
+  router.post("/v1/apps/:appId/actions/:actionId/ack", environmentRequest(async (ctx) => {
     const body = ctx.json ?? {};
     const out = await ctx.repository.ackAppAction(
       decodeURIComponent(ctx.params.appId),
@@ -346,7 +400,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       },
     );
     return { body: out };
-  });
+  }));
 
   router.get("/v1/apps/:appId/sessions", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
@@ -532,6 +586,58 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const items = await ctx.repository.listAppAccess(appId);
     if (items === null) throw new ApiError(404, "not_found", "app not found");
     return { body: { items } };
+  });
+
+  function management(operation: "list" | "reserve" | "patch" | "defaults") {
+    return async (ctx: any) => {
+      const input = { ...ctx.json };
+      const allowed = {
+        list: [], reserve: ["name", "branch", "createFromSha", "idempotencyKey"],
+        patch: ["name", "branch"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
+      }[operation] as string[];
+      const keys = Object.keys(input);
+      if (ctx.query.toString()
+          || (operation !== "list" && !keys.length)
+          || keys.some(k => !allowed.includes(k) || typeof input[k] !== "string"
+            || !input[k].trim() || input[k] !== input[k].trim() || input[k].includes("\0"))
+          || (operation === "reserve" && (!input.name || !input.branch || !input.idempotencyKey))
+          || (input.name && Buffer.byteLength(input.name, "utf8") > 255)
+          || (input.idempotencyKey && Buffer.byteLength(input.idempotencyKey, "utf8") > 255)
+          || (input.branch && !validEnvironmentBranch(input.branch))
+          || (input.createFromSha && !/^[a-f0-9]{40}$/.test(input.createFromSha))) {
+        throw new ApiError(400, "validation_failed", "Invalid environment request");
+      }
+      if (operation === "patch") input.appEnvironmentId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
+      if (operation === "defaults") for (const k of keys) input[k] = appUuid(input[k], k);
+      const appId = appUuid(ctx.params.appId, "appId");
+      return { body: await ctx.repository.manageAppEnvironment({ appId, operation, input }) };
+    };
+  }
+  router.get("/v1/apps/:appId/environments", { noStore: true }, management("list"));
+  router.post("/v1/apps/:appId/environments", management("reserve"));
+  router.patch("/v1/apps/:appId/environments/:appEnvironmentId", management("patch"));
+  router.patch("/v1/apps/:appId/environment-defaults", management("defaults"));
+
+  router.get("/v1/apps/:appId/environment-permissions", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected permission selector");
+    const items = await ctx.repository.listAppEnvironmentPermissions(appUuid(ctx.params.appId, "appId"));
+    return { body: { items } };
+  });
+
+  router.put("/v1/apps/:appId/environments/:appEnvironmentId/permissions/:memberId", async (ctx) => {
+    const body = ctx.json ?? {};
+    if (ctx.query.toString() || Object.keys(body).some(k => k !== "level" && k !== "expectedRevision")
+        || !isBindingRevision(body.expectedRevision)) {
+      throw new ApiError(400, "validation_failed", "Specify only level and expectedRevision");
+    }
+    const result = await ctx.repository.setAppEnvironmentPermission({
+      appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId"),
+      memberId: appUuid(ctx.params.memberId, "memberId"),
+      level: parseEnvironmentOverride(body.level),
+      expectedRevision: body.expectedRevision,
+    });
+    return { body: result };
   });
 
   router.put("/v1/apps/:appId/access/:memberId", async (ctx) => {
@@ -765,7 +871,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     // The forge's first slot (deploy key expiry) runs before the platform's jobs.
     const forgeBefore = forgeHeartbeat?.before ? await forgeHeartbeat.before(client, started) : {};
     const cleanup = await runAppUndeployTick({
-      store: makeUndeployStore(client),
+      store: makeUndeployStore(client, tickDeps.purgeHostedRepository),
       deps: (profile: string | null) => ({
         ...tickDeps.makeAppUndeployDeps(profile),
         deleteStagedArchives: (appId, signal, resources) => cleanupStagedAppArchives(client, appId, signal, resources, true),
@@ -786,18 +892,19 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // service-role repository and authenticates NOTHING; the repository's
   // token check is the whole gate. Rate-limited per app, not per visitor —
   // there is no visitor.
-  router.post("/v1/apps/:appId/server-actions", { auth: "app-token" }, async (ctx) => {
+  const postRuntimeAction = async (ctx: any) => {
+    const target = runtimePath(ctx);
     const appId = decodeURIComponent(ctx.params.appId);
     const token = bearerOf(ctx.getHeader("authorization"));
     if (!token) throw new ApiError(401, "unauthorized", "app action token required");
-    if (isRateLimited(`app-server-action:${appId}`, SERVER_ACTIONS_PER_MINUTE)) {
+    if (isRateLimited(`app-server-action:${appId}:${target ?? "initial"}`, SERVER_ACTIONS_PER_MINUTE)) {
       throw new ApiError(429, "rate_limited", "too many server actions; try again in a minute");
     }
     const body = ctx.json;
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       throw new ApiError(400, "invalid_body", "a JSON object");
     }
-    const { outcome, action } = await ctx.repository.postAppServerAction(appId, token, body);
+    const { outcome, action } = await (ctx.repository as AppRuntimeRepository).postAppServerAction(appId, token, body, target);
     switch (outcome) {
       case "created":
       case "duplicate":
@@ -812,32 +919,40 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
         throw new ApiError(429, "daily_cap", "this app has taken all the actions it may today");
     }
     throw new ApiError(500, "internal_error", "unknown outcome");
-  });
+  };
+  router.post("/v1/apps/:appId/server-actions", { auth: "app-token" }, postRuntimeAction);
+  router.post("/v1/apps/:appId/environments/:appEnvironmentId/server-actions", { auth: "app-token" }, postRuntimeAction);
 
-  router.get("/v1/apps/:appId/server-actions/:actionId", { auth: "app-token" }, async (ctx) => {
+  const getRuntimeAction = async (ctx: any) => {
+    const target = runtimePath(ctx);
     const appId = decodeURIComponent(ctx.params.appId);
     const actionId = decodeURIComponent(ctx.params.actionId);
     const token = bearerOf(ctx.getHeader("authorization"));
     if (!token) throw new ApiError(401, "unauthorized", "app action token required");
     if (!UUID_RE.test(actionId)) throw new ApiError(404, "not_found", "no such action");
-    const out = await ctx.repository.getAppServerAction(appId, token, actionId);
+    const out = await (ctx.repository as AppRuntimeRepository).getAppServerAction(appId, token, actionId, target);
     if (!out) throw new ApiError(404, "not_found", "no such action");
     return { body: out };
-  });
+  };
+  router.get("/v1/apps/:appId/server-actions/:actionId", { auth: "app-token" }, getRuntimeAction);
+  router.get("/v1/apps/:appId/environments/:appEnvironmentId/server-actions/:actionId", { auth: "app-token" }, getRuntimeAction);
 
   // The deployed app asking for its own credentials. `auth: "app-token"` gets a
   // service-role repository and authenticates NOTHING - mintAppStorageCredentials
   // does the constant-time token compare, and a mismatch is indistinguishable
   // from an unknown app on purpose.
-  router.post("/v1/apps/:appId/storage/sts", { auth: "app-token" }, async (ctx) => {
+  const runtimeSts = async (ctx: any) => {
+    const target = runtimePath(ctx);
     const appId = decodeURIComponent(ctx.params.appId);
     const header = ctx.getHeader("authorization") ?? "";
     const token = /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim() ?? "";
     if (!token) throw new ApiError(401, "unauthorized", "app storage token required");
-    const out = await ctx.repository.mintAppStorageCredentials(appId, token);
+    const out = await (ctx.repository as AppRuntimeRepository).mintAppStorageCredentials(appId, token, target);
     if (!out) throw new ApiError(401, "unauthorized", "app storage token is not valid");
     return { body: out.credentials };
-  });
+  };
+  router.post("/v1/apps/:appId/storage/sts", { auth: "app-token" }, runtimeSts);
+  router.post("/v1/apps/:appId/environments/:appEnvironmentId/storage/sts", { auth: "app-token" }, runtimeSts);
 
 }
 

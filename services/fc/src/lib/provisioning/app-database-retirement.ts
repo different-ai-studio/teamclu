@@ -1,6 +1,9 @@
+import { workbenchRolePredicate } from "./app-sql-reader-catalog.js";
 import type postgres from "postgres";
 import { ApiError } from "../http-utils.js";
-import { connectForProvisioning, readAppsAdminUrl, withDatabaseName } from "./app-postgres.js";
+import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
+import { provisionWorkbenchReader, scramVerifier } from "./app-sql-reader-provision.js";
+import { appConnectionString, probeAppLogin, connectForProvisioning, readAppsAdminUrl, withDatabaseName } from "./app-postgres.js";
 import { APP_MIGRATION_ADVISORY_NAMESPACE, checkedPgNames, checkPgAdmin, pgEndpoints } from "./pg-name.js";
 
 type Target = Parameters<typeof checkedPgNames>[0];
@@ -143,4 +146,149 @@ export async function retireAppDatabaseRoles(target: Target, env: NodeJS.Process
     if (error instanceof ApiError) throw error;
     throw unavailable();
   }
+}
+
+// A marker is consumed exactly once. An unrelated NOLOGIN (manual suspension,
+// Copy bootstrap, or a stale uninstall) never authorizes role activation.
+async function changeEnvironmentLogin(target: Target, env: NodeJS.ProcessEnv, operation: string | null, password?: string) {
+  const admin = readAppsAdminUrl(env);
+  const pin = target.resources?.databasePin;
+  if (!admin || !pin || (operation !== null && !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(operation))
+    || (password !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(password))) conflict();
+  const names = checkedPgNames(target);
+  checkPgAdmin(target, admin);
+  if (pin.instance !== env.APPS_RDS_INSTANCE_ID || pin.database !== names.database || pin.schema !== names.schema ||
+    pin.role !== names.role || pin.reader !== names.reader) conflict();
+  const marker = "teamclu-offline:" + operation + ":";
+  const active = "teamclu-active:" + operation + ":";
+  const config = appSqlWorkbenchConfig(env);
+  const reader = target.resources?.readerRevision ? automaticWorkbenchPassword(config, target) : undefined;
+  const sql = connectForProvisioning(withDatabaseName(admin, names.database));
+  try {
+    const blocked = await sql.begin(async tx => {
+      await transactionLocks(tx, names);
+      const roles = await verifyRoles(tx, names);
+      if (!roles.some(r => r.name === names.role)) conflict();
+      if (password === undefined) {
+        // Check before accepting the uninstall and again under the same
+        // advisory locks as the DDL. Never take over a manual reader.
+        const existing = roles.find(r => r.name === names.reader);
+        if (existing) {
+          const [row] = await tx`select shobj_description(r.oid,'pg_authid') as tag,
+            (${workbenchRolePredicate(tx)}) as scoped from pg_roles r where r.oid=${existing.oid}`;
+          const expected = "teamclu-app-sql-v1:" + target.orgId;
+          if (!automaticWorkbenchPassword(config, target) || (existing.login
+            ? !row?.scoped || row.tag !== expected
+            : !operation || row?.tag !== marker + expected)) conflict();
+        }
+        if (operation === null) {
+          if (!roles.every(role => role.login)) conflict();
+          return roles;
+        }
+      }
+      if (password !== undefined && roles.every(r => r.login)) {
+        // Lost ACK after the DB transaction. Never alter a subsequent login.
+        const [row] = await tx`select shobj_description(oid,'pg_authid') as tag from pg_roles where rolname=${names.role}`;
+        if (!row.tag?.startsWith(active)) conflict();
+        return roles;
+      }
+      for (const role of roles) {
+        const [{ tag }] = await tx`select shobj_description(${role.oid}::oid, 'pg_authid') as tag`;
+        const original = tag ?? "";
+        if (password === undefined) {
+          if (!role.login) {
+            if (!original.startsWith(marker)) conflict();
+            continue;
+          }
+          if (original.startsWith("teamclu-offline:")) conflict();
+          await tx`alter role ${tx(role.name)} nologin password null`;
+        } else {
+          if (role.login || !original.startsWith(marker)) conflict();
+          if (role.name === names.role) await tx.unsafe(`alter role ${names.role} login password '${await scramVerifier(password)}'`);
+          else {
+            if (!reader || original.slice(marker.length) !== "teamclu-app-sql-v1:" + target.orgId) conflict();
+            await tx.unsafe(`alter role ${names.reader} login password '${await scramVerifier(reader)}'`);
+          }
+        }
+        const comment = password === undefined ? marker + original.replace(/^teamclu-active:[0-9a-f-]{36}:/, "")
+          : (role.name === names.role ? active : "") + original.slice(marker.length) || null;
+        const [statement] = await tx`select format('comment on role %I is %L',${role.name}::text,${comment}::text) as ddl`;
+        await tx.unsafe(statement.ddl);
+      }
+      if (password !== undefined && reader) await provisionWorkbenchReader(tx, target, reader);
+      return roles;
+    });
+    if (operation === null) return;
+    if (password !== undefined) {
+      await probeAppLogin(appConnectionString(withDatabaseName(admin, names.database), names.role, names.schema, password), names);
+      return;
+    }
+    // NOLOGIN must commit before we drain. Recheck role OIDs under the
+    // provisioning locks after the commit and before signalling backends.
+    await sql.begin(async tx => {
+      await transactionLocks(tx, names);
+      const current = await verifyRoles(tx, names);
+      if (current.length !== blocked.length) conflict();
+      for (const role of current) {
+        if (role.login || !blocked.some(b => b.oid === role.oid && b.name === role.name)) conflict();
+        await tx`set local role ${tx(role.name)}`;
+        const stopped = await tx`select pg_terminate_backend(pid,1000) as done
+          from pg_stat_activity where usesysid=${role.oid} and pid<>pg_backend_pid()`;
+        await tx`reset role`;
+        if (stopped.some(row => !row.done)) conflict();
+      }
+    });
+  } catch {
+    // PostgreSQL diagnostics can contain the complete password statement.
+    conflict();
+  } finally { await sql.end({ timeout: 1 }); }
+}
+
+export function checkEnvironmentSuspension(target: Target, env: NodeJS.ProcessEnv) {
+  return changeEnvironmentLogin(target, env, null);
+}
+
+export function suspendEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, operation: string) {
+  return changeEnvironmentLogin(target, env, operation);
+}
+
+export function resumeEnvironmentRoles(target: Target, env: NodeJS.ProcessEnv, operation: string, password: string) {
+  return changeEnvironmentLogin(target, env, operation, password);
+}
+
+/** Permanent B1 cleanup. Unlike A1 retirement this never assumes ownership
+ * of a live login or moves objects to an archive role. RESTRICT rolls back
+ * the transaction if a dependency was not included in this allocation. */
+export async function purgeEnvironmentDatabase(target: Target, env: NodeJS.ProcessEnv, operation: string, verifyOnly = false) {
+  const admin = readAppsAdminUrl(env);
+  const pin = target.resources?.databasePin;
+  if (!admin || !pin || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(operation)) conflict();
+  const names = checkedPgNames(target);
+  checkPgAdmin(target, admin);
+  if (pin.instance !== env.APPS_RDS_INSTANCE_ID || pin.database !== names.database || pin.schema !== names.schema ||
+    pin.role !== names.role || pin.reader !== names.reader) conflict();
+  const sql = connectForProvisioning(withDatabaseName(admin, names.database));
+  try {
+    await sql.begin(async tx => {
+      await transactionLocks(tx, names);
+      const roles = await verifyRoles(tx, names);
+      const [schema] = await tx`select nspowner=current_user::regrole as owned
+        from pg_namespace where nspname=${names.schema}`;
+      if (!roles.length && !schema) return;
+      if (verifyOnly || !schema?.owned || !roles.some(r => r.name === names.role)) conflict();
+      for (const role of roles) {
+        const [row] = await tx`select shobj_description(oid,'pg_authid') as tag,
+          exists(select from pg_stat_activity where usesysid=${role.oid}) as busy
+          from pg_roles where oid=${role.oid}`;
+        if (role.login || row.busy || !row.tag?.startsWith("teamclu-offline:" + operation + ":")) conflict();
+      }
+      for (const role of roles) {
+        const [grant] = await tx`select pg_has_role(${role.oid}::oid,'USAGE') as inherited`;
+        if (!grant.inherited) await tx`grant ${tx(role.name)} to current_user with inherit true`;
+        await tx`drop owned by ${tx(role.name)} restrict`;
+        await tx`drop role ${tx(role.name)}`;
+      }
+      await tx`drop schema ${tx(names.schema)} restrict`;
+    });
+  } catch { conflict(); } finally { await sql.end({ timeout: 1 }); }
 }

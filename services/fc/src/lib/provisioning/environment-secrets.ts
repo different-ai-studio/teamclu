@@ -1,3 +1,4 @@
+import type { OperationFence } from "../app-environments/operations.js";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 
@@ -86,7 +87,7 @@ export type SecretRow = {
 };
 
 // Supabase service-role client, matching the existing provisioning adapters.
-type Admin = { from(table: string): any };
+type Admin = { from(table: string): any; rpc?: (name: string, args: any) => PromiseLike<{ data: any; error: any }> };
 const columns = "id,app_id,app_environment_id,kind,ciphertext,encryption_version,credential_revision,revoked_at";
 
 export function applicationKind(kind: string): boolean {
@@ -164,7 +165,25 @@ async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, en
   return row === null ? null : openScoped(scope, row, env);
 }
 
-export async function readSecret(admin: Admin, scope: SecretScope, env?: Env): Promise<string | null> {
+// Service-side B1 deploys only. The RPC checks the full operation, actor,
+// binding revision, claim state and V1 initial mapping in the same transaction.
+async function deploySecret(admin: Admin, scope: SecretScope, fence: OperationFence, generate?: () => string) {
+  if (!admin.rpc || scope.appId !== fence.appId || scope.appEnvironmentId !== fence.environmentId) {
+    throw appSecretsUnavailable("invalid deploy scope");
+  }
+  const candidate = generate ? newSecret(scope, generate(), true) : null;
+  const { data, error } = await admin.rpc("environment_runtime_secret", {
+    p_fence: fence, p_kind: scope.kind,
+    p_candidate: candidate && { id: candidate.id, ciphertext: candidate.ciphertext },
+  });
+  if (error || data === undefined || (data === null && candidate)) throw appSecretsUnavailable("runtime secret unavailable");
+  if (data === null) return null;
+  if (data.credential_revision !== 1) throw appSecretsUnavailable("invalid credential revision");
+  return openScoped(scope, data);
+}
+
+export async function readSecret(admin: Admin, scope: SecretScope, env?: Env, fence?: OperationFence): Promise<string | null> {
+  if (fence) return deploySecret(admin, scope, fence);
   return readInMode(admin, scope, await secretModeEnabled(admin), env);
 }
 
@@ -177,7 +196,12 @@ function newSecret(scope: SecretScope, plaintext: string, enabled: boolean): Sec
   };
 }
 
-export async function ensureSecret(admin: Admin, scope: SecretScope, generate: () => string): Promise<string> {
+export async function ensureSecret(admin: Admin, scope: SecretScope, generate: () => string, fence?: OperationFence): Promise<string> {
+  if (fence) {
+    const value = await deploySecret(admin, scope, fence, generate);
+    if (!value) throw appSecretsUnavailable("empty runtime secret");
+    return value;
+  }
   const enabled = await secretModeEnabled(admin);
   const existing = await readInMode(admin, scope, enabled);
   if (existing !== null) return existing;

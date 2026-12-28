@@ -129,7 +129,7 @@ test("a1_resolve one remaining environment still requires explicit target for se
   const { request, calls, repo } = fixture({ enabledAt: at });
   assert.equal((await request("?teamId=team-1")).body.items[0].multiEnvironmentEnabledAt, at);
   for (const [path, method] of [
-    ["", "GET"], ["", "PATCH"], ["", "DELETE"], ["/deploy", "POST"], ["/env", "GET"],
+    ["", "GET"], ["", "PATCH"], ["/deploy", "POST"], ["/env", "GET"],
     ["/data/tables", "GET"], ["/logs", "GET"], ["/storage/objects", "GET"],
     ["/custom-domain", "GET"], ["/cron-jobs", "GET"], ["/runtime-info", "GET"],
   ]) {
@@ -139,6 +139,7 @@ test("a1_resolve one remaining environment still requires explicit target for se
     assert.equal(result.status, 409, method + path);
     assert.equal(result.body.error.code, "app_environment_required");
   }
+  assert.equal((await request("/" + appId + "?environmentId=" + initialId, "DELETE")).status, 400);
   await assert.rejects(repo.listAppEnv(appId), { code: "app_environment_required" });
   assert.equal((await request("/" + appId + "?appEnvironmentId=" + initialId)).status, 200);
   assert.equal((await request("/" + appId, "PATCH", { name: "New", appEnvironmentId: foreign })).status, 404);
@@ -195,4 +196,14 @@ test("a1_resolve uppercase UUID paths use canonical app identity for implicit an
   assert.equal(missing.status, 409);
   assert.equal(missing.body.error.code, "app_environment_required");
   assert.equal((await request(explicit)).status, 200);
+});
+
+test("gateway selectors never reach the application service or select an implicit undeploy", async () => {
+  const {request,privileged}=fixture();
+  for (const suffix of ["", "?appEnvironmentId=" + initialId]) {
+    const path = "/" + appId + "/undeploy" + suffix;
+    assert.equal((await request(path, "POST", {gatewayEnvironmentId:initialId})).status,400);
+    assert.equal((await request(path + (suffix ? "&" : "?") + "gatewayEnvironmentId=" + initialId,"POST")).status,400);
+  }
+  assert.equal(privileged(),0);
 });

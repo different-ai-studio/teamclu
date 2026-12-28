@@ -1309,8 +1309,56 @@ export interface CatalogRepository {
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
+export type EnvironmentPermissionInput = {
+  appId: string;
+  appEnvironmentId: string;
+  memberId: string;
+  level: import("./app-permission.js").EnvironmentRole | "inherit";
+  expectedRevision: string;
+};
+
+export interface EnvironmentAccessRepository {
+  listAppEnvironmentPermissions(appId: string): Promise<Array<{
+    appEnvironmentId: string;
+    name: string;
+    memberId: string;
+    level: EnvironmentPermissionInput["level"];
+    effectiveRole: import("./app-permission.js").EnvironmentRole;
+    bindingRevision: string;
+    editable: boolean;
+  }>>;
+  setAppEnvironmentPermission(input: EnvironmentPermissionInput): Promise<{ bindingRevision: string }>;
+}
+
+/** Runtime routes use the path and the matching environment credential.
+ * Omitting the path is reserved for fixed-initial callbacks. */
+export interface AppRuntimeRepository {
+  mintAppStorageCredentials(appId: string, token: string, appEnvironmentId?: string): Promise<{credentials: unknown} | null>;
+  postAppServerAction(appId: string, token: string, input: {name?: unknown; data?: unknown; clientId?: unknown; subject?: unknown},
+    appEnvironmentId?: string): Promise<{outcome: string; action: {id: string; status: string} | null}>;
+  getAppServerAction(appId: string, token: string, actionId: string, appEnvironmentId?: string): Promise<unknown>;
+}
+
+export type RecycleRequest = {
+  appId: string;
+  appEnvironmentId: string | null;
+  action: "delete" | "restore" | "purge";
+  confirmation?: { operationId: string; revision: string };
+};
+
+export type RecycleReceipt = {
+  operationId: string;
+  revision: string;
+  lifecycle: "active" | "recycled" | "purging";
+  deletedAt: string | null;
+  purgeAfter: string | null;
+};
+
 /** One request's selection. Do not mutate a shared repository or gateway scope. */
 export interface AppEnvironmentRepository {
+  recycleApp(request: RecycleRequest): Promise<RecycleReceipt>;
+  /** Validates management reads before the caller-scoped Action query. */
+  actionScope(appId: string, level: "read" | "write" | "admin"): Promise<string | null>;
   withAppEnvironment(appEnvironmentId: string): this;
 }
 
@@ -1350,4 +1398,27 @@ export type EntryEvidence = {
 export interface DiagnosticRepository {
   readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
+}
+
+export type EnvironmentManagementInput = {
+  appId: string;
+  operation: "list" | "reserve" | "patch" | "defaults";
+  input: Record<string, string>;
+};
+
+export type AppEnvironmentRecord = {
+  appEnvironmentId: string;
+  code: string;
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  lifecycle: string;
+};
+
+export interface EnvironmentManagementRepository {
+  manageAppEnvironment(request: EnvironmentManagementInput): Promise<AppEnvironmentRecord | {
+    items: AppEnvironmentRecord[];
+    defaultEnvironmentId: string | null;
+    defaultWorkEnvironmentId: string | null;
+  }>;
 }

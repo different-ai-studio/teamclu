@@ -1,3 +1,6 @@
+import { purgeQueue } from "./app-environments/purge.js";
+import type { PurgeRepository } from "./teamclu-apps/forge-repos.js";
+import { environmentQueue } from "./app-environments/uninstall.js";
 import { resourceTarget } from "./app-environments/resources.js";
 import { environmentUnavailable } from "./app-environments/resolve.js";
 import { appDeploymentOriginHost } from "./apps-origin-auth.js";
@@ -6,6 +9,8 @@ import { assertFence, operationFence } from "./app-environments/fence.js";
 import { CleanupYield, CleanupOutcomeUnknown, cleanupAppDeployment, type AppUndeployDeps } from './provisioning/app-undeploy.js';
 import { lifecycleRpc, type UndeploySteps } from './app-lifecycle.js';
 export interface UndeployStore {
+    purge?: ReturnType<typeof purgeQueue>;
+    scoped?: ReturnType<typeof environmentQueue>;
     list(): Promise<any[]>;
     claim(id: string): Promise<any | null>;
     save(id: string, owner: string, steps: UndeploySteps, phase?: {
@@ -15,8 +20,10 @@ export interface UndeployStore {
     failUnknown?(id: string, owner: string): Promise<void>;
     finish(id: string, owner: string, steps: UndeploySteps): Promise<void>;
 }
-export function makeUndeployStore(db: any): UndeployStore {
+export function makeUndeployStore(db: any, remove?: PurgeRepository): UndeployStore {
     return {
+        purge: purgeQueue(db, remove),
+        scoped: environmentQueue(db),
         async list() { await lifecycleRpc(db, 'report_expired_app_undeploy_calls', {}); const { data, error } = await db.from('app_lifecycle_operations').select('id').eq('kind', 'undeploy').in('status', ['pending', 'running']).eq('in_flight', false).order('started_at').limit(4); if (error)
             throw error; return data ?? []; },
         async claim(id) {
@@ -103,6 +110,21 @@ export async function runAppUndeployTick({ store, deps, maxTickMs = 45000 }: {
             if (!(e instanceof CleanupOutcomeUnknown))
                 throw e;
             await store.failUnknown?.(op.id, op.lease_owner);
+        }
+    }
+    if (store.scoped && Date.now() < deadline) {
+        for (const fence of await store.scoped.list()) {
+            if (Date.now() >= deadline) break;
+            try {
+                if (await store.scoped.uninstallEnvironment(fence, deps, deadline) !== "pending") processed++;
+            } catch {
+                console.warn("Could not verify or checkpoint environment uninstall", fence.operationId);
+            }
+        }
+    }
+    if (store.purge && Date.now() < deadline) {
+        for (const job of await store.purge.claimPurge(deadline, 2)) {
+            if (await store.purge.runPurge(job, deadline) === "done") processed++;
         }
     }
     return { processed };

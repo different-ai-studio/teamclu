@@ -98,6 +98,11 @@ function makeDb(tables: Record<string, any[]>) {
 
   return {
     applied,
+    rpc(name: string, args: any) {
+      assert.equal(name, "due_environment_cron");
+      return query("app_cron_jobs", true).builder.eq("enabled", true).not("next_run_at", "is", null)
+        .lte("next_run_at", args.p_now).order("next_run_at").limit(args.p_limit);
+    },
     tables,
     from(table: string) {
       return {

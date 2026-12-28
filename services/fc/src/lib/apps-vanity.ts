@@ -1,8 +1,8 @@
-import { type EntryBinding, entryBinding, readEntryRows } from "./app-environments/entry.js";
-import { isWecomPlaceholderEmail } from "./apps-auth-session.js";
+import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
+import { APP_COOKIE, isWecomPlaceholderEmail } from "./apps-auth-session.js";
 import { readFunctionNamingMode, type FunctionNamingMode } from "./apps-function-identity.js";
 import { privateFcTriggerUrl, classifyOriginEndpoint, signOriginToken, ORIGIN_VERSION_HEADER, type OriginAuthConfig, type OriginTarget } from "./apps-origin-auth.js";
-import { appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./apps-public-host.js";
+import { appOrigins, appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./apps-public-host.js";
 
 /**
  * Serving active code domains and legacy slug/id aliases under APPS_PUBLIC_DOMAIN.
@@ -103,9 +103,9 @@ export function selectByIdPrefix(rows: VanityApp[], idPrefix: string): VanityApp
 const LOOKUP_COLUMNS =
   "id, slug, app_code, function_naming_mode, uses_app_code_domain, fc_endpoint, fc_function_name, fc_status, infra_profile, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
 
-function mapVanityRow(r: any): VanityApp {
+function mapVanityRow(r: any, binding: EntryBinding): VanityApp {
   return {
-    ...entryBinding(r),
+    ...binding,
     id: r.id,
     slug: r.slug,
     appCode: r.app_code ?? null,
@@ -130,6 +130,13 @@ export function makeSupabaseVanityLookup(getClient: () => any, env = process.env
     const name = host.split(":")[0].trim().toLowerCase();
     const parsed = parseAppPublicHost(host, env);
     const db = getClient();
+    const serve = async (row: any, requestedId?: string) => {
+      const resolved = await servingEntry(db, row, requestedId);
+      if (!resolved) return null;
+      const app = mapVanityRow(resolved.row, resolved.binding);
+      if (app.sessionVersion !== undefined && !appOrigins(app, env).some(url => new URL(url).hostname === name)) return null;
+      return app;
+    };
     const read = async (filter: (q: any) => any) => {
       const { data, error } = await readEntryRows(db, LOOKUP_COLUMNS, filter);
       if (error) throw new Error(`${parsed ? "vanity app" : "custom domain"} lookup failed: ${error.message}`);
@@ -141,14 +148,14 @@ export function makeSupabaseVanityLookup(getClient: () => any, env = process.env
       if (error) throw new Error("environment host lookup failed");
       if (!data) return null;
       const rows = await read(q => q.eq("id", data.app_id).limit(2));
-      if (rows.length !== 1 || rows[0].function_naming_mode !== "environment_code") return null;
-      const app = mapVanityRow(rows[0]);
-      return app.id === data.app_id && app.environmentId === data.id && app.environmentCode === parsed.environmentCode ? app : null;
+      if (rows.length !== 1) return null;
+      const app = await serve(rows[0], data.id);
+      return app?.functionNamingMode === "environment_code" && app.id === data.app_id && app.environmentId === data.id && app.environmentCode === parsed.environmentCode ? app : null;
     }
     if (parsed?.appCode) {
       const rows = await read(q => q.in("app_code", appCodeStorageCandidates(parsed.appCode))
         .eq("uses_app_code_domain", true).limit(2));
-      return rows.length === 1 && rows[0].function_naming_mode !== "environment_code" ? mapVanityRow(rows[0]) : null;
+      return rows.length === 1 && rows[0].function_naming_mode !== "environment_code" ? serve(rows[0]) : null;
     }
     if (parsed) {
       let rows = await read(q => q.eq("slug", parsed.slug).limit(50));
@@ -159,14 +166,14 @@ export function makeSupabaseVanityLookup(getClient: () => any, env = process.env
           .lte("id", parsed.idPrefix + "-ffff-ffff-ffff-ffffffffffff").limit(2));
       }
       const hits = rows.filter((r: any) => r.id.startsWith(parsed.idPrefix));
-      return hits.length === 1 && hits[0].function_naming_mode !== "environment_code" ? mapVanityRow(hits[0]) : null;
+      return hits.length === 1 && hits[0].function_naming_mode !== "environment_code" ? serve(hits[0]) : null;
     }
     const rows = await read(q => q.eq("custom_domain", name).not("custom_domain_verified_at", "is", null).limit(2));
-    return rows.length === 1 ? mapVanityRow(rows[0]) : null;
+    return rows.length === 1 ? serve(rows[0]) : null;
   };
 }
 
-// A hostname's app, remembered briefly.
+// Remember only misses. Positive rows include live policy and DB closures.
 //
 // The cache exists because custom domains removed the cheap way to say "this
 // is not an app host". Vanity names could be rejected by parsing alone, but an
@@ -174,14 +181,13 @@ export function makeSupabaseVanityLookup(getClient: () => any, env = process.env
 // otherwise put one query in front of EVERY Cloud API request, since those
 // arrive on a hostname that parses as nothing.
 //
-// Misses are cached too, and are the common case (the API's own hostname). The
+// Misses are the common case (the API's own hostname). The
 // TTL is short because a newly verified domain must start working promptly;
 // `invalidateVanityHost` makes that immediate on the instance that verified it,
 // and the TTL covers the others on a multi-instance deployment.
-const HIT_TTL_MS = 30_000;
 const MISS_TTL_MS = 10_000;
 const CACHE_MAX = 2_000;
-const hostCache = new Map<string, { app: VanityApp | null; expiresAt: number }>();
+const hostCache = new Map<string, number>();
 
 const cacheKey = (host: string) => host.split(":")[0].trim().toLowerCase();
 
@@ -223,18 +229,21 @@ export function makeVanityLookup(deps: {
     // Creation can commit on a different worker. Never cache an e- host miss.
     if (parseAppPublicHost(key)?.environmentCode) return lookup(host);
     const now = Date.now();
-    const hit = hostCache.get(key);
-    if (hit && hit.expiresAt > now && !hit.app) return null;
+    if ((hostCache.get(key) ?? 0) > now) return null;
     // Positive answers contain authorization and lifecycle state. Never serve
     // a cached live row after another worker starts an uninstall.
 
     const app = await lookup(host);
+    if (app) {
+      hostCache.delete(key);
+      return app;
+    }
     if (hostCache.size >= CACHE_MAX) {
-      for (const [k, v] of hostCache) if (v.expiresAt <= now) hostCache.delete(k);
+      for (const [k, expires] of hostCache) if (expires <= now) hostCache.delete(k);
       if (hostCache.size >= CACHE_MAX) hostCache.clear();
     }
-    hostCache.set(key, { app, expiresAt: now + (app ? HIT_TTL_MS : MISS_TTL_MS) });
-    return app;
+    hostCache.set(key, now + MISS_TTL_MS);
+    return null;
   };
 }
 
@@ -476,6 +485,16 @@ export async function proxyToApp(
   // is null and nothing is written back. Skipping the delete in that branch
   // would let anyone hand an app a forged X-Teamclu-User-Id simply by setting
   // the header themselves.
+  // The host cookie belongs to the gateway. Forward only application cookies.
+  const cookies = headers.get("cookie");
+  if (cookies) {
+    const forwarded = cookies.split(";").filter(c => c.split("=")[0].trim() !== APP_COOKIE).join(";").trim();
+    if (forwarded) headers.set("cookie", forwarded);
+    else headers.delete("cookie");
+  }
+  headers.delete("x-teamclu-app-environment-id");
+  headers.delete("x-teamclu-environment-id");
+  headers.delete("x-teamclu-app-id");
   headers.delete("x-teamclu-user-id");
   headers.delete("x-teamclu-user-email");
   headers.delete("x-teamclu-org-id");

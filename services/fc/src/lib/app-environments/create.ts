@@ -7,3 +7,10 @@ export function environmentCode(value: string): string {
   }
   return value;
 }
+
+/** One Git branch, never a ref expression or a second API path. */
+export function validEnvironmentBranch(branch: string): boolean {
+  return !!branch && !branch.startsWith("-") && branch !== "@" && !branch.includes("..")
+    && !branch.includes("@{") && !branch.endsWith(".") && !/[\x00-\x20\x7f~^:?*\[\\]/.test(branch)
+    && branch.split("/").every(part => !!part && !part.startsWith(".") && !part.endsWith(".lock"));
+}

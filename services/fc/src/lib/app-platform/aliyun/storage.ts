@@ -276,6 +276,10 @@ export function makeAppStorageOps(
           MaxKeys: Math.min(Math.max(limit ?? 100, 1), 1000),
         }),
       );
+      if ((out.Contents ?? []).some((o:any) => !o.Key?.startsWith(prefix)) ||
+          (out.CommonPrefixes ?? []).some((o:any) => !o.Prefix?.startsWith(prefix))) {
+        throw new AppStorageUnavailable("unexpected object key");
+      }
       const items: AppFileEntry[] = (out.Contents ?? [])
         .map((o: any) => ({
           path: String(o.Key ?? "").slice(prefix.length),

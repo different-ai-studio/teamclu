@@ -67,3 +67,32 @@ test("an external credential applies only to an app imported over http(s)", asyn
     else process.env.APP_SECRETS_ENCRYPTION_KEY = prev;
   }
 });
+
+test("bound release checks named Gitea and GitHub heads instead of the default at every stage", async t => {
+  const branch = "team/test";
+  const sha = "b".repeat(40);
+  const digest = "sha256:" + "c".repeat(64);
+  const appId = "10000000-0000-4000-8000-000000000001";
+  const f = makeGiteaForge({
+    gitea: fakeGitea({ getRepoHead: async () => ({ sha: HEAD, branch: "main" }) }),
+    branchEnv: { GITEA_URL: "https://forge.test", GITEA_TOKEN: "fixture", GITEA_OWNER: "owner" },
+  })({ serviceRoleClient: async () => appsSupabase() });
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    calls.push(url);
+    assert.ok(url.endsWith("/branches/team%2Ftest"));
+    return Response.json({ name: branch, commit: url.includes("forge.test") ? { id: sha } : { sha } });
+  });
+  for (const hosted of [true, false]) {
+    const app = { id: appId, git_auth_kind: hosted ? "gitea_deploy_key" : null,
+      git_remote_url: hosted ? `git@forge.test:owner/tc-app-${appId}.git` : "https://github.com/example/demo.git" };
+    for (const stage of ["preflight", "deploy", "finalize"] as const) {
+      const bound = { boundBranch: branch, revision: hosted ? sha : digest, gitCommitSha: sha };
+      await f.deployGuard(app, stage, bound);
+      await assert.rejects(f.deployGuard(app, stage, { ...bound, revision: hosted ? HEAD : digest, gitCommitSha: HEAD }),
+        { code: "revision_mismatch" });
+    }
+  }
+  assert.equal(calls.filter(s => s.includes("forge.test")).length, 6);
+  assert.equal(calls.filter(s => s.includes("api.github.com")).length, 6);
+});

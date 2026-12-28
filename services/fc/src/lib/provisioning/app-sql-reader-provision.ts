@@ -15,7 +15,7 @@ export interface WorkbenchReaderTarget {
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const deriveScramKey = promisify(pbkdf2);
 
-async function scramVerifier(password: string): Promise<string> {
+export async function scramVerifier(password: string): Promise<string> {
   const salt = randomBytes(16);
   const iterations = 4096;
   const salted = await deriveScramKey(password, salt, iterations, 32, "sha256");

@@ -676,7 +676,7 @@ function jsonObject(value: unknown): any {
 function jwtInfo(config: OriginAuthConfig, target: OriginTarget) {
   // FC rejects omitted/empty mappings in the deployed region. Forward only
   // the signed key version into an isolated metadata header, never identity.
-  return { jwks: originJwks(config, target.appId), tokenLookup: ORIGIN_TOKEN_LOOKUP, claimPassBy: ORIGIN_VERSION_CLAIM_MAPPING };
+  return { jwks: originJwks(config, target.appId, target.originEnvironmentId), tokenLookup: ORIGIN_TOKEN_LOOKUP, claimPassBy: ORIGIN_VERSION_CLAIM_MAPPING };
 }
 function jwtDrift(authType: unknown, raw: unknown, config: OriginAuthConfig, target: OriginTarget): string[] {
   const fields: string[] = [];
@@ -693,7 +693,7 @@ function jwtDrift(authType: unknown, raw: unknown, config: OriginAuthConfig, tar
     if (!jsonObject(key)) return "invalid";
     return JSON.stringify([key.kty, key.alg, key.use, key.kid, key.k]);
   }).sort();
-  if (!Array.isArray(keys) || JSON.stringify(normalize(keys)) !== JSON.stringify(normalize(originJwks(config, target.appId).keys))) fields.push("authConfig.JWKS");
+  if (!Array.isArray(keys) || JSON.stringify(normalize(keys)) !== JSON.stringify(normalize(originJwks(config, target.appId, target.originEnvironmentId).keys))) fields.push("authConfig.JWKS");
   return fields;
 }
 function domainDrift(domain: any, functionName: string, config: OriginAuthConfig, target: OriginTarget, alias = false): string[] {
@@ -711,7 +711,7 @@ function requireOriginConfig(cfg: FcOpsConfig): OriginAuthConfig {
 function assertOriginTarget(config: OriginAuthConfig, domainName: string, target: OriginTarget) {
   const host = target && appManagedOriginHost(target, { APPS_FC_ROUTE_DOMAIN: config.routeDomain });
   if (!host || domainName !== host) throw new Error("FC origin configuration mismatch: domainName");
-  originJwks(config, target.appId);
+  originJwks(config, target.appId, target.originEnvironmentId);
 }
 class OriginSecurityDrift extends Error {
   internetUrlDisabled: boolean | null = null;
@@ -1038,6 +1038,13 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       } catch (e) {
         if (!isNotFound(e)) throw e;
       }
+    },
+    async readHttpTriggerId(functionName: string, signal?: AbortSignal) {
+      const body = (await verificationCall(signal, () => client.getTrigger(functionName, "http")) as any)?.body;
+      if (body?.triggerType !== "http" || body.triggerName !== "http" ||
+          (body.qualifier && body.qualifier !== "LATEST") ||
+          typeof body.triggerId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(body.triggerId)) throw driftError(["getTrigger"]);
+      return body.triggerId;
     },
     async ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }> {
       requireOriginConfig(cfg);

@@ -1,3 +1,11 @@
+import { recycleBatch } from "../../app-environments/recycle.js";
+import { activateEnvironmentLogin } from "../../app-environments/uninstall.js";
+import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../../app-environments/service-scope.js";
+import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
+import { immutableImageDigest } from "../../provisioning/apps-registry.js";
+import { resolveRuntimeTarget } from "../../app-environments/runtime.js";
+import { environmentPilotEnabled, isBindingRevision } from "../../app-environments/access.js";
+import { environmentOperations, type EnvironmentOperations, type OperationFence } from "../../app-environments/operations.js";
 import { assertFence, environmentCommit, finalizeRequestHash, operationFence } from "../../app-environments/fence.js";
 import { reserveEnvironmentDeploy } from "../../provisioning/app-deploy-preflight.js";
 import { cleanupStagedAppArchives } from "../deps.js";
@@ -91,6 +99,7 @@ import {
   decodeRowKey,
   describeDbError,
   parsePageLimit,
+  type ReadRowsResult,
 } from "../../provisioning/app-data-db.js";
 import {
   type AppDataSqlResult,
@@ -99,7 +108,7 @@ import {
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
 import { readAppsAdminUrl } from "../../provisioning/app-postgres.js";
-import { retireAppDatabaseRoles } from "../../provisioning/app-database-retirement.js";
+import { checkEnvironmentSuspension, retireAppDatabaseRoles } from "../../provisioning/app-database-retirement.js";
 import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
 import { resolveRuntimeSecrets } from "../../provisioning/app-runtime-secrets.js";
 import { secretModeEnabled } from "../../provisioning/environment-secrets.js";
@@ -169,7 +178,6 @@ import {
 import {
   APP_ACTION_TOKEN_KIND,
   APP_STORAGE_TOKEN_KIND,
-  authenticateRuntimeToken,
   deleteAppSecretSupabase,
   open as openAppSecret,
   putAppSecretSupabase,
@@ -203,6 +211,10 @@ import {
   randomBytes,
   randomUUID,
 } from "node:crypto";
+
+function variableScope(appId: string, environmentId: string, key: string) {
+  return JSON.stringify(["teamclu.app_environment_variables", 2, appId.toLowerCase(), environmentId, key]);
+}
 
 /** Allocated code rows must not enter a historical worker's UUID fallback. */
 function validateAllocatedAppIdentity(row: any, forCleanup = false): void {
@@ -582,13 +594,17 @@ export function makeAppsRepo(host: any) {
    * to decide, so nothing is measured.
    */
   const USAGE_STALE_MS = 15 * 60 * 1000;
-  async function usageForQuotaDecision(app, ops, quotaBytes, resources?: ResourceTarget) {
+  async function usageForQuotaDecision(app, ops, quotaBytes, resources?: ResourceTarget, persist?: (patch: Record<string, unknown>) => Promise<void>) {
     if (quotaBytes == null || quotaBytes <= 0) return app.storage_bytes ?? null;
     const countedAt = app.storage_counted_at ? Date.parse(app.storage_counted_at) : NaN;
     if (Number.isFinite(countedAt) && Date.now() - countedAt < USAGE_STALE_MS) {
       return app.storage_bytes ?? null;
     }
     const usage = await ops.measure(ops.bucketFor(app), appFilesPrefix(app.id, resources));
+    if (persist) {
+      await persist({ storage_bytes: usage.bytes, storage_counted_at: new Date().toISOString() });
+      return usage.bytes;
+    }
     const admin = await serviceRoleClient("record app storage usage");
     await admin
       .from("apps")
@@ -616,6 +632,7 @@ export function makeAppsRepo(host: any) {
       await putAppSecretSupabase(admin, app.id, APP_STORAGE_TOKEN_KIND, token);
     }
     return buildAppStorageEnv({
+      appEnvironmentId: scoped ? resources?.environmentId : undefined,
       appId: app.id,
       token,
       bucket: appStorage.bucketFor(app),
@@ -630,9 +647,9 @@ export function makeAppsRepo(host: any) {
    * Action callbacks require a public URL. Only the legacy writer may
    * omit the token on a sealing failure (spec 2026-11-29 §11).
    */
-  async function buildActionEnvForFinalize(app, signal?: AbortSignal, scoped?: Record<string, string>) {
+  async function buildActionEnvForFinalize(app, signal?: AbortSignal, scoped?: Record<string, string>, appEnvironmentId?: string) {
     const cloudApiUrl = readAppsCloudApiUrl();
-    if (scoped) return cloudApiUrl ? buildAppActionEnv({ appId: app.id, token: scoped.TEAMCLU_ACTION_TOKEN, cloudApiUrl }) : undefined;
+    if (scoped) return cloudApiUrl ? buildAppActionEnv({ appId: app.id, appEnvironmentId, token: scoped.TEAMCLU_ACTION_TOKEN, cloudApiUrl }) : undefined;
     if (!cloudApiUrl || !readAppSecretsEncryptionKey()) return undefined;
     try {
       const token = randomBytes(32).toString("base64url");
@@ -672,26 +689,34 @@ export function makeAppsRepo(host: any) {
    * gives: the sealing key lives in FC's environment, never in the database, so
    * the ciphertext is not the secret.
    *
-   * A secret whose ciphertext will not open is SKIPPED rather than fatal. The
+   * B1 rejects unreadable secrets. For legacy deployments only, an unreadable secret is skipped. The
    * encryption key changing (or a row written under an older one) must not make
    * every deploy of the app fail; the app then runs without that variable,
    * which the operator can see and fix, instead of not running at all.
    */
-  async function buildUserEnvForFinalize(appId: string): Promise<Record<string, string>> {
-    const { data, error } = await supabase
+  async function buildUserEnvForFinalize(appId: string, scopedRows?: any[], resources?: ResourceTarget): Promise<Record<string, string>> {
+    const { data, error } = scopedRows ? { data: scopedRows, error: null } : await supabase
       .from("app_env_vars")
       .select("key, is_secret, value, ciphertext")
       .eq("app_id", appId);
     if (error) throw error;
     const out: Record<string, string> = {};
     for (const row of data ?? []) {
+      if (scopedRows) parseEnvKey(row.key);
       if (!row.is_secret) {
         if (typeof row.value === "string") out[row.key] = row.value;
         continue;
       }
       try {
-        out[row.key] = openAppSecret(appEnvSecretKind(row.key), row.ciphertext);
+        if (scopedRows && row.ciphertext.startsWith("v2:")) {
+          out[row.key] = openAppSecret(variableScope(appId, resources!.environmentId, row.key), row.ciphertext.slice(3));
+        } else {
+          // A1's copied ciphertext is valid only on the fixed initial mapping.
+          if (scopedRows && !resources?.initial) environmentUnavailable();
+          out[row.key] = openAppSecret(appEnvSecretKind(row.key), row.ciphertext);
+        }
       } catch (e) {
+        if (scopedRows) throw new ApiError(503, "app_secrets_unavailable", "Cannot open environment variable");
         console.warn(`[apps] skipping env secret ${row.key}: ${e}`);
       }
     }
@@ -723,7 +748,8 @@ export function makeAppsRepo(host: any) {
   // Read identities with caller RLS before consulting the service-only mapping.
   async function resolveAuthorizedTarget(
     rawAppId: string, requestedId: string | null, operation: "detail" | "write",
-  ): Promise<{ target: Target; summary?: AppEnvironmentSummary }> {
+    scopedUser?: string,
+  ): Promise<{ target: Target; summary?: AppEnvironmentSummary; ops?: EnvironmentOperations }> {
     // PostgreSQL returns lowercase UUIDs even for uppercase path parameters.
     const appId = rawAppId.toLowerCase();
     const summary = (await environmentSummaries([appId])).get(appId);
@@ -752,6 +778,23 @@ export function makeAppsRepo(host: any) {
     }
     const target = resolveTarget({ ...input, phase: mapping ? mapping.phase : "legacy",
       initialId: mapping ? mapping.initial_environment_id : null });
+    // A1 adapters still use app-wide resources and permissions. Never route
+    // a secondary ID or an overridden environment through those adapters.
+    if (input.enabledAt !== null) {
+      if (scopedUser !== undefined && environmentPilotEnabled(appId)) {
+        return { target, ops: environmentOperations(admin, scopedUser, target) };
+      }
+      if (target.environmentId !== mapping?.initial_environment_id) environmentUnavailable();
+      const permissions = await admin.from("app_environment_permissions").select("app_environment_id")
+        .eq("app_id", appId).eq("app_environment_id", target.environmentId).limit(1);
+      if (permissions.error || !Array.isArray(permissions.data)) environmentUnavailable();
+      if (permissions.data.length) throw new ApiError(403, "forbidden", "Environment-scoped operation required");
+      if (scopedUser !== undefined) environmentUnavailable();
+      for (const key of ["defaultEnvironmentId", "defaultWorkEnvironmentId"] as const) {
+        const id = summary[key];
+        if (id && !authorizedIds.has(id)) delete summary[key];
+      }
+    }
     return { target, summary };
   }
 
@@ -783,14 +826,17 @@ export function makeAppsRepo(host: any) {
   }
 
   // The RLS visibility and operation-specific permission gates must precede this lookup.
-  async function hydrateResources(app: any, target: Target, deploymentId: string | null = null) {
+  async function hydrateResources(app: any, target: Target, deploymentId: string | null = null, owner?: OperationFence) {
     if (target.mode === "legacy") {
       if (app.function_naming_mode === "environment_code") environmentUnavailable();
       return undefined;
     }
     const admin = await serviceRoleClient("verify initial app resource bindings");
-    const resources = await resourceTarget(target, deploymentId, admin, process.env, app);
+    const resources = owner
+      ? await resolveRuntimeTarget(target, owner, deploymentId, admin, process.env, app)
+      : await resourceTarget(target, deploymentId, admin, process.env, app);
     app.environment_code = resources.environmentCode;
+    if (resources.initial === false) app.origin_environment_id = resources.environmentId;
     return resources;
   }
 
@@ -836,10 +882,46 @@ export function makeAppsRepo(host: any) {
     }
   }
 
+  async function serviceAccess(app: any, id: string | null, permission: { level: AppPermissionLevel; callerUserId: string },
+    level: AppPermissionLevel, write = false) {
+    const { target, ops } = await resolveAuthorizedTarget(app.id, id, write ? "write" : "detail", permission.callerUserId);
+    if (!ops) return { target, level: permission.level, resources: undefined, persist: undefined, authRevision: undefined };
+    const caller = { db: await serviceRoleClient("verify environment services"), userId: permission.callerUserId };
+    const scope = await requireServiceScope(caller, target, level, app);
+    return { ...scope, target, persist: async (patch: Record<string, unknown>) => {
+      await requireServiceScope(caller, target, level, app, patch);
+    } };
+  }
+
+  async function cronListFilter(app: { id: string }, id: string | null,
+    permission: { level: AppPermissionLevel; callerUserId: string }) {
+    const scope = environmentPilotEnabled(app.id)
+      ? await serviceAccess(app, id, permission, "read")
+      : await resolveAuthorizedTarget(app.id, id, "detail");
+    const selected = scope.target.environmentId;
+    const multi = "resources" in scope ? !!scope.resources : !!scope.summary?.multiEnvironmentEnabledAt;
+    // A1 may still have pre-migration rows while configuration is frozen.
+    // Even if a second environment appears mid-read, never include its rows.
+    return (query: any) => selected && !multi
+      ? query.or(`environment_id.eq.${selected},environment_id.is.null`)
+      : restrictJob(query, selected);
+  }
+
+  function restrictJob(query: any, id?: string | null) {
+    return id ? query.eq("environment_id", id) : query;
+  }
+
   const repository = {
     appEnvironmentId: null as string | null,
     withAppEnvironment(appEnvironmentId: string) {
       return { ...this, appEnvironmentId };
+    },
+
+    async actionScope(appId: string, level: AppPermissionLevel) {
+      const permission = await this.resolveAppCallerPermissionForApp({id: appId});
+      if (!permission) throw new ApiError(404, "not_found", "App not found");
+      const access = await serviceAccess({id:appId}, this.appEnvironmentId, permission, level, level !== "read");
+      return access.resources?.environmentId ?? null;
     },
 
     // --- Apps domain (production passthrough) ---
@@ -900,15 +982,20 @@ export function makeAppsRepo(host: any) {
       const fields = await tenant.fields(rows);
       const extra = await tenant.decorate(rows, fields);
       const summaries = await environmentSummaries(rows.map(row => row.id));
-      await hydrateEntryCodes(rows);
+      await hydrateEntryCodes(rows.filter(row => !summaries.get(row.id)?.multiEnvironmentEnabledAt));
       const last = rows.length >= limit ? rows[rows.length - 1] : null;
       return {
-        items: rows.map((r: any, i: number) => ({
-          ...appView(r),
-          ...fields[i],
-          ...extra[i],
-          ...summaries.get(r.id),
-        })),
+        items: rows.map((r: any, i: number) => {
+          const summary = summaries.get(r.id);
+          // The legacy list has no selected environment. Do not copy the
+          // initial environment's address, defaults, deployment or auth rules.
+          if (summary?.multiEnvironmentEnabledAt) {
+            return { id: r.id, name: r.name, slug: r.slug, type: r.type, ...fields[i],
+              createdAt: r.created_at, updatedAt: r.updated_at,
+              multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt };
+          }
+          return { ...appView(r), ...fields[i], ...extra[i], ...summary };
+        }),
         nextCursor: last ? encodeCursor({ createdAt: String(last.created_at), id: last.id }) : null,
       };
     },
@@ -947,7 +1034,7 @@ export function makeAppsRepo(host: any) {
         authMode: app.authMode,
         authScope: app.authScope,
         authAudience: app.authAudience,
-        authRules: raw.auth_rules ?? [],
+        authRules: this.appEnvironmentId && environmentPilotEnabled(app.id) ? app.authRules : raw.auth_rules ?? [],
       });
     },
 
@@ -970,7 +1057,14 @@ export function makeAppsRepo(host: any) {
       // environment access. Check the sticky marker using caller RLS only.
       let summary: AppEnvironmentSummary | undefined;
       if (permission) {
-        ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
+        if (environmentPilotEnabled(data.id) && this.appEnvironmentId) {
+          const scope = await serviceAccess(data, this.appEnvironmentId, permission, "read");
+          if (scope.resources && !Array.isArray(data.auth_rules)) environmentUnavailable();
+          permission.level = scope.level;
+          if (!scope.resources) ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
+        } else {
+          ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
+        }
       } else {
         if (this.appEnvironmentId !== null) return null;
         summary = (await environmentSummaries([data.id])).get(data.id);
@@ -1152,7 +1246,31 @@ export function makeAppsRepo(host: any) {
       // RLS decides visibility. Check admin before changing OAuth, secrets,
       // or other settings that may require a service-role write.
       if (!cur) return null;
-      const callerPermission = await this.requireVisibleAppAdmin({ id: appId });
+      const deployment = typeof patch.fcStatus === "string" ? await this.deploymentTarget(appId) : undefined;
+      if (deployment?.ops) {
+        const { ops } = deployment;
+        if (!["building", "deploy_error"].includes(patch.fcStatus!) ||
+            Object.keys(patch).some(k => !["fcStatus", "deployToken", "deployError"].includes(k))) {
+          throw new ApiError(409, "lifecycle_conflict", "Report the build transition separately");
+        }
+        const { operation } = await ops.read(cur);
+        if (!patch.deployToken || patch.deployToken !== operation?.token) {
+          throw new ApiError(409, "deploy_token_mismatch", "Build callback does not own this deployment");
+        }
+        const row = await ops.transition(patch.fcStatus === "building" ? "building" : "buildFailed", operation);
+        return this.presentApp({ ...row, environment_code: cur.environment_code });
+      }
+      const authPatch = Object.keys(patch).length > 0 &&
+        Object.keys(patch).every(k => ["authMode","authRules","authAudience","authScope"].includes(k));
+      const scopedAuth = authPatch && environmentPilotEnabled(appId.toLowerCase());
+      const callerPermission = deployment?.permission ?? (scopedAuth
+        ? await this.resolveAppCallerPermissionForApp({ id: appId }) : await this.requireVisibleAppAdmin({ id: appId }));
+      if (!callerPermission) return null;
+      const auth = scopedAuth ? await serviceAccess(cur, this.appEnvironmentId, callerPermission, "admin", true) : undefined;
+      if (!auth?.persist && callerPermission.level !== "admin") {
+        throw new ApiError(403, "app_admin_required", "Application admin required");
+      }
+      if (auth?.persist) this.assertNotInheritedFor(callerPermission, "manage_access");
       if (Object.hasOwn(patch, "copyDeploymentConfirmed")) {
         if (callerPermission.inherited) return null;
         if (patch.copyDeploymentConfirmed !== true || Object.keys(patch).length !== 1) {
@@ -1179,7 +1297,11 @@ export function makeAppsRepo(host: any) {
       if ((tenant.accessColumns ?? []).some((col) => col in tenantSet && tenantSet[col] !== fieldsBefore?.[col])) {
         this.assertNotInheritedFor(callerPermission, "manage_access");
       }
-      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      if (!auth && Object.keys(patch).some(k => k.startsWith("auth")) &&
+          (await environmentSummaries([appId.toLowerCase()])).get(appId.toLowerCase())?.multiEnvironmentEnabledAt) {
+        throw new ApiError(400, "validation_failed", "Edit environment authentication separately");
+      }
+      const { target: environment } = auth ?? deployment ?? await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
       await hydrateEntryCodes([cur]);
       const activeBuild = environment.mode === "active" && typeof patch.fcStatus === "string";
       if (activeBuild && !["building", "deploy_error"].includes(patch.fcStatus)) {
@@ -1244,13 +1366,15 @@ export function makeAppsRepo(host: any) {
               usesAppCodeDomain: cur.uses_app_code_domain,
               from: fromAuthMode,
               to: nextAuthMode,
-              oauthClientId: cur.oauth_client_id ?? null,
+              oauthClientId: auth?.persist ? null : cur.oauth_client_id ?? null,
               oauthAppId: cur.oauth_app_id ?? null,
             },
           );
           set.auth_mode = nextAuthMode;
-          set.oauth_client_id = oauth.oauthClientId;
-          set.oauth_app_id = oauth.oauthAppId;
+          if (!auth?.persist) {
+            set.oauth_client_id = oauth.oauthClientId;
+            set.oauth_app_id = oauth.oauthAppId;
+          }
         }
       }
 
@@ -1293,6 +1417,12 @@ export function makeAppsRepo(host: any) {
         if (nextScope !== undefined) set.auth_scope = scope;
       }
 
+      if (auth?.persist) {
+        delete set.updated_at;
+        if (!isBindingRevision(auth.authRevision)) environmentUnavailable();
+        await auth.persist({ ...set, expected_auth_revision: auth.authRevision });
+        return this.getApp(appId);
+      }
       if (typeof patch.provisionStatus === "string") {
         const from = cur?.provision_status ?? "";
         if (isLegalStatusTransition(from, patch.provisionStatus)) {
@@ -1518,21 +1648,35 @@ export function makeAppsRepo(host: any) {
         : await serviceRoleClient("write app deploy state authorized by an admin grant");
     },
 
+    // An override can promote or demote a visible app member for this
+    // environment only. The scoped RPC authorizes every read and transition.
+    async deploymentTarget(appId: string) {
+      const permission = environmentPilotEnabled(appId.toLowerCase())
+        ? await this.resolveAppCallerPermissionForApp({ id: appId })
+        : await this.requireVisibleAppAdmin({ id: appId });
+      if (!permission) throw new ApiError(404, "not_found", "App not found");
+      const resolved = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write", permission.callerUserId);
+      if (!resolved.ops && permission.level !== "admin") {
+        throw new ApiError(403, "app_admin_required", "Application admin required");
+      }
+      return { ...resolved, permission, callerUserId: permission.callerUserId };
+    },
+
     async preflightAppDeploy(appId: string, input: { revision?: string; gitCommitSha?: string; declaration?: unknown; migrationIntent?: boolean }) {
       const { data: found, error } = await supabase.from("apps")
         .select("id, org_id, infra_profile, copy_infra_pinned, copy_deployment_pending, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
         .eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!found) return null;
-      const { callerUserId } = await this.requireVisibleAppAdmin(found);
-      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
       const existing = await withRepo(found);
+      const scoped = await ops?.read(existing);
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
       }
       // Migrated null profiles belong to the original default account even
       // when no function has been deployed. Only new A1 apps use org placement.
-      if (environment.mode === "active" && existing.function_naming_mode === "environment_code") {
+      if (!ops && environment.mode === "active" && existing.function_naming_mode === "environment_code") {
         await placeFirstDeploy(existing);
       }
       verifyDeployLogs(await hydrateResources(existing, environment), existing);
@@ -1544,7 +1688,7 @@ export function makeAppsRepo(host: any) {
       assertLifecycleAvailable(existing.fc_status);
       const progress = checkDeployInProgress({ fc_status: existing.fc_status, deploy_started_at: existing.deploy_started_at });
       if (progress === "blocked") throw new ApiError(409, "deploy_in_progress", "a deploy is already in progress");
-      if (progress === "stale") {
+      if (progress === "stale" && !ops) {
         // Any in-progress status, `deploying` included (app-deploy-reclaim.ts).
         const reclaimed = await reclaimStaleDeploy(
           supabaseReclaimStore(await serviceRoleClient("reclaim stale app deployment")), appId,
@@ -1556,13 +1700,13 @@ export function makeAppsRepo(host: any) {
         existing.fc_status = "deploy_error";
       }
       const revision = String(input?.revision ?? "");
-      // A hosted repo's forge vouches for the revision; every other app names
-      // it by content digest.
-      if (forge.hostsRepo(existing)) {
-        await forge.deployGuard(existing, "preflight", { revision, gitCommitSha: input.gitCommitSha });
-      } else if (!revision.startsWith("sha256:")) {
+      const hosted = forge.hostsRepo(existing);
+      if (!hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires a content digest");
       }
+      if (hosted || ops) await forge.deployGuard(existing, "preflight", {
+        revision, gitCommitSha: input.gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+      });
       validateAppOrigin({ ...target, slug: existing.slug }, existing.infra_profile);
       const info = await this.getAppRuntimeInfo(appId);
       if (!info) return null;
@@ -1576,13 +1720,20 @@ export function makeAppsRepo(host: any) {
         } catch {
           throw new ApiError(409, "preflight_in_progress", "another approved preflight is still valid; retry after ten minutes");
         }
-        if (environment.environmentId) {
+        if (ops) {
+          if (scoped.state !== "reserved") throw new ApiError(409, "deploy_in_progress", "Upload already started");
+          await ops.transition("assert", scoped.operation, { gitCommitSha: input.gitCommitSha });
+        } else if (environment.environmentId) {
           await reserveEnvironmentDeploy(await serviceRoleClient("verify preflight reservation"),
             environment.environmentId, existing, existing.deploy_token, existing.deploy_attempt_id, callerUserId);
         }
         return { ...result, token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
       }
       const attemptId = randomUUID();
+      if (ops) {
+        await ops.beginEnvironmentOperation("deploy", scoped.revision, attemptId, { token: result.token, attemptId, revision, gitCommitSha: input.gitCommitSha });
+        return { ...result, attemptId };
+      }
       if (environment.environmentId) {
         await reserveEnvironmentDeploy(await serviceRoleClient("reserve environment deployment"),
           environment.environmentId, existing, result.token, attemptId, callerUserId);
@@ -1608,15 +1759,19 @@ export function makeAppsRepo(host: any) {
         .select("id").eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!existing) return null;
-      await this.requireVisibleAppAdmin(existing);
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { ops } = await this.deploymentTarget(appId);
+      if (ops) {
+        const { operation } = await ops.read(existing);
+        if (operation?.token !== input.deployToken) return { cancelled: false };
+        return { cancelled: await ops.transition("cancel", operation) === true };
+      }
       const admin = await serviceRoleClient("cancel app deployment preflight");
       const cancelled = await lifecycleRpc(admin, "cancel_app_deploy_preflight", { p_app_id: appId, p_token: input.deployToken });
       return { cancelled: cancelled === true };
     },
 
     async deployApp(appId: string, input: { gitCommitSha?: string; revision?: string; declaration?: unknown; preflightToken?: string; useAppCodeDomain?: boolean }) {
-      // Optional: only a Gitea-managed app pins its deploy to a forge commit.
+      // Legacy imports may omit the SHA. An environment-bound deploy must pin the selected branch.
       const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
       // What the checkout declares, read by the daemon before it asked for a
       // deploy. It decides which handle this deploy carries — an OSS upload or
@@ -1636,9 +1791,9 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
-      await this.requireVisibleAppAdmin(found);
-      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { target: environment, ops } = await this.deploymentTarget(appId);
       const existing = await withRepo(found);
+      const scoped = await ops?.read(existing);
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
       }
@@ -1647,15 +1802,17 @@ export function makeAppsRepo(host: any) {
       }
       if (isAppDeployPreflightExpired(input.preflightToken)) throw new ApiError(409, "preflight_expired", "preflight expired; retry");
       const revision = String(input.revision ?? "");
-      if (forge.hostsRepo(existing)) {
-        await forge.deployGuard(existing, "deploy", { revision, gitCommitSha });
-      } else if (!revision.startsWith("sha256:")) {
+      const hosted = forge.hostsRepo(existing);
+      if (!hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires its content digest");
       }
+      if (hosted || ops) await forge.deployGuard(existing, "deploy", {
+        revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+      });
       if (existing.provision_status !== "ready") {
         throw new ApiError(409, "app_not_ready", "app must be seeded (provision_status=ready) before deploy");
       }
-      const resources = await hydrateResources(existing, environment, isContainerKind(declaredBuildKind) ? null : existing.deploy_attempt_id);
+      const resources = await hydrateResources(existing, environment, isContainerKind(declaredBuildKind) ? null : existing.deploy_attempt_id, scoped?.operation);
       verifyDeployLogs(resources, existing);
       assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code,
           functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
@@ -1684,24 +1841,29 @@ export function makeAppsRepo(host: any) {
       if (scopedArchive && !archiveAttemptId) {
         throw new ApiError(409, "stage_one_deploy_attempt_required", "An App archive requires a current deploy preflight");
       }
-      const lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: input.preflightToken });
+      if (ops) await ops.transition("upload", scoped.operation, {
+        archiveAttemptId, gitCommitSha, useAppCodeDomain: existing.uses_app_code_domain === true || input.useAppCodeDomain === true,
+      });
+      const lifecycle = ops ? { id: scoped.operation.operationId } : await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: input.preflightToken });
       const deployToken = input.preflightToken;
       const deployStartedAt = new Date().toISOString();
+      let recordingUpload = false;
       try {
-        if (archiveAttemptId) {
+        if (archiveAttemptId && !ops) {
           const { data, error } = await lifecycleAdmin.from("app_lifecycle_operations")
             .update({ snapshot: { ...lifecycle.snapshot, archiveAttemptId } })
             .eq("id", lifecycle.id).eq("app_id", appId).eq("token", deployToken).eq("status", "pending")
             .select("id").maybeSingle();
           if (error || !data) throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive attempt could not be reserved");
         }
-        const fence = operationFence(lifecycle, environment.environmentId);
-        if (resources && fence?.generation !== resources.generation) environmentUnavailable();
+        const fence = ops ? scoped.operation : operationFence(lifecycle, environment.environmentId);
+        if (resources && String(fence?.generation) !== String(resources.generation)) environmentUnavailable();
         if (fence) await assertFence(fence, lifecycleAdmin);
         if (resources && archiveAttemptId) {
           if (!resources.artifactKey) environmentUnavailable();
           await pinStorage(existing, resources, "artifact", lifecycle.id);
         }
+        if (ops) await ops.transition("assert", scoped.operation);
         const r = await cloud.startDeploy({
           ...appFunctionTargetFromRow(existing),
           ...(resources ? { resources } : {}),
@@ -1718,6 +1880,16 @@ export function makeAppsRepo(host: any) {
         if (resources && (r.fcFunctionName !== resources.functionName || r.fcRegion !== resources.region)) environmentUnavailable();
         if (archiveAttemptId && r.ossObjectName !== (resources?.artifactKey ?? appOssObjectName(appId, archiveAttemptId))) {
           throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive upload did not match the reserved attempt");
+        }
+        if (ops) {
+          // A lost RPC response may already have advanced the operation.
+          // Never reject that upload or mask a later presentation failure.
+          recordingUpload = true;
+          const row = await ops.transition("uploaded", scoped.operation, {
+            fc_function_name: r.fcFunctionName, fc_region: r.fcRegion,
+          });
+          return { ...(await this.presentApp({ ...row, environment_code: existing.environment_code })),
+            ossObjectName: r.ossObjectName, presignedPut: r.presignedPut, image: r.image, deployToken, gitCommitSha, revision };
         }
         let update = writer
           .from("apps")
@@ -1751,6 +1923,12 @@ export function makeAppsRepo(host: any) {
           revision,
         };
       } catch (e: any) {
+        if (ops) {
+          if (recordingUpload) throw e;
+          await ops.transition("rejectUpload", scoped.operation);
+          if (e instanceof ApiError) throw e;
+          throw new ApiError(502, "deploy_failed", "Could not issue upload handle");
+        }
         let failure = writer
           .from("apps")
           .update({
@@ -1794,20 +1972,24 @@ export function makeAppsRepo(host: any) {
           .maybeSingle();
         if (selErr) throw selErr;
         if (!found) return null;
-        const { callerUserId } = await this.requireVisibleAppAdmin(found);
-        const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+        const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
         const existing = await withRepo(found);
+        const scoped = await ops?.read(existing);
+        if (ops && image && !immutableImageDigest(image)) {
+          throw new ApiError(409, "image_binding_conflict", "This environment requires an immutable image digest");
+        }
         const requestHash = environment.environmentId ? finalizeRequestHash(input) : "";
         if (!existing.deploy_token || existing.deploy_token !== deployToken) {
           if (environment.environmentId && !existing.deploy_token) {
-            const committed = await lifecycleRpc(await serviceRoleClient("verify completed deployment"), "replay_environment_deploy", {
+            const committed = ops ? await ops.rpc("replay", { token: deployToken, requestHash })
+              : await lifecycleRpc(await serviceRoleClient("verify completed deployment"), "replay_environment_deploy", {
               p_app: appId, p_environment: environment.environmentId, p_token: deployToken, p_request_hash: requestHash,
             });
             if (committed) return this.presentApp(committed);
           }
           throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
         }
-        const resources = await hydrateResources(existing, environment, isContainerKind(declaration.build.kind) ? null : existing.deploy_attempt_id);
+        const resources = await hydrateResources(existing, environment, isContainerKind(declaration.build.kind) ? null : existing.deploy_attempt_id, scoped?.operation);
         verifyDeployLogs(resources, existing);
         assertDeployAllowed({ id: existing.id, slug: existing.slug, appCode: existing.app_code,
           functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code, usesAppCodeDomain: existing.uses_app_code_domain, auth_mode: existing.auth_mode, runtime: existing.runtime });
@@ -1829,18 +2011,22 @@ export function makeAppsRepo(host: any) {
         assertNoUnexpectedOriginEntries(info.originSecurity);
         verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment);
         const forgeHosted = forge.hostsRepo(existing);
-        if (forgeHosted) await forge.deployGuard(existing, "finalize", { revision, gitCommitSha });
+        if (forgeHosted || ops) await forge.deployGuard(existing, "finalize", {
+          revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+        });
         const writer = await this.appDeployWriter(existing);
         const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
-        let { data: lifecycle, error: lifecycleError } = await lifecycleAdmin.from("app_lifecycle_operations")
+        let { data: lifecycle, error: lifecycleError } = ops
+          ? { data: { id: scoped.operation.operationId, kind: "deploy", token: scoped.operation.token, snapshot: scoped.snapshot }, error: null }
+          : await lifecycleAdmin.from("app_lifecycle_operations")
           .select(environment.environmentId ? "id, app_id, token, kind, status, snapshot, environment_id, generation" : "id, token, kind, status, snapshot").eq("app_id", appId).neq("status", "succeeded").maybeSingle();
         if (lifecycleError) throw lifecycleError;
         verificationSignal?.throwIfAborted();
         if (!lifecycle) lifecycle = await lifecycleRpc(lifecycleAdmin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "deploy", p_token: deployToken });
         if (!lifecycle || lifecycle.kind !== "deploy" || lifecycle.token !== deployToken) throw new ApiError(409, "lifecycle_conflict", "this deploy no longer owns the app lifecycle");
-        const fence = operationFence(lifecycle, environment.environmentId);
+        const fence = ops ? scoped.operation : operationFence(lifecycle, environment.environmentId);
         if (fence) await assertFence(fence, lifecycleAdmin);
-        if (resources && fence?.generation !== resources.generation) environmentUnavailable();
+        if (resources && String(fence?.generation) !== String(resources.generation)) environmentUnavailable();
         if (resources && fence) {
           const { error } = await lifecycleAdmin.rpc("reserve_environment_function", {
             p_op: fence.operationId, p_generation: fence.generation, p_account: resources.account,
@@ -1866,11 +2052,13 @@ export function makeAppsRepo(host: any) {
             resources.databasePin = pin;
           }
         }
-        const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash);
+        const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash, ops);
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.
         verificationSignal?.throwIfAborted();
-        const { data: claimed, error: claimError } = await writer.from("apps")
+        const { data: claimed, error: claimError } = ops
+          ? { data: await ops.transition("claim", scoped.operation, { requestHash, revision, gitCommitSha }), error: null }
+          : await writer.from("apps")
           .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)
           .select("id").maybeSingle();
@@ -1885,7 +2073,7 @@ export function makeAppsRepo(host: any) {
         let providerInvoked = false;
         try {
           verificationSignal?.throwIfAborted();
-          const readEnrollment = async () => stageOne
+          const readEnrollment = async () => stageOne && !ops
             ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne, appId,
               forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
             : null;
@@ -1906,7 +2094,7 @@ export function makeAppsRepo(host: any) {
           // reaches the function at all, so an app that has never been redeployed
           // is still protected the moment auth_mode flips.
           let platformAuthEnv: Record<string, string> | undefined;
-          if ((existing.auth_mode ?? "none") === "platform") {
+          if (resources?.initial === false || (existing.auth_mode ?? "none") === "platform") {
             platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain,
               functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code });
           }
@@ -1919,24 +2107,27 @@ export function makeAppsRepo(host: any) {
           const orgId = existing.org_id ?? null;
           if (fence) await assertFence(fence, lifecycleAdmin);
           const enabled = await secretModeEnabled(lifecycleAdmin);
+          if (ops && !enabled) environmentUnavailable();
           if (enabled && (!resources || !fence || resources.orgId !== orgId ||
               resources.functionName !== existing.fc_function_name || fence.appId !== appId)) environmentUnavailable();
-          const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!, readAppFunction, { exists: appFunctionExists }) : undefined;
+          const owner: OperationFence | undefined = ops ? scoped.operation : undefined;
+          const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!, readAppFunction,
+            { exists: appFunctionExists, fence: owner }) : undefined;
           const checkFence = async () => {
             verificationSignal?.throwIfAborted();
             await assertFence(fence!, lifecycleAdmin);
           };
           const databasePassword = runtime !== undefined && needsDatabase(existing.type)
             ? await resolveDatabasePassword({
-              admin: lifecycleAdmin, resources: resources!, appId, orgId, slug: existing.slug, runtime,
+              admin: lifecycleAdmin, resources: resources!, appId, orgId, slug: existing.slug, runtime, fence: owner,
               deployedType: existing.deployed_type, env: envFor(existing), checkFence,
             })
             : undefined;
           verificationSignal?.throwIfAborted();
           if (fence) await assertFence(fence, lifecycleAdmin);
           const callbacks = !!readAppsCloudApiUrl();
-          const scoped = runtime === undefined ? undefined : await resolveRuntimeSecrets({
-            admin: lifecycleAdmin, appId, appEnvironmentId: resources!.environmentId, runtime, checkFence,
+          const credentials = runtime === undefined ? undefined : await resolveRuntimeSecrets({
+            admin: lifecycleAdmin, appId, appEnvironmentId: resources!.environmentId, runtime, checkFence, fence: owner,
             storage: !!cloud.appStorage && callbacks, action: callbacks,
             caller: enrollment?.caller, readEnrollment,
             database: databasePassword === undefined ? undefined : {
@@ -1944,13 +2135,13 @@ export function makeAppsRepo(host: any) {
               password: databasePassword, env: envFor(existing),
             },
           });
-          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources, scoped?.values);
+          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources, credentials?.values);
           verificationSignal?.throwIfAborted();
-          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, scoped?.values);
+          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, credentials?.values, resources?.environmentId);
           verificationSignal?.throwIfAborted();
-          let cronSigningKey = scoped?.values[APP_CRON_SIGNING_KEY_ENV];
+          let cronSigningKey = credentials?.values[APP_CRON_SIGNING_KEY_ENV];
           // Only the compatibility protocol permits optional unsigned Cron.
-          if (!scoped) {
+          if (!credentials) {
             try {
               cronSigningKey = await ensureAppCronSigningKey(lifecycleAdmin, appId);
             } catch (error) {
@@ -1965,10 +2156,11 @@ export function makeAppsRepo(host: any) {
           // was running belongs to the function that is about to be written, and
           // reading it earlier would ship the previous values under a deploy the
           // operator watched succeed after their change.
-          const userEnv = await buildUserEnvForFinalize(appId);
+          if (ops && (!Array.isArray(claimed.variables) || !claimed.envDeployedAt)) environmentUnavailable();
+          const userEnv = await buildUserEnvForFinalize(appId, ops ? claimed.variables : undefined, resources);
           verificationSignal?.throwIfAborted();
           if (stageOne) stripStageOneDeployEnv(userEnv);
-          const envDeployedAt = new Date().toISOString();
+          const envDeployedAt = ops ? claimed.envDeployedAt : new Date().toISOString();
           if (fence) await assertFence(fence, lifecycleAdmin);
           const providerInput = {
             ...(fence ? { requireConfirmedDeployment: true } : {}),
@@ -1987,7 +2179,8 @@ export function makeAppsRepo(host: any) {
             // whole, so the action env rides it whether or not storage is on.
             storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
             cronSigningEnv,
-            ...(scoped ? { verifyRuntimeSecrets: scoped.verify } : {}),
+            ...(credentials ? { verifyRuntimeSecrets: credentials.verify } : {}),
+            ...(owner && { deploymentEnvironmentId: owner.environmentId }),
             userEnv,
             // What the daemon read out of the app's own declaration.
             declaration,
@@ -2001,9 +2194,24 @@ export function makeAppsRepo(host: any) {
           const r = await cloud.finalizeDeploy(providerInput);
           if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
           if (resources && commit) {
-            const proof = functionBinding(resources, await readAppFunction(resources.functionName, resources.region, resources.infraProfile));
+            const raw = await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
+            const proof = functionBinding(resources, raw);
+            if (owner && image) {
+              const body = raw?.body ?? raw;
+              const evidence = r.deploymentEvidence;
+              const digest = immutableImageDigest(image);
+              if (!digest || evidence?.artifactKind !== "image-sha256" || evidence.artifactIdentity !== digest ||
+                  body.state !== "Active" || body.lastUpdateStatus !== "Successful" ||
+                  !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
+                  body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
+                  body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
+                  body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId ||
+                  !body.customContainerConfig?.resolvedImageUri?.endsWith("@sha256:" + digest)) throw unknownDeploymentOutcome();
+            }
             if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
-            commit.bindFunction(proof);
+            if (owner && (typeof r.triggerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(r.triggerId)))
+              throw unknownDeploymentOutcome();
+            commit.bindFunction(owner ? { ...proof, triggerId: r.triggerId } : proof);
           }
           const deployment = {
             fc_status: "live",
@@ -2079,6 +2287,7 @@ export function makeAppsRepo(host: any) {
             });
           } else if (commit) {
             row = await commit.finish(lifecycleAdmin, deployment);
+            if (owner && resources?.restoreOperationId) await activateEnvironmentLogin(lifecycleAdmin, owner);
           } else {
             const { data, error } = await writer.from("apps").update(deployment)
               .eq("id", appId).eq("deploy_token", deployToken)
@@ -2135,7 +2344,7 @@ export function makeAppsRepo(host: any) {
     async resolveAppDataTarget(
       appId: string,
       required: "write" | "admin",
-    ): Promise<{ target: AppDataTarget; infraProfile: string | null; callerUserId: string } | null> {
+    ): Promise<{ scope?: ResourceTarget; target: AppDataTarget; infraProfile: string | null; callerUserId: string } | null> {
       const { data: app, error } = await supabase
         .from("apps")
         .select("id, slug, org_id, type, fc_endpoint, infra_profile, function_naming_mode")
@@ -2147,11 +2356,12 @@ export function makeAppsRepo(host: any) {
       const permission = await this.resolveAppCallerPermissionForApp(app);
       // `read` is not "read-only access to the data" — design §6 hides the
       // feature from that tier entirely, so it must not learn the app has one.
-      if (!permission || permission.level === "read") return null;
-      if (required === "admin" && permission.level !== "admin") {
+      if (!permission) return null;
+      const scope = await serviceAccess(app, this.appEnvironmentId, permission, required, required === "admin");
+      if (scope.level === "read") return null;
+      if (required === "admin" && scope.level !== "admin") {
         throw new ApiError(403, "forbidden", "editing this app's data requires admin access");
       }
-      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, required === "admin" ? "write" : "detail");
 
       // Two distinct 409s, not one 404: the control panel shows a different
       // sentence for each, and "not found" would be a third, wrong story.
@@ -2168,8 +2378,18 @@ export function makeAppsRepo(host: any) {
         throw new ApiError(409, "app_org_unknown", "this app is not associated with an org database");
       }
 
-      const resources = await hydrateResources(app, target);
+      const resources = scope.resources ?? await hydrateResources(app, scope.target);
+      if (scope.resources) {
+        const { bindings, currentDeploymentId, databasePin } = scope.resources;
+        // verifiedResources has checked the exact names, instance, endpoint,
+        // generation and uniqueness. A partial set is not a usable database.
+        if (!currentDeploymentId || !databasePin || !bindings.some(b => b.purpose === "database") ||
+            !bindings.some(b => b.purpose === "schema") || bindings.filter(b => b.purpose === "role").length !== 2) {
+          environmentUnavailable();
+        }
+      }
       return {
+        scope: scope.resources,
         target: { orgId, appId: app.id, slug: app.slug, ...(resources ? { resources } : {}) },
         infraProfile: app.infra_profile ?? null,
         callerUserId: permission.callerUserId,
@@ -2241,15 +2461,17 @@ export function makeAppsRepo(host: any) {
       const resolved = await this.resolveAppDataTarget(appId, "write");
       if (!resolved) return null;
       const ops = this.requireAppData(resolved.infraProfile);
-      return runAppData(() =>
+      const cursor = serviceCursor(resolved.scope, "data/" + table);
+      const page = await runAppData<ReadRowsResult>(() =>
         ops.readRows(resolved.target, {
           table,
-          after: typeof query.after === "string" ? query.after : null,
+          after: typeof query.after === "string" ? cursor.decode(query.after) : null,
           direction: query.direction === "desc" ? "desc" : "asc",
           filter: parseAppDataFilter(query),
           limit: parsePageLimit(query.limit),
         }),
       );
+      return { ...page, nextCursor: cursor.encode(page.nextCursor) };
     },
 
     async insertAppDataRow(appId: string, table: string, body: any = {}) {
@@ -2310,7 +2532,8 @@ export function makeAppsRepo(host: any) {
 
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
+      const { target, ops } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail", permission.callerUserId);
+      await ops?.read(app, true);
       const resources = await hydrateResources(app, target);
 
       validateAllocatedAppIdentity(app);
@@ -2403,11 +2626,11 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      if (permission.level === "read") {
+      const scope = await serviceAccess(app, this.appEnvironmentId, permission, "write");
+      if (scope.level === "read") {
         throw new ApiError(403, "app_fc_forbidden", "reading FC telemetry requires write access to this app");
       }
-      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
-      const resources = await hydrateResources(app, target);
+      const resources = scope.resources ?? await hydrateResources(app, scope.target);
 
       const query = parseAppFcQuery(rawQuery);
       if (!app.fc_status || app.fc_status === "not_deployed" || (resources && !resources.bindings.some(b => b.purpose === "log"))) return appFcPage(query, "not_collected");
@@ -2456,9 +2679,10 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
 
       const permission = await this.resolveAppCallerPermissionForApp(app);
-      if (!permission || permission.level === "read") return null;
-      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
-      const resources = await hydrateResources(app, target);
+      if (!permission) return null;
+      const scope = await serviceAccess(app, this.appEnvironmentId, permission, "write");
+      if (scope.level === "read") return null;
+      const resources = scope.resources ?? await hydrateResources(app, scope.target);
       const { appLogs, appLogsUnavailableReason } = platformFor(app);
 
       // Distinguishable from "no logs in that window", which is the answer that
@@ -2681,11 +2905,16 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      if (!appLevelAtLeast(permission.level, minLevel)) return null;
-      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, minLevel === "read" ? "detail" : "write");
-      const resources = await hydrateResources(app, target);
-      if (resources) await pinStorage(app, resources, "storage", null);
-      return { app, resources, level: permission.level };
+      const scope = await serviceAccess(app, this.appEnvironmentId, permission, minLevel, minLevel !== "read");
+      if (!appLevelAtLeast(scope.level, minLevel)) return null;
+      const resources = scope.resources ?? await hydrateResources(app, scope.target);
+      if (scope.resources) {
+        const ops = this.requireAppStorage(app);
+        if (!scope.resources.bindings.some(b => b.purpose === "storage") || !ops.verifyBucket ||
+            ops.bucketFor(app) !== scope.resources.fileBucket) environmentUnavailable();
+        await ops.verifyBucket(scope.resources, "storage");
+      } else if (resources) await pinStorage(app, resources, "storage", null);
+      return { ...scope, app, resources };
     },
 
     /** 503 that names the missing variable rather than "not configured". */
@@ -2718,8 +2947,13 @@ export function makeAppsRepo(host: any) {
       // A caller-supplied prefix filters WITHIN the app's own space; it is
       // appended to the app prefix and can never replace it.
       const sub = normalizeAppFolderPrefix(query.prefix);
+      if (access.persist && sub) {
+        try { appFileKey(appId, sub + "_", access.resources); }
+        catch { throw new ApiError(400, "validation_failed", "Invalid folder"); }
+      }
+      const cursor = serviceCursor(access.persist ? access.resources : undefined, "files/" + sub);
       const page = await ops.list(bucket, `${appFilesPrefix(appId, access.resources)}${sub}`, {
-        after: query.after ?? null,
+        after: cursor.decode(query.after),
         limit: query.limit,
         delimiter: query.delimiter ?? null,
       });
@@ -2730,7 +2964,7 @@ export function makeAppsRepo(host: any) {
       return {
         items,
         folders,
-        nextCursor: page.nextCursor,
+        nextCursor: cursor.encode(page.nextCursor),
         canWrite: access.level !== "read",
       };
     },
@@ -2757,6 +2991,10 @@ export function makeAppsRepo(host: any) {
         );
       }
       const ops = this.requireAppStorage(access.app);
+      if (access.persist) {
+        try { appFileKey(appId, sub + "_", access.resources); }
+        catch { throw new ApiError(400, "validation_failed", "Invalid folder"); }
+      }
       const deleted = await ops.removePrefix(ops.bucketFor(access.app), `${appFilesPrefix(appId, access.resources)}${sub}`);
       return { deleted };
     },
@@ -2784,13 +3022,14 @@ export function makeAppsRepo(host: any) {
       if (!access) return null;
       const ops = this.requireAppStorage(access.app);
       const usage = await ops.measure(ops.bucketFor(access.app), appFilesPrefix(appId, access.resources));
-      const admin = await serviceRoleClient("record app storage usage");
       const countedAt = new Date().toISOString();
-      const { error } = await admin
-        .from("apps")
-        .update({ storage_bytes: usage.bytes, storage_counted_at: countedAt })
-        .eq("id", appId);
-      if (error) throw error;
+      const patch = { storage_bytes: usage.bytes, storage_counted_at: countedAt };
+      if (access.persist) await access.persist(patch);
+      else {
+        const admin = await serviceRoleClient("record app storage usage");
+        const { error } = await admin.from("apps").update(patch).eq("id", appId);
+        if (error) throw error;
+      }
       const quotaBytes = access.app.storage_quota_bytes ?? ops.defaultQuotaBytes;
       return {
         bytes: usage.bytes,
@@ -2807,7 +3046,7 @@ export function makeAppsRepo(host: any) {
       if (!access) return null;
       const ops = this.requireAppStorage(access.app);
       const quotaBytes = access.app.storage_quota_bytes ?? ops.defaultQuotaBytes;
-      if (isOverQuota(await usageForQuotaDecision(access.app, ops, quotaBytes, access.resources), quotaBytes)) {
+      if (isOverQuota(await usageForQuotaDecision(access.app, ops, quotaBytes, access.resources, access.persist), quotaBytes)) {
         throw new ApiError(409, "app_storage_quota_exceeded", "this app is over its storage quota");
       }
       let key: string;
@@ -2866,12 +3105,13 @@ export function makeAppsRepo(host: any) {
       if (!access) return null;
       const ops = this.requireAppStorage(access.app);
       const deleted = await ops.removePrefix(ops.bucketFor(access.app), appFilesPrefix(appId, access.resources));
-      const admin = await serviceRoleClient("reset app storage usage");
-      const { error } = await admin
-        .from("apps")
-        .update({ storage_bytes: 0, storage_counted_at: new Date().toISOString() })
-        .eq("id", appId);
-      if (error) throw error;
+      const patch = { storage_bytes: 0, storage_counted_at: new Date().toISOString() };
+      if (access.persist) await access.persist(patch);
+      else {
+        const admin = await serviceRoleClient("reset app storage usage");
+        const { error } = await admin.from("apps").update(patch).eq("id", appId);
+        if (error) throw error;
+      }
       return { deleted };
     },
 
@@ -2881,12 +3121,13 @@ export function makeAppsRepo(host: any) {
       if (quotaBytes != null && (!Number.isFinite(quotaBytes) || quotaBytes < 0)) {
         throw new ApiError(400, "validation_failed", "quotaBytes must be a non-negative number or null");
       }
-      const admin = await serviceRoleClient("set app storage quota");
-      const { error } = await admin
-        .from("apps")
-        .update({ storage_quota_bytes: quotaBytes == null ? null : Math.floor(quotaBytes) })
-        .eq("id", appId);
-      if (error) throw error;
+      const patch = { storage_quota_bytes: quotaBytes == null ? null : Math.floor(quotaBytes) };
+      if (access.persist) await access.persist(patch);
+      else {
+        const admin = await serviceRoleClient("set app storage quota");
+        const { error } = await admin.from("apps").update(patch).eq("id", appId);
+        if (error) throw error;
+      }
       const ops = this.requireAppStorage(access.app);
       return { quotaBytes: quotaBytes == null ? ops.defaultQuotaBytes : Math.floor(quotaBytes) };
     },
@@ -2897,9 +3138,9 @@ export function makeAppsRepo(host: any) {
      * whole gate, so it must stay boring: constant-time compare, one failure
      * shape, no token in any error or log.
      */
-    async mintAppStorageCredentials(appId: string, token: string) {
+    async mintAppStorageCredentials(appId: string, token: string, appEnvironmentId?: string) {
       const admin = await serviceRoleClient("mint app storage credentials");
-      const identity = await authenticateRuntimeToken(admin, appId, APP_STORAGE_TOKEN_KIND, token);
+      const identity = await runtimeIdentity(admin, appId, APP_STORAGE_TOKEN_KIND, token, appEnvironmentId);
       if (!identity) return null;
       const { data: app, error } = await admin
         .from("apps")
@@ -2908,6 +3149,23 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (error) throw error;
       if (!app) return null;
+      if (identity.multi) {
+        // Never reserve resources or update the shared usage cache here.
+        const resources = await resourceTarget({appId, mode:"active", environmentId:identity.environmentId!}, null, admin);
+        if (!resources.currentDeploymentId || !resources.bindings.some(b => b.purpose === "storage") ||
+            resources.infraProfile !== app.infra_profile) environmentUnavailable();
+        app.function_naming_mode = resources.functionNamingMode;
+        const ops = this.requireAppStorage(app);
+        if (ops.bucketFor(app) !== resources.fileBucket || !ops.verifyBucket) environmentUnavailable();
+        await ops.verifyBucket(resources, "storage");
+        const quota = identity.quota ?? ops.defaultQuotaBytes;
+        if (quota > 0 && isOverQuota((await ops.measure(resources.fileBucket, resources.filePrefix)).bytes, quota)) {
+          throw new ApiError(409, "app_storage_quota_exceeded", "this app is over its storage quota");
+        }
+        const fresh = await runtimeIdentity(admin, appId, APP_STORAGE_TOKEN_KIND, token, appEnvironmentId);
+        if (!fresh?.multi || fresh.environmentId !== resources.environmentId || fresh.quota !== identity.quota) return null;
+        return {credentials: await ops.assume(app, undefined, resources)};
+      }
       // Runtime tokens authenticate only their app. Never follow a caller's
       // environment parameter or either mutable default.
       const summary = (await environmentSummaries([app.id], admin)).get(app.id);
@@ -2956,14 +3214,21 @@ export function makeAppsRepo(host: any) {
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
       if (!permission) return null;
-      if (!appLevelAtLeast(permission.level, minLevel)) return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, minLevel === "admin" ? "write" : "detail");
-      return { app, level: permission.level, callerUserId: permission.callerUserId };
+      const allowed = appLevelAtLeast(permission.level, minLevel);
+      if (!allowed && !environmentPilotEnabled(appId.toLowerCase())) return null;
+      const { ops, target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, minLevel === "admin" ? "write" : "detail",
+        permission.callerUserId);
+      if (!ops && !allowed) return null;
+      return { app, ops, target, level: permission.level, callerUserId: permission.callerUserId };
     },
 
     async listAppEnv(appId: string) {
       const access = await this.resolveAppEnvAccess(appId, "write");
       if (!access) return null;
+      if (access.ops) {
+        const { items, canWrite } = await access.ops.rpc("list");
+        return { items: items.map(mapAppEnvRow), canWrite };
+      }
       // `ciphertext` is deliberately not selected. RLS is row-level, so this
       // reader could ask for it; not asking is what keeps a sealed value from
       // ever being one refactor away from a response body.
@@ -2988,6 +3253,10 @@ export function makeAppsRepo(host: any) {
       const value = parseEnvValue(input?.value);
       const isSecret = Boolean(input?.isSecret);
 
+      if (access.ops) return mapAppEnvRow(await access.ops.rpc("put", {
+        key: name, is_secret: isSecret, value: isSecret ? null : value,
+        ciphertext: isSecret ? "v2:" + sealAppSecret(variableScope(access.target.appId, access.target.environmentId!, name), value) : null,
+      }));
       const admin = await serviceRoleClient("write app env");
       const { count, error: countErr } = await admin
         .from("app_env_vars")
@@ -3038,6 +3307,7 @@ export function makeAppsRepo(host: any) {
     async deleteAppEnv(appId: string, key: string) {
       const access = await this.resolveAppEnvAccess(appId, "admin");
       if (!access) return false;
+      if (access.ops) return access.ops.rpc("delete", { key });
       const admin = await serviceRoleClient("delete app env");
       const { data, error } = await admin
         .from("app_env_vars")
@@ -3146,13 +3416,13 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (appErr) throw appErr;
       if (!app) return null;
-      if (!(await this.resolveAppCallerPermissionForApp(app))) return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
-
-      const { data, error } = await supabase
+      const permission = await this.resolveAppCallerPermissionForApp(app);
+      if (!permission) return null;
+      const filter = await cronListFilter(app, this.appEnvironmentId, permission);
+      const { data, error } = await filter(supabase
         .from("app_cron_jobs")
         .select("*")
-        .eq("app_id", appId)
+        .eq("app_id", appId))
         .order("created_at", { ascending: true });
       if (error) throw error;
       return (data ?? []).map(mapAppCronJobRow);
@@ -3168,9 +3438,10 @@ export function makeAppsRepo(host: any) {
       if (error) throw error;
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
-      if (!permission || permission.level !== "admin") return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
-      return { callerUserId: permission.callerUserId };
+      if (!permission) return null;
+      const scope = await serviceAccess(app, this.appEnvironmentId, permission, "admin", true);
+      if (scope.level !== "admin") return null;
+      return { callerUserId: permission.callerUserId, id: scope.resources?.environmentId };
     },
 
     async createAppCronJob(appId: string, input: any) {
@@ -3179,6 +3450,9 @@ export function makeAppsRepo(host: any) {
       const fields = this.normalizeAppCronInput(input ?? {});
 
       const admin = await serviceRoleClient("create app cron job");
+      if (manager.id) {
+        return mapAppCronJobRow(await manageEnvironmentCron(admin, manager, appId, null, "create", fields));
+      }
       const { count, error: countErr } = await admin
         .from("app_cron_jobs")
         .select("id", { count: "exact", head: true })
@@ -3205,16 +3479,22 @@ export function makeAppsRepo(host: any) {
       if (!manager) return null;
 
       const admin = await serviceRoleClient("update app cron job");
-      const { data: existing, error: selErr } = await admin
+      const { data: existing, error: selErr } = await restrictJob(admin
         .from("app_cron_jobs")
         .select("*")
         .eq("id", jobId)
-        .eq("app_id", appId)
+        .eq("app_id", appId), manager.id)
         .maybeSingle();
       if (selErr) throw selErr;
       if (!existing) return null;
 
       const fields = this.normalizeAppCronInput(patch ?? {}, existing);
+      if (manager.id) {
+        const row = await manageEnvironmentCron(admin, manager, appId, jobId, "update", {
+          ...fields, updated_at: existing.updated_at,
+        });
+        return mapAppCronJobRow(row);
+      }
       const { data, error } = await admin
         .from("app_cron_jobs")
         .update({ ...fields, updated_at: new Date().toISOString() })
@@ -3230,6 +3510,7 @@ export function makeAppsRepo(host: any) {
       const manager = await this.resolveAppCronManager(appId);
       if (!manager) return false;
       const admin = await serviceRoleClient("delete app cron job");
+      if (manager.id) return !!(await manageEnvironmentCron(admin, manager, appId, jobId, "delete", null));
       const { data, error } = await admin
         .from("app_cron_jobs")
         .delete()
@@ -3251,15 +3532,15 @@ export function makeAppsRepo(host: any) {
       const manager = await this.resolveAppCronManager(appId);
       if (!manager) return null;
       const admin = await serviceRoleClient("run app cron job");
-      const { data: job, error } = await admin
+      const { data: job, error } = await restrictJob(admin
         .from("app_cron_jobs")
         .select(CRON_JOB_COLUMNS)
         .eq("id", jobId)
-        .eq("app_id", appId)
+        .eq("app_id", appId), manager.id)
         .maybeSingle();
       if (error) throw error;
       if (!job) return null;
-      return executeAppCronJob(admin, job, {});
+      return executeAppCronJob(admin, job, { userId: manager.callerUserId });
     },
 
     async listAppCronRuns(appId: string, jobId: string, limit = 20) {
@@ -3270,13 +3551,13 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (appErr) throw appErr;
       if (!app) return null;
-      if (!(await this.resolveAppCallerPermissionForApp(app))) return null;
-      await resolveAuthorizedTarget(appId, this.appEnvironmentId, "detail");
-
-      const { data, error } = await supabase
+      const permission = await this.resolveAppCallerPermissionForApp(app);
+      if (!permission) return null;
+      const filter = await cronListFilter(app, this.appEnvironmentId, permission);
+      const { data, error } = await filter(supabase
         .from("app_cron_runs")
         .select("id, job_id, started_at, finished_at, status, response_status, duration_ms, error")
-        .eq("app_id", appId)
+        .eq("app_id", appId))
         .eq("job_id", jobId)
         .order("started_at", { ascending: false })
         .limit(Math.min(Math.max(limit, 1), 100));
@@ -3285,14 +3566,33 @@ export function makeAppsRepo(host: any) {
     },
 
     async undeployApp(appId: string) {
-      const { data: app, error } = await supabase.from("apps")
-        .select("id, infra_profile, slug, app_code, function_naming_mode, fc_status, fc_endpoint, fc_function_name, env_deployed_at, custom_domain, uses_app_code_domain, deploy_started_at, deploy_token")
-        .eq("id", appId).maybeSingle();
+      const { data: app, error } = await supabase.from("apps").select(APP_COLUMNS).eq("id", appId).maybeSingle();
       if (error) throw error;
       if (!app) return null;
       const permission = await this.resolveAppCallerPermissionForApp(app);
-      if (!permission || permission.level !== "admin") return null;
-      const { target } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      if (!permission) return null;
+      const { target, ops, summary } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write", permission.callerUserId);
+      if (ops) {
+        const current = await ops.read(app);
+        if (!["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status) || current.operation?.attemptId) {
+          // A stale pre-FC attempt can be reclaimed during admission. Check
+          // any still-serving deployment even if its projection says building.
+          if (app.fc_status !== "not_deployed") {
+            const resources = await hydrateResources(app, target);
+            if (resources?.databasePin && resources.currentDeploymentId) await checkEnvironmentSuspension({
+              appId: resources.appId, orgId: resources.orgId, resources, slug: app.slug,
+            }, envFor(app));
+          }
+          const fence = await ops.beginEnvironmentOperation("undeploy", current.revision, randomUUID());
+          await ops.read(app);
+          if (app.undeploy_operation?.id !== fence.operationId) environmentUnavailable();
+        }
+        if (!app.undeploy_operation || app.undeploy_operation.appId !== app.id) environmentUnavailable();
+        const [fields] = await tenantFactory(this).fields([app]);
+        return { app: { ...appView(await withRepo(app)), ...fields, canManageDeployment: true }, operation: app.undeploy_operation };
+      }
+      if (summary?.multiEnvironmentEnabledAt) environmentUnavailable();
+      if (permission.level !== "admin") return null;
       await hydrateResources(app, target);
       validateAllocatedAppIdentity(app, true);
       const originDomain = appDeploymentOriginHost(appFunctionTargetFromRow(app), app.fc_endpoint, envFor(app));
@@ -3307,7 +3607,19 @@ export function makeAppsRepo(host: any) {
       return { app: await this.getApp(appId), operation: operationView(operation) };
     },
 
+    async recycleApp(request: import("../../repository-contract.js").RecycleRequest) {
+      const receipt = await recycleBatch(host, request);
+      if (!receipt) environmentUnavailable();
+      return receipt;
+    },
+
     async deleteApp(appId: string) {
+      if (environmentPilotEnabled(appId.toLowerCase())) {
+        const receipt = await recycleBatch(host, {
+          appId: appId.toLowerCase(), appEnvironmentId: null, action: "delete",
+        }, this.appEnvironmentId);
+        if (receipt) return receipt;
+      }
       const { data: found, error: selErr } = await supabase
         .from("apps")
         .select(
@@ -3322,7 +3634,8 @@ export function makeAppsRepo(host: any) {
       const permission = await this.resolveAppCallerPermissionForApp(existing);
       if (!permission || permission.level !== "admin") return false;
       this.assertNotInheritedFor(permission, "delete_app");
-      const { target: environment } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      const { target: environment, summary } = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write");
+      if (summary?.multiEnvironmentEnabledAt) environmentUnavailable();
 
       const assertUninstalled = (app: any) => {
         const neverDeployed = (app.fc_status == null || app.fc_status === "not_deployed")
