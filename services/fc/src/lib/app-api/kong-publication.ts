@@ -29,6 +29,8 @@ export interface KongPublicationAdmin {
   replaceCallerCredential(caller: ApprovedCaller): Promise<void>;
   replaceCallerGroups(appId: string, groups: string[]): Promise<void>;
   putRoute(spec: KongRouteSpec['route']): Promise<void>;
+  checkScopedWithdrawal?(binding: import('./scoped-admin-withdrawal.js').ScopedWithdrawalBinding, current?:()=>Promise<void>):Promise<void>;
+  narrowScopedGrants?(spec: KongRouteSpec): Promise<boolean>;
   readGrantSubset?(spec: KongRouteSpec): Promise<boolean>;
   readService(spec: KongRouteSpec): Promise<boolean>;
   readCaller(caller: ApprovedCaller): Promise<boolean>;
@@ -274,7 +276,7 @@ async function pruneRoutes(admin:KongPublicationAdmin,current:()=>Promise<void>,
     try {
       const spec=desired.get(name);
       if (spec && await admin.readRoute(spec.route) &&
-          await (admin.readGrantSubset?.(spec) ?? admin.readService(spec))) continue;
+          await ((scoped ? admin.narrowScopedGrants?.(spec) : undefined) ?? admin.readGrantSubset?.(spec) ?? admin.readService(spec))) continue;
       await current();
       await admin.withdrawRoute(name);
     } catch {

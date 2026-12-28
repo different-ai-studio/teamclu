@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { assertUuid, environmentOwnerTags } from './runtime-types.js';
+import { assertUuid, scopedSigningKey, environmentOwnerTags } from './runtime-types.js';
 import { consumerName, consumerGroup, type KongPublicationAdmin, type ApprovedCaller } from './kong-publication.js';
 import { SCOPED_PREFIX, SCOPED_TAG, type KongRouteSpec } from './kong-route-spec.js';
 const INERT_ROUTE_EXPRESSION = 'http.method == "GET" && http.method == "POST"';
@@ -263,6 +263,152 @@ export function createKongAdminAdapter(
     async putRoute(spec){
       const service=await requireEntity('services',spec.service.name);
       await put('routes',spec.name,{...spec,service:{id:service.id}});
+    },
+    async checkScopedWithdrawal(binding,current) {
+      const {reservationId:id,role,keyId,appId,appEnvironmentId}=binding;
+      const group='env-'+id, caller=role==='caller';
+      const blocked=()=>Error('unresolved Kong withdrawal dependency');
+      const plugins=await pages('/plugins');
+      const candidates=new Set<string>();
+      for (const plugin of plugins) {
+        const config=plugin.config;
+        if (plugin.name==='acl' && caller) {
+          if (!object(config) || !Array.isArray(config.allow??config.deny)) throw blocked();
+          if (!config.allow?.includes(group) && !config.deny?.includes(group)) continue;
+        } else if (plugin.name==='kong-upstream-jwt') {
+          if (!object(config) || typeof config.key_id!=='string' || typeof config.private_key_location!=='string')
+            throw blocked();
+          if (config.version===2 && scopedSigningKey(config.key_id).privateKeyPath!==config.private_key_location)
+            throw blocked();
+          if (caller) {
+            if (config.version!==2 && config.callers==null) continue;
+            if (!Array.isArray(config.callers) || !config.callers.every(object)) throw blocked();
+            const hits=config.callers.filter(c=>c.reservation_id===id);
+            if (!hits.length) continue;
+            if (hits.length!==1 || hits[0].app_id!==appId || hits[0].app_environment_id!==appEnvironmentId)
+              throw blocked();
+          } else {
+            const path=scopedSigningKey(keyId!).privateKeyPath;
+            if (config.key_id!==keyId && config.private_key_location!==path) continue;
+            if (config.target_app_id!==appId || config.target_app_environment_id!==appEnvironmentId ||
+                config.key_id!==keyId || config.private_key_location!==path) throw blocked();
+          }
+        } else continue;
+        requireVersion(plugin,true);
+        candidates.add(relation(plugin,'service'));
+      }
+      if (candidates.size>1000 || (candidates.size && !current)) throw blocked();
+
+      // Preflight every dependent before issuing the first DELETE. Never rely
+      // on cascading parent deletion for unknown Kong plugin schemas.
+      const parent=caller?await entity('consumers',id,true):null;
+      const base='/consumers/'+id;
+      const children:string[]=[];
+      if (caller) {
+        const consumers=(await pages('/consumers')).filter(r=>r.username===id || r.id===id);
+        if (!isDeepStrictEqual(consumers,parent?[parent]:[])) throw blocked();
+        if (parent) {
+          if (!current) throw blocked();
+          requireVersion(parent,true);
+          assertUuid(parent.id);
+          const enabled=(await json('/plugins/enabled'))?.enabled_plugins;
+          const supported=['acl','basic-auth','kong-upstream-jwt','request-transformer','teamclu-fc-origin'];
+          if (!Array.isArray(enabled) || !enabled.includes('acl') || !enabled.includes('basic-auth') ||
+              !enabled.every(p=>supported.includes(p)) || (await pages(base+'/plugins')).length) throw blocked();
+        }
+        for (const kind of ['basic-auth','acls']) {
+          const field=kind==='acls'?'group':'username', expected=kind==='acls'?group:id;
+          const global=(await pages(kind==='acls'?'/acls':'/basic-auths')).filter(row=>
+            row[field]===expected || (parent && row.consumer?.id===parent.id));
+          const local=parent?await collection(base+'/'+kind):[];
+          if (local.length>1 || !isDeepStrictEqual(local,global)) throw blocked();
+          for(const row of local) {
+            requireVersion(row,true);
+            assertUuid(row.id);
+            if (row[field]!==expected || relation(row,'consumer')!==parent!.id) throw blocked();
+            children.push(base+'/'+kind+'/'+row.id);
+          }
+        }
+      }
+      const removals:string[]=[];
+      if (candidates.size) {
+        const services=await pages('/services'), routes=await pages('/routes');
+        for (const serviceId of candidates) {
+          assertUuid(serviceId);
+          const matches=services.filter(s=>s.id===serviceId);
+          if (matches.length!==1) throw blocked();
+          const service=matches[0];
+          requireVersion(service,true);
+          if (!managedName.test(service.name) || !service.name.startsWith(SCOPED_PREFIX)) throw blocked();
+          for (const r of routes.filter(r=>r.service?.id===serviceId)) {
+            requireVersion(r,true);
+            if (r.name!==service.name || r.expression!==INERT_ROUTE_EXPRESSION ||
+                relation(r,'service')!==serviceId) throw blocked();
+          }
+          const attached=plugins.filter(p=>p.service?.id===serviceId);
+          const acl=attached.filter(p=>p.name==='acl'), jwt=attached.filter(p=>p.name==='kong-upstream-jwt');
+          if (acl.length>1 || jwt.length!==1) throw blocked();
+          const config=jwt[0].config;
+          if (config?.version!==2 || config.gateway_environment_id!==environmentId ||
+              !Array.isArray(config.callers) || !config.callers.length || config.callers.length>100 ||
+              !config.callers.every(object)) throw blocked();
+          const groups=config.callers.map(c=>'env-'+c.reservation_id);
+          if (caller && !groups.includes(group)) throw blocked();
+          if (acl.length && (!Array.isArray(acl[0].config?.allow) ||
+              !acl[0].config.allow.every(g=>groups.includes(g)))) throw blocked();
+          // Dedicated inert services only. ACL first so a retry can still
+          // identify the exact signer after the first deletion succeeds.
+          for (const p of [...acl,...jwt]) {
+            requireVersion(p,true);
+            assertUuid(p.id);
+            if (relation(p,'service')!==serviceId || !inert(p.route) || !inert(p.consumer)) throw blocked();
+            removals.push('/plugins/'+p.id);
+          }
+        }
+      }
+      for (const path of [...removals,...children]) {
+        await current!();
+        await write('DELETE',path);
+      }
+      if (parent) {
+        for (const path of ['/plugins','/basic-auth','/acls']) if ((await pages(base+path)).length) throw blocked();
+        const latest=await requireEntity('consumers',id);
+        requireVersion(latest,true);
+        if (latest.id!==parent.id) throw blocked();
+        await current!();
+        await write('DELETE','/consumers/'+parent.id);
+        receipts.delete(id);
+      }
+    },
+    async narrowScopedGrants(spec) {
+      const name=spec.service.name;
+      if (!managedName.test(name) || !name.startsWith(SCOPED_PREFIX)) throw Error('invalid scoped service');
+      const plugins=await collection('/services/'+segment(name)+'/plugins');
+      const acl=plugins.find(p=>p.name==='acl'), signer=plugins.find(p=>p.name==='kong-upstream-jwt');
+      const groups=acl?.config?.allow, callers=signer?.config?.callers;
+      if (!acl || !signer || !Array.isArray(groups) || !groups.length || !Array.isArray(callers) ||
+          callers.length>100 || !callers.every(object) || new Set(groups).size!==groups.length ||
+          !groups.every(g=>callers.some(c=>'env-'+c.reservation_id===g))) return false;
+      // The ACL can already be narrower after a lost response. Never restore a
+      // caller present in just one policy, even if a later grant would allow it.
+      const prior=structuredClone(spec);
+      prior.plugins.find(p=>p.name==='acl')!.config.allow=groups;
+      prior.plugins.find(p=>p.name==='kong-upstream-jwt')!.config.callers=callers;
+      if (!await this.readService(prior)) return false;
+      const next=structuredClone(spec);
+      const policy=next.plugins.find(p=>p.name==='acl')!.config;
+      const signing=next.plugins.find(p=>p.name==='kong-upstream-jwt')!.config;
+      const kept=(signing.callers as Row[]).filter(c=>groups.includes('env-'+c.reservation_id) &&
+        callers.some(row=>isDeepStrictEqual(row,c)));
+      if (!kept.length) return false;
+      policy.allow=kept.map(c=>'env-'+c.reservation_id).sort();
+      signing.callers=kept;
+      for (const [plugin,config] of [[acl,policy],[signer,signing]] as const) {
+        if (matchesConfig(plugin.config,config)) continue;
+        assertUuid(plugin.id);
+        await write('PATCH','/plugins/'+plugin.id,{config});
+      }
+      return await this.readService(next) && await this.readRoute(next.route);
     },
     async readGrantSubset(spec){
       // A pending addition may leave the old ACL narrower. Only that delta is
