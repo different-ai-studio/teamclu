@@ -32,8 +32,9 @@ function check(ok: unknown): asserts ok {
   if (!ok) environmentUnavailable();
 }
 
-// Read every page before the first delete. Removing markers first can
-// resurrect older objects. Never expand a staged ZIP into an arbitrary key.
+// Drain one bounded head page. A continuation token can refer to an
+// already deleted version, so the next lease always resumes at the head.
+// Keep the latest version/marker of a split key until its history is gone.
 export async function sweepVersions(
   client: ObjectClient,
   Bucket: string,
@@ -45,48 +46,55 @@ export async function sweepVersions(
     signal.throwIfAborted();
     return client.send(command, { abortSignal: signal });
   };
-  const args = { Bucket, Prefix };
-  const uploads = await request(new ListMultipartUploadsCommand(args));
+  const args = { Bucket, Prefix, MaxKeys: 32 };
+  const uploads = await request(new ListMultipartUploadsCommand({ Bucket, Prefix, MaxUploads: 1 }));
   check(uploads.IsTruncated === false && !uploads.Uploads?.length);
   const items: { Key: string; VersionId: string; order: number }[] = [];
-  const seen = new Set<string>();
-  let KeyMarker: string | undefined, VersionIdMarker: string | undefined;
-  for (;;) {
-    const page = await request(new ListObjectVersionsCommand({ ...args, KeyMarker, VersionIdMarker }));
-    check(typeof page.IsTruncated === "boolean" && !page.CommonPrefixes?.length);
-    for (const deleted of [false, true]) {
-      for (const row of (deleted ? page.DeleteMarkers : page.Versions) ?? []) {
-        const { Key, VersionId, IsLatest } = row;
-        check(
-          typeof Key === "string" &&
-            Key.startsWith(Prefix) &&
-            typeof VersionId === "string" &&
-            VersionId &&
-            typeof IsLatest === "boolean" &&
-            !Key.split("/").some((part) => part === ".." || part === "."),
-        );
-        const path = Key.slice(Prefix.length).split("/");
-        if (Prefix.startsWith("env-deployments/"))
-          check(path.length === 2 && uuid.test(path[0]) && path[1] === "code.zip");
-        if (Prefix.startsWith("apps/"))
-          check(
-            (path.length === 1 && path[0] === "code.zip") ||
-              (path.length === 3 && path[0] === "deploys" && uuid.test(path[1]) && path[2] === "code.zip"),
-          );
-        items.push({ Key, VersionId, order: deleted ? 2 : IsLatest ? 1 : 0 });
-      }
-    }
-    if (!page.IsTruncated) break;
-    KeyMarker = page.NextKeyMarker;
-    VersionIdMarker = page.NextVersionIdMarker;
-    const token = JSON.stringify([KeyMarker, VersionIdMarker]);
-    check(KeyMarker?.startsWith(Prefix) && !seen.has(token));
-    seen.add(token);
+  const page = await request(new ListObjectVersionsCommand(args));
+  check(typeof page.IsTruncated === "boolean" && !page.CommonPrefixes?.length);
+  const rows = [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])];
+  check(rows.length <= args.MaxKeys);
+  if (page.IsTruncated) {
+    // S3 orders keys by UTF-8 bytes. The last key alone may continue.
+    check(
+      typeof page.NextKeyMarker === "string" &&
+        rows.some((row) => row.Key === page.NextKeyMarker && row.VersionId === page.NextVersionIdMarker) &&
+        rows.every(
+          (row) =>
+            typeof row.Key === "string" && Buffer.compare(Buffer.from(row.Key), Buffer.from(page.NextKeyMarker)) <= 0,
+        ),
+    );
   }
+  for (const deleted of [false, true]) {
+    for (const row of (deleted ? page.DeleteMarkers : page.Versions) ?? []) {
+      const { Key, VersionId, IsLatest } = row;
+      check(
+        typeof Key === "string" &&
+          Key.startsWith(Prefix) &&
+          typeof VersionId === "string" &&
+          VersionId &&
+          typeof IsLatest === "boolean" &&
+          !Key.split("/").some((part) => part === ".." || part === "."),
+      );
+      const path = Key.slice(Prefix.length).split("/");
+      if (Prefix.startsWith("env-deployments/"))
+        check(path.length === 2 && uuid.test(path[0]) && path[1] === "code.zip");
+      if (Prefix.startsWith("apps/"))
+        check(
+          (path.length === 1 && path[0] === "code.zip") ||
+            (path.length === 3 && path[0] === "deploys" && uuid.test(path[1]) && path[2] === "code.zip"),
+        );
+      if (page.IsTruncated && IsLatest && Key === page.NextKeyMarker) continue;
+      items.push({ Key, VersionId, order: IsLatest ? 1 : 0 });
+    }
+  }
+  if (page.IsTruncated) check(page.NextKeyMarker?.startsWith(Prefix) && items.length > 0);
+
   check(!verifyOnly || items.length === 0);
   for (const { Key, VersionId } of items.sort((a, b) => a.order - b.order)) {
     await request(new DeleteObjectCommand({ Bucket, Key, VersionId }));
   }
+  if (page.IsTruncated) return "more";
   const after = await request(new ListObjectVersionsCommand(args));
   const live = await request(new ListObjectsV2Command(args));
   check(
@@ -113,8 +121,10 @@ async function objects(r: ResourceTarget, signal: AbortSignal, verify: boolean) 
       bucket: r.artifactBucket,
       fileBuckets: [r.fileBucket],
     });
-    await inventory.versions(b.external_id, b.subpath);
-    await sweepVersions(platform.objectStore.client, b.external_id, b.subpath, signal, verify);
+    check(inventory.verifyBucket);
+    await inventory.verifyBucket(b.external_id, signal);
+    if ((await sweepVersions(platform.objectStore.client, b.external_id, b.subpath, signal, verify)) === "more")
+      return "more";
   }
 }
 
@@ -196,9 +206,20 @@ export function purgeQueue(db: any, remove?: PurgeRepository) {
           .split(",")
           .map((id) => id.trim()),
       );
-      for (const appId of ids) {
+      const apps = [...ids].filter((id) => uuid.test(id));
+      let candidates = apps;
+      if (apps.length > 1) {
+        try {
+          candidates = await rpc("list", { apps });
+          check(Array.isArray(candidates));
+        } catch {
+          console.warn("Could not list environment purges");
+          return jobs;
+        }
+      }
+      for (const appId of new Set(candidates)) {
         if (Date.now() >= deadline || jobs.length >= limit) break;
-        if (!uuid.test(appId)) continue;
+        if (!ids.has(appId) || !uuid.test(appId)) continue;
         try {
           const job = await rpc("claim", { appId });
           if (job) {
@@ -214,7 +235,7 @@ export function purgeQueue(db: any, remove?: PurgeRepository) {
     async runPurge(job: PurgeJob, deadline: number) {
       const { appId, environmentId, batchId, owner, operationId } = job;
       const lease = { appId, environmentId, batchId, owner, operationId };
-      let step: Step | undefined;
+      let step: Step | "finish" | undefined;
       try {
         const targets = resolveJob(job);
         for (const current of steps) {
@@ -238,14 +259,15 @@ export function purgeQueue(db: any, remove?: PurgeRepository) {
                 uninstallId!,
                 verify,
               );
-            if (step === "objects" || verify) await objects(r, signal, verify);
+            if ((step === "objects" || verify) && (await objects(r, signal, verify)) === "more") {
+              check((await rpc("page", input)) === true);
+              return "retry";
+            }
           }
-          if (step === "repository" || verify)
-            await retireRepository(remove, job, targets[0].r.orgId, signal, verify, async (id) => {
-              check((await rpc("pin", { ...input, repoId: id === null ? null : String(id) })) === true);
-            });
+          if (step === "repository" || verify) await retireRepository(remove, job, targets[0].r.orgId, signal, verify);
           check((await rpc("complete", input)) === true);
         }
+        step = "finish";
         check((await rpc("finish", lease)) === true);
         return "done";
       } catch (error: any) {

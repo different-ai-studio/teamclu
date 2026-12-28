@@ -157,6 +157,7 @@ export type InventoryCloudSource = Pick<Source,
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
   storage(source: InventoryCloudSource): Promise<Resource[]>;
+  verifyBucket?(bucket: string, signal: AbortSignal): Promise<void>;
   versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean }[]>;
 }
 

@@ -107,30 +107,41 @@ export async function readRepository(
 /** Only the server-derived private repository on our configured forge.
  * Never send the management token to a remote supplied by a caller. */
 export async function purgeHostedRepository(appId: string, orgId: string, remote: string, signal: AbortSignal,
-  env = process.env, request: typeof fetch = fetch, verifyOnly = false, pin?: (id: number | null) => Promise<void>) {
+  env = process.env, request: typeof fetch = fetch, verifyOnly = false, frozen?: {provider:string;id:string}) {
   const { config } = readGiteaConfig(env);
   const owner = repoOwnerFromRemote(remote);
   const full = owner + "/" + appRepoName(appId);
   if (!config || !owner || ![config.owner, giteaOrgName(orgId)].includes(owner) ||
-      !/^[\w-][\w.-]*$/.test(owner) || !matchesHost(remote, full, config.url, env)) throw Error("unverified_repository");
-  const url = config.url + "/api/v1/repos/" + full;
-  const call = (method: string) => request(url, {
+      !/^[\w-][\w.-]*$/.test(owner) || !matchesHost(remote, full, config.url, env) ||
+      !frozen || frozen.provider !== config.url || !/^[1-9][0-9]{0,18}$/.test(frozen.id))
+    throw Error("unverified_repository");
+  const call = (path: string, method = "GET") => request(config.url + "/api/v1/" + path, {
     method, redirect: "error", signal, headers: { Authorization: "token " + config.token },
   });
-  const read = async () => {
-    const response = await call("GET");
-    if (response.status === 404) return null;
-    if (!response.ok) throw Error("repository_unavailable");
-    const repo = await response.json() as { id: number; full_name: string; private: boolean; owner: { login: string } };
-    if (repo.full_name !== full || repo.private !== true || repo.owner?.login !== owner ||
-        !Number.isSafeInteger(repo.id) || repo.id <= 0) throw Error("repository_mismatch");
-    return repo.id;
+  const byName = "repos/" + full;
+  const byId = "repositories/" + frozen.id;
+  const privileged = async () => {
+    const response = await call("user");
+    if (!response.ok || (await response.json() as {is_admin?:boolean}).is_admin !== true)
+      throw Error("repository_privilege_unverified");
   };
-  const id = await read();
-  // Persist the provider ID before the first destructive call. On replay
-  // absence is success only if this batch previously verified ownership.
-  await pin?.(id);
-  if (id === null) return;
-  if (verifyOnly || await read() !== id || !(await call("DELETE")).ok || await read() !== null)
-    throw Error("repository_not_removed");
+  const read = async (path:string) => {
+    const response = await call(path);
+    if (response.status === 404) return false;
+    if (!response.ok) throw Error("repository_unavailable");
+    const repo = await response.json() as { id: number; full_name: string; private: boolean; owner: { login: string }; permissions:{admin:boolean} };
+    if (repo.full_name !== full || repo.private !== true || repo.owner?.login !== owner ||
+        repo.permissions?.admin !== true || !Number.isSafeInteger(repo.id) || String(repo.id) !== frozen.id)
+      throw Error("repository_mismatch");
+    return true;
+  };
+  // A private repository can return 404 on insufficient access. Require
+  // admin visibility and disappearance by both numeric ID and name.
+  await privileged();
+  if (await read(byName)) {
+    if (verifyOnly || !(await read(byId)) || !(await read(byName)) || !(await call(byName, "DELETE")).ok)
+      throw Error("repository_not_removed");
+  }
+  if (await read(byId) || await read(byName)) throw Error("repository_not_removed");
+  await privileged();
 }

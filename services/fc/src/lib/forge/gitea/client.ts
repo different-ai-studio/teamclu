@@ -249,6 +249,16 @@ export function makeGiteaClient(opts: GiteaClientOptions) {
     /** The repo owner every per-app call below acts on. */
     owner: opts.owner,
 
+    async freezeIdentity(appId: string, signal: AbortSignal) {
+      const name = appRepoName(appId);
+      const response = await giteaFetch(`/api/v1/repos/${enc(opts.owner)}/${enc(name)}`, {redirect:"error", signal});
+      const repo = await response.json() as {id:number;private:boolean;full_name:string;owner:{login:string};permissions:{admin:boolean}};
+      if (repo.full_name !== opts.owner + "/" + name || repo.owner?.login !== opts.owner ||
+          !Number.isSafeInteger(repo.id) || repo.id <= 0 || repo.private !== true || repo.permissions?.admin !== true)
+        throw Error("unverified_repository");
+      return {provider:base,repository:String(repo.id)};
+    },
+
     /**
      * The same client bound to another repo owner. Apps created before
      * per-org repos live under the configured `GITEA_OWNER`; newer ones live

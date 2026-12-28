@@ -81,9 +81,30 @@ select is(pg_temp.claim(),null::jsonb,'invalid job does not starve other batches
 rollback to crash;
 select amux.environment_purge('failed',:'j'::jsonb||'{"step":"database"}');
 select throws_ok(format('insert into amux.app_environments(app_id,name) values(%L,''initial'')',:'a'),'23505',null,'failure reserves name');
+select is(pg_temp.claim(),null::jsonb,'failed job in persistent backoff');
+update amux.app_environment_purges set lease_until=now()-interval '1 second';
+savepoint scheduler;
+insert into amux.app_recycle_batches(app_id,deleted_by,deleted_at,purge_after,state,prior)
+  values(:'b',gen_random_uuid(),now()-interval '720 hours',now(),'recycled','{}');
+select is(amux.environment_purge('list',jsonb_build_object('apps',jsonb_build_array(:'a'::text,:'b'::text))),
+ jsonb_build_array(:'b'::text,:'a'::text),'unattempted app precedes previously failing app');
+rollback to scheduler;
 select pg_temp.claim() resumed \gset
 select ok(:'resumed'::jsonb->'steps' ? 'identity','progress durable');
 select throws_ok(format('select pg_temp.advance(%L)',:'j'),'55000',null,'stale lease');
+savepoint checkpoint;
+select amux.environment_purge('start',:'resumed'::jsonb||'{"step":"database"}');
+select amux.environment_purge('complete',:'resumed'::jsonb||'{"step":"database"}');
+select amux.environment_purge('start',:'resumed'::jsonb||'{"step":"objects"}');
+select amux.environment_purge('page',:'resumed'::jsonb||'{"step":"objects"}');
+select ok(pages=1 and owner is null and not steps ? 'objects','page progress releases lease without completing prefix')
+ from amux.app_environment_purges;
+select pg_temp.claim() paged \gset
+select amux.environment_purge('start',:'paged'::jsonb||jsonb_build_object('step',v)),
+       amux.environment_purge('complete',:'paged'::jsonb||jsonb_build_object('step',v)) from unnest(array['objects','repository','verify']) v;
+select amux.environment_purge('failed',:'paged'::jsonb||'{"step":"finish"}');
+select ok(failed_step='finish' and owner is null and lease_until>now(),'final transaction retry tracked separately') from amux.app_environment_purges;
+rollback to checkpoint;
 select pg_temp.advance(:'resumed');
 select is((select count(*) from amux.app_secrets where app_id=:'a'),1::bigint,'only sibling remains');
 select is((select count(*) from amux.app_forge_repos where app_id=:'a'),1::bigint,'single purge retains repository');
@@ -101,16 +122,13 @@ select ok(not amux.entry_session_active(:'ea','old',false),'old session denied')
 savepoint hosted;
 update amux.app_forge_repos set auth_kind='gitea_deploy_key' where app_id=:'a';
 select pg_temp.recycle(null) hosted_job \gset
-select amux.confirm_recycle_git_freeze(:'a',(:'hosted_job'::jsonb->>'operationId')::uuid);
+select ok(amux.confirm_recycle_git_freeze(:'a',(:'hosted_job'::jsonb->>'operationId')::uuid,'https://fixture.invalid','41',false),'reserve frozen repository');
+select ok(amux.confirm_recycle_git_freeze(:'a',(:'hosted_job'::jsonb->>'operationId')::uuid,'https://fixture.invalid','41',true),'confirm frozen repository');
+select ok(not amux.confirm_recycle_git_freeze(:'a',(:'hosted_job'::jsonb->>'operationId')::uuid,'https://fixture.invalid','42',false),'cannot overwrite original freeze ID');
 select pg_temp.age('31 days');
 select pg_temp.claim() repo_job \gset
-select throws_ok(format('select pg_temp.advance(%L)',:'repo_job'),'55000',null,'hosted cleanup requires pinned repository');
-select amux.environment_purge('start',:'repo_job'::jsonb||jsonb_build_object('step',v)),
-       amux.environment_purge('complete',:'repo_job'::jsonb||jsonb_build_object('step',v)) from unnest(array['identity','database','objects']) v;
-select amux.environment_purge('start',:'repo_job'::jsonb||'{"step":"repository"}');
-select amux.environment_purge('pin',:'repo_job'::jsonb||'{"step":"repository","repoId":"41"}');
-select throws_ok(format('select amux.environment_purge(''pin'',%L)',:'repo_job'::jsonb||'{"step":"repository","repoId":"42"}'),
- '55000',null,'repository identity immutable across retries');
+select is(:'repo_job'::jsonb#>>'{repository,id}','41','first claim uses frozen ID');
+select is(:'repo_job'::jsonb#>>'{repository,provider}','https://fixture.invalid','provider fixed before claim');
 rollback to hosted;
 select pg_temp.recycle(null) whole \gset
 select pg_temp.age('31 days');

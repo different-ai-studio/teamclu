@@ -32,8 +32,9 @@ update amux.app_forge_repos set auth_kind='gitea_deploy_key' where app_id=:'a';
 select pg_temp.recycle(null) hosted \gset
 select throws_ok('select pg_temp.recycle(null,''restore'')','PT409',null,'pending JIT revocation blocks restoration');
 select throws_ok(format('select pg_temp.recycle(null,''purge'',%L)',:'hosted'),'PT409',null,'pending JIT revocation blocks purge');
-select ok(not amux.confirm_recycle_git_freeze(:'a',gen_random_uuid()),'wrong batch cannot acknowledge');
-select ok(amux.confirm_recycle_git_freeze(:'a',(:'hosted'::jsonb->>'operationId')::uuid),'confirmed revocation');
+select ok(not amux.confirm_recycle_git_freeze(:'a',gen_random_uuid(),'https://fixture.invalid','41',false),'wrong batch cannot acknowledge');
+select ok(amux.confirm_recycle_git_freeze(:'a',(:'hosted'::jsonb->>'operationId')::uuid,'https://fixture.invalid','41',false),'reserve frozen repository');
+select ok(amux.confirm_recycle_git_freeze(:'a',(:'hosted'::jsonb->>'operationId')::uuid,'https://fixture.invalid','41',true),'confirmed revocation');
 select is(pg_temp.recycle(null,'restore')->>'lifecycle','active','confirmed freeze allows restore');
 select is((select git_credential_epoch::text from amux.apps where id=:'a'),:'hosted'::jsonb->>'operationId','restore cannot reset issuance epoch');
 rollback to conflicts;

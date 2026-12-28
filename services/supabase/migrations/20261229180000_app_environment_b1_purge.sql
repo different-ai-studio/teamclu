@@ -1,9 +1,32 @@
+-- Pin the provider and repository at the START of JIT freeze. Failed
+-- revocations may retry only against the same immutable identity. Never
+-- adopt a repository first observed by the permanent cleanup worker.
+alter table amux.app_recycle_batches add column repository_provider text, add column repository_id text;
+drop function amux.confirm_recycle_git_freeze(uuid,uuid);
+create function amux.confirm_recycle_git_freeze(p_app uuid,p_batch uuid,p_provider text,p_repository text,p_confirm boolean)
+returns boolean language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ if not coalesce(p_provider ~ '^https?://[[:alnum:].:_-]+(/[[:alnum:]._~-]+)*$'
+   and p_repository ~ '^[1-9][0-9]{0,18}$' and p_confirm is not null,false) then return false; end if;
+ perform from amux.apps where id=p_app and recycle_batch_id=p_batch for update;
+ if not found or not exists(select from amux.app_forge_repos where app_id=p_app and auth_kind='gitea_deploy_key')
+   then return false; end if;
+ update amux.app_recycle_batches set repository_provider=p_provider,repository_id=p_repository,
+    git_freeze_pending=git_freeze_pending and not p_confirm
+   where id=p_batch and app_id=p_app and environment_id is null and state='recycled'
+    and ((not p_confirm and git_freeze_pending and repository_id is null and repository_provider is null)
+      or (repository_provider,repository_id)=(p_provider,p_repository));
+ return found;
+end $$;
+revoke all on function amux.confirm_recycle_git_freeze(uuid,uuid,text,text,boolean) from public,anon,authenticated;
+grant execute on function amux.confirm_recycle_git_freeze(uuid,uuid,text,text,boolean) to service_role;
+
 -- Only explicit B1 recycle receipts can enter this queue. Never claim an
 -- app-wide A1 operation, nor infer ownership from a name or a default.
 create table amux.app_environment_purges (
  batch_id uuid primary key references amux.app_recycle_batches(id),
  operation_id uuid unique not null default gen_random_uuid(),
- repository_id text, owner uuid, lease_until timestamptz, revision text not null,
+ last_claimed_at timestamptz, pages bigint not null default 0, owner uuid, lease_until timestamptz, revision text not null,
  steps jsonb not null default '{}', in_flight text, failed_step text,
  attempts integer not null default 0, finishing xid8, completed_at timestamptz
 );
@@ -210,6 +233,7 @@ language sql stable security definer set search_path=pg_catalog set timezone='UT
  select jsonb_build_object('appId',a.id,'batchId',b.id,'environmentId',b.environment_id,
    'oauth',case when b.environment_id is null then a.oauth_client_id end,
    'repository',case when b.environment_id is null then (select jsonb_build_object('remote',f.remote_url,
+     'provider',b.repository_provider,'id',b.repository_id,
      'hosted',f.auth_kind is not distinct from 'gitea_deploy_key') from amux.app_forge_repos f where f.app_id=a.id) end,
    'targets',(select jsonb_agg(jsonb_build_object(
      'environmentId',e.id,'initial',e.id=m.initial_environment_id,'generation',e.generation::text,'code',e.code,
@@ -284,6 +308,18 @@ declare
  a amux.apps; b amux.app_recycle_batches; j amux.app_environment_purges;
  manifest jsonb; digest text; next_step text; stamp timestamptz;
 begin
+ if p_action='list' then
+   -- One candidate per pilot, oldest claim first across processes. The
+   -- actual claim still locks the app and re-evaluates every condition.
+   return (select coalesce(jsonb_agg(app_id order by last_seen nulls first,app_id),'[]') from (
+     select r.app_id,min(q.last_claimed_at) last_seen from amux.app_recycle_batches r
+       left join amux.app_environment_purges q on q.batch_id=r.id
+       where p_input->'apps' ? r.app_id::text and not r.git_freeze_pending
+         and (r.state='purging' or (r.state='recycled' and r.purge_after<=clock_timestamp()))
+         and r.deleted_at<=clock_timestamp()-interval '2 hours'
+         and (q.lease_until is null or q.lease_until<=clock_timestamp())
+       group by r.app_id) eligible);
+ end if;
  select * into a from amux.apps where id=(p_input->>'appId')::uuid and multi_environment_enabled_at is not null for update;
  if not found then return null; end if;
  stamp:=clock_timestamp();
@@ -306,6 +342,8 @@ begin
  if not found or not exists(select from amux.app_secret_mode where singleton and enabled for share)
    or (select frozen from amux.app_environment_cutovers where app_id=a.id order by generation desc limit 1)
    or (b.environment_id is null and (a.recycle_batch_id is distinct from b.id
+     or ((b.repository_provider is null or b.repository_id is null) and exists(select from amux.app_forge_repos
+       where app_id=a.id and auth_kind='gitea_deploy_key'))
      or not exists(select from amux.app_environment_drains where app_id=a.id and operation_id=b.id)
      or exists(select from amux.app_environments where app_id=a.id and lifecycle<>'purged' and recycle_batch_id is distinct from b.id)
      or exists(select from amux.app_forge_repos f join amux.app_forge_repos other on other.app_id<>f.app_id
@@ -350,7 +388,7 @@ begin
  if p_action='claim' then
    insert into amux.app_environment_purges(batch_id,revision) values(b.id,digest) on conflict do nothing;
    update amux.app_environment_purges set owner=gen_random_uuid(),lease_until=stamp+interval '2 minutes',
-     steps=steps-'verify',attempts=attempts+1,in_flight=null where batch_id=b.id and revision=digest returning * into strict j;
+     last_claimed_at=stamp,steps=steps-'verify',attempts=attempts+1,in_flight=null where batch_id=b.id and revision=digest returning * into strict j;
    return manifest||jsonb_build_object('owner',j.owner,'operationId',j.operation_id,'steps',j.steps);
  end if;
  select * into j from amux.app_environment_purges where batch_id=b.id and revision=digest
@@ -366,27 +404,25 @@ begin
      where batch_id=b.id;
  elsif p_action='finish' and next_step is null and j.in_flight is null then
    perform amux.finish_environment_purge(b);
+ elsif p_action='failed' and next_step is null and p_input->>'step'='finish' then
+   update amux.app_environment_purges set failed_step='finish',owner=null,lease_until=stamp+interval '2 minutes'
+     where batch_id=b.id;
  elsif next_step is null or next_step is distinct from p_input->>'step' then
    raise exception 'wrong_purge_step' using errcode='55000';
  elsif p_action='start' and j.in_flight is null then
    update amux.app_environment_purges set in_flight=next_step,lease_until=stamp+interval '2 minutes' where batch_id=b.id;
- elsif p_action='pin' and j.in_flight=next_step and next_step in ('repository','verify')
-     and b.environment_id is null and manifest#>>'{repository,hosted}'='true' then
-   if p_input->>'repoId' is null and j.repository_id is not null then return 'true'; end if;
-   if next_step<>'repository' or not coalesce(p_input->>'repoId' ~ '^[1-9][0-9]{0,18}$',false)
-      or j.repository_id<>p_input->>'repoId' then
-     raise exception 'unverified_repository' using errcode='55000';
-   end if;
-   update amux.app_environment_purges set repository_id=p_input->>'repoId' where batch_id=b.id;
+ elsif p_action='page' and j.in_flight='objects' and next_step='objects' then
+   -- The deleted page itself advances the object-store prefix. Never
+   -- persist keys, tokens or obsolete version cursors from a deleted page.
+   update amux.app_environment_purges set pages=pages+1,in_flight=null,owner=null,
+     lease_until=null,failed_step=null where batch_id=b.id;
  elsif p_action='complete' and j.in_flight=next_step then
-   if next_step='repository' and manifest#>>'{repository,hosted}'='true' and j.repository_id is null then
-     raise exception 'unverified_repository' using errcode='55000';
-   end if;
    update amux.app_environment_purges set steps=steps||jsonb_build_object(next_step,stamp),in_flight=null,failed_step=null
      where batch_id=b.id;
  elsif p_action in ('failed','yield','retained') then
    update amux.app_environment_purges set in_flight=null,owner=null,
-     lease_until=case when p_action='retained' then stamp+interval '1 hour' end,
+     lease_until=case when p_action='retained' then stamp+interval '1 hour'
+       when p_action='failed' then stamp+interval '2 minutes'*least(j.attempts,15) end,
      failed_step=case when p_action='retained' then 'retained' when p_action='failed' then next_step end where batch_id=b.id;
  else raise exception 'invalid_purge' using errcode='55000'; end if;
  return 'true';

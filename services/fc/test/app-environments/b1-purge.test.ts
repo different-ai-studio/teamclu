@@ -152,16 +152,26 @@ test("hosted cleanup requires the exact private owner and ID, external remotes a
   let removed = 0,
     mismatch = true;
   const request: any = async (_url: string, opts: any) => {
+    if (_url.endsWith("/user")) return Response.json({ is_admin: true });
     if (opts.method === "DELETE") {
       removed++;
       return new Response(null, { status: 204 });
     }
     return removed
       ? new Response(null, { status: 404 })
-      : Response.json({ full_name: mismatch ? "other" : full_name, id: 41, private: true, owner: { login: "owner" } });
+      : Response.json({
+          full_name: mismatch ? "other" : full_name,
+          id: 41,
+          private: true,
+          permissions: { admin: true },
+          owner: { login: "owner" },
+        });
   };
   const remove = () =>
-    purgeHostedRepository(appId, resource.app.org_id, remote, AbortSignal.timeout(1000), env, request);
+    purgeHostedRepository(appId, resource.app.org_id, remote, AbortSignal.timeout(1000), env, request, false, {
+      provider: env.GITEA_URL,
+      id: "41",
+    });
   await assert.rejects(remove());
   assert.equal(removed, 0);
   mismatch = false;
@@ -235,7 +245,7 @@ test("only whole-app jobs may invoke the hosted repository adapter, verification
   const data = {
     ...job,
     environmentId: environmentId as string | null,
-    repository: { hosted: true, remote: "https://fixture.invalid/repo" },
+    repository: { hosted: true, remote: "https://fixture.invalid/repo", provider: "https://fixture.invalid", id: "41" },
   };
   const db = appsSupabase({ sharedState: { app_lifecycle_operations: [] } });
   db.rpc = async (name: string, args: any) => ({
@@ -295,8 +305,9 @@ test("a replacement repository never receives a replayed delete", async () => {
   const full_name = "owner/tc-app-" + appId;
   let writes = 0;
   const request: any = async (_url: string, opts: any) => {
+    if (_url.endsWith("/user")) return Response.json({ is_admin: true });
     if (opts.method === "DELETE") writes++;
-    return Response.json({ full_name, id: 42, private: true, owner: { login: "owner" } });
+    return Response.json({ full_name, id: 42, private: true, permissions: { admin: true }, owner: { login: "owner" } });
   };
   await assert.rejects(
     purgeHostedRepository(
@@ -307,9 +318,7 @@ test("a replacement repository never receives a replayed delete", async () => {
       env,
       request,
       false,
-      async (id) => {
-        if (id !== 41) throw Error("replaced");
-      },
+      { provider: env.GITEA_URL, id: "41" },
     ),
   );
   assert.equal(writes, 0);
@@ -349,7 +358,7 @@ test("held historical object retains its slot, foreign owner cannot reach delete
       region: "cn-hangzhou",
       bucket: "archive",
       inventory: () => ({
-        versions: async () => {
+        verifyBucket: async () => {
           if (foreign) throw Error("owner mismatch");
           return [];
         },
@@ -388,4 +397,110 @@ test("held historical object retains its slot, foreign owner cannot reach delete
   assert.equal(writes, 1);
   assert.equal(calls.at(-1), "retained");
   assert.ok(!calls.includes("finish"));
+});
+
+test("404 cannot confirm deletion without provider, admin and original numeric repository absence", async () => {
+  const { purgeHostedRepository } = await import("../../src/lib/forge/inventory.js");
+  const env = { GITEA_URL: "https://git.fixture.invalid", GITEA_TOKEN: "fixture", GITEA_OWNER: "owner" };
+  const remote = env.GITEA_URL + "/owner/tc-app-" + appId + ".git";
+  let privileged = false,
+    oldExists = true;
+  const request: any = async (url: string, opts: any) => {
+    assert.equal(opts.method, "GET");
+    if (url.endsWith("/user")) return Response.json({ is_admin: privileged });
+    if (url.endsWith("/repositories/41") && oldExists) return Response.json({ id: 41 });
+    return new Response(null, { status: 404 });
+  };
+  const run = (provider: string) =>
+    purgeHostedRepository(appId, resource.app.org_id, remote, AbortSignal.timeout(1000), env, request, false, {
+      provider,
+      id: "41",
+    });
+  await assert.rejects(run(env.GITEA_URL));
+  privileged = true;
+  await assert.rejects(run(env.GITEA_URL));
+  oldExists = false;
+  await assert.rejects(run("https://other.invalid"));
+  await run(env.GITEA_URL);
+});
+
+test("bounded purge yields while preserving the newest delete marker across a split key", async () => {
+  const { sweepVersions } = await import("../../src/lib/app-environments/purge.js");
+  const prefix = "env-files/" + environmentId + "/",
+    Key = prefix + "nested";
+  const removed: string[] = [];
+  let lists = 0;
+  const client = {
+    async send(c: any) {
+      if (c.constructor.name === "DeleteObjectCommand") {
+        removed.push(c.input.VersionId);
+        return {};
+      }
+      if (c.constructor.name !== "ListObjectVersionsCommand") return { IsTruncated: false };
+      lists++;
+      assert.ok(c.input.MaxKeys > 0 && c.input.MaxKeys <= 100);
+      return {
+        IsTruncated: true,
+        NextKeyMarker: Key,
+        NextVersionIdMarker: "older",
+        Versions: [{ Key, VersionId: "older", IsLatest: false }],
+        DeleteMarkers: [{ Key, VersionId: "latest", IsLatest: true }],
+      };
+    },
+  };
+  assert.equal(await sweepVersions(client, "files", prefix, AbortSignal.timeout(1000)), "more");
+  assert.deepEqual(removed, ["older"]);
+  assert.equal(lists, 1);
+});
+
+test("durable scheduling gives the waiting third app a turn and records finish failure", async (t) => {
+  const { purgeQueue } = await import("../../src/lib/app-environments/purge.js");
+  const saved = { ...process.env };
+  t.after(() => {
+    process.env = saved;
+  });
+  const ids = [randomUUID(), randomUUID(), appId];
+  Object.assign(process.env, {
+    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: ids.join(","),
+    ALIYUN_ACCOUNT_ID: "123",
+    APPS_REGION: "cn-hangzhou",
+    APPS_OSS_BUCKET: "archive",
+  });
+  let failure = "";
+  const queue = purgeQueue({
+    rpc: async (_: string, { p_action, p_input }: any) => {
+      if (p_action === "list") return { data: [appId, ...ids.slice(0, 2)] };
+      if (p_action === "claim") return { data: { ...job, appId: p_input.appId } };
+      if (p_action === "finish") throw Error("transaction rolled back");
+      if (p_action === "failed") failure = p_input.step;
+      return { data: true };
+    },
+  });
+  const jobs = await queue.claimPurge(Date.now() + 5000, 2);
+  assert.equal(jobs[0].appId, appId);
+  assert.equal(await queue.runPurge(jobs[0], Date.now() + 5000), "retry");
+  assert.equal(failure, "finish");
+});
+
+test("an inconsistent continuation cannot expose a deleted object's earlier history", async () => {
+  const { sweepVersions } = await import("../../src/lib/app-environments/purge.js");
+  const prefix = "env-files/" + environmentId + "/";
+  let writes = 0;
+  const client = {
+    async send(c: any) {
+      if (c.constructor.name === "DeleteObjectCommand") {
+        writes++;
+        return {};
+      }
+      if (c.constructor.name !== "ListObjectVersionsCommand") return { IsTruncated: false };
+      return {
+        IsTruncated: true,
+        NextKeyMarker: prefix + "earlier",
+        NextVersionIdMarker: "missing",
+        DeleteMarkers: [{ Key: prefix + "later", VersionId: "latest", IsLatest: true }],
+      };
+    },
+  };
+  await assert.rejects(sweepVersions(client, "files", prefix, AbortSignal.timeout(1000)));
+  assert.equal(writes, 0);
 });

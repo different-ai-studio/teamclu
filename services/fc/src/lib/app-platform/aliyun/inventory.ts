@@ -46,6 +46,9 @@ export function aliyunInventory(profile: AppsOssProfile, pin: InventoryPin): Inv
   return {
     compute: (source, receipt) => readCloud(source, placement, receipt),
     storage: (source) => readStorage(source, placement),
+    async verifyBucket(bucket, signal) {
+      await bucketReader(placement,bucket,undefined,signal);
+    },
     async versions(bucket, prefix) {
       return listVersions(await bucketReader(placement, bucket), bucket, prefix);
     },
@@ -115,11 +118,11 @@ export async function verifiedBucket(profile: AppsOssProfile, account: string, r
   return bucketReader({ profile, account, region, bucket }, bucket, client);
 }
 
-async function bucketReader(p: Placement, Bucket: string, client = getAppsS3Client(p.profile)) {
+async function bucketReader(p: Placement, Bucket: string, client = getAppsS3Client(p.profile), signal?:AbortSignal) {
   verify(Bucket === p.bucket || p.fileBuckets?.includes(Bucket));
   const [acl, loc] = await Promise.all([
-    client.send(new GetBucketAclCommand({ Bucket })),
-    client.send(new GetBucketLocationCommand({ Bucket })),
+    client.send(new GetBucketAclCommand({ Bucket }), {abortSignal:signal}),
+    client.send(new GetBucketLocationCommand({ Bucket }), {abortSignal:signal}),
   ]);
   verify(acl.Owner?.ID === p.account && String(loc.LocationConstraint).replace(/^oss-/, "") === p.region);
   return client;

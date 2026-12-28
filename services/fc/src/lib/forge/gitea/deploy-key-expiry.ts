@@ -3,7 +3,7 @@ import { expiredJitDeployKeyIds, jitDeployKeyIds } from "./deploy-key.js";
 import { GITEA_AUTH_KIND, repoOwnerFromRemote, type GiteaClient } from "./client.js";
 
 type ManagedApp = { id: string; git_remote_url: string | null; recycleBatchId?: string | null };
-type RepoClient = Pick<GiteaClient, "listAllDeployKeys" | "deleteDeployKey">;
+type RepoClient = Pick<GiteaClient, "listAllDeployKeys" | "deleteDeployKey"> & Partial<Pick<GiteaClient, "freezeIdentity">>;
 
 async function listManagedApps(client: any, after: string, limit: number, signal: AbortSignal): Promise<ManagedApp[]> {
   // The forge's record of where each repo is (P3.3).
@@ -19,6 +19,14 @@ async function listManagedApps(client: any, after: string, limit: number, signal
 // Inventory every page, including fresh keys. Recheck the batch *after*
 // listing, so a delayed retry cannot delete keys created after restoration.
 export async function freezeDeployKeys(admin: any, repo: RepoClient, appId: string, batch: string, signal: AbortSignal) {
+  if (!repo.freezeIdentity) throw Error("missing_repository_identity");
+  const {provider,repository} = await repo.freezeIdentity(appId,signal);
+  const bind = async (p_confirm:boolean) => {
+    const ack = await admin.rpc("confirm_recycle_git_freeze", { p_app:appId, p_batch:batch,
+      p_provider:provider,p_repository:repository,p_confirm });
+    if (ack.error || ack.data !== true) throw new Error("Cannot verify repository freeze");
+  };
+  await bind(false);
   const keys = await repo.listAllDeployKeys(appId, signal);
   const { data, error } = await admin.from("apps").select("recycle_batch_id").eq("id", appId).maybeSingle();
   if (error) throw error;
@@ -35,8 +43,9 @@ export async function freezeDeployKeys(admin: any, repo: RepoClient, appId: stri
   if (jitDeployKeyIds(await repo.listAllDeployKeys(appId, signal)).length) {
     throw new Error("Cannot verify JIT key revocation");
   }
-  const ack = await admin.rpc("confirm_recycle_git_freeze", { p_app:appId, p_batch:batch });
-  if (ack.error || ack.data !== true) throw new Error("Cannot confirm repository freeze");
+  const current = await repo.freezeIdentity(appId, signal);
+  if (current.provider !== provider || current.repository !== repository) throw Error("repository_changed");
+  await bind(true);
   return removed;
 }
 

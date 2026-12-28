@@ -93,11 +93,12 @@ test("whole recycle immediately removes all JIT keys with account auth off and r
   let ack = false;
   const admin = {...db, rpc: async (name:string, input:any) => {
     assert.equal(name,"confirm_recycle_git_freeze");
-    assert.deepEqual(input,{p_app:appId,p_batch:batch});
-    ack = true;
+    assert.deepEqual(input,{p_app:appId,p_batch:batch,p_provider:"https://gitea.example",p_repository:"41",p_confirm:input.p_confirm});
+    if (input.p_confirm) ack = true;
     return {data:true};
   }};
   const gitea = fakeGitea({
+    freezeIdentity: async () => ({provider:"https://gitea.example",repository:"41"}),
     listAllDeployKeys: async () => Array.from(keys, ([id,title]) => ({id,title})),
     deleteDeployKey: async (_:string,id:number) => {
       if (fail && id===3) throw Error("offline");
@@ -145,4 +146,25 @@ test("failed or malformed repository inventory is never a successful empty freez
       fetch: async () => Response.json(response,{status})});
     await assert.rejects(client.listAllDeployKeys(appId,AbortSignal.timeout(1000)));
   }
+});
+
+test("the freeze records the provider and private numeric ID before removing any key", async () => {
+  const { makeGiteaClient } = await import("../../src/lib/forge/gitea/client.js");
+  const { freezeDeployKeys } = await import("../../src/lib/forge/gitea/deploy-key-expiry.js");
+  const calls:string[]=[];
+  let id=41;
+  const repo=makeGiteaClient({url:"https://fixture.invalid/",owner:"fixture",token:"fixture",fetch:async(url,init)=>{
+    if (init?.method==="DELETE"){calls.push("delete");id=42;return new Response(null,{status:204});}
+    if(String(url).includes("/keys?"))return Response.json(id===41?[{id:7,title:"jit-owner-"+Date.now()+"-nonce"}]:[]);
+    return Response.json({full_name:"fixture/tc-app-"+appId,id,owner:{login:"fixture"},private:true,permissions:{admin:true}});
+  }});
+  const db=appsSupabase({seed:{apps:[{...hosted,recycle_batch_id:confirmation.operationId}]}});
+  const admin={...db,rpc:async(_:string,input:any)=>{
+    assert.equal(input.p_provider,"https://fixture.invalid");
+    assert.equal(input.p_repository,"41");
+    calls.push(input.p_confirm?"confirmed":"reserved");
+    return {data:true};
+  }};
+  await assert.rejects(freezeDeployKeys(admin,repo,appId,confirmation.operationId,AbortSignal.timeout(1000)));
+  assert.deepEqual(calls,["reserved","delete"]);
 });
