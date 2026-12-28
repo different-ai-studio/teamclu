@@ -38,6 +38,7 @@ create view amux.app_api_scoped_writer_removals as
     join amux.app_api_writer_scope s on s.environment_id=w.gateway_environment_id and s.login=session_user
     -- The proof view also fences the current undeploy, app generation and binding.
     join amux.app_api_withdrawal_proofs p on p.request_id=w.request_id and p.published_at is not null
+      and p.proof->>'removalRequestedAt' is not null
       and p.proof->>'gatewayGeneration'=w.removal_generation::text
       and p.proof->>'snapshotHash'=w.removal_hash
     join amux.app_api_scoped_key_jobs j on j.id=w.job_id

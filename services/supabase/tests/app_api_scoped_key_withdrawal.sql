@@ -48,6 +48,12 @@ select amux.app_api_scoped_withdrawal_challenges(:'op',:'gw2')->0 evidence \gset
 select :'evidence'::jsonb->>'requestId' req \gset
 select ok(amux.app_api_request_scoped_removal(:'evidence',clock_timestamp()),'FC requests exact removal');
 savepoint superseded;
+update amux.app_api_scoped_withdrawals set removal_requested_at=clock_timestamp()-interval '61 seconds'
+ where request_id=:'req';
+select is(app_api_writer.app_api_scoped_key_withdraw_claim('worker',60),null,'expired observation prevents deletion');
+select is(amux.app_api_scoped_withdrawal_challenges(:'op',:'gw2')->0->>'removalRequestedAt',null,
+ 'expired removal handoff requires new observations');
+rollback to superseded;
 update amux.app_api_environments set generation=generation+1 where id=:'gw2';
 select is(app_api_writer.app_api_scoped_key_withdraw_claim('worker',60),null,'unpublished generation blocks removal');
 rollback to superseded;

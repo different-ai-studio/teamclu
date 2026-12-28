@@ -17,6 +17,7 @@ function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'re
   const observer=createScopedObserver(deps,config);
   const admin:KongPublicationAdmin={environmentId,
     async listManaged(kind){return kind==='routes'?[...routes]:[];},
+    async checkScopedWithdrawal(_,current){calls.push(current?'removeIdentity':'verifyAbsence');},
     async putService(){calls.push('service');}, async replaceServicePlugins(){},
     async putConsumer(c){assert.equal(c.username,attempt.caller.reservationId);},
     async replaceCallerCredential(){},async replaceCallerGroups(){},
@@ -41,6 +42,13 @@ function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'re
       if(name.endsWith('_direct_claim'))return [{id:randomUUID(),generation:5,environment_id:environmentId,
         publisher_snapshot_hash:mode==='switch'?'a'.repeat(64):null,scoped_required:!mode.startsWith("legacy-"),state:'running',lease_token:randomUUID()}];
       if(name.endsWith('_snapshot'))return {routes:[],callers:[]};
+      if(name==='app_api_scoped_withdrawal_challenges')return mode==='paused'?[{
+        requestId:randomUUID(),operationId:randomUUID(),appId:randomUUID(),appEnvironmentId:randomUUID(),
+        gatewayEnvironmentId:environmentId,teamId:randomUUID(),role:'caller',kind:'identity',revision:1,version:1,
+        generation:'3',gatewayGeneration:'5',bindingRevision:'0',snapshotHash:null,jobId:null,
+        suspendedAt:new Date().toISOString(),removalRequestedAt:null,removedAt:null,reservationId:randomUUID(),
+        secretId:randomUUID(),keyId:null,thumbprint:null,
+      }]:[];
       if(name==='app_api_registry')return [];
       if(name==='app_api_scoped_manifest'&&mode==='broken')throw Error('unavailable');
       if(name==='app_api_scoped_manifest')return mode.startsWith('legacy-')||mode==='revoked'||mode==='paused'?[]:[{...attempt,deploymentsReady:sides.size===2}];
@@ -100,7 +108,9 @@ test('uncertain mutation uses only a separate reader and retains the SQL marker'
 test('SQL marks mixed jobs for withdrawal even after removing the observer and flag',async()=>{
   const paused=setup('paused');
   await paused.controller.runOnce();
-  assert.ok(paused.calls.includes('withdraw'));
+  assert.deepEqual(paused.calls.filter(c=>['withdraw','removeIdentity','verifyAbsence'].includes(c)),
+    ['withdraw','removeIdentity','verifyAbsence']);
+  assert.ok(paused.calls.includes('app_api_stage_one_publisher_direct_finish'));
   assert.equal(paused.routes.size,0);
   assert.equal(paused.sides.size,0);
 });

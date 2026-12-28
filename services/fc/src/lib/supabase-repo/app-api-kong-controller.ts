@@ -10,7 +10,11 @@ export function makeKongControllerRpc(): ServiceRpc {
   const deadline = AbortSignal.timeout(5_000);
   return async (name, args) => {
     const { data, error } = await client.rpc(name, args).abortSignal(deadline);
-    if (error) throw Error('Kong controller RPC failed');
+    if (error) {
+      const failure=Error('Kong controller RPC failed');
+      if(['40001','55P03','40P01'].includes(error.code))throw Object.assign(failure,{code:error.code});
+      throw failure;
+    }
     return data;
   };
 }

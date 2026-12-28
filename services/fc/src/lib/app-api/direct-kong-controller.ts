@@ -1,3 +1,5 @@
+import {withdrawScopedBinding} from './scoped-admin-withdrawal.js';
+import {withdrawalChallenges} from './scoped-withdrawal.js';
 import { assertRegistrySource, loadRegistry, type RegistryTarget } from './kong-registry.js';
 import { validatePublicKeyMetadata } from './public-keys.js';
 import { randomUUID } from 'node:crypto';
@@ -91,7 +93,10 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
       if (mixed) {
         try {
           candidates = await readManifest();
-          await pruneScopedRoutes(admin,current,scopedRoutes(candidates));
+          const desired=scopedRoutes(candidates);
+          await pruneScopedRoutes(admin,current,desired);
+          const pending=await withdrawalChallenges(deps.rpc,environmentId,null,generation);
+          for(const binding of pending)await withdrawScopedBinding(admin,current,desired,binding);
         } catch {
           // Still process a separately verifiable legacy withdrawal, never a new grant.
           await current();
