@@ -166,7 +166,8 @@ returns boolean language plpgsql security definer set search_path=pg_catalog as 
 declare e amux.app_api_environment_edges; a amux.app_api_environment_edge_attempts; facts jsonb;
   -- New attempts fence callbacks. Already confirmed serving facts survive
   -- failed deploys and unrelated updates to a shared gateway's queue.
-  transient text[]:=array['callerGeneration','targetGeneration','callerRevision','targetRevision','gatewayGeneration'];
+  transient text[]:=array['callerGeneration','targetGeneration','callerRevision','targetRevision','gatewayGeneration',
+    'documentId','documentVersion'];
 begin
   e:=amux.app_api_lock_environment_edge(edge);
   if e.revoked_at is not null or e.confirmed_request is null then return false; end if;

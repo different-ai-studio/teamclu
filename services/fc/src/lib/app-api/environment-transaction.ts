@@ -7,6 +7,8 @@ import { resolveApiEdge, type ApiEdgeInput, type ResolvedApiEdge } from './envir
 import { stageOneUuid } from './stage-one.js';
 
 export type ApiGrantContext = Readonly<ResolvedApiEdge & {
+  documentId: string;
+  documentVersion: number;
   routeId: string;
   bindingVersion: number;
   callerBindingRevision: string;
@@ -58,7 +60,8 @@ export async function resolveApiGrantInTransaction(
       operationId, request.method, request.path],
   );
   const scope = rows[0]?.scope as ApiGrantContext;
-  if (rows.length !== 1 || !scope || !Number.isSafeInteger(scope.bindingVersion) || scope.bindingVersion <= 0) {
+  if (rows.length !== 1 || !scope || !Number.isSafeInteger(scope.documentVersion) ||
+      scope.documentVersion <= 0 || !Number.isSafeInteger(scope.bindingVersion) || scope.bindingVersion <= 0) {
     throw conflict();
   }
   const gateway = stageOneUuid(scope.gatewayEnvironmentId);
@@ -71,7 +74,8 @@ export async function resolveApiGrantInTransaction(
       ? [provider] : [preparationFacts(caller, gateway), provider],
   });
   const context = Object.freeze({
-    ...edge, routeId: stageOneUuid(scope.routeId), bindingVersion: scope.bindingVersion,
+    ...edge, documentId: stageOneUuid(scope.documentId), documentVersion: scope.documentVersion,
+    routeId: stageOneUuid(scope.routeId), bindingVersion: scope.bindingVersion,
     callerBindingRevision: caller.bindingRevision, targetBindingRevision: target.bindingRevision,
     callerGeneration: caller.generation, targetGeneration: target.generation,
     callerDeploymentId: caller.currentDeploymentId, targetDeploymentId: target.currentDeploymentId,

@@ -47,6 +47,8 @@ begin
   if not exists(select from amux.app_secret_mode where singleton and enabled)
      or not exists(select from amux.apps where id=new.app_id and
        (multi_environment_enabled_at is not null or new.app_environment_id=amux.initial_app_environment(new.app_id)))
+     or exists(select from amux.app_lifecycle_operations where app_id=new.app_id
+       and kind in ('delete','undeploy') and status<>'succeeded')
      or exists(select from amux.app_environment_operations where environment_id=new.app_environment_id
        and kind='undeploy' and finished_at is null)
      or not exists(select from amux.app_environment_migrations where app_id=new.app_id and phase='active')
@@ -198,3 +200,21 @@ end $$;
 revoke all on function amux.guard_api_uninstall() from public,anon,authenticated,service_role;
 create trigger api_uninstall_guard before insert on amux.app_environment_operations
   for each row when (new.kind='undeploy') execute function amux.guard_api_uninstall();
+
+-- A1 cannot retire scoped identities. A retained reservation also pins its
+-- environment FK during whole-app purge. Fail before any external work.
+create function amux.guard_api_retained_references() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  if exists(select from amux.app_api_environment_identities i where i.app_id=new.app_id
+      and (new.environment_id is null or new.environment_id=i.app_environment_id)) then
+    raise exception 'api_withdrawal_required' using errcode=case
+      when tg_table_name='app_recycle_batches' then 'PT409' else '55000' end;
+  end if;
+  return new;
+end $$;
+revoke all on function amux.guard_api_retained_references() from public,anon,authenticated,service_role;
+create trigger api_legacy_cleanup after insert on amux.app_lifecycle_operations
+  for each row when (new.kind in ('undeploy','delete')) execute function amux.guard_api_retained_references();
+create trigger api_recycle_guard before insert or update of state on amux.app_recycle_batches
+  for each row when (new.state in ('recycled','purging')) execute function amux.guard_api_retained_references();

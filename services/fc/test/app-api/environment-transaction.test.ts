@@ -19,7 +19,7 @@ function fixture(request = input) {
   const target = { ...caller, appId: request.targetAppId, appEnvironmentId: request.targetAppEnvironmentId,
     effectiveRole: 'admin', protected: false, gatewayEnvironmentIds: [] as string[] };
   const scope = {
-    ...request, teamId: id(4), gatewayEnvironmentId: id(5), routeId: id(7), bindingVersion: 1,
+    ...request, teamId: id(4), gatewayEnvironmentId: id(5), routeId: id(7), bindingVersion: 1, documentId: id(8), documentVersion: 1,
     callerRevision: JSON.stringify([1, caller.appId, caller.appEnvironmentId, '1', '0', null]),
     targetRevision: JSON.stringify([1, target.appId, target.appEnvironmentId, '1', '0', null]),
     callerBindingRevision: '1', targetBindingRevision: '1', callerGeneration: '0', targetGeneration: '0',
@@ -216,4 +216,12 @@ test('propagates SQL errors and mismatched returned IDs so the transaction owner
     return connection.query(sql, values);
   } };
   await assert.rejects(prepareApiGrantInTransaction(failing, input, placement, id(30)), failure);
+});
+
+test('delayed preparation must recheck the published document version', async () => {
+  const { tx, scope } = fixture();
+  const previous = await resolveApiGrantInTransaction(tx, input);
+  scope.documentVersion++;
+  scope.documentId = id(9);
+  await assert.rejects(resolveApiGrantInTransaction(tx, input, previous), { statusCode: 409 });
 });

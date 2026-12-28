@@ -115,6 +115,16 @@ insert into amux.app_secrets(app_id,app_environment_id,kind,ciphertext,encryptio
  values(:'a',:'ea',:'kind','test',2) returning id first_sid \gset
 select amux.app_api_stage_environment_identity(:'env',:'a',:'ea','caller',:'first_sid',null,null) first_rid \gset
 select amux.app_api_stage_environment_identity(:'env',:'b',:'eb','provider',null,'first',repeat('a',43));
+select throws_ok(format('insert into amux.app_lifecycle_operations(app_id,kind) values(%L,''undeploy'')',:'a'),
+ '55000','api_withdrawal_required','A1 cannot start external cleanup with staged caller');
+select throws_ok(format('insert into amux.app_lifecycle_operations(app_id,kind) values(%L,''delete'')',:'b'),
+ '55000','api_withdrawal_required','A1 cannot delete with staged provider');
+savepoint withdrawal;
+update amux.app_api_environment_identities set state='suspended' where app_id=:'b';
+select throws_ok(format($q$insert into amux.app_recycle_batches(app_id,deleted_by,deleted_at,purge_after,state,prior)
+ values(%L,%L,now(),now()+interval '720 hours','recycled','{}')$q$,:'b',:'actor'),
+ 'PT409','api_withdrawal_required','retained provider prevents whole App recycle before cleanup');
+rollback to withdrawal;
 select is((amux.app_api_environment_identity(:'env',:'a',:'ea','caller')).reservation_id,:'first_rid'::uuid,'single environment can register without READY');
 select throws_ok(format($q$insert into amux.app_api_enrollments(environment_id,team_id,app_id,role,state)
  values(%L,%L,%L,'caller','ready')$q$,:'env',:'team',:'a'),'23514','api_identity_namespace_conflict','cannot mix initial and legacy writers');

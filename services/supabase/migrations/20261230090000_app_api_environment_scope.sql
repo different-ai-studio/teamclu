@@ -62,7 +62,9 @@ begin
     raise exception 'invalid_environment_pair' using errcode='PT404';
   end if;
   if not amux.app_api_environment_admin(p_actor,t) then raise exception 'app_api_forbidden' using errcode='PT403'; end if;
-  if exists(select from amux.app_environment_operations where environment_id in (p_ce,p_te)
+  if exists(select from amux.app_lifecycle_operations where app_id in (p_caller,p_target)
+       and kind in ('delete','undeploy') and status<>'succeeded')
+     or exists(select from amux.app_environment_operations where environment_id in (p_ce,p_te)
        and kind='undeploy' and finished_at is null) or (c @> '{"lifecycle":"active","frozen":false}' and
       t @> '{"lifecycle":"active","frozen":false,"protected":false}') is not true then
     raise exception 'app_api_context_conflict' using errcode='PT409';
@@ -76,7 +78,7 @@ create function amux.app_api_resolve_environment_edge(
 ) returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
 declare
   c jsonb; t jsonb; shared uuid[]; gateway uuid;
-  assignment amux.app_api_environment_operations;
+  assignment record;
 begin
   select * into c,t from amux.app_api_lock_grant_pair(p_actor,p_caller,p_ce,p_target,p_te);
   select array_agg(a.gateway_environment_id) into shared
@@ -86,13 +88,15 @@ begin
     raise exception 'app_api_ambiguous_environment' using errcode='PT409';
   end if;
   gateway:=shared[1];
-  select r.* into assignment from amux.app_api_environment_operations r
+  select r.*,d.document_id,d.version into assignment from amux.app_api_environment_operations r
     join amux.app_api_operations o on o.id=r.operation_id and o.app_id=r.app_id
+    join lateral (
+      select p.document_id,p.version from amux.app_api_operation_versions v
+        join amux.app_api_document_publications p using(app_id,document_id)
+        where v.app_id=p_target and v.operation_id=o.id order by p.version desc limit 1
+    ) d on true
     where r.app_id=p_target and r.app_environment_id=p_te and r.gateway_environment_id=gateway
       and o.id=p_op and o.method=p_method and o.path=p_path and o.retiring_at is null and o.retired_at is null
-      and exists(select from amux.app_api_operation_versions v
-        join amux.app_api_document_publications d using(app_id,document_id)
-        where v.app_id=p_target and v.operation_id=o.id)
     for share of o;
   if not found then raise exception 'app_api_operation_conflict' using errcode='PT409'; end if;
   return jsonb_build_object(
@@ -103,6 +107,7 @@ begin
     'callerBindingRevision',c->>'bindingRevision','targetBindingRevision',t->>'bindingRevision',
     'callerGeneration',c->>'generation','targetGeneration',t->>'generation',
     'callerDeploymentId',c->>'currentDeploymentId','targetDeploymentId',t->>'currentDeploymentId',
+    'documentId',assignment.document_id,'documentVersion',assignment.version,
     'routeId',assignment.route_id,'bindingVersion',assignment.binding_version,
     'gatewaysReady',(c->'gatewayEnvironmentIds' ? gateway::text) and (t->'gatewayEnvironmentIds' ? gateway::text));
 end $$;
