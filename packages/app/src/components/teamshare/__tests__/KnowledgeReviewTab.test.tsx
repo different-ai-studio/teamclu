@@ -8,6 +8,12 @@ const publishKnowledgeCandidate = vi.fn()
 const isAlreadyExistsError = vi.fn(() => false)
 const isNotDownloadedError = vi.fn(() => false)
 const selectFile = vi.fn()
+const openExternalRoot = vi.fn()
+const workspaceState = {
+  selectFile,
+  openExternalRoot,
+  externalTrees: {} as Record<string, unknown>,
+}
 const closeWhere = vi.fn()
 const inboxLoad = vi.fn()
 const inboxRemove = vi.fn()
@@ -43,7 +49,7 @@ vi.mock('@/stores/team-share-browser', () => ({
 }))
 
 vi.mock('@/stores/workspace', () => ({
-  useWorkspaceStore: { getState: () => ({ selectFile }) },
+  useWorkspaceStore: { getState: () => workspaceState },
 }))
 
 describe('KnowledgeReviewTab', () => {
@@ -55,6 +61,11 @@ describe('KnowledgeReviewTab', () => {
     isNotDownloadedError.mockReset()
     isNotDownloadedError.mockReturnValue(false)
     selectFile.mockReset()
+    openExternalRoot.mockReset()
+    openExternalRoot.mockImplementation(async (root: string) => {
+      workspaceState.externalTrees[root] = []
+    })
+    workspaceState.externalTrees = {}
     closeWhere.mockReset()
     inboxLoad.mockReset()
     inboxRemove.mockReset()
@@ -145,10 +156,27 @@ describe('KnowledgeReviewTab', () => {
         overwrite: false,
       }),
     )
+    expect(openExternalRoot).toHaveBeenCalledTimes(1)
+    expect(openExternalRoot).toHaveBeenCalledWith('/sync/documents')
     expect(selectFile).toHaveBeenCalledWith('/sync/documents/会话结论/对账口径.md')
+    expect(openExternalRoot.mock.invocationCallOrder[0]).toBeLessThan(
+      selectFile.mock.invocationCallOrder[0],
+    )
     expect(inboxLoad).toHaveBeenCalled()
     expect(toast.success).toHaveBeenCalled()
     expect(closeWhere).toHaveBeenCalled()
+  })
+
+  it('does not register the documents root again when it is already open', async () => {
+    workspaceState.externalTrees = { '/sync/documents': [] }
+    publishKnowledgeCandidate.mockResolvedValue({ path: 'documents/会话结论/对账口径.md' })
+    inboxLoad.mockResolvedValue(undefined)
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '存进资料库' }))
+    await waitFor(() =>
+      expect(selectFile).toHaveBeenCalledWith('/sync/documents/会话结论/对账口径.md'),
+    )
+    expect(openExternalRoot).not.toHaveBeenCalled()
   })
 
   it('refuses to publish when the path is blank', async () => {
@@ -187,6 +215,8 @@ describe('KnowledgeReviewTab', () => {
     render(<KnowledgeReviewTab candidateId="cand-1" />)
     fireEvent.click(await screen.findByRole('button', { name: '写入知识库' }))
     await waitFor(() => expect(selectFile).toHaveBeenCalledWith('/sync/knowledge/合同.md'))
+    expect(openExternalRoot).toHaveBeenCalledTimes(1)
+    expect(openExternalRoot).toHaveBeenCalledWith('/sync/knowledge')
     expect(publishKnowledgeCandidate).toHaveBeenCalledWith(
       'cand-1',
       expect.objectContaining({ path: '合同.md' }),

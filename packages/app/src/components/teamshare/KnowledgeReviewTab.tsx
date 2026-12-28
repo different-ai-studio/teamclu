@@ -22,6 +22,7 @@ import {
   isLibraryFilePath,
   sessionConclusionPath,
 } from '@/lib/knowledge/session-knowledge-draft'
+import { joinPathLike } from '@/lib/fs-path'
 import { encodeKnowledgeReviewTarget } from '@/lib/tabs/teamshare-target'
 import { useTabsStore } from '@/stores/tabs'
 import { useKnowledgeInboxStore } from '@/stores/knowledge-inbox'
@@ -166,12 +167,19 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
         overwrite,
       })
       await useKnowledgeInboxStore.getState().load()
-      const abs = publishedAbsPath(
-        useTeamShareBrowserStore.getState().syncRoot,
-        result.path,
-        toLibrary,
-      )
-      if (abs) await useWorkspaceStore.getState().selectFile(abs)
+      const syncRoot = useTeamShareBrowserStore.getState().syncRoot
+      const abs = publishedAbsPath(syncRoot, result.path, toLibrary)
+      if (abs && syncRoot) {
+        const workspace = useWorkspaceStore.getState()
+        const root = joinPathLike(syncRoot, toLibrary ? 'documents' : 'knowledge')
+        // One-time: the editor can only read a library root after it is
+        // registered. Opening 资料库 / 知识库 already does this; a session
+        // publish does it here only when that root is still unknown.
+        if (!(root in workspace.externalTrees)) {
+          await workspace.openExternalRoot(root)
+        }
+        await workspace.selectFile(abs)
+      }
       if (result.teamSync === 'quota-exceeded') {
         const fileLimit = result.teamSyncNote?.includes('file limit')
         toast.message(

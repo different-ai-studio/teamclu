@@ -61,7 +61,7 @@ vi.mock('@/lib/history/oss-provider', () => ({
 
 vi.mock('@/components/editors/utils', () => ({
   getEditorType: () => 'code',
-  supportsPreview: () => null,
+  supportsPreview: (filename: string) => (filename.endsWith('.md') ? 'markdown' : null),
   // CodeEditor calls this during render; without it the mock throws mid-render
   // and the failure surfaces as an unrelated "no export defined" error.
   getLanguageFromFilename: () => 'markdown',
@@ -79,6 +79,15 @@ vi.mock('@/components/editors/useAutoSave', () => ({
 vi.mock('@/components/editors/ConflictBanner', () => ({
   ConflictBanner: () => null,
 }))
+
+vi.mock('@/lib/team/team-skill-paths', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/team/team-skill-paths')>()
+  return {
+    ...actual,
+    globalTeamKnowledgeShareDir: async () => '/sync/knowledge',
+    globalTeamSyncShareRoot: async () => '/sync',
+  }
+})
 
 vi.mock('@/components/viewers/UnsupportedFileViewer', () => ({
   default: () => <div>Unsupported</div>,
@@ -175,6 +184,23 @@ describe('FileEditor', () => {
     const iframe = container.querySelector('iframe[title="logo.svg"]')
     expect(iframe).toBeTruthy()
     expect(iframe?.getAttribute('src')).toBe(svgDataUrl)
+  })
+
+  it('shows a 资料库 markdown path relative to the sync root and keeps 已保存 in the header', async () => {
+    render(
+      <FileEditor
+        content="# 对账口径"
+        filename="对账口径.md"
+        filePath="/sync/documents/会话结论/对账口径.md"
+        onClose={() => {}}
+      />,
+    )
+    const path = await screen.findByText('documents/会话结论/对账口径.md')
+    expect(path.className).toContain('min-w-0')
+    expect(path.className).toContain('truncate')
+    const saved = await screen.findByText('Saved')
+    expect(saved.className).toContain('shrink-0')
+    expect(screen.queryByText('/sync/documents/会话结论/对账口径.md')).toBeNull()
   })
 
   it('does not render the history button for non-team files', () => {
