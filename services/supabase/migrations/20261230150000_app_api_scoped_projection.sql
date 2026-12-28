@@ -9,9 +9,13 @@ create table amux.app_api_scoped_observations (
   side text not null check(side in ('caller','provider','gateway')),
   observed_at timestamptz not null default clock_timestamp(),
   snapshot_hash text check(snapshot_hash ~ '^[0-9a-f]{64}$'),
+  serving_origin jsonb,
   primary key(request_id,side),
+  check((side='gateway')=(serving_origin is not null)),
   check((side='gateway')=(snapshot_hash is not null))
 );
+create index app_api_scoped_origin_receipts on amux.app_api_scoped_observations
+  (snapshot_hash,(serving_origin->>'attemptId')) where side='gateway';
 alter table amux.app_api_scoped_observations enable row level security;
 revoke all on amux.app_api_scoped_observations from public,anon,authenticated,service_role;
 
@@ -273,7 +277,9 @@ begin
     else
       if observed<j.scoped_prepared_at or observed>clock_timestamp() or observed<=clock_timestamp()-interval '60 seconds'
         then raise exception 'stale_scoped_confirmation' using errcode='PT409'; end if;
-      insert into amux.app_api_scoped_observations values(req,'gateway',observed,p_hash);
+      insert into amux.app_api_scoped_observations values(req,'gateway',observed,p_hash,
+        jsonb_build_object('gatewayHost',candidate->'gatewayHost','attemptId',candidate->'attemptId',
+          'upstreamOrigin',candidate->'upstreamOrigin'));
     end if;
     select context||jsonb_build_object('requestId',req,'projectionGeneration',projection_generation::text)
       into proof from amux.app_api_environment_edge_attempts where request_id=req;
@@ -301,3 +307,82 @@ grant execute on function amux.app_api_scoped_challenges(uuid,bigint),amux.app_a
   amux.app_api_observe_scoped_deployment(uuid,text,jsonb),
   amux.app_api_finish_scoped_projection(uuid,bigint,uuid,uuid,text,jsonb,jsonb)
   to service_role;
+
+-- No caller material or client-selected target. A prepared writer must match
+-- the live lease. A restarting worker may use only the last applied release
+-- and its exact observed origin, even when another gateway job is pending.
+create function amux.app_api_scoped_origin_targets(p_gateway uuid,p_generation bigint,p_hash text,p_lease uuid)
+returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
+declare apps uuid[]; envs uuid[]; e amux.app_api_environment_edges; a amux.app_api_environment_edge_attempts;
+  origin jsonb; target jsonb; targets jsonb:='[]'; g bigint; digest text;
+  background boolean:=p_generation is null and p_hash is null and p_lease is null;
+begin
+  select array_agg(app_id order by id),array_agg(id order by id) into apps,envs
+    from amux.app_environments where id in (
+      select unnest(array[caller_app_environment_id,target_app_environment_id])
+      from amux.app_api_environment_edges where gateway_environment_id=p_gateway
+        and scoped_projection and revoked_at is null);
+  if apps is null then return targets; end if;
+  perform amux.lock_environment_snapshots(apps,envs);
+  for e in select * from amux.app_api_environment_edges where gateway_environment_id=p_gateway
+      and scoped_projection and revoked_at is null and caller_app_environment_id=any(envs)
+      and target_app_environment_id=any(envs) order by id for update loop
+    begin
+      select * into a from amux.app_api_environment_edge_attempts where edge_id=e.id and actor_id=e.actor_id
+        and request_id=case when background then e.confirmed_request else e.current_request end;
+      if not found or (select count(*) from amux.app_api_scoped_observations where request_id=a.request_id
+          and side in ('caller','provider'))<>2 then continue; end if;
+      perform amux.app_api_scoped_placement(e.actor_id,e.caller_app_id,e.caller_app_environment_id,
+        e.target_app_id,e.target_app_environment_id,e.operation_id,e.method,e.path);
+      if background then
+        if not amux.app_api_environment_edge_ready(e.id) then continue; end if;
+      elsif amux.app_api_environment_edge_context(e,e.actor_id) is distinct from a.context then continue;
+      end if;
+      origin:=amux.app_api_scoped_origin(p_gateway,e.target_app_id,e.target_app_environment_id);
+      if origin is null or origin->>'attemptId' is distinct from a.context->>'targetDeploymentId' then continue; end if;
+      g:=(a.context->>'gatewayGeneration')::bigint;
+      if background then
+        select r.snapshot_hash into digest from amux.app_api_environments b
+          join amux.app_api_gateway_releases r on r.environment_id=b.id and r.generation=b.applied_generation
+          join amux.app_api_jobs j on j.id=r.job_id and j.environment_id=b.id and j.generation=r.generation
+          join amux.app_api_scoped_observations o on o.request_id=a.request_id and o.side='gateway'
+            and o.snapshot_hash=r.snapshot_hash and o.serving_origin=origin
+          where b.id=p_gateway and b.direct_write_hash is null and r.generation=g
+            and r.publisher_instance='cloud-api-direct-v1' and r.direct_routes_hash is not null
+            and j.scoped_required and j.state='succeeded' and j.publisher_snapshot_hash=r.snapshot_hash
+            and j.publisher_ack_lease_fingerprint is not null;
+        if not found then continue; end if;
+      else
+        if g is distinct from p_generation or not exists(select from amux.app_api_jobs j
+          join amux.app_api_environments b on b.id=j.environment_id and b.direct_write_hash is null
+          where j.environment_id=p_gateway and j.generation=g and j.scoped_required
+            and j.publisher_snapshot_hash=p_hash and j.publisher_prepared_lease=p_lease
+            and amux.app_api_stage_one_publisher_is_current(p_gateway,j.id,g,p_lease)) then continue; end if;
+        digest:=p_hash;
+      end if;
+      select origin||jsonb_build_object('gatewayEnvironmentId',p_gateway,'gatewayGeneration',g::text,
+        'snapshotHash',digest,'requestId',a.request_id,'targetAppId',r.id,'targetAppEnvironmentId',n.id,
+        'initial',n.id=m.initial_environment_id,'environmentCode',n.code,'appCode',r.app_code,
+        'slug',r.slug,'functionNamingMode',r.function_naming_mode,'fcFunctionName',r.fc_function_name,
+        'profile',r.infra_profile) into target from amux.runtime_app(e.target_app_id,e.target_app_environment_id) r
+        join amux.app_environment_migrations m on m.app_id=r.id and m.phase='active'
+        join amux.app_environments n on n.app_id=r.id and n.id=e.target_app_environment_id
+        where r.id=e.target_app_id and r.fc_region='cn-hangzhou' and r.fc_status='live'
+          and n.current_deployment_id=(origin->>'attemptId')::uuid;
+      if found then targets:=targets||jsonb_build_array(target); end if;
+    exception when sqlstate 'PT403' or sqlstate 'PT404' or sqlstate 'PT409' then continue;
+    end;
+  end loop;
+  -- Kong caches one token per attempt. A stale ACL on any route sharing
+  -- that token blocks the attempt until the next complete release.
+  if background then
+    select coalesce(jsonb_agg(t order by t->>'requestId'),'[]'::jsonb) into targets
+      from jsonb_array_elements(targets) t where not exists(
+        select from amux.app_api_scoped_observations o where o.side='gateway'
+          and o.snapshot_hash=t->>'snapshotHash' and o.serving_origin->>'attemptId'=t->>'attemptId'
+          and not targets @> jsonb_build_array(jsonb_build_object('requestId',o.request_id)));
+  end if;
+  return targets;
+end $$;
+revoke all on function amux.app_api_scoped_origin_targets(uuid,bigint,text,uuid) from public,anon,authenticated,service_role;
+grant execute on function amux.app_api_scoped_origin_targets(uuid,bigint,text,uuid) to service_role;

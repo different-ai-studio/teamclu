@@ -104,6 +104,11 @@ rollback to premature;
 select ok(amux.app_api_observe_scoped_deployment(:'req','provider',:'provider'),'independent provider observation');
 select is(amux.app_api_scoped_manifest(:'env',:'g')->0->>'deploymentsReady','true','first publication eligible');
 select ok(amux.app_api_stage_one_publisher_prepare(:'env',:'job',:'g',:'lease',:'hash'),'prepare first publication');
+select ok(not has_function_privilege('authenticated','amux.app_api_scoped_origin_targets(uuid,bigint,text,uuid)','execute')
+ and not has_function_privilege('anon','amux.app_api_scoped_origin_targets(uuid,bigint,text,uuid)','execute'),'private origin renewal');
+select is(amux.app_api_scoped_origin_targets(:'env',null,null,null),'[]'::jsonb,'no renewal before ACK');
+select is(amux.app_api_scoped_origin_targets(:'env',:'g',:'hash',gen_random_uuid()),'[]'::jsonb,'wrong preparation lease');
+select is(amux.app_api_scoped_origin_targets(:'env',:'g',:'hash',:'lease')->0->>'requestId',:'req','preparation matches observed attempt');
 select ok(not amux.app_api_environment_edge_ready(:'edge'),'Admin write without readback is not ready');
 select jsonb_build_array(jsonb_build_object('requestId',:'req','observedAt',clock_timestamp(),'probe',true)) ack \gset
 select ok(not amux.app_api_finish_scoped_projection(:'env',:'g',:'job',:'lease',:'hash','[]','[]'),'missing ACK fails');
@@ -140,7 +145,24 @@ set local role service_role;
 select ok(amux.app_api_finish_scoped_projection(:'env',:'g',:'job',:'lease',:'hash','[]',:'ack'),'full observation committed');
 select ok(amux.app_api_finish_scoped_projection(:'env',:'g',:'job',:'lease',:'hash','[]',:'ack'),'lost response safely retried');
 select ok(amux.app_api_environment_edge_ready(:'edge'),'all proofs current');
+select amux.app_api_scoped_origin_targets(:'env',null,null,null) origins \gset
+select ok(jsonb_array_length(:'origins'::jsonb)=1 and :'origins'::jsonb->0 @> jsonb_build_object(
+ 'targetAppId',:'b','targetAppEnvironmentId',:'eb','attemptId',:'c'::jsonb->>'attemptId',
+ 'upstreamOrigin',:'c'::jsonb->>'upstreamOrigin','initial',true)
+ and :'origins' not like '%ciphertext%', 'renew only ACKed private target without caller secrets');
 reset role;
+-- A second ACL on the same origin was included in the applied release but
+-- has since lost eligibility. It cannot ride the remaining ACL's renewal.
+savepoint partial;
+insert into amux.app_api_environment_edge_attempts(request_id,edge_id,actor_id,context)
+ select gen_random_uuid(),edge_id,actor_id,context from amux.app_api_environment_edge_attempts
+ where request_id=:'req' returning request_id extra_req \gset
+insert into amux.app_api_scoped_observations(request_id,side,snapshot_hash,serving_origin)
+ select :'extra_req',side,snapshot_hash,serving_origin from amux.app_api_scoped_observations
+ where request_id=:'req' and side='gateway';
+select is(amux.app_api_scoped_origin_targets(:'env',null,null,null),'[]'::jsonb,
+ 'partial release eligibility cannot renew the shared attempt');
+rollback to partial;
 savepoint frozen;
 update amux.app_environments set frozen=true where id=:'ea';
 select ok((select generation>:'g' from amux.app_api_environments where id=:'env'),'freeze enqueues withdrawal');
@@ -151,6 +173,7 @@ select isnt(amux.app_api_scoped_manifest(:'env',:'fresh_g')->0->>'requestId',:'r
 select ok(not amux.app_api_observe_scoped_deployment(:'req','caller',:'caller'),'stale caller retry denied');
 rollback to frozen;
 select ok(amux.app_api_revoke_environment_edge(:'actor',:'edge'),'revoke');
+select is(amux.app_api_scoped_origin_targets(:'env',null,null,null),'[]'::jsonb,'revocation stops renewal before withdrawal');
 select ok(not amux.app_api_finish_scoped_projection(:'env',:'g',:'job',:'lease',:'hash','[]',:'ack'),'late success cannot resurrect');
 select ok(exists(select from amux.app_api_jobs where environment_id=:'env' and generation>:'g' and state='queued'),
  'revocation remains queued');

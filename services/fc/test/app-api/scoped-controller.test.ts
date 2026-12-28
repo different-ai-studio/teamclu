@@ -6,7 +6,7 @@ import {createScopedObserver} from '../../src/lib/app-api/scoped-observer.js';
 import {createDirectController} from '../../src/lib/app-api/direct-kong-controller.js';
 import {hashKongSnapshot,type KongPublicationAdmin} from '../../src/lib/app-api/kong-publication.js';
 
-function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'revoked'|'uncertain'|'broken'|'paused'|'switch'|'legacy-on'|'legacy-off') {
+function setup(mode:'ok'|'origin'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'revoked'|'uncertain'|'broken'|'paused'|'switch'|'legacy-on'|'legacy-off') {
   const {attempt,env,deps}=scopedObserverFixture();
   const environmentId=attempt.gatewayEnvironmentId;
   const config={...env, APP_API_DIRECT_KONG_ENABLED:'true',APP_API_STAGE_ONE_ENABLED:'true',
@@ -34,6 +34,15 @@ function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'re
     admin:hooks=>mode==='uncertain'?{...admin,async putRoute(){
       await hooks.beforeMutation();throw Error('response lost');
     }}:admin,checkKeys:async()=>{},
+    async prepareOrigins(attempts,scope){
+      assert.equal(attempts.length,1);
+      assert.ok(!('callerSecret' in attempts[0]));
+      if(mode==='origin') throw Error('origin rejected');
+      assert.equal(attempts[0].requestId,attempt.requestId);
+      assert.equal(scope.hash,hashes.at(-1));
+      assert.equal(scope.generation,'5');
+      calls.push('origins');
+    },
     scoped:mode==='paused'?undefined:{async observe(a){return mode!=='missing'&&observer.observe(a);},
       async probe(a){calls.push('probe');return mode!=='probe'&&observer.probe(a);}},
     async rpc(name,args){
@@ -69,6 +78,8 @@ test('first mixed publication verifies proxy before atomic ACK and retries lost 
     await controller.runOnce();
     assert.equal(sides.size,2);
     assert.equal(routes.size,1);
+    assert.ok(calls.indexOf('origins')>calls.indexOf('app_api_stage_one_publisher_prepare'));
+    assert.ok(calls.indexOf('origins')<calls.indexOf('open'));
     assert.ok(calls.indexOf('open')<calls.indexOf('probe'));
     assert.ok(calls.indexOf('probe')<calls.indexOf('app_api_finish_scoped_projection'));
     assert.ok(!calls.includes('app_api_stage_one_publisher_direct_finish'));
@@ -78,7 +89,7 @@ test('first mixed publication verifies proxy before atomic ACK and retries lost 
   }
 });
 test('failed proof or readback does not ACK, stale ACK cannot fall back to legacy finish',async()=>{
-  for(const mode of ['missing','probe','drift','stale','broken'] as const){
+  for(const mode of ['origin','missing','probe','drift','stale','broken'] as const){
     const {controller,routes,confirmations,calls}=setup(mode);
     await assert.rejects(controller.runOnce());
     if(mode!=='stale'){assert.equal(routes.size,0); assert.equal(confirmations.length,0);}

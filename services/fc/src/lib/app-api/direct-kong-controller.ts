@@ -1,3 +1,4 @@
+import type { createScopedOriginRefresh } from './scoped-origin-refresh.js';
 import {withdrawScopedBinding} from './scoped-admin-withdrawal.js';
 import {withdrawalChallenges} from './scoped-withdrawal.js';
 import { assertRegistrySource, loadRegistry, type RegistryTarget } from './kong-registry.js';
@@ -17,6 +18,7 @@ import type { PublicKeyMetadata } from './public-keys.js';
 interface Dependencies {
   rpc: ServiceRpc;
   scoped?: ScopedObserver;
+  prepareOrigins?: ReturnType<typeof createScopedOriginRefresh>['prepare'];
   reader?(): KongPublicationAdmin;
   admin(hooks: { beforeMutation(): Promise<void>; afterMutation(): Promise<void> }): KongPublicationAdmin;
   checkKeys(keys: PublicKeyMetadata[], registry?: Map<string,RegistryTarget>, current?:()=>Promise<void>): Promise<void>;
@@ -180,6 +182,15 @@ export function createDirectController(env: NodeJS.ProcessEnv, deps: Dependencie
         async beforeOpeningRoutes() {
           failure = 'SIGNING_KEY_UNAVAILABLE';
           await deps.checkKeys(signingKeys,registry,current);
+          if (admit && candidates.length) {
+            if (!deps.prepareOrigins) throw Error('Scoped origins unavailable');
+            const origins = candidates.map(({requestId, targetAppId, targetAppEnvironmentId, attemptId,
+              gatewayEnvironmentId, gatewayGeneration, gatewayHost, upstreamOrigin}) => ({
+              requestId, targetAppId, targetAppEnvironmentId, attemptId,
+              gatewayEnvironmentId, gatewayGeneration, gatewayHost, upstreamOrigin,
+            }));
+            await deps.prepareOrigins(origins,{generation,hash,lease:job.lease_token,current});
+          }
           failure = 'PUBLISH_FAILED';
         },
       });

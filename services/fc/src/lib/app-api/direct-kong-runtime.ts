@@ -1,3 +1,5 @@
+import { resolveAppPlatform } from '../app-platform/index.js';
+import { createScopedOriginRefresh } from './scoped-origin-refresh.js';
 import { createScopedEvidence } from './scoped-evidence.js';
 import {createScopedWithdrawalController,type WithdrawalProbes} from './scoped-withdrawal.js';
 import { createScopedObserver, type ScopedObserverDependencies } from './scoped-observer.js';
@@ -8,7 +10,7 @@ import { randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { infraEnv } from '../app-platform/infra.js';
-import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig } from '../apps-origin-auth.js';
+import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig, type OriginTarget } from '../apps-origin-auth.js';
 import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
 import { makeKongControllerRpc, readDirectKongDeployment } from '../supabase-repo/app-api-kong-controller.js';
 import { createDirectKongReader, createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
@@ -28,7 +30,7 @@ type Deployment = NonNullable<Awaited<ReturnType<typeof readDirectKongDeployment
 interface OriginDependencies {
   canRefresh(): Promise<boolean>;
   readDeployment(signal: AbortSignal): Promise<Deployment | null>;
-  originConfig(deployment: Deployment): OriginAuthConfig;
+  originConfig(deployment: Pick<Deployment,'profile'> & {target:OriginTarget}): OriginAuthConfig;
   verifyOrigin: typeof verifyAppPrivateOrigin;
   send: typeof fetch;
 }
@@ -251,13 +253,29 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
     if (prepared) await refreshTargets(cohort, async target => { await refreshTarget(target); });
     else await renew(cohort, refreshTarget);
   }
+  const scopedOrigins = env.APP_API_SCOPED_KONG_ENABLED==='true' && !management.disabled
+    ? createScopedOriginRefresh(environmentId,{
+      rpc, send:shared.send,
+      originConfig:shared.originConfig,
+      async verifyOrigin(endpoint,target,config,profile,signal) {
+        const {platform}=resolveAppPlatform(profile);
+        if (!platform || platform.region!=='cn-hangzhou') throw Error('Private FC unavailable');
+        // A deployment may replace the function without changing its name.
+        // Perform a fresh GetTrigger, bypassing the proxy's positive cache.
+        const ops=platform.compute.ops({region:platform.region,originAuth:config});
+        if (await ops.readPrivateOrigin(target.fcFunctionName,target,signal)!==endpoint)
+          throw Error('Private FC mismatch');
+      },
+    }) : null;
   const controller = createDirectController(env, {
+    prepareOrigins: scopedOrigins?.prepare,
     rpc,
     reader: () => createDirectKongReader(environmentId,transport),
     scoped: scoped && createScopedObserver(scoped,env),
     admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
     checkKeys: dynamic ? refreshRegistry : refresh,
   })!;
+  if (scopedOrigins) drain.schedule(scopedOrigins.renew,2000,'[fc] scoped FC origin refresh unavailable');
   if (dynamic && !management.disabled) {
     const readiness = createProviderReadiness(management,rpc,shared.send);
     drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
