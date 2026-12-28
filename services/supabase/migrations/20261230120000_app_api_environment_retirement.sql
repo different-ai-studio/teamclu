@@ -54,12 +54,18 @@ begin
 end $$;
 
 -- Protect the A2 slot even when a trusted writer inserts the Secret before
--- staging its identity. Serialize with begin/finish on the same B1 app lock.
+-- staging its identity. Follow B1's app then environment lock order and
+-- recheck after locking, since the uninstall insert guard runs earlier.
 create function amux.reject_retired_api_secret() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
   if starts_with(new.kind,'app_api_caller:') and new.app_environment_id is not null then
     perform from amux.apps where id=new.app_id for no key update nowait;
+    perform from amux.app_environments where app_id=new.app_id and id=new.app_environment_id
+      for no key update nowait;
+    if exists(select from amux.app_environment_operations where environment_id=new.app_environment_id
+        and kind='undeploy' and finished_at is null)
+      then raise exception 'invalid_runtime_secret' using errcode='55000'; end if;
   end if;
   if exists(select from amux.app_api_identity_retirements where secret_id=new.id
       or ciphertext_digest=sha256(convert_to(new.ciphertext,'UTF8')))
@@ -167,13 +173,15 @@ begin
   perform from amux.app_environment_operations where id=r.operation_id and finished_at is null for update;
   if not found or not exists(select from jsonb_array_elements(amux.app_api_withdrawal_challenges(r.operation_id))
     where value=proof) then return false; end if;
-  update amux.app_api_identity_retirements set acknowledged_at=coalesce(acknowledged_at,clock_timestamp())
-    where request_id=r.request_id and retired_at is null;
-  if not found then return false; end if;
-  if not exists(select from amux.app_api_identity_retirements where operation_id=r.operation_id
-      and acknowledged_at is null) then
-    update amux.app_environment_operations set activation_retry_at=null
-      where id=r.operation_id and activation_retry_at='infinity'::timestamptz;
+  update amux.app_api_identity_retirements set acknowledged_at=clock_timestamp()
+    where request_id=r.request_id and retired_at is null and acknowledged_at is null;
+  if found then
+    -- Every first ACK must version the shared operation, even for a partial
+    -- set. REPEATABLE READ then rejects a stale snapshot with 40001.
+    update amux.app_environment_operations set activation_retry_at=case
+      when exists(select from amux.app_api_identity_retirements where operation_id=r.operation_id
+        and acknowledged_at is null) then 'infinity'::timestamptz else null end
+      where id=r.operation_id;
   end if;
   return true;
 exception when invalid_text_representation or sqlstate 'PT404' then return false;
