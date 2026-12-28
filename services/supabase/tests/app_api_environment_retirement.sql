@@ -96,9 +96,13 @@ update amux.app_environments set binding_revision=binding_revision+1 where id=:'
 select is(amux.app_api_withdrawal_challenges(:'op'),'[]'::jsonb,'changed binding fences challenges');
 select is(amux.app_api_confirm_withdrawal(:'p'),false,'current proof becomes stale after binding change');
 rollback to changed_binding;
+select is(amux.environment_uninstall('list',jsonb_build_object('apps',jsonb_build_array(:'a'))),'[]'::jsonb,
+ 'partial ACK cannot occupy a B1 cleanup queue slot');
 select is(amux.app_api_confirm_withdrawal(:'p'),true,'Provider acknowledged');
 select throws_ok(format('delete from amux.app_api_environment_identities where reservation_id=%L',:'provider'),
  '23514','immutable_identity','complete ACKs alone do not release identities');
+select is(amux.environment_uninstall('list',jsonb_build_object('apps',jsonb_build_array(:'a'))),jsonb_build_array(:'f'::jsonb),
+ 'last ACK hands operation back to B1');
 select amux.environment_uninstall('claim',:'f')->'lease' lease \gset
 select throws_ok(format($q$select amux.environment_uninstall('finish',%L)$q$,:'lease'),'55000',null,'ACK cannot skip cleanup');
 savepoint before_unknown;
@@ -131,6 +135,12 @@ select is(amux.app_api_confirm_withdrawal(:'c'),false,'late ACK rejected');
 
 select generation gen,gen_random_uuid() rid,gen_random_uuid() fresh from amux.app_environments where id=:'et' \gset
 set local role service_role;
+savepoint replay;
+select throws_ok(format($q$insert into amux.app_secrets(id,app_id,app_environment_id,kind,ciphertext,encryption_version)
+ values(%L,%L,%L,%L,%L,2)$q$,secret_id,:'a',:'et',format('app_api_caller:%s:%s:v1',:'env',:'a'),ciphertext),
+ '23514','retired_identity','reject direct replay of '||label)
+from (values (:'fresh','sealed-test','retired ciphertext'),(:'sid','sealed-new','retired ID')) t(secret_id,ciphertext,label);
+rollback to replay;
 select throws_ok(format($q$select amux.app_api_issue_environment_caller(%L,%L,%L,%L,%L,%L,'sealed-new')$q$,
  :'env',:'a',:'et',:'gen',:'issue_req',:'fresh'),'PT409','stale_api_issuance','original issue request cannot be reused with new generation');
 select throws_ok(format($q$select amux.app_api_issue_environment_caller(%L,%L,%L,%L,%L,%L,%L)$q$,

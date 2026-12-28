@@ -53,6 +53,23 @@ begin
   return rid;
 end $$;
 
+-- Protect the A2 slot even when a trusted writer inserts the Secret before
+-- staging its identity. Serialize with begin/finish on the same B1 app lock.
+create function amux.reject_retired_api_secret() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  if starts_with(new.kind,'app_api_caller:') and new.app_environment_id is not null then
+    perform from amux.apps where id=new.app_id for no key update nowait;
+  end if;
+  if exists(select from amux.app_api_identity_retirements where secret_id=new.id
+      or ciphertext_digest=sha256(convert_to(new.ciphertext,'UTF8')))
+    then raise exception 'retired_identity' using errcode='23514'; end if;
+  return new;
+end $$;
+revoke all on function amux.reject_retired_api_secret() from public,anon,authenticated,service_role;
+create trigger reject_retired_api_secret before insert on amux.app_secrets
+  for each row execute function amux.reject_retired_api_secret();
+
 -- Existing INSERT/UPDATE guards remain in force. Only release the exact row
 -- whose matching successful operation is currently being finalized.
 create function amux.api_retirement_guard() returns trigger
@@ -96,6 +113,9 @@ begin
       or (amux.app_api_environment_identity(i.environment_id,i.app_id,i.app_environment_id,i.role)).reservation_id
         is distinct from i.reservation_id
     then raise exception 'api_withdrawal_required' using errcode='55000'; end if;
+    -- The B1 worker takes only four jobs per poll. A missing ACK must
+    -- never consume one of those slots. The last ACK releases this hold.
+    new.activation_retry_at:='infinity'::timestamptz;
     fingerprint:=null;
     if i.role='caller' then
       update amux.app_secrets set revoked_at=stamp
@@ -149,7 +169,13 @@ begin
     where value=proof) then return false; end if;
   update amux.app_api_identity_retirements set acknowledged_at=coalesce(acknowledged_at,clock_timestamp())
     where request_id=r.request_id and retired_at is null;
-  return found;
+  if not found then return false; end if;
+  if not exists(select from amux.app_api_identity_retirements where operation_id=r.operation_id
+      and acknowledged_at is null) then
+    update amux.app_environment_operations set activation_retry_at=null
+      where id=r.operation_id and activation_retry_at='infinity'::timestamptz;
+  end if;
+  return true;
 exception when invalid_text_representation or sqlstate 'PT404' then return false;
 end $$;
 
