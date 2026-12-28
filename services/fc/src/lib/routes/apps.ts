@@ -144,6 +144,9 @@ function environmentRequest(handler: (ctx: any) => Promise<any>) {
       json = payload;
     }
     if (!ids.length) return handler(ctx);
+    if (query?.has?.("environmentId") || (json && Object.hasOwn(json, "environmentId"))) {
+      throw new ApiError(400, "validation_failed", "Use appEnvironmentId alone to select an application environment");
+    }
     if (ids.length !== 1) throw new ApiError(400, "validation_failed", "Specify appEnvironmentId once");
     const id = appUuid(ids[0], "appEnvironmentId");
     if (typeof ctx.repository.withAppEnvironment !== "function") {
