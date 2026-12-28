@@ -2,8 +2,8 @@
 //!
 //! Same handlers as the control-socket `cmd: knowledge` actions (`propose`,
 //! `inbox_*`, `publish`). The review tab talks HTTP; the session agent, once
-//! wired, still uses the socket / MCP tool. Neither path writes the vault
-//! until `publish`.
+//! wired, still uses the socket / MCP tool. Neither path writes the vault or
+//! the documents library until `publish`.
 
 use axum::{extract::Path, Json};
 use serde::Deserialize;
@@ -34,7 +34,7 @@ fn vault_root(team_id: &str) -> std::path::PathBuf {
 fn map_inbox_error(code: &str, message: &str) -> HttpError {
     match code {
         "not_found" => HttpError::not_found(message.to_string()),
-        "already_exists" => HttpError::new(ErrorCode::Conflict, message.to_string()),
+        "already_exists" | "not_downloaded" => HttpError::new(ErrorCode::Conflict, message.to_string()),
         "no_team" | "not_pending" | "invalid_id" | "invalid_path" | "invalid_content"
         | "corrupt" | "wiki_read_only" => HttpError::validation(message.to_string()),
         _ => HttpError::internal(message.to_string()),
@@ -189,6 +189,7 @@ pub async fn publish_inbox(
         inbox::publish(
             &inbox::inbox_dir(&team_id),
             &vault_root(&team_id),
+            &inbox::Library::for_team(&team_id),
             &Value::Object(payload),
             &blocked,
         ),
@@ -204,6 +205,8 @@ mod tests {
     #[test]
     fn already_exists_is_a_conflict_not_a_validation_miss() {
         let err = map_inbox_error("already_exists", "exists");
+        assert_eq!(err.code, ErrorCode::Conflict);
+        let err = map_inbox_error("not_downloaded", "cloud only");
         assert_eq!(err.code, ErrorCode::Conflict);
     }
 

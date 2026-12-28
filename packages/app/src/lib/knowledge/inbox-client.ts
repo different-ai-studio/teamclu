@@ -89,6 +89,12 @@ export async function publishKnowledgeCandidate(
   )
 }
 
+/** A teammate's file is at that path, but only in the cloud. */
+export function isNotDownloadedError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err)
+  return /not_downloaded|not downloaded/i.test(raw)
+}
+
 export function isAlreadyExistsError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err)
   return /already_exists|already exists/i.test(raw)

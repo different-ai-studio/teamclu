@@ -170,7 +170,7 @@ amuxd workspace create --path ~/proj              # register a folder
 amuxd workspace ensure-default                    # ~/TeamClu on a fresh install
 amuxd knowledge search 渠道 接入                    # the team vault
 amuxd knowledge documents search 年假               # the documents library
-amuxd knowledge inbox propose --title … --file page.md
+amuxd knowledge inbox propose --title … --file page.md --path documents/会话结论/….md
 amuxd skill ls                                    # personal skills
 amuxd cron status
 amuxd cron import --file jobs.json

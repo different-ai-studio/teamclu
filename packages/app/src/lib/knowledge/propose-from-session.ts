@@ -1,4 +1,8 @@
-import { distillFromSession, type SessionDraftMessage } from '@/lib/knowledge/session-knowledge-draft'
+import {
+  distillFromSession,
+  sessionConclusionPath,
+  type SessionDraftMessage,
+} from '@/lib/knowledge/session-knowledge-draft'
 import { distillWithTeamLlm } from '@/lib/knowledge/session-knowledge-llm'
 import { proposeKnowledgeCandidate } from '@/lib/knowledge/inbox-client'
 import { MessageKind } from '@/lib/proto/teamclu_pb'
@@ -44,7 +48,7 @@ export async function proposeSessionToKnowledge(sessionId: string): Promise<stri
   const candidate = await proposeKnowledgeCandidate({
     title: draft.title,
     content: draft.body,
-    suggestedPath: draft.suggestedPath,
+    suggestedPath: sessionConclusionPath(draft.suggestedPath, draft.title),
     sessionId,
     source: 'session-header',
     summary: draft.summary,

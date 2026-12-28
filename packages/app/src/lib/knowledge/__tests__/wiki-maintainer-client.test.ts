@@ -83,6 +83,7 @@ import {
   adoptExistingWiki,
   loadWikiCompilerModels,
   loadWikiMaintenanceBootstrap,
+  hasUnselectedSessionConclusions,
   loadWikiSourceChanges,
   pickSavedCompilerModel,
   collapseWikiSources,
@@ -149,6 +150,27 @@ describe('wiki-maintainer-client', () => {
       known: ['documents/handbook/a.md'],
       restricted: ['documents/handbook/secret/'],
     })
+  })
+
+  it('notices session conclusions only while their folder is not selected', async () => {
+    listKnownDocuments.mockResolvedValue([])
+    invoke.mockResolvedValue({
+      directories: [{ path: 'documents/会话结论/', label: '会话结论' }],
+    })
+    const select = (sourceDirectories: string[]) =>
+      getMaintainerStatus.mockResolvedValue({
+        config: { version: 1, config: { sourceDirectories }, updatedAt: '' },
+        generation: 1,
+        stage: 'idle',
+        checkpoint: null,
+      })
+    select(['documents/handbook/'])
+    await expect(hasUnselectedSessionConclusions('team-1')).resolves.toBe(true)
+    select(['documents/会话结论/'])
+    await expect(hasUnselectedSessionConclusions('team-1')).resolves.toBe(false)
+    select(['documents/handbook/'])
+    invoke.mockResolvedValue({ directories: [{ path: 'documents/handbook/', label: 'handbook' }] })
+    await expect(hasUnselectedSessionConclusions('team-1')).resolves.toBe(false)
   })
 
   it('uploads and CAS-completes each checkpoint before acknowledging the compiler', async () => {

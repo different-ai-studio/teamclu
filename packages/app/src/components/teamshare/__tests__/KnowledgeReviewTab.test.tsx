@@ -6,6 +6,8 @@ import { KnowledgeReviewTab } from '../KnowledgeReviewTab'
 const getKnowledgeCandidate = vi.fn()
 const publishKnowledgeCandidate = vi.fn()
 const isAlreadyExistsError = vi.fn(() => false)
+const isNotDownloadedError = vi.fn(() => false)
+const selectFile = vi.fn()
 const closeWhere = vi.fn()
 const inboxLoad = vi.fn()
 const inboxRemove = vi.fn()
@@ -22,6 +24,7 @@ vi.mock('@/lib/knowledge/inbox-client', () => ({
   getKnowledgeCandidate: (...args: unknown[]) => getKnowledgeCandidate(...args),
   publishKnowledgeCandidate: (...args: unknown[]) => publishKnowledgeCandidate(...args),
   isAlreadyExistsError: (...args: unknown[]) => isAlreadyExistsError(...args),
+  isNotDownloadedError: (...args: unknown[]) => isNotDownloadedError(...args),
 }))
 
 vi.mock('@/stores/tabs', () => ({
@@ -36,11 +39,11 @@ vi.mock('@/stores/knowledge-inbox', () => ({
 }))
 
 vi.mock('@/stores/team-share-browser', () => ({
-  useTeamShareBrowserStore: { getState: () => ({ syncRoot: null }) },
+  useTeamShareBrowserStore: { getState: () => ({ syncRoot: '/sync' }) },
 }))
 
 vi.mock('@/stores/workspace', () => ({
-  useWorkspaceStore: { getState: () => ({ selectFile: vi.fn() }) },
+  useWorkspaceStore: { getState: () => ({ selectFile }) },
 }))
 
 describe('KnowledgeReviewTab', () => {
@@ -49,6 +52,9 @@ describe('KnowledgeReviewTab', () => {
     publishKnowledgeCandidate.mockReset()
     isAlreadyExistsError.mockReset()
     isAlreadyExistsError.mockReturnValue(false)
+    isNotDownloadedError.mockReset()
+    isNotDownloadedError.mockReturnValue(false)
+    selectFile.mockReset()
     closeWhere.mockReset()
     inboxLoad.mockReset()
     inboxRemove.mockReset()
@@ -124,33 +130,78 @@ describe('KnowledgeReviewTab', () => {
   })
 
   it('publishes the reviewed title, body, and path, then reloads the inbox', async () => {
-    publishKnowledgeCandidate.mockResolvedValue({ path: '20-domains/对账口径.md' })
+    publishKnowledgeCandidate.mockResolvedValue({ path: 'documents/会话结论/对账口径.md' })
     inboxLoad.mockResolvedValue(undefined)
     render(<KnowledgeReviewTab candidateId="cand-1" />)
     await screen.findByDisplayValue('对账口径')
 
-    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    fireEvent.click(screen.getByRole('button', { name: '存进资料库' }))
     await waitFor(() => expect(publishKnowledgeCandidate).toHaveBeenCalledTimes(1))
     expect(publishKnowledgeCandidate).toHaveBeenCalledWith(
       'cand-1',
       expect.objectContaining({
         title: '对账口径',
-        path: '20-domains/对账口径.md',
+        path: 'documents/会话结论/对账口径.md',
         overwrite: false,
       }),
     )
+    expect(selectFile).toHaveBeenCalledWith('/sync/documents/会话结论/对账口径.md')
     expect(inboxLoad).toHaveBeenCalled()
     expect(toast.success).toHaveBeenCalled()
     expect(closeWhere).toHaveBeenCalled()
   })
 
-  it('refuses to publish when the vault path is blank', async () => {
+  it('refuses to publish when the path is blank', async () => {
     render(<KnowledgeReviewTab candidateId="cand-1" />)
-    const path = await screen.findByDisplayValue('20-domains/对账口径.md')
+    const path = await screen.findByDisplayValue('documents/会话结论/对账口径.md')
     fireEvent.change(path, { target: { value: '   ' } })
-    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    fireEvent.click(screen.getByRole('button', { name: '存进资料库' }))
     expect(publishKnowledgeCandidate).not.toHaveBeenCalled()
     expect(toast.error).toHaveBeenCalled()
+  })
+
+  it('refuses a session conclusion outside a library folder', async () => {
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    const path = await screen.findByDisplayValue('documents/会话结论/对账口径.md')
+    for (const value of ['对账口径.md', 'documents/对账口径.md']) {
+      fireEvent.change(path, { target: { value } })
+      fireEvent.click(screen.getByRole('button', { name: '存进资料库' }))
+    }
+    expect(publishKnowledgeCandidate).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledTimes(2)
+  })
+
+  it('still writes a draft distilled from a document into the vault', async () => {
+    getKnowledgeCandidate.mockResolvedValue({
+      id: 'cand-1',
+      teamId: 't',
+      sessionId: '',
+      title: '合同',
+      body: '要点',
+      suggestedPath: '合同.md',
+      source: 'document',
+      createdAt: '2026-09-11T00:00:00Z',
+      status: 'pending',
+    })
+    publishKnowledgeCandidate.mockResolvedValue({ path: '合同.md' })
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '写入知识库' }))
+    await waitFor(() => expect(selectFile).toHaveBeenCalledWith('/sync/knowledge/合同.md'))
+    expect(publishKnowledgeCandidate).toHaveBeenCalledWith(
+      'cand-1',
+      expect.objectContaining({ path: '合同.md' }),
+    )
+  })
+
+  it('says so when the name is taken by a file that is only in the cloud', async () => {
+    publishKnowledgeCandidate.mockRejectedValue(new Error('not downloaded'))
+    isNotDownloadedError.mockReturnValue(true)
+    render(<KnowledgeReviewTab candidateId="cand-1" />)
+    fireEvent.click(await screen.findByRole('button', { name: '存进资料库' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('还没下载到本机')),
+    )
+    expect(closeWhere).not.toHaveBeenCalled()
   })
 
   it('asks the reviewer to tick overwrite when the target page already exists', async () => {
@@ -158,7 +209,7 @@ describe('KnowledgeReviewTab', () => {
     isAlreadyExistsError.mockReturnValue(true)
     render(<KnowledgeReviewTab candidateId="cand-1" />)
     await screen.findByDisplayValue('对账口径')
-    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    fireEvent.click(screen.getByRole('button', { name: '存进资料库' }))
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(closeWhere).not.toHaveBeenCalled()
     expect(inboxLoad).not.toHaveBeenCalled()
@@ -191,7 +242,7 @@ describe('KnowledgeReviewTab', () => {
     inboxLoad.mockResolvedValue(undefined)
     render(<KnowledgeReviewTab candidateId="cand-1" />)
     await screen.findByDisplayValue('对账口径')
-    fireEvent.click(screen.getByRole('button', { name: '写入知识库' }))
+    fireEvent.click(screen.getByRole('button', { name: '存进资料库' }))
     await waitFor(() => expect(toast.message).toHaveBeenCalled())
     expect(toast.success).not.toHaveBeenCalled()
   })

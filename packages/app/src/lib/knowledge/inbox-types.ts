@@ -34,6 +34,7 @@ export type KnowledgeCandidate = {
 
 export type KnowledgePublishResult = {
   id?: string
+  /** Vault-relative, or the whole sync key when it went to `documents/`. */
   path: string
   status?: string
   overwritten?: boolean

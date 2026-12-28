@@ -64,7 +64,7 @@ pub enum KnowledgeAction {
         #[arg(long)]
         offset: Option<u64>,
     },
-    /// The review inbox: pages proposed for the vault.
+    /// The review inbox: pages proposed for the Wiki's sources or the vault.
     #[command(subcommand)]
     Inbox(InboxAction),
     /// Search and read the documents library (资料库). ACL-filtered; cloud-only
@@ -118,10 +118,11 @@ pub enum InboxAction {
     ///
     /// Example: amuxd knowledge inbox show <id>
     Show { id: String },
-    /// Propose a page for the vault from a Markdown file. It waits in the
-    /// inbox; nothing is written to the vault yet.
+    /// Propose a page from a Markdown file. It waits in the inbox; nothing is
+    /// written yet. A conclusion from a session belongs in documents/会话结论/,
+    /// where the Wiki is compiled from: a vault page loses to the Wiki.
     ///
-    /// Example: amuxd knowledge inbox propose --title "渠道接入手册" --file /tmp/page.md --path 40-runbooks/渠道接入.md
+    /// Example: amuxd knowledge inbox propose --title "渠道接入口径" --file /tmp/page.md --path documents/会话结论/渠道接入口径.md
     #[command(alias = "create")]
     Propose {
         #[arg(long)]
@@ -129,7 +130,7 @@ pub enum InboxAction {
         /// The page body (`-` for stdin).
         #[arg(long)]
         file: String,
-        /// Where it should go in the vault.
+        /// Where it should go: documents/<folder>/<name>.md, or a vault path.
         #[arg(long)]
         path: Option<String>,
         /// One line on what it is, for the reviewer.
@@ -139,12 +140,13 @@ pub enum InboxAction {
         #[arg(long)]
         session: Option<String>,
     },
-    /// Publish a proposed page into the vault; it syncs to the team.
+    /// Publish a proposed page; it syncs to the team. One under documents/
+    /// reaches the Wiki the next time a maintainer compiles that folder.
     ///
-    /// Example: amuxd knowledge inbox publish <id> --path 40-runbooks/渠道接入.md
+    /// Example: amuxd knowledge inbox publish <id> --path documents/会话结论/渠道接入口径.md
     Publish {
         id: String,
-        /// Vault path to write (default: the proposal's own).
+        /// documents/<folder>/<name>.md, or a vault path (default: the proposal's own).
         #[arg(long)]
         path: Option<String>,
         /// Replace a page already at that path.
@@ -307,6 +309,7 @@ fn envelope_of(raw: &str) -> Value {
     let (exit, next) = match code {
         "not_found" => (5, Some("amuxd knowledge inbox ls")),
         "already_exists" => (6, Some("--overwrite, or another --path")),
+        "not_downloaded" => (6, Some("another --path")),
         "no_team" => (3, Some("amuxd init <invite-url>")),
         c if c.starts_with("invalid") || c == "not_pending" || c == "corrupt" => (2, None),
         _ => (7, None),
