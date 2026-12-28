@@ -116,3 +116,13 @@ test("removing a grant tells the forge the member lost write, then that access c
   assert.equal(await repo.removeAppAccess("app-1", "member-2"), true);
   assert.deepEqual(calls, ["memberWriteRevoked app-1 member-2", "appAccessChanged app-1"]);
 });
+
+test("initial seed and retry notify the forge only after ready", async () => {
+  for (const provision_status of ["pending", "error"]) {
+    const ready: string[] = [];
+    const { factory } = recordingForge({ async repoReady(id) { ready.push(id); } });
+    const repo = appsRepo(appsSupabase({ seed: { apps: [{ ...APP_ROW, provision_status }] } }), { forge: factory });
+    await repo.updateApp("app-1", { provisionStatus: "ready" });
+    assert.deepEqual(ready, ["app-1"]);
+  }
+});

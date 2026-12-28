@@ -73,6 +73,8 @@ export interface AppLifecycleHooks {
   provisionFailed(message: string, details: Record<string, unknown>): Error;
 
   // --- access (best-effort: a failure here never fails the change that caused it) ---
+  /** A successful seed or reseed made this repository usable. */
+  repoReady?(appId: string): Promise<void>;
   /** Who can reach one app changed: a grant, its visibility, or it was just created. */
   appAccessChanged(appId: string): Promise<void>;
 
