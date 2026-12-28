@@ -29,6 +29,19 @@ revoke all on amux.app_environment_permissions,amux.app_environment_permission_a
   from public,anon,authenticated,service_role;
 grant select on amux.app_environment_permissions,amux.app_environment_permission_audit to service_role;
 
+-- TeamClu writes membership and the platform grant separately. Between
+-- those writes a native grant can outlive a removed member or carry an old
+-- level. Require agreement for every non-creator, including delegated owners.
+create function amux.environment_member_level(aid uuid,mid uuid,uid uuid)
+returns text language sql stable set search_path=pg_catalog as $$
+  select g.level from amux.app_member_access m
+    join amux.app_grants g on g.app_id=m.app_id and g.principal_user_id=uid
+      and (g.legacy_member_id is null or g.legacy_member_id=m.member_id)
+      and g.level=amux.app_grant_level(m.permission_level)
+    where m.app_id=aid and m.member_id=mid
+$$;
+revoke all on function amux.environment_member_level(uuid,uuid,uuid) from public,anon,authenticated,service_role;
+
 -- Resolve only live actors in the app's team. An explicit actor override
 -- takes priority, including none. Otherwise combine direct rights with
 -- the owner's *environment* rights over the existing one-hop delegation.
@@ -51,16 +64,18 @@ returns text language sql stable security definer set search_path=pg_catalog as 
       join amux.actors o on o.user_id=d.principal_user_id and o.team_id=c.team_id
       join amux.members m on m.id=o.id and m.status='active'
       where d.source_agent_id is null or d.source_agent_id=c.id
-  ), roles as (
-    select p.direct,ep.level as override_level,
-      coalesce(ep.level,case when p.user_id=p.created_by_user_id then 'admin' else g.level end) as role
+  ), levels as (
+    select p.id,p.direct,case when p.user_id=p.created_by_user_id then 'admin'
+      else amux.environment_member_level(p_app_id,p.id,p.user_id) end as base
     from principals p
-    left join amux.app_grants g on g.app_id=p_app_id and g.principal_user_id=p.user_id
+  ), roles as (
+    select p.direct,ep.level is not null as overridden,
+      case when p.base is null then 'none' else coalesce(ep.level,p.base) end as role
+    from levels p
     left join amux.app_environment_permissions ep on ep.app_id=p_app_id
       and ep.app_environment_id=p_app_environment_id and ep.member_id=p.id
-    where p.user_id=p.created_by_user_id or g.id is not null
   )
-  select coalesce(max(override_level) filter(where direct),
+  select coalesce(max(role) filter(where direct and overridden),
     (array['none','read','write','admin'])[max(array_position(array['none','read','write','admin'],role))],
     'none') from roles
 $$;
@@ -71,7 +86,9 @@ grant execute on function amux.effective_environment_role(uuid,uuid,uuid) to ser
 -- without granting callers an oracle for another actor's permissions.
 create function amux.caller_environment_visible(p_app_id uuid,p_app_environment_id uuid)
 returns boolean language sql stable security definer set search_path=pg_catalog as $$
-  select exists(select from amux.apps a where a.id=p_app_id and (
+  select exists(select from amux.apps a
+    join amux.app_environments e on e.app_id=a.id and e.id=p_app_environment_id
+    where a.id=p_app_id and exists(select from amux.caller_app_access(a.id)) and (
     a.multi_environment_enabled_at is null or exists(
       select from amux.actors x where x.team_id=a.team_id and x.user_id=auth.uid()
         and amux.effective_environment_role(x.id,a.id,p_app_environment_id)<>'none')))
@@ -109,7 +126,8 @@ begin
     for share;
   select * into access from amux.app_access_for_user(a.id,p_caller_user_id);
   if actor is null or not found then raise exception 'not_found' using errcode='PT404'; end if;
-  if access.level<>'admin' or access.delegated then
+  if access.level<>'admin' or access.delegated or (not access.is_creator and
+      amux.environment_member_level(a.id,actor,p_caller_user_id) is distinct from 'admin') then
     if amux.effective_environment_role(actor,a.id,e.id)='none' then
       raise exception 'not_found' using errcode='PT404';
     end if;
@@ -117,6 +135,7 @@ begin
   end if;
   perform from amux.app_member_access m join amux.actors x on x.id=m.member_id
     where m.app_id=a.id and m.member_id=p_member_id and x.team_id=a.team_id and x.user_id is not null
+    and (x.user_id=a.created_by_user_id or amux.environment_member_level(a.id,x.id,x.user_id) is not null)
     and (exists(select from amux.members u where u.id=x.id and u.status='active' for share)
       or exists(select from amux.agents g where g.id=x.id and g.status='active' for share))
     for share;

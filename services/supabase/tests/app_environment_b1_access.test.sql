@@ -80,5 +80,43 @@ update amux.app_environments set lifecycle='recycled' where id=:'test';
 select is(amux.effective_environment_role(:'bob',:'app',:'test'),'none','recycled environments are inaccessible');
 select throws_ok(format('select amux.set_app_environment_permission(%L,%L,%L,%L,%L,1)',
   :'creator',:'app',:'test',:'bob','write'),'PT404',null,'recycled environment rejects overrides');
+-- Direct calls to the authenticated policy helper must reveal no more than RLS.
+\set single '00000000-0000-0000-00b1-000000000014'
+\set initial '00000000-0000-0000-00b1-000000000015'
+insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,visibility)
+values (:'single',:'other_team',:'other','Single','b1-single','static_web',:'org','personal');
+insert into amux.app_environments(id,app_id,name) values (:'initial',:'single','default');
+set local role authenticated;
+select set_config('request.jwt.claim.sub',:'creator',true);
+select is(amux.caller_environment_visible(:'single',:'initial'),false,'other team private single app is hidden');
+select set_config('request.jwt.claim.sub',:'bob_user',true);
+select is(amux.caller_environment_visible(:'single',:'initial'),true,'legacy creator sees real environment');
+select is(amux.caller_environment_visible(:'single',:'prod'),false,'legacy creator cannot mix app and environment');
+select is(amux.caller_environment_visible(:'single',gen_random_uuid()),false,'missing identity hidden');
+reset role;
+
+-- Simulate the gap between deleting app_member_access and removeUserGrant.
+update amux.app_member_access set permission_level='admin' where app_id=:'app' and member_id=:'bob';
+update amux.app_grants set source='native',legacy_member_id=null
+  where app_id=:'app' and principal_user_id=:'bob_user';
+select is(amux.effective_environment_role(:'bob',:'app',:'prod'),'admin','matching native grant works');
+select amux.set_app_environment_permission(:'bob_user',:'app',:'prod',:'bob','none',binding_revision)
+from amux.app_environments where id=:'prod';
+select is(amux.effective_environment_role(:'bob',:'app',:'prod'),'none','deny before removal');
+delete from amux.app_member_access where app_id=:'app' and member_id=:'bob';
+select is((select level from amux.app_grants where app_id=:'app' and principal_user_id=:'bob_user'),
+  'admin','native admin still present during two-step revocation');
+select is(amux.effective_environment_role(:'bob',:'app',:'prod'),'none','residual native grant cannot resurrect denied rights');
+select is(amux.effective_environment_role(:'agent',:'app',:'prod'),'read','agent retains direct read only');
+select throws_ok(format('select amux.set_app_environment_permission(%L,%L,%L,%L,%L,%s)',
+  :'bob_user',:'app',:'prod',:'agent','admin',binding_revision),'PT404',null,'removed admin cannot grant')
+from amux.app_environments where id=:'prod';
+insert into amux.app_member_access(app_id,member_id,permission_level) values (:'app',:'bob','read');
+select is(amux.effective_environment_role(:'bob',:'app',:'prod'),'none','mismatched grant fails closed until projection settles');
+select throws_ok(format('select amux.set_app_environment_permission(%L,%L,%L,%L,%L,%s)',
+  :'bob_user',:'app',:'prod',:'agent','admin',binding_revision),'PT404',null,'stale admin cannot manage after read-only rejoin')
+from amux.app_environments where id=:'prod';
+update amux.app_grants set level='read' where app_id=:'app' and principal_user_id=:'bob_user';
+select is(amux.effective_environment_role(:'bob',:'app',:'prod'),'read','matching rejoined member gets new role');
 select * from finish();
 rollback;
