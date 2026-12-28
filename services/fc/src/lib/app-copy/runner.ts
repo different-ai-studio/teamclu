@@ -18,7 +18,7 @@ export interface CopyRunnerStore {
   claim(now: Date, until: Date): Promise<CopyJob | null>;
   get(id: string): Promise<CopyJob | null>;
   authorize(user: string, app: string, team: string): Promise<boolean>;
-  source(app: string): Promise<CopySource | null>;
+  source(app: string, job?: CopyJob): Promise<CopySource | null>;
   checkpoint(id: string, lease: string, stage: CopyStage, resources: CopyResources, snapshot?: postgres.SchemaSnapshot): Promise<CopyJob>;
   snapshot(id: string, lease: string): Promise<postgres.SchemaSnapshot | null>;
   publish(id: string, lease: string): Promise<CopyJob>;
@@ -41,7 +41,7 @@ const STAGE_BUDGET = 29_000;
 const COMMIT_MARGIN = 1_500;
 const STAGE_ATTEMPTS = 4;
 const PERMANENT_ERRORS = new Set([
-  "app_copy_not_authorized", "app_copy_source_changed", "app_copy_name_conflict",
+  "app_copy_source_not_found", "app_copy_not_authorized", "app_copy_source_changed", "app_copy_name_conflict",
   "app_copy_source_unavailable", "app_copy_source_reader_unavailable",
   "app_copy_sensitive_content", "app_copy_unsupported_git_object", "app_copy_snapshot_too_large",
   "app_copy_git_snapshot_changed", "app_copy_target_conflict", "app_copy_schema_ownership",
@@ -67,7 +67,7 @@ async function currentSource(deps: CopyRunnerDeps, job: CopyJob): Promise<CopySo
   if (!await deps.store.authorize(job.userId, job.sourceAppId, job.targetTeamId)) {
     throw new ApiError(403, "app_copy_not_authorized", "App copy authorization changed.");
   }
-  const source = await deps.store.source(job.sourceAppId);
+  const source = await deps.store.source(job.sourceAppId, job);
   if (!source) return sourceChanged();
   if (typeof source.databaseExpected !== "boolean") schemaUnavailable();
   const pin = job.resources;
@@ -119,6 +119,25 @@ async function artifact(deps: CopyRunnerDeps, job: CopyJob, lease: string) {
   return snapshot;
 }
 
+async function inspectSource(deps: CopyRunnerDeps, job: CopyJob, source: CopySource, signal: AbortSignal) {
+  const {git, db} = deps;
+  const {resources} = job;
+  const {treeId, migrations} = await git.inspectSource(source, expected(resources.sourceCommitSha), signal);
+  if (job.sourcePin && job.sourcePin.tree !== treeId) sourceChanged();
+  const adminUrl = deps.adminUrl(source.infraProfile);
+  if (!adminUrl && (source.databaseExpected || needsDatabase(job.sourceType))) schemaUnavailable();
+  const databaseSource = adminUrl ? await currentSource(deps, job) : null;
+  if (adminUrl && databaseSource) checkPgAdmin(databaseSource, adminUrl);
+  const snapshot = adminUrl && databaseSource ? await db.captureSchemaSnapshot(adminUrl, databaseSource, migrations, signal) : null;
+  if (job.sourcePin) postgres.assertSourceSchema(snapshot, job.sourcePin.schemaRef);
+  if (!snapshot && (source.databaseExpected || databaseSource?.databaseExpected)) schemaUnavailable();
+  if (snapshot && !needsDatabase(job.sourceType)) {
+    throw new ApiError(409, "app_copy_schema_unsupported", "The source retains a database schema incompatible with its current app type.");
+  }
+  if (snapshot && !deps.adminUrl(resources.targetInfraProfile ?? null)) schemaUnavailable();
+  return {treeId, migrations, snapshot};
+}
+
 async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal: AbortSignal): Promise<CopyJob> {
   const { store, git, db } = deps;
   const { id, stage, resources } = job;
@@ -129,7 +148,7 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
 
   switch (stage) {
     case "queued": {
-      const pin = await git.pinSource(source, signal);
+      const pin = job.sourcePin ? {commitSha:job.sourcePin.sha} : await git.pinSource(source, signal);
       return checkpoint("snapshot_pinned", {
         sourceCommitSha: pin.commitSha, sourceOrgId: source.orgId, sourceSlug: source.slug,
         sourceDatabaseExpected: source.databaseExpected,
@@ -138,17 +157,7 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
       });
     }
     case "snapshot_pinned": {
-      const {treeId, migrations} = await git.inspectSource(source, expected(resources.sourceCommitSha), signal);
-      const adminUrl = deps.adminUrl(source.infraProfile);
-      if (!adminUrl && (source.databaseExpected || needsDatabase(job.sourceType))) schemaUnavailable();
-      const databaseSource = adminUrl ? await currentSource(deps, job) : null;
-      if (adminUrl && databaseSource) checkPgAdmin(databaseSource, adminUrl);
-      const snapshot = adminUrl && databaseSource ? await db.captureSchemaSnapshot(adminUrl, databaseSource, migrations, signal) : null;
-      if (!snapshot && (source.databaseExpected || databaseSource?.databaseExpected)) schemaUnavailable();
-      if (snapshot && !needsDatabase(job.sourceType)) {
-        throw new ApiError(409, "app_copy_schema_unsupported", "The source retains a database schema incompatible with its current app type.");
-      }
-      if (snapshot && !deps.adminUrl(resources.targetInfraProfile ?? null)) schemaUnavailable();
+      const {treeId, migrations, snapshot} = await inspectSource(deps, job, source, signal);
       const applied = new Set(snapshot?.migrations.map(m => m.name));
       const pendingMigrationNames = migrations.map(m => m.name).filter(name => !applied.has(name));
       return checkpoint("snapshot_validated", {
@@ -180,6 +189,7 @@ async function advance(deps: CopyRunnerDeps, job: CopyJob, lease: string, signal
       return checkpoint("verified");
     }
     case "verified":
+      if (job.sourcePin) await inspectSource(deps, job, source, signal);
       if (resources.snapshotRef) reservedDatabase(deps, job);
       return store.publish(id, lease);
     default:

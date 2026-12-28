@@ -7,6 +7,7 @@
  * behind the hooks unchanged — same calls, same errors, same best-effort
  * rules. P1.2 of docs/specs/2026-11-25-app-platform-p1-gitea-out.md.
  */
+import { copyForgeFromEnv } from "./copy-config.js";
 import { environmentBranches } from "./environment-branches.js";
 import type {
   AppRepoRow,
@@ -105,6 +106,7 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
 
     const hooks: TeamCluForge = {
       ...forgeRepoRecords(ctx),
+      copyGit: opts.branchEnv && copyForgeFromEnv(opts.branchEnv)?.git,
 
       async environmentBranches(app) {
         let token: string | undefined;

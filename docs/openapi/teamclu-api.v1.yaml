@@ -11477,9 +11477,14 @@ paths:
         request returns the same copy job. Reusing it for different input returns 409.
         An existing destination slug returns 409 app_copy_name_conflict. A racing
         publication can also fail the job with that code.
+        Pilot apps can select appEnvironmentId once in the query or body. Required after multi-environment
+        activation (409 app_environment_required). Requires read access to that source.
+        Copies its pinned branch revision and non-secret settings into a single default
+        environment on main. Credentials, files, business rows and access grants are excluded.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - in: header
           name: Idempotency-Key
           required: true
@@ -11492,6 +11497,7 @@ paths:
               type: object
               required: [targetTeamId, name, sharedContentConfirmed]
               properties:
+                appEnvironmentId: { type: string, format: uuid }
                 targetTeamId: { type: string, format: uuid }
                 name: { type: string, minLength: 1, maxLength: 120 }
                 sharedContentConfirmed: { type: boolean, const: true }
@@ -16356,6 +16362,18 @@ components:
         stage:
           type: string
           enum: [queued, snapshot_pinned, snapshot_validated, git_ready, schema_ready, verified, cleanup, complete]
+        source:
+          type: object
+          additionalProperties: false
+          required: [appEnvironmentId, branch, sha, tree, servingSha]
+          properties:
+            appEnvironmentId: { type: string, format: uuid }
+            branch: { type: string }
+            sha: { type: string }
+            tree: { type: string }
+            servingSha:
+              type: [string, "null"]
+              description: Serving Git revision at acceptance, null when unavailable.
         targetAppId:
           type: string
           format: uuid

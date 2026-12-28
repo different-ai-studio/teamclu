@@ -1,3 +1,6 @@
+import { captureCopySource } from "./environment-source.js";
+import type { CopyGit, CopyScope, CopySourcePin } from "./contract.js";
+import { environmentPilotEnabled } from "../app-environments/access.js";
 import { resourceTarget } from "../app-environments/resources.js";
 import { environmentUnavailable } from "../app-environments/resolve.js";
 import { readFunctionNamingMode } from "../apps-function-identity.js";
@@ -26,6 +29,7 @@ interface CopyRow {
   user_id: string;
   source_app_id: string;
   source_type: string;
+  source_pin?: CopySourcePin;
   target_team_id: string;
   target_org_id: string;
   target_actor_id: string;
@@ -59,6 +63,7 @@ function jobFrom(data: unknown): CopyJob | null {
     userId: row.user_id,
     sourceAppId: row.source_app_id,
     sourceType: row.source_type,
+    ...(row.source_pin && {sourcePin: row.source_pin, appEnvironmentId: row.source_pin.appEnvironmentId}),
     targetTeamId: row.target_team_id,
     targetOrgId: row.target_org_id,
     targetActorId: row.target_actor_id,
@@ -89,6 +94,8 @@ function requireJob(data: unknown): CopyJob {
 function read({ data, error }: StoreResponse): unknown {
   if (!error) return data;
   switch (error.message) {
+    case "app_environment_required":
+      throw new ApiError(409, "app_environment_required", "Select the source application environment.");
     case "lifecycle_conflict":
       throw new ApiError(409, "lifecycle_conflict", "Another lifecycle operation is active.");
     case "app_copy_source_not_found":
@@ -120,16 +127,33 @@ function read({ data, error }: StoreResponse): unknown {
 }
 
 export class CopyStore {
-  constructor(private readonly client: CopyStoreClient, private readonly env: NodeJS.ProcessEnv = process.env) {}
+  constructor(private readonly client: CopyStoreClient, private readonly env: NodeJS.ProcessEnv = process.env, private readonly git?: CopyGit) {}
 
   async enqueue(request: CopyRequest): Promise<CopyJob> {
+    if (this.git || request.appEnvironmentId) {
+      const probe = async (pin: CopySourcePin | null) => read(await this.client.rpc("app_copy_scope", {
+        p_user: request.userId, p_app: request.sourceAppId, p_team: request.targetTeamId,
+        p_key: request.idempotencyKey, p_name: request.name, p_slug: slugify(request.name),
+        p_environment: request.appEnvironmentId ?? null, p_pin: pin,
+      })) as {job?: CopyRow; source?: CopyScope};
+      const {job,source} = await probe(null);
+      if (job) return requireJob(job);
+      if (!this.git || !source || source.appId !== request.sourceAppId ||
+          (request.appEnvironmentId && request.appEnvironmentId !== source.appEnvironmentId)) environmentUnavailable();
+      const resolved = await this.resolveSource(request.sourceAppId, {...source,environmentId:source.appEnvironmentId});
+      const pin = await captureCopySource(source, resolved, this.git, this.env);
+      return requireJob((await probe(pin)).job);
+    }
     return requireJob(read(await this.client.rpc("app_copy_enqueue", {
       p_user: request.userId, p_app: request.sourceAppId, p_team: request.targetTeamId,
       p_key: request.idempotencyKey, p_name: request.name, p_slug: slugify(request.name),
     })));
   }
 
-  async authorize(userId: string, appId: string, targetTeamId: string): Promise<boolean> {
+  async authorize(userId: string, appId: string, targetTeamId: string, job?: CopyJob): Promise<boolean> {
+    if (job?.sourcePin) {
+      return read(await this.client.rpc("app_copy_status_authorized", {p_id:job.id,p_user:userId})) === true;
+    }
     return read(await this.client.rpc("app_copy_authorized", {
       p_user: userId, p_app: appId, p_team: targetTeamId,
     })) === true;
@@ -155,10 +179,20 @@ export class CopyStore {
     read(await this.client.rpc("app_copy_sweep_expired_snapshots", {}));
   }
 
-  async source(id: string): Promise<CopySource | null> {
+  async source(id: string, job?: CopyJob): Promise<CopySource | null> {
+    if (job?.sourcePin) {
+      if (!environmentPilotEnabled(id)) throw new ApiError(403, "app_copy_not_authorized", "Source pilot disabled.");
+      const scope = read(await this.client.rpc("app_copy_checked_source", {p_id:job.id,p_user:job.userId})) as CopyScope;
+      if (!scope || scope.appEnvironmentId !== job.sourcePin.appEnvironmentId) environmentUnavailable();
+      return this.resolveSource(id, {...scope,environmentId:scope.appEnvironmentId,repositoryId:job.sourcePin.repositoryId});
+    }
     const source = read(await this.client.rpc("app_copy_worker_source", {p_app: id})) as
       (CopySource & { environmentId?: string | null; functionNamingMode?: string }) | null;
     if (!source) return null;
+    return this.resolveSource(id, source);
+  }
+
+  private async resolveSource(id: string, source: CopySource & {environmentId?: string | null; functionNamingMode?: string}): Promise<CopySource> {
     if (source.appId !== id) environmentUnavailable();
     const mode = readFunctionNamingMode(source.functionNamingMode);
     const { environmentId } = source;

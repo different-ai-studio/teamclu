@@ -227,7 +227,14 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     requireAppCopyWorker(tickDeps.appCopyAvailable);
     const appId = appUuid(ctx.params.appId, "appId");
     const body = ctx.json ?? {};
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const ids = query.getAll("appEnvironmentId");
+    if (Object.hasOwn(body, "appEnvironmentId")) ids.push(body.appEnvironmentId);
+    if (ids.length > 1 || ["environmentId", "gatewayEnvironmentId"].some(k => query.has(k) || Object.hasOwn(body, k))) {
+      throw new ApiError(400, "validation_failed", "Specify appEnvironmentId once");
+    }
     const input = {
+      ...(ids.length ? { appEnvironmentId: appUuid(ids[0], "appEnvironmentId") } : {}),
       targetTeamId: appUuid(body.targetTeamId, "targetTeamId"),
       name: body.name,
       sharedContentConfirmed: body.sharedContentConfirmed,
