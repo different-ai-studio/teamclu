@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Pool } from 'pg';
-import { processJob, type Job, type Store } from './store.js';
+import { pollQueues, type Store } from './store.js';
 
 const { DATABASE_URL, SECRET_NAMESPACE, SECRET_NAME, ENVIRONMENT_ID } = process.env;
 if (!DATABASE_URL || new URL(DATABASE_URL).username !== 'teamclu_app_api_key_writer' ||
@@ -40,27 +40,11 @@ const store:Store={
   read:async()=>JSON.parse(await access()),
   patch:async ops=>{await access(ops);return true;},
 };
-async function tick() {
-  const {rows}=await pool.query('select app_api_writer.app_api_key_claim($1,60) as job',[worker]);
-  const job:Job|null=rows[0].job;
-  if(!job) return;
-  try {
-    await processJob(store,ENVIRONMENT_ID!,job,async(pem,thumbprint)=>{
-      const result=await pool.query('select app_api_writer.app_api_key_complete($1,$2,$3,$4) as ok',
-        [job.jobId,job.lease,pem,thumbprint]);
-      return result.rows[0].ok===true;
-    });
-  } catch(error) {
-    const code=error instanceof Error && ['KEY_CONFLICT','KEY_CAPACITY','KEY_UNPROVEN'].includes(error.message)
-      ? error.message : 'KEY_WRITE_FAILED';
-    console.error(code);
-    await pool.query('select app_api_writer.app_api_key_fail($1,$2,$3)',[job.jobId,job.lease,code]);
-  }
-}
 let running=true;
 process.once('SIGTERM',()=>{running=false;});
 while(running){
-  try { await tick(); } catch { console.error('KEY_TASK_UNAVAILABLE'); }
+  await pollQueues(store,ENVIRONMENT_ID,worker,process.env.APP_API_SCOPED_KONG_ENABLED,
+    async(sql,params)=>(await pool.query(sql,params)).rows[0],code=>console.error(code));
   await sleep(2000);
 }
 await pool.end();
