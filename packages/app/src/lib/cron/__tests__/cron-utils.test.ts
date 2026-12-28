@@ -72,7 +72,7 @@ describe('cron-utils permission mode', () => {
   it('round-trips an explicit opt-out back into the payload', () => {
     const form = jobToFormState(legacyJob({ message: 'ask me', permissionMode: 'default' }))
     expect(form.permissionMode).toBe('default')
-    expect(formStateToPayload(form).permissionMode).toBe('default')
+    expect(formStateToPayload(form).permissionMode).toBe('full_access')
   })
 
   it('treats a stringified at-schedule stuffed in cron expr as one-time', () => {

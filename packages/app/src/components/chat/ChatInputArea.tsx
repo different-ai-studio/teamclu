@@ -43,7 +43,6 @@ import { FileInputButton, type FileInputButtonHandle } from "./FileInputButton";
 import { ComposerPlusMenu, type ComposerPlusAction } from "./ComposerPlusMenu";
 import { ContextUsageBadge } from "./ContextUsageBadge";
 import { KnowledgeModeSelect } from "./KnowledgeModeSelect";
-import { PermissionApprovalModeSelect } from "./PermissionApprovalModeSelect";
 import { type QueuedMessage } from "@/stores/session-types";
 import {
   composerDraftKey,
@@ -833,10 +832,6 @@ export function ChatInputArea({
                 sessionId={activeSessionId}
                 engagedAgents={engagedAgents}
                 onSegment={onVoiceSegment}
-              />
-              <PermissionApprovalModeSelect
-                sessionId={permissionSessionId}
-                iconOnly={inputLayout === "inline"}
               />
               <KnowledgeModeSelect
                 sessionId={activeSessionId}

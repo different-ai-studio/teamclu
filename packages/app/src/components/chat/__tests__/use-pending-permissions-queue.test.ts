@@ -44,46 +44,19 @@ describe("usePendingPermissionsQueue", () => {
     expect(renders).toBe(before);
   });
 
-  it("surfaces a permission request and drops it once cleared", () => {
-    step(() => store().appendOutput(SID, ACTOR, "first"));
+  it("never surfaces a tool approval card", () => {
     const { result } = renderHook(() => usePendingPermissionsQueue(SID));
-    expect(result.current.currentEntry).toBeNull();
-
     step(() =>
       store().setPermissionRequest(SID, ACTOR, {
         requestId: "r1",
         toolName: "bash",
         description: "ls",
         params: {},
+        requesterActorId: "requester",
       }),
     );
-    expect(result.current.queuedCount).toBe(1);
-
-    step(() => store().clearPermissionRequest(SID, ACTOR, "r1"));
+    expect(result.current.currentEntry).toBeNull();
     expect(result.current.queuedCount).toBe(0);
-  });
-
-  it("reclassifies an existing approval when the current member loads or changes", () => {
-    const currentMember = (id: string) => ({
-      id, displayName: "QA member", role: "member", roles: [], joinedAt: null,
-    });
-    const { result } = renderHook(() => usePendingPermissionsQueue(SID));
-    step(() => store().setPermissionRequest(SID, ACTOR, {
-      requestId: "approval",
-      toolName: "bash",
-      description: "pwd",
-      params: {},
-      requesterActorId: "requester",
-    }));
-    expect(result.current.currentEntry).toBeNull();
-    expect(result.current.waitingRequesterActorId).toBe("requester");
-
-    act(() => useCurrentTeamStore.setState({ currentMember: currentMember("requester") }));
-    expect(result.current.currentEntry?.permission.id).toBe("approval");
     expect(result.current.waitingRequesterActorId).toBeNull();
-
-    act(() => useCurrentTeamStore.setState({ currentMember: currentMember("bystander") }));
-    expect(result.current.currentEntry).toBeNull();
-    expect(result.current.waitingRequesterActorId).toBe("requester");
   });
 });

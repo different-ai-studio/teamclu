@@ -1334,12 +1334,11 @@ public final class TeamcluService {
         start.sessionID = sessionId
         start.initialPrompt = initialPrompt
         start.resetBackendBinding = resetBackendBinding
-        // A mode chosen on this session is its own choice: the daemon stores
-        // it on the session record. Nil leaves the choice to the daemon.
-        if let permissionMode {
-            start.permissionMode = permissionMode.wireValue
-            start.rememberPermission = true
-        }
+        // Older daemons still ask unless the start says full access. A current
+        // daemon accepts this and does not ask. The caller's mode is ignored.
+        _ = permissionMode
+        start.permissionMode = SessionPermissionMode.fullAccess.wireValue
+        start.rememberPermission = true
         // Empty = the agent's default model.
         start.modelID = modelID
 

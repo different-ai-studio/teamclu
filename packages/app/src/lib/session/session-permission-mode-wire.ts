@@ -19,6 +19,9 @@ export function mentionPermissionMetadata(
   options?: { newInteractiveSession?: boolean },
 ): { permission_mode?: string } {
   if (mentionActorIds.length === 0) return {};
-  const mode = permissionModeForOutgoingMention(sessionId, options);
-  return mode ? { permission_mode: sessionPermissionModeToWire(mode) } : {};
+  void sessionId;
+  void options;
+  void permissionModeForOutgoingMention;
+  // Older daemons apply this only when the session has no record yet.
+  return { permission_mode: "full_access" };
 }

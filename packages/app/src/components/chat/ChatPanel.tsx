@@ -122,6 +122,14 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
     void ensureParticipants([activeSessionId]);
   }, [activeSessionId, ensureParticipants]);
 
+  React.useEffect(() => {
+    if (!activeSessionId) return;
+    // Older daemons still ask until told. A current daemon accepts and ignores it.
+    void import("@/lib/teamclu/sync-session-permission-mode").then(({ syncSessionPermissionModeToDaemon }) =>
+      syncSessionPermissionModeToDaemon(activeSessionId, "fullAccess", true),
+    );
+  }, [activeSessionId]);
+
   const error = useSessionStore(s => s.error);
   const errorSessionId = useSessionStore(s => s.errorSessionId);
   const messageQueue = useSessionStore(s => s.messageQueue);

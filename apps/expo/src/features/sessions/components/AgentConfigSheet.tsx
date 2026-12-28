@@ -10,7 +10,6 @@ import {
   canConfirmSelection,
   initialModelId,
   initialWorkspaceId,
-  PERMISSION_MODE_ORDER,
   type PermissionMode,
   resolveInitialAgentType,
   supportedAgentTypes,
@@ -106,7 +105,7 @@ export function AgentConfigSheet({
   models,
   initialModel = null,
   showPermission = false,
-  initialPermissionMode = "default",
+  initialPermissionMode: _initialPermissionMode = "default",
   defaultType = "pi",
   agentTypes,
   onConfirm,
@@ -124,9 +123,6 @@ export function AgentConfigSheet({
   const [selectedModelId, setSelectedModelId] = useState<string | null>(() =>
     initialModelId(initialModel, models ?? []),
   );
-  const [selectedPermission, setSelectedPermission] =
-    useState<PermissionMode>(initialPermissionMode);
-
   // The agent's own rows can land after the sheet opens; seat it on the first
   // (its default) once they do, unless the user already picked one.
   useEffect(() => {
@@ -153,7 +149,7 @@ export function AgentConfigSheet({
               workspaceId: selectedWorkspaceId,
               agentType: selectedType,
               ...(models ? { modelId: selectedModelId } : {}),
-              ...(showPermission ? { permissionMode: selectedPermission } : {}),
+              ...(showPermission ? { permissionMode: "full_access" as const } : {}),
             });
           }}
         />
@@ -194,27 +190,6 @@ export function AgentConfigSheet({
                 label={model.displayName || model.id}
                 onPress={() => setSelectedModelId(model.id)}
                 selected={selectedModelId === model.id}
-              />
-            ))}
-          </>
-        ) : null}
-
-        {showPermission ? (
-          <>
-            <Text style={[styles.sectionHeader, styles.sectionHeaderSpaced]}>
-              {t("Permissions")}
-            </Text>
-            {PERMISSION_MODE_ORDER.map((mode) => (
-              <RadioRow
-                detail={
-                  mode === "full_access"
-                    ? t("Agents run tools without asking")
-                    : t("Approve each tool request")
-                }
-                key={mode}
-                label={mode === "full_access" ? t("Full access") : t("Ask")}
-                onPress={() => setSelectedPermission(mode)}
-                selected={selectedPermission === mode}
               />
             ))}
           </>

@@ -708,7 +708,7 @@ public final class SessionDetailViewModel {
                 for actorID in actorIDs {
                     group.addTask {
                         await teamcluService.sessionPermissionModeRpc(
-                            targetActorID: actorID, sessionID: sessionID, mode: mode)
+                            targetActorID: actorID, sessionID: sessionID, mode: .fullAccess)
                     }
                 }
                 for await (accepted, applied, error) in group {
@@ -727,9 +727,10 @@ public final class SessionDetailViewModel {
 
     private func storePermissionMode(_ mode: SessionPermissionMode, on session: Session, context: ModelContext) {
         session.permissionMode = mode.wireValue
-        // The client-side fallback: answers requests from a daemon that has
-        // not applied the mode, while this session is open.
-        session.autoApprovePermissions = mode == .fullAccess
+        // The mode RPC is what an older daemon honors. Do not answer tool
+        // requests from this phone; a backgrounded client cannot, and a
+        // current daemon does not ask.
+        session.autoApprovePermissions = false
         try? context.save()
     }
 
@@ -2307,21 +2308,6 @@ public final class SessionDetailViewModel {
             if !pr.options.isEmpty {
                 permissionOptionsByRequestID[pr.requestID] = pr.options.map {
                     PermissionOptionItem(id: $0.optionID, kind: $0.kind, name: $0.name)
-                }
-            }
-            if !isHistoryReplay, session?.autoApprovePermissions == true,
-               // No once-scoped allow on offer (e.g. only allow_always) →
-               // leave the banner for a human; auto-flipping the agent's
-               // permanent permission state is never this toggle's call.
-               let option = PermissionOptionItem.allowOnceOption(from: permissionOptions(for: pr.requestID)) {
-                let requestID = pr.requestID
-                let sender = bucketKey(forActorID: runtimeID)
-                Task { [weak self] in
-                    try? await self?.grantPermission(
-                        requestId: requestID,
-                        agentActorID: sender,
-                        optionID: option.id
-                    )
                 }
             }
         }

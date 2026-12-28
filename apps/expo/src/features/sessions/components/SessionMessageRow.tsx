@@ -26,7 +26,6 @@ import { buildMarkdownStyles, hasBlockMarkdown } from "./markdown-styles";
 import { SessionAvatar } from "./SessionAvatar";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { OTHER_PALETTE, OWN_PALETTE } from "./markdown-palettes";
-import { PermissionBanner } from "./PermissionBanner";
 import { ToolCallLine } from "./ToolCallLine";
 import { mentionPlainText } from "../mention-display";
 import { stripAttachmentTokens, withTokenAttachments } from "../message-attachments";
@@ -167,9 +166,9 @@ export function SessionMessageRow({
   onSelect,
   onRetryOutbox,
   outboxStatus,
-  onGrantPermission,
-  onDenyPermission,
-  resolvedPermission,
+  onGrantPermission: _onGrantPermission,
+  onDenyPermission: _onDenyPermission,
+  resolvedPermission: _resolvedPermission,
   replyToMessage,
   senderName,
   isStreaming = false,
@@ -293,33 +292,7 @@ export function SessionMessageRow({
   };
 
   if (kindKey === "permission_request") {
-    const metadata =
-      message.metadata && typeof message.metadata === "object"
-        ? (message.metadata as Record<string, unknown>)
-        : {};
-    const toolName =
-      typeof metadata.tool_name === "string" && metadata.tool_name.trim().length > 0
-        ? (metadata.tool_name as string)
-        : typeof metadata.toolName === "string"
-          ? (metadata.toolName as string)
-          : "";
-    const requestId =
-      (typeof metadata.tool_id === "string" && (metadata.tool_id as string)) ||
-      (typeof metadata.request_id === "string" && (metadata.request_id as string)) ||
-      message.messageId;
-    return (
-      <View style={[styles.row, styles.rowOther, styles.permissionRowContainer]}>
-        <PermissionBanner
-          description={message.content.trim()}
-          isResolved={resolvedPermission !== null && resolvedPermission !== undefined}
-          onDeny={onDenyPermission ? (id) => onDenyPermission(id, message) : undefined}
-          onGrant={onGrantPermission ? (id) => onGrantPermission(id, message) : undefined}
-          requestId={requestId}
-          toolName={toolName}
-          wasGranted={resolvedPermission?.granted ?? null}
-        />
-      </View>
-    );
+    return null;
   }
 
   if (isAgentThinkingKind(kindKey)) {

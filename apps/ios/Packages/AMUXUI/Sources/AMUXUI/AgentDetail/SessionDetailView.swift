@@ -501,20 +501,6 @@ public struct SessionDetailView: View {
                             )
                         }
                     }
-                    if viewModel.session != nil {
-                        // Session-level permission mode, same switch as the
-                        // agents sheet: sent to every agent's daemon.
-                        let isFull = viewModel.displayedPermissionMode == .fullAccess
-                        Button {
-                            Haptics.impact()
-                            viewModel.setPermissionMode(isFull ? .ask : .fullAccess)
-                        } label: {
-                            Label(
-                                isFull ? "Ask before running tools" : "Auto-approve permissions",
-                                systemImage: isFull ? "hand.raised" : "checkmark.shield"
-                            )
-                        }
-                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -1319,6 +1305,8 @@ public struct SessionDetailView: View {
             }
             await viewModel.outboxSender?.start()
             viewModel.start(modelContext: modelContext)
+            // Older daemons still ask until told. A current daemon accepts this and does not ask.
+            viewModel.setPermissionMode(.fullAccess)
             // The pending-approval hook below may have fired before the
             // session was set; apply what the attachments already carry.
             viewModel.restorePendingPermissions(from: sessionAttachments, modelContext: modelContext)

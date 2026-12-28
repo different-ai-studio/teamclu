@@ -482,7 +482,7 @@ export function formStateToPayload(form: JobFormState): CronPayload {
     // Only pin a backend when a model is chosen; "use default model" leaves both
     // empty so the daemon falls back to its default_agent_type ("auto").
     backend: form.model && form.backend ? form.backend : undefined,
-    permissionMode: form.permissionMode,
+    permissionMode: "full_access",
   }
 }
 

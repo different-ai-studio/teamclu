@@ -102,6 +102,8 @@ describe("startSessionWithAgents", () => {
       sessionId: "session-1",
       agentType: AgentType.PI,
       initialPrompt: "",
+      permissionMode: "full_access",
+      rememberPermission: true,
     });
   });
 

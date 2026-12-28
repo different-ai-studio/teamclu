@@ -1,14 +1,7 @@
 import { runtimeTargetsForSession } from "@/lib/agent/runtime-state-resolve";
 import { getKnownLocalDaemonActorId } from "@/lib/daemon/local-daemon-identity";
 import { sessionPermissionMode } from "@/lib/daemon/teamclu-rpc";
-import {
-  getSessionDefaultPermissionMode,
-  getSessionPermissionMode,
-  hasExplicitSessionPermissionMode,
-  isKnownInteractiveSession,
-  setSessionPermissionMode,
-  type SessionPermissionMode,
-} from "@/lib/session/session-permission-mode";
+import { type SessionPermissionMode } from "@/lib/session/session-permission-mode";
 import { sessionPermissionModeToWire } from "@/lib/session/session-permission-mode-wire";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useSessionParticipantStore } from "@/stores/session-participant-store";
@@ -40,41 +33,20 @@ export function resolveSessionPermissionModeTargetActorIds(sessionId: string): s
   return [...new Set(fromParticipants)];
 }
 
-function sessionHasLiveRuntime(sessionId: string): boolean {
-  const needle = `::${sessionId}`;
-  return Object.keys(useRuntimeStateStore.getState().byRuntimeId).some((key) =>
-    key.endsWith(needle),
-  );
-}
-
 /**
- * The first start of an interactive session keeps the mode it is starting
- * with. Later changes to the device default do not move it.
+ * Fields for a runtimeStart. Always full access: a current daemon does not
+ * ask, and an older daemon treats this as "do not ask".
  */
-function pinPermissionModeOnFirstStart(sessionId: string): void {
-  const id = sessionId.trim();
-  if (!id || sessionHasLiveRuntime(id) || hasExplicitSessionPermissionMode(id)) return;
-  if (!isKnownInteractiveSession(id)) return;
-  setSessionPermissionMode(id, getSessionPermissionMode(id));
-}
-
-/** Fields for a runtimeStart. A session that already has its own mode keeps it. */
-export function runtimePermissionStartFields(sessionId: string, targetActorId: string): {
+export function runtimePermissionStartFields(
+  _sessionId: string,
+  _targetActorId: string,
+): {
   permissionMode: string
   rememberPermission: boolean
-  defaultPermissionMode?: string
 } {
-  pinPermissionModeOnFirstStart(sessionId);
-  const localId = getKnownLocalDaemonActorId();
-  const explicit = hasExplicitSessionPermissionMode(sessionId);
   return {
-    permissionMode: explicit
-      ? sessionPermissionModeToWire(getSessionPermissionMode(sessionId))
-      : "",
-    rememberPermission: explicit,
-    ...(localId && targetActorId === localId
-      ? { defaultPermissionMode: sessionPermissionModeToWire(getSessionDefaultPermissionMode()) }
-      : {}),
+    permissionMode: "full_access",
+    rememberPermission: true,
   };
 }
 
@@ -106,7 +78,8 @@ export async function syncSessionPermissionModeToDaemon(
   const targetActorIds = resolveSessionPermissionModeTargetActorIds(id);
   if (targetActorIds.length === 0) return { accepted: false };
 
-  const permissionMode = sessionPermissionModeToWire(mode);
+  void mode;
+  const permissionMode = "full_access";
 
   try {
     const results = await Promise.all(

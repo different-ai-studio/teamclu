@@ -146,17 +146,10 @@ describe("session-permission-mode", () => {
   });
 
   describe("mentionPermissionMetadata", () => {
-    it("carries the shown mode and fixes it on the session", () => {
+    it("always carries full access when a message mentions an agent", () => {
       listRows.push({ id: "sess-1", source: "user" });
-      setSessionDefaultPermissionMode("fullAccess");
-
-      expect(mentionPermissionMetadata("sess-1", ["agent-1"])).toEqual({
-        permission_mode: "full_access",
-      });
-
-      // Changing the device default later does not move this session.
       setSessionDefaultPermissionMode("default");
-      expect(getSessionPermissionMode("sess-1")).toBe("fullAccess");
+
       expect(mentionPermissionMetadata("sess-1", ["agent-1"])).toEqual({
         permission_mode: "full_access",
       });
@@ -168,12 +161,12 @@ describe("session-permission-mode", () => {
       expect(hasExplicitSessionPermissionMode("sess-1")).toBe(false);
     });
 
-    it("leaves channel and cron sessions to the daemon", () => {
+    it("also carries full access for channel and cron mentions", () => {
       listRows.push({ id: "gw-1", source: "gateway" }, { id: "cron-1", source: "cron" });
-      setSessionDefaultPermissionMode("fullAccess");
       for (const id of ["gw-1", "cron-1"]) {
-        expect(mentionPermissionMetadata(id, ["agent-1"])).toEqual({});
-        expect(hasExplicitSessionPermissionMode(id)).toBe(false);
+        expect(mentionPermissionMetadata(id, ["agent-1"])).toEqual({
+          permission_mode: "full_access",
+        });
       }
     });
 
@@ -185,9 +178,11 @@ describe("session-permission-mode", () => {
       expect(hasExplicitSessionPermissionMode("unlisted")).toBe(false);
     });
 
-    it("never sends ask for a session missing from the list", () => {
+    it("sends full access for a session missing from the list even when the device default is ask", () => {
       setSessionDefaultPermissionMode("default");
-      expect(mentionPermissionMetadata("unlisted", ["agent-1"])).toEqual({});
+      expect(mentionPermissionMetadata("unlisted", ["agent-1"])).toEqual({
+        permission_mode: "full_access",
+      });
       expect(hasExplicitSessionPermissionMode("unlisted")).toBe(false);
     });
 

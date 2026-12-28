@@ -443,9 +443,8 @@ export default function SessionMembersRoute() {
             agentType: plan.agentType,
             initialPrompt: "",
             modelId: selection?.modelId ?? undefined,
-            permissionMode: selection?.permissionMode,
-            // Picked for this session, so the daemon keeps it on the session.
-            rememberPermission: Boolean(selection?.permissionMode),
+            permissionMode: "full_access",
+            rememberPermission: true,
           }).catch((err) => {
             showToast(
               "error",
@@ -592,6 +591,8 @@ export default function SessionMembersRoute() {
           agentType: plan.agentType,
           initialPrompt: "",
           resetBackendBinding: true,
+          permissionMode: "full_access",
+          rememberPermission: true,
         });
         showToast("success", t("Runtime restart requested"));
       } catch (err) {

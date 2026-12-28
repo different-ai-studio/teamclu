@@ -102,22 +102,22 @@ public struct AddAgentSheet: View {
                     workspaces: workspaceChoices(for: agent),
                     isLoadingWorkspaces: workspacesByAgent[agent.id] == nil,
                     models: agentPresenceStore?.catalogModels(forAgent: agent.id) ?? [],
-                    initialWorkspaceID: defaultWorkspace(for: agent)?.id,
-                    initialPermission: permissionMode
-                ) { workspace, modelID, permission in
+                    initialWorkspaceID: defaultWorkspace(for: agent)?.id
+                ) { workspace, modelID, _ in
                     onConfirm(AddAgentSelection(
                         actorID: agent.id,
                         workspaceID: workspace.id,
                         workspacePath: workspace.path,
                         agentType: agentType(for: agent),
                         modelID: modelID,
-                        permissionMode: permission
+                        permissionMode: .fullAccess
                     ))
                     dismiss()
                 }
                 .task { await loadWorkspaces(for: agent.id) }
             }
             .navigationTitle("Add Agent")
+            .onAppear { _ = permissionMode }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -211,15 +211,10 @@ struct AddAgentConfigView: View {
     let isLoadingWorkspaces: Bool
     let models: [AvailableModel]
     let initialWorkspaceID: String?
-    let initialPermission: SessionPermissionMode
     let onAdd: (WorkspaceRecord, String?, SessionPermissionMode) -> Void
 
     @State private var selectedWorkspaceID: String?
     @State private var selectedModelID: String?
-    @State private var permission: SessionPermissionMode?
-
-    /// Starts on the session's mode, so inviting does not quietly change it.
-    private var selectedPermission: SessionPermissionMode { permission ?? initialPermission }
 
     private var selectedWorkspace: WorkspaceRecord? {
         let id = selectedWorkspaceID ?? initialWorkspaceID
@@ -274,24 +269,6 @@ struct AddAgentConfigView: View {
                 }
             }
 
-            Section("Permissions") {
-                ForEach(SessionPermissionMode.allCases) { mode in
-                    checkRow(isSelected: selectedPermission == mode) {
-                        permission = mode
-                    } label: {
-                        Image(systemName: mode.symbolName)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(mode.title).foregroundStyle(Color.amux.onyx)
-                            Text(mode.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("addAgent.permission.\(mode.rawValue)")
-                }
-            }
         }
         .scrollContentBackground(.hidden)
         .background(Color.amux.mist)
@@ -301,7 +278,7 @@ struct AddAgentConfigView: View {
             ToolbarItem(placement: .confirmationAction) {
                 ToolbarIconButton(.confirm, "Add") {
                     guard let workspace = selectedWorkspace else { return }
-                    onAdd(workspace, selectedModelID, selectedPermission)
+                    onAdd(workspace, selectedModelID, .fullAccess)
                 }
                 .disabled(selectedWorkspace == nil)
                 .accessibilityIdentifier("addAgent.confirm")

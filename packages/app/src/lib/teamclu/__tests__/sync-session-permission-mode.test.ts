@@ -15,7 +15,6 @@ vi.mock("@/lib/agent/runtime-state-resolve", () => ({
 
 import { noteLocalDaemonActorId } from "@/lib/daemon/local-daemon-identity";
 import {
-  hasExplicitSessionPermissionMode,
   resetSessionPermissionModesForTests,
   setSessionDefaultPermissionMode,
 } from "@/lib/session/session-permission-mode";
@@ -129,53 +128,16 @@ describe("runtimePermissionStartFields", () => {
     useSessionListStore.setState({ rows: [sessionRow("sess-new", "user")] });
   });
 
-  it("records the current default on the first start and keeps it", () => {
+  it("always starts with full access, for daemons that still ask", () => {
     setSessionDefaultPermissionMode("default");
 
     expect(runtimePermissionStartFields("sess-new", "local-daemon")).toEqual({
-      permissionMode: "default",
+      permissionMode: "full_access",
       rememberPermission: true,
-      defaultPermissionMode: "default",
     });
-    expect(hasExplicitSessionPermissionMode("sess-new")).toBe(true);
-
-    setSessionDefaultPermissionMode("fullAccess");
-    expect(runtimePermissionStartFields("sess-new", "local-daemon")).toEqual({
-      permissionMode: "default",
+    expect(runtimePermissionStartFields("gw-1", "other-daemon")).toEqual({
+      permissionMode: "full_access",
       rememberPermission: true,
-      defaultPermissionMode: "full_access",
     });
-  });
-
-  it("does not record a session that is already running", () => {
-    setSessionDefaultPermissionMode("fullAccess");
-    useRuntimeStateStore.setState({
-      byRuntimeId: {
-        "local-daemon::sess-new": {
-          info: {} as never,
-          daemonActorId: "local-daemon",
-          lastUpdated: 0,
-        },
-      } as never,
-    });
-
-    expect(runtimePermissionStartFields("sess-new", "local-daemon")).toEqual({
-      permissionMode: "",
-      rememberPermission: false,
-      defaultPermissionMode: "full_access",
-    });
-    expect(hasExplicitSessionPermissionMode("sess-new")).toBe(false);
-  });
-
-  it("leaves a channel session unrecorded", () => {
-    useSessionListStore.setState({ rows: [sessionRow("gw-1", "gateway")] });
-    setSessionDefaultPermissionMode("default");
-
-    expect(runtimePermissionStartFields("gw-1", "local-daemon")).toEqual({
-      permissionMode: "",
-      rememberPermission: false,
-      defaultPermissionMode: "default",
-    });
-    expect(hasExplicitSessionPermissionMode("gw-1")).toBe(false);
   });
 });

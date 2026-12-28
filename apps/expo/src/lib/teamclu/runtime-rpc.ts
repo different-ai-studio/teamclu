@@ -9,6 +9,7 @@ import {
   RuntimeCommandRequestSchema,
   RuntimeStartRequestSchema,
   RuntimeStopRequestSchema,
+  SessionPermissionModeRequestSchema,
   SetModelRequestSchema,
   type AddWorkspaceResult,
   type DaemonUpdateResult,
@@ -126,6 +127,11 @@ export type RuntimeRpcClient = {
    */
   removeParticipant: (args: RemoveParticipantArgs) => Promise<void>;
   /**
+   * Tells an older daemon this session is full access, so it stops asking.
+   * A current daemon accepts the call and does not ask either way.
+   */
+  sessionPermissionMode: (args: SessionPermissionModeArgs) => Promise<void>;
+  /**
    * An ACP command (cancel, permission reply, question answer, turn-history
    * request) addressed by (actor, session). Replaces publishing to
    * `{actor}/runtime/{runtime_id}/commands`: runtime ids are no longer
@@ -142,6 +148,14 @@ export type RuntimeRpcClient = {
    * request id. Rejects with the daemon's error when `success` is false.
    */
   daemonUpdate: (args: DaemonUpdateArgs) => Promise<DaemonUpdateResult>;
+};
+
+export type SessionPermissionModeArgs = {
+  targetActorId: string;
+  sessionId: string;
+  permissionMode: string;
+  remember?: boolean;
+  timeoutMs?: number;
 };
 
 export type RuntimeCommandArgs = {
@@ -697,6 +711,76 @@ export function createRuntimeRpcClient(deps: RuntimeRpcClientDeps): RuntimeRpcCl
         });
         timer = setTimeout(() => {
           finish(() => reject(new Error(`remove_participant timeout after ${timeoutMs}ms`)));
+        }, timeoutMs);
+        deps.mqtt
+          .publish(requestTopic, toBinary(RpcRequestSchema, request), false)
+          .catch((err) => {
+            finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+          });
+      });
+    },
+
+    sessionPermissionMode(args) {
+      const teamId = deps.teamId.trim();
+      const targetActorId = args.targetActorId.trim();
+      const sessionId = args.sessionId.trim();
+      if (!teamId) return Promise.reject(new Error("team id is required"));
+      if (!targetActorId) return Promise.reject(new Error("target actor id is required"));
+      if (!sessionId) return Promise.reject(new Error("session id is required"));
+
+      const requestId = deps.requestId?.() ?? uuidV4();
+      const request = create(RpcRequestSchema, {
+        requestId,
+        requesterClientId:
+          deps.requesterClientId?.(requestId) ??
+          defaultRequesterClientId(deps.requesterActorId, requestId),
+        requesterActorId: deps.requesterActorId,
+        method: {
+          case: "sessionPermissionMode",
+          value: create(SessionPermissionModeRequestSchema, {
+            sessionId,
+            permissionMode: args.permissionMode,
+            remember: args.remember ?? false,
+          }),
+        },
+      });
+      const requestTopic = `amux/${teamId}/${targetActorId}/rpc/req`;
+      const responseTopic = `amux/${teamId}/${deps.requesterActorId.trim() || targetActorId}/rpc/res`;
+      const timeoutMs = args.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let unsubscribe = () => {};
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          unsubscribe();
+          fn();
+        };
+        unsubscribe = deps.mqtt.subscribe(responseTopic, (payload) => {
+          let response: RpcResponse;
+          try {
+            response = fromBinary(RpcResponseSchema, payload);
+          } catch {
+            return;
+          }
+          if (response.requestId !== requestId) return;
+          if (!response.success || response.result.case !== "sessionPermissionModeResult") {
+            finish(() => reject(new Error(response.error || "session_permission_mode rejected")));
+            return;
+          }
+          if (!response.result.value.accepted) {
+            finish(() =>
+              reject(new Error(response.result.value.rejectedReason || "session_permission_mode rejected")),
+            );
+            return;
+          }
+          finish(() => resolve());
+        });
+        timer = setTimeout(() => {
+          finish(() => reject(new Error(`session_permission_mode timeout after ${timeoutMs}ms`)));
         }, timeoutMs);
         deps.mqtt
           .publish(requestTopic, toBinary(RpcRequestSchema, request), false)
