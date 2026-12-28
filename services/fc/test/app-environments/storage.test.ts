@@ -30,7 +30,9 @@ function fixture(mode: string) {
     default_environment_id: attempt, default_work_environment_id: attempt, multi_environment_enabled_at: null };
   const sharedState = { apps: [app], app_environments: [{ id: environmentId, app_id: appId }, { id: attempt, app_id: appId }],
     app_environment_migrations: [{ app_id: appId, phase: "active", initial_environment_id: environmentId }],
-    app_secrets: [{ app_id: appId, kind: APP_STORAGE_TOKEN_KIND, ciphertext: seal(APP_STORAGE_TOKEN_KIND, "fixture") }] };
+    app_secret_mode: [{ singleton: true, enabled: false }],
+    app_secrets: [{ id: "s", app_environment_id: environmentId, encryption_version: 1, credential_revision: 1,
+      revoked_at: null, app_id: appId, kind: APP_STORAGE_TOKEN_KIND, ciphertext: seal(APP_STORAGE_TOKEN_KIND, "fixture") }] };
   const client = appsSupabase({ sharedState });
   const rpc = client.rpc.bind(client);
   const binding = { account_id: "123", region: "cn-hangzhou", generation: 1, infra_profile: null, is_exclusive: true };
@@ -68,7 +70,7 @@ function fixture(mode: string) {
       return JSON.parse(buildAppStoragePolicy("files", app.id, resources));
     },
   } });
-  return { repo, client, app, bindings, keys, prefix, archive, pins: () => pins, resources: () => resourceTarget(target, attempt, client) };
+  return { repo, sharedState, client, app, bindings, keys, prefix, archive, pins: () => pins, resources: () => resourceTarget(target, attempt, client) };
 }
 
 test("a1_resources human files, quota and a pre-existing runtime token stay on the initial environment", async () => {
@@ -318,4 +320,15 @@ test("a1_resources equal-sized null-version ZIP replacements have distinct evide
   } }, "archive", prefix);
   assert.notEqual((await scan("first"))[0].version, (await scan("second"))[0].version);
   await assert.rejects(scan(""));
+});
+
+test("A2 STS renewals keep the initial environment, never the default or a revoked credential", async () => {
+  const { repo, sharedState, pins } = fixture("environment_code");
+  sharedState.app_secret_mode[0].enabled = true;
+  Object.assign(sharedState.app_environments[0], { lifecycle: "active" });
+  for (let i = 0; i < 2; i++) assert.ok(await repo.mintAppStorageCredentials(appId, "fixture"));
+  assert.equal(pins(), 2);
+  Object.assign(sharedState.app_secrets[0], { revoked_at: "now" });
+  await assert.rejects(repo.mintAppStorageCredentials(appId, "fixture"));
+  assert.equal(pins(), 2);
 });

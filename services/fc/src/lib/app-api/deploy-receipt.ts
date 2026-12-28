@@ -2,10 +2,9 @@ import type { StageOneManagementConfig } from "./stage-one.js";
 import { createHash } from "node:crypto";
 import type { FunctionDeployEvidence } from "../app-platform/provider.js";
 import { ApiError } from "../http-utils.js";
-import { open } from "../provisioning/app-secrets.js";
-import { callerCredentialKind } from "./caller-credentials.js";
+import { callerCredentialKind, openCaller } from "./caller-credentials.js";
 import { validatePublicKeyMetadata } from "./public-keys.js";
-import { APP_INTERNAL_JWT_ISSUER, assertUuid } from "./runtime-types.js";
+import { APP_INTERNAL_JWT_ISSUER, assertUuid, type CallerBinding } from "./runtime-types.js";
 
 const USERNAME = "TEAMCLU_INTERNAL_API_USERNAME";
 const PASSWORD = "TEAMCLU_INTERNAL_API_PASSWORD";
@@ -37,7 +36,7 @@ type DeploymentAttempt = {
 type Enrollment = {
   appRevision: string;
   env: Record<string, string>;
-  caller: null | { id: string; revision: 1; ciphertextHash: string };
+  caller: null | (CallerBinding & { id: string; revision: 1; ciphertextHash: string });
   signingKey: null | { keyId: string; revision: 1; pemHash: string; thumbprint: string };
 };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -83,10 +82,13 @@ export async function readStageOneDeploymentEnrollment(
       const kind = callerCredentialKind(environmentId, appId);
       if (caller.revision !== 1 || caller.username !== `app-${caller.id}` ||
           caller.secretKind !== kind || typeof caller.ciphertext !== "string" || caller.ciphertext.length > 1500) throw Error();
-      const password = open(kind, caller.ciphertext);
+      const password = openCaller(environmentId, appId, caller);
       if (!/^[A-Za-z0-9_-]{43}$/.test(password) || Buffer.from(password, "base64url").toString("base64url") !== password) throw Error();
       Object.assign(enrollment.env, { [USERNAME]: caller.username, [PASSWORD]: password });
-      enrollment.caller = { id: caller.id, revision: 1, ciphertextHash: digest(caller.ciphertext) };
+      enrollment.caller = { id: caller.id, revision: 1, ciphertextHash: digest(caller.ciphertext),
+        ...(caller.encryptionVersion === 2 && {
+          secretId: caller.secretId, appEnvironmentId: caller.appEnvironmentId, encryptionVersion: 2,
+        }) };
     }
     if (signingKey) {
       if (typeof signingKey.publicKeyPem !== "string" || signingKey.publicKeyPem.length > 4096) throw Error();

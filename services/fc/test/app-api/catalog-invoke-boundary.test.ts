@@ -1,6 +1,7 @@
+import { legacyCallerMode } from './caller-mode-fixture.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { callerCredentialKind, sealedCallerCandidate } from '../../src/lib/app-api/caller-credentials.js';
+import { callerCredentialKind, sealedCallerCandidates } from '../../src/lib/app-api/caller-credentials.js';
 import { finishStageOneDeployment, readStageOneDeploymentEnrollment } from '../../src/lib/app-api/deploy-receipt.js';
 import { compileKongRoute } from '../../src/lib/app-api/kong-route-spec.js';
 import { appJwtSigningKey } from '../../src/lib/app-api/runtime-types.js';
@@ -12,7 +13,7 @@ test('Basic credentials and the compiled ACL cannot distinguish two attempts wit
   const caller = {
     id: id(6), username: 'app-' + id(6), revision: 1,
     secretKind: callerCredentialKind(gatewayEnvironmentId, appId),
-    ciphertext: sealedCallerCandidate(gatewayEnvironmentId, appId),
+    ciphertext: (await sealedCallerCandidates({ from: legacyCallerMode }, gatewayEnvironmentId, [appId]))[appId],
   };
   const receipts = [];
   const admin = {
@@ -90,4 +91,33 @@ test('reserved invoke rejects requests before privileged RPC or outbound fetch',
   assert.equal(privileged(), 0);
   assert.deepEqual(calls, []);
   assert.equal(outbound.mock.callCount(), 0);
+});
+
+test('A2 fixed binding reaches the internal deployment receipt without exposing a candidate to clients', async t => {
+  encryptionKey(t);
+  const environmentId = id(3), appId = id(1), appEnvironmentId = id(8);
+  const db = { from(table: string) {
+    if (table === 'app_secret_mode') return {
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { enabled: true } }) }) }),
+    };
+    assert.equal(table, 'app_environment_migrations');
+    return { select: () => ({ in: async () => ({ data: [{ app_id: appId, initial_environment_id: appEnvironmentId }] }) }) };
+  } };
+  const [first, retry] = await Promise.all([1, 2].map(() => sealedCallerCandidates(db, environmentId, [appId])));
+  assert.ok(first[appId].startsWith('v2:') && first[appId] !== retry[appId]);
+  const candidate = JSON.parse(first[appId].slice(3));
+  assert.equal(candidate.appEnvironmentId, appEnvironmentId);
+  const caller = { ...candidate, id: id(6), username: 'app-' + id(6), revision: 1, encryptionVersion: 2,
+    secretKind: callerCredentialKind(environmentId, appId) };
+  const deploy = patch => readStageOneDeploymentEnrollment({
+    rpc: async () => ({ data: { caller: { ...caller, ...patch }, signingKey: null }, error: null }),
+  }, { environmentId, defaultAccess: true }, appId, 'revision', 'build');
+  const enrollment = await deploy({});
+  assert.ok(enrollment?.caller && enrollment.env.TEAMCLU_INTERNAL_API_PASSWORD.length === 43);
+  assert.equal(enrollment.caller.secretId, candidate.secretId);
+  assert.equal(enrollment.caller.appEnvironmentId, appEnvironmentId);
+  assert.ok(!('ciphertext' in enrollment.caller));
+  await assert.rejects(deploy({ secretId: id(9) }));
+  await assert.rejects(deploy({ appEnvironmentId: environmentId }));
+  assert.deepEqual(await sealedCallerCandidates(db, environmentId, [id(2)]), {});
 });

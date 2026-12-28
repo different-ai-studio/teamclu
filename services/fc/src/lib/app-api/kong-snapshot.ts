@@ -1,9 +1,9 @@
-import { open, readAppSecretsEncryptionKey, requireAppSecretsEncryptionKey } from '../provisioning/app-secrets.js';
-import { callerCredentialKind } from './caller-credentials.js';
+import { readAppSecretsEncryptionKey, requireAppSecretsEncryptionKey } from '../provisioning/app-secrets.js';
+import { callerCredentialKind, openCaller } from './caller-credentials.js';
 import { compileKongRoute, type ApprovedRoute } from './kong-route-spec.js';
 import { hashKongSnapshot, prepareKongSnapshot, type ApprovedCaller } from './kong-publication.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
-import { appJwtSigningKey, assertUuid } from './runtime-types.js';
+import { appJwtSigningKey, assertUuid, type CallerBinding } from './runtime-types.js';
 
 type Origin = Pick<ApprovedRoute, 'gatewayHost' | 'upstreamOrigin'>;
 type Inventory = ReadonlyMap<string, Origin>;
@@ -11,7 +11,7 @@ type SnapshotRows = {
   routes: (Omit<ApprovedRoute, 'environmentId' | 'gatewayHost' | 'upstreamOrigin' | 'privateKeyPath'> & {
     fcEndpoint: string; keyRevision: number; publicKeyPem: string;
   })[];
-  callers: (Omit<ApprovedCaller, 'password'> & { secretKind: string; ciphertext: string })[];
+  callers: (Omit<ApprovedCaller, 'password'> & CallerBinding & { secretKind: string; ciphertext: string })[];
 };
 
 export function readKongInventory(env: NodeJS.ProcessEnv, environmentId: string): Inventory {
@@ -100,9 +100,11 @@ export function buildKongSnapshot(
               value !== base64url && value !== base64url + '=') throw Error('Kong encryption key unavailable');
           encryptionKeyChecked = true;
         }
-        const password = open(secretKind, ciphertext, env);
+        const password = openCaller(environmentId, appId, source, env);
         if (password.length < 20 || password.length > 256 || /[\x00-\x20\x7f]/.test(password)) throw Error('Kong credential unavailable');
         caller = { environmentId, teamId, appId, id, username, credentialRevision, password };
+      } else if ('secretId' in source || 'appEnvironmentId' in source || 'encryptionVersion' in source) {
+        throw Error('Kong credential unavailable');
       }
     }
     verifiedCallers.set(appId, caller);

@@ -288,7 +288,7 @@ export function deployUnavailable(reason?: string): ApiError {
 // and it also forced finalize into a code-only update that had to assume FC
 // preserved the environment it could no longer see. Doing both in one step at
 // finalize means the code object always exists and the env is always written
-// alongside the password that was just set.
+// with the database password used by this release.
 
 export interface StartDeployDeps {
   mintUploadUrl: (ossObjectName: string) => Promise<string>;
@@ -474,6 +474,7 @@ export interface FinalizeInput {
   resources?: ResourceTarget;
   appId: string;
   slug: string;
+  databasePassword?: string;
   /** `public.orgs.id` — required when the app needs a database. */
   orgId?: string | null;
   /** `static_web` / `slides` / `data_app`. Unknown values mean `data_app` —
@@ -502,6 +503,8 @@ export interface FinalizeInput {
    * secrets key; the app then gets no signatures to verify.
    */
   cronSigningEnv?: Record<string, string>;
+  /** Server-side fence and credential recheck after migrations, before dispatch. */
+  verifyRuntimeSecrets?: (env: Record<string, string>) => Promise<void>;
   /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
    * Applied UNDER everything the platform sets, never over it — see the merge
@@ -659,24 +662,25 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
-    // Provisioning below rotates that password, so it must come after.
+    // The compatibility path still rotates only after migrations.
     if (migrations.length > 0) {
       await (deps.runMigrations ?? runAppMigrations)(appsAdminUrl, {
         ...databaseTarget,
         migrations,
+        databasePassword: input.databasePassword,
         gitCommitSha: input.gitCommitSha ?? null,
         workbenchReaderPassword,
       });
       verificationSignal?.throwIfAborted();
     }
     // provisionAppPostgres creates tc_org_<orgId> if needed, then a schema +
-    // login role inside it. The password is only valid if we write it into the
-    // function env in the same breath — which is what ensureFunction does.
-    const password = (deps.genPassword ?? (() => randomBytes(18).toString("base64url")))();
+    // login role inside it. Durable deployments authenticate again after migrations.
+    const password = input.databasePassword ?? (deps.genPassword ?? (() => randomBytes(18).toString("base64url")))();
     const provision = deps.provisionDb ?? provisionAppPostgres;
     const conn = await provision(appsAdminUrl, {
       ...databaseTarget,
       password,
+      ...(input.databasePassword !== undefined ? { preserveExistingPassword: true, verifyLogin: true } : {}),
       workbenchReaderPassword,
     });
     env.DATABASE_URL = resolveAppConnectionString(
@@ -723,6 +727,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   const verifyDeployment = !!input.stageOneEnv || (
     !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
   );
+  if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {

@@ -22,7 +22,8 @@ test('core wrappers execute reviewed real SQL named signatures, preserve sealed 
  const creds=makeCallerCredentials(E,{
   rpc,assertAppAdmin:async()=>{if(!admin)throw Error('admin denied');},assertDeploymentReceipt:async(_app,_revision,sha)=>{if(!receipt||sha!=='deploy-1')throw Error('receipt denied');},
   readCaller:async(environment,app)=>(await db.query<CallerRow>('select * from amux.app_api_callers where environment_id=$1 and app_id=$2',[environment,app])).rows[0]??null,
-  readCiphertext:async(app,kind)=>(await db.query<{ciphertext:string}>('select ciphertext from amux.app_secrets where app_id=$1 and kind=$2',[app,kind])).rows[0]?.ciphertext??null,
+  binding:async()=>({enabled:false,initialEnvironmentId:null}),readSecretById:async()=>null,readLegacySecret:async(app,kind)=>({id:'legacy',app_id:app,kind,app_environment_id:null,
+   encryption_version:1,credential_revision:1,revoked_at:null,ciphertext:(await db.query<{ciphertext:string}>('select ciphertext from amux.app_secrets where app_id=$1 and kind=$2',[app,kind])).rows[0].ciphertext}),
  },{APP_SECRETS_ENCRYPTION_KEY:Buffer.alloc(32,9).toString('base64')});
  const identity={environmentId:E,serviceId:'integration'};
  const first=await creds.ensure(A,'one'),env1=await creds.readEnv(identity,A);await creds.ensure(A,'two');

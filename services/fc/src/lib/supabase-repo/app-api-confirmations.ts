@@ -1,4 +1,4 @@
-import { sealedCallerCandidate } from '../app-api/caller-credentials.js';
+import { sealedCallerCandidates } from '../app-api/caller-credentials.js';
 import { stageOneUuid } from '../app-api/stage-one.js';
 import { ApiError } from '../http-utils.js';
 import type { ConfirmationRepository } from '../repository-contract.js';
@@ -46,7 +46,7 @@ export function makeConfirmationRepo({ getCurrentUser, serviceRoleClient }: Depe
               (row.action === 'decision' && row.input.approvedOperationIds?.length))) {
             if (controllerUnavailable) throw new ApiError(503,'unavailable','Internal API controller is unavailable');
             const caller = stageOneUuid(row.input.callerAppId);
-            candidates = { [caller]: sealedCallerCandidate(stageOneUuid(gatewayEnvironmentId),caller) };
+            candidates = await sealedCallerCandidates(db, stageOneUuid(gatewayEnvironmentId), [caller]);
           }
         }
         const data = await rpc(action,input,candidates);

@@ -34,11 +34,7 @@ export function buildProvisionStatements({ schema, role, password, preserveExist
   const pw = password.replace(/'/g, "''");
   return [
     `create schema if not exists ${schema}`,
-    // The password is ALWAYS (re)set, not only on create. The caller generates a
-    // fresh secret per deploy and writes it into the function env; leaving an
-    // existing role's password alone made every redeploy hand the app a
-    // DATABASE_URL whose password had never been applied, so a second deploy
-    // could no longer connect.
+    // Only the compatibility writer rotates a password on an existing role.
     `do $$ begin
        if exists (select 1 from pg_roles where rolname = '${role}') then
          ${preserveExistingPassword ? "null;" : `alter role ${role} with login password '${pw}';`}
@@ -124,12 +120,16 @@ export async function ensureAppSchema(
   for (const stmt of buildProvisionStatements({ schema, role, password, preserveExistingPassword })) {
     await exec(stmt);
   }
+  const database = decodeURIComponent(new URL(baseUrl).pathname.replace(/^\//, "")) || "postgres";
+  return { schema, role, database, connectionString: appConnectionString(baseUrl, role, schema, password) };
+}
+
+export function appConnectionString(baseUrl: string, role: string, schema: string, password: string): string {
   const u = new URL(baseUrl);
   u.username = role;
   u.password = password;
   u.searchParams.set("options", `-c search_path=${schema}`);
-  const database = decodeURIComponent(u.pathname.replace(/^\//, "")) || "postgres";
-  return { schema, role, database, connectionString: percentEncodeOptions(u.toString()) };
+  return percentEncodeOptions(u.toString());
 }
 
 /** Rewrite a postgres URL so it targets `database` (pathname). */
@@ -184,6 +184,8 @@ export interface ProvisionAppPostgresParams {
   slug: string;
   password: string;
   workbenchReaderPassword?: string;
+  /** A durable release must authenticate before migrations and again before FC. */
+  verifyLogin?: boolean;
   /** See {@link ProvisionParams.preserveExistingPassword}. */
   preserveExistingPassword?: boolean;
 }
@@ -214,15 +216,39 @@ export async function provisionAppPostgres(
       slug: params.slug,
       password: params.password,
       baseUrl: orgDbUrl,
-      preserveExistingPassword: params.preserveExistingPassword,
+      preserveExistingPassword: params.verifyLogin || params.preserveExistingPassword,
     });
     const reader = params.workbenchReaderPassword;
-    if (!reader) return await ensure(sql);
-    return await sql.begin(async tx => {
+    if (!reader && !params.verifyLogin) return await ensure(sql);
+    const connection = await sql.begin(async tx => {
       const conn = await ensure(tx);
-      await provisionWorkbenchReader(tx, params, reader);
+      if (reader) await provisionWorkbenchReader(tx, params, reader);
       return conn;
     });
+    if (params.verifyLogin) await probeAppLogin(connection.connectionString, connection);
+    return connection;
+  } catch (error) {
+    // A server error can echo the password-bearing statement in its context.
+    if (params.verifyLogin) throw new Error("Cannot verify App database provisioning");
+    throw error;
+  } finally {
+    await sql.end({ timeout: 5 }).catch(() => {});
+  }
+}
+
+/** The caller constructs this URL from the platform admin endpoint and
+ * checked names. Neither a provider URL nor its query options reach the driver. */
+export async function probeAppLogin(connection: string, r: Pick<AppConnection, "role" | "database" | "schema">) {
+  const sql = connectForProvisioning(connection);
+  try {
+    const [row] = await sql`
+      select current_database() as db, current_user as login, current_schema() as schema,
+        has_schema_privilege(current_schema(), 'USAGE') and has_schema_privilege(current_schema(), 'CREATE') as allowed
+      from pg_catalog.pg_roles where rolname=current_user and rolcanlogin
+        and not rolsuper and not rolcreaterole and not rolcreatedb and not rolreplication and not rolbypassrls`;
+    if (row?.db !== r.database || row.login !== r.role || row.schema !== r.schema || !row.allowed) throw Error();
+  } catch {
+    throw new Error("Cannot verify App database login");
   } finally {
     await sql.end({ timeout: 5 }).catch(() => {});
   }

@@ -1,3 +1,4 @@
+import { legacyCallerMode } from './caller-mode-fixture.js';
 import { makeCatalogAccessRepo } from '../../src/lib/supabase-repo/app-api-requests.js';
 import type { TestContext } from 'node:test';
 import { createApp } from '../../src/app.js';
@@ -28,7 +29,7 @@ export function fixture(config = {}, code?: string, message = 'private SQL') {
         getCurrentUser: async () => ({ data: { user: accessToken === 'owner' ? { id: id(4) } : null } }),
         serviceRoleClient: async () => {
           privileged++;
-          return { async rpc(name, args) {
+          return { from: legacyCallerMode, async rpc(name, args) {
             calls.push({ name, ...args });
             if (code) return { error: { code, message } };
             const provider = ['inbox','decision'].includes(args.p_action);

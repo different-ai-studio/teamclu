@@ -15,7 +15,8 @@ test('credential retries read persisted username and original ciphertext; deploy
   assertDeploymentReceipt:async()=>{if(!receipt)throw Error('receipt denied');},
   rpc:async(name:string,args:any)=>{writes++; assert.equal(args.p_environment_id,E); if(name==='app_api_ensure_caller'){assert.equal(Object.keys(args).sort().join(','),'p_app_id,p_ciphertext,p_environment_id,p_idempotency_key'); if(!row){ciphertext=args.p_ciphertext;row={id:C,environment_id:E,app_id:A,username:'app-'+C,secret_kind:callerCredentialKind(E,A),credential_revision:1,deployed_revision:null};}return row;} assert.equal(name,'app_api_ack_caller_deploy');assert.equal(args.p_app_revision,'deployed-sha');return {...row,deployed_revision:1};},
   readCaller:async()=>row,
-  readCiphertext:async()=>ciphertext,
+  binding:async()=>({enabled:false,initialEnvironmentId:null}),readSecretById:async()=>null,readLegacySecret:async(app_id:string,kind:string)=>({id:C,app_id,kind,ciphertext,app_environment_id:null,
+    encryption_version:1,credential_revision:1,revoked_at:null}),
  };
  const credentials=makeCallerCredentials(E,host,env);
  assert.deepEqual(await credentials.ensure(A,'one'),{appId:A,revision:1,deployedRevision:null});
@@ -30,7 +31,7 @@ test('credential retries read persisted username and original ciphertext; deploy
  admin=true; assert.equal(JSON.stringify(await credentials.metadata(A)).includes('password'),false);
 });
 test('internal credential errors do not expose SQL payloads or decrypted material',async()=>{
- const credentials=makeCallerCredentials(E,{assertAppAdmin:async()=>{},assertDeploymentReceipt:async()=>{},rpc:async()=>{throw Error('secret-password ciphertext');},readCaller:async()=>null,readCiphertext:async()=>null},env);
+ const credentials=makeCallerCredentials(E,{assertAppAdmin:async()=>{},assertDeploymentReceipt:async()=>{},rpc:async()=>{throw Error('secret-password ciphertext');},readCaller:async()=>null,binding:async()=>({enabled:false,initialEnvironmentId:null}),readSecretById:async()=>null,readLegacySecret:async()=>null},env);
  await assert.rejects(credentials.ensure(A,'one'),e=>e instanceof Error && !e.message.includes('secret-password') && !e.message.includes('ciphertext'));
 });
 test('v1 key paths have no suffix and public PEM validation rejects all private material',()=>{
@@ -48,4 +49,34 @@ test('public metadata rejects unexpected private PEM or JWK fields instead of co
  const pair=generateKeyPairSync('rsa',{modulusLength:2048});
  const row={environmentId:E,teamId:C,appId:A,keyId:A+'-v1',revision:1,publicKeyPem:pair.publicKey.export({format:'pem',type:'spki'}).toString()};
  for(const field of [{privateKeyPem:'secret'},{jwk:{kty:'RSA',d:'secret'}},{d:'secret'}])assert.throws(()=>validatePublicKeyMetadata({...row,...field}),/public key/);
+});
+
+test('parallel V2 retries read only the winning scoped identity and never fall back on a bad reference', async () => {
+  const initialEnvironmentId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  let row, secret;
+  const credentials = makeCallerCredentials(E, {
+    assertAppAdmin: async () => {}, assertDeploymentReceipt: async () => {},
+    binding: async () => ({ enabled: true, initialEnvironmentId }),
+    rpc: async (name, args) => {
+      assert.equal(name, 'app_api_ensure_caller_v2');
+      assert.equal(args.p_app_environment_id, initialEnvironmentId);
+      if (!row) {
+        row = { id: C, app_id: A, app_environment_id: initialEnvironmentId, environment_id: E,
+          username: 'app-' + C, secret_id: args.p_secret_id, secret_kind: callerCredentialKind(E, A), credential_revision: 1 };
+        secret = { id: row.secret_id, app_id: A, app_environment_id: initialEnvironmentId, kind: row.secret_kind,
+          ciphertext: args.p_ciphertext, credential_revision: 1, encryption_version: 2, revoked_at: null };
+      }
+      return row;
+    },
+    readCaller: async () => row,
+    readSecretById: async () => secret,
+    readLegacySecret: async () => assert.fail('unexpected fallback'),
+  }, env);
+  const [first, second] = await Promise.all([credentials.ensure(A, 'same'), credentials.ensure(A, 'same')]);
+  assert.deepEqual(first, second);
+  assert.ok((await credentials.readEnv(identity, A)).env.TEAMCLU_INTERNAL_API_PASSWORD.length === 43);
+  row.secret_id = E;
+  await assert.rejects(credentials.readEnv(identity, A), /credential unavailable/);
+  row.secret_id = null;
+  await assert.rejects(credentials.readEnv(identity, A), /credential unavailable/);
 });

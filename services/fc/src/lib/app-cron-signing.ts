@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { open, readAppSecretsEncryptionKey, seal } from "./provisioning/app-secrets.js";
+import { ApiError } from "./http-utils.js";
+import { appSecretsUnavailable, initialEnvironmentId, readLegacyToken, readSecret, secretModeEnabled } from "./provisioning/environment-secrets.js";
+import { readAppSecretsEncryptionKey, seal } from "./provisioning/app-secrets.js";
 
 /**
  * Platform-signed app cron requests (issue #2072).
@@ -14,7 +16,7 @@ import { open, readAppSecretsEncryptionKey, seal } from "./provisioning/app-secr
  * now") sends. The app verifies with the same key; it never chooses, stores or
  * rotates it.
  *
- * The key is stable across deploys, unlike the storage token. A cron request
+ * The key is stable across deploys. A cron request
  * can land at any moment, including while a deploy is swapping the function:
  * rotating on every finalize would make every request during that window fail
  * against the function that still holds the old value.
@@ -135,7 +137,7 @@ export function verifyCronSignature(input: {
 }
 
 /**
- * The app's key, made on first use. Called from finalize so the function gets
+ * Compatibility mode only. The app's key, made on first use. Called from finalize so the function gets
  * it in its env; the scheduler only ever reads (see loadAppCronSigningKey).
  *
  * Race-safe on the first deploy: two overlapping finalizes may each generate a
@@ -149,8 +151,9 @@ export function verifyCronSignature(input: {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function ensureAppCronSigningKey(admin: any, appId: string, env: NodeJS.ProcessEnv = process.env): Promise<string | undefined> {
+  if (await secretModeEnabled(admin)) throw appSecretsUnavailable("legacy signing writer disabled");
   if (!readAppSecretsEncryptionKey(env)) return undefined;
-  const existing = await readSigningKey(admin, appId, env);
+  const existing = await readLegacyToken(admin, appId, APP_CRON_SIGNING_KEY_KIND, env);
   if (existing) return existing;
   const { error } = await admin.from("app_secrets").upsert(
     {
@@ -162,38 +165,31 @@ export async function ensureAppCronSigningKey(admin: any, appId: string, env: No
     { onConflict: "app_id,kind", ignoreDuplicates: true },
   );
   if (error) throw error;
-  const stored = await readSigningKey(admin, appId, env);
+  const stored = await readLegacyToken(admin, appId, APP_CRON_SIGNING_KEY_KIND, env);
   if (!stored) throw new Error("cron signing key was not stored");
   return stored;
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function readSigningKey(db: any, appId: string, env: NodeJS.ProcessEnv): Promise<string | null> {
-  const { data, error } = await db
-    .from("app_secrets")
-    .select("ciphertext")
-    .eq("app_id", appId)
-    .eq("kind", APP_CRON_SIGNING_KEY_KIND)
-    .maybeSingle();
-  if (error) throw error;
-  return data?.ciphertext ? open(APP_CRON_SIGNING_KEY_KIND, data.ciphertext, env) : null;
-}
-
-/**
- * The key to sign one request with, or null to send it unsigned.
- *
- * Never throws. A job that cannot be signed is still sent: an app that does not
- * verify keeps working, and one that does answers 401, which the run history
- * records like any other refusal. Failing the run here instead would turn a
- * key-store hiccup into "the job never reached the app".
- */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function loadAppCronSigningKey(db: any, appId: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+/** Only compatibility mode permits an unsigned dispatch. Mode lookup itself
+ * must succeed before the legacy fallback is reachable. */
+export async function loadAppCronSigningKey(
+  db: any, appId: string, env: NodeJS.ProcessEnv = process.env, entryEnvironmentId?: string | null,
+): Promise<string | null> {
+  if (await secretModeEnabled(db)) {
+    const appEnvironmentId = await initialEnvironmentId(db, appId);
+    if (entryEnvironmentId !== undefined && appEnvironmentId !== entryEnvironmentId) {
+      throw appSecretsUnavailable("cron environment mismatch");
+    }
+    const key = await readSecret(db, { appId, appEnvironmentId, kind: APP_CRON_SIGNING_KEY_KIND }, env);
+    if (!key) throw appSecretsUnavailable("missing signing key");
+    return key;
+  }
   if (!readAppSecretsEncryptionKey(env)) return null;
   try {
-    return await readSigningKey(db, appId, env);
-  } catch (e) {
-    console.warn(`[app-cron] ${appId}: sending unsigned, signing key unreadable: ${e instanceof Error ? e.message : e}`);
+    return await readLegacyToken(db, appId, APP_CRON_SIGNING_KEY_KIND, env);
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "app_secrets_unavailable") throw error;
+    console.warn("[app-cron] legacy signing key unreadable", { appId });
     return null;
   }
 }

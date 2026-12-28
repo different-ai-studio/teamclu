@@ -18,6 +18,7 @@ import {
  * answer. Everything it supports is something the runner calls.
  */
 function makeDb(tables: Record<string, any[]>) {
+  tables.app_secret_mode ??= [{ singleton: true, enabled: false }];
   const applied: string[] = [];
 
   function query(table: string, copy = false) {
@@ -545,7 +546,7 @@ function signingDb(jobRow: Record<string, any>) {
     app_cron_jobs: [jobRow],
     apps: apps(),
     app_cron_runs: [],
-    app_secrets: [{ app_id: APP_ID, kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal(APP_CRON_SIGNING_KEY_KIND, SIGNING_KEY, env) }],
+    app_secrets: [{ revoked_at: null, encryption_version: 1, app_environment_id: null, app_id: APP_ID, kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal(APP_CRON_SIGNING_KEY_KIND, SIGNING_KEY, env) }],
   });
   return { db, env };
 }
@@ -673,4 +674,37 @@ test("a1_entry a disabled environment records one sanitized failure without inte
   assert.equal(failure.response_status, null);
   assert.equal(failure.error, "无法确认应用环境，未执行定时任务。");
   assert.equal(runs.find(row => row.job_id === "healthy").status, "success");
+});
+
+test("A2 Cron signs for the initial environment or fails without dispatch", async () => {
+  for (const reason of ["valid", "missing", "revoked", "corrupt", "no-platform-key", "unknown-mode", "wrong-environment", "wrong-entry"]) {
+    const row = job();
+    const { db, env } = signingDb(row);
+    db.tables.app_secret_mode = reason === "unknown-mode" ? [] : [{ singleton: true, enabled: true }];
+    const mapping = { app_id: APP_ID, phase: "active", initial_environment_id: "e" };
+    const initial = { id: "e", app_id: APP_ID, lifecycle: "active", code: "e-k7m2q9vx4n8p" };
+    db.tables.apps[0].app_environment_migrations = { ...mapping, app_environments: initial };
+    if (reason === "wrong-entry") {
+      db.tables.apps[0].app_environment_migrations = { ...mapping, initial_environment_id: "other",
+        app_environments: { ...initial, id: "other" } };
+    }
+    db.tables.app_environment_migrations = [mapping];
+    db.tables.app_environments = [initial];
+    Object.assign(db.tables.app_secrets[0], { id: "s", app_environment_id: reason === "wrong-environment" ? "other" : "e",
+      encryption_version: 1, credential_revision: 1, revoked_at: reason === "revoked" ? "now" : null });
+    if (reason === "missing") db.tables.app_secrets = [];
+    if (reason === "corrupt") db.tables.app_secrets[0].ciphertext = "";
+    if (reason === "no-platform-key") delete env.APP_SECRETS_ENCRYPTION_KEY;
+    let sends = 0;
+    let verified = false;
+    await executeAppCronJob(db, row as any, { env, doFetch: async (_, init) => {
+      sends++;
+      verified = verifyCronSignature({ key: SIGNING_KEY, headers: new Headers(init?.headers),
+        path: row.path, body: row.body, method: row.method }).ok;
+      return new Response("");
+    } });
+    assert.equal(sends, reason === "valid" ? 1 : 0, reason);
+    assert.equal(verified, reason === "valid", reason);
+    assert.equal(db.tables.app_cron_runs[0].status, reason === "valid" ? "success" : "failed", reason);
+  }
 });

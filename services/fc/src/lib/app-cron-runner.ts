@@ -261,6 +261,7 @@ async function executeJob(
   // The due time has already advanced. A failed binding read belongs to
   // this run, and must not abort the tick or expose database diagnostics.
   let base: string | null;
+  let entryEnvironmentId: string | null;
   let app;
   try {
     const result = await readEntryRows(db, "id, slug, fc_status, app_code, function_naming_mode, uses_app_code_domain",
@@ -270,8 +271,10 @@ async function executeJob(
     if (app && ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status)) {
       return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null, error: "应用已下线，未执行定时任务。" });
     }
+    const binding = app ? entryBinding(app) : {};
+    entryEnvironmentId = binding.environmentId ?? null;
     base = app ? appCurrentPublicUrl({
-      ...entryBinding(app), functionNamingMode: app.function_naming_mode, id: app.id, slug: app.slug,
+      ...binding, functionNamingMode: app.function_naming_mode, id: app.id, slug: app.slug,
       appCode: app.app_code, usesAppCodeDomain: app.uses_app_code_domain,
     }, ctx.env) : null;
   } catch {
@@ -298,7 +301,13 @@ async function executeJob(
   // a configuration mistake rather than something to fail on.
   const body = method === "GET" || method === "HEAD" ? undefined : (job.body ?? undefined);
   const headers = sanitizeCronHeaders(job.headers);
-  const signingKey = await loadAppCronSigningKey(db, job.app_id, ctx.env);
+  let signingKey: string | null;
+  try {
+    signingKey = await loadAppCronSigningKey(db, job.app_id, ctx.env, entryEnvironmentId);
+  } catch {
+    return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null,
+      error: "无法验证定时任务签名密钥，未发送请求。" });
+  }
   if (signingKey) {
     // The job's own headers cannot pose as the platform's: drop any of the
     // signed names before adding the real ones.
