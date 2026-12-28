@@ -44,7 +44,7 @@ let running=true;
 process.once('SIGTERM',()=>{running=false;});
 while(running){
   await pollQueues(store,ENVIRONMENT_ID,worker,process.env.APP_API_SCOPED_KONG_ENABLED,
-    async(sql,params)=>(await pool.query(sql,params)).rows[0],code=>console.error(code));
+    async(sql,params)=>(await pool.query(sql,params)).rows[0],code=>console.error(code),process.env.APP_API_SCOPED_KEY_WITHDRAWAL_ENABLED);
   await sleep(2000);
 }
 await pool.end();
