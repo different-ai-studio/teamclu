@@ -7,15 +7,9 @@ select has_function('amux','app_api_scoped_manifest',array['uuid','bigint'],'tru
 select pg_temp.catalog('draft',pg_temp.draft(0,'edge')) draft \gset
 select pg_temp.catalog('publish',pg_temp.publish(:'draft'));
 select id op from amux.app_api_operations where app_id=:'b' and path=:'path' \gset
-insert into amux.app_environments(app_id,name) values(:'a','Test') returning id ea \gset
-insert into amux.app_environments(app_id,name) values(:'b','Prod') returning id eb \gset
-insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
- values(:'a',:'ea','active','fixture'),(:'b',:'eb','active','fixture');
-\i ../manual/app-secret-cutover-functions.psql
-update amux.apps set default_environment_id=amux.initial_app_environment(id),
- default_work_environment_id=amux.initial_app_environment(id);
-update amux.app_environment_creation set enabled=true;
-select is(pg_temp.cutover(true,pg_temp.secret_check_id()),'enabled','enable scoped secrets');
+\set name_a 'Test'
+\set name_b 'Prod'
+\i fixtures/app_api_scoped_initial.sql
 insert into amux.app_environments(app_id,name,branch) values(:'a','Prod','main'),(:'b','Test','main');
 insert into amux.app_api_scoped_placements(gateway_environment_id,app_id,app_environment_id,private_suffix)
  values(:'env',:'a',:'ea','gateway.test'),(:'env',:'b',:'eb','gateway.test');

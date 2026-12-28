@@ -1,15 +1,10 @@
 begin;
 select no_plan();
 
-\i ../manual/app-secret-cutover-functions.psql
 \i fixtures/app_api_1b.sql
-insert into amux.app_environments(app_id,name,branch) values(:'a','initial','main') returning id ea \gset
-insert into amux.app_environments(app_id,name,branch) values(:'b','initial','main') returning id eb \gset
-insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
- select app_id,id,'active',amux.app_environment_source_revision(app_id) from amux.app_environments;
-update amux.apps set default_environment_id=amux.initial_app_environment(id),default_work_environment_id=amux.initial_app_environment(id);
-update amux.app_environment_creation set enabled=true;
-select is(pg_temp.cutover(true,pg_temp.secret_check_id()),'enabled','enable scoped credentials');
+\set name_a 'initial'
+\set name_b 'initial'
+\i fixtures/app_api_scoped_initial.sql
 insert into amux.app_environments(app_id,name,branch) values(:'a','test','main') returning id et \gset
 insert into amux.app_api_environments(name) values('secondary') returning id gw2 \gset
 insert into amux.app_api_gateway_candidates values(:'a',:'ea',:'env'),(:'a',:'et',:'env'),(:'a',:'et',:'gw2');
