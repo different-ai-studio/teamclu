@@ -52,16 +52,13 @@ select is((amux.app_api_environment_identity(:'env',:'b',:'et','caller')).reserv
 select is((select count(*) from amux.app_api_callers where app_id=:'a'),0::bigint,'legacy publisher cannot see new callers');
 select throws_ok(format($q$select amux.app_api_ensure_caller_v2(%L,%L,%L,'legacy',gen_random_uuid(),'fixture')$q$,:'env',:'a',:'et'),
  '23514','caller_environment_mismatch','no legacy writer fallback');
--- Exercise the B1 successful uninstall checkpoint after the exact A2 revocation.
+-- Active revocation cannot be converted into a normal uninstall.
 insert into amux.app_environment_deployments(environment_id,status,verified_at)
  values(:'et','succeeded',now()) returning id dep \gset
 update amux.app_environments set current_deployment_id=:'dep' where id=:'et';
 insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,external_id)
  values(:'et','function','123','cn-hangzhou','function:fixture','fixture'),
        (:'et','trigger','123','cn-hangzhou','trigger:fixture','http-fixture');
-select throws_ok(format($q$insert into amux.app_environment_operations(app_id,environment_id,generation,actor_id,binding_revision,kind,request_key,begin_hash,state)
- select app_id,id,generation,'00000000-0000-0010-0000-000000000401',binding_revision,'undeploy','off','fixture','pending'
- from amux.app_environments where id=%L$q$,:'et'),'55000','api_withdrawal_required','do not start uninstall with live caller');
 update amux.app_secrets set revoked_at=now() where id=:'s2';
 select is((amux.app_api_environment_identity(:'env',:'a',:'et','caller')).reservation_id,null,'revoked reference fails closed');
 select is((amux.app_api_environment_identity(:'env',:'a',:'ea','caller')).reservation_id,:'ra'::uuid,'initial unaffected');
@@ -69,29 +66,11 @@ select ok(not has_table_privilege('service_role','amux.app_api_environment_ident
 select ok(not has_function_privilege('authenticated','amux.app_api_environment_identity(uuid,uuid,uuid,text)','execute'),'private resolver');
 select throws_ok(format($q$select amux.app_api_stage_environment_identity(%L,%L,%L,'caller',%L,null,null)$q$,:'env',:'a',:'et',:'s2'),
  '23514','identity_secret_mismatch','retry cannot reuse revoked secret');
-insert into amux.app_environment_operations(app_id,environment_id,generation,actor_id,binding_revision,kind,request_key,begin_hash,state)
- select app_id,id,generation,'00000000-0000-0010-0000-000000000401',binding_revision,'undeploy','off','fixture','pending'
- from amux.app_environments where id=:'et' returning amux.operation_fence(app_environment_operations) f \gset
-select is((select state from amux.app_api_environment_identities where reservation_id=:'rpt'),'waiting_deploy','pending work keeps reservation');
-select is((amux.app_api_environment_identity(:'env',:'a',:'et','provider')).reservation_id,null,'pending removal blocks proof');
-select throws_ok(format($q$select amux.app_api_stage_environment_identity(%L,%L,%L,'provider',null,'test',repeat('y',43))$q$,:'env',:'a',:'et'),
- '23514','identity_scope_mismatch','cannot register during uninstall');
-select amux.environment_uninstall('claim',:'f')->'lease' lease \gset
-create function pg_temp.complete(l jsonb) returns void language plpgsql as $$
-declare step text; req jsonb;
-begin
- foreach step in array array['httpTrigger','originDomain','aliases','versions','function'] loop
-   req:=l||jsonb_build_object('step',step);
-   perform amux.environment_uninstall('start',req);
-   perform amux.environment_uninstall('complete',req);
- end loop;
- perform amux.environment_uninstall('finish',l);
-end $$;
-select pg_temp.complete(:'lease');
-select is((select state from amux.app_api_environment_identities where reservation_id=:'rt'),'suspended','withdrawn caller remains pinned after uninstall');
-select is((amux.app_api_environment_identity(:'env',:'a',:'ea','provider')).reservation_id,:'rp'::uuid,'sibling provider unaffected');
-select is((amux.app_api_environment_identity(:'env',:'a',:'et','provider')).reservation_id,null,'suspension closes only this identity');
-select throws_ok(format($q$select amux.app_api_stage_environment_identity(%L,%L,%L,'provider',null,'test',repeat('y',43))$q$,:'env',:'a',:'et'),
- 'PT409','identity_conflict','retry cannot reactivate suspended provider');
+select jsonb_build_object('kind','undeploy','idempotencyKey','off',
+ 'expectedRevision',amux.environment_operation(:'admin',:'a',:'et','read','{}')->>'revision') request \gset
+select throws_ok(format($q$select amux.environment_operation(%L,%L,%L,'begin',%L)$q$,:'admin',:'a',:'et',:'request'),
+ '55000','api_withdrawal_required','pre-revoked Caller blocks normal uninstall');
+select is((select secret_id from amux.app_api_environment_identities where reservation_id=:'rt'),:'s2'::uuid,'revoked Caller remains pinned');
+select is((amux.app_api_environment_identity(:'env',:'a',:'et','provider')).reservation_id,:'rpt'::uuid,'rejected begin leaves provider alone');
 select * from finish();
 rollback;
