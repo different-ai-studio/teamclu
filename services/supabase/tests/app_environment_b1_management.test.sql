@@ -59,9 +59,38 @@ insert into amux.app_lifecycle_operations(app_id,kind) values(:'a','undeploy');
 select throws_ok(format('select pg_temp.manage(''inspect'',%L)',:'patch'::jsonb||jsonb_build_object('appEnvironmentId',:'ea')),
  'PT409',null,'in-flight undeploy blocks changing initial branch');
 rollback to active_work;
+savepoint limits;
+select string_agg(chr(19968+i),'') big from generate_series(1,1200) i \gset
+select throws_ok(format('select pg_temp.manage(''reserve'',%L)',jsonb_build_object('name',:'big','branch','dev','idempotencyKey','long','createFromSha',repeat('a',40))),
+ 'PT400',null,'oversize name rejected before Git');
+select throws_ok(format('select pg_temp.manage(''reserve'',%L)',jsonb_build_object('name','key','branch','dev','idempotencyKey',left(:'big',86))),
+ 'PT400',null,'key length in bytes');
+select throws_ok(format('select pg_temp.manage(''patch'',%L)',jsonb_build_object('name',left(:'big',86),'appEnvironmentId',:'id')),
+ 'PT400',null,'rename limit in bytes');
+select is((select count(*) from amux.app_environment_registrations where state='pending'),0::bigint,'invalid input never reserved');
+rollback to limits;
+savepoint abandoned;
+select jsonb_build_object('name','abandoned','branch','new','createFromSha',repeat('a',40),'idempotencyKey','abandoned') abandoned \gset
+select pg_temp.manage('reserve',:'abandoned') stale \gset
+update amux.app_environment_registrations set pending_until=clock_timestamp()-interval '1 second' where request_key='abandoned';
+select throws_ok(format('select pg_temp.manage(''claim'',%L)',:'stale'),'PT409',null,'expired pre-read cannot create branch');
+savepoint expired_guard;
+select lives_ok(format('update amux.app_forge_repos set remote_url=''https://github.com/x/y'' where app_id=%L',:'a'),'expired read cannot block repo change');
+select lives_ok(format('insert into amux.app_lifecycle_operations(app_id,kind) values(%L,''delete'')',:'a'),'expired read cannot block deletion');
+rollback to expired_guard;
+select pg_temp.manage('reserve',:'abandoned') fresh \gset
+select isnt(:'fresh'::jsonb->>'appEnvironmentId',:'stale'::jsonb->>'appEnvironmentId','new lease fences prior worker');
+select throws_ok(format('select pg_temp.manage(''cancel'',%L)',:'stale'),'PT409',null,'stale cancellation cannot affect fresh lease');
+select pg_temp.manage('cancel',:'fresh'::jsonb||'{"retryable":true}');
+select lives_ok(format('select pg_temp.manage(''reserve'',%L)',:'abandoned'),'transient read failure allows same-key retry');
+rollback to abandoned;
 savepoint create_branch;
 select pg_temp.manage('reserve',jsonb_build_object('name','new','branch','new','createFromSha',repeat('a',40),'idempotencyKey','new')) ticket \gset
 select pg_temp.manage('claim',:'ticket');
+update amux.app_environment_registrations set pending_until=clock_timestamp()-interval '1 second' where request_key='new';
+select throws_ok(format('select pg_temp.manage(''cancel'',%L)',:'ticket'),'PT409',null,'pending cancellation cannot release concurrent Git claim');
+select throws_ok(format('insert into amux.app_lifecycle_operations(app_id,kind) values(%L,''delete'')',:'a'),
+ '55000','lifecycle_conflict','expired read lease cannot release sending');
 select throws_ok(format('select pg_temp.manage(''claim'',%L)',:'ticket'),'PT409',null,'only one Git writer');
 select throws_ok(format('select pg_temp.manage(''reserve'',%L)',jsonb_build_object('name','new','branch','new','createFromSha',repeat('a',40),'idempotencyKey','new')),
  'PT409',null,'a concurrent retry must wait for the Git writer');

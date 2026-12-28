@@ -20,6 +20,7 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
         const { data, error } = await service.rpc("manage_app_environment", {
           p_caller_user_id: userId, p_app_id: appId, p_operation: action, p_input: payload,
         });
+        if (error?.code === "PT400") throw new ApiError(400, "validation_failed", "Invalid environment request");
         if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Direct application admin required");
         if (error?.code === "PT404") throw new ApiError(404, "not_found", "App environment not found");
         if (error?.code === "PT409" || error?.code === "55P03") {
@@ -32,11 +33,12 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
       if (!registering && !(operation === "patch" && input.branch)) return rpc(operation, input);
       const work = await rpc(registering ? "reserve" : "inspect", input);
       if (registering && work.lifecycle) return work;
-      if (!work.remote?.remoteUrl || !forge.environmentBranches) environmentUnavailable();
       const { branch, createFromSha } = input;
       const ticket = { appEnvironmentId: work.appEnvironmentId, idempotencyKey: work.idempotencyKey };
       let state = work.state;
+      let posting = false;
       try {
+        if (!work.remote?.remoteUrl || !forge.environmentBranches) environmentUnavailable();
         const git = await forge.environmentBranches({
           id: appId, git_remote_url: work.remote.remoteUrl, git_auth_kind: work.remote.authKind,
         });
@@ -51,16 +53,20 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
           const claim = await rpc("claim", ticket);
           if (!claim.claimed) environmentUnavailable();
           state = "sending";
+          posting = true;
           await git.create(branch, createFromSha);
+          posting = false;
           if (await git.head(branch) !== createFromSha) environmentUnavailable();
         }
       } catch (error) {
-        // Definite failures release the name and quota. Unknown results retain
-        // the ticket for reconciliation by the same request key.
-        if (error instanceof ApiError && error.statusCode < 500) {
-          if (registering) await rpc("cancel", { ...ticket, state });
-          throw error;
+        // A failed read cannot have written Git. SQL compares both the
+        // reservation ID and state in case another worker has since claimed it.
+        // Only a definitive rejection of our own POST can release sending.
+        const rejected = error instanceof ApiError && error.statusCode < 500;
+        if (registering && (state === "pending" || (posting && rejected))) {
+          await rpc("cancel", { ...ticket, state, retryable: !rejected });
         }
+        if (rejected) throw error;
         environmentUnavailable();
       }
       return registering ? rpc("finish", ticket) : rpc("patch", { ...input, ...work });

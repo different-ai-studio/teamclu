@@ -24,7 +24,15 @@ test("management requires path-only targets and explicit branch selection", asyn
     assert.equal((await call("POST", "environments", {...create,...bad})).status, 400);
   }
   assert.equal((await call("PATCH", "environments/" + appEnvironmentId + "?appEnvironmentId=" + appEnvironmentId, {branch:"main"})).status,400);
+  const long = Array.from({length: 1200}, (_, i) => String.fromCodePoint(0x4e00 + i)).join("");
+  for (const value of [long.slice(0,86), long]) {
+    for (const field of ["name", "idempotencyKey"]) {
+      assert.equal((await call("POST", "environments", {...create,[field]:value})).status,400);
+    }
+    assert.equal((await call("PATCH", "environments/" + appEnvironmentId, {name:value})).status,400);
+  }
   assert.equal(calls.length, 4);
+  assert.equal((await call("POST", "environments", {...create,name:long.slice(0,85)})).status,200);
   assert.deepEqual(calls[1], {appId, operation:"reserve", input:create});
 });
 
@@ -70,29 +78,74 @@ test("pilot gate precedes RPC, conflicts require explicit reuse and lost create 
   let head: string | null = sha;
   let state = "pending";
   let posts = 0;
+  let now = 0;
+  let claimedAt: number | undefined;
+  let readFailure = false;
+  const cancelled = new Set<string>();
   const operations: string[] = [];
   const repo = makeEnvironmentManagementRepo({
     getCurrentUser: async () => ({data:{user:{id:"user"}}}),
     serviceRoleClient: async () => ({ rpc: async (_,p) => {
       operations.push(p.p_operation);
-      if (p.p_operation === "reserve") return {data:{appEnvironmentId,state,idempotencyKey:"key",remote:{remoteUrl:"https://github.com/example/demo"}}};
-      if (p.p_operation === "claim") { state = "sending"; return {data:{claimed:true}}; }
+      const key = p.p_input.idempotencyKey;
+      if (p.p_operation === "cancel") {
+        assert.equal(p.p_input.state, "pending");
+        cancelled.add(key);
+        return {data:{cancelled:true}};
+      }
+      if (p.p_operation === "reserve") {
+        if (cancelled.has(key) || (claimedAt !== undefined && now - claimedAt < 30_000)) return {error:{code:"PT409"}};
+        return {data:{appEnvironmentId,state,idempotencyKey:key,remote:{remoteUrl:"https://github.com/example/demo"}}};
+      }
+      if (p.p_operation === "claim") { state = "sending"; claimedAt = now; return {data:{claimed:true}}; }
       return {data:{appEnvironmentId, lifecycle:"active",bindingRevision:"1"}};
     }}),
-    forge:{ environmentBranches:async () => ({ head:async () => head, create:async () => {
+    forge:{ environmentBranches:async () => ({ head:async () => { if (readFailure) throw Error("offline"); return head; }, create:async () => {
       posts++; head = sha; throw Error("lost reply");
     }}) },
   });
-  const register = () => repo.manageAppEnvironment({appId,operation:"reserve",input:{...create,createFromSha:sha}});
+  const register = (idempotencyKey = "write") => repo.manageAppEnvironment({appId,operation:"reserve",input:{...create,idempotencyKey,createFromSha:sha}});
   await assert.rejects(register(), {statusCode:404});
   assert.equal(operations.length,0);
   process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
-  await assert.rejects(register(), {statusCode:409});
+  await assert.rejects(register("conflict"), {statusCode:409});
   assert.deepEqual(operations,["reserve","cancel"]);
   head = null;
   await assert.rejects(register(), {statusCode:503});
+  await assert.rejects(register(), {statusCode:409});
+  now += 30_001;
+  readFailure = true;
+  await assert.rejects(register(), {statusCode:503});
+  assert.equal(cancelled.has("write"),false);
+  readFailure = false;
   const reply = await register();
   assert.ok("appEnvironmentId" in reply);
   assert.equal(reply.appEnvironmentId,appEnvironmentId);
   assert.equal(posts,1);
+});
+
+test("first Git read failures release pending work before any write claim", async t => {
+  const { makeEnvironmentManagementRepo } = await import("../../src/lib/app-environments/management.js");
+  const { environmentBranches } = await import("../../src/lib/forge/environment-branches.js");
+  const previous = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = previous;
+  });
+  for (const status of [401,403,503]) {
+    const operations: string[] = [];
+    const repo = makeEnvironmentManagementRepo({
+      getCurrentUser: async () => ({data:{user:{id:"user"}}}),
+      serviceRoleClient: async () => ({rpc: async (_,p) => {
+        operations.push(p.p_operation);
+        if (p.p_operation === "cancel") assert.equal(p.p_input.state,"pending");
+        return {data:{appEnvironmentId,state:"pending",idempotencyKey:create.idempotencyKey,
+          remote:{remoteUrl:"https://github.com/example/demo"}}};
+      }}),
+      forge:{environmentBranches:async app => environmentBranches(app,undefined,{},async () => new Response(null,{status}))},
+    });
+    await assert.rejects(repo.manageAppEnvironment({appId,operation:"reserve",input:create}), {statusCode:503});
+    assert.deepEqual(operations,["reserve","cancel"]);
+  }
 });

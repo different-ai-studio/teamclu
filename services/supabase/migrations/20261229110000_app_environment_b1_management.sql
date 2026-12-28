@@ -7,8 +7,9 @@ create table amux.app_environment_registrations (
   environment_id uuid not null unique default gen_random_uuid(),
   code text not null unique default amux.new_environment_code(),
   remote jsonb not null,
+  pending_until timestamptz not null default clock_timestamp()+interval '60 seconds',
   claimed_at timestamptz,
-  state text not null default 'pending' check(state in ('pending','sending','complete','failed')),
+  state text not null default 'pending' check(state in ('pending','sending','complete','failed','expired')),
   primary key(app_id,request_key)
 );
 alter table amux.app_environment_registrations enable row level security;
@@ -23,7 +24,7 @@ begin
   aid:=case when tg_op='INSERT' then new.app_id else old.app_id end;
   perform from amux.apps where id=aid for no key update nowait;
   if found and exists(select from amux.app_environment_registrations where app_id=aid
-      and state in ('pending','sending')) then
+      and (state='sending' or (state='pending' and pending_until>clock_timestamp()))) then
     raise exception 'lifecycle_conflict' using errcode='55000';
   end if;
   if tg_op='DELETE' then return old; end if;
@@ -108,6 +109,15 @@ begin
       'defaultWorkEnvironmentId',case when a.default_work_environment_id=any(visible) then a.default_work_environment_id end);
   end if;
 
+  -- Keep the unique index inputs bounded before any external write.
+  if octet_length(display_name)>255 or octet_length(req_key)>255 then
+    raise exception 'invalid_request' using errcode='PT400';
+  end if;
+  -- Under the app lock only an unclaimed read may expire. Preserve its
+  -- request fingerprint until a same-input retry obtains a fresh ticket.
+  update amux.app_environment_registrations set state='expired'
+    where app_id=a.id and state='pending' and pending_until<=clock_timestamp();
+
   select jsonb_build_object('remoteUrl',remote_url,'authKind',auth_kind) into remote
     from amux.app_forge_repos where app_id=a.id and btrim(remote_url)<>'' for share;
   if p_operation in ('inspect','patch') then
@@ -142,7 +152,11 @@ begin
   end if;
   select * into r from amux.app_environment_registrations where app_id=a.id and request_key=req_key for update;
   if p_operation='reserve' then
-    if found then
+    if r.state='expired' and r.request=p_input then
+      delete from amux.app_environment_registrations where environment_id=r.environment_id;
+      r:=null;
+    end if;
+    if r.environment_id is not null then
       -- Two bounded 10s forge calls. A retry may reconcile after that
       -- window, but can never obtain a second write claim.
       if r.state='sending' and r.claimed_at>clock_timestamp()-interval '30 seconds' then
@@ -170,14 +184,16 @@ begin
     if r.environment_id<>all(visible) then raise exception 'not_found' using errcode='PT404'; end if;
     return (select amux.environment_record(v) from amux.app_environments v where id=r.environment_id);
   end if;
-  if r.remote<>remote or r.state='failed' then raise exception 'registration_changed' using errcode='PT409'; end if;
+  if r.remote<>remote or r.state in ('failed','expired') then raise exception 'registration_changed' using errcode='PT409'; end if;
   if p_operation='reserve' then
     return jsonb_build_object('appEnvironmentId',r.environment_id,'idempotencyKey',req_key,'remote',remote,'state',r.state);
   elsif p_operation='claim' and r.state='pending' and r.request ? 'createFromSha' then
     update amux.app_environment_registrations set state='sending',claimed_at=clock_timestamp() where environment_id=r.environment_id;
     return '{"claimed":true}';
   elsif p_operation='cancel' and r.state=p_input->>'state' then
-    update amux.app_environment_registrations set state='failed' where environment_id=r.environment_id;
+    update amux.app_environment_registrations
+      set state=case when state='pending' and p_input->>'retryable'='true' then 'expired' else 'failed' end
+      where environment_id=r.environment_id;
     return '{"cancelled":true}';
   elsif p_operation='finish' and (not (r.request ? 'createFromSha') or r.state='sending') then
     -- A1 remember_additional_environment flips the sticky flag on insert.

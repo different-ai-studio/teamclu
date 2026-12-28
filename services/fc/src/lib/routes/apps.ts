@@ -550,6 +550,8 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
           || keys.some(k => !allowed.includes(k) || typeof input[k] !== "string"
             || !input[k].trim() || input[k] !== input[k].trim() || input[k].includes("\0"))
           || (operation === "reserve" && (!input.name || !input.branch || !input.idempotencyKey))
+          || (input.name && Buffer.byteLength(input.name, "utf8") > 255)
+          || (input.idempotencyKey && Buffer.byteLength(input.idempotencyKey, "utf8") > 255)
           || (input.branch && !validEnvironmentBranch(input.branch))
           || (input.createFromSha && !/^[a-f0-9]{40}$/.test(input.createFromSha))) {
         throw new ApiError(400, "validation_failed", "Invalid environment request");

@@ -13321,9 +13321,9 @@ paths:
               additionalProperties: false
               required: [name, branch, idempotencyKey]
               properties:
-                name: { type: string, minLength: 1 }
+                name: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
                 branch: { type: string, minLength: 1 }
-                idempotencyKey: { type: string, minLength: 1 }
+                idempotencyKey: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
                 createFromSha: { type: string, pattern: '^[a-f0-9]{40}$' }
       responses:
         "200":
@@ -13354,7 +13354,7 @@ paths:
               additionalProperties: false
               minProperties: 1
               properties:
-                name: { type: string, minLength: 1 }
+                name: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
                 branch: { type: string, minLength: 1 }
       responses:
         "200":
