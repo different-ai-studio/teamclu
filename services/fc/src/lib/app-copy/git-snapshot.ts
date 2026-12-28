@@ -150,6 +150,10 @@ export function transferPinnedGit(
     await git(cwd, ["check-ref-format", `refs/heads/${branch}`], undefined, signal);
     const ref = `refs/heads/${branch}`;
     const targetCommitSha = String(await git(cwd, ["commit-tree", treeId, "-m", COMMIT_MESSAGE], undefined, signal)).trim();
+    // Copying an unchanged snapshot recreates the very same parentless commit.
+    // The depth-one fetch marked it shallow even though its history is complete.
+    // Drop that marker only in this temporary bare repo so push sends a full root.
+    if (targetCommitSha === sha) await rm(join(cwd, "shallow"), { force: true });
     const verifyRefs = async () => {
       const refs = String(await git(cwd, ["ls-remote", "--refs", "--", destination.url], destination, signal)).trim();
       if (!refs) return false;
