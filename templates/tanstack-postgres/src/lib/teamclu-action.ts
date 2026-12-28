@@ -125,6 +125,8 @@ export function outcomeForError(err: unknown): ActionOutcome {
       return { kind: 'unavailable', code, message: 'AI 功能暂不可用：这个应用还没有开启 agent。' }
     case 'daily_cap':
       return { kind: 'unavailable', code, message: '今天的 AI 处理次数已用完，明天再试。' }
+    case 'app_environment_unavailable':
+      return { kind: 'unavailable', code, message: '当前环境的 AI 功能暂不可用，请联系应用管理员。' }
     case 'login_unavailable':
       return { kind: 'unavailable', code, message: '这个应用暂时无法登录，请告诉应用管理员。' }
     case 'rate_limited':
