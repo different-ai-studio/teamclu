@@ -1,3 +1,10 @@
+import { callerCredentialKind } from '../../src/lib/app-api/caller-credentials.js';
+import { buildScopedDeployment } from '../../src/lib/app-api/deploy-receipt.js';
+import { sealV2 } from '../../src/lib/provisioning/environment-secrets.js';
+import { setAppPlatformForTests, type AppPlatformResolution } from '../../src/lib/app-platform/index.js';
+import { startScopedEvidencePeer } from '../../src/lib/app-api/scoped-evidence-peer.js';
+import { createScopedFcReadback, type ServingBinding } from '../../src/lib/app-api/scoped-fc-readback.js';
+
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -212,4 +219,292 @@ test('controller cannot acknowledge unknown or mismatched per-replica observatio
   set('');
   assert.equal(await controller.reconcileWithdrawal(operationId, gateway), 1);
   assert.equal(confirmations, 1);
+});
+
+async function realPeer(t: TestContext) {
+  const { attempt, env, deps, callerLive, targetLive } = scopedObserverFixture();
+  const gateway = attempt.gatewayEnvironmentId;
+  const key = randomBytes(32);
+  const shutdown = new AbortController();
+  const token = key.toString('base64url');
+  const scope = {
+    appId: callerLive.appId,
+    appEnvironmentId: callerLive.appEnvironmentId,
+    gatewayEnvironmentId: gateway,
+  };
+  const receipt = {
+    functionId: 'func-1',
+    deployMarker: 'a'.repeat(32),
+    artifactKind: 'fc-zip-checksum' as const,
+    artifactIdentity: '457',
+  };
+  const binding = (live: typeof callerLive | typeof targetLive): ServingBinding => ({
+    state: 'serving',
+    initial: live === callerLive,
+    teamId: live.teamId,
+    appId: live.appId,
+    appEnvironmentId: live.appEnvironmentId,
+    deploymentId: live.deploymentId,
+    snapshotRevision: live.snapshotRevision,
+    artifact: live.artifact,
+    target: {
+      appId: live.appId,
+      ...(live === targetLive && { originEnvironmentId: live.appEnvironmentId }),
+      slug: 'demo',
+      fcFunctionName: 'tc-' + live.appId,
+    },
+    upstreamOrigin: live === targetLive ? attempt.upstreamOrigin : 'https://caller.cn-hangzhou-vpc.fcapp.run',
+    receipt,
+    profile: null,
+    region: 'cn-hangzhou',
+    callers:
+      live === callerLive
+        ? [{ binding: attempt.caller, secret: attempt.callerSecret, targets: [attempt.gatewayHost] }]
+        : [],
+    providers: live === targetLive ? [{ binding: attempt.target, key: attempt.targetPublicKey }] : [],
+  });
+  const caller = binding(callerLive),
+    target = binding(targetLive);
+  const fc = { codeChecksum: '457', functionId: 'func-1', state: 'Active', lastUpdateStatus: 'Successful' };
+  let protectedTrigger = true;
+  setAppPlatformForTests(
+    () =>
+      ({
+        platform: {
+          region: 'cn-hangzhou',
+          compute: {
+            ops: () => ({
+              async readPrivateOriginSecurity() {
+                return {
+                  status: protectedTrigger ? 'protected' : 'drift',
+                  internetUrlDisabled: true,
+                  httpsOnly: true,
+                  driftFields: [],
+                };
+              },
+            }),
+            async getFunction(functionName: string) {
+              const live = functionName === caller.target.fcFunctionName ? callerLive : targetLive;
+              return {
+                ...fc,
+                functionName,
+                environmentVariables: {
+                  ...live.variables,
+                  TEAMCLU_DEPLOY_MARKER: 'a'.repeat(32),
+                  UNRELATED: 'redact-me',
+                },
+              };
+            },
+          },
+        },
+      }) as unknown as AppPlatformResolution,
+  );
+  t.after(() => setAppPlatformForTests(null));
+  const readDeployment = createScopedFcReadback(
+    async (s) => (s.appId === callerLive.appId ? caller : target),
+    env,
+    () => ({ routeDomain: 'origin.test', activeKey: { version: 'a', masterKey: key } }),
+  );
+  const seen = new Set<string>();
+  const signals: import('../../src/lib/app-api/scoped-evidence-peer.js').EvidenceSources = {
+    readDeployment,
+    observeProvider: deps.observeProvider,
+    isolatedProxy: deps.isolatedProxy,
+    async claimNonce(nonce: string) {
+      if (seen.has(nonce)) return false;
+      seen.add(nonce);
+      return true;
+    },
+    async allowsHost(host: string) {
+      return host === attempt.gatewayHost;
+    },
+    async members() {
+      return { revision: '3', proxyIds: ['replica'] };
+    },
+  };
+  const stop = await startScopedEvidencePeer(gateway, token, signals);
+  t.after(() => {
+    shutdown.abort();
+    stop();
+  });
+  const client = createScopedEvidence(gateway, token, shutdown.signal);
+  async function send(operation: string, input: unknown, nonce = randomUUID(), secret = key) {
+    const path = '/v1/scoped/' + operation;
+    const raw = JSON.stringify({ nonce, gatewayEnvironmentId: gateway, input });
+    const mac = createHmac('sha256', secret)
+      .update(['request', 'POST', path, nonce, raw].join('\n'))
+      .digest('base64url');
+    const res = await fetch('http://127.0.0.1:9791' + path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-teamclu-evidence-mac': mac },
+      body: raw,
+    });
+    const body = await res.text();
+    if (!res.ok) assert.equal(body, '');
+    return res.status;
+  }
+  return {
+    attempt,
+    scope,
+    client,
+    caller,
+    env,
+    fc,
+    callerLive,
+    send,
+    signals,
+    observer: createScopedObserver(client.scoped, env),
+    drift() {
+      protectedTrigger = false;
+    },
+  };
+}
+
+test('peer authenticates both directions and checks protected GetFunction against independent serving data', async (t) => {
+  const { observer, attempt, scope, client, caller, fc, callerLive, drift } = await realPeer(t);
+  assert.equal(await observer.observe(attempt), true);
+  assert.equal(await observer.probe(attempt), true);
+  const result = await client.scoped.readDeployment(scope);
+  assert.deepEqual(result.variables, callerLive.variables);
+  assert.equal(JSON.stringify(result).includes('redact-me'), false);
+  for (const [object, patch] of [
+    [fc, { codeChecksum: '458' }],
+    [fc, { functionId: 'wrong' }],
+    [fc, { state: 'Inactive' }],
+    [caller, { initial: false }],
+    [caller, { snapshotRevision: 'a'.repeat(64) }],
+    [caller, { deploymentId: randomUUID() }],
+    [caller, { state: 'staged' }],
+    [caller, { appEnvironmentId: randomUUID() }],
+    [caller, { artifact: ['8', 'sha256:' + '1'.repeat(64), null, null] }],
+    [callerLive.variables, { TEAMCLU_INTERNAL_API_GATEWAYS: '{}' }],
+    [caller.receipt, { deployMarker: 'c'.repeat(32) }],
+  ] as const) {
+    const saved = { ...object };
+    Object.assign(object, patch);
+    await assert.rejects(client.scoped.readDeployment(scope));
+    Object.assign(object, saved);
+  }
+  drift();
+  await assert.rejects(client.scoped.readDeployment(scope));
+});
+
+test('peer rejects replays, receipt injection, oversized payloads and unauthorized destinations', async (t) => {
+  const { send, scope, client, attempt, signals } = await realPeer(t);
+  const nonce = randomUUID();
+  assert.equal(await send('deployment', scope, nonce, randomBytes(32)), 403);
+  assert.equal(await send('deployment', scope, nonce), 200);
+  assert.equal(await send('deployment', scope, nonce), 403);
+  assert.equal(await send('deployment', { ...scope, receipt: {} }), 403);
+  assert.equal(await send('deployment', { ...scope, gatewayEnvironmentId: randomUUID() }), 403);
+  assert.equal(await send('deployment', { ...scope, extra: 'x'.repeat(17000) }), 403);
+  assert.equal(await send('invoke', scope), 403);
+  signals.allowsHost = async () => false;
+  assert.equal(await createScopedObserver(client.scoped).probe(attempt), false);
+  const gateway = scope.gatewayEnvironmentId;
+  assert.deepEqual(await client.probes.members(gateway, AbortSignal.timeout(2000)), {
+    revision: '3',
+    proxyIds: ['replica'],
+  });
+  signals.members = async () => {
+    throw Error('private diagnostics');
+  };
+  assert.equal(await send('members', { gatewayEnvironmentId: gateway }), 403);
+});
+
+test('peer accepts only independently matched withdrawals on an inventoried replica', async (t) => {
+  const { signals, attempt, client } = await realPeer(t);
+  const challenge = {
+    ...attempt.caller,
+    operationId: randomUUID(),
+    requestId: randomUUID(),
+    generation: '1',
+    bindingRevision: '1',
+    version: 1,
+    gatewayGeneration: '2',
+    snapshotHash: 'b'.repeat(64),
+    jobId: null,
+    keyId: null,
+    thumbprint: null,
+    kind: 'identity' as const,
+    suspendedAt: new Date().toISOString(),
+    removalRequestedAt: null,
+    removedAt: null,
+  };
+  const inspect = (proxyId = 'replica', generation = '1') =>
+    client.probes.inspect(
+      { proxyId, nonce: randomUUID(), challenge: { ...challenge, generation } },
+      AbortSignal.timeout(2000),
+    );
+  await assert.rejects(inspect());
+  signals.withdrawalRpc = async () => [challenge];
+  signals.inspect = async (input) => ({
+    ...input,
+    references: 0,
+    newRequestsDenied: true,
+    canSign: false,
+    mounted: false,
+    cacheDrained: true,
+  });
+  assert.equal((await inspect()).references, 0);
+  await assert.rejects(inspect('other'));
+  await assert.rejects(inspect('replica', '2'));
+});
+
+test('peer aborts stalled sources and caps concurrent reads', async (t) => {
+  const { signals, scope, client } = await realPeer(t);
+  const gateway = scope.gatewayEnvironmentId;
+  let entered = 0;
+  let ready!: () => void;
+  const full = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  signals.members = async (_, signal) => {
+    if (++entered === 8) ready();
+    await once(signal, 'abort');
+    throw Error('aborted');
+  };
+  const pending = Array.from({ length: 8 }, () =>
+    assert.rejects(client.probes.members(gateway, AbortSignal.timeout(4000))),
+  );
+  await full;
+  await assert.rejects(client.scoped.readDeployment(scope));
+  await Promise.all(pending);
+  assert.equal(entered, 8);
+});
+
+test('peer verifies both gateway credentials but releases only the requested gateway', async (t) => {
+  const { attempt, client, scope, callerLive, caller, env } = await realPeer(t);
+  const { appId, appEnvironmentId } = scope;
+  const gatewayEnvironmentId = randomUUID(),
+    secretId = randomUUID();
+  const kind = callerCredentialKind(gatewayEnvironmentId, appId);
+  const password = randomBytes(32).toString('base64url');
+  const expected = structuredClone(callerLive.variables);
+  caller.callers.push({
+    binding: { ...attempt.caller, gatewayEnvironmentId, secretId, reservationId: randomUUID() },
+    secret: {
+      ...attempt.callerSecret,
+      id: secretId,
+      kind,
+      ciphertext: sealV2({ appId, appEnvironmentId, kind }, secretId, password, env),
+    },
+    targets: ['e-' + 'a'.repeat(32) + '.gateway.test'],
+  });
+  await assert.rejects(client.scoped.readDeployment(scope));
+  callerLive.variables = buildScopedDeployment(
+    {
+      appId,
+      appEnvironmentId,
+      teamId: caller.teamId,
+      attemptId: caller.deploymentId,
+      revision: caller.artifact[1]!,
+    },
+    caller.callers,
+    [],
+    env,
+  );
+  const response = await client.scoped.readDeployment(scope);
+  assert.deepEqual(response.variables, expected);
+  assert.equal(JSON.stringify(response).includes(password), false);
 });

@@ -28,7 +28,8 @@ export function scopedObserverFixture() {
   const targetPublicKey = { keyId, reservationId, thumbprint,
     publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString() };
   const callerDeploymentId = randomUUID(), targetDeploymentId = randomUUID();
-  const callerRevision = 'a'.repeat(64), targetRevision = 'b'.repeat(64);
+  const callerRevision = JSON.stringify([1, appId, appEnvironmentId, '1', '8', callerDeploymentId]);
+  const targetRevision = JSON.stringify([1, target.appId, target.appEnvironmentId, '1', '7', targetDeploymentId]);
   const callerDigest = 'sha256:' + 'c'.repeat(64), targetDigest = 'sha256:' + 'd'.repeat(64);
   const attempt: ScopedAttempt = {
     teamId, gatewayEnvironmentId, gatewayHost, upstreamOrigin, edgeId: randomUUID(), requestId: randomUUID(),
