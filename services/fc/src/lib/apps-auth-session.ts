@@ -32,6 +32,7 @@ import { ApiError } from "./http-utils.js";
 
 const ISSUER = "teamclu-fc";
 
+const AUD_CRON = "teamclu-apps-cron-entry";
 const AUD_SSO = "teamclu-apps-sso";
 const AUD_APP = "teamclu-apps-session";
 const AUD_CODE = "teamclu-apps-code";
@@ -191,6 +192,19 @@ async function mint(
     .setExpirationTime(exp)
     .sign(signingKey());
   return { token, expiresAt: exp };
+}
+
+// A dispatch ticket cannot establish a user session. The gateway still
+// has to atomically consume the platform claim against the live deployment.
+export function mintCronTicket(claimId: string, appId: string, environmentId: string, digest: string) {
+  return mint(AUD_CRON, { jti: claimId, aid: appId, environmentId, digest }, 30);
+}
+
+export async function verifyCronTicket(token: string, appId: string, environmentId: string) {
+  const p = await verify(token, AUD_CRON);
+  if (!p || p.aid !== appId || p.environmentId !== environmentId ||
+      typeof p.jti !== "string" || typeof p.digest !== "string") return null;
+  return { claimId: p.jti, digest: p.digest };
 }
 
 export function mintSsoSession(

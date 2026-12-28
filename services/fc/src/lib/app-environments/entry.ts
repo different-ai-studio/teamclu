@@ -5,6 +5,7 @@ import { environmentCode } from "./create.js";
 import { environmentUnavailable } from "./resolve.js";
 
 export type EntryBinding = {
+  consumeCron?: (claim: string, job: string) => Promise<boolean>;
   sessionVersion?: string;
   sessionActive?: (sessionId: string, logout?: boolean) => Promise<boolean>;
   authorizeEntry?: (userId: string) => Promise<boolean>;
@@ -97,6 +98,14 @@ export async function servingEntry(db: any, row: any, requestedId?: string) {
       if (error) environmentUnavailable();
       return data === true;
     },
+    ...(restricted && snapshot.auth_mode === "none" && {
+      async consumeCron(claim: string, job: string) {
+        const { data, error } = await db.rpc("consume_environment_cron", {
+          p_claim: claim, p_app: row.id, p_environment: environmentId, p_job: job,
+        });
+        return !error && data === true;
+      },
+    }),
     ...(restricted && { async authorizeEntry(userId: string) {
       const current = await runtimeEntry(db, row.id, environmentId, userId);
       return current?.session_version === snapshot.session_version;
