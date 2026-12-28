@@ -140,14 +140,23 @@ test("Cron uses only the claimed path, environment signing key and serving host"
     const job={id,environment_id:id,app_id:appId,method:"GET",path:"/same",timeout_ms:2000};
     db.rpc=async(name:string,args:any)=>{
       assert.equal(args.p_environment,id);
-      if(name==="consume_environment_cron")return {data:true};
+      if(name==="issue_cron_entry"){
+        assert.notEqual(id,ids[0]);
+        assert.match(args.p_digest,/^[a-f0-9]{64}$/);
+        return {data:true};
+      }
+      if(name==="consume_environment_cron"){
+        assert.equal(id,ids[0]);
+        return {data:true};
+      }
       assert.equal(name,"claim_environment_cron");
-      return {data:{claimId:id,job,entry:{id:appId,app_environment_id:id,multi:true,code,function_naming_mode:"environment_code"}}};
+      return {data:{claimId:id,job,entry:{id:appId,initial_environment_id:ids[0],auth_mode:"none",app_environment_id:id,multi:true,code,function_naming_mode:"environment_code"}}};
     };
     let verified=false;
     const outcome=await executeAppCronJob(db,{...job,path:"/wrong"} as any,{doFetch:async(url,init)=>{
       assert.equal(url,"https://"+code+".apps.test/same");
       const check=(key:string)=>verifyCronSignature({key,headers:new Headers(init?.headers),method:"GET",path:"/same",body:null});
+      assert.equal(new Headers(init?.headers).has("x-teamclu-cron-entry"),id!==ids[0]);
       assert.equal(check(id).ok,true);
       assert.equal(check(ids.find(x=>x!==id)!).ok,false);
       verified=true;

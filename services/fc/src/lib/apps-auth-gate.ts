@@ -1,3 +1,4 @@
+import { CRON_ENTRY_HEADER } from "./app-environments/cron-entry.js";
 import {
   APP_AUTH_CALLBACK_PATH,
   APP_AUTH_LOGOUT_PATH,
@@ -304,6 +305,11 @@ export async function applyAuthGate(
   const origin = currentOrigin(app, env, host);
   if (!origin) return answered(misconfigured("未配置应用域名"));
   if (!loginDomain(env)) return answered(misconfigured("未配置登录域名"));
+
+  if (app.authorizeEntry && req.headers.has(CRON_ENTRY_HEADER)) {
+    if (app.multi && app.redeemCron && await app.redeemCron(req, origin)) return PROCEED_ANONYMOUS;
+    return answered(environmentDenied());
+  }
 
   // One match, all answers: whether this path is walled, and which
   // audience / roles its own rule asks for. A public path still resolves

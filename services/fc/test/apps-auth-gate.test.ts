@@ -1141,3 +1141,21 @@ for (const origin of [ORIGIN, "https://a-k7m2q9vx4n8p.apps.example.com", "https:
     });
   });
 }
+
+test("only a redeemed scheduler request may cross the secondary membership wall", async () => {
+  await withEnv({}, async () => {
+    let calls = 0;
+    const target = app({
+      multi: true, environmentId: TEAM_ID, initialEnvironmentId: APP_ID,
+      authorizeEntry: async () => false,
+      redeemCron: async () => ++calls === 1,
+    });
+    const dispatch = () => req("/scheduled", { "x-teamclu-cron-entry": "opaque" });
+    assert.equal((await applyAuthGate(req("/scheduled"), target, deps())).response?.status, 302);
+    const ok = await applyAuthGate(dispatch(), target, deps());
+    assert.equal(ok.response, null);
+    assert.equal(ok.identity, null);
+    assert.equal((await applyAuthGate(dispatch(), target, deps())).response?.status, 403);
+    assert.equal(calls, 2);
+  });
+});

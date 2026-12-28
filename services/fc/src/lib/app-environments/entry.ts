@@ -1,3 +1,4 @@
+import { redeemCronEntry } from "./cron-entry.js";
 import { runtimeEntry } from "./runtime-auth.js";
 import { appOrigins } from "../apps-public-host.js";
 import type { LookupVanityApp } from "../apps-vanity.js";
@@ -5,6 +6,7 @@ import { environmentCode } from "./create.js";
 import { environmentUnavailable } from "./resolve.js";
 
 export type EntryBinding = {
+  redeemCron?: (req: Request, origin: string) => Promise<boolean>;
   sessionVersion?: string;
   sessionActive?: (sessionId: string, logout?: boolean) => Promise<boolean>;
   authorizeEntry?: (userId: string) => Promise<boolean>;
@@ -97,6 +99,9 @@ export async function servingEntry(db: any, row: any, requestedId?: string) {
       if (error) environmentUnavailable();
       return data === true;
     },
+    ...(restricted && snapshot.auth_mode === "none" && {
+      redeemCron: (req: Request, origin: string) => redeemCronEntry(db, row.id, environmentId, req, origin),
+    }),
     ...(restricted && { async authorizeEntry(userId: string) {
       const current = await runtimeEntry(db, row.id, environmentId, userId);
       return current?.session_version === snapshot.session_version;

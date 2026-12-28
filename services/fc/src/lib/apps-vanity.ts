@@ -1,3 +1,4 @@
+import { CRON_ENTRY_HEADER } from "./app-environments/cron-entry.js";
 import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
 import { APP_COOKIE, isWecomPlaceholderEmail } from "./apps-auth-session.js";
 import { readFunctionNamingMode, type FunctionNamingMode } from "./apps-function-identity.js";
@@ -476,6 +477,7 @@ export async function proxyToApp(
 
   const headers = strip(request.headers);
   headers.delete("host");
+  headers.delete(CRON_ENTRY_HEADER);
   if (registryApp) for (const name of internalHeaders) headers.delete(name);
   headers.delete("x-teamclu-origin-authorization");
   // Reserve this for FC's fixed signed-version mapping, including legacy apps.

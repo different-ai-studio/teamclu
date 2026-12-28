@@ -1,3 +1,4 @@
+import { CRON_ENTRY_HEADER, prepareCronEntry } from "./app-environments/cron-entry.js";
 import { entryBinding, readEntryRows } from "./app-environments/entry.js";
 import { computeNextRun } from "./app-cron-schedule.js";
 import { appCurrentPublicUrl } from "./apps-public-host.js";
@@ -98,6 +99,7 @@ export interface AppCronDeps {
  * would let a job address a different app on the same gateway.
  */
 const FORBIDDEN_HEADERS = new Set([
+  CRON_ENTRY_HEADER,
   "host",
   "connection",
   "content-length",
@@ -327,32 +329,29 @@ async function executeJob(
   let signingKey: string | null;
   try {
     signingKey = await loadAppCronSigningKey(db, job.app_id, ctx.env, entryEnvironmentId, !!claim);
-    if (claim) {
-      const { data, error } = await db.rpc("consume_environment_cron", {
-        p_claim: claim.claimId, p_app: job.app_id, p_environment: job.environment_id, p_job: job.id,
-      });
-      if (error || data !== true || !signingKey) throw new Error("Invalid claim");
+    if (claim && !signingKey) throw new Error("Missing signing key");
+    if (signingKey) {
+      // Sign the URL-encoded path and query before binding the dispatch to it.
+      for (const name of CRON_SIGNED_HEADER_NAMES) delete headers[name];
+      const sent = new URL(url);
+      Object.assign(headers, signedCronHeaders({
+        key: signingKey, jobId: job.id, timestamp: Math.floor(Date.now() / 1000),
+        nonce: newCronNonce(), method, path: sent.pathname + sent.search, body,
+      }));
+      if (claim) {
+        // Never override a site's explicitly configured login policy.
+        const scoped = claim.entry.initial_environment_id && claim.entry.initial_environment_id !== job.environment_id
+          && claim.entry.auth_mode === "none";
+        const { data, error } = await db.rpc(scoped ? "issue_cron_entry" : "consume_environment_cron", {
+          p_claim: claim.claimId, p_app: job.app_id, p_environment: job.environment_id, p_job: job.id,
+          ...(scoped && { p_digest: prepareCronEntry(claim.claimId, sent, method, headers, body) }),
+        });
+        if (error || data !== true) throw new Error("Invalid claim");
+      }
     }
   } catch {
     return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null,
       error: "无法验证定时任务签名密钥，未发送请求。" });
-  }
-  if (signingKey) {
-    // The job's own headers cannot pose as the platform's: drop any of the
-    // signed names before adding the real ones.
-    for (const name of CRON_SIGNED_HEADER_NAMES) delete headers[name];
-    // Signed over the path as the app will see it — after URL parsing has
-    // percent-encoded anything that needed it — not as the job row spells it.
-    const sent = new URL(url);
-    Object.assign(headers, signedCronHeaders({
-      key: signingKey,
-      jobId: job.id,
-      timestamp: Math.floor(Date.now() / 1000),
-      nonce: newCronNonce(),
-      method,
-      path: sent.pathname + sent.search,
-      body,
-    }));
   }
   const controller = new AbortController();
   // Bounded by whatever is LEFT of the tick, not just by the job's own setting.
