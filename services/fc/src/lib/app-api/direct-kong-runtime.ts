@@ -1,3 +1,4 @@
+import { createScopedObserver, type ScopedObserverDependencies } from './scoped-observer.js';
 import { createProviderReadiness } from './provider-readiness.js';
 import { loadRegistry, refreshTargets, type RegistryTarget } from './kong-registry.js';
 import type { ServiceRpc } from './runtime-types.js';
@@ -8,7 +9,7 @@ import { infraEnv } from '../app-platform/infra.js';
 import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig } from '../apps-origin-auth.js';
 import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
 import { makeKongControllerRpc, readDirectKongDeployment } from '../supabase-repo/app-api-kong-controller.js';
-import { createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
+import { createDirectKongReader, createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
 import { createDirectController } from './direct-kong-controller.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
 import { readKongInventory } from './kong-snapshot.js';
@@ -173,7 +174,7 @@ export function createKongShutdown(
   };
 }
 
-export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
+export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, scoped?: ScopedObserverDependencies) {
   if ((env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false') throw Error('Invalid direct Kong configuration');
   if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const management = readStageOneManagementConfig(env);
@@ -187,6 +188,9 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   const inventory = dynamic ? null : readKongInventory(env, environmentId);
   if (inventory && (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== legacyEndpoint)) {
     throw Error('Invalid direct Kong inventory configuration');
+  }
+  if (env.APP_API_SCOPED_KONG_ENABLED==='true' && (!scoped || !management.defaultAccess)) {
+    throw Error('Scoped observer required');
   }
   const transport = { origin: DEV_KONG_ADMIN_ORIGIN };
   const drain = createKongDrain();
@@ -211,7 +215,7 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   const rpc: ServiceRpc = async (name, args) => {
       // Preserve completion of an admitted write or an already prepared ACK.
       if (name !== 'app_api_stage_one_publisher_end' &&
-          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish') {
+          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish' && name !== 'app_api_finish_scoped_projection') {
         drain.assertRunning();
       }
       return makeKongControllerRpc()(name, args);
@@ -246,6 +250,8 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   }
   const controller = createDirectController(env, {
     rpc,
+    reader: () => createDirectKongReader(environmentId,transport),
+    scoped: scoped && createScopedObserver(scoped,env),
     admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
     checkKeys: dynamic ? refreshRegistry : refresh,
   })!;

@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {scopedObserverFixture} from './scoped-observer-fixture.js';
+import {createScopedObserver} from '../../src/lib/app-api/scoped-observer.js';
+import {createDirectController} from '../../src/lib/app-api/direct-kong-controller.js';
+import type {KongPublicationAdmin} from '../../src/lib/app-api/kong-publication.js';
+
+function setup(mode:'ok'|'missing'|'probe'|'drift'|'lost'|'stale'|'disabled'|'revoked'|'uncertain'|'broken'|'paused'|'switch') {
+  const {attempt,env,deps}=scopedObserverFixture();
+  const environmentId=attempt.gatewayEnvironmentId;
+  const config={...env, APP_API_DIRECT_KONG_ENABLED:'true',APP_API_STAGE_ONE_ENABLED:'true',
+    APP_API_GATEWAY_ENVIRONMENT_ID:environmentId, APP_API_SCOPED_KONG_ENABLED:mode==='paused'?undefined:String(mode!=='disabled'&&mode!=='switch')};
+  const calls:string[]=[], confirmations:unknown[]=[];
+  const sides=new Set(),routes=new Set<string>();
+  const observer=createScopedObserver(deps,config);
+  const admin:KongPublicationAdmin={environmentId,
+    async listManaged(kind){return kind==='routes'?[...routes]:[];},
+    async putService(){calls.push('service');}, async replaceServicePlugins(){},
+    async putConsumer(c){assert.equal(c.username,attempt.caller.reservationId);},
+    async replaceCallerCredential(){},async replaceCallerGroups(){},
+    async putRoute(r){routes.add(r.name);calls.push('open');},
+    async withdrawRoute(n){routes.delete(n);calls.push('withdraw');},
+    async readService(){return true;}, async readCaller(){return true;},
+    async readRoute(r){return routes.has(r.name);},
+    async verifyInventory(_s,_c,opened){if(opened&&mode==='drift')throw Error('drift');},
+  };
+  if(mode==='missing'||mode==='broken') routes.add('tc-app-api-'+'b'.repeat(24));
+  if(mode==='revoked'||mode==='paused') routes.add('tc-app-api-v2-'+'a'.repeat(32));
+  const controller=createDirectController(config,{
+    reader:()=>({...admin,async listManaged(){calls.push('reread');return [];}}),
+    admin:hooks=>mode==='uncertain'?{...admin,async putRoute(){
+      await hooks.beforeMutation();throw Error('response lost');
+    }}:admin,checkKeys:async()=>{},
+    scoped:mode==='paused'?undefined:{async observe(a){return mode!=='missing'&&observer.observe(a);},
+      async probe(a){calls.push('probe');return mode!=='probe'&&observer.probe(a);}},
+    async rpc(name,args){
+      calls.push(name);
+      if(name.endsWith('_direct_claim'))return [{id:randomUUID(),generation:5,environment_id:environmentId,
+        publisher_snapshot_hash:mode==='switch'?'a'.repeat(64):null,scoped_required:true,state:'running',lease_token:randomUUID()}];
+      if(name.endsWith('_snapshot'))return {routes:[],callers:[]};
+      if(name==='app_api_registry')return [];
+      if(name==='app_api_scoped_manifest'&&mode==='broken')throw Error('unavailable');
+      if(name==='app_api_scoped_manifest')return mode==='revoked'||mode==='paused'?[]:[{...attempt,deploymentsReady:sides.size===2}];
+      if(name==='app_api_observe_scoped_deployment'){sides.add(args.p_side);return true;}
+      if(name==='app_api_finish_scoped_projection'){
+        confirmations.push(args);
+        if(mode==='lost'&&confirmations.length===1)throw Error('response lost');
+        return mode!=='stale';
+      }
+      return true;
+    },
+  })!;
+  return {controller,confirmations,calls,routes,sides};
+}
+test('first mixed publication verifies proxy before atomic ACK and retries lost responses verbatim',async()=>{
+  for(const mode of ['ok','lost'] as const){
+    const {controller,calls,routes,confirmations,sides}=setup(mode);
+    await controller.runOnce();
+    assert.equal(sides.size,2);
+    assert.equal(routes.size,1);
+    assert.ok(calls.indexOf('open')<calls.indexOf('probe'));
+    assert.ok(calls.indexOf('probe')<calls.indexOf('app_api_finish_scoped_projection'));
+    assert.ok(!calls.includes('app_api_stage_one_publisher_direct_finish'));
+    assert.equal(confirmations.length,mode==='lost'?2:1);
+    assert.deepEqual(confirmations[0],confirmations.at(-1));
+    assert.doesNotMatch(JSON.stringify(confirmations),/password|ciphertext|publicKeyPem/);
+  }
+});
+test('failed proof or readback does not ACK, stale ACK cannot fall back to legacy finish',async()=>{
+  for(const mode of ['missing','probe','drift','stale','broken'] as const){
+    const {controller,routes,confirmations,calls}=setup(mode);
+    await assert.rejects(controller.runOnce());
+    if(mode!=='stale'){assert.equal(routes.size,0); assert.equal(confirmations.length,0);}
+    assert.ok(!calls.includes('app_api_stage_one_publisher_direct_finish'));
+  }
+});
+test('disabled admission never opens a scoped route, revoked intent is withdrawn',async()=>{
+  const off=setup('disabled');
+  await off.controller.runOnce();
+  assert.equal(off.routes.size,0);
+  assert.equal(off.sides.size,0);
+  const revoked=setup('revoked');
+  await revoked.controller.runOnce();
+  assert.equal(revoked.routes.size,0);
+  assert.equal(revoked.confirmations.length,1);
+});
+
+test('uncertain mutation uses only a separate reader and retains the SQL marker',async()=>{
+  const {controller,calls}=setup('uncertain');
+  await assert.rejects(controller.runOnce());
+  assert.ok(calls.includes('reread'));
+  assert.ok(!calls.includes('app_api_stage_one_publisher_end'));
+  assert.ok(!calls.includes('app_api_stage_one_publisher_finish'));
+  assert.ok(!calls.includes('app_api_finish_scoped_projection'));
+});
+
+test('SQL marks mixed jobs for withdrawal even after removing the observer and flag',async()=>{
+  const paused=setup('paused');
+  await paused.controller.runOnce();
+  assert.ok(paused.calls.includes('withdraw'));
+  assert.equal(paused.routes.size,0);
+  assert.equal(paused.sides.size,0);
+});
+
+test('prepared mixed generation is superseded if paused retry would change the digest',async()=>{
+  const retry=setup('switch');
+  await retry.controller.runOnce();
+  assert.ok(retry.calls.includes('app_api_requeue_scoped_projection'));
+  assert.ok(!retry.calls.includes('app_api_stage_one_publisher_prepare'));
+  assert.ok(!retry.calls.includes('app_api_stage_one_publisher_direct_finish'));
+  assert.equal(retry.routes.size,0);
+});

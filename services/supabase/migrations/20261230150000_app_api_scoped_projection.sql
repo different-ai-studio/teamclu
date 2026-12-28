@@ -29,6 +29,42 @@ begin
     values(gateway,team,app,g,'JOB_QUEUED');
 end $$;
 
+-- A legacy change may supersede a queued scoped withdrawal. Carry the
+-- requirement on every subsequent job, including after the last revocation.
+alter table amux.app_api_jobs add column scoped_required boolean not null default false;
+create index app_api_scoped_history on amux.app_api_environment_edges(gateway_environment_id)
+  where scoped_projection;
+create function amux.app_api_mark_scoped_job() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  new.scoped_required:=exists(select from amux.app_api_environment_edges
+    where gateway_environment_id=new.environment_id and scoped_projection);
+  return new;
+end $$;
+create trigger scoped_job_inventory before insert on amux.app_api_jobs
+  for each row execute function amux.app_api_mark_scoped_job();
+revoke all on function amux.app_api_mark_scoped_job() from public,anon,authenticated,service_role;
+
+-- Never change an already prepared digest. A new admission mode after a
+-- failed publication needs a new generation, under the current writer fence.
+create function amux.app_api_requeue_scoped_projection(p_gateway uuid,p_generation bigint,
+  p_job uuid,p_lease uuid,p_hash text) returns boolean language plpgsql security definer set search_path=pg_catalog as $$
+declare j amux.app_api_jobs;
+begin
+  perform from amux.app_api_environments where id=p_gateway and generation=p_generation
+    and direct_write_hash is null for update;
+  if not found or p_hash is null or p_hash !~ '^[a-f0-9]{64}$' then return false; end if;
+  select * into j from amux.app_api_jobs where id=p_job and environment_id=p_gateway
+    and generation=p_generation and scoped_required and publisher_read_lease=p_lease
+    and publisher_snapshot_hash<>p_hash and publisher_prepared_lease is null for update;
+  if not found or not amux.app_api_stage_one_publisher_is_current(p_gateway,p_job,p_generation,p_lease)
+    then return false; end if;
+  perform amux.app_api_queue_scoped_gateway(p_gateway,j.team_id,j.app_id);
+  return true;
+end $$;
+revoke all on function amux.app_api_requeue_scoped_projection(uuid,bigint,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function amux.app_api_requeue_scoped_projection(uuid,bigint,uuid,uuid,text) to service_role;
+
 create function amux.app_api_classify_scoped_edge() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
@@ -119,8 +155,8 @@ begin
       perform amux.app_api_scoped_placement(e.actor_id,e.caller_app_id,e.caller_app_environment_id,
         e.target_app_id,e.target_app_environment_id,e.operation_id,e.method,e.path);
       facts:=amux.app_api_environment_edge_context(e,e.actor_id);
-      if nullif(btrim(facts#>>'{callerArtifact,1}'),'') is null
-          or nullif(btrim(facts#>>'{targetArtifact,1}'),'') is null then continue; end if;
+      if nullif(btrim(coalesce(facts#>>'{callerArtifact,1}',facts#>>'{callerArtifact,3}')),'') is null
+          or nullif(btrim(coalesce(facts#>>'{targetArtifact,1}',facts#>>'{targetArtifact,3}')),'') is null then continue; end if;
       caller:=amux.app_api_scoped_binding(p_gateway,e.caller_app_id,e.caller_app_environment_id,'caller');
       provider:=amux.app_api_scoped_binding(p_gateway,e.target_app_id,e.target_app_environment_id,'provider');
       origin:=amux.app_api_scoped_origin(p_gateway,e.target_app_id,e.target_app_environment_id);
@@ -166,7 +202,7 @@ begin
   if p_side is null or p_side not in ('caller','provider') then return false; end if;
   prefix:=case p_side when 'caller' then 'caller' else 'target' end;
   select * into a from amux.app_api_environment_edge_attempts where request_id=p_request;
-  if not found or nullif(btrim(a.context#>>array[prefix||'Artifact','1']),'') is null
+  if not found or nullif(btrim(coalesce(a.context#>>array[prefix||'Artifact','1'],a.context#>>array[prefix||'Artifact','3'])),'') is null
       or p_evidence is distinct from jsonb_build_object(
     'deploymentId',a.context->(prefix||'DeploymentId'),'artifact',a.context->(prefix||'Artifact'),
     'identity',a.context->(p_side||'Identity'),'epoch',a.context->(prefix||'Epoch')) then return false; end if;

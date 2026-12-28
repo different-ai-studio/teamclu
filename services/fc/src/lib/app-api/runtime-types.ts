@@ -37,6 +37,7 @@ export interface CallerRow {
   deployed_app_revision?: string | null;
 }
 export interface RuntimeJob {
+  scoped_required?: boolean; publisher_snapshot_hash?: string | null;
   id: string; environment_id: string; team_id: string; app_id: string; generation: number;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
   lease_token: string | null; lease_owner: string | null; lease_until: string | null;

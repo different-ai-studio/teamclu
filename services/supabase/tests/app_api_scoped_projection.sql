@@ -25,7 +25,7 @@ select amux.app_api_prepare_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op
 select generation g0 from amux.app_api_environments where id=:'env' \gset
 select amux.app_api_prepare_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path',:'scope',:'edge');
 select is((select generation from amux.app_api_environments where id=:'env'),:'g0'::bigint,'idempotent grant never bumps the gateway');
-select ok(exists(select from amux.app_api_jobs where environment_id=:'env' and generation=:'g0' and state='queued'),
+select ok(exists(select from amux.app_api_jobs where environment_id=:'env' and generation=:'g0' and state='queued' and scoped_required),
  'scoped intent enqueues the shared gateway even before credentials');
 select is(amux.app_api_scoped_manifest(:'env',:'g0'),'[]'::jsonb,'undeployed intent cannot route');
 select amux.app_api_issue_environment_caller(:'env',:'a',:'ea',0,gen_random_uuid(),gen_random_uuid(),'fixture') rid \gset
@@ -66,6 +66,16 @@ savepoint no_artifact;
 update amux.app_environment_deployments set artifact_digest=null where environment_id=:'ea';
 select is(amux.app_api_scoped_manifest(:'env',:'g'),'[]'::jsonb,'missing caller artifact cannot produce a routable challenge');
 rollback to no_artifact;
+savepoint git_only;
+update amux.app_environment_deployments set artifact_digest=null, git_sha=repeat('a',40)
+ where environment_id in (:'ea',:'eb');
+select amux.app_api_scoped_manifest(:'env',:'g') git_manifest \gset
+select is(jsonb_array_length(:'git_manifest'::jsonb),1,'git-only deployments produce a challenge');
+select ok(amux.app_api_observe_scoped_deployment((c->>'requestId')::uuid,'provider',
+ jsonb_build_object('deploymentId',c->'targetDeploymentId','artifact',c->'targetArtifact',
+ 'identity',c->'providerIdentity','epoch',c->'targetEpoch')),'git-only provider evidence accepted')
+ from (select :'git_manifest'::jsonb->0 c) candidate;
+rollback to git_only;
 select ok(not has_function_privilege('authenticated','amux.app_api_scoped_manifest(uuid,bigint)','execute')
  and not has_function_privilege('anon','amux.app_api_scoped_challenges(uuid,bigint)','execute')
  and not has_table_privilege('service_role','amux.app_api_scoped_observations','select,update,insert,delete'),
@@ -112,6 +122,16 @@ select ok(not amux.app_api_finish_scoped_projection(:'env',:'g',:'job',:'lease',
  :'ack'::jsonb||:'ack'::jsonb),'duplicate cannot cover an extra request');
 select ok(not amux.app_api_environment_edge_ready(:'edge'),'no partial confirmation');
 reset role;
+savepoint mode_change;
+update amux.app_api_jobs set lease_until=clock_timestamp() where id=:'job';
+select lease_token retry_lease from amux.app_api_stage_one_publisher_direct_claim(:'env',60) \gset
+select ok(amux.app_api_stage_one_publisher_snapshot(:'env',:'job',:'g',:'retry_lease') is not null,'read after lost lease');
+select ok(not amux.app_api_requeue_scoped_projection(:'env',:'g',:'job',:'lease',repeat('c',64)),'old lease cannot supersede');
+select ok(not amux.app_api_requeue_scoped_projection(:'env',:'g',:'job',:'retry_lease',:'hash'),'same digest retries in place');
+select ok(amux.app_api_requeue_scoped_projection(:'env',:'g',:'job',:'retry_lease',repeat('c',64)),'mode change gets fresh generation');
+select ok(exists(select from amux.app_api_jobs where environment_id=:'env' and generation>:'g'
+ and scoped_required and state='queued'),'retry retains scoped withdrawals');
+rollback to mode_change;
 savepoint expired;
 update amux.app_api_jobs set lease_until=clock_timestamp() where id=:'job';
 select ok(not amux.app_api_finish_scoped_projection(:'env',:'g',:'job',:'lease',:'hash','[]',:'ack'),'expired lease');
