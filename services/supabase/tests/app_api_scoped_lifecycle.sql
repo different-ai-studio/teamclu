@@ -1,5 +1,5 @@
 begin;
-select plan(22);
+select plan(33);
 \i fixtures/app_api_catalog.sql
 select pg_temp.catalog('draft',pg_temp.draft(0,'first')) draft \gset
 select pg_temp.catalog('publish',pg_temp.publish(:'draft'));
@@ -31,30 +31,45 @@ rollback to single;
 :route_sql;
 rollback to single;
 
--- Each throws_ok runs this transition and RPC in a separate subtransaction.
-create function pg_temp.multi(app uuid, command text) returns void language plpgsql as $$
-declare sibling uuid;
-begin
- insert into amux.app_environments(app_id,name,branch) values(app,'Other','main') returning id into sibling;
- update amux.apps set default_environment_id=sibling where id=app;
- execute command;
-end $$;
+-- Keep setup outside throws_ok. Only the RPC may satisfy the expected error.
+create temporary table legacy_actions as
+ select * from (values (:'request_sql','request'),(:'grant_sql','grant'),(:'route_sql','route PUT')) actions(command,label);
+create function pg_temp.check_legacy(endpoint text, phase text) returns setof text language sql as $$
+ select throws_ok(command,'23514','api_environment_mismatch',
+  label||' rejects missing '||endpoint||' environment '||phase)
+ from legacy_actions;
+$$;
 
-select throws_ok(format('select pg_temp.multi(%L,%L)',app,command),'23514','api_environment_mismatch',
- label||' rejects missing '||endpoint||' environment after default switch')
-from (values (:'a','caller'),(:'b','provider')) sides(app,endpoint)
-cross join (values (:'request_sql','request'),(:'grant_sql','grant'),(:'route_sql','route PUT')) actions(command,label);
-select ok(not exists(select from amux.app_api_requests)
+create function pg_temp.no_legacy_writes() returns boolean language sql as $$
+select not exists(select from amux.app_api_requests)
  and not exists(select from amux.app_api_stage_one_routes)
  and not exists(select from amux.app_api_callers)
  and not exists(select from amux.app_secrets)
- and not exists(select from amux.app_api_jobs),'no requests, routes, callers, secrets or jobs survive rejection');
+ and not exists(select from amux.app_api_jobs);
+$$;
+
+savepoint caller_multi;
+insert into amux.app_environments(app_id,name,branch) values(:'a','Other','main') returning id sibling \gset
+select is((select default_environment_id from amux.apps where id=:'a'),:'ea'::uuid,'caller with original default');
+select * from pg_temp.check_legacy('caller','with original default');
+update amux.apps set default_environment_id=:'sibling' where id=:'a';
+select is((select default_environment_id from amux.apps where id=:'a'),:'sibling'::uuid,'caller after default switch');
+select * from pg_temp.check_legacy('caller','after default switch');
+select ok(pg_temp.no_legacy_writes(),'caller rejection leaves no requests, routes, callers, secrets or jobs');
+rollback to caller_multi;
+
+insert into amux.app_environments(app_id,name,branch) values(:'b','Test','main') returning id bt \gset
+select is((select default_environment_id from amux.apps where id=:'b'),:'eb'::uuid,'provider with original default');
+select * from pg_temp.check_legacy('provider','with original default');
+update amux.apps set default_environment_id=:'bt' where id=:'b';
+select is((select default_environment_id from amux.apps where id=:'b'),:'bt'::uuid,'provider after default switch');
+select * from pg_temp.check_legacy('provider','after default switch');
+select ok(pg_temp.no_legacy_writes(),'provider rejection leaves no requests, routes, callers, secrets or jobs');
 
 -- Exercise the edge receipt contract with synthetic deployment results.
 -- This does not run a B1 worker, roll back a live release or publish to Kong.
 \set actor '00000000-0000-0010-0000-000000000401'
 \set path '/internal/api/v1/items'
-insert into amux.app_environments(app_id,name,branch) values(:'b','Test','main') returning id bt \gset
 select amux.app_api_bootstrap_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path',
  array[:'env']::uuid[],array[:'env']::uuid[]) scope \gset
 select amux.app_api_prepare_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path',:'scope',gen_random_uuid()) edge \gset
