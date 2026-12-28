@@ -99,11 +99,13 @@
 
 ### Task 6 · 选择性撤权、撤出及失败恢复
 
-- [ ] 新增 P/app_api_scoped_withdrawal.sql 与 T/scoped-withdrawal.test.ts。验证一个 Caller 两个目标、一条路由多个 Caller、两个网关的部分 ACK、重试后任务再入队、退役后重新发行。模拟清理过程中权限或绑定变化、Admin 断联、请求丢失及并发提交。执行对应 SQL 和 FC 专项。
-- [ ] 新增 M/*_app_api_scoped_withdrawal.sql，提供仅服务可读的待撤出操作发现函数 app_api_pending_withdrawals(gateway uuid, max_rows integer) returns setof uuid，限定 1–100，按首次待处理时间及 operationId 公平轮询并对失败项退避。4B.2 用 infinity 暂停 B1 清理，禁止依赖 B1 list 发现未确认操作。由现有 Cloud API 控制器拉取，保持单一写入者。
-- [ ] 新增 F/scoped-withdrawal.ts，定义 reconcileWithdrawal(operationId: string, gatewayEnvironmentId: string): Promise<number>。按 app_api_withdrawal_challenges 返回的逐身份范围确认。普通撤权只收窄对应 ACL 或删除空路由，保留其余引用。下线先阻断相关授权，再撤路由、无引用 Consumer、凭据和签名绑定。核验不存在其他依赖、所有在役代理均已收敛、旧 key 不再签发；与写入器协调精确删除已撤出的版本并验证挂载消失。不得按 App 批量删除。
-- [ ] 撤出证明关联操作、网关、请求、身份、Secret ID、generation、bindingRevision 和当代观测。超时、未知状态、部分撤出只记待处理。最后 ACK 才放行 B1 claim。40001 或锁冲突在新事务重新取证，最多 3 次，本轮耗尽保留待处理。监测最老待确认时间、失败阶段和未完成计数，日志仅写脱敏 ID。旧 JWT 自然剩余有效期与新请求已拒绝分开报告。
-- [ ] 测试关掉新投影准入后依然可以撤权。写入器若仅允许追加，先由其维护方提供按 reservationId、指纹和 resourceVersion 条件删除的受控路径；未交付前不得报告撤出成功或扩大共享 Secret 权限。提交 `feat(app-api): verify scoped withdrawal before releasing B1 cleanup`。
+- [x] 新增 P/app_api_scoped_withdrawal.sql 与 T/scoped-withdrawal.test.ts。验证一个 Caller 两个目标、一条路由多个 Caller、两个网关的部分 ACK、重试后任务再入队、退役后重新发行。模拟清理过程中权限或绑定变化、Admin 断联、请求丢失及并发提交。执行对应 SQL 和 FC 专项。
+- [x] 新增 M/*_app_api_scoped_withdrawal.sql，提供仅服务可读的待撤出操作发现函数 app_api_pending_withdrawals(gateway uuid, max_rows integer) returns setof uuid，限定 1–100，按首次待处理时间及 operationId 公平轮询并对失败项退避。4B.2 用 infinity 暂停 B1 清理，禁止依赖 B1 list 发现未确认操作。由现有 Cloud API 控制器拉取，保持单一写入者。
+- [x] 新增 F/scoped-withdrawal.ts，定义 reconcileWithdrawal(operationId: string, gatewayEnvironmentId: string): Promise<number>。按 app_api_withdrawal_challenges 返回的逐身份范围确认。普通撤权只收窄对应 ACL 或删除空路由，保留其余引用。下线先阻断相关授权，再撤路由、无引用 Consumer、凭据和签名绑定。核验不存在其他依赖、所有在役代理均已收敛、旧 key 不再签发；与写入器协调精确删除已撤出的版本并验证挂载消失。不得按 App 批量删除。
+- [x] 撤出证明关联操作、网关、请求、身份、Secret ID、generation、bindingRevision 和当代观测。超时、未知状态、部分撤出只记待处理。最后 ACK 才放行 B1 claim。40001 或锁冲突在新事务重新取证，最多 3 次，本轮耗尽保留待处理。监测最老待确认时间、失败阶段和未完成计数，日志仅写脱敏 ID。旧 JWT 自然剩余有效期与新请求已拒绝分开报告。
+- [x] 测试关掉新投影准入后依然可以撤权。写入器若仅允许追加，先由其维护方提供按 reservationId、指纹和 resourceVersion 条件删除的受控路径；未交付前不得报告撤出成功或扩大共享 Secret 权限。提交 `feat(app-api): verify scoped withdrawal before releasing B1 cleanup`。
+
+[Task 6 本地记录](../../verification/app-api-stage-4b3-withdrawal.md)涵盖模拟代理和 Secret 存储。真实代理及集群撤出尚未验收。
 
 ### Task 7 · 隔离真实 Kong 和联合矩阵
 
