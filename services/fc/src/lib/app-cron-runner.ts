@@ -342,11 +342,15 @@ async function executeJob(
         // Never override a site's explicitly configured login policy.
         const scoped = claim.entry.initial_environment_id && claim.entry.initial_environment_id !== job.environment_id
           && claim.entry.auth_mode === "none";
-        const { data, error } = await db.rpc(scoped ? "issue_cron_entry" : "consume_environment_cron", {
-          p_claim: claim.claimId, p_app: job.app_id, p_environment: job.environment_id, p_job: job.id,
-          ...(scoped && { p_digest: prepareCronEntry(claim.claimId, sent, method, headers, body) }),
-        });
-        if (error || data !== true) throw new Error("Invalid claim");
+        if (scoped) {
+          // Consume at the gateway, where the serving binding is checked again.
+          await prepareCronEntry(claim.claimId, job.app_id, job.environment_id!, sent, method, headers, body);
+        } else {
+          const { data, error } = await db.rpc("consume_environment_cron", {
+            p_claim: claim.claimId, p_app: job.app_id, p_environment: job.environment_id, p_job: job.id,
+          });
+          if (error || data !== true) throw new Error("Invalid claim");
+        }
       }
     }
   } catch {

@@ -1,4 +1,4 @@
-import { CRON_ENTRY_HEADER } from "./app-environments/cron-entry.js";
+import { CRON_ENTRY_HEADER, redeemCronEntry } from "./app-environments/cron-entry.js";
 import {
   APP_AUTH_CALLBACK_PATH,
   APP_AUTH_LOGOUT_PATH,
@@ -307,7 +307,8 @@ export async function applyAuthGate(
   if (!loginDomain(env)) return answered(misconfigured("未配置登录域名"));
 
   if (app.authorizeEntry && req.headers.has(CRON_ENTRY_HEADER)) {
-    if (app.multi && app.redeemCron && await app.redeemCron(req, origin)) return PROCEED_ANONYMOUS;
+    if (app.multi && app.environmentId && app.environmentId !== app.initialEnvironmentId && app.consumeCron &&
+        await redeemCronEntry(app.id, app.environmentId, req, origin, app.consumeCron)) return PROCEED_ANONYMOUS;
     return answered(environmentDenied());
   }
 

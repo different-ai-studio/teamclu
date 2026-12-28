@@ -50,28 +50,11 @@ select ok(not enabled,'new cron off') from amux.app_cron_jobs where id=:'job';
 select is(amux.claim_environment_cron(:'a',:'ea',:'job',null,null,:'admin'),null,'wrong job scope');
 select is(amux.claim_environment_cron(:'a',:'et',:'job',null,null,gen_random_uuid()),null,'manual run rechecks admin');
 select ok(amux.claim_environment_cron(:'a',:'et',:'job',null,null,:'admin') is not null,'manual run matches receipt');
-select amux.claim_environment_cron(:'a',:'et',:'job',null,null,:'admin')->>'claimId' proof1 \gset
-select ok(amux.issue_cron_entry(:'proof1',:'a',:'et',:'job',repeat('a',64)),'issue once');
-select ok(not amux.issue_cron_entry(:'proof1',:'a',:'et',:'job',repeat('b',64)),'cannot replace proof');
-select ok(not amux.redeem_cron_entry(:'proof1',:'a',:'ea',:'job',repeat('a',64)),'reject sibling');
-select ok(not amux.redeem_cron_entry(:'proof1',:'a',:'et',gen_random_uuid(),repeat('a',64)),'reject other job');
-select ok(not amux.redeem_cron_entry(:'proof1',:'a',:'et',:'job',repeat('b',64)),'reject altered request');
-select ok(amux.redeem_cron_entry(:'proof1',:'a',:'et',:'job',repeat('a',64)),'redeem live claim');
-select ok(not amux.redeem_cron_entry(:'proof1',:'a',:'et',:'job',repeat('a',64)),'reject replay');
-select amux.claim_environment_cron(:'a',:'et',:'job',null,null,:'admin')->>'claimId' proof2 \gset
-select ok(amux.issue_cron_entry(:'proof2',:'a',:'et',:'job',repeat('a',64)),'issue expiry fixture');
-update amux.environment_cron_claims set consumed_at=now()-interval '61 seconds' where id=:'proof2';
-select ok(not amux.redeem_cron_entry(:'proof2',:'a',:'et',:'job',repeat('a',64)),'reject expired');
-select ok(not has_function_privilege('authenticated','amux.issue_cron_entry(uuid,uuid,uuid,uuid,text)','EXECUTE')
-  and not has_function_privilege('anon','amux.redeem_cron_entry(uuid,uuid,uuid,uuid,text)','EXECUTE'),'service only');
 select is(amux.runtime_entry(:'a',:'et',null)->>'storage_quota_bytes','123','runtime sees only own quota');
-select amux.claim_environment_cron(:'a',:'et',:'job',null,null,:'admin')->>'claimId' proof3 \gset
-select ok(amux.issue_cron_entry(:'proof3',:'a',:'et',:'job',repeat('c',64)),'issue before policy change');
 select is(amux.environment_service(:'admin',:'a',:'et','admin',null)->>'authRevision','0','quota writes preserve auth revision');
 select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,%L)',:'admin',:'a',:'et','admin',
  '{"auth_mode":"platform"}'),'PT409',null,'missing auth snapshot denied');
 select amux.environment_service(:'admin',:'a',:'et','admin','{"auth_mode":"platform","expected_auth_revision":"0"}');
-select ok(not amux.redeem_cron_entry(:'proof3',:'a',:'et',:'job',repeat('c',64)),'explicit login invalidates proof');
 select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,%L)',:'admin',:'a',:'et','admin',
  '{"auth_scope":"paths","expected_auth_revision":"1"}'),'22023',null,'merged paths need a required rule');
 select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,%L)',:'admin',:'a',:'et','admin',

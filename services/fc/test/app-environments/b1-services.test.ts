@@ -134,17 +134,13 @@ test("Hono selects one storage prefix, quota, main session and Cron list per req
 });
 
 test("Cron uses only the claimed path, environment signing key and serving host",async()=>{
+  process.env.APPS_AUTH_SESSION_SECRET="test-only-cron-signing-secret-for-b1";
   const {db,state}=fixture();
   for(const id of ids) await ensureSecret(db,{appId,appEnvironmentId:id,kind:"cron_signing_key"},()=>id);
   for(const {id,code} of state.app_environments){
     const job={id,environment_id:id,app_id:appId,method:"GET",path:"/same",timeout_ms:2000};
     db.rpc=async(name:string,args:any)=>{
       assert.equal(args.p_environment,id);
-      if(name==="issue_cron_entry"){
-        assert.notEqual(id,ids[0]);
-        assert.match(args.p_digest,/^[a-f0-9]{64}$/);
-        return {data:true};
-      }
       if(name==="consume_environment_cron"){
         assert.equal(id,ids[0]);
         return {data:true};
