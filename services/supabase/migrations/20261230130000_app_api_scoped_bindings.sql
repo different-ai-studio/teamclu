@@ -58,6 +58,9 @@ create function amux.app_api_scoped_placement(
 declare callers uuid[]; targets uuid[];
 begin
   perform amux.app_api_lock_grant_pair(p_actor,p_caller,p_ce,p_target,p_te);
+  if p_path='/internal/api/v1/teamclu-readiness' then
+    raise exception 'app_api_reserved_probe' using errcode='PT409';
+  end if;
   callers:=array(select gateway_environment_id from amux.app_api_scoped_placements
     where app_id=p_caller and app_environment_id=p_ce order by 1);
   targets:=array(select gateway_environment_id from amux.app_api_scoped_placements

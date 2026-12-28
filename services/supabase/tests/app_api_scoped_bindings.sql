@@ -41,6 +41,7 @@ select throws_ok(replace(:'lookup',:'ea',:'eb'),'PT404',null,'environment must b
 select throws_ok(replace(:'lookup',:'actor',:'bob'),'PT403',null,'target admin required');
 select throws_ok(replace(:'lookup',:'op',gen_random_uuid()::text),'PT409',null,'unpublished operation denied');
 select throws_ok(replace(:'lookup',:'path',:'path'||'/extra'),'PT409',null,'exact path');
+select throws_ok(replace(:'lookup',:'path','/internal/api/v1/teamclu-readiness'),'PT409','app_api_reserved_probe','probe cannot be granted');
 select throws_ok(replace(:'lookup','GET','POST'),'PT409',null,'exact method');
 select ok(not has_table_privilege('service_role','amux.app_api_scoped_placements','select,insert,update,delete')
  and not has_table_privilege('service_role','amux.app_api_scoped_origins','select,insert,update,delete')
@@ -48,6 +49,30 @@ select ok(not has_table_privilege('service_role','amux.app_api_scoped_placements
  and not has_function_privilege('authenticated','amux.app_api_scoped_origin(uuid,uuid,uuid)','execute')
  and not has_function_privilege('authenticated','amux.app_api_scoped_placement(uuid,uuid,uuid,uuid,uuid,uuid,text,text)','execute'),
  'service functions only');
+-- Simulate a later migration owner with no inherited access to B1 helpers.
+-- Test-only grants and owner changes are rolled back before the next case.
+savepoint split_owner;
+create role scoped_placement_fixture nologin noinherit bypassrls;
+grant usage on schema amux to scoped_placement_fixture;
+grant select on amux.app_api_scoped_placements, amux.app_api_operations,
+ amux.app_api_operation_versions, amux.app_api_document_publications to scoped_placement_fixture;
+grant update(id) on amux.app_api_operations to scoped_placement_fixture;
+alter function amux.app_api_scoped_placement(uuid,uuid,uuid,uuid,uuid,uuid,text,text)
+ owner to scoped_placement_fixture;
+set local role service_role;
+select throws_ok(:'lookup','42501',null,'missing cross-owner helper privilege denies placement');
+reset role;
+grant select on amux.app_lifecycle_operations,amux.app_environment_operations,
+ amux.actors,amux.members to scoped_placement_fixture;
+grant update(id) on amux.actors,amux.members to scoped_placement_fixture;
+grant execute on function amux.lock_environment_snapshots(uuid[],uuid[]),
+ amux.read_environment_snapshot(uuid,uuid,uuid),amux.app_api_environment_admin(uuid,jsonb),
+ amux.app_api_actor(uuid,uuid,text) to scoped_placement_fixture;
+grant execute on function amux.app_api_lock_grant_pair(uuid,uuid,uuid,uuid,uuid) to scoped_placement_fixture;
+set local role service_role;
+select lives_ok(:'lookup','separate owner can resolve through explicit helper grant');
+reset role;
+rollback to split_owner;
 set local role service_role;
 select amux.app_api_scoped_placement(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path') placement \gset
 select is(jsonb_array_length(:'placement'::jsonb#>'{caller,gatewayEnvironmentIds}'),2,'full caller placement');

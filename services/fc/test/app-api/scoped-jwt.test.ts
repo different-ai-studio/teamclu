@@ -55,7 +55,8 @@ test('v2 guard binds the signed identity, deployment and literal route to one ga
   const token = await sign();
   assert.deepEqual(check(token), identity);
   assert.deepEqual(check(await sign({ consumername: identity.callerReservationId })), identity);
-  assert.deepEqual(check(await sign({ gatewayEnvironmentId: other }, second)), { ...identity, gatewayEnvironmentId: other });
+  const secondCaller = {gatewayEnvironmentId: other, callerReservationId: '00000000-0000-4000-8000-000000000008'};
+  assert.deepEqual(check(await sign(secondCaller, second)), { ...identity, ...secondCaller });
   assert.deepEqual(check(undefined), { status: 401 });
   for (const changes of [
     { ver: undefined }, { ver: 1 }, { ver: '2' }, { aud: identity.targetAppId }, { aud: [claims.aud] },

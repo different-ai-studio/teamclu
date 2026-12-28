@@ -16,6 +16,7 @@ const tx = (row: Record<string, unknown>) => ({
 });
 
 test('both complete eligibility sets come from platform placement even before deployment', async () => {
+  await assert.rejects(resolveScopedPlacement(tx({placement}),{...input,path:"/internal/api/v1/teamclu-readiness"}));
   const request = { ...input, gatewayEnvironmentIds: [id(99)] };
   assert.deepEqual(await resolveScopedPlacement(tx({ placement }), request), placement);
   for (const patch of [{ appEnvironmentId: id(12) }, { appId: id(9) }, { gatewayEnvironmentIds: [id(8)] },

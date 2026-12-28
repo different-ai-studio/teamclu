@@ -43,3 +43,10 @@ export interface RuntimeJob {
   error_code: string | null; created_at: string;
 }
 export type ServiceRpc = (name: string, args: Record<string, unknown>) => Promise<unknown>;
+
+/** V2 names are opaque, immutable, and never derived from an App or a supplied path. */
+export function scopedSigningKey(keyId: string) {
+  if (typeof keyId !== 'string' || !keyId.startsWith('v2-')) throw Error('invalid scoped key');
+  assertUuid(keyId.slice(3));
+  return {keyId, filename: keyId, privateKeyPath: APP_JWT_SECRET_DIRECTORY + '/' + keyId};
+}

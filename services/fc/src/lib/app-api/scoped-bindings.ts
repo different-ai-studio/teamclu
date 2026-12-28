@@ -35,7 +35,7 @@ function endpoint(value: Placement, appId: string, appEnvironmentId: string): Pl
 /** SQL locks both B1 snapshots and checks admin, team and publication before reading policy. */
 export async function resolveScopedPlacement(tx: SnapshotTransaction, input: ApiEdgeInput): Promise<ScopedPlacement> {
   const { callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId, operationId, method, path } = input;
-  if (!isInternalApiRoute(method, path)) throw conflict();
+  if (path === '/internal/api/v1/teamclu-readiness' || !isInternalApiRoute(method, path)) throw conflict();
   const { rows } = await tx.query('select amux.app_api_scoped_placement($1,$2,$3,$4,$5,$6,$7,$8) as placement',
     [stageOneUuid(tx.actorId), stageOneUuid(callerAppId), stageOneUuid(callerAppEnvironmentId),
       stageOneUuid(targetAppId), stageOneUuid(targetAppEnvironmentId), stageOneUuid(operationId), method, path]);
