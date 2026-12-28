@@ -463,7 +463,7 @@ export function makeAppsRepo(host: any) {
     startDeploy, finalizeDeploy, deployUnavailableReason, gotrue, gotrueUnavailableReason,
     appData, appDataUnavailableReason, appStorage, appStorageUnavailableReason, appLogs, appLogsUnavailableReason,
     appFcObservability, appLogDestination,
-    readRuntimeCatalog, readAppFunction, validateAppOrigin, readAppOriginSecurity,
+    readRuntimeCatalog, appFunctionExists, readAppFunction, validateAppOrigin, readAppOriginSecurity,
     applyKeysetCursor, appEnvSecretKind, tenant: tenantFactory, appPlatformFor,
   } = host;
 
@@ -1919,7 +1919,7 @@ export function makeAppsRepo(host: any) {
           const enabled = await secretModeEnabled(lifecycleAdmin);
           if (enabled && (!resources || !fence || resources.orgId !== orgId ||
               resources.functionName !== existing.fc_function_name || fence.appId !== appId)) environmentUnavailable();
-          const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!, readAppFunction) : undefined;
+          const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!, readAppFunction, { exists: appFunctionExists }) : undefined;
           const checkFence = async () => {
             verificationSignal?.throwIfAborted();
             await assertFence(fence!, lifecycleAdmin);

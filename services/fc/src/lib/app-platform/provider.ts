@@ -60,6 +60,7 @@ export type FunctionDeployVerifier = (wait: boolean) => Promise<FunctionDeployEv
 
 /** Operations on one app's function and its entrypoints. */
 export interface ComputeOps {
+  functionExists(functionName: string, signal?: AbortSignal): Promise<boolean>;
   ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier>;
   /**
    * Resolve once the platform can serve the function `ensureFunction` wrote,

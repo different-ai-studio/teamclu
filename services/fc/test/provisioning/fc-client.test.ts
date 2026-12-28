@@ -1229,3 +1229,31 @@ test("active readiness needs positive state and update status", async () => {
   const { client } = fakeClient({ getFunction: async () => ({ body: { state: "Active", lastUpdateStatus: "Successful" } }) });
   assert.deepEqual(await makeFcOps(client, OPS_CONFIG).waitUntilReady("tc-app-1", { requireReportedState: true }), { status: "ready" });
 });
+
+test("vacancy requires an exact, complete group lookup and never falls back to GetFunction", async () => {
+  for (const body of [{ functions: [] }, { functions: [{ functionName: "fn" }] },
+    { functions: [], nextToken: "more" }, { functions: [{ functionName: "fn2" }] },
+    { functions: null }, { functions: [{}] }, null]) {
+    const { client } = fakeClient({
+      getFunction: async () => assert.fail("group lookup must not GET"),
+      listFunctions: async (req: any) => {
+        assert.deepEqual([req.resourceGroupId, req.functionName, req.limit], ["rg-dev", "fn", 1]);
+        if (!body) throw { statusCode: 403, code: "AccessDenied" };
+        return { body };
+      },
+    });
+    const ops = makeFcOps(client, { ...OPS_CONFIG, resourceGroupId: "rg-dev" });
+    if (body && !body.nextToken && body.functions?.length === 0) assert.equal(await ops.functionExists("fn"), false);
+    else if (body?.functions?.[0]?.functionName === "fn") assert.equal(await ops.functionExists("fn"), true);
+    else await assert.rejects(ops.functionExists("fn"));
+  }
+});
+
+test("unscoped vacancy requires FunctionNotFound, never generic 404 or access denied", async () => {
+  for (const error of [{ statusCode: 404 }, { code: "AccessDenied" }, { code: "FunctionNotFound" }]) {
+    const { client } = fakeClient({ getFunction: async () => { throw error; } });
+    const check = makeFcOps(client, OPS_CONFIG).functionExists("fn");
+    if (error.code === "FunctionNotFound") assert.equal(await check, false);
+    else await assert.rejects(check);
+  }
+});

@@ -157,9 +157,9 @@ function fixture(failure?: string, container = false) {
   let consumed: string | undefined;
   const repo = appsRepo(db, { appStorage: {
     async verifyBucket() {}, bucketFor: () => "archive", region: "cn-hangzhou", endpoint: "fixture",
-  }, appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => {
+  }, appFunctionExists: async () => false, appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => {
     if (state.app_secret_mode[0].enabled && !state.serving && !writes.length) {
-      throw Object.assign(new Error("not deployed"), { code: "FunctionNotFound" });
+      throw Object.assign(new Error("group scoped"), { code: "AccessDenied", statusCode: 403 });
     }
     return {
       codeChecksum: "123", runtime: "custom.debian10", customRuntimeConfig: declaration.start, environmentVariables: writes.at(-1) ?? state.serving,

@@ -62,7 +62,7 @@ function fixture() {
   };
   const read = async () => ({ codeChecksum: "123", functionName: name, functionId: "bound", functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
     environmentVariables: values });
-  return { rows, app, values, admin, env, read, secret, run: () => preflight(admin, read, env) };
+  return { rows, app, snapshot, values, admin, env, read, secret, run: () => preflight(admin, read, env) };
 }
 
 test("read-only preflight follows capped pages and reports only aggregate counts and check ID", async () => {
@@ -168,3 +168,38 @@ for (const shadow of [false,true]) {
     }
   });
 }
+
+test("preflight initializes the service client without a global WebSocket", async (t) => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  const prior = process.env;
+  t.after(() => {
+    process.env = prior;
+    if (descriptor) Object.defineProperty(globalThis, "WebSocket", descriptor);
+  });
+  Reflect.deleteProperty(globalThis, "WebSocket");
+  process.env = { ...prior, ...fixture().env, SUPABASE_URL: "https://example.invalid", SUPABASE_SERVICE_ROLE_KEY: "fake" };
+  let queried = false;
+  const { runPreflight } = await import("../../src/lib/app-environments/secret-preflight.js");
+  await assert.rejects(runPreflight(async (input, init) => {
+    queried = String(input).includes("/rest/v1/app_secret_mode") && new Headers(init?.headers).get("accept-profile") === "amux";
+    return new Response("denied", { status: 403 });
+  }), { message: "secret_preflight_failed" });
+  assert.equal(queried, true);
+});
+
+test("preflight checks vacant uninstalled addresses without reading FC credentials", async () => {
+  const { rows, app, snapshot, admin, env } = fixture();
+  app.fc_status = snapshot.fc_status = "uninstalled";
+  rows.app_environments[0].current_deployment_id = rows.app_environment_deployments[0].verified_id = null;
+  rows.app_environment_bindings.shift();
+  rows.app_cron_jobs = [];
+  const read = async () => assert.fail("GetFunction cannot prove group vacancy");
+  const result = await preflight(admin, read, env, async (name, region, profile) => {
+    assert.deepEqual([name, region, profile], [app.fc_function_name, env.APPS_REGION, null]);
+    return false;
+  });
+  assert.equal(result.serving, 0);
+  for (const exists of [async () => true, async () => { throw { statusCode: 403 }; }]) {
+    await assert.rejects(preflight(admin, read, env, exists), { message: "secret_preflight_failed" });
+  }
+});

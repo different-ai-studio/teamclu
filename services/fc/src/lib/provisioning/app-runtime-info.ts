@@ -26,6 +26,12 @@ export function projectFunction(raw: any) {
   };
 }
 
+export async function appFunctionExists(functionName: string, region: string, profile?: InfraProfile) {
+  const { platform } = resolveAppPlatform(profile);
+  if (!platform) throw Object.assign(new Error("FC credentials unavailable"), { code: "provider_unavailable" });
+  return platform.compute.ops({ region }).functionExists(functionName);
+}
+
 export async function readAppFunction(functionName: string, region: string, profile?: InfraProfile) {
   const { platform } = resolveAppPlatform(profile);
   if (!platform) throw Object.assign(new Error("FC credentials unavailable"), { code: "provider_unavailable" });
