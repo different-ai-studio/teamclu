@@ -11,8 +11,13 @@ docker_local() {
 }
 case "$2" in
   clean)
+    names=$(docker_local ps -a --format '{{.Names}}')
     for name in "$kong" "$db" "$kong-bootstrap"; do
-      if docker_local inspect "$name" >/dev/null 2>&1; then docker_local rm -fv "$name" >/dev/null; fi
+      if grep -Fqx "$name" <<<"$names"; then docker_local rm -fv "$name" >/dev/null; fi
+    done
+    names=$(docker_local ps -a --format '{{.Names}}')
+    for name in "$kong" "$db" "$kong-bootstrap"; do
+      if grep -Fqx "$name" <<<"$names"; then exit 1; fi
     done
     rm -rf -- "$root"
     exit ;;
