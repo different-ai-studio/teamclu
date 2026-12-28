@@ -59,10 +59,38 @@ test('legacy binding rejects scoped claims and partial scoped deployments',()=>{
     assert.throws(()=>createGuard({...v1Env,...partial}));
 });
 
-test('scoped readiness reports only the selected deployment proof and rejects inconsistent key metadata',()=>{
+function scopedProvider(){
   const keyId='v2-'+randomUUID();
   const thumbprint=createHash('sha256').update(JSON.stringify({e:jwk.e,kty:'RSA',n:jwk.n})).digest('base64url');
-  const provider={keyId,thumbprint,jwks:{keys:[{...jwk,kid:keyId}]}};
+  return {keyId,thumbprint,jwks:{keys:[{...jwk,kid:keyId}]}};
+}
+
+for(const ver of [1,2]){
+  test(`v${ver} allows one second ahead only for iat and caps signed lifetime at 60 seconds`,t=>{
+    t.mock.method(Date,'now',()=>1_700_000_000_999);
+    const now=1_700_000_000;
+    const provider=scopedProvider();
+    const check=ver===1?guard:createGuard(withGateways({[gateway]:{provider}}));
+    const claims=ver===1?{ver}:{ver,aud:appEnvironmentId,callerAppId:consumername,
+      callerAppEnvironmentId:randomUUID(),callerReservationId:randomUUID(),consumername:undefined,
+      targetAppId:aud,targetAppEnvironmentId:appEnvironmentId,gatewayEnvironmentId:gateway,method:'GET',path};
+    const verify=times=>check(req(token({...claims,...times},{kid:ver===1?kid:provider.keyId})),'GET',path);
+    assert.equal(verify({iat:now,exp:now+1,nbf:now}).callerAppId,consumername);
+    assert.equal(verify({iat:now+1,exp:now+61}).callerAppId,consumername);
+    for(const times of [
+      {iat:now+2,exp:now+62},
+      {iat:now+1,exp:now+1},
+      {iat:now+1,exp:now},
+      {iat:now,exp:now+61},
+      {iat:now-1,exp:now},
+      {iat:now,exp:now+60,nbf:now+1},
+    ]) assert.deepEqual(verify(times),{status:401},JSON.stringify(times));
+  });
+}
+
+test('scoped readiness reports only the selected deployment proof and rejects inconsistent key metadata',()=>{
+  const provider=scopedProvider();
+  const {thumbprint}=provider;
   const guard=createGuard(withGateways({[gateway]:{provider},[second]:{caller:{username:consumername,password:'dummy',targets:[]}}}));
   const nonce=randomUUID();
   for(const jwt of [undefined,'invalid']){

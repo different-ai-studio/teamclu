@@ -54,7 +54,8 @@ function verifyClaims(token, byKey) {
   const {iss, iat, exp, jti, nbf} = claims;
   const now = Math.floor(Date.now() / 1000);
   if (iss !== issuer || typeof jti !== 'string' || !jti.trim() ||
-      !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || iat > now || exp <= now || exp - iat > 60 ||
+      !Number.isSafeInteger(iat) || !Number.isSafeInteger(exp) || exp <= iat || exp - iat > 60 ||
+      iat > now + 1 || exp <= now ||
       (nbf !== undefined && (!Number.isSafeInteger(nbf) || nbf > now))) throw Error();
   return {claims, binding};
 }
