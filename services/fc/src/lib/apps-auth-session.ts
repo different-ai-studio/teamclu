@@ -7,7 +7,7 @@ import { ApiError } from "./http-utils.js";
  * Session primitives for the deployed-apps login wall
  * (`docs/specs/2026-09-08-apps-login-and-custom-domain-design.md` §4.5-§4.6).
  *
- * Four ticket kinds, one signing key, told apart by JWT `aud`:
+ * Five ticket kinds, one signing key, told apart by JWT `aud`:
  *
  *   * **SSO session** — lives on the central login domain. Holding one is what
  *     lets a visitor walk into a second app without seeing the login page.
@@ -17,6 +17,8 @@ import { ApiError } from "./http-utils.js";
  *     be read by `app.example.com`.
  *   * **Login state** — a short-lived HttpOnly cookie that binds a browser
  *     OAuth callback to its PKCE verifier and app return address.
+ *   * **WeCom nonce** — pins an app login handoff to the initiating browser,
+ *     environment and session version.
  *
  * The audience separation is load-bearing, not decoration: without it an SSO
  * cookie lifted from the central domain would verify as an app session, and the
@@ -33,6 +35,7 @@ const ISSUER = "teamclu-fc";
 const AUD_SSO = "teamclu-apps-sso";
 const AUD_APP = "teamclu-apps-session";
 const AUD_CODE = "teamclu-apps-code";
+const AUD_WECOM_NONCE = "teamclu-apps-wecom-nonce";
 const AUD_LOGIN_STATE = "teamclu-apps-login-state";
 
 /** A visitor stays signed in to the platform for a month. */
@@ -233,6 +236,23 @@ export function mintAuthCode(
     },
     ttlSeconds,
   );
+}
+
+/** The shared WeCom flow stores the digest of this entire cookie. The
+ * browser cannot substitute another scope without breaking that binding. */
+export async function mintWecomNonce(app: EntryBinding & { id: string }, ttlSeconds: number) {
+  const { token } = await mint(AUD_WECOM_NONCE, {
+    aid: app.id, jti: randomUUID(), ...ticketScope(app),
+  }, ttlSeconds);
+  return token;
+}
+
+/** Call only after the handoff store has verified the browser nonce digest.
+ * Pre-upgrade random nonces had no JWT separators and no environment scope. */
+export async function matchesWecomNonce(nonce: string, app: EntryBinding & { id: string }) {
+  if (!nonce.includes(".")) return matchesEntry({ appId: app.id }, app);
+  const claims = await verify(nonce, AUD_WECOM_NONCE);
+  return !!claims && claims.aid === app.id && !!str(claims.jti) && matchesEntry(claims, app);
 }
 
 export function mintLoginState(

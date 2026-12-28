@@ -173,7 +173,7 @@ export function makeSupabaseVanityLookup(getClient: () => any, env = process.env
   };
 }
 
-// A hostname's app, remembered briefly.
+// Remember only misses. Positive rows include live policy and DB closures.
 //
 // The cache exists because custom domains removed the cheap way to say "this
 // is not an app host". Vanity names could be rejected by parsing alone, but an
@@ -181,14 +181,13 @@ export function makeSupabaseVanityLookup(getClient: () => any, env = process.env
 // otherwise put one query in front of EVERY Cloud API request, since those
 // arrive on a hostname that parses as nothing.
 //
-// Misses are cached too, and are the common case (the API's own hostname). The
+// Misses are the common case (the API's own hostname). The
 // TTL is short because a newly verified domain must start working promptly;
 // `invalidateVanityHost` makes that immediate on the instance that verified it,
 // and the TTL covers the others on a multi-instance deployment.
-const HIT_TTL_MS = 30_000;
 const MISS_TTL_MS = 10_000;
 const CACHE_MAX = 2_000;
-const hostCache = new Map<string, { app: VanityApp | null; expiresAt: number }>();
+const hostCache = new Map<string, number>();
 
 const cacheKey = (host: string) => host.split(":")[0].trim().toLowerCase();
 
@@ -230,18 +229,21 @@ export function makeVanityLookup(deps: {
     // Creation can commit on a different worker. Never cache an e- host miss.
     if (parseAppPublicHost(key)?.environmentCode) return lookup(host);
     const now = Date.now();
-    const hit = hostCache.get(key);
-    if (hit && hit.expiresAt > now && !hit.app) return null;
+    if ((hostCache.get(key) ?? 0) > now) return null;
     // Positive answers contain authorization and lifecycle state. Never serve
     // a cached live row after another worker starts an uninstall.
 
     const app = await lookup(host);
+    if (app) {
+      hostCache.delete(key);
+      return app;
+    }
     if (hostCache.size >= CACHE_MAX) {
-      for (const [k, v] of hostCache) if (v.expiresAt <= now) hostCache.delete(k);
+      for (const [k, expires] of hostCache) if (expires <= now) hostCache.delete(k);
       if (hostCache.size >= CACHE_MAX) hostCache.clear();
     }
-    hostCache.set(key, { app, expiresAt: now + (app ? HIT_TTL_MS : MISS_TTL_MS) });
-    return app;
+    hostCache.set(key, now + MISS_TTL_MS);
+    return null;
   };
 }
 

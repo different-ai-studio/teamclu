@@ -13,6 +13,8 @@ import {
   clearSessionCookie,
   isWecomPlaceholderEmail,
   mintLoginState,
+  mintWecomNonce,
+  matchesWecomNonce,
   ticketScope,
   matchesEntry,
   mintAuthCode,
@@ -1218,8 +1220,8 @@ async function startWecom(ctx: LoginContext, deps: LoginServiceDeps, mode: Wecom
   if (!ctx.app.orgId || !ctx.wecomTenantId || !deps.wecomApps) {
     return noticePage("该应用未配置企业微信登录。", 404);
   }
-  const nonce = randomBytes(32).toString("hex");
   try {
+    const nonce = await mintWecomNonce(ctx.app, WECOM_APP_FLOW_TTL_SECONDS);
     const location = await deps.wecomApps.start({
       appId: ctx.app.id, orgId: ctx.app.orgId, origin: ctx.origin, next: ctx.next,
       mode, browserNonce: nonce,
@@ -1240,7 +1242,8 @@ async function completeWecom(url: URL, req: Request, deps: LoginServiceDeps, env
   const ctx = await loadContext(new URLSearchParams({ app: flow.appId, r: flow.origin, next: flow.next }), deps, env);
   if ("error" in ctx) return noticePage(ctx.error, ctx.status);
   if (ctx.app.authMode !== "platform" || ctx.app.orgId !== flow.orgId || ctx.wecomTenantId !== flow.tenantId ||
-      ctx.origin !== flow.origin || ctx.next !== flow.next || !(await deps.wecomApps.consume(handoff, nonce))) {
+      ctx.origin !== flow.origin || ctx.next !== flow.next || !await matchesWecomNonce(nonce, ctx.app) ||
+      !await deps.wecomApps.consume(handoff, nonce)) {
     return noticePage("企业微信登录已失效，请从应用重新发起。", 400);
   }
   const clear = clearSessionCookie(WECOM_APP_NONCE_COOKIE, secure);
