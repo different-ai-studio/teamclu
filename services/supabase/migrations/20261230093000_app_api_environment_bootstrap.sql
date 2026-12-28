@@ -6,21 +6,9 @@ create function amux.app_api_bootstrap_environment_edge(
   p_caller_gateways uuid[],p_target_gateways uuid[]
 ) returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
 declare
-  shared uuid[]; current_ids uuid[]; placement record; t jsonb; c jsonb;
+  shared uuid[]; current_ids uuid[]; placement record;
 begin
-  perform amux.lock_environment_snapshots(array[p_caller,p_target],array[p_ce,p_te]);
-  c:=amux.read_environment_snapshot(p_actor,p_caller,p_ce);
-  t:=amux.read_environment_snapshot(p_actor,p_target,p_te);
-  if c->>'teamId' is distinct from t->>'teamId' then
-    raise exception 'invalid_environment_pair' using errcode='PT404';
-  end if;
-  if t->>'effectiveRole' is distinct from 'admin' or not exists(
-    select from amux.members where id=p_actor and status='active'
-  ) then raise exception 'app_api_forbidden' using errcode='PT403'; end if;
-  if (c @> '{"lifecycle":"active","frozen":false}' and
-      t @> '{"lifecycle":"active","frozen":false,"protected":false}') is not true then
-    raise exception 'app_api_context_conflict' using errcode='PT409';
-  end if;
+  perform amux.app_api_lock_grant_pair(p_actor,p_caller,p_ce,p_target,p_te);
   shared:=array(select unnest(p_caller_gateways) intersect select unnest(p_target_gateways));
   if cardinality(shared)<>1 then
     raise exception 'app_api_ambiguous_environment' using errcode='PT409';

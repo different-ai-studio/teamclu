@@ -106,6 +106,12 @@ begin
   p:=amux.app_api_environment_identity(e.gateway_environment_id,e.target_app_id,e.target_app_environment_id,'provider');
   if c.reservation_id is null or p.reservation_id is null then return null; end if;
   return scope || jsonb_build_object('gatewayGeneration',g::text,'edgeId',e.id,
+    'callerArtifact',(select jsonb_build_array(d.generation::text,d.artifact_digest,d.version,d.git_sha)
+      from amux.app_environment_deployments d where d.verified_id=(scope->>'callerDeploymentId')::uuid
+        and d.environment_id=e.caller_app_environment_id),
+    'targetArtifact',(select jsonb_build_array(d.generation::text,d.artifact_digest,d.version,d.git_sha)
+      from amux.app_environment_deployments d where d.verified_id=(scope->>'targetDeploymentId')::uuid
+        and d.environment_id=e.target_app_environment_id),
     'callerIdentity',jsonb_build_array(c.reservation_id,c.revision,c.version,c.state),
     'providerIdentity',jsonb_build_array(p.reservation_id,p.revision,p.version,p.state,p.thumbprint),
     'callerEpoch',(select api_serving_epoch::text from amux.app_environments where id=e.caller_app_environment_id),
@@ -178,8 +184,7 @@ declare e amux.app_api_environment_edges; t jsonb;
 begin
   e:=amux.app_api_lock_environment_edge(edge);
   t:=amux.read_environment_snapshot(actor,e.target_app_id,e.target_app_environment_id);
-  if t->>'effectiveRole' is distinct from 'admin' or (t->>'teamId')::uuid is distinct from e.team_id
-     or not exists(select from amux.members where id=actor and status='active') then
+  if not amux.app_api_environment_admin(actor,t) or (t->>'teamId')::uuid is distinct from e.team_id then
     raise exception 'app_api_forbidden' using errcode='PT403';
   end if;
   if (t @> '{"protected":false}') is not true then

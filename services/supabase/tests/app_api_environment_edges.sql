@@ -106,6 +106,27 @@ update amux.apps set default_environment_id=amux.initial_app_environment(id),
  default_work_environment_id=amux.initial_app_environment(id);
 update amux.app_environment_creation set enabled=true;
 select is(pg_temp.cutover(true,pg_temp.secret_check_id()),'enabled','enable scoped secrets');
+savepoint initial_only;
+select amux.app_api_bootstrap_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path',
+ array[:'env']::uuid[],array[:'env']::uuid[]) first_scope \gset
+select amux.app_api_prepare_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path',:'first_scope',gen_random_uuid()) first_id \gset
+select format('app_api_caller:%s:%s:v1',:'env',:'a') kind \gset
+insert into amux.app_secrets(app_id,app_environment_id,kind,ciphertext,encryption_version)
+ values(:'a',:'ea',:'kind','test',2) returning id first_sid \gset
+select amux.app_api_stage_environment_identity(:'env',:'a',:'ea','caller',:'first_sid',null,null) first_rid \gset
+select amux.app_api_stage_environment_identity(:'env',:'b',:'eb','provider',null,'first',repeat('a',43));
+select is((amux.app_api_environment_identity(:'env',:'a',:'ea','caller')).reservation_id,:'first_rid'::uuid,'single environment can register without READY');
+select throws_ok(format($q$insert into amux.app_api_enrollments(environment_id,team_id,app_id,role,state)
+ values(%L,%L,%L,'caller','ready')$q$,:'env',:'team',:'a'),'23514','api_identity_namespace_conflict','cannot mix initial and legacy writers');
+insert into amux.app_environments(app_id,name,branch) values(:'b','Test','main');
+insert into amux.app_environment_deployments(environment_id,status,verified_at,artifact_digest)
+ values(:'ea','succeeded',now(),'first'),(:'eb','succeeded',now(),'second');
+update amux.app_environments e set current_deployment_id=d.id from amux.app_environment_deployments d where d.environment_id=e.id;
+select amux.app_api_begin_environment_edge(:'actor',:'first_id',:'req') initial_proof \gset
+select ok(amux.app_api_confirm_environment_edge(:'req','caller',:'initial_proof'),'single to multi confirmation');
+update amux.app_environment_deployments set artifact_digest='changed' where environment_id=:'ea';
+select ok(not amux.app_api_confirm_environment_edge(:'req','gateway',:'initial_proof'),'artifact evidence pinned');
+rollback to initial_only;
 insert into amux.app_environments(app_id,name,branch) values(:'a','Prod','main') returning id sibling \gset
 insert into amux.app_environments(app_id,name,branch) values(:'b','Test','main') returning id other \gset
 set local role service_role;

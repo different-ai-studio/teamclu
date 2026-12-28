@@ -45,12 +45,15 @@ create trigger gateway_candidate_revision after insert or update or delete on am
 create trigger environment_operation_revision after insert or update or delete on amux.app_api_environment_operations
   for each row execute function amux.app_api_scope_revision();
 
-create function amux.app_api_resolve_environment_edge(
-  p_actor uuid,p_caller uuid,p_ce uuid,p_target uuid,p_te uuid,p_op uuid,p_method text,p_path text
-) returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare
-  c jsonb; t jsonb; shared uuid[]; gateway uuid;
-  assignment amux.app_api_environment_operations;
+create function amux.app_api_environment_admin(actor uuid,target jsonb)
+returns boolean language sql set search_path=pg_catalog as $$
+  select (target->>'effectiveRole'='admin' and actor=amux.app_api_actor((target->>'teamId')::uuid,
+    (select user_id from amux.actors where id=actor),'member')) is true
+$$;
+revoke all on function amux.app_api_environment_admin(uuid,jsonb) from public,anon,authenticated,service_role;
+
+create function amux.app_api_lock_grant_pair(p_actor uuid,p_caller uuid,p_ce uuid,p_target uuid,p_te uuid,
+  out c jsonb,out t jsonb) language plpgsql set search_path=pg_catalog as $$
 begin
   perform amux.lock_environment_snapshots(array[p_caller,p_target],array[p_ce,p_te]);
   c:=amux.read_environment_snapshot(p_actor,p_caller,p_ce);
@@ -58,14 +61,24 @@ begin
   if c->>'teamId' is distinct from t->>'teamId' then
     raise exception 'invalid_environment_pair' using errcode='PT404';
   end if;
-  if t->>'effectiveRole' is distinct from 'admin' or not exists(
-    select from amux.members where id=p_actor and status='active'
-  ) then raise exception 'app_api_forbidden' using errcode='PT403'; end if;
-  if (c @> '{"lifecycle":"active","frozen":false}' and
+  if not amux.app_api_environment_admin(p_actor,t) then raise exception 'app_api_forbidden' using errcode='PT403'; end if;
+  if exists(select from amux.app_environment_operations where environment_id in (p_ce,p_te)
+       and kind='undeploy' and finished_at is null) or (c @> '{"lifecycle":"active","frozen":false}' and
       t @> '{"lifecycle":"active","frozen":false,"protected":false}') is not true then
     raise exception 'app_api_context_conflict' using errcode='PT409';
   end if;
 
+end $$;
+revoke all on function amux.app_api_lock_grant_pair(uuid,uuid,uuid,uuid,uuid) from public,anon,authenticated,service_role;
+
+create function amux.app_api_resolve_environment_edge(
+  p_actor uuid,p_caller uuid,p_ce uuid,p_target uuid,p_te uuid,p_op uuid,p_method text,p_path text
+) returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
+declare
+  c jsonb; t jsonb; shared uuid[]; gateway uuid;
+  assignment amux.app_api_environment_operations;
+begin
+  select * into c,t from amux.app_api_lock_grant_pair(p_actor,p_caller,p_ce,p_target,p_te);
   select array_agg(a.gateway_environment_id) into shared
     from amux.app_api_gateway_candidates a join amux.app_api_gateway_candidates b using(gateway_environment_id)
     where a.app_id=p_caller and a.app_environment_id=p_ce and b.app_id=p_target and b.app_environment_id=p_te;

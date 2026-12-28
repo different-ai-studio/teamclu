@@ -1,5 +1,5 @@
 -- Keep A1's fixed-environment writers and App-wide readers in their existing
--- namespace. The staged namespace only accepts Apps already switched to B1.
+-- namespace. Only Apps free of legacy gateway dependencies may start staging.
 -- No copies of legacy rows, secret material or live gateway readiness.
 create table amux.app_api_environment_identities (
   environment_id uuid not null references amux.app_api_environments(id),
@@ -45,7 +45,10 @@ begin
   end if;
   perform amux.lock_environment_snapshots(array[new.app_id],array[new.app_environment_id]);
   if not exists(select from amux.app_secret_mode where singleton and enabled)
-     or not exists(select from amux.apps where id=new.app_id and multi_environment_enabled_at is not null)
+     or not exists(select from amux.apps where id=new.app_id and
+       (multi_environment_enabled_at is not null or new.app_environment_id=amux.initial_app_environment(new.app_id)))
+     or exists(select from amux.app_environment_operations where environment_id=new.app_environment_id
+       and kind='undeploy' and finished_at is null)
      or not exists(select from amux.app_environment_migrations where app_id=new.app_id and phase='active')
      or not exists(select from amux.app_environments where id=new.app_environment_id and lifecycle='active' and not frozen)
      or not exists(select from amux.app_api_gateway_candidates where
@@ -75,7 +78,10 @@ begin
     from amux.apps a join amux.app_environments e on e.app_id=a.id
     where a.id=app and e.id=env and e.lifecycle='active' and not e.frozen;
   if not found then return null; end if;
-  if multi then
+  if exists(select from amux.app_environment_operations where environment_id=env
+    and kind='undeploy' and finished_at is null) then return null; end if;
+  if multi or exists(select from amux.app_api_environment_identities where app_id=app) then
+    if exists(select from amux.environment_gateway_dependencies where app_id=app) then return null; end if;
     select i.environment_id,i.app_id,i.app_environment_id,i.role,i.reservation_id,
            i.version,i.revision,i.state,i.thumbprint,i.updated_at
       into n.environment_id,n.app_id,n.app_environment_id,n.role,n.reservation_id,
@@ -157,3 +163,38 @@ create trigger suspend_environment_identities after update of state on amux.app_
   for each row when (new.kind='undeploy' and new.state='succeeded' and old.state<>'succeeded')
   execute function amux.app_api_suspend_environment_identities();
 revoke all on function amux.app_api_suspend_environment_identities() from public,anon,authenticated,service_role;
+
+-- B1's binding_access trigger takes the app lock before these AFTER guards.
+-- Once the first scoped reservation exists, never create a second legacy identity.
+create function amux.guard_api_identity_namespace() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  if exists(select from amux.app_api_environment_identities where app_id=(to_jsonb(new)->>tg_argv[0])::uuid)
+    then raise exception 'api_identity_namespace_conflict' using errcode='23514'; end if;
+  return new;
+end $$;
+revoke all on function amux.guard_api_identity_namespace() from public,anon,authenticated,service_role;
+create trigger check_identity_namespace after insert or update of app_id on amux.app_api_enrollments
+  for each row execute function amux.guard_api_identity_namespace('app_id');
+create trigger check_identity_namespace after insert or update of app_id on amux.app_api_callers
+  for each row execute function amux.guard_api_identity_namespace('app_id');
+create trigger check_identity_namespace after insert or update of app_id on amux.app_api_signing_keys
+  for each row execute function amux.guard_api_identity_namespace('app_id');
+create trigger check_identity_namespace after insert or update of target_app_id on amux.app_api_stage_one_routes
+  for each row execute function amux.guard_api_identity_namespace('target_app_id');
+create trigger check_identity_namespace after insert or update of caller_app_id on amux.app_api_stage_one_route_callers
+  for each row execute function amux.guard_api_identity_namespace('caller_app_id');
+
+-- B1 cannot retire caller credentials. Require the owner's A2 withdrawal
+-- before any external cleanup begins, never after the function was removed.
+create function amux.guard_api_uninstall() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  if exists(select from amux.app_secrets where app_id=new.app_id and app_environment_id=new.environment_id
+    and starts_with(kind,'app_api_caller:') and revoked_at is null)
+    then raise exception 'api_withdrawal_required' using errcode='55000'; end if;
+  return new;
+end $$;
+revoke all on function amux.guard_api_uninstall() from public,anon,authenticated,service_role;
+create trigger api_uninstall_guard before insert on amux.app_environment_operations
+  for each row when (new.kind='undeploy') execute function amux.guard_api_uninstall();
