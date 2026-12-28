@@ -137,3 +137,20 @@ test('opaque revisions preserve surrounding whitespace but reject whitespace-onl
   caller.revision = '  ';
   assert.throws(() => resolveApiEdge(input, inventory), { statusCode: 409 });
 });
+
+test('B1 v1 facts require independent readiness and target role before 4B resolution', async () => {
+  const { apiEnvironmentFacts } = await import('../../src/lib/app-environments/api.js');
+  const { caller, target, inventory } = fixture();
+  for (const env of [caller, target]) {
+    const snapshot = {
+      ...env, lifecycle: 'active' as const, effectiveRole: env === caller ? 'none' as const : 'admin' as const,
+      generation: '7', bindingRevision: '2', currentDeploymentId: id(10),
+      revision: JSON.stringify([1, env.appId, env.appEnvironmentId, '2', '7', id(10)]),
+    };
+    assert.equal(apiEnvironmentFacts(snapshot, false).active, false);
+    assert.equal(apiEnvironmentFacts({ ...snapshot, lifecycle: 'purging' }, true).deleted, true);
+    assert.equal(apiEnvironmentFacts({ ...snapshot, currentDeploymentId: null }, true).active, false);
+    Object.assign(env, apiEnvironmentFacts(snapshot, true));
+  }
+  assert.equal(resolveApiEdge(input, inventory).targetRevision, `[1,"${id(2)}","${id(22)}","2","7","${id(10)}"]`);
+});

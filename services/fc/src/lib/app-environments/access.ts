@@ -12,6 +12,10 @@ export function isBindingRevision(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
 
+export function isEnvironmentRole(value: unknown): value is EnvironmentRole {
+  return value === "none" || isAppPermissionLevel(value);
+}
+
 // Read only. An authorizing write must recheck inside its own SQL transaction.
 export async function effectiveEnvironmentRole(
   actor: { actorId: string; service: any }, appId: string, appEnvironmentId: string,
@@ -19,7 +23,7 @@ export async function effectiveEnvironmentRole(
   const { data, error } = await actor.service.rpc("effective_environment_role", {
     p_actor_id: actor.actorId, p_app_id: appId, p_app_environment_id: appEnvironmentId,
   });
-  if (error || (data !== "none" && !isAppPermissionLevel(data))) environmentUnavailable();
+  if (error || !isEnvironmentRole(data)) environmentUnavailable();
   return data;
 }
 

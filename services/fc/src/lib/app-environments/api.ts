@@ -144,3 +144,15 @@ export async function verifyApiEdges(appId: string): Promise<"absent" | "ready" 
   }
   return "block";
 }
+
+/** Server facts only. 4B supplies readiness and operations and owns resolution. */
+export function apiEnvironmentFacts(snapshot: import("./snapshot.js").EnvironmentSnapshot, ready: boolean) {
+  const { appId, appEnvironmentId, teamId, lifecycle, frozen, protected: protectedTarget,
+    effectiveRole, gatewayEnvironmentIds, revision, currentDeploymentId } = snapshot;
+  return {
+    appId, appEnvironmentId, teamId, frozen, protected: protectedTarget, gatewayEnvironmentIds, revision,
+    environmentAdmin: effectiveRole === "admin",
+    active: lifecycle === "active" && ready === true && currentDeploymentId !== null,
+    deleted: lifecycle === "recycled" || lifecycle === "purging" || lifecycle === "purged",
+  };
+}
