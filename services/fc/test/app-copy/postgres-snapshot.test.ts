@@ -5,7 +5,7 @@ import postgres from "postgres";
 import { captureSchemaSnapshot, cleanupSchemaSnapshot, restoreSchemaSnapshot, verifySchemaSnapshot } from "../../src/lib/app-copy/postgres-snapshot.js";
 import { runAppMigrations } from "../../src/lib/provisioning/app-migrations.js";
 import { provisionAppPostgres, withDatabaseName } from "../../src/lib/provisioning/app-postgres.js";
-import { appRoleName, appSchemaName, orgDatabaseName } from "../../src/lib/provisioning/pg-name.js";
+import { appRoleName, appSchemaName, orgDatabaseName, pgNames, checkedPgNames } from "../../src/lib/provisioning/pg-name.js";
 
 const url = process.env.APP_MIGRATIONS_PG_URL;
 const pg = { skip: !url && "set APP_MIGRATIONS_PG_URL for real Postgres" };
@@ -206,3 +206,83 @@ test("environment Copy restores, retries, reads and cleans only its reserved sch
   assert.equal(await captureSchemaSnapshot(url!, target, [migration]), null);
   assert.equal((await sql.unsafe(`select count(*)::int from ${appSchemaName(source.slug, source.appId)}.items`))[0].count, 1);
 }));
+
+for (const mode of ["legacy", "environment_code", "empty", "ordinary"] as const) {
+  test(`non-superuser first deploy and redeploy: ${mode}`, pg, () => fixture(async ({ source, copy, job, sql }) => {
+    const admin = postgres(url!, { onnotice: () => {} });
+    const provisioner = "deploy_" + randomUUID().replaceAll("-", "");
+    const login = new URL(url!);
+    login.username = provisioner;
+    login.password = randomUUID();
+    const environment = (environmentId: string) => ({
+      ...copy, resources: { ...copy, environmentId, functionNamingMode: "environment_code" as const, ...pgNames(copy, environmentId) },
+    });
+    const target = mode === "environment_code" ? environment(randomUUID()) : copy;
+    const sibling = environment(randomUUID());
+    const { database, schema, role } = checkedPgNames(target);
+    const migrations = mode === "empty" ? [] : [migration];
+    const leftovers = () => admin`
+      select r.rolname from pg_roles r join pg_auth_members m on m.roleid = r.oid
+      where m.member = to_regrole(${provisioner}) and r.rolname ~ '^tc_mig_[a-f0-9]{16}$'`;
+    try {
+      await admin.unsafe(`create role ${provisioner} login createdb createrole password '${login.password}'`);
+      if (mode !== "ordinary") {
+        const snapshot = mode === "empty" ? { objects: [], migrations: [] }
+          : await captureSchemaSnapshot(url!, source, migrations);
+        assert.ok(snapshot);
+        await restoreSchemaSnapshot(login.href, target, job, snapshot);
+        await verifySchemaSnapshot(login.href, target, job, snapshot);
+      }
+      if (mode === "environment_code") {
+        await provisionAppPostgres(login.href, { ...sibling, password: randomUUID() });
+        const owner = postgres(withDatabaseName(login.href, database));
+        try {
+          // Existing non-App objects still need grants, including quoted names.
+          await owner.unsafe(`
+            create table ${sibling.resources.schema}.private_data (id integer);
+            create table ${schema}."Mixed Table" (id serial);
+            revoke all on ${schema}."Mixed Table" from ${role};
+            revoke all on sequence ${schema}."Mixed Table_id_seq" from ${role};
+          `);
+        } finally {
+          await owner.end();
+        }
+      }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await runAppMigrations(login.href, { ...target, migrations });
+        assert.equal(result.applied.length, mode === "ordinary" && !attempt ? 1 : 0);
+        const conn = await provisionAppPostgres(login.href, { ...target, password: randomUUID() });
+        const runtime = postgres(conn.connectionString);
+        try {
+          if (migrations.length) {
+            assert.equal((await runtime`select count(*)::int as n from items`)[0].n, mode === "ordinary" ? 1 : 0);
+          }
+          assert.equal((await runtime`select count(*)::int as n from _teamclu_migrations`)[0].n, migrations.length);
+          if (!attempt) await runtime`create table local_data (id serial primary key)`;
+          assert.equal((await runtime`insert into local_data default values returning id`)[0].id, attempt + 1);
+          if (mode === "environment_code") {
+            await runtime`insert into "Mixed Table" default values`;
+            await assert.rejects(runtime.unsafe(`select * from ${sibling.resources.schema}.private_data`), { code: "42501" });
+          }
+        } finally {
+          await runtime.end();
+        }
+      }
+      await assert.rejects(runAppMigrations(login.href, { ...target, migrations: [
+        ...migrations, { name: "0002_fail.sql", sql: "select 1/0" },
+      ] }), /0002_fail/);
+      assert.equal((await leftovers()).length, 0);
+      assert.equal((await sql.unsafe(`select count(*)::int as n from ${pgNames(source).schema}.items`))[0].n, 1);
+      const [membership] = await admin`select pg_has_role(${provisioner}, ${role}, 'USAGE') as inherited,
+        current_setting('server_version_num')::int >= 160000 as separate_set`;
+      if (membership.separate_set) assert.equal(membership.inherited, false);
+    } finally {
+      await admin.unsafe(`drop database if exists ${database}`);
+      for (const row of await leftovers()) await admin.unsafe(`drop role ${row.rolname}`);
+      if (mode === "environment_code") await admin.unsafe(`drop role if exists ${sibling.resources.role}`);
+      await admin.unsafe(`drop role if exists ${role}`);
+      await admin.unsafe(`drop role if exists ${provisioner}`);
+      await admin.end();
+    }
+  }, true));
+}

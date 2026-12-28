@@ -510,6 +510,15 @@ async function dropMigrator(admin: ReturnType<typeof postgres>, migrator: string
   try {
     await admin.unsafe(`alter role ${migrator} nologin`);
     await admin.unsafe(`select pg_terminate_backend(pid) from pg_stat_activity where usename = '${migrator}'`);
+    // Normally the App owns everything. PG16+ gives the creator ADMIN
+    // without the membership needed for REASSIGN OWNED, even for zero objects.
+    try {
+      await admin.unsafe(`drop role ${migrator}`);
+      return;
+    } catch (error) {
+      // Only real dependencies warrant the privileged cleanup path.
+      if ((error as { code?: string }).code !== "2BP01") throw error;
+    }
     await admin.unsafe(`reassign owned by ${migrator} to ${appRole}`);
     await admin.unsafe(`drop owned by ${migrator}`);
     await admin.unsafe(`drop role ${migrator}`);

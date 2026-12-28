@@ -49,8 +49,25 @@ export function buildProvisionStatements({ schema, role, password, preserveExist
     `grant usage, create on schema ${schema} to ${role}`,
     `alter default privileges in schema ${schema} grant all on tables to ${role}`,
     `alter default privileges in schema ${schema} grant all on sequences to ${role}`,
-    `grant all on all tables in schema ${schema} to ${role}`,
-    `grant all on all sequences in schema ${schema} to ${role}`,
+    // Restore and migrations create relations as the App. Its owner rights
+    // need no grant, and a SET-only provisioner cannot grant on its behalf.
+    // Keep repairing grants on existing externally managed relations.
+    `do $grants$
+     declare obj record;
+     begin
+       for obj in
+         select c.relname, c.relkind
+         from pg_catalog.pg_class c
+         join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = '${schema}' and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+           and c.relowner <> '${role}'::pg_catalog.regrole
+         order by c.oid
+       loop
+         execute pg_catalog.format('grant all on %s %I.%I to %I',
+           case when obj.relkind = 'S' then 'sequence' else 'table' end,
+           '${schema}', obj.relname, '${role}');
+       end loop;
+     end $grants$`,
     `alter role ${role} set search_path = ${schema}`,
   ];
 }
