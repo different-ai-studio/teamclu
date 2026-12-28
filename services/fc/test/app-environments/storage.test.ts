@@ -30,7 +30,9 @@ function fixture(mode: string) {
     default_environment_id: attempt, default_work_environment_id: attempt, multi_environment_enabled_at: null };
   const sharedState = { apps: [app], app_environments: [{ id: environmentId, app_id: appId }, { id: attempt, app_id: appId }],
     app_environment_migrations: [{ app_id: appId, phase: "active", initial_environment_id: environmentId }],
-    app_secrets: [{ app_id: appId, kind: APP_STORAGE_TOKEN_KIND, ciphertext: seal(APP_STORAGE_TOKEN_KIND, "fixture") }] };
+    app_secret_mode: [{ singleton: true, enabled: false }],
+    app_secrets: [{ id: "s", app_environment_id: environmentId, encryption_version: 1, credential_revision: 1,
+      revoked_at: null, app_id: appId, kind: APP_STORAGE_TOKEN_KIND, ciphertext: seal(APP_STORAGE_TOKEN_KIND, "fixture") }] };
   const client = appsSupabase({ sharedState });
   const rpc = client.rpc.bind(client);
   const binding = { account_id: "123", region: "cn-hangzhou", generation: 1, infra_profile: null, is_exclusive: true };

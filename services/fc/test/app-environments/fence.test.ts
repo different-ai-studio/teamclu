@@ -48,6 +48,7 @@ function fixture(failure?: string, container = false) {
   const token = preflightAppDeploy(appId, revision, declaration, null,
     { region: "cn-hangzhou", capabilities: [], catalogComplete: true }).token;
   const state: any = {
+    app_secret_mode: [{ singleton: true, enabled: false }],
     apps: [{ id: appId, org_id: "00000000-0000-4000-8000-000000000005", function_naming_mode: "legacy", app_code: "a-k7m2q9vx4n8p", name: "Managed", slug: "managed",
       team_id: "team-1", created_by_actor_id: "actor-app-1", type: "static_web", runtime: "node",
       fc_function_name: "managed", provision_status: "ready", fc_status: "awaiting_build",

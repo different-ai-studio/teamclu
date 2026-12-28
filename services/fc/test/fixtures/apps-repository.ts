@@ -111,6 +111,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
     app_member_access: [...(seed.app_member_access ?? [])],
     app_env_vars: [...(seed.app_env_vars ?? [])],
     app_secrets: [...(seed.app_secrets ?? [])],
+    app_secret_mode: seed.app_secret_mode ?? [{ singleton: true, enabled: false }],
     app_cron_jobs: [...(seed.app_cron_jobs ?? [])],
     // resolveTeamOrgId reads this. It defaults to a team WITH an org because
     // createApp now refuses a team without one (409 team_has_no_org) — the
@@ -215,7 +216,8 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
             ...(table === "apps" ? appInsertDefaults : {}),
             ...row, id: row.id ?? (table === "apps" && appInsertId ? appInsertId : `${table}-id-1`),
           };
-          state[table] = [inserted];
+          if (table === "app_secrets") (state[table] ??= []).push(inserted);
+          else state[table] = [inserted];
           ctx.inserted = inserted;
           return builder;
         },
@@ -240,6 +242,13 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
             return builder;
           }
           const upserted = { ...row, id: row.id ?? `${table}-id-${(state[table]?.length ?? 0) + 1}` };
+          if (table === "app_secrets" && options?.onConflict === "app_id,kind") {
+            const previous = state.app_secrets?.find(r => r.app_id === row.app_id && r.kind === row.kind);
+            Object.assign(upserted, {
+              id: previous?.id ?? upserted.id, app_environment_id: null,
+              encryption_version: 1, credential_revision: 1, revoked_at: null,
+            });
+          }
           if (!upserted.created_at) upserted.created_at = new Date().toISOString();
           if (!upserted.updated_at) upserted.updated_at = new Date().toISOString();
           if (!state[table]) state[table] = [];
