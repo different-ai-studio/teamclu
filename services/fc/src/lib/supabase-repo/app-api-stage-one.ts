@@ -53,7 +53,11 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
         ...scope(appId, environmentId, registry), p_role: role, p_idempotency_key: idempotencyKey,
         p_provider_limit: 4,
       }, async service => ({
-        p_ciphertext: role === 'caller' ? (await sealedCallerCandidates(service, environmentId, [appId]))[appId] : null,
+        // Explicit null preserves PostgREST argument resolution. SQL checks
+        // access first and fences legacy issuance when the V2 candidate is absent.
+        p_ciphertext: role === 'caller'
+          ? (await sealedCallerCandidates(service, environmentId, [appId]))[appId] ?? null
+          : null,
       })), appId, environmentId);
     },
     async applyEnrollmentAction({ appId, environmentId, scope: registry, role, idempotencyKey, expectedVersion, action, attemptId }) {

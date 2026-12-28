@@ -42,6 +42,16 @@ select throws_ok(format('select amux.app_api_ensure_caller(%L,%L,''k'',null)',:'
  '23514','legacy_caller_disabled','legacy RPC fenced');
 select throws_ok(format('select amux.app_api_ensure_caller_v2(%L,%L,%L,''k'',gen_random_uuid(),gen_random_uuid()::text)',:'env',:'a',:'gateway'),
  '23514','caller_environment_mismatch','gateway does not identify an app environment');
+select gen_random_uuid() outsider \gset
+select throws_ok(format('select amux.app_api_enroll_role(%L,%L,%L,%L,''caller'',''denied'',%L)',
+ :'env',:'b',:'outsider',:'teams',candidate),'PT403',null,'deny before inspecting candidate')
+ from (values (null::text), ('v2:'||jsonb_build_object('appEnvironmentId',:'eb',
+   'secretId',gen_random_uuid(),'ciphertext',gen_random_uuid())::text)) candidates(candidate);
+select throws_ok($$ select pg_temp.enroll('caller','missing',null) $$,
+ '23514','legacy_caller_disabled','missing manual candidate never issues a V1 secret after cutover');
+select ok(not exists(select from amux.app_api_callers where app_id=:'b')
+ and not exists(select from amux.app_secrets where app_id=:'b'),
+ 'rejected enrollment leaves no caller or secret');
 select gen_random_uuid() enrolled_sid \gset
 set local role service_role;
 select is(pg_temp.enroll('caller','v2-enroll','v2:'||jsonb_build_object(
@@ -68,6 +78,37 @@ select throws_ok(format('select amux.app_api_bound_secret(jsonb_populate_record(
 select throws_ok(format('select amux.app_api_bound_secret(jsonb_populate_record(c,jsonb_build_object(''secret_id'',null)))
  from amux.app_api_callers c where id=%L',:'reused'),
  '23514','caller_secret_mismatch','missing ID after gate cannot fall back to kind');
+-- Finalize the second gateway using the actual enrollment and persisted hash.
+insert into receipt_test_attempts
+ select 'v2',pg_temp.stage_start(:'a',x.id,'v2-token'),x.id,'v2-token'
+ from (select gen_random_uuid() id) x;
+create function pg_temp.finish_v2(gateway uuid,app uuid,actor uuid,patch jsonb) returns jsonb
+language sql as $$
+ select amux.app_api_stage_one_finalize_deploy(gateway,app,actor,t.operation,t.token,'receipt-a',t.attempt,
+  'sha256:'||repeat('c',64),
+  jsonb_build_object('id',c.id,'revision',c.credential_revision,'secretId',s.id,
+    'appEnvironmentId',s.app_environment_id,'encryptionVersion',s.encryption_version,
+    'ciphertextHash',encode(sha256(convert_to(s.ciphertext,'UTF8')),'hex'))||patch,null,
+  jsonb_build_object('functionId','provider-a','deployMarker',md5(t.label),
+    'artifactKind','fc-zip-checksum','artifactIdentity','1234567890'),
+  jsonb_build_object('fc_endpoint','https://fixture.invalid','runtime','node','uses_app_code_domain',false,'start_spec','{}'::jsonb,
+    'env_deployed_at',now(),'deployed_revision','sha256:'||repeat('c',64),'deployed_auth_mode','none','deployed_type','static_web'))
+ from receipt_test_attempts t cross join amux.app_api_callers c join amux.app_secrets s on s.id=c.secret_id
+ where t.label='v2' and c.app_id=app and c.environment_id=gateway
+$$;
+select throws_ok(format('select pg_temp.finish_v2(%L,%L,%L,%L)',:'gateway',:'a',:'admin',patch),
+ 'PT409','app_api_deployment_caller_mismatch','reject altered '||jsonb_object_keys(patch))
+ from (values (jsonb_build_object('secretId',gen_random_uuid())),
+              (jsonb_build_object('appEnvironmentId',gen_random_uuid())),
+              (jsonb_build_object('encryptionVersion',1))) cases(patch);
+select ok((select fc_status='deploying' and deploy_token='v2-token' from amux.apps where id=:'a')
+ and (select deployed_attempt_id is null from amux.app_api_callers where id=:'issued')
+ and not exists(select from amux.app_api_stage_one_deploy_receipts where environment_id=:'gateway'),
+ 'all invalid receipts leave deployment in flight without ACK or committed receipt');
+select is(pg_temp.finish_v2(:'gateway',:'a',:'admin','{}')->>'fc_status','live','matching V2 receipt finalizes');
+select ok(exists(select from amux.app_api_stage_one_deploy_receipts d join amux.app_api_callers c
+ on c.id=d.caller_id and c.deployed_attempt_id=d.attempt_id where c.id=:'issued' and d.environment_id=:'gateway'),
+ 'V2 ACK and receipt commit together');
 update amux.app_secrets set revoked_at=now() where id=:'sid';
 select throws_ok(format('select amux.app_api_stage_one_deploy_enrollment(%L,%L)',:'gateway',:'a'),
  '23514','caller_secret_mismatch','revoked credentials block deployment');

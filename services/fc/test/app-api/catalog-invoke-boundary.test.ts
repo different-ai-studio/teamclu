@@ -119,5 +119,5 @@ test('A2 fixed binding reaches the internal deployment receipt without exposing 
   assert.ok(!('ciphertext' in enrollment.caller));
   await assert.rejects(deploy({ secretId: id(9) }));
   await assert.rejects(deploy({ appEnvironmentId: environmentId }));
-  await assert.rejects(sealedCallerCandidates(db, environmentId, [id(2)]));
+  assert.deepEqual(await sealedCallerCandidates(db, environmentId, [id(2)]), {});
 });

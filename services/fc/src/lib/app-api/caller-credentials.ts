@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { seal, open, openScoped, secretModeEnabled, sealV2, type SecretRow } from '../provisioning/environment-secrets.js';
+import { seal, open, openScoped, requireAppSecretsEncryptionKey, secretModeEnabled, sealV2, type SecretRow } from '../provisioning/environment-secrets.js';
 import { assertUuid, assertServiceEnvironment, type CallerBinding, type CallerRow, type CredentialMetadata, type ServiceIdentity, type ServiceRpc } from './runtime-types.js';
 export function callerCredentialKind(environmentId: string, appId: string): string {
   assertUuid(environmentId); assertUuid(appId);
@@ -20,6 +20,9 @@ export async function sealedCallerCandidates(
   admin: { from(table: string): any }, environmentId: string, appIds: string[], env = process.env,
 ): Promise<Record<string, string>> {
   if (!appIds.length) return {};
+  // Check global configuration uniformly, even if none of the requested
+  // callers has an initial environment yet.
+  requireAppSecretsEncryptionKey(env);
   const enabled = await secretModeEnabled(admin);
   const fixed = new Map<string, string>();
   if (enabled) {
@@ -32,9 +35,11 @@ export async function sealedCallerCandidates(
       fixed.set(row.app_id, row.initial_environment_id);
     }
   }
-  return Object.fromEntries(appIds.map(appId => {
+  // Only the transaction may disclose a missing binding, after authorization.
+  // Never synthesize a V1 candidate for an unbound app while V2 is enabled.
+  const eligible = enabled ? appIds.filter(appId => fixed.has(appId)) : appIds;
+  return Object.fromEntries(eligible.map(appId => {
     const id = fixed.get(appId);
-    if (enabled && !id) throw Error('credential unavailable');
     const value = candidate(environmentId, appId, id ?? null, env);
     return [appId, enabled ? 'v2:' + JSON.stringify(value) : value.ciphertext];
   }));
