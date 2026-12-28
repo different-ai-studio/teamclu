@@ -1,3 +1,4 @@
+import { parseEnvKey } from "../app-env.js";
 import { checkedPgNames, pgEndpoints } from "./pg-name.js";
 import { checkedLogDestination } from "./app-logs.js";
 import type { ResourceTarget } from "../app-environments/resources.js";
@@ -504,6 +505,7 @@ export interface FinalizeInput {
    */
   cronSigningEnv?: Record<string, string>;
   /** Server-side fence and credential recheck after migrations, before dispatch. */
+  deploymentEnvironmentId?: string;
   verifyRuntimeSecrets?: (env: Record<string, string>) => Promise<void>;
   /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
@@ -586,6 +588,13 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
 async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
   const { verificationSignal } = input;
   verificationSignal?.throwIfAborted();
+  if (input.deploymentEnvironmentId !== undefined || input.resources?.initial === false) {
+    if (!input.deploymentEnvironmentId || input.resources?.environmentId !== input.deploymentEnvironmentId ||
+        input.resources.functionName !== input.fcFunctionName || !input.verifyRuntimeSecrets || input.stageOneEnv) {
+      throw new ApiError(409, "app_runtime_identity_unverified", "Invalid deployment target");
+    }
+    for (const key of Object.keys(input.userEnv ?? {})) parseEnvKey(key);
+  }
   const log = input.resources?.bindings.find(b => b.purpose === "log")?.external_id;
   if (log) checkedLogDestination(log, deps.logDestination?.());
   // First, before anything is provisioned. `parseDeployedImage` has already
@@ -663,7 +672,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     const databaseTarget = { orgId, appId: input.appId, slug: input.slug,
       ...(input.resources ? { resources: input.resources } : {}) };
     checkedPgNames(databaseTarget);
-    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
+    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), databaseTarget);
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
     // The compatibility path still rotates only after migrations.
@@ -706,6 +715,10 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
   if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
 
+  if (input.deploymentEnvironmentId) {
+    platform.TEAMCLU_APP_ID = input.appId;
+    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
+  }
   if (input.userEnv) {
     for (const [k, v] of Object.entries(input.userEnv)) {
       if (k in env || k in platform) continue; // platform wins, silently and always

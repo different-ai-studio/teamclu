@@ -26,7 +26,15 @@ export function appSqlWorkbenchConfig(env: NodeJS.ProcessEnv): AppSqlWorkbenchCo
   }
 }
 
-export function automaticWorkbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: { orgId: string; appId: string }): string | undefined {
+type ReaderTarget = { orgId: string; appId: string; resources?: { initial?: boolean; environmentId: string } };
+
+export function automaticWorkbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: ReaderTarget): string | undefined {
+  if (target.resources?.initial === false) {
+    if (!config?.readerKey) return undefined;
+    return createHmac("sha256", config.readerKey)
+      .update(`teamclu/app-sql-reader/v2:${target.orgId}:${target.appId}:${target.resources.environmentId}`)
+      .digest("base64url");
+  }
   // A pre-existing manual reader remains under the same operational ownership.
   if (!config?.readerKey || Object.hasOwn(config.passwords, target.appId)) return undefined;
   return createHmac("sha256", config.readerKey)
@@ -34,7 +42,8 @@ export function automaticWorkbenchPassword(config: AppSqlWorkbenchConfig | undef
     .digest("base64url");
 }
 
-export function workbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: { orgId: string; appId: string }): string | undefined {
+export function workbenchPassword(config: AppSqlWorkbenchConfig | undefined, target: ReaderTarget): string | undefined {
+  if (target.resources?.initial === false) return automaticWorkbenchPassword(config, target);
   const password = config?.passwords[target.appId];
   return typeof password === "string" && password ? password : automaticWorkbenchPassword(config, target);
 }
