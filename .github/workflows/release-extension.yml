@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       brand:
-        description: "Brand id — 'teamclu' (first-party TeamClu listing) or a directory under brands/ in the enterprise-branding repo (e.g. copilot361)"
+        description: "Brand id — 'teamclu' (first-party TeamClu listing) or a directory under brands/ in the enterprise-branding repo. Copilot361 is released by the customer and is refused here."
         type: string
-        default: copilot361
+        default: teamclu
       publish:
         description: "Upload to the brand's own Chrome Web Store item and submit it for review (requires CHROME_* secrets). Off = build + artifact only."
         type: boolean
@@ -28,6 +28,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Refuse Copilot361 publishes
+        env:
+          BRAND: ${{ inputs.brand || 'teamclu' }}
+        run: |
+          if [ "$BRAND" = "copilot361" ]; then
+            echo "::error::Copilot361 is released by the customer from their own system. This repository no longer builds or publishes that brand. See docs/release/copilot361-customer-handoff.md."
+            exit 1
+          fi
+
       - name: Write production build config from secret
         env:
           BUILD_CONFIG_PRODUCTION: ${{ secrets.BUILD_CONFIG_PRODUCTION }}
@@ -42,11 +51,11 @@ jobs:
       # Materialise the brand from brands/<brand>/ in the enterprise-branding
       # repo (same action the desktop OSS pipeline uses), placing build.config.json
       # + branding/ assets on disk. This overrides BUILD_CONFIG_PRODUCTION above.
-      # On a tag push (no dispatch input) the brand defaults to copilot361.
+      # On a tag push (no dispatch input) the brand defaults to teamclu.
       - name: Brand setup
         uses: ./.github/actions/brand-setup
         with:
-          brand: ${{ inputs.brand || 'copilot361' }}
+          brand: ${{ inputs.brand || 'teamclu' }}
           branding-repo: ${{ vars.BRANDING_REPO }}
           branding-repo-pat: ${{ secrets.ENTERPRISE_BRANDING_REPO_PAT }}
           # OSS fallbacks so a brand whose brand.json omits OSS fields (e.g. betly)

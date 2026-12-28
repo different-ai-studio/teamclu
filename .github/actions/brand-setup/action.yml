@@ -6,7 +6,7 @@ description: >
 
 inputs:
   brand:
-    description: "Release channel id — built-in teamclu, or a directory under brands/ (e.g. copilot361)"
+    description: "Release channel id — built-in teamclu, or a directory under brands/ (e.g. an OEM brand the customer still builds)"
     required: true
   branding-repo:
     description: "owner/repo of the private enterprise-branding repo"
