@@ -1,3 +1,5 @@
+import { parseEnvironmentOverride } from "../app-permission.js";
+import { isBindingRevision } from "../app-environments/access.js";
 import { cleanupStagedAppArchives } from "../app-platform/deps.js";
 import { validateAppCopyInput } from "../app-copy/service.js";
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
@@ -532,6 +534,22 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const items = await ctx.repository.listAppAccess(appId);
     if (items === null) throw new ApiError(404, "not_found", "app not found");
     return { body: { items } };
+  });
+
+  router.put("/v1/apps/:appId/environments/:appEnvironmentId/permissions/:memberId", async (ctx) => {
+    const body = ctx.json ?? {};
+    if (ctx.query.has("appEnvironmentId") || Object.keys(body).some(k => k !== "level" && k !== "expectedRevision")
+        || !isBindingRevision(body.expectedRevision)) {
+      throw new ApiError(400, "validation_failed", "Specify only level and expectedRevision");
+    }
+    const result = await ctx.repository.setAppEnvironmentPermission({
+      appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId"),
+      memberId: appUuid(ctx.params.memberId, "memberId"),
+      level: parseEnvironmentOverride(body.level),
+      expectedRevision: body.expectedRevision,
+    });
+    return { body: result };
   });
 
   router.put("/v1/apps/:appId/access/:memberId", async (ctx) => {

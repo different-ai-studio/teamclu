@@ -1309,6 +1309,18 @@ export interface CatalogRepository {
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
+export type EnvironmentPermissionInput = {
+  appId: string;
+  appEnvironmentId: string;
+  memberId: string;
+  level: import("./app-permission.js").EnvironmentRole | "inherit";
+  expectedRevision: string;
+};
+
+export interface EnvironmentAccessRepository {
+  setAppEnvironmentPermission(input: EnvironmentPermissionInput): Promise<{ bindingRevision: string }>;
+}
+
 /** One request's selection. Do not mutate a shared repository or gateway scope. */
 export interface AppEnvironmentRepository {
   withAppEnvironment(appEnvironmentId: string): this;

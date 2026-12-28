@@ -13293,6 +13293,52 @@ paths:
                       $ref: "#/components/schemas/AppCronRunOutcome"
         "401":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/permissions/{memberId}:
+    put:
+      operationId: setAppEnvironmentPermission
+      summary: Set or remove an environment override for an existing app member
+      description: |
+        Pilot only. Requires direct application admin access. The path is the only
+        target selector. Inherit removes the override. None explicitly denies access.
+        Revisions are nonnegative bigint values encoded as decimal strings.
+      tags: [Apps]
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/AppAccessMemberId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [level, expectedRevision]
+              properties:
+                level: { type: string, enum: [inherit, none, read, write, admin] }
+                expectedRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      responses:
+        "200":
+          description: The current environment revision after applying the change.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bindingRevision]
+                properties:
+                  bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /v1/apps/{appId}/access:
     get:
       operationId: listAppAccess

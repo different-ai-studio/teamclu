@@ -752,6 +752,19 @@ export function makeAppsRepo(host: any) {
     }
     const target = resolveTarget({ ...input, phase: mapping ? mapping.phase : "legacy",
       initialId: mapping ? mapping.initial_environment_id : null });
+    // A1 adapters still use app-wide resources and permissions. Never route
+    // a secondary ID or an overridden environment through those adapters.
+    if (input.enabledAt !== null) {
+      if (target.environmentId !== mapping?.initial_environment_id) environmentUnavailable();
+      const permissions = await admin.from("app_environment_permissions").select("member_id")
+        .eq("app_id", appId).eq("app_environment_id", target.environmentId).limit(1);
+      if (permissions.error || !Array.isArray(permissions.data)) environmentUnavailable();
+      if (permissions.data.length) throw new ApiError(403, "forbidden", "Environment-scoped operation required");
+      for (const key of ["defaultEnvironmentId", "defaultWorkEnvironmentId"] as const) {
+        const id = summary[key];
+        if (id && !authorizedIds.has(id)) delete summary[key];
+      }
+    }
     return { target, summary };
   }
 
@@ -900,15 +913,20 @@ export function makeAppsRepo(host: any) {
       const fields = await tenant.fields(rows);
       const extra = await tenant.decorate(rows, fields);
       const summaries = await environmentSummaries(rows.map(row => row.id));
-      await hydrateEntryCodes(rows);
+      await hydrateEntryCodes(rows.filter(row => !summaries.get(row.id)?.multiEnvironmentEnabledAt));
       const last = rows.length >= limit ? rows[rows.length - 1] : null;
       return {
-        items: rows.map((r: any, i: number) => ({
-          ...appView(r),
-          ...fields[i],
-          ...extra[i],
-          ...summaries.get(r.id),
-        })),
+        items: rows.map((r: any, i: number) => {
+          const summary = summaries.get(r.id);
+          // The legacy list has no selected environment. Do not copy the
+          // initial environment's address, defaults, deployment or auth rules.
+          if (summary?.multiEnvironmentEnabledAt) {
+            return { id: r.id, name: r.name, slug: r.slug, type: r.type, ...fields[i],
+              createdAt: r.created_at, updatedAt: r.updated_at,
+              multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt };
+          }
+          return { ...appView(r), ...fields[i], ...extra[i], ...summary };
+        }),
         nextCursor: last ? encodeCursor({ createdAt: String(last.created_at), id: last.id }) : null,
       };
     },
