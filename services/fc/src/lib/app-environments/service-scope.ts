@@ -15,6 +15,8 @@ export async function requireServiceScope(
   });
   if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Insufficient environment permission");
   if (error?.code === "PT404") throw new ApiError(404, "not_found", "Environment not found");
+  if (error?.code === "PT409") throw new ApiError(409, "app_environment_conflict", "Authentication settings changed. Refresh before editing.");
+  if (error?.code === "22023") throw new ApiError(400, "validation_failed", "Path authentication needs a required rule");
   if (error?.code === "55000") throw new ApiError(409, "lifecycle_conflict", "Environment is busy");
   if (error || !isAppPermissionLevel(data?.level) || !appLevelAtLeast(data.level, level) ||
       !data.projection?.environment_code || !data.resources) environmentUnavailable();
@@ -23,7 +25,7 @@ export async function requireServiceScope(
   if (typeof resources.initial !== "boolean" || resources.environmentCode !== app.environment_code ||
       (!resources.initial && resources.functionNamingMode !== "environment_code")) environmentUnavailable();
   if (!resources.initial) app.origin_environment_id = resources.environmentId;
-  return { resources, level: data.level as AppPermissionLevel };
+  return { resources, level: data.level as AppPermissionLevel, authRevision: data.authRevision as unknown };
 }
 
 /** A storage continuation token and a SQL keyset are valid only within the

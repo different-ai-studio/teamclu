@@ -69,6 +69,41 @@ select pg_temp.cutover(true,pg_temp.secret_check_id());
 insert into amux.app_environments(app_id,name) values('$app','test');
 SQL
 other=$(db -c "select id from amux.app_environments where app_id='$app' and name='test'")
+# Two admins read all + required. Changing scope and clearing rules are
+# individually valid but cannot both commit from the same auth snapshot.
+service="amux.environment_service('$user','$app','$other','admin',"
+db >/dev/null <<SQL
+select $service '{"auth_mode":"platform","auth_scope":"all","auth_rules":[{"path":"/private","auth":"required"}],"expected_auth_revision":"0"}');
+SQL
+PGAPPNAME=b1_auth_owner db < "$scratch/owner" > "$scratch/owner.log" &
+owner=$!
+exec 3>"$scratch/owner"
+cat >&3 <<SQL
+begin;
+select $service '{"auth_scope":"paths","expected_auth_revision":"1"}');
+select pg_advisory_xact_lock(16713);
+SQL
+await_condition "select exists(select from pg_locks where locktype='advisory' and objid=16713 and granted)"
+PGAPPNAME=b1_auth_waiter db 3>&- > "$scratch/auth.log" <<SQL &
+begin;
+set local statement_timeout='30s';
+select no_plan();
+select throws_ok(\$\$select $service '{"auth_rules":[],"expected_auth_revision":"1"}')\$\$,
+ 'PT409','auth_revision_conflict','blocked writer detects committed auth change');
+select is($service null)->'projection'->>'auth_scope','paths','winning scope retained');
+select is($service null)->'projection'->'auth_rules'->0->>'auth','required','required rule retained');
+select * from finish();
+rollback;
+SQL
+waiter=$!
+await_condition "select exists(select from pg_stat_activity w join pg_stat_activity o on o.pid=any(pg_blocking_pids(w.pid)) where w.application_name='b1_auth_waiter' and o.application_name='b1_auth_owner')"
+echo 'commit;' >&3
+exec 3>&-
+wait "$owner"
+wait "$waiter"
+cat "$scratch/auth.log"
+[[ $(grep -c '^ok ' "$scratch/auth.log") = 3 ]]
+
 begin_deploy() {
   echo "select amux.environment_operation('$user','$app','$1','begin',jsonb_build_object('kind','deploy','token','$1','idempotencyKey','same','revision','sha','attemptId',gen_random_uuid(),'expectedRevision',amux.environment_operation('$user','$app','$1','read','{}')->>'revision'))"
 }

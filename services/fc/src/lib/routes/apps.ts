@@ -1,7 +1,7 @@
 import type { AppRuntimeRepository } from "../repository-contract.js";
 import { parseEnvironmentOverride } from "../app-permission.js";
 import { validEnvironmentBranch } from "../app-environments/create.js";
-import { environmentPilotEnabled, isBindingRevision } from "../app-environments/access.js";
+import { isBindingRevision } from "../app-environments/access.js";
 import { cleanupStagedAppArchives } from "../app-platform/deps.js";
 import { validateAppCopyInput } from "../app-copy/service.js";
 import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
@@ -144,6 +144,9 @@ function environmentRequest(handler: (ctx: any) => Promise<any>) {
       ids.push(appEnvironmentId);
       json = payload;
     }
+    if (query?.has?.("gatewayEnvironmentId") || (json && Object.hasOwn(json, "gatewayEnvironmentId"))) {
+      throw new ApiError(400, "validation_failed", "A gateway cannot select an application environment");
+    }
     if (!ids.length) return handler(ctx);
     if (query?.has?.("environmentId") || (json && Object.hasOwn(json, "environmentId"))) {
       throw new ApiError(400, "validation_failed", "Use appEnvironmentId alone to select an application environment");
@@ -158,7 +161,7 @@ function environmentRequest(handler: (ctx: any) => Promise<any>) {
 }
 
 function runtimePath(ctx: any) {
-  for (const key of ["appEnvironmentId", "environmentId"]) {
+  for (const key of ["appEnvironmentId", "environmentId", "gatewayEnvironmentId"]) {
     if (ctx.query?.has(key) || (ctx.json && Object.hasOwn(ctx.json, key))) {
       throw new ApiError(400, "validation_failed", "Runtime scope is determined by the route and token");
     }
@@ -264,30 +267,32 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: out };
   }));
 
-  router.delete("/v1/apps/:appId", environmentRequest(async (ctx) => {
-    const appId = decodeURIComponent(ctx.params.appId);
-    if (environmentPilotEnabled(appId.toLowerCase()) && (ctx.query?.has?.("environmentId") || (ctx.json && Object.keys(ctx.json).length))) {
-      throw new ApiError(400, "validation_failed", "Unexpected application deletion target");
+  function validateLifecycleInput(ctx: any, purge = false) {
+    const body = ctx.json ?? {};
+    if (ctx.event?.rawQueryString || ctx.query?.toString()
+        || typeof body !== "object" || Array.isArray(body)
+        || (purge ? Object.keys(body).length !== 2 || typeof body.revision !== "string"
+          || !/^[a-f0-9]{64}$/.test(body.revision) : Object.keys(body).length !== 0)) {
+      throw new ApiError(400, "validation_failed", "Use only path IDs and the exact batch confirmation");
     }
+    return purge ? { operationId: appUuid(body.operationId, "operationId"), revision: body.revision } : undefined;
+  }
+
+  router.delete("/v1/apps/:appId", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    validateLifecycleInput(ctx);
     const ok = await ctx.repository.deleteApp(appId);
     if (!ok) throw new ApiError(404, "not_found", "app not found");
     return { body: ok === true ? { ok: true } : ok };
-  }));
+  });
 
   function recycle(action: "delete" | "restore" | "purge") {
     return async (ctx: any) => {
-      const body = ctx.json ?? {};
-      if (ctx.query.has("appEnvironmentId") || ctx.query.has("environmentId")
-          || typeof body !== "object" || Array.isArray(body)
-          || (action === "purge" ? Object.keys(body).length !== 2 || typeof body.revision !== "string"
-            || !/^[a-f0-9]{64}$/.test(body.revision) : Object.keys(body).length !== 0)) {
-        throw new ApiError(400, "validation_failed", "Use only path IDs and the exact batch confirmation");
-      }
+      const confirmation = validateLifecycleInput(ctx, action === "purge");
       return { body: await ctx.repository.recycleApp({
         appId: appUuid(ctx.params.appId, "appId"),
         appEnvironmentId: ctx.params.appEnvironmentId ? appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") : null,
-        action, confirmation: action === "purge"
-          ? { operationId: appUuid(body.operationId, "operationId"), revision: body.revision } : undefined,
+        action, confirmation,
       }) };
     };
   }
@@ -591,7 +596,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
         patch: ["name", "branch"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
       }[operation] as string[];
       const keys = Object.keys(input);
-      if (ctx.query.has("appEnvironmentId") || ctx.query.has("environmentId")
+      if (ctx.query.toString()
           || (operation !== "list" && !keys.length)
           || keys.some(k => !allowed.includes(k) || typeof input[k] !== "string"
             || !input[k].trim() || input[k] !== input[k].trim() || input[k].includes("\0"))
@@ -621,7 +626,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
 
   router.put("/v1/apps/:appId/environments/:appEnvironmentId/permissions/:memberId", async (ctx) => {
     const body = ctx.json ?? {};
-    if (ctx.query.has("appEnvironmentId") || Object.keys(body).some(k => k !== "level" && k !== "expectedRevision")
+    if (ctx.query.toString() || Object.keys(body).some(k => k !== "level" && k !== "expectedRevision")
         || !isBindingRevision(body.expectedRevision)) {
       throw new ApiError(400, "validation_failed", "Specify only level and expectedRevision");
     }

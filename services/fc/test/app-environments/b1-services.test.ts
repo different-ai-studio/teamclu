@@ -224,3 +224,30 @@ test("single A1 lists Cron rows whose FK backfill was deferred by a freeze", asy
   assert.equal((await repo.listAppCronJobs(appId))?.length,1);
   assert.equal((await repo.listAppCronRuns(appId,ids[0],10))?.length,1);
 });
+
+test("auth PATCH carries the exact read revision, rejects stale writes without retry", async () => {
+  const {db,stores}=fixture();
+  Object.assign(stores[1],{auth_scope:"all",auth_rules:[{path:"/private",auth:"required"}],auth_mode:"platform"});
+  const rpc=db.rpc.bind(db);
+  const patches:unknown[]=[];
+  db.rpc=async(name:string,args:any)=>{
+    if(name!=="environment_service") return rpc(name,args);
+    if(args.p_patch){
+      patches.push(args.p_patch);
+      return {error:{code:"PT409",message:"auth_revision_conflict"}};
+    }
+    const result=await rpc(name,args);
+    result.data.authRevision="9007199254740993";
+    return result;
+  };
+  const api=appsRepo(db).withAppEnvironment(ids[1]);
+  await assert.rejects(api.updateApp(appId,{authScope:"paths"}),{statusCode:409});
+  assert.deepEqual(patches,[{auth_scope:"paths",expected_auth_revision:"9007199254740993"}]);
+});
+
+test("auth PATCH fails closed when the snapshot has no revision", async () => {
+  const {db,stores}=fixture();
+  const api=appsRepo(db).withAppEnvironment(ids[1]);
+  await assert.rejects(api.updateApp(appId,{authScope:"all"}),{statusCode:503});
+  assert.equal(Object.hasOwn(stores[1],"auth_scope"),false);
+});

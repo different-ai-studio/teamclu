@@ -5,13 +5,14 @@ const levels = ['inherit', 'none', 'read', 'write', 'admin'] as const
 
 interface Props extends Omit<AppEnvironmentPermission, 'bindingRevision'> {
   appId: string
+  memberName: string
   expectedRevision: string
   onSave: (appId: string, appEnvironmentId: string, memberId: string,
     level: EnvironmentPermissionLevel, expectedRevision: string) => Promise<void>
 }
 
 export function EnvironmentPermissions({
-  appId, appEnvironmentId, memberId, name, effectiveRole, level, expectedRevision, editable, onSave,
+  appId, appEnvironmentId, memberId, memberName, name, effectiveRole, level, expectedRevision, editable, onSave,
 }: Props) {
   const { t } = useTranslation()
   const label = (value: EnvironmentPermissionLevel) => {
@@ -25,7 +26,7 @@ export function EnvironmentPermissions({
       <span className="min-w-0 flex-1 truncate text-ink-2" title={name}>{name}</span>
       <span>{t('apps.access.effective', '有效权限')} · {label(effectiveRole)}</span>
       <select
-        aria-label={name}
+        aria-label={`${memberName} · ${name}`}
         className="h-8 rounded-[7px] border border-border bg-paper px-2 text-foreground disabled:opacity-50"
         disabled={!editable}
         value={level}

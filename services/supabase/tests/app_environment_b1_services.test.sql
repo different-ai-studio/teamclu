@@ -51,7 +51,14 @@ select is(amux.claim_environment_cron(:'a',:'ea',:'job',null,null,:'admin'),null
 select is(amux.claim_environment_cron(:'a',:'et',:'job',null,null,gen_random_uuid()),null,'manual run rechecks admin');
 select ok(amux.claim_environment_cron(:'a',:'et',:'job',null,null,:'admin') is not null,'manual run matches receipt');
 select is(amux.runtime_entry(:'a',:'et',null)->>'storage_quota_bytes','123','runtime sees only own quota');
-select amux.environment_service(:'admin',:'a',:'et','admin','{"auth_mode":"platform"}');
+select is(amux.environment_service(:'admin',:'a',:'et','admin',null)->>'authRevision','0','quota writes preserve auth revision');
+select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,%L)',:'admin',:'a',:'et','admin',
+ '{"auth_mode":"platform"}'),'PT409',null,'missing auth snapshot denied');
+select amux.environment_service(:'admin',:'a',:'et','admin','{"auth_mode":"platform","expected_auth_revision":"0"}');
+select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,%L)',:'admin',:'a',:'et','admin',
+ '{"auth_scope":"paths","expected_auth_revision":"1"}'),'22023',null,'merged paths need a required rule');
+select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,%L)',:'admin',:'a',:'et','admin',
+ '{"auth_rules":[],"expected_auth_revision":"0"}'),'PT409',null,'stale rules denied even for all scope');
 select is(amux.runtime_entry(:'a',:'et',null)->>'auth_mode','platform','own authentication');
 select isnt((amux.runtime_app(:'a',:'ea')).auth_mode,'platform','initial authentication unchanged');
 select throws_ok(format('select amux.environment_service(%L,%L,%L,%L,null)',gen_random_uuid(),:'a',:'et','read'),'PT404',null,'unauthorized');

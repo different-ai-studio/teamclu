@@ -104,8 +104,13 @@ function AccessBody({ app }: { app: AppRow }) {
       setCanManage(grants !== null)
     } catch (e) {
       if (id !== request.current || (quiet && !multi)) return
-      console.error('[AppAccessTab] failed to load access', e)
-      if (multi) setPermissionError('unavailable')
+      const status = (e as { status?: number } | null)?.status
+      if (multi && (status === 403 || status === 404)) {
+        setPermissionError(null)
+      } else {
+        console.error('[AppAccessTab] failed to load access', e)
+        if (multi) setPermissionError('unavailable')
+      }
       setPermissions([])
       setMembers([])
       setRows([])
@@ -334,6 +339,7 @@ function AccessBody({ app }: { app: AppRow }) {
                 <div key={p.appEnvironmentId} className="w-full border-t border-dashed border-border-soft pt-2">
                   <EnvironmentPermissions
                     {...p}
+                    memberName={memberName(row)}
                     appId={app.id}
                     expectedRevision={p.bindingRevision}
                     editable={p.editable && !saving}

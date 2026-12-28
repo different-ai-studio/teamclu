@@ -81,7 +81,11 @@ export function makeDeployKeyExpirySweep({
         result.scanned++;
         try {
           if (app.recycleBatchId) {
-            result.revoked += await freezeDeployKeys(client, repo, app.id, app.recycleBatchId, signal);
+            const { data, error } = await (client as any).from("app_recycle_batches").select("id")
+              .eq("app_id", app.id).eq("id", app.recycleBatchId).eq("state", "recycled")
+              .eq("git_freeze_pending", true).abortSignal(signal).maybeSingle();
+            if (error) throw error;
+            if (data) result.revoked += await freezeDeployKeys(client, repo, app.id, app.recycleBatchId, signal);
             after = app.id;
             continue;
           }

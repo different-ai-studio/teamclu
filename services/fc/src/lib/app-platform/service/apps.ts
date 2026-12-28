@@ -4,7 +4,7 @@ import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../..
 import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
 import { immutableImageDigest } from "../../provisioning/apps-registry.js";
 import { resolveRuntimeTarget } from "../../app-environments/runtime.js";
-import { environmentPilotEnabled } from "../../app-environments/access.js";
+import { environmentPilotEnabled, isBindingRevision } from "../../app-environments/access.js";
 import { environmentOperations, type EnvironmentOperations, type OperationFence } from "../../app-environments/operations.js";
 import { assertFence, environmentCommit, finalizeRequestHash, operationFence } from "../../app-environments/fence.js";
 import { reserveEnvironmentDeploy } from "../../provisioning/app-deploy-preflight.js";
@@ -885,7 +885,7 @@ export function makeAppsRepo(host: any) {
   async function serviceAccess(app: any, id: string | null, permission: { level: AppPermissionLevel; callerUserId: string },
     level: AppPermissionLevel, write = false) {
     const { target, ops } = await resolveAuthorizedTarget(app.id, id, write ? "write" : "detail", permission.callerUserId);
-    if (!ops) return { target, level: permission.level, resources: undefined, persist: undefined };
+    if (!ops) return { target, level: permission.level, resources: undefined, persist: undefined, authRevision: undefined };
     const caller = { db: await serviceRoleClient("verify environment services"), userId: permission.callerUserId };
     const scope = await requireServiceScope(caller, target, level, app);
     return { ...scope, target, persist: async (patch: Record<string, unknown>) => {
@@ -1419,7 +1419,8 @@ export function makeAppsRepo(host: any) {
 
       if (auth?.persist) {
         delete set.updated_at;
-        await auth.persist(set);
+        if (!isBindingRevision(auth.authRevision)) environmentUnavailable();
+        await auth.persist({ ...set, expected_auth_revision: auth.authRevision });
         return this.getApp(appId);
       }
       if (typeof patch.provisionStatus === "string") {

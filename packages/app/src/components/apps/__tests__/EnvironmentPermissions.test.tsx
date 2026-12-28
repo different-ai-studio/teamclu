@@ -25,7 +25,7 @@ vi.mock('react-i18next', () => ({
 const row = { memberId: 'bob', permissionLevel: 'write', displayName: 'Bob' }
 const test = { memberId: 'bob', appEnvironmentId: 'e1', name: 'Test', level: 'inherit',
   effectiveRole: 'write', bindingRevision: '9007199254740993', editable: true }
-const editor = () => screen.findByRole('combobox', { name: 'Test' })
+const editor = () => screen.findByRole('combobox', { name: 'Bob · Test' })
 beforeEach(() => {
   vi.resetAllMocks()
   backend.listAppAccess.mockResolvedValue([row])
@@ -41,7 +41,7 @@ it('offers five levels per visible member environment and refreshes both grants 
   expect(within(control).getAllByRole('option').map(o => o.getAttribute('value')))
     .toEqual(['inherit', 'none', 'read', 'write', 'admin'])
   expect(control).toHaveValue('inherit')
-  expect(screen.getByRole('combobox', { name: 'Prod' })).toBeDisabled()
+  expect(screen.getByRole('combobox', { name: 'Bob · Prod' })).toBeDisabled()
   expect(control.parentElement).toHaveTextContent('write')
   fireEvent.change(control, { target: { value: 'admin' } })
   await waitFor(() => expect(control).toHaveValue('admin'))
@@ -120,4 +120,13 @@ it('closes the editor on a forbidden save and never retries the write', async ()
   fireEvent.change(await editor(), { target: { value: 'write' } })
   await screen.findByTestId('app-access-readonly')
   expect(backend.setAppEnvironmentPermission).toHaveBeenCalledTimes(1)
+})
+
+it('removes all editors when the environment snapshot disappears during a refresh', async () => {
+  backend.listAppEnvironmentPermissions.mockResolvedValueOnce([test]).mockRejectedValueOnce({ status: 404 })
+  render(<AppAccessTabContent appId="one" />)
+  fireEvent.change(await editor(), { target: { value: 'write' } })
+  await screen.findByTestId('app-access-readonly')
+  expect(screen.queryByRole('combobox')).toBeNull()
+  expect(screen.queryByTitle('撤销')).toBeNull()
 })

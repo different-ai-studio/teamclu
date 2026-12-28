@@ -139,5 +139,5 @@ it("reads pilot overrides and sends only the selected level and exact revision t
     .rejects.toMatchObject({ status: 409 });
   expect(put).toHaveBeenCalledWith("/v1/apps/app%201/environments/env%2F1/permissions/member%201",
     { level: "none", expectedRevision: revision });
-  await expect(apps.listAppEnvironmentPermissions("app 2")).resolves.toEqual([]);
+  await expect(apps.listAppEnvironmentPermissions("app 2")).rejects.toMatchObject({ status: 404 });
 });

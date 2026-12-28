@@ -10354,7 +10354,8 @@ paths:
       operationId: deleteApp
       summary: Delete an app (admin required)
       description: |
-        For sticky multi-environment pilots, omit appEnvironmentId. This recycles all
+        Use the app path alone. Query parameters and body selectors return 400.
+        For sticky multi-environment pilots, this recycles all
         remaining active environments together for 720 hours, preserves earlier
         batches and freezes repository access. Retry DELETE for a refreshed receipt.
         If SSH key revocation cannot be confirmed, 503 git_freeze_pending means
@@ -10373,7 +10374,6 @@ paths:
         with the archived repo URL.
       tags: [Apps]
       parameters:
-        - $ref: "#/components/parameters/AppEnvironmentId"
         - $ref: "#/components/parameters/AppId"
       responses:
         "200":

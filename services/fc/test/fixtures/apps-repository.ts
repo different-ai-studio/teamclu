@@ -305,6 +305,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           calls.push({ table, op: `${ctx.op ?? "select"}.in`, column, values });
           return builder;
         },
+        abortSignal(signal: AbortSignal) { signal.throwIfAborted(); return builder; },
         order() { return builder; },
         // Chainable like supabase-js: limit() returns the (thenable) builder so
         // a trailing .maybeSingle()/.single() still works; awaiting it yields the

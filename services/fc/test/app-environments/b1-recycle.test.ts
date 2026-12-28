@@ -44,6 +44,16 @@ test("only path targets reach the authenticated recycling transaction, including
   process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   assert.equal((await call("?environmentId=" + environment, undefined, "DELETE")).status, 400);
   for (const prefix of [path, ""]) {
+    for (const suffix of ["", "/restore", "/purge"]) {
+      const method = suffix ? "POST" : "DELETE";
+      const body = suffix === "/purge" ? confirmation : {};
+      for (const key of ["gatewayEnvironmentId", "environmentId", "appEnvironmentId", "unexpected"]) {
+        const before = calls.length;
+        assert.equal((await call(prefix + suffix + "?" + key + "=" + environment, body, method)).status, 400);
+        assert.equal((await call(prefix + suffix, {...body, [key]:environment}, method)).status, 400);
+        assert.equal(calls.length, before);
+      }
+    }
     const result = await call(prefix, undefined, "DELETE");
     assert.equal(result.status, 200);
     assert.deepEqual(await result.json(), receipt);
@@ -87,7 +97,7 @@ const hosted = {id:appId, git_auth_kind:"gitea_deploy_key", git_remote_url:"git@
 test("whole recycle immediately removes all JIT keys with account auth off and retries failed removal on heartbeat", async () => {
   const batch = confirmation.operationId;
   const app = {...hosted, recycle_batch_id:batch};
-  const db = appsSupabase({seed:{apps:[app]}});
+  const db = appsSupabase({sharedState:{apps:[app],app_recycle_batches:[{id:batch,app_id:appId,state:"recycled",git_freeze_pending:true}]}});
   const keys = new Map([[1,"jit-owner-" + Date.now() + "-nonce"], [2,"operator"], [3,"jit-agent-" + Date.now() + "-nonce"]]);
   let fail = true;
   let ack = false;
@@ -167,4 +177,15 @@ test("the freeze records the provider and private numeric ID before removing any
   }};
   await assert.rejects(freezeDeployKeys(admin,repo,appId,confirmation.operationId,AbortSignal.timeout(1000)));
   assert.deepEqual(calls,["reserved","delete"]);
+});
+
+test("heartbeat skips already frozen and purging repositories", async () => {
+  let touched = false;
+  const gitea = fakeGitea({freezeIdentity:async()=>{ touched=true; throw Error("unreachable"); }});
+  const sweep = makeDeployKeyExpirySweep({gitea,listApps:async()=>[{...hosted,recycleBatchId:confirmation.operationId}]});
+  for (const state of ["recycled","purging"]) {
+    const db = appsSupabase({sharedState:{app_recycle_batches:[{id:confirmation.operationId,app_id:appId,state,git_freeze_pending:false}]}});
+    assert.deepEqual(await sweep(db,Date.now()+5000),{scanned:1,revoked:0,failed:0});
+    assert.equal(touched,false);
+  }
 });
