@@ -1363,3 +1363,26 @@ export interface DiagnosticRepository {
   readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
 }
+
+export type EnvironmentManagementInput = {
+  appId: string;
+  operation: "list" | "reserve" | "patch" | "defaults";
+  input: Record<string, string>;
+};
+
+export type AppEnvironmentRecord = {
+  appEnvironmentId: string;
+  code: string;
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  lifecycle: string;
+};
+
+export interface EnvironmentManagementRepository {
+  manageAppEnvironment(request: EnvironmentManagementInput): Promise<AppEnvironmentRecord | {
+    items: AppEnvironmentRecord[];
+    defaultEnvironmentId: string | null;
+    defaultWorkEnvironmentId: string | null;
+  }>;
+}

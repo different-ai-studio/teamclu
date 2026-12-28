@@ -1,4 +1,5 @@
 import { parseEnvironmentOverride } from "../app-permission.js";
+import { validEnvironmentBranch } from "../app-environments/create.js";
 import { isBindingRevision } from "../app-environments/access.js";
 import { cleanupStagedAppArchives } from "../app-platform/deps.js";
 import { validateAppCopyInput } from "../app-copy/service.js";
@@ -535,6 +536,34 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     if (items === null) throw new ApiError(404, "not_found", "app not found");
     return { body: { items } };
   });
+
+  function management(operation: "list" | "reserve" | "patch" | "defaults") {
+    return async (ctx: any) => {
+      const input = { ...ctx.json };
+      const allowed = {
+        list: [], reserve: ["name", "branch", "createFromSha", "idempotencyKey"],
+        patch: ["name", "branch"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
+      }[operation] as string[];
+      const keys = Object.keys(input);
+      if (ctx.query.has("appEnvironmentId") || ctx.query.has("environmentId")
+          || (operation !== "list" && !keys.length)
+          || keys.some(k => !allowed.includes(k) || typeof input[k] !== "string"
+            || !input[k].trim() || input[k] !== input[k].trim() || input[k].includes("\0"))
+          || (operation === "reserve" && (!input.name || !input.branch || !input.idempotencyKey))
+          || (input.branch && !validEnvironmentBranch(input.branch))
+          || (input.createFromSha && !/^[a-f0-9]{40}$/.test(input.createFromSha))) {
+        throw new ApiError(400, "validation_failed", "Invalid environment request");
+      }
+      if (operation === "patch") input.appEnvironmentId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
+      if (operation === "defaults") for (const k of keys) input[k] = appUuid(input[k], k);
+      const appId = appUuid(ctx.params.appId, "appId");
+      return { body: await ctx.repository.manageAppEnvironment({ appId, operation, input }) };
+    };
+  }
+  router.get("/v1/apps/:appId/environments", { noStore: true }, management("list"));
+  router.post("/v1/apps/:appId/environments", management("reserve"));
+  router.patch("/v1/apps/:appId/environments/:appEnvironmentId", management("patch"));
+  router.patch("/v1/apps/:appId/environment-defaults", management("defaults"));
 
   router.put("/v1/apps/:appId/environments/:appEnvironmentId/permissions/:memberId", async (ctx) => {
     const body = ctx.json ?? {};

@@ -2,7 +2,7 @@ import { appRepoName, readGiteaConfig, repoOwnerFromRemote } from "./gitea/clien
 import type { RepositoryEvidence, Lookup } from "../app-environments/repository-evidence.js";
 import type { Source } from "../app-environments/evidence.js";
 
-function matchesHost(remote: string, fullName: string, api: string, env: NodeJS.ProcessEnv) {
+export function matchesHost(remote: string, fullName: string, api: string, env: NodeJS.ProcessEnv) {
   // A stored remote is evidence, never the address to send the bot token to.
   const normalized = remote.replace(/^git@([^/:]+):/, "ssh://git@$1/");
   if (!/^(ssh:\/\/git@|https?:\/\/)[\w.:-]+\/[\w./-]+$/.test(normalized) || normalized.includes("/../"))

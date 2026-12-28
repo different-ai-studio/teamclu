@@ -7,6 +7,7 @@
  * behind the hooks unchanged — same calls, same errors, same best-effort
  * rules. P1.2 of docs/specs/2026-11-25-app-platform-p1-gitea-out.md.
  */
+import { environmentBranches } from "./environment-branches.js";
 import type {
   AppRepoRow,
   ForgeHeartbeat,
@@ -59,6 +60,7 @@ export interface GiteaForgeOptions {
   /** Tests shorten how long a team re-sync is waited for. */
   teamSyncWaitMs?: number;
   copyReader?: CopyReader;
+  branchEnv?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -103,6 +105,17 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
 
     const hooks: TeamCluForge = {
       ...forgeRepoRecords(ctx),
+
+      async environmentBranches(app) {
+        let token: string | undefined;
+        if (app.git_auth_kind === GIT_HTTPS_AUTH_KIND) {
+          const admin = await ctx.serviceRoleClient("verify imported repository branch");
+          const plaintext = await getAppSecretSupabase(admin, app.id, APP_GIT_HTTPS_CREDENTIAL_KIND);
+          token = plaintext && deserializeGitHttpsCredential(plaintext)?.token;
+          if (!token) throw new ApiError(503, "repo_credentials_unavailable", "Repository credential unavailable");
+        }
+        return environmentBranches(app, token, opts.branchEnv);
+      },
 
       assertCanHostRepo() {
         if (!gitea) throw giteaUnavailable(unavailableReason);
@@ -330,11 +343,12 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
 export function forgeFromEnv(env: NodeJS.ProcessEnv = process.env): TeamCluForgeFactory {
   const resolved = readGiteaConfig(env);
   return resolved.error
-    ? makeGiteaForge({ unavailableReason: resolved.error })
+    ? makeGiteaForge({ unavailableReason: resolved.error, branchEnv: env })
     : makeGiteaForge({
         gitea: makeGiteaClient(resolved.config),
         accountAuth: giteaAccountAuthEnabled(env),
         copyReader: makeCopyReader(resolved.config, env),
+        branchEnv: env,
       });
 }
 

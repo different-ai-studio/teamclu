@@ -1,3 +1,4 @@
+import { makeEnvironmentManagementRepo } from "./app-environments/management.js";
 import { makeEnvironmentAccessRepo } from "./app-environments/access.js";
 import { makeDiagnosticRepo } from "./supabase-repo/app-api-diagnostics.js";
 import { makeConfirmationRepo } from "./supabase-repo/app-api-confirmations.js";
@@ -5149,6 +5150,7 @@ export function createSupabaseBusinessRepository(options) {
     ...makeConfirmationRepo({ getCurrentUser, serviceRoleClient }),
     ...makeCatalogAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeEnvironmentAccessRepo({ getCurrentUser, serviceRoleClient }),
+    ...makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }),
     ...makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }),
 
     // --- Apps domain: app-platform/service/apps.ts (P2.4a) ---

@@ -13293,6 +13293,110 @@ paths:
                       $ref: "#/components/schemas/AppCronRunOutcome"
         "401":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      operationId: listAppEnvironments
+      tags: [Apps]
+      summary: List visible active environments for a pilot app
+      responses:
+        "404": { description: App or environment unavailable. }
+        "200":
+          description: Hidden or unavailable defaults are null.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentList" }
+    post:
+      operationId: createAppEnvironment
+      tags: [Apps]
+      summary: Register an existing branch or create a new branch at an exact commit. Reuse requires omitting createFromSha.
+      description: Pilot only. Direct App Admin required. Use only path IDs to identify the target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, branch, idempotencyKey]
+              properties:
+                name: { type: string, minLength: 1 }
+                branch: { type: string, minLength: 1 }
+                idempotencyKey: { type: string, minLength: 1 }
+                createFromSha: { type: string, pattern: '^[a-f0-9]{40}$' }
+      responses:
+        "200":
+          description: Committed environment state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentRecord" }
+        "400": { description: Invalid input or duplicate target. }
+        "403": { description: Insufficient permission. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: "Conflicting registration, branch, lifecycle or revision." }
+        "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      operationId: updateAppEnvironment
+      tags: [Apps]
+      summary: Rename or bind an existing branch without deploying.
+      description: Pilot only. Direct App Admin required. Use only path IDs to identify the target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 1 }
+                branch: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Committed environment state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentRecord" }
+        "400": { description: Invalid input or duplicate target. }
+        "403": { description: Insufficient permission. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: "Conflicting registration, branch, lifecycle or revision." }
+        "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environment-defaults:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    patch:
+      operationId: updateAppEnvironmentDefaults
+      tags: [Apps]
+      summary: Set either or both default pointers independently.
+      description: Pilot only. Direct App Admin required. Use only path IDs to identify the target.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                defaultEnvironmentId: { type: string, format: uuid }
+                defaultWorkEnvironmentId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Committed environment state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppEnvironmentList" }
+        "400": { description: Invalid input or duplicate target. }
+        "403": { description: Insufficient permission. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: "Conflicting registration, branch, lifecycle or revision." }
+        "503": { description: Verification unavailable. Retry with the same input. }
   /v1/apps/{appId}/environments/{appEnvironmentId}/permissions/{memberId}:
     put:
       operationId: setAppEnvironmentPermission
@@ -14585,6 +14689,25 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    AppEnvironmentRecord:
+      type: object
+      required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]
+      properties:
+        appEnvironmentId: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        branch: { type: [string, "null"] }
+        bindingRevision: { type: string, pattern: '^[0-9]+$' }
+        lifecycle: { type: string }
+    AppEnvironmentList:
+      type: object
+      required: [items, defaultEnvironmentId, defaultWorkEnvironmentId]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AppEnvironmentRecord" }
+        defaultEnvironmentId: { type: [string, "null"], format: uuid }
+        defaultWorkEnvironmentId: { type: [string, "null"], format: uuid }
     ApiCatalogMethod:
       type: string
       enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS]

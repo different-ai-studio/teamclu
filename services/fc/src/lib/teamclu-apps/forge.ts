@@ -11,6 +11,7 @@ import { noForge, type AppHookContext, type AppLifecycleHooks, type AppRepoRow }
 import { readForgeRepos, writeForgeRepo } from "./forge-repos.js";
 
 export interface TeamCluForge extends AppLifecycleHooks {
+  environmentBranches?(app: AppRepoRow): Promise<import("./forge-repos.js").EnvironmentBranches>;
   /** Who is in a team changed, so every team-visible app of it changed too. */
   teamAccessChanged(teamId: string): Promise<void>;
   /** A member lost the right to push to an app (removed, or narrowed to read). */

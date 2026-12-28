@@ -56,3 +56,9 @@ export async function setForgeRepoAuthKind(admin: any, appId: string, authKind: 
     .eq("app_id", appId);
   if (error) throw error;
 }
+
+/** The remote is the authenticated management RPC snapshot, never a request field. */
+export interface EnvironmentBranches {
+  head(branch: string): Promise<string | null>;
+  create(branch: string, sha: string): Promise<void>;
+}
