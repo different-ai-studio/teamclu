@@ -70,7 +70,7 @@ function fixture(mode: string) {
       return JSON.parse(buildAppStoragePolicy("files", app.id, resources));
     },
   } });
-  return { repo, client, app, bindings, keys, prefix, archive, pins: () => pins, resources: () => resourceTarget(target, attempt, client) };
+  return { repo, sharedState, client, app, bindings, keys, prefix, archive, pins: () => pins, resources: () => resourceTarget(target, attempt, client) };
 }
 
 test("a1_resources human files, quota and a pre-existing runtime token stay on the initial environment", async () => {
@@ -320,4 +320,15 @@ test("a1_resources equal-sized null-version ZIP replacements have distinct evide
   } }, "archive", prefix);
   assert.notEqual((await scan("first"))[0].version, (await scan("second"))[0].version);
   await assert.rejects(scan(""));
+});
+
+test("A2 STS renewals keep the initial environment, never the default or a revoked credential", async () => {
+  const { repo, sharedState, pins } = fixture("environment_code");
+  sharedState.app_secret_mode[0].enabled = true;
+  Object.assign(sharedState.app_environments[0], { lifecycle: "active" });
+  for (let i = 0; i < 2; i++) assert.ok(await repo.mintAppStorageCredentials(appId, "fixture"));
+  assert.equal(pins(), 2);
+  Object.assign(sharedState.app_secrets[0], { revoked_at: "now" });
+  await assert.rejects(repo.mintAppStorageCredentials(appId, "fixture"));
+  assert.equal(pins(), 2);
 });

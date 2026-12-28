@@ -45,7 +45,7 @@ function fixture(failure?: string, container = false) {
     start: { fcRuntime: "custom.debian10", command: ["/var/fc/lang/nodejs20/bin/node"], args: ["server.js"], port: 9000, layers: [] },
   };
   const revision = "sha256:" + "a".repeat(64);
-  const token = preflightAppDeploy(appId, revision, declaration, null,
+  let token = preflightAppDeploy(appId, revision, declaration, null,
     { region: "cn-hangzhou", capabilities: [], catalogComplete: true }).token;
   const state: any = {
     app_secret_mode: [{ singleton: true, enabled: false }],
@@ -58,6 +58,9 @@ function fixture(failure?: string, container = false) {
     app_environment_migrations: [{ app_id: appId, initial_environment_id: environmentId, phase: "active" }],
     app_lifecycle_operations: [{ id, app_id: appId, environment_id: environmentId, generation: 3, token, in_flight: false, snapshot: container ? {} : { archiveAttemptId: attempt }, kind: "deploy", status: "pending" }],
   };
+  const writes: Record<string, string>[] = [];
+  const previous = "00000000-0000-4000-8000-000000000006";
+  const pin = { account_id: "123", region: "cn-hangzhou", generation: 2, infra_profile: null, is_exclusive: true, subpath: "" };
   const calls: any[] = [];
   const db = appsSupabase({ sharedState: state, calls });
   const rpc = db.rpc.bind(db);
@@ -68,7 +71,7 @@ function fixture(failure?: string, container = false) {
     if (name === "read_app_environment_resources") {
       const { id, org_id, slug, app_code, function_naming_mode, fc_function_name } = state.apps[0];
       return { data: { app: { id, org_id, slug, app_code, function_naming_mode, fc_function_name, infra_profile: null },
-        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: null,
+        code: "e-k7m2q9vx4n8p", environmentId, generation: 3, currentDeploymentId: state.serving ? previous : null,
         bindings: failure === "log-drift" ? [
           { purpose: "log", account_id: "123", region: "cn-hangzhou", generation: 0, infra_profile: null,
             external_id: "project/store", subpath: "managed", resource_locator: "log:project/store" },
@@ -78,7 +81,10 @@ function fixture(failure?: string, container = false) {
           purpose: "artifact", is_exclusive: true, account_id: "123", region: "cn-hangzhou", generation: 3, infra_profile: null,
           external_id: "archive", resource_locator: "oss:archive",
           subpath: function_naming_mode === "environment_code" ? "env-deployments/" + environmentId + "/" : "apps/" + id + "/",
-        }] }, error: null };
+        }, ...(state.serving ? [
+          { ...pin, purpose: "function", external_id: "fn1", resource_locator: "function:fn1", evidence: { functionName: fc_function_name } },
+          { ...pin, purpose: "function_address", external_id: fc_function_name, resource_locator: "function_address:" + fc_function_name },
+        ] : [])] }, error: null };
     }
     if (name === "cancel_app_deploy_preflight") {
       operations.push(name);
@@ -103,7 +109,7 @@ function fixture(failure?: string, container = false) {
       assert.equal(args.p_op, id);
       assert.equal(args.p_pin.bucket, "archive");
       if (args.p_pin.purpose === "storage") {
-        assert.equal(args.p_pin.prefix, "env-files/" + environmentId + "/");
+        assert.equal(args.p_pin.prefix, state.apps[0].function_naming_mode === "environment_code" ? "env-files/" + environmentId + "/" : "app-files/" + appId + "/");
         operations.push("pin-files");
       } else {
         assert.equal(args.p_pin.purpose, "artifact");
@@ -144,19 +150,26 @@ function fixture(failure?: string, container = false) {
   let consumed: string | undefined;
   const repo = appsRepo(db, { appStorage: {
     async verifyBucket() {}, bucketFor: () => "archive", region: "cn-hangzhou", endpoint: "fixture",
-  }, appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => ({
-    functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
-  }), startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
+  }, appLogDestination: { project: "other", logstore: "store" }, readAppFunction: async (name: string) => {
+    if (state.app_secret_mode[0].enabled && !state.serving && !writes.length) {
+      throw Object.assign(new Error("not deployed"), { code: "FunctionNotFound" });
+    }
+    return {
+      runtime: "custom.debian10", customRuntimeConfig: declaration.start, environmentVariables: writes.at(-1) ?? state.serving,
+      functionId: "fn1", functionName: name, functionArn: "acs:fc:cn-hangzhou:123:functions/" + name,
+    };
+  }, startDeploy: async (input: any) => startDeploy({ mintUploadUrl: async () => "fixture" }, input), finalizeDeploy: async (input: any) => {
     if (process.env.APPS_CLOUD_API_URL) {
       assert.ok(operations.includes("pin-files"));
       assert.equal(input.storageEnv.TEAMCLU_APP_ID, appId);
       assert.equal(input.storageEnv.TEAMCLU_STORAGE_BUCKET, "archive");
-      assert.equal(input.storageEnv.TEAMCLU_STORAGE_PREFIX, "env-files/" + environmentId + "/");
+      assert.equal(input.storageEnv.TEAMCLU_STORAGE_PREFIX, input.resources.filePrefix);
     }
     if (input.appType === "data_app") {
       assert.ok(operations.includes("reserve_environment_database"));
       assert.equal(input.resources.databasePin.instance, "db-a");
     }
+    if (state.revokeBeforeWrite) state.app_secrets[0].revoked_at = "now";
     effects++;
     consumed = input.ossObjectName;
     if (["domain", "readiness", "timeout", "verified", "before", "drift", "no-proof"].includes(failure)) {
@@ -168,7 +181,9 @@ function fixture(failure?: string, container = false) {
         fcOps: {
           async ensureFunction(name, args) {
             assert.equal(name, state.apps[0].fc_function_name);
-            assert.deepEqual(args.expectedFunction, { id: null, account: "123", region: "cn-hangzhou" });
+            writes.push(args.env);
+            if (state.failWrite) throw new Error("failed");
+            assert.deepEqual(args.expectedFunction, { id: state.serving ? "fn1" : null, account: "123", region: "cn-hangzhou" });
             operations.push("write");
             if (!args.verifyDeployment || failure === "no-proof") return;
             return async (wait: boolean) => {
@@ -199,7 +214,19 @@ function fixture(failure?: string, container = false) {
       providerOutcome: failure === "known" ? "not_written" : undefined });
     return { fcEndpoint: "https://fixture.invalid", providerOutcome: "confirmed" };
   }});
-  return { calls, results, operations, state, repo, appId, attempt, token, consumed: () => consumed,
+  async function serving(env: Record<string, string>, secrets: any[]) {
+    state.serving = env;
+    state.app_secrets = secrets;
+    state.app_environment_deployments = [{ environment_id: environmentId, verified_id: previous,
+      generation: 2, idempotency_key: previous, source_ref: revision }];
+    state.apps[0].start_spec = declaration.start;
+    const info = await repo.getAppRuntimeInfo(appId);
+    token = preflightAppDeploy(appId, revision, declaration, info.currentDeployment,
+      { region: "cn-hangzhou", capabilities: [], catalogComplete: true }).token;
+    state.apps[0].deploy_token = token;
+    state.app_lifecycle_operations[0].token = token;
+  }
+  return { writes, serving, calls, results, operations, state, repo, appId, attempt, token, consumed: () => consumed,
     start: () => repo.deployApp(appId, { preflightToken: token, revision, declaration }),
     report: (token: string) => repo.updateApp(appId, { fcStatus: "building", deployToken: token }),
     effects: () => effects, finalize: (patch = {}) =>
@@ -400,4 +427,50 @@ test("a1_resources storage env uses the pinned file prefix and original App ID",
   await f.start();
   await f.finalize();
   assert.deepEqual(f.operations, ["deploy", "pin-files", "write", "ready", "domain", "recheck"]);
+});
+
+test("A2 finalize reuses credentials through redeploy and failed FC writes, rejects drift and revocation", async t => {
+  const prior = process.env.APP_SECRETS_ENCRYPTION_KEY;
+  t.after(() => {
+    delete process.env.APPS_CLOUD_API_URL;
+    if (prior === undefined) delete process.env.APP_SECRETS_ENCRYPTION_KEY;
+    else process.env.APP_SECRETS_ENCRYPTION_KEY = prior;
+  });
+  process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString("base64");
+  function enabled() {
+    const f = fixture("verified");
+    f.state.app_secret_mode[0].enabled = true;
+    return f;
+  }
+  const partial = enabled();
+  await partial.finalize();
+  assert.deepEqual(partial.state.app_secrets.map(r => r.kind), ["cron_signing_key"]);
+  process.env.APPS_CLOUD_API_URL = "https://api.invalid";
+  const first = enabled();
+  await first.finalize();
+  const running = first.writes[0];
+  const secrets = first.state.app_secrets;
+  assert.equal(secrets.length, 3);
+  assert.ok(secrets.every(r => r.encryption_version === 2));
+  for (const reason of ["same", "failed", "drift", "revoked", "missing", "foreign", "late-revocation"]) {
+    const f = enabled();
+    await f.serving({ ...running }, structuredClone(secrets));
+    if (reason === "failed") f.state.failWrite = true;
+    if (reason === "drift") f.state.serving.TEAMCLU_ACTION_TOKEN = "different";
+    if (reason === "revoked") f.state.app_secrets[0].revoked_at = "now";
+    if (reason === "missing") f.state.app_secrets.pop();
+    if (reason === "foreign") f.state.app_secrets[0].app_environment_id = f.attempt;
+    if (reason === "late-revocation") f.state.revokeBeforeWrite = true;
+    const before = JSON.stringify(f.state.app_secrets);
+    if (reason === "same") await f.finalize();
+    else if (reason === "failed") await assert.rejects(f.finalize(), { providerOutcomeUnknown: true });
+    else await assert.rejects(f.finalize());
+    assert.equal(f.writes.length, ["same", "failed"].includes(reason) ? 1 : 0, reason);
+    if (reason !== "late-revocation") assert.ok(before === JSON.stringify(f.state.app_secrets));
+    for (const write of f.writes) {
+      for (const name of ["TEAMCLU_STORAGE_TOKEN", "TEAMCLU_ACTION_TOKEN", "TEAMCLU_CRON_SIGNING_KEY"]) {
+        assert.ok(running[name] && running[name] === write[name], name);
+      }
+    }
+  }
 });

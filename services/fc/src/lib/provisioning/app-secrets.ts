@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import {
-  applicationKind, appSecretsUnavailable, initialEnvironmentId, readSecret,
+  applicationKind, appSecretsUnavailable, readSecret,
   replaceApplicationSecret, seal, secretModeEnabled, readLegacyToken,
 } from "./environment-secrets.js";
 
@@ -11,9 +11,8 @@ export {
 
 /**
  * Kind for the token a deployed app presents to mint its own storage
- * credentials. Regenerated on every finalize and written into the function env
- * in the same breath, exactly like the app's Postgres password: a token that is
- * sealed here but never injected is a credential the app has no way to use.
+ * credentials. A2 keeps this token stable across releases. Each successful
+ * exchange still mints short-lived STS credentials.
  */
 export const APP_STORAGE_TOKEN_KIND = "storage_token";
 
@@ -21,7 +20,7 @@ export const APP_STORAGE_TOKEN_KIND = "storage_token";
  * Kind for the token a deployed app presents to post a server action into its
  * main session (docs/specs/2026-11-29-app-agent-session-design.md §11). Its
  * own kind, not the storage token: a leak of one must not carry the other's
- * power. Regenerated on every finalize, with no grace for the previous one.
+ * power. A2 preserves it across releases independently of file storage.
  */
 export const APP_ACTION_TOKEN_KIND = "action_token";
 
@@ -57,9 +56,30 @@ export async function putAppSecretSupabase(admin: any, appId: string, kind: stri
 
 export async function getAppSecretSupabase(admin: any, appId: string, kind: string): Promise<string | null> {
   if (applicationKind(kind)) return readSecret(admin, { appId, kind, appEnvironmentId: null });
+  return (await readRuntimeToken(admin, appId, kind)).value;
+}
+
+async function readRuntimeToken(admin: any, appId: string, kind: string) {
   if (!runtimeToken(kind)) throw appSecretsUnavailable("unsupported token");
-  if (!await secretModeEnabled(admin)) return readLegacyToken(admin, appId, kind);
-  return readSecret(admin, { appId, kind, appEnvironmentId: await initialEnvironmentId(admin, appId) });
+  if (!await secretModeEnabled(admin)) return { environmentId: null, value: await readLegacyToken(admin, appId, kind) };
+  const mapping = await admin.from("app_environment_migrations").select("initial_environment_id")
+    .eq("app_id", appId).eq("phase", "active").maybeSingle();
+  if (mapping.error) throw appSecretsUnavailable("binding lookup failed");
+  const environmentId: string | null = mapping.data?.initial_environment_id ?? null;
+  if (!environmentId) return { environmentId: null, value: null };
+  const active = await admin.from("app_environments").select("id")
+    .eq("app_id", appId).eq("id", environmentId).eq("lifecycle", "active").maybeSingle();
+  if (active.error) throw appSecretsUnavailable("environment lookup failed");
+  if (active.data?.id !== environmentId) return { environmentId, value: null };
+  return { environmentId, value: await readSecret(admin, { appId, kind, appEnvironmentId: environmentId }) };
+}
+
+/** app-token routes run on a service-role repository. Never accept a scope
+ * from the request. STS must also verify this identity against its storage pin. */
+export async function authenticateRuntimeToken(admin: any, appId: string, kind: string, token: string) {
+  if (!token) return null;
+  const { environmentId, value } = await readRuntimeToken(admin, appId, kind);
+  return value && constantTimeEquals(value, token) ? { environmentId } : null;
 }
 
 export async function deleteAppSecretSupabase(admin: any, appId: string, kind: string): Promise<void> {

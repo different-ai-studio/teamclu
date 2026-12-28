@@ -12,8 +12,7 @@
 import { ApiError } from "../http-utils.js";
 import {
   APP_ACTION_TOKEN_KIND,
-  constantTimeEquals,
-  getAppSecretSupabase,
+  authenticateRuntimeToken,
 } from "../provisioning/app-secrets.js";
 import { appIso } from "../supabase-repo/shared.js";
 
@@ -120,8 +119,7 @@ export function makeAppMainSessionRepo(host: {
    * error or log.
    */
   async function assertActionToken(appId: string, token: string): Promise<void> {
-    const expected = token ? await getAppSecretSupabase(supabase, appId, APP_ACTION_TOKEN_KIND) : null;
-    if (!expected || !constantTimeEquals(expected, token)) {
+    if (!await authenticateRuntimeToken(supabase, appId, APP_ACTION_TOKEN_KIND, token)) {
       throw new ApiError(401, "unauthorized", "app action token is not valid");
     }
   }

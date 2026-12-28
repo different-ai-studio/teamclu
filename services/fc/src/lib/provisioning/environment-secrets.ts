@@ -148,7 +148,7 @@ async function lookup(admin: Admin, scope: SecretScope): Promise<SecretRow | nul
   return data;
 }
 
-async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean): Promise<string | null> {
+async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, env?: Env): Promise<string | null> {
   validateScope(scope);
   const { appId, appEnvironmentId } = scope;
   if (appEnvironmentId !== null) {
@@ -161,11 +161,11 @@ async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean): P
       await initialEnvironmentId(admin, appId) !== appEnvironmentId) {
     throw appSecretsUnavailable("wrong initial environment");
   }
-  return row === null ? null : openScoped(scope, row);
+  return row === null ? null : openScoped(scope, row, env);
 }
 
-export async function readSecret(admin: Admin, scope: SecretScope): Promise<string | null> {
-  return readInMode(admin, scope, await secretModeEnabled(admin));
+export async function readSecret(admin: Admin, scope: SecretScope, env?: Env): Promise<string | null> {
+  return readInMode(admin, scope, await secretModeEnabled(admin), env);
 }
 
 function newSecret(scope: SecretScope, plaintext: string, enabled: boolean): SecretRow {
@@ -213,7 +213,7 @@ export async function replaceApplicationSecret(admin: Admin, appId: string, kind
 }
 
 /** Before A1 backfill a token can still be unbound under the legacy unique key. */
-export async function readLegacyToken(admin: Admin, appId: string, kind: string): Promise<string | null> {
+export async function readLegacyToken(admin: Admin, appId: string, kind: string, env?: Env): Promise<string | null> {
   const { data, error } = await admin.from("app_secrets").select(columns)
     .eq("app_id", appId).eq("kind", kind).maybeSingle();
   if (error) throw appSecretsUnavailable("token lookup failed");
@@ -224,5 +224,5 @@ export async function readLegacyToken(admin: Admin, appId: string, kind: string)
   if (data.app_environment_id !== null && data.app_environment_id !== await initialEnvironmentId(admin, appId)) {
     throw appSecretsUnavailable("wrong initial environment");
   }
-  return open(kind, data.ciphertext);
+  return open(kind, data.ciphertext, env);
 }

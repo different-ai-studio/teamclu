@@ -99,6 +99,7 @@ import {
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
 import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
+import { resolveRuntimeSecrets } from "../../provisioning/app-runtime-secrets.js";
 import { secretModeEnabled } from "../../provisioning/environment-secrets.js";
 import { resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
 import { environmentUnavailable, resolveTarget, type Target } from "../../app-environments/resolve.js";
@@ -166,9 +167,8 @@ import {
 import {
   APP_ACTION_TOKEN_KIND,
   APP_STORAGE_TOKEN_KIND,
-  constantTimeEquals,
+  authenticateRuntimeToken,
   deleteAppSecretSupabase,
-  getAppSecretSupabase,
   open as openAppSecret,
   putAppSecretSupabase,
   readAppSecretsEncryptionKey,
@@ -596,21 +596,23 @@ export function makeAppsRepo(host: any) {
   }
 
   /**
-   * Mint + seal + return the storage env for one finalize.
+   * Use the verified storage token, minting only in compatibility mode.
    *
    * Returns undefined (rather than throwing) when the deployment has no apps
    * storage profile or no public Cloud API URL: file storage is optional, and a
    * deployment without it must still be able to deploy apps.
    */
-  async function buildStorageEnvForFinalize(app, signal?: AbortSignal, resources?: ResourceTarget) {
+  async function buildStorageEnvForFinalize(app, signal?: AbortSignal, resources?: ResourceTarget, scoped?: Record<string, string>) {
     const { appStorage } = platformFor(app);
     if (!appStorage) return undefined;
     const cloudApiUrl = readAppsCloudApiUrl();
     if (!cloudApiUrl) return undefined;
-    const token = randomBytes(32).toString("base64url");
-    const admin = await serviceRoleClient("seal app storage token");
-    signal?.throwIfAborted();
-    await putAppSecretSupabase(admin, app.id, APP_STORAGE_TOKEN_KIND, token);
+    const token = scoped ? scoped.TEAMCLU_STORAGE_TOKEN : randomBytes(32).toString("base64url");
+    if (!scoped) {
+      const admin = await serviceRoleClient("seal app storage token");
+      signal?.throwIfAborted();
+      await putAppSecretSupabase(admin, app.id, APP_STORAGE_TOKEN_KIND, token);
+    }
     return buildAppStorageEnv({
       appId: app.id,
       token,
@@ -623,14 +625,12 @@ export function makeAppsRepo(host: any) {
   }
 
   /**
-   * Mint + seal + return the server-action env for one finalize (spec
-   * 2026-11-29 §11). Optional like storage: no public Cloud API URL or no
-   * app-secrets key means no env, and a failure to seal is logged rather than
-   * failing the deploy — the app simply cannot post server actions until the
-   * next one.
+   * Action callbacks require a public URL. Only the legacy writer may
+   * omit the token on a sealing failure (spec 2026-11-29 §11).
    */
-  async function buildActionEnvForFinalize(app, signal?: AbortSignal) {
+  async function buildActionEnvForFinalize(app, signal?: AbortSignal, scoped?: Record<string, string>) {
     const cloudApiUrl = readAppsCloudApiUrl();
+    if (scoped) return cloudApiUrl ? buildAppActionEnv({ appId: app.id, token: scoped.TEAMCLU_ACTION_TOKEN, cloudApiUrl }) : undefined;
     if (!cloudApiUrl || !readAppSecretsEncryptionKey()) return undefined;
     try {
       const token = randomBytes(32).toString("base64url");
@@ -1919,38 +1919,42 @@ export function makeAppsRepo(host: any) {
           if (enabled && (!resources || !fence || resources.orgId !== orgId ||
               resources.functionName !== existing.fc_function_name || fence.appId !== appId)) environmentUnavailable();
           const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!, readAppFunction) : undefined;
+          const checkFence = async () => {
+            verificationSignal?.throwIfAborted();
+            await assertFence(fence!, lifecycleAdmin);
+          };
           const databasePassword = runtime !== undefined && needsDatabase(existing.type)
             ? await resolveDatabasePassword({
               admin: lifecycleAdmin, resources: resources!, appId, orgId, slug: existing.slug, runtime,
-              deployedType: existing.deployed_type, env: envFor(existing),
-              checkFence: async () => {
-                verificationSignal?.throwIfAborted();
-                await assertFence(fence!, lifecycleAdmin);
-              },
+              deployedType: existing.deployed_type, env: envFor(existing), checkFence,
             })
             : undefined;
           verificationSignal?.throwIfAborted();
           if (fence) await assertFence(fence, lifecycleAdmin);
-          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources);
+          const callbacks = !!readAppsCloudApiUrl();
+          const scoped = runtime === undefined ? undefined : await resolveRuntimeSecrets({
+            admin: lifecycleAdmin, appId, appEnvironmentId: resources!.environmentId, runtime, checkFence,
+            storage: !!cloud.appStorage && callbacks, action: callbacks,
+            database: databasePassword === undefined ? undefined : {
+              database: resources!.database, schema: resources!.schema, role: resources!.role,
+              password: databasePassword, env: envFor(existing),
+            },
+          });
+          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources, scoped?.values);
           verificationSignal?.throwIfAborted();
-          // Fresh every finalize with no grace (spec 2026-11-29 §11, Q8): an
-          // app retries once on 401 while the new function takes over.
-          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal);
+          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, scoped?.values);
           verificationSignal?.throwIfAborted();
-          // Unlike the storage token, NOT fresh per finalize: a cron request can
-          // arrive while this deploy is swapping the function, and the old
-          // function must still verify it (app-cron-signing.ts).
-          // Optional, so never fatal: a key store hiccup or a misconfigured
-          // secrets key deploys the app without signatures, as before this
-          // existed, rather than failing a deploy that used to succeed.
-          let cronSigningKey: string | undefined;
-          try {
-            const keyWriter = await serviceRoleClient("app cron signing key");
-            verificationSignal?.throwIfAborted();
-            cronSigningKey = await ensureAppCronSigningKey(keyWriter, appId);
-          } catch (e) {
-            verificationSignal?.throwIfAborted();
-            console.warn(`[apps] ${appId}: deploying without a cron signing key: ${e instanceof Error ? e.message : e}`);
+          let cronSigningKey = scoped?.values[APP_CRON_SIGNING_KEY_ENV];
+          // Only the compatibility protocol permits optional unsigned Cron.
+          if (!scoped) {
+            try {
+              cronSigningKey = await ensureAppCronSigningKey(lifecycleAdmin, appId);
+            } catch (error) {
+              verificationSignal?.throwIfAborted();
+              if (error instanceof ApiError && error.code === "app_secrets_unavailable") throw error;
+              if (await secretModeEnabled(lifecycleAdmin)) environmentUnavailable();
+              console.warn("[apps] legacy deploy without a cron signing key", { appId });
+            }
           }
           const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
           // Read at finalize, not at deploy start: an env edit made while a build
@@ -1979,6 +1983,7 @@ export function makeAppsRepo(host: any) {
             // whole, so the action env rides it whether or not storage is on.
             storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
             cronSigningEnv,
+            ...(scoped ? { verifyRuntimeSecrets: scoped.verify } : {}),
             userEnv,
             // What the daemon read out of the app's own declaration.
             declaration,
@@ -2890,8 +2895,8 @@ export function makeAppsRepo(host: any) {
      */
     async mintAppStorageCredentials(appId: string, token: string) {
       const admin = await serviceRoleClient("mint app storage credentials");
-      const expected = await getAppSecretSupabase(admin, appId, APP_STORAGE_TOKEN_KIND);
-      if (!expected || !constantTimeEquals(expected, token)) return null;
+      const identity = await authenticateRuntimeToken(admin, appId, APP_STORAGE_TOKEN_KIND, token);
+      if (!identity) return null;
       const { data: app, error } = await admin
         .from("apps")
         .select("id, infra_profile, function_naming_mode, oss_bucket, storage_bytes, storage_quota_bytes")
@@ -2911,6 +2916,7 @@ export function makeAppsRepo(host: any) {
       const resources = await hydrateResources(app, mapping?.phase === "active"
         ? { appId: app.id, mode: "active", environmentId: mapping.initial_environment_id }
         : { appId: app.id, mode: "legacy", environmentId: null });
+      if (identity.environmentId && resources?.environmentId !== identity.environmentId) environmentUnavailable();
       if (resources) {
         if (!resources.bindings.some(b => b.purpose === "storage")) environmentUnavailable();
         await pinStorage(app, resources, "storage", null);

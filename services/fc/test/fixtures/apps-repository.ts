@@ -244,8 +244,15 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           const upserted = { ...row, id: row.id ?? `${table}-id-${(state[table]?.length ?? 0) + 1}` };
           if (table === "app_secrets" && options?.onConflict === "app_id,kind") {
             const previous = state.app_secrets?.find(r => r.app_id === row.app_id && r.kind === row.kind);
+            if (previous?.revoked_at || state.app_secret_mode?.[0]?.enabled) {
+              ctx.secretError = { code: "55000" };
+              return builder;
+            }
+            if (previous && options.ignoreDuplicates) return builder;
+            const initial = ["storage_token", "action_token", "cron_signing_key"].includes(row.kind)
+              ? state.app_environment_migrations?.find(r => r.app_id === row.app_id)?.initial_environment_id : null;
             Object.assign(upserted, {
-              id: previous?.id ?? upserted.id, app_environment_id: null,
+              id: previous?.id ?? upserted.id, app_environment_id: previous?.app_environment_id ?? initial ?? null,
               encryption_version: 1, credential_revision: 1, revoked_at: null,
             });
           }
@@ -343,6 +350,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           return Promise.resolve({ data: project(matchRows()[0] ?? null), error: null });
         },
         then(resolve: any, reject: any) {
+          if (ctx.secretError) return Promise.resolve({ data: null, error: ctx.secretError }).then(resolve, reject);
           if (table === "apps" && ctx.columns?.includes("default_environment_id") && !state.app_environments) {
             return Promise.resolve({ data: null, error: {
               code: "42703", message: "column apps.default_environment_id does not exist",

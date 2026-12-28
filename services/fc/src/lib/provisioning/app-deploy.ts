@@ -503,6 +503,8 @@ export interface FinalizeInput {
    * secrets key; the app then gets no signatures to verify.
    */
   cronSigningEnv?: Record<string, string>;
+  /** Server-side fence and credential recheck after migrations, before dispatch. */
+  verifyRuntimeSecrets?: (env: Record<string, string>) => Promise<void>;
   /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
    * Applied UNDER everything the platform sets, never over it — see the merge
@@ -725,6 +727,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   const verifyDeployment = !!input.stageOneEnv || (
     !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
   );
+  if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
   try {
