@@ -56,23 +56,27 @@
 
 服务接口约定使用 services/fc/src/lib/app-environments/snapshot.ts 的 SnapshotTransaction 与 F/environment-scope.ts 的 ApiEdgeInput。F/scoped-bindings.ts 导出 ScopedPlacement 与 ScopedBinding，F/scoped-projection.ts 导出 ScopedAttempt 和 KongObservation。提案中所有 UUID 均使用规范小写形式，版本比较采用数据库原精度。开发顺序先让缺失行为的测试失败，再实现并运行列出的命令，审查通过后提交。
 
+[Task 1–3 本地验证记录](../../verification/app-api-stage-4b3.md) · [Kong v2 联调契约](../../specs/2026-12-28-app-api-kong-v2-contract.md)
+
+勾选仅表示本地子项通过。Task 2 与 3 各保留一个未完成项，分别跟踪插件制品及真实热加载。Task 6 须处理已领取但尚未登记的外部写入。确认无引用并完成撤出前，保留原任务与键标识，禁止报告外部释放。
+
 ### Task 1 · 固定身份、放置和目标地址
 
-- [ ] 新增 P/app_api_scoped_bindings.sql 与 T/scoped-bindings.test.ts。A.Test、A.Prod 各有独立 Caller，B.Test、B.Prod 在同一网关提供 GET /internal/api/v1/items。断言两条目标 Host 不同、调用用户名不同、同一身份重试稳定，改名与切默认不变。空交集、多交集、源站不属该环境、外团队和未发布操作均拒绝。
-- [ ] 新增 M/*_app_api_scoped_bindings.sql、F/scoped-bindings.ts。定义 ScopedBinding 含 gatewayEnvironmentId、teamId、appId、appEnvironmentId、reservationId、role、revision。数据库为每个目标持久分配随机 hostId，唯一键为网关和目标环境，完整 Host 唯一。新来源取自 B1 已验证部署绑定，缺少独占函数、触发器、部署 ID 或允许的私网地址时禁止开放。未部署时只保存意图。
-- [ ] 实现 resolveScopedPlacement(tx: SnapshotTransaction, input: ApiEdgeInput): Promise<ScopedPlacement>，ScopedPlacement 含 caller、target 各自 appId、appEnvironmentId、gatewayEnvironmentIds。由平台放置记录供给完整集合，衔接 prepareApiGrantInTransaction。禁止从 B1 ready 反推候选。Host 提议为 `e-<hostId去连字符>.<平台私网后缀>`，示例仅用 .test。确认私网解析或固定私网代理和受信 Host 注入方案；缺少映射直接失败。
-- [ ] 补测多 owner 安装及历史两网关、三条禁用路由，确认重放不重签。提交 `feat(app-api): persist scoped Kong bindings`。
+- [x] 新增 P/app_api_scoped_bindings.sql 与 T/scoped-bindings.test.ts。A.Test、A.Prod 各有独立 Caller，B.Test、B.Prod 在同一网关提供 GET /internal/api/v1/items。断言两条目标 Host 不同、调用用户名不同、同一身份重试稳定，改名与切默认不变。空交集、多交集、源站不属该环境、外团队和未发布操作均拒绝。
+- [x] 新增 M/*_app_api_scoped_bindings.sql、F/scoped-bindings.ts。定义 ScopedBinding 含 gatewayEnvironmentId、teamId、appId、appEnvironmentId、reservationId、role、revision。数据库为每个目标持久分配随机 hostId，唯一键为网关和目标环境，完整 Host 唯一。新来源取自 B1 已验证部署绑定，缺少独占函数、触发器、部署 ID 或允许的私网地址时禁止开放。未部署时只保存意图。
+- [x] 实现 resolveScopedPlacement(tx: SnapshotTransaction, input: ApiEdgeInput): Promise<ScopedPlacement>，ScopedPlacement 含 caller、target 各自 appId、appEnvironmentId、gatewayEnvironmentIds。由平台放置记录供给完整集合，衔接 prepareApiGrantInTransaction。禁止从 B1 ready 反推候选。Host 提议为 `e-<hostId去连字符>.<平台私网后缀>`，示例仅用 .test。确认私网解析或固定私网代理和受信 Host 注入方案；缺少映射直接失败。
+- [x] 补测多 owner 安装及历史两网关、三条禁用路由，确认重放不重签。提交 `feat(app-api): persist scoped Kong bindings`。
 
 ### Task 2 · 先交付兼容读端与签发插件
 
-- [ ] 修改 examples/internal-api/{guard,guard.test,caller}.mjs，新增 T/scoped-jwt.test.ts。固定 v1 样本仍能用于原绑定。v2 断言错误受众、其他环境、错误签发方或公钥、过期、缺少身份、伪造身份头、错误方法路径、v1 降级均拒绝。执行 `node --test examples/internal-api/guard.test.mjs` 和 FC 专项。
-- [ ] 与插件方冻结 v2 测试向量。沿用 X-TeamClu-Origin-Token、RS256、issuer teamclu-app-internal-kong、最长 60 秒和唯一 jti。aud 为目标应用环境 UUID，签名声明包含 ver=2、callerAppId、callerAppEnvironmentId、targetAppId、targetAppEnvironmentId、gatewayEnvironmentId、callerReservationId、method、path。插件由已认证 Consumer 和受信服务配置得到双端信息，拒绝无映射和非唯一映射。清除入站伪造身份头及 Basic 凭据，保留独立登录语义。
+- [x] 修改 examples/internal-api/{guard,guard.test,caller}.mjs，新增 T/scoped-jwt.test.ts。固定 v1 样本仍能用于原绑定。v2 断言错误受众、其他环境、错误签发方或公钥、过期、缺少身份、伪造身份头、错误方法路径、v1 降级均拒绝。执行 `node --test examples/internal-api/guard.test.mjs` 和 FC 专项。
+- [x] 与插件方冻结 v2 测试向量。沿用 X-TeamClu-Origin-Token、RS256、issuer teamclu-app-internal-kong、最长 60 秒和唯一 jti。aud 为目标应用环境 UUID，签名声明包含 ver=2、callerAppId、callerAppEnvironmentId、targetAppId、targetAppEnvironmentId、gatewayEnvironmentId、callerReservationId、method、path。插件由已认证 Consumer 和受信服务配置得到双端信息，拒绝无映射和非唯一映射。清除入站伪造身份头及 Basic 凭据，保留独立登录语义。
 - [ ] v2 guard 从部署配置读取目标 App、环境、网关与对应 kid 和 JWKS，校验原始请求和签名声明一致。调用方按平台给出的目标绑定选择该网关凭据，不允许自由指定 URL 或重定向。插件仓库需提供 schema、handler、密钥加载及缓存失效测试和可复现实验镜像摘要。能力探测缺失时 v2 不发布。提交 `feat(app-api): verify scoped gateway assertions`。
 
 ### Task 3 · 按环境生成和热加载凭据
 
-- [ ] 新增 T/scoped-deploy.test.ts，修改 W/test/store.test.ts。覆盖同 App 不同环境、单环境两个网关、并发重试、写成功回执丢失、错误指纹、挂载延迟、撤出重发。执行 FC 专项与 W 下 `pnpm typecheck && pnpm test`。
-- [ ] 修改 F/{runtime-types,caller-credentials,environment-issuance,deploy-receipt,provider-readiness}.ts、W/src/{main,store}.ts。新增 M/*_app_api_scoped_key_jobs.sql。在新增 F/scoped-key-jobs.ts 导出 ScopedKeyJob 并实现 reserveScopedKey(tx: SnapshotTransaction, binding: ScopedBinding): Promise<ScopedKeyJob>。任务包含完整绑定、jobId、lease、operation generation、keyId。在 M 的密钥任务表先保留 reservationId 及随机 keyId，定义仅服务可调用的完成函数 app_api_finish_scoped_key(job_id uuid, lease uuid, thumbprint text) returns uuid，原子写入同一 reservationId 的 provider 并核对是否已撤出。写入器 CAS 按同一 job 恢复已写入的键并核对指纹，最后登记 provider。避免需要先登记指纹才能创建密钥的循环。
+- [x] 新增 T/scoped-deploy.test.ts，修改 W/test/store.test.ts。覆盖同 App 不同环境、单环境两个网关、并发重试、写成功回执丢失、错误指纹、挂载延迟、撤出重发。执行 FC 专项与 W 下 `pnpm typecheck && pnpm test`。
+- [x] 修改 F/{runtime-types,caller-credentials,deploy-receipt,provider-readiness}.ts、W/src/{main,store}.ts。新增 M/*_app_api_scoped_key_jobs.sql。在新增 F/scoped-key-jobs.ts 导出 ScopedKeyJob 并实现 reserveScopedKey(tx: SnapshotTransaction, binding: ScopedBinding): Promise<ScopedKeyJob>。沿用 environment-issuance.ts 现有发行接口。预留输入增加 expectedGeneration 与 expectedBindingRevision 两个十进制字符串。返回绑定、jobId、generation 和 keyId，只有写入器领取任务时取得 lease。在 M 的密钥任务表先保留 reservationId 及随机 keyId，定义仅服务可调用的完成函数 app_api_finish_scoped_key(job_id uuid, lease uuid, thumbprint text) returns uuid，原子写入同一 reservationId 的 provider 并核对是否已撤出。写入器 CAS 按同一 job 恢复已写入的键并核对指纹，最后登记 provider。避免需要先登记指纹才能创建密钥的循环。
 - [ ] v2 文件名只接受 `v2-<随机UUID>`，位于 /run/secrets/app-jwt 下，旧 appId-v1 不改。调用方沿用 issueEnvironmentCaller，用户名取独立登记 ID，部署认证材料按网关分组。由各自部署策略确认注入。先核对密钥挂载、插件可签发、App 公钥与部署 attempt，再允许开路。普通加钥不重启 Kong，首次升级插件单独测。提交 `feat(app-api): project isolated runtime credentials`。
 
 ### Task 4 · 编译隔离路由并保留旧流量
