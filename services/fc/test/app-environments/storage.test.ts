@@ -336,3 +336,33 @@ test("A2 STS renewals keep the initial environment, never the default or a revok
   await assert.rejects(repo.mintAppStorageCredentials(appId, "fixture"));
   assert.equal(pins(), 2);
 });
+
+test("B1 uninstall requires an exact empty group inventory after FC denies readback", async () => {
+  const r = await fixture("environment_code").resources();
+  r.functionId = "original";
+  const denied = { statusCode: 403, code: "AccessDenied" };
+  let body: any = { functions: [] };
+  let calls = 0;
+  const client: any = {
+    async getFunction() { throw denied; },
+    async listFunctions(request: any) {
+      calls++;
+      assert.equal(request.resourceGroupId, "rg-test");
+      assert.equal(request.functionName, code);
+      assert.equal(request.limit, 1);
+      return { body };
+    },
+  };
+  const check = () => verifyRemoval(client, r, "function", code, "rg-test");
+  await assert.rejects(verifyRemoval(client, r, "function", code));
+  await assert.rejects(verifyRemoval(client, r, "httpTrigger", code, "rg-test"));
+  assert.equal(calls, 0);
+  assert.equal(await check(), false);
+  assert.equal(calls, 1);
+  for (body of [{}, { functions: [], nextToken: "more" }, { functions: [{ functionName: code }] },
+    { functions: [{ functionName: "other" }] }]) await assert.rejects(check());
+  client.listFunctions = async () => { throw denied; };
+  await assert.rejects(check());
+  client.getFunction = async () => { throw new Error("timeout"); };
+  await assert.rejects(check(), /timeout/);
+});

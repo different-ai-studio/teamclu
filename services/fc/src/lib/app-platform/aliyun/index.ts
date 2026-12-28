@@ -38,10 +38,11 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
 }
 
 function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
+  const resourceGroupId = env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined;
   let archiveClient: ReturnType<typeof getAppsS3Client> | undefined;
   return {
-    deleteChildren: (r, step, signal, beforeDelete) => deleteChildren(getFcClient(profile), r, step, signal, beforeDelete),
-    verifyRemoval: (resources, step, target) => verifyRemoval(getFcClient(profile), resources, step, target),
+    deleteChildren: (r, step, signal, beforeDelete) => deleteChildren(getFcClient(profile), r, step, signal, beforeDelete, resourceGroupId),
+    verifyRemoval: (resources, step, target) => verifyRemoval(getFcClient(profile), resources, step, target, resourceGroupId),
     configured: () => !!resolveFcEndpoint(undefined, env),
     joinsPrivateNetwork: () => !!readAppsFcVpcConfig(env),
     ops: (options = {}) => {
@@ -52,7 +53,7 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
         readArchiveChecksum: (key, signal) =>
           readOssArchiveChecksum(archiveClient ??= getAppsS3Client(profile), profile.bucket, key, signal),
         role: env.ROLE_ARN,
-        resourceGroupId: env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined,
+        resourceGroupId,
         region,
         // Read when a function is created or updated, the only calls that send
         // it: a half-set APPS_FC_VPC_* then fails the deploy that needs it,

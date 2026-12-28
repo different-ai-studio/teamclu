@@ -355,6 +355,24 @@ class FunctionReadbackTimeoutError extends Error {
   }
 }
 
+export async function functionExistsInGroup(
+  resourceGroupId: string, functionName: string,
+  list: (request: $fc.ListFunctionsRequest) => Promise<$fc.ListFunctionsResponse>,
+): Promise<boolean> {
+  // A group-scoped caller gets 403 from GetFunction until the function
+  // exists in its group. ListFunctions can check the group explicitly.
+  const request = new $fc.ListFunctionsRequest({
+    resourceGroupId, functionName, limit: 1,
+  });
+  const { body } = await list(request);
+  // An incomplete or unexpected result cannot prove vacancy.
+  if (!Array.isArray(body?.functions) || body.nextToken || body.functions.length > 1 ||
+      (body.functions.length === 1 && body.functions[0]?.functionName !== functionName)) {
+    throw new Error("FC function list response is invalid");
+  }
+  return body.functions.length === 1;
+}
+
 async function verificationCall<T>(signal: AbortSignal | undefined, call: () => Promise<T>): Promise<T> {
   if (!signal) return call();
   if (signal.aborted) throw new FunctionReadbackTimeoutError();
@@ -767,20 +785,10 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   }
   async function functionExists(functionName: string, signal?: AbortSignal, legacy404 = false): Promise<boolean> {
     if (cfg.resourceGroupId) {
-      // A group-scoped caller gets 403 from GetFunction until the function
-      // exists in its group. ListFunctions can check the group explicitly.
-      const request = new $fc.ListFunctionsRequest({
-        resourceGroupId: cfg.resourceGroupId, functionName, limit: 1,
-      });
-      const { body }: any = await verificationCall(signal, () => signal
-        ? client.listFunctionsWithOptions(request, {}, VERIFICATION_READ_RUNTIME)
-        : client.listFunctions(request));
-      // An incomplete or unexpected result cannot prove vacancy.
-      if (!Array.isArray(body?.functions) || body.nextToken || body.functions.length > 1 ||
-          (body.functions.length === 1 && body.functions[0]?.functionName !== functionName)) {
-        throw new Error("FC function list response is invalid");
-      }
-      return body.functions.length === 1;
+      return functionExistsInGroup(cfg.resourceGroupId, functionName, request =>
+        verificationCall(signal, () => signal
+          ? client.listFunctionsWithOptions(request, {}, VERIFICATION_READ_RUNTIME)
+          : client.listFunctions(request)));
     }
     try {
       await getFunctionForVerification(client, functionName, signal);
