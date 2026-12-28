@@ -85,7 +85,7 @@ export function createGuard(env = process.env) {
       }
       const {callerAppId, callerAppEnvironmentId, callerReservationId,
         targetAppId, targetAppEnvironmentId, gatewayEnvironmentId} = claims;
-      if (ver !== 2 || aud !== appEnvironmentId || targetAppId !== appId ||
+      if (ver !== 2 || !isUuid(claims.jti) || aud !== appEnvironmentId || targetAppId !== appId ||
           targetAppEnvironmentId !== appEnvironmentId || gatewayEnvironmentId !== binding.gatewayEnvironmentId ||
           !isUuid(callerAppId) || !isUuid(callerAppEnvironmentId) || !isUuid(callerReservationId) ||
           (consumername !== undefined && consumername !== callerReservationId) ||

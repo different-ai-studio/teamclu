@@ -62,7 +62,7 @@ test('v2 guard binds the signed identity, deployment and literal route to one ga
     { ver: undefined }, { ver: 1 }, { ver: '2' }, { aud: identity.targetAppId }, { aud: [claims.aud] },
     { targetAppId: other }, { targetAppEnvironmentId: other }, { iss: 'login' }, { gatewayEnvironmentId: other },
     { consumername: identity.callerAppId }, { callerAppId: [identity.callerAppId] }, { callerReservationId: 'bad' },
-    { jti: '' }, { iat: iat - 60, exp: iat }, { exp: iat + 61 }, { nbf: iat + 50 },
+    { jti: '' }, { jti: 'not-a-uuid' }, { iat: iat - 60, exp: iat }, { exp: iat + 61 }, { nbf: iat + 50 },
     { method: 'POST' }, { path: path + '/' },
     ...Object.keys(identity).map(name => ({ [name]: undefined })),
   ]) assert.deepEqual(check(await sign(changes)), { status: 401 }, Object.keys(changes).join(','));
