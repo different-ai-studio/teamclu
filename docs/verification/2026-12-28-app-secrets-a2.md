@@ -19,3 +19,7 @@
 原生 A1 取当前 verified_id，回填 A1 用原 attempt 重算 shadow_deployment_id。已部署 Caller 必须和该 attempt 的回执、网关、应用环境、密文摘要及部署修订一致。原生 source_ref 对应构建修订，Forge 的应用修订可以不同。没有在服 Caller 的普通 App 仍允许无 Stage One 回执。补测同版本错代、缺失回执、预检后 ACK 改变和同 App 双网关一活一闲。
 
 复核后的类型检查通过，FC 相关套件 301 通过、7 跳过、0 失败。独立 SCRAM 和预检 13 项全通过。pgTAP 相关 5 组通过，切换套件增至 47 条。上表的全量和双会话结果来自复核前。
+
+## 全分支复验 · af1fea79c
+
+上表记录首次演练。回执修复后重跑 287 条迁移校验、全部 161 组 pgTAP 和独立空库双会话切换，均通过。另在临时 SCRAM 库运行 Copy、部署、迁移、凭据和环境相关测试，148 项全部通过。Cloud API 全量 npm test 共 3599 项，3550 通过、49 跳过、0 失败。类型检查、构建、git diff --check 通过。OpenAPI 校验通过，保留 17 条警告。
