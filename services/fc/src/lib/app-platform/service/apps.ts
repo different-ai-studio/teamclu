@@ -756,7 +756,7 @@ export function makeAppsRepo(host: any) {
     // a secondary ID or an overridden environment through those adapters.
     if (input.enabledAt !== null) {
       if (target.environmentId !== mapping?.initial_environment_id) environmentUnavailable();
-      const permissions = await admin.from("app_environment_permissions").select("member_id")
+      const permissions = await admin.from("app_environment_permissions").select("app_environment_id")
         .eq("app_id", appId).eq("app_environment_id", target.environmentId).limit(1);
       if (permissions.error || !Array.isArray(permissions.data)) environmentUnavailable();
       if (permissions.data.length) throw new ApiError(403, "forbidden", "Environment-scoped operation required");
