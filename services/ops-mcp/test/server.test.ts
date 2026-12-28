@@ -153,9 +153,26 @@ test('configuration reads a private Studio endpoint from the environment', () =>
   const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);
   assert.throws(() => loadConfig(dev), /teamclu-dev/);
-  const devRead = 'postgresql://teamclu_dev_ops_mcp_reader@dev.example.test/teamclu_platform';
   const prodRead = 'postgresql://teamclu_prod_ops_mcp_reader@prod.example.test/teamclu_platform';
   const devConfig = { ...dev, OPS_MCP_STUDIO_URL: devStudio };
+  const endpoint = 'pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com:5432/teamclu_platform';
+  const devRead = `postgresql://teamclu_dev_ops_mcp_reader@${endpoint}`;
+  const reader = `postgresql://teamclu_ops_mcp_reader@${endpoint}?sslmode=disable`;
+  const oauth = `postgresql://teamclu_ops_mcp@${endpoint}`;
+  assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: reader,
+    OPS_MCP_OAUTH_DATABASE_URL: oauth }).readDatabaseRole, 'teamclu_ops_mcp_reader');
+  for (const invalid of [oauth, reader.replace(endpoint, 'prod.example.test/teamclu_platform'),
+    reader.replace('5432', '5433'), reader.replace('teamclu_platform', 'postgres'), reader + '&host=other']) {
+    assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: invalid }), /OPS_MCP_READ_DATABASE_URL/);
+  }
+  assert.throws(() => loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: reader }), /OPS_MCP_READ_DATABASE_URL/);
+  const oldOAuth = oauth.replace('teamclu_ops_mcp@', 'teamclu_dev_ops_mcp@');
+  assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: reader,
+    OPS_MCP_OAUTH_DATABASE_URL: oldOAuth }).oauthDatabaseUrl, oldOAuth);
+  for (const invalid of [reader, devRead, oauth.replace('5432', '5433'), oauth + '?user=other',
+    oldOAuth.replace(endpoint, 'prod.example.test/teamclu_platform'), oauth.replace('teamclu_ops_mcp@', 'teamclu_prod_ops_mcp@')]) {
+    assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_OAUTH_DATABASE_URL: invalid }), /OPS_MCP_OAUTH_DATABASE_URL/);
+  }
   assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: devRead }).readDatabaseUrl, devRead);
   assert.equal(loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: prodRead }).readDatabaseUrl, prodRead);
   assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: prodRead }), /OPS_MCP_READ_DATABASE_URL/);
