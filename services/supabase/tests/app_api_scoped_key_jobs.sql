@@ -159,7 +159,23 @@ select is(app_api_writer.app_api_scoped_key_complete((:'pending'::jsonb->>'jobId
  :'new_pem',:'new_fingerprint'),false,'late result cannot enroll during withdrawal');
 select amux.app_api_withdrawal_challenges((:'f'::jsonb->>'operationId')::uuid)->0 proof \gset
 select is(:'proof'::jsonb->>'reservationId',:'rid','withdrawal names original reservation');
-select is(amux.app_api_confirm_withdrawal(:'proof'),true,'provider withdrawal acknowledged');
+select is(amux.app_api_confirm_withdrawal(:'proof'),false,'staging echo cannot acknowledge a scoped provider');
+\i fixtures/app_api_scoped_withdrawal.sql
+select ok(pg_temp.publish_withdrawal(:'env'),'registered provider publication');
+select ok(pg_temp.publish_withdrawal(:'gw2'),'outstanding reservation publication');
+select is(amux.app_api_scoped_withdrawal_challenges((:'f'::jsonb->>'operationId')::uuid,:'env')->0->>'reservationId',
+ :'rid','registered provider retains original ID');
+select is(jsonb_array_length(amux.app_api_scoped_withdrawal_challenges(null,:'gw2')),3,
+ 'old, unclaimed and leased reservations all require reconciliation');
+select ok(amux.app_api_request_scoped_removal(c,clock_timestamp()),'handoff exact reservation')
+ from jsonb_array_elements(amux.app_api_scoped_withdrawal_challenges(null,:'env')||
+   amux.app_api_scoped_withdrawal_challenges(null,:'gw2')) c;
+-- Simulate the separately authenticated writer's removal receipt.
+update amux.app_api_scoped_withdrawals set removed_at=clock_timestamp()
+ where app_environment_id=:'et' and removal_requested_at is not null;
+select ok(amux.app_api_confirm_scoped_withdrawal(c,clock_timestamp()),'verified key removal')
+ from jsonb_array_elements(amux.app_api_scoped_withdrawal_challenges(null,:'env')||
+   amux.app_api_scoped_withdrawal_challenges(null,:'gw2')) c;
 select amux.environment_uninstall('claim',:'f')->'lease' cleanup \gset
 create function pg_temp.complete(l jsonb) returns void language plpgsql as $$
 declare step text; req jsonb;
