@@ -212,3 +212,35 @@ test("only exclusive function and trigger bindings for the serving deployment su
   r.bindings[1].is_exclusive = false;
   assert.throws(() => existingFcEntry(r, "serving", endpoint));
 });
+
+for (const phase of ["LATEST", "88"]) test("undeclared effective configuration on " + phase + " blocks adoption", async () => {
+  for (const extra of [
+    { role: "acs:ram::123:role/unexpected" },
+    { layers: [{ arn: "unexpected" }] },
+    { vpcConfig: { vpcId: "other" } },
+    { customRuntimeConfig: { command: ["unexpected"] } },
+    { logConfig: { project: "other", logstore: "extra" } },
+    { nasConfig: { mountPoints: [{ mountDir: "/mnt" }] } },
+  ]) {
+    const f = fixture();
+    f.client.getFunctionWithOptions = async (_, req) => ({ body: (req.qualifier ?? "LATEST") === phase
+      ? { ...f.state.fn, ...extra } : f.state.fn });
+    await assert.rejects(f.adopt(), /fc_entry_unverified/, JSON.stringify(extra));
+    assert.deepEqual(f.writes, phase === "LATEST" ? [] : ["publish"]);
+  }
+});
+
+test("effective config permits empty role and layer metadata but rejects extra nested fields", async () => {
+  const f = fixture();
+  const declared = { layers: ["layer-a"], customRuntimeConfig: { command: ["node"], port: 9000 },
+    vpcConfig: { vpcId: "vpc-1", vSwitchIds: ["sw-1"], securityGroupId: "sg" } };
+  f.plan.config = { ...config, ...declared };
+  Object.assign(f.state.fn, declared, { role: "", layers: [{ arn: "layer-a", size: 123 }] });
+  await createFcAdoption(f.deps).preflightAdoption(f.plan);
+  Object.assign(f.state.fn, { vpcConfig: { ...declared.vpcConfig, role: "other" } });
+  await assert.rejects(f.adopt());
+  Object.assign(f.state.fn, { vpcConfig: declared.vpcConfig,
+    customRuntimeConfig: { ...declared.customRuntimeConfig, args: ["unexpected"] } });
+  await assert.rejects(f.adopt());
+  assert.deepEqual(f.writes, []);
+});

@@ -6,6 +6,7 @@ import FcClient, * as $fc from "@alicloud/fc20230330";
 import { Config } from "@alicloud/openapi-client";
 import { isDeepStrictEqual } from "node:util";
 import { RuntimeOptions } from "@alicloud/tea-util";
+import type { VersionConfig } from "./versions.js";
 import type { StableEntry } from "../../app-environments/fc-adopt.js";
 import type { FcTarget, VersionRef } from "../../app-environments/fc-state.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -798,6 +799,22 @@ declare module "../provider.js" {
   }
 }
 
+// A partial UpdateFunction proof cannot authorize pinning an existing site.
+// Compare every effective VersionConfig field, including absence. SDK inputs
+// and responses use different prototypes and layer readback adds size metadata.
+function matchesEntryConfig(fn: $fc.Function, expected: VersionConfig): boolean {
+  if (fn.customContainerConfig || fn.customDNS || fn.instanceLifecycleConfig || fn.gpuConfig ||
+      fn.nasConfig || fn.ossMountConfig || fn.juiceFsConfig || fn.polarFsConfig || fn.microSandboxConfig) return false;
+  const normalize = (v: VersionConfig): Required<VersionConfig> => ({
+    runtime: v.runtime, handler: v.handler, environmentVariables: v.environmentVariables,
+    internetAccess: v.internetAccess, role: v.role ?? "", layers: v.layers ?? [],
+    cpu: v.cpu, memorySize: v.memorySize, timeout: v.timeout, diskSize: v.diskSize,
+    vpcConfig: v.vpcConfig ?? null, logConfig: v.logConfig ?? null, customRuntimeConfig: v.customRuntimeConfig ?? null,
+  });
+  const observed = normalize({ ...fn, layers: fn.layers?.map(layer => layer.arn) });
+  return isDeepStrictEqual(structuredClone(observed), structuredClone(normalize(expected)));
+}
+
 function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginTarget): StableEntry {
   const auth = requireOriginConfig(cfg);
   const jwt = jwtInfo(auth, origin);
@@ -890,9 +907,8 @@ function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginT
     }),
     verify: (plan, version) => guarded(false, async () => {
       const fn = await identity(plan.target, version);
-      check(validArchiveChecksum(plan.checksum) && fn.codeChecksum === plan.checksum && !fn.customContainerConfig &&
-        isDeepStrictEqual(fn.environmentVariables, plan.config.environmentVariables) &&
-        functionMatchesWrite(fn, plan.config, plan.target.functionName, true));
+      check(validArchiveChecksum(plan.checksum) && fn.codeChecksum === plan.checksum &&
+        deploymentStatusMatches(fn, true) && matchesEntryConfig(fn, plan.config));
     }),
     scale: (t, minInstances) => guarded(true, async () => {
       await identity(t);
