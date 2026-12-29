@@ -40,6 +40,16 @@ export type FunctionReadiness =
   | { status: "failed"; reason: string }
   | { status: "timeout"; reason?: string };
 
+/** Raised only by the archive preparation step, before any FC write.
+ * Never infer this outcome from a transport error's code or text. */
+export class FunctionArchiveRejectedError extends Error {
+  readonly code = "ArchiveChecksumUnavailable";
+  constructor() {
+    super("App archive checksum unavailable before Function Compute write");
+    this.name = "FunctionArchiveRejectedError";
+  }
+}
+
 /** The update was conclusively rejected before being applied. Never attach the SDK request or error. */
 export class FunctionUpdateRejectedError extends Error {
   constructor() {

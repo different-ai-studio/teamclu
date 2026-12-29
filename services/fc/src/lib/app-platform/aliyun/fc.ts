@@ -16,7 +16,7 @@ import {
   type AppStartSpec,
 } from "../../provisioning/app-runtime-spec.js";
 import type { FunctionDeployVerifier } from "../provider.js";
-import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionReadiness } from "../provider.js";
+import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionReadiness } from "../provider.js";
 
 type FcClientInstance = InstanceType<typeof FcClient.default>;
 
@@ -773,7 +773,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     const bucket = args.ossBucketName ?? cfg.bucket;
     if (args.ossBucketName !== undefined && (!args.verifyDeployment || !bucket || bucket === cfg.bucket ||
         bucket !== cfg.releaseBucket || !args.ossObjectName.startsWith("app-releases/"))) {
-      throw new Error("Unverified release bucket");
+      throw new FunctionArchiveRejectedError();
     }
     let checksum: string | undefined;
     if (args.verifyDeployment && args.declaration && !isContainerKind(args.declaration.build.kind)) {
@@ -783,7 +783,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       }
       if (!validArchiveChecksum(checksum)) {
-        throw Object.assign(new Error("App archive checksum unavailable before Function Compute write"), { code: "ArchiveChecksumUnavailable" });
+        throw new FunctionArchiveRejectedError();
       }
     }
     return (ossObjectName: string) => new $fc.InputCodeLocation({

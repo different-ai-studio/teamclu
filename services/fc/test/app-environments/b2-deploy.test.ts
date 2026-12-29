@@ -114,6 +114,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     app_environment_migrations: [{ app_id: appId, phase: "active", initial_environment_id: initial }],
     app_environments: [initial, appEnvironmentId].map(id => ({ id, app_id: appId, lifecycle: "active" })) } });
   const calls: string[] = [];
+  const { installOriginEnv } = await import("../fixtures/apps-origin-auth/config.js");
+  const { finalizeDeploy } = await import("../../src/lib/provisioning/app-deploy.js");
+  t.after(installOriginEnv());
+  let providerCase: "create" | "update" | "timeout" | undefined;
   let op: any, secret: any, state = "", pinned = false, revoked = false, claimError = "";
   const stage = () => "env-deployments/" + appEnvironmentId + "/" + op.attemptId + "/code.zip";
   const sealed = () => "app-releases/" + appId + "/" + op.attemptId + "/" + "f".repeat(64) + "/code.zip";
@@ -136,8 +140,8 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   t.after(() => setAppPlatformForTests(null));
   db.rpc = async (name: string, args: any) => {
     const live = state === "succeeded";
-    const projection = { environment_code: code, auth_rules: [], deploy_token: live ? null : op?.token,
-      deploy_attempt_id: op?.attemptId, fc_status: live ? "live" : state === "awaiting_build" ? state : "not_deployed",
+    const projection = { environment_code: code, auth_rules: [], deploy_token: live || state === "failed" ? null : op?.token,
+      deploy_attempt_id: op?.attemptId, fc_status: live ? "live" : ["awaiting_build", "deploying"].includes(state) ? state : "not_deployed",
       function_naming_mode: "environment_code", fc_function_name: code, fc_endpoint: null };
     const bindings: any[] = pinned ? [{ purpose: "artifact", external_id: "stage", account_id: "123", region,
       subpath: "env-deployments/" + appEnvironmentId + "/", is_exclusive: true, resource_locator: "oss:stage",
@@ -165,6 +169,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
           calls.push("claim");
           if (claimError === "rejected") return { error: { code: "PT409" } };
           if (claimError === "lost") throw Error("connection lost after claim");
+          state = "deploying";
           return { data: { variables: [], envDeployedAt: new Date().toISOString() } };
         case "finish": calls.push(args.p_input.status); state = args.p_input.status;
           return { data: { ...app, ...projection, fc_status: "live" } };
@@ -205,6 +210,29 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       calls.push("fc");
       assert.equal(sent.ossBucketName, "sealed");
       assert.equal(sent.ossObjectName, sealed());
+      if (providerCase) {
+        const existing = providerCase === "update";
+        const write = async () => {
+          calls.push("dispatch");
+          throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+        };
+        const fcOps = makeFcOps({
+          getFunction: async () => {
+            if (!existing) throw { statusCode: 404 };
+            return { body: { functionName: code, functionId: "fixture",
+              functionArn: "acs:fc:cn-hangzhou:123:functions/" + code } };
+          },
+          createFunctionWithOptions: write, updateFunctionWithOptions: write,
+        }, { bucket: "stage", releaseBucket: "sealed", region, role: "role",
+          readArchiveChecksum: async () => {
+            calls.push("crc");
+            if (existing) throw Error("missing object");
+            return providerCase === "timeout" ? "123" : undefined;
+          } });
+        return finalizeDeploy({ fcOps }, { ...sent, resources: {
+          ...sent.resources, functionId: existing ? "fixture" : null,
+        } });
+      }
       return { providerOutcome: "confirmed", triggerId: "trigger", fcEndpoint: "https://example.invalid",
         deploymentEvidence: { functionId: "fixture", artifactKind: "fc-zip-checksum", artifactIdentity: "123", deployMarker: marker } };
     },
@@ -257,6 +285,28 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     {code: "deploy_outcome_unknown"});
   assert.deepEqual(calls, ["sign", "copy", "seal", "claim"]);
   claimError = "";
+  for (const mode of ["create", "update"] as const) {
+    await t.test(mode + " missing sealed checksum fails once before dispatch and permits preflight", async () => {
+      providerCase = mode;
+      calls.length = 0;
+      upload = await nextAttempt();
+      await assert.rejects(service.finalizeDeploy(appId, upload), { code: "archive_unverified", providerOutcome: "not_written" });
+      assert.deepEqual(calls, ["sign", "copy", "seal", "claim", "fc", "crc", "failed"]);
+      assert.equal(state, "failed");
+      const next = await service.preflightAppDeploy(appId, draft);
+      assert.notEqual(next.attemptId, upload.attemptId);
+    });
+  }
+  await t.test("timeout after FC dispatch keeps the lock", async () => {
+    providerCase = "timeout";
+    calls.length = 0;
+    upload = await nextAttempt();
+    await assert.rejects(service.finalizeDeploy(appId, upload), { code: "deploy_outcome_unknown" });
+    assert.deepEqual(calls, ["sign", "copy", "seal", "claim", "fc", "crc", "dispatch"]);
+    assert.equal(state, "deploying");
+    await assert.rejects(service.preflightAppDeploy(appId, draft), { code: "deploy_in_progress" });
+  });
+  providerCase = undefined;
   calls.length = 0;
   upload = await nextAttempt();
   const published = await service.finalizeDeploy(appId, upload);
