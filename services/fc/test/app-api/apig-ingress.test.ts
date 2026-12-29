@@ -64,13 +64,20 @@ for (const login of [false, true]) {
         '/%69nternal%252fapi/v1/items', '//internal//api/v1/items', '/INTERNAL%5Capi/v1/items',
         '/public%2f..%2finternal/api/v1/items', '/internal;jsessionid=x/api/v1/items',
         '/internal/api%3Bparam=1/v1/items', '/internal/api/v1;param=1/items', '/;param=1/internal/api/v1/items',
+        '/internal;key=x%2Fextra/api/v1/items', '/internal;key=x%5Cextra/api/v1/items',
+        '/internal%3Bkey=x%2Fextra/api/v1/items', '/internal%3Bkey=x%252Fextra/api/v1/items', '/internal%253Bkey=x%25252Fextra/api/v1/items',
       ]) {
         const response = await read(host, path);
         assert.equal(sent.length, 0, path);
         // The login wall rejects ambiguous separators before the proxy runs.
-        const rejectedByWall = login && /%5C|%2f\.\./.test(path);
+        const rejectedByWall = login && /%5c|%2f/i.test(path);
         assert.equal(response.status, rejectedByWall ? 503 : 404, path);
       }
+    }
+    if (!login) {
+      assert.equal((await read(customDomain, '/catalog;key=x%2Fextra/api/v1/items')).status, 200);
+      assert.equal(sent.length, 1);
+      sent.pop();
     }
     offline();
     assert.equal((await read(customDomain, '/internal/api/v1/items')).status, 503);
