@@ -35,6 +35,8 @@ export function AppEnvironmentPicker({ page, selectedId, onSelect }: PickerProps
 }
 
 export interface EnvironmentOverview {
+  request: number
+  refreshing: boolean
   scope: EnvironmentScope
   page: EnvironmentPage | null
   detail: AppRow | null
@@ -90,9 +92,10 @@ export function AppEnvironmentBoundary({ app, children, overview }: BoundaryProp
           </p>
         ) : null}
       </div>
-      {overview ? entry && entry.status !== 'loading' && (
-        <React.Fragment key={JSON.stringify([key, entry.request])}>
-          {overview({ scope, page: entry.page, detail: entry.detail })}
+      {overview ? entry && (
+        <React.Fragment key={JSON.stringify([key, entry.selectedId])}>
+          {overview({ scope, page: entry.page, detail: entry.detail,
+            request: entry.request, refreshing: entry.status === 'loading' })}
         </React.Fragment>
       ) : entry?.detail && (
         <React.Fragment key={JSON.stringify([key, entry.selectedId])}>

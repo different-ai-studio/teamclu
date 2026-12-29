@@ -110,3 +110,27 @@ it('checks the list before exposing any legacy panel or application-level tab on
   expect(screen.queryByText('unsafe page')).toBeNull()
   expect(apps.listAppAccess).not.toHaveBeenCalled()
 })
+
+it('retains the overview owner across focus reads but replaces it on an explicit target switch', async () => {
+  const { AppEnvironmentBoundary } = await import('../AppEnvironmentPicker')
+  const app = { id: 'focus', teamId: 'team', environmentMode: 'multi' } as const
+  apps.listAppEnvironments.mockResolvedValue(page)
+  apps.getApp.mockImplementation(async (_id, { appEnvironmentId }) => ({ ...app, appEnvironmentId }))
+  function DraftOwner({ refreshing }: { refreshing: boolean }) {
+    const [draft, setDraft] = React.useState('')
+    return <input aria-label="draft" disabled={refreshing} value={draft} onChange={event => setDraft(event.target.value)} />
+  }
+  render(<AppEnvironmentBoundary app={app} overview={({ refreshing }) => <DraftOwner refreshing={refreshing} />}>
+    {() => null}
+  </AppEnvironmentBoundary>)
+  await screen.findByRole('option', { name: /Prod/ })
+  fireEvent.change(screen.getByLabelText('draft'), { target: { value: 'feature' } })
+  let finish!: (value: typeof page) => void
+  apps.listAppEnvironments.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  fireEvent.focus(window)
+  expect(screen.getByLabelText('draft')).toBeDisabled()
+  await React.act(async () => finish(page))
+  expect(screen.getByLabelText('draft')).toHaveValue('feature')
+  await React.act(async () => { fireEvent.change(screen.getByRole('combobox'), { target: { value: 'test' } }) })
+  expect(screen.getByLabelText('draft')).toHaveValue('')
+})

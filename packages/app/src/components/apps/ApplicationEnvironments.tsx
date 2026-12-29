@@ -16,13 +16,47 @@ import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
 import type { EnvironmentOverview } from './AppEnvironmentPicker'
 
 type Props = EnvironmentOverview & { app: AppRow | AppSummary }
-type Action = { title: string; subject: string; hint: string; run: () => Promise<void> }
+type Action = { recycle?: boolean; title: string; subject: string; hint: string; run: () => Promise<void> }
 const selectStyle = 'min-w-0 rounded-[7px] border border-border bg-paper px-2 py-1.5 text-[13px] text-foreground'
 const group = 'space-y-3 rounded-[14px] border border-border-soft bg-paper p-4'
 const controls = 'flex flex-wrap items-center gap-2'
 
-/** Mounted per verified scope and request. Never pass a summary to legacy runtime controls. */
-export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
+type Draft = {
+  editing: EnvironmentChoice | null
+  name: string
+  existing: string
+  create: boolean
+  newBranch: string
+  sha: string
+  keys: Map<string, string>
+}
+
+function startDraft(editing: EnvironmentChoice | null): Draft {
+  return { editing, name: editing?.name ?? '', existing: editing?.branch ?? '', create: false,
+    newBranch: 'env-' + crypto.randomUUID().slice(0, 8), sha: '', keys: new Map() }
+}
+
+type EditorState = {
+  draft: Draft | null
+  setDraft: React.Dispatch<React.SetStateAction<Draft | null>>
+}
+
+/** Scope, selected ID and management capability key this component. Only the
+ * local draft and write lock survive a refresh, never a confirmation or grant. */
+export function ApplicationEnvironments(props: Props) {
+  const [draft, setDraft] = React.useState<Draft | null>(null)
+  const writing = React.useRef(false)
+  const [busy, setBusy] = React.useState(false)
+  if (props.refreshing) return null
+  return <VerifiedSettings key={props.request} {...props} draft={draft} setDraft={setDraft}
+    writing={writing} busy={busy} setBusy={setBusy} />
+}
+
+function VerifiedSettings({ app, scope, page, detail, draft, setDraft, writing, busy, setBusy }: Props & EditorState & {
+  writing: React.RefObject<boolean>
+  busy: boolean
+  setBusy: (value: boolean) => void
+}) {
   const { t } = useTranslation()
   const { appId } = scope
   const admin = app.environmentCapabilities?.canManageEnvironments === true
@@ -30,17 +64,23 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
   const [binError, setBinError] = React.useState(false)
   const [branches, setBranches] = React.useState<EnvironmentBranchPage | null>(null)
   const [remoteError, setRemoteError] = React.useState(false)
-  const [editor, setEditor] = React.useState<'create' | EnvironmentChoice | null>(null)
   const [action, setAction] = React.useState<Action | null>(null)
-  const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
-  const writing = React.useRef(false)
   const apps = getBackend().apps
   const current = page?.items.find(row => row.appEnvironmentId === detail?.appEnvironmentId)
   const target = current && { appId, appEnvironmentId: current.appEnvironmentId }
   const offline = detail?.fcStatus === 'not_deployed' || detail?.fcStatus === 'uninstalled'
   const defaultTarget = current && [page?.defaultEnvironmentId, page?.defaultWorkEnvironmentId].includes(current.appEnvironmentId)
   const reload = () => useAppEnvironmentStore.getState().refreshObserved(scope)
+
+  const editing = draft?.editing
+  const validDraft = page && (!editing || (detail?.canManageDeployment === true &&
+    current?.appEnvironmentId === editing.appEnvironmentId && current.bindingRevision === editing.bindingRevision &&
+    current.name === editing.name && current.branch === editing.branch))
+
+  React.useEffect(() => {
+    if (!validDraft || binError) setDraft(null)
+  }, [validDraft, binError, setDraft])
 
   React.useEffect(() => {
     if (!admin) return
@@ -65,6 +105,7 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
     setBusy(true)
     try {
       await action.run()
+      setDraft(null)
       // The first registration makes multi-environment mode sticky.
       if (scope.accountKey !== appsCacheKey(scope.teamId)) return
       reload()
@@ -74,7 +115,9 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
       }
     } catch (reason) {
       const status = (reason as { status?: number } | null)?.status
-      setError(t(status === 409 ? 'apps.environments.conflict' : 'apps.environments.failed'))
+      setError(status === 409 && action.recycle
+        ? t('apps.environments.last') + ' ' + t('apps.environments.conflict')
+        : t(status === 409 ? 'apps.environments.conflict' : 'apps.environments.failed'))
     } finally {
       writing.current = false
       setBusy(false)
@@ -93,8 +136,8 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
           <Button size="sm" variant="ghost" onClick={reload}>{t('apps.environments.refresh')}</Button>
           {managed && <Button size="sm" variant="outline"
             onClick={() => openAppAccess(app, t('apps.environments.permissions'))}>{t('apps.environments.permissions')}</Button>}
-          {managed && page && <Button size="sm" disabled={bin.atCapacity || !branches || !!editor}
-            onClick={() => setEditor('create')}>{t('apps.environments.add')}</Button>}
+          {managed && page && <Button size="sm" disabled={bin.atCapacity || !branches || !!draft || busy}
+            onClick={() => setDraft(startDraft(null))}>{t('apps.environments.add')}</Button>}
         </div>
         {binError && <p role="alert">{t('apps.environments.binError')}</p>}
         {remoteError && <p>{t('apps.environments.remote')}</p>}
@@ -104,8 +147,8 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
             <strong className="break-all text-[13px]">{current.name}</strong>
             <span className="break-all font-mono text-[12px]">{current.branch ?? t('apps.environments.unbound')}</span>
             <span className="mr-auto text-muted-foreground">{t(status.key, status.fallback)}</span>
-            {targetAdmin && <Button size="sm" variant="outline" disabled={!!editor || (!branches && !remoteError)}
-              onClick={() => setEditor(current)}>{t('apps.environments.edit')}</Button>}
+            {targetAdmin && <Button size="sm" variant="outline" disabled={!!draft || busy || (!branches && !remoteError)}
+              onClick={() => setDraft(startDraft(current))}>{t('apps.environments.edit')}</Button>}
             {detail.canManageDeployment === true && !offline && !!detail.fcStatus && (
               <Button size="sm" variant="outline" disabled={detail.fcStatus === 'uninstalling' || isDeployInFlight(detail)}
                 onClick={() => ask({ title: t('apps.environments.undeploy'), subject: current.name,
@@ -113,17 +156,18 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
                 {t('apps.environments.undeploy')}
               </Button>
             )}
-            {targetAdmin && offline && <Button size="sm" variant="outline" disabled={defaultTarget || page.items.length < 2}
-              onClick={() => ask({ title: t('apps.environments.recycle'), subject: current.name,
+            {targetAdmin && offline && <Button size="sm" variant="outline" disabled={defaultTarget}
+              onClick={() => ask({ recycle: true, title: t('apps.environments.recycle'), subject: current.name,
                 hint: t('apps.environments.recycleHint'), run: () => apps.recycleEnvironment(target) })}>
               {t('apps.environments.recycle')}
             </Button>}
           </div>
-          {targetAdmin && offline && (defaultTarget || page.items.length < 2) && <p>{t('apps.environments.last')}</p>}
+          {targetAdmin && offline && defaultTarget && <p>{t('apps.environments.last')}</p>}
         </>}
-        {managed && page && editor && <EnvironmentEditor appId={appId}
-          editing={editor === 'create' ? null : editor} items={page.items} bin={bin} branches={branches}
-          onCancel={() => { setEditor(null); setError('') }} ask={ask} />}
+        {managed && page && draft && validDraft && (branches || remoteError) && !busy &&
+          <EnvironmentEditor appId={appId} draft={draft} update={patch => setDraft({ ...draft, ...patch })}
+            items={page.items} bin={bin} branches={branches}
+            onCancel={() => { setDraft(null); setError('') }} ask={ask} />}
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
       {managed && page && page.items.length > 0 && <section className={group}>
@@ -181,9 +225,10 @@ export function ApplicationEnvironments({ app, scope, page, detail }: Props) {
   )
 }
 
-function EnvironmentEditor({ appId, editing, items, bin, branches, onCancel, ask }: {
+function EnvironmentEditor({ appId, draft, update, items, bin, branches, onCancel, ask }: {
   appId: string
-  editing: EnvironmentChoice | null
+  draft: Draft
+  update: (patch: Partial<Draft>) => void
   items: EnvironmentChoice[]
   bin: EnvironmentRecycleBin
   branches: EnvironmentBranchPage | null
@@ -191,24 +236,22 @@ function EnvironmentEditor({ appId, editing, items, bin, branches, onCancel, ask
   ask: (action: Action) => void
 }) {
   const { t } = useTranslation()
-  const [name, setName] = React.useState(editing?.name ?? '')
-  const [existing, setExisting] = React.useState(editing?.branch ?? '')
-  const [create, setCreate] = React.useState(false)
-  const [newBranch, setNewBranch] = React.useState(() => 'env-' + crypto.randomUUID().slice(0, 8))
-  const [sha, setSha] = React.useState('')
+  const { name, existing, create, newBranch, sha, editing, keys } = draft
   const [refs, setRefs] = React.useState(branches)
   const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
-  const keys = React.useRef(new Map<string, string>())
   const branch = (create ? newBranch : existing).trim()
   const displayName = name.trim()
-  const others = items.filter(item => item !== editing)
+  const others = items.filter(item => item.appEnvironmentId !== editing?.appEnvironmentId)
   const duplicate = [...others, ...bin.items].some(item => item.name === displayName)
   const shared = !!branch && others.some(item => item.branch === branch)
   const changedBranch = branch !== (editing?.branch ?? '')
+  const input = { name: displayName, branch, ...(create ? { createFromSha: sha } : {}) }
+  const fingerprint = JSON.stringify(input)
   const invalid = !displayName || duplicate || new TextEncoder().encode(displayName).length > 255 ||
     (!changedBranch && displayName === editing?.name) || (!editing && !branch) ||
-    (create && (!/^[a-f0-9]{40}$/.test(sha) || refs?.items.some(item => item.name === branch)))
+    ((!editing || changedBranch) && !refs) ||
+    (create && (!/^[a-f0-9]{40}$/.test(sha) || (!keys.has(fingerprint) && refs?.items.some(item => item.name === branch))))
   const apps = getBackend().apps
 
   async function more() {
@@ -224,45 +267,45 @@ function EnvironmentEditor({ appId, editing, items, bin, branches, onCancel, ask
 
   function save() {
     if (invalid) return
-    const input = { name: displayName, branch, ...(create ? { createFromSha: sha } : {}) }
-    const fingerprint = JSON.stringify(input)
-    const idempotencyKey = keys.current.get(fingerprint) ?? crypto.randomUUID()
-    keys.current.set(fingerprint, idempotencyKey)
+    const idempotencyKey = keys.get(fingerprint) ?? crypto.randomUUID()
     const rename = displayName === editing?.name ? {} : { name: displayName }
     ask({
       title: t(editing ? 'apps.environments.edit' : 'apps.environments.add'),
       subject: [displayName, branch, create && sha].filter(Boolean).join(' · '),
       hint: [t('apps.environments.saveHint'), shared && t('apps.environments.shared')].filter(Boolean).join(' '),
-      run: () => editing
-        ? apps.patchEnvironment({ appId, appEnvironmentId: editing.appEnvironmentId }, changedBranch
+      run: () => {
+        if (editing) return apps.patchEnvironment({ appId, appEnvironmentId: editing.appEnvironmentId }, changedBranch
           ? { ...rename, branch, expectedBindingRevision: editing.bindingRevision } : { name: displayName })
-        : apps.createEnvironment(appId, { ...input, idempotencyKey }),
+        // Reconcile a lost response only for an actually submitted request.
+        update({ keys: new Map(keys).set(fingerprint, idempotencyKey) })
+        return apps.createEnvironment(appId, { ...input, idempotencyKey })
+      },
     })
   }
 
   return <div className="space-y-3 border-t border-border-soft pt-3">
     <label className="grid gap-1">{t('apps.environments.name')}
-      <Input value={name} onChange={event => setName(event.target.value)} />
+      <Input value={name} onChange={event => update({ name: event.target.value })} />
     </label>
     {duplicate && <p className="text-destructive">{t('apps.environments.duplicate')}</p>}
     {!editing && <label className={controls}>
-      <input type="checkbox" checked={create} onChange={event => setCreate(event.target.checked)} />
+      <input type="checkbox" checked={create} onChange={event => update({ create: event.target.checked })} />
       {t('apps.environments.newBranch')}
     </label>}
     {create ? <>
       <label className="grid gap-1">{t('apps.environments.branch')}
-        <Input className="font-mono" value={newBranch} onChange={event => setNewBranch(event.target.value)} />
+        <Input className="font-mono" value={newBranch} onChange={event => update({ newBranch: event.target.value })} />
       </label>
       <label className="grid gap-1">{t('apps.environments.sha')}
-        <Input className="font-mono" value={sha} onChange={event => setSha(event.target.value.trim())} />
+        <Input className="font-mono" value={sha} onChange={event => update({ sha: event.target.value.trim() })} />
       </label>
     </> : refs && <div className={controls}>
       <label className={controls}>{t('apps.environments.branch')}
         <select className={selectStyle + ' font-mono'} aria-label={t('apps.environments.branch')} value={existing}
-          onChange={event => setExisting(event.target.value)}>
+          onChange={event => update({ existing: event.target.value })}>
           <option value="" disabled>{t('apps.environments.chooseBranch')}</option>
-          {editing?.branch && !refs.items.some(item => item.name === editing.branch) &&
-            <option value={editing.branch}>{editing.branch}</option>}
+          {existing && !refs.items.some(item => item.name === existing) &&
+            <option value={existing}>{existing}</option>}
           {refs.items.map(item => <option key={item.name} value={item.name}>{item.name} · {item.sha.slice(0, 8)}</option>)}
         </select>
       </label>
