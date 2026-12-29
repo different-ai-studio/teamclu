@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useAppsStore } from '@/stores/apps-store'
 import type { AppRow, AppSummary } from '@/lib/backend/types'
 
-import { AppEnvironmentBoundary, useConfirmedApp } from './AppEnvironmentPicker'
+import { type EnvironmentOverview, AppEnvironmentBoundary, useConfirmedApp } from './AppEnvironmentPicker'
 
 type AppTabShellProps = {
   appId: string
@@ -12,6 +12,8 @@ type AppTabShellProps = {
   description?: string
   /** Rendered to the right of the title — a create button, usually. */
   actions?: React.ReactNode
+  /** Management must remain reachable even when neither default can be opened. */
+  environmentOverview?: (app: AppSummary | AppRow, context: EnvironmentOverview) => React.ReactNode
 } & (
   | { applicationScoped: true; environmentAware?: never; children: (app: AppRow | AppSummary) => React.ReactNode }
   | { applicationScoped?: false; environmentAware?: boolean; children: (app: AppRow) => React.ReactNode }
@@ -21,6 +23,7 @@ type AppTabShellProps = {
 export function AppTabShell({
   appId,
   environmentAware,
+  environmentOverview,
   applicationScoped,
   title,
   description,
@@ -68,7 +71,9 @@ export function AppTabShell({
   }
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <AppEnvironmentBoundary app={app}>
+      <AppEnvironmentBoundary app={app} overview={environmentAware && environmentOverview
+        ? context => content(app, environmentOverview(app, context))
+        : undefined}>
         {detail => environmentAware ? content(detail, children(detail)) : (
           <p className="px-6 py-4 text-[13px] text-muted-foreground">{t('apps.environmentPicker.unsupported')}</p>
         )}

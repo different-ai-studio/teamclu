@@ -92,7 +92,7 @@ const APP_OBSERVABILITY_PREFIX = 'app-observability:'
 
 export const decodeAppSettingsTarget = (target: string) =>
   decodeAppScopedTarget(APP_SETTINGS_PREFIX, target)
-export const openAppSettings = (app: AppRow, label: string) =>
+export const openAppSettings = (app: Pick<AppRow, 'id' | 'name'>, label: string) =>
   openAppScopedTab(APP_SETTINGS_PREFIX, app, label)
 
 export const decodeAppObservabilityTarget = (target: string) =>
@@ -106,7 +106,7 @@ function decodeAppScopedTarget(prefix: string, target: string): { appId: string 
   return appId ? { appId } : null
 }
 
-function openAppScopedTab(prefix: string, app: AppRow, label: string): void {
+function openAppScopedTab(prefix: string, app: Pick<AppRow, 'id' | 'name'>, label: string): void {
   useTabsStore.getState().openTab({
     type: 'native',
     target: `${prefix}${app.id}`,
@@ -126,7 +126,7 @@ export const decodeAppEnvTarget = (target: string) =>
   decodeAppScopedTarget(APP_ENV_PREFIX, target)
 
 /** Who on the team may work on this app, and at which level. */
-export const openAppAccess = (app: AppRow, label: string) =>
+export const openAppAccess = (app: Pick<AppRow, 'id' | 'name'>, label: string) =>
   openAppScopedTab(APP_ACCESS_PREFIX, app, label)
 
 /** Who on the internet may open the deployed site, page by page. */

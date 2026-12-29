@@ -130,3 +130,9 @@ it('removes all editors when the environment snapshot disappears during a refres
   expect(screen.queryByRole('combobox')).toBeNull()
   expect(screen.queryByTitle('撤销')).toBeNull()
 })
+
+it('keeps target permission changes disabled without a valid revision', async () => {
+  backend.listAppEnvironmentPermissions.mockResolvedValue([{ ...test, bindingRevision: '' }])
+  render(<AppAccessTabContent appId="one" />)
+  expect(await editor()).toBeDisabled()
+})

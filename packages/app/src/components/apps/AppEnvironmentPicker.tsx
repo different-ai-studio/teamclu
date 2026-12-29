@@ -2,7 +2,7 @@ import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import type { EnvironmentPage } from '@/lib/apps/environment-target'
 import type { AppRow, AppSummary } from '@/lib/backend/types'
-import { environmentKey, useAppEnvironmentStore } from '@/stores/app-environment-store'
+import { type EnvironmentScope, environmentKey, useAppEnvironmentStore } from '@/stores/app-environment-store'
 import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -34,7 +34,14 @@ export function AppEnvironmentPicker({ page, selectedId, onSelect }: PickerProps
   )
 }
 
+export interface EnvironmentOverview {
+  scope: EnvironmentScope
+  page: EnvironmentPage | null
+  detail: AppRow | null
+}
+
 interface BoundaryProps {
+  overview?: (context: EnvironmentOverview) => React.ReactNode
   app: Pick<AppRow, 'id' | 'teamId' | 'environmentMode'>
   children: (detail: AppRow) => React.ReactNode
 }
@@ -45,7 +52,7 @@ function subscribeToServer(change: () => void) {
 }
 
 /** The panel and all tabs in this window observe one choice per application. */
-export function AppEnvironmentBoundary({ app, children }: BoundaryProps) {
+export function AppEnvironmentBoundary({ app, children, overview }: BoundaryProps) {
   const { t } = useTranslation()
   const { teamId, id: appId, environmentMode } = app
   const team = useAppsStore(s => s.teamId)
@@ -83,7 +90,11 @@ export function AppEnvironmentBoundary({ app, children }: BoundaryProps) {
           </p>
         ) : null}
       </div>
-      {entry?.detail && (
+      {overview ? entry && entry.status !== 'loading' && (
+        <React.Fragment key={JSON.stringify([key, entry.request])}>
+          {overview({ scope, page: entry.page, detail: entry.detail })}
+        </React.Fragment>
+      ) : entry?.detail && (
         <React.Fragment key={JSON.stringify([key, entry.selectedId])}>
           {children(entry.detail)}
         </React.Fragment>

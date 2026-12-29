@@ -384,6 +384,16 @@ export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
           )
         }}
       </AppEnvironmentBoundary>
+      {(app.environmentMode === 'pilot' || app.environmentMode === 'multi') && (
+        <div className="border-t border-border-soft p-2">
+          <SummaryRow
+            label={t('apps.controlPanel.settings', '应用设置')}
+            value={null}
+            testId="app-control-open-settings"
+            onOpen={() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置'))}
+          />
+        </div>
+      )}
     </div>
   )
 }
