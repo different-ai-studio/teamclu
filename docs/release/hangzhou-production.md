@@ -49,6 +49,11 @@ Include these sections in the release plan and carry them into the source PR.
    verification. Recheck the plan if the selected source or production
    prerequisites change before merge.
 
+For a Hangzhou-only promotion, prefix the actual **merge commit title** with
+`[hangzhou-only] ` when the diff would trigger Belayo Cloud API. Check the
+other Belayo workflow path filters before merge. Verify the Belayo Cloud API
+deploy job is skipped for the resulting `main` SHA.
+
 ## Hotfix
 
 Use a hotfix when a production incident needs a code fix before the next
