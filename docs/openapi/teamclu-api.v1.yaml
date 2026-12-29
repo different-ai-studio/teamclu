@@ -13610,6 +13610,51 @@ paths:
         "404": { description: Unavailable target. }
         "409": { description: Lifecycle conflict or stale confirmation. }
         "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/sessions/{sessionId}/work-binding:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      operationId: getAppWorkBinding
+      tags: [Apps]
+      summary: Revalidate the fixed development target without consulting defaults.
+      responses:
+        "200":
+          description: A verified binding or null for a session with no binding.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WorkBinding"
+                  - { type: "null" }
+        "403": { description: Insufficient development access. }
+        "404": { description: Session or environment unavailable. }
+        "409": { description: Binding stale or session reserved for runtime actions. }
+    put:
+      operationId: putAppWorkBinding
+      tags: [Apps]
+      summary: Pin one development target. Identical retries are idempotent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [appEnvironmentId, expectedBindingRevision]
+              properties:
+                appEnvironmentId: { type: string, format: uuid }
+                expectedBindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      responses:
+        "200":
+          description: Verified immutable target. Branch HEAD may advance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkBinding" }
+        "400": { description: Invalid or conflicting selectors. }
+        "403": { description: Insufficient development access. }
+        "404": { description: Session or environment unavailable. }
+        "409": { description: Missing environment, stale binding, or session already in use. }
   /v1/apps/{appId}/environment-branches:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -15044,6 +15089,17 @@ components:
         lifecycle: { type: string, enum: [active, recycled, purging] }
         deletedAt: { type: [string, "null"], format: date-time }
         purgeAfter: { type: [string, "null"], format: date-time }
+    WorkBinding:
+      type: object
+      additionalProperties: false
+      required: [sessionId, appId, appEnvironmentId, repositoryId, branch, bindingRevision]
+      properties:
+        sessionId: { type: string, format: uuid }
+        appId: { type: string, format: uuid }
+        appEnvironmentId: { type: string, format: uuid }
+        repositoryId: { type: string }
+        branch: { type: string }
+        bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
     AppEnvironmentCapabilities:
       type: object
       required: [canManageEnvironments]

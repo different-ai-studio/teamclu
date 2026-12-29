@@ -616,6 +616,29 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       return { body: operation === "list" || operation === "defaults" ? { ...result, appId } : result };
     };
   }
+  const workPath = "/v1/apps/:appId/sessions/:sessionId/work-binding";
+  router.get(workPath, { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected work selector");
+    return { body: await ctx.repository.appWorkBinding(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.sessionId, "sessionId"),
+    ) };
+  });
+  router.put(workPath, async (ctx) => {
+    const body = ctx.json ?? {};
+    if (ctx.query.toString() || Object.keys(body).some(k => k !== "appEnvironmentId" && k !== "expectedBindingRevision")) {
+      throw new ApiError(400, "validation_failed", "Unexpected work selector");
+    }
+    if (!Object.hasOwn(body, "appEnvironmentId")) {
+      throw new ApiError(409, "app_environment_required", "Specify appEnvironmentId");
+    }
+    if (!isBindingRevision(body.expectedBindingRevision)) {
+      throw new ApiError(400, "validation_failed", "Expected a binding revision");
+    }
+    return { body: await ctx.repository.appWorkBinding(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.sessionId, "sessionId"),
+      { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
+    ) };
+  });
   router.get("/v1/apps/:appId/environment-branches", { noStore: true }, async (ctx) => {
     const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
     const cursors = query.getAll("cursor");
