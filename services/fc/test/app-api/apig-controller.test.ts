@@ -29,9 +29,10 @@ function work(gateway = fixture(host)) {
     backend: { accountId: '123', region: 'cn-hangzhou', functionName: 'provider', qualifier: '4',
       teamId, appId: edge.targetAppId, appEnvironmentId: targetAppEnvironmentId, deploymentId: context.targetDeploymentId } };
   const job = { ...edge, context, edgeId: randomUUID(), jobId: randomUUID(), lease: randomUUID(), revision: '9007199254740993',
+    namespace: { accountId: '123', region: 'cn-hangzhou', environmentId: 'env', httpApiId: 'api' },
     withdrawal: false, instanceId: 'gw', routeKey: [gatewayEnvironmentId,targetAppEnvironmentId,'GET',edge.path].join(':'),
     ruleId: null, serviceId: null, consumerId: null, routeId: null };
-  const state = { available: true, current: true, ack: true, repairs: 0, finishes: [] as Record<string,unknown>[] };
+  const state = { actions: [] as string[], available: true, current: true, ack: true, repairs: 0, finishes: [] as Record<string,unknown>[] };
   async function rpc(name: string, args: Record<string,unknown>) {
     if (name === 'app_api_apig_next') {
       assert.equal(args.p_gateway, gatewayEnvironmentId);
@@ -39,6 +40,7 @@ function work(gateway = fixture(host)) {
       state.available = false;
       return structuredClone(job);
     }
+    state.actions.push(name);
     assert.equal(args.p_job, job.jobId);
     if (name === 'app_api_apig_repair') { state.repairs++; return true; }
     assert.equal(args.p_revision, job.revision);
@@ -49,12 +51,15 @@ function work(gateway = fixture(host)) {
     state.finishes.push(args);
     return state.ack;
   }
-  const run = () => runApigOnce({ config, env, rpc, owner: randomUUID(), call: gateway.call });
-  function retry(withdrawal = false) {
+  const run = (settings = config) => runApigOnce({ config: settings, env, rpc, owner: randomUUID(), call: request => {
+    state.actions.push(request.action);
+    return gateway.call(request);
+  } });
+  function retry(withdrawal = false, settings = config) {
     job.lease = randomUUID();
     job.withdrawal = withdrawal;
     state.available = state.current = state.ack = true;
-    return run();
+    return run(settings);
   }
   return { gateway, state, material, job, run, retry };
 }
@@ -71,6 +76,35 @@ test('one claimant, restart after lost ACK reuses the same rule without a second
   assert.deepEqual(gateway.writes, before);
   assert.equal(state.finishes[1].p_rule, 'rule');
   assert.match(String(state.finishes[1].p_hash), /^[a-f0-9]{64}$/);
+});
+
+test('restart in a different namespace cannot confirm absence when a grant lost its ID receipt', async () => {
+  const { state, gateway, run, retry, job } = work();
+  state.ack = false;
+  await assert.rejects(run(), /apig_unconfirmed/);
+  assert.equal(gateway.rows.QueryConsumerAuthorizationRules.length, 1);
+  assert.equal(job.ruleId, null);
+  state.actions.length = 0;
+  for (const changed of [{ httpApiId: 'other' }, { environmentId: 'other' }, { accountId: '456' },
+    { region: 'cn-beijing' }, { instanceId: 'other' }]) {
+    for (const withdrawal of [true, false]) {
+      await assert.rejects(retry(withdrawal, { ...config, ...changed }), /apig_unconfirmed/);
+      assert.deepEqual(state.actions, []);
+    }
+  }
+  assert.equal(state.finishes.length, 1);
+  assert.equal(await retry(true), true);
+  assert.equal(gateway.rows.QueryConsumerAuthorizationRules.length, 0);
+  assert.equal(state.finishes[1].p_rule, null);
+});
+
+test('withdrawal rejects a missing namespace or a claim for another gateway before any lookup', async () => {
+  for (const changed of [{ namespace: null }, { gatewayEnvironmentId: randomUUID() }]) {
+    const { job, state, retry } = work();
+    Object.assign(job, changed);
+    await assert.rejects(retry(true), /apig_unconfirmed/);
+    assert.deepEqual(state.actions, []);
+  }
 });
 
 test('withdraw one caller, then the last, keeping API key authentication and the shared route', async () => {

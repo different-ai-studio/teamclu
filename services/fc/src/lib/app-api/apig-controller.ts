@@ -13,6 +13,7 @@ type Config = ApigConfig & NonNullable<ApigRouteContext['gateway']>;
 type Edge = Parameters<typeof compileBoundApigRoute>[0];
 type Claim = Edge & Omit<ApigWithdrawal, 'current'> & {
   jobId: string; edgeId: string; lease: string; revision: string; withdrawal: boolean;
+  namespace: Pick<ApigConfig, 'accountId' | 'region' | 'environmentId' | 'httpApiId'>;
   context: Edge & {
     callerDeploymentId: string; targetDeploymentId: string; apigReady: boolean;
     callerIdentity: ScopedBinding;
@@ -47,6 +48,11 @@ export function readApigConfig(env: NodeJS.ProcessEnv): Config | null {
 function verifyClaim(job: Claim, config: Config) {
   for (const key of ['jobId','edgeId','lease','teamId','callerAppId','callerAppEnvironmentId',
     'targetAppId','targetAppEnvironmentId','operationId'] as const) assertUuid(job[key]);
+  // After a lost create receipt, absence is meaningful only in the original
+  // namespace. Check it even for withdrawals with no pinned resource IDs.
+  for (const key of ['accountId', 'region', 'environmentId', 'httpApiId'] as const) {
+    check(typeof job.namespace?.[key] === 'string' && job.namespace[key] === config[key]);
+  }
   check(typeof job.revision === 'string' && /^[1-9][0-9]{0,18}$/.test(job.revision) &&
     typeof job.withdrawal === 'boolean' && job.gatewayEnvironmentId === config.gatewayEnvironmentId &&
     job.instanceId === config.instanceId && isInternalApiRoute(job.method, job.path) &&
