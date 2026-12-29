@@ -1,25 +1,28 @@
-name: Nightly TeamClu Beta / Copilot361 Release
+name: Nightly TeamClu Beta Release
 
-# Beta release for the OSS brands (manually dispatched). Each run:
+# Beta release for the TeamClu OSS channel (manually dispatched). Each run:
 #   1. Bumps the desktop beta version by one (0.2.28-beta.1 -> 0.2.28-beta.2;
 #      or, from a stable X.Y.Z, starts X.Y.(Z+1)-beta.1) and lands that bump
 #      on `main` through a pull request it opens and squash-merges at once.
 #      This workflow does not push a `v*` tag itself; the bump commit is what
 #      advances the beta number.
-#   2. Dispatches release-oss.yml for TeamClu Beta and independent Copilot361 with the
-#      new `v<version>` tag input. That workflow re-syncs the five version
-#      places (four manifests + Cargo.lock) on its runner, verifies the bump,
-#      and publishes each brand to its own OSS prefix — clients force-upgrade because the bundled amuxd version
-#      strictly increased.
+#   2. Dispatches release-oss.yml for TeamClu Beta with the new `v<version>`
+#      tag input. That workflow re-syncs the five version places (four
+#      manifests + Cargo.lock) on its runner, verifies the bump, and publishes
+#      to the TeamClu OSS prefix — clients force-upgrade because the bundled
+#      amuxd version strictly increased.
 #      The teamclu run also creates the GitHub Release `v<version>` (installers
-#      + latest.json), so the releases page matches the beta. Copilot361 stays
-#      on OSS only. The tag is created with that workflow's GITHUB_TOKEN, which
-#      does not start release.yml. release.yml still skips this bump commit if
-#      a token that does trigger workflows creates the tag.
+#      + latest.json), so the releases page matches the beta. The tag is
+#      created with that workflow's GITHUB_TOKEN, which does not start
+#      release.yml. release.yml still skips this bump commit if a token that
+#      does trigger workflows creates the tag.
+#
+# Copilot361 is no longer dispatched here. That brand is delivered to the
+# customer and released from their own system; see
+# docs/release/copilot361-customer-handoff.md.
 #
 # release-oss.yml stays one-channel-per-run by design (per-channel concurrency
-# groups guard each channel's latest.json), so we dispatch it twice rather than
-# adding a brand matrix there.
+# groups guard each channel's latest.json).
 #
 # Manual only: there is no schedule. Run it from the Actions tab (or
 # `gh workflow run nightly-release-oss.yml --ref main`) when a beta should ship.
@@ -139,14 +142,11 @@ jobs:
             exit 1
           fi
 
-      - name: Dispatch TeamClu Beta and Copilot361 releases
+      - name: Dispatch TeamClu Beta release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: v${{ steps.ver.outputs.next }}
         run: |
           set -euo pipefail
-
-          for brand in teamclu copilot361; do
-            echo "Dispatching release-oss for $brand @ $TAG"
-            gh workflow run release-oss.yml --ref main -f brand="$brand" -f tag="$TAG"
-          done
+          echo "Dispatching release-oss for teamclu @ $TAG"
+          gh workflow run release-oss.yml --ref main -f brand=teamclu -f tag="$TAG"

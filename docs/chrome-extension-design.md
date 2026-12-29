@@ -394,11 +394,13 @@ Chrome → `chrome://extensions` → 开发者模式 → 「加载已解压的�
 
 ---
 
-## 12. 上架发布（copilot361 品牌 + CI）
+## 12. 上架发布（TeamClu 品牌 + CI）
 
 流水线：`.github/workflows/release-extension.yml`。触发方式：
 - push tag `ext-v*`（打包产物随 GitHub Release 附件发布，与桌面 `v*` tag 规则并行、互不影响）
-- `workflow_dispatch`（手动跑，`publish` 输入项默认勾选自动发布，取消勾选则只产出 zip）
+- `workflow_dispatch`（手动跑；未指定 `brand` 时默认 `teamclu`。`publish` 需显式打开才会上传 Chrome Web Store）
+
+Copilot361 扩展改由客户内部系统发版，本仓库流水线会拒绝 `brand=copilot361`。客户交接见 [`docs/release/copilot361-customer-handoff.md`](release/copilot361-customer-handoff.md)。
 
 **品牌注入**：`.github/actions/brand-setup` 从私有 enterprise-branding 仓库取
 `brands/<brand>/`，落地两部分：
@@ -441,7 +443,7 @@ no-op，保持默认 TeamClu 品牌。
 
 **Chrome Web Store 自动发布**（可选，需要一次性手动准备）：
 
-1. Chrome Web Store 开发者后台创建 copilot361 插件草稿监听，拿到 item ID。
+1. Chrome Web Store 开发者后台创建对应品牌的插件草稿，拿到 item ID，并写入该品牌 `brand.json` 的 `chromeWebStore.extensionId`。
 2. Google Cloud Console 建一个 OAuth 2.0 Client（类型 Desktop app），启用 Chrome Web Store API。
 3. 用该 client 走一次 OAuth 授权（scope `https://www.googleapis.com/auth/chromewebstore`）换
    refresh token（可用 `chrome-webstore-upload-cli` 官方文档的 `authorize` 流程）。

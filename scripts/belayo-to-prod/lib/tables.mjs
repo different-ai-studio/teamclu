@@ -9,6 +9,32 @@
 // invariant so newly added tables are never silently dropped.
 
 /**
+ * Read-only query to discover all Belayo organizations that have actual
+ * TeamClu (`amux.*`) usage (teams, apps, sessions, or actors).
+ */
+export function discoverActiveOrgsSql({ hasApps = true } = {}) {
+  const appsCountExpr = hasApps
+    ? "(SELECT count(*)::int FROM amux.apps ap WHERE ap.org_id = o.id)"
+    : "0";
+  const appsExistsClause = hasApps
+    ? "\n   OR EXISTS (SELECT 1 FROM amux.apps ap WHERE ap.org_id = o.id)"
+    : "";
+  return `
+SELECT
+  o.id::text AS id,
+  coalesce(o.name, '') AS name,
+  (SELECT count(*)::int FROM amux.teams t WHERE t.oid = o.id) AS teams,
+  (SELECT count(*)::int FROM amux.actors a JOIN amux.teams t ON t.id = a.team_id WHERE t.oid = o.id) AS actors,
+  (SELECT count(*)::int FROM amux.sessions s JOIN amux.teams t ON t.id = s.team_id WHERE t.oid = o.id) AS sessions,
+  ${appsCountExpr} AS apps,
+  (SELECT count(*)::int FROM public.users u WHERE u.org_id = o.id AND u.deleted_at IS NULL AND coalesce(u.admin_type, 1) >= 2) AS staff_users
+FROM public.orgs o
+WHERE EXISTS (SELECT 1 FROM amux.teams t WHERE t.oid = o.id)${appsExistsClause}
+ORDER BY sessions DESC, apps DESC, teams DESC, o.id ASC
+`;
+}
+
+/**
  * Shared SQL CTE prefix defining the exact closure of orgs, teams, users,
  * actors, sessions, ideas, and apps for the migration batch.
  *
@@ -225,7 +251,88 @@ export const SKIPPED_AMUX_TABLES = new Set([
   "support_grants",
   "support_identities",
   "support_agents",
+  // Hangzhou-only / post-Belayo-freeze feature tables (absent on Belayo):
+  // Skill approvals, App API Gateway, and App Multi-Environment (B1/Stage 1-4B).
+  "approval_connections",
+  "approval_actions",
+  "approval_action_roles",
+  "approval_requests",
+  "action_session_scopes",
+  "app_api_environments",
+  "app_api_callers",
+  "app_api_signing_keys",
+  "app_api_jobs",
+  "app_api_gateway_releases",
+  "app_api_gateway_candidates",
+  "app_api_audit_events",
+  "app_api_idempotency",
+  "app_api_stage_one_routes",
+  "app_api_stage_one_route_callers",
+  "app_api_stage_one_idempotency",
+  "app_api_stage_one_deploy_receipts",
+  "app_api_direct_routes",
+  "app_api_enrollments",
+  "app_api_key_jobs",
+  "app_api_writer_scope",
+  "app_api_documents",
+  "app_api_operations",
+  "app_api_operation_versions",
+  "app_api_catalog_receipts",
+  "app_api_document_publications",
+  "app_api_operation_routes",
+  "app_api_operation_receipts",
+  "app_api_requests",
+  "app_api_request_items",
+  "app_api_request_audit",
+  "app_api_confirmations",
+  "app_api_environment_operations",
+  "app_api_environment_identities",
+  "app_api_environment_edges",
+  "app_api_environment_edge_attempts",
+  "app_api_environment_edge_audit",
+  "app_api_identity_retirements",
+  "app_api_issuance_requests",
+  "app_api_scoped_placements",
+  "app_api_scoped_origins",
+  "app_api_scoped_key_jobs",
+  "app_api_scoped_observations",
+  "app_api_scoped_withdrawals",
+  "app_api_withdrawal_queue",
+  "app_environments",
+  "app_environment_migrations",
+  "app_environment_bindings",
+  "app_environment_deployments",
+  "app_environment_creation",
+  "app_environment_cutovers",
+  "app_environment_permissions",
+  "app_environment_permission_audit",
+  "app_environment_gateways",
+  "app_environment_gateway_audit",
+  "app_environment_registrations",
+  "app_environment_runtime",
+  "app_environment_variables",
+  "app_environment_operations",
+  "app_environment_drains",
+  "app_environment_logouts",
+  "app_environment_references",
+  "app_environment_purges",
+  "app_secret_mode",
+  "app_secret_retirements",
+  "app_recycle_batches",
+  "environment_cron_claims",
 ]);
+
+/**
+ * Post-Belayo-freeze Hangzhou-only table prefixes (never deployed to Belayo).
+ */
+export const SKIPPED_AMUX_PREFIXES = ["app_api_", "app_environment_"];
+
+export function isSkippedAmuxTable(tableName) {
+  return (
+    SKIPPED_AMUX_TABLES.has(tableName) ||
+    SKIPPED_AMUX_PREFIXES.some((prefix) => tableName.startsWith(prefix))
+  );
+}
 
 export function fqName(entry) {
   return `${entry.schema}.${entry.table}`;

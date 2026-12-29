@@ -2,6 +2,7 @@
 // service_role: the sso_* tables and RPCs grant nothing to clients
 // (20261126120000_enterprise_sso.sql). resolveOrgManager runs as the caller so
 // RLS decides whether they can see the team at all.
+import { randomUUID } from "node:crypto";
 import { createWecomAppFlowStore } from "./wecom-app-flow-store.js";
 import { ApiError } from "../http-utils.js";
 import { REALTIME_TRANSPORT_OPTS } from "../supabase-repo/shared.js";
@@ -204,27 +205,86 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
     },
 
     async ensureHandoffIdentity({ provider, tenantId, tenantName, subject, role, nickname, mobile, email }) {
-      const { data, error } = await admin.rpc("ensure_handoff_identity", {
+      const { data: prepData, error: prepErr } = await admin.rpc("prepare_handoff_org", {
         p_provider: provider,
         p_tenant_id: tenantId,
         p_tenant_name: tenantName ?? null,
         p_subject: subject,
         p_role: role,
+        p_mobile: mobile ?? null,
+      });
+      if (prepErr) {
+        if (prepErr.code === "P0002") throw new SsoTenantNotBoundError(prepErr.message);
+        if (prepErr.code === "22023") throw new ApiError(400, "validation_failed", prepErr.message);
+        fail("prepare handoff org", prepErr);
+      }
+      const prep = Array.isArray(prepData) ? prepData[0] : prepData;
+      if (!prep?.org_id) fail("prepare handoff org", "missing org_id");
+      const orgId = String(prep.org_id);
+      if (prep.existing_user_id) {
+        return {
+          userId: String(prep.existing_user_id),
+          orgId,
+          provisionedOrg: false,
+        };
+      }
+
+      const provisionedOrg = prep.provisioned_org === true;
+      const normalizedProvider = provider.trim().toLowerCase();
+      const syntheticEmail = `${randomUUID()}@teamclu.${normalizedProvider}`;
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email: syntheticEmail,
+        email_confirm: true,
+        app_metadata: { org_id: orgId, sso_provider: normalizedProvider },
+      });
+      if (createErr || !created?.user?.id) {
+        fail("create handoff auth user", createErr ?? "no user returned");
+      }
+      const createdUserId = String(created.user.id);
+
+      const cleanupOrphanAuthUser = async () => {
+        try {
+          await admin.auth.admin.deleteUser(createdUserId);
+        } catch {
+          // Best-effort cleanup of an unused GoTrue account.
+        }
+      };
+
+      const { data: attachData, error: attachErr } = await admin.rpc("attach_handoff_identity", {
+        p_provider: provider,
+        p_tenant_id: tenantId,
+        p_subject: subject,
+        p_org_id: orgId,
+        p_user_id: createdUserId,
+        p_role: role,
+        p_provisioned_org: provisionedOrg,
         p_nickname: nickname ?? null,
         p_mobile: mobile ?? null,
         p_email: email ?? null,
       });
-      if (error) {
-        if (error.code === "P0002") throw new SsoTenantNotBoundError(error.message);
-        if (error.code === "22023") throw new ApiError(400, "validation_failed", error.message);
-        fail("ensure handoff identity", error);
+      if (attachErr) {
+        await cleanupOrphanAuthUser();
+        if (attachErr.code === "P0002") throw new SsoTenantNotBoundError(attachErr.message);
+        if (attachErr.code === "22023") throw new ApiError(400, "validation_failed", attachErr.message);
+        fail("attach handoff identity", attachErr);
       }
-      const row = Array.isArray(data) ? data[0] : data;
-      if (!row?.user_id || !row?.org_id) fail("ensure handoff identity", "missing user_id or org_id");
+      const attached = Array.isArray(attachData) ? attachData[0] : attachData;
+      if (!attached?.user_id) {
+        await cleanupOrphanAuthUser();
+        fail("attach handoff identity", "missing user_id");
+      }
+      if (attached.attached === false) {
+        await cleanupOrphanAuthUser();
+        return {
+          userId: String(attached.user_id),
+          orgId,
+          provisionedOrg: false,
+        };
+      }
       return {
-        userId: String(row.user_id),
-        orgId: String(row.org_id),
-        provisionedOrg: row.provisioned_org === true,
+        userId: String(attached.user_id),
+        orgId,
+        provisionedOrg,
       };
     },
 

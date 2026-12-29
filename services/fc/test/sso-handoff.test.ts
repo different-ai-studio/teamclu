@@ -11,6 +11,7 @@ import {
   type SsoStore,
 } from "../src/lib/sso/sso-service.js";
 import { readHandoffSsoConfig } from "../src/lib/sso/from-env.js";
+import { createSupabaseSsoStore } from "../src/lib/sso/supabase-store.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { createApp } from "../src/app.js";
 
@@ -364,4 +365,95 @@ test("HTTP routes (/v1/auth/sso/betly/handoff, /preview, /redeem) and /login/:co
   // Landing page now answers 410 after code is consumed
   const usedPageRes = await app.request(`https://api.teamclu-dev.ucar.cc/login/${encodeURIComponent(minted.code)}`);
   assert.equal(usedPageRes.status, 410);
+});
+
+// ── Supabase store auth-boundary orchestration ────────────────────────────
+
+test("createSupabaseSsoStore.ensureHandoffIdentity creates new auth users via GoTrue Admin API and cleans up races/errors", async () => {
+  const createdEmails: string[] = [];
+  const deletedUserIds: string[] = [];
+  let rpcMode: "existing" | "new" | "race" | "attach_error" = "existing";
+
+  const fakeAdmin = {
+    auth: {
+      admin: {
+        async createUser(args: any) {
+          createdEmails.push(args.email);
+          return { data: { user: { id: "new-auth-uid" } }, error: null };
+        },
+        async deleteUser(id: string) {
+          deletedUserIds.push(id);
+          return { data: {}, error: null };
+        },
+      },
+    },
+    async rpc(fn: string, params: Record<string, unknown>) {
+      if (fn === "prepare_handoff_org") {
+        if (rpcMode === "existing") {
+          return {
+            data: [{ org_id: "org-1", existing_user_id: "existing-uid", provisioned_org: false }],
+            error: null,
+          };
+        }
+        return {
+          data: [{ org_id: "org-1", existing_user_id: null, provisioned_org: rpcMode === "new" }],
+          error: null,
+        };
+      }
+      if (fn === "attach_handoff_identity") {
+        if (rpcMode === "attach_error") {
+          return { data: null, error: { code: "23505", message: "boom" } };
+        }
+        if (rpcMode === "race") {
+          return { data: [{ user_id: "winner-uid", attached: false }], error: null };
+        }
+        assert.equal(params.p_user_id, "new-auth-uid");
+        return { data: [{ user_id: "new-auth-uid", attached: true }], error: null };
+      }
+      throw new Error(`unexpected rpc ${fn}`);
+    },
+  };
+
+  const store = createSupabaseSsoStore({
+    supabaseUrl: "https://example.supabase.co",
+    publishableKey: "pub",
+    serviceRoleKey: "srv",
+    createClient: () => fakeAdmin,
+  });
+
+  // 1. Existing / migrated user: 1 RPC, never calls GoTrue createUser
+  rpcMode = "existing";
+  const r1 = await store.ensureHandoffIdentity!({
+    provider: "betly", tenantId: "t1", tenantName: "Gym", subject: "s1", role: "member",
+  });
+  assert.deepEqual(r1, { userId: "existing-uid", orgId: "org-1", provisionedOrg: false });
+  assert.equal(createdEmails.length, 0);
+
+  // 2. New user: prepare_handoff_org -> GoTrue createUser -> attach_handoff_identity
+  rpcMode = "new";
+  const r2 = await store.ensureHandoffIdentity!({
+    provider: "betly", tenantId: "t1", tenantName: "Gym", subject: "s2", role: "admin",
+  });
+  assert.deepEqual(r2, { userId: "new-auth-uid", orgId: "org-1", provisionedOrg: true });
+  assert.equal(createdEmails.length, 1);
+  assert.match(createdEmails[0], /@teamclu\.betly$/);
+  assert.equal(deletedUserIds.length, 0);
+
+  // 3. Concurrent race: returns winner and deletes unused GoTrue account
+  rpcMode = "race";
+  const r3 = await store.ensureHandoffIdentity!({
+    provider: "betly", tenantId: "t1", tenantName: "Gym", subject: "s2", role: "admin",
+  });
+  assert.deepEqual(r3, { userId: "winner-uid", orgId: "org-1", provisionedOrg: false });
+  assert.deepEqual(deletedUserIds, ["new-auth-uid"]);
+
+  // 4. Attach error: deletes orphan GoTrue account and throws
+  rpcMode = "attach_error";
+  await assert.rejects(
+    () => store.ensureHandoffIdentity!({
+      provider: "betly", tenantId: "t1", tenantName: "Gym", subject: "s3", role: "member",
+    }),
+    (e: any) => e.statusCode === 500,
+  );
+  assert.deepEqual(deletedUserIds, ["new-auth-uid", "new-auth-uid"]);
 });

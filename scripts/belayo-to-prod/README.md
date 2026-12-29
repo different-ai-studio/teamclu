@@ -28,12 +28,25 @@
 
 ### Step 1：只读预检（不改任何库）
 
+**1a. 仅连接 Belayo 摸底并自动生成目标组织白名单（无需私网 Prod 隧道）：**
+
+```bash
+BELAYO_DATABASE_URL="postgres://..." \
+BELAYO_APP_SECRETS_KEY="<optional-belayo-base64-key>" \
+node scripts/belayo-to-prod/01-precheck.mjs \
+  --belayo-only \
+  --discover-orgs \
+  --write-orgs-file /tmp/belayo-orgs.txt
+```
+
+**1b. 切流前双库完整预检（含 Prod schema 与跨库唯一键冲突扫描）：**
+
 ```bash
 BELAYO_DATABASE_URL="postgres://..." \
 PROD_DATABASE_URL="postgres://..." \
 BELAYO_APP_SECRETS_KEY="<belayo-base64-key>" \
 node scripts/belayo-to-prod/01-precheck.mjs \
-  --orgs-file /tmp/batch1-orgs.txt \
+  --orgs-file /tmp/belayo-orgs.txt \
   --show-conflicts
 ```
 

@@ -84,8 +84,8 @@ jobs:
         shell: bash
         run: |
           # This workflow builds ONE brand: official. Its config lives in this
-          # repo. betly and copilot361 live in the private branding repo and are
-          # published by release-oss.yml — nothing here reaches for them.
+          # repo. betly is retired. copilot361 lives in the private branding
+          # repo and is released by the customer — nothing here reaches for it.
           #
           # Previously the base came from a BUILD_CONFIG_PRODUCTION secret and was
           # then overwritten by a file from the branding repo, chosen by the
