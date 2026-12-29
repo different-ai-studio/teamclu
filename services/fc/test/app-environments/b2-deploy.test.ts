@@ -132,7 +132,8 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const sibling = () => sealed().replace("f".repeat(64), "a".repeat(64));
   const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
   const {platform} = createFakeAppPlatform({ region });
-  let c1 = false;
+  let c1 = false, rejectCreate = false;
+  let c1Hash: string, c1Evidence: unknown, c1Entry: unknown, interrupt = true;
   let alias: string | null = null;
   let attached = false;
   setAppPlatformForTests(() => ({platform: { ...platform, objectStore: { ...platform.objectStore, releaseArchives: {
@@ -175,7 +176,9 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     if (c1 && name === "fc_candidate") {
       const { p_step: step, p_input: body } = args;
       calls.push(step);
+      if (step === "candidate") c1Evidence = body.evidence;
       if (step === "claim") {
+        c1Hash = body.requestHash;
         state = "deploying";
         return { data: { variables: [], envDeployedAt: new Date().toISOString(), fcCandidate: {
           ...body.policy, from: null, servingDeploymentId: null, endpoint: null, triggerId: null,
@@ -183,9 +186,23 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       }
       return { data: { state: step === "latest" ? "write" : step === "reserve" ? "reserved" : step, versionId: body.versionId } };
     }
+    if (c1 && name === "fc_reconcile") {
+      calls.push("recover");
+      assert.equal(args.p_hash, c1Hash);
+      assert.deepEqual(args.p_fence, op);
+      return { data: { kind: "deploy", generation: "1", operationId: op.operationId, versionOperationId: op.operationId,
+        targetDeploymentId: op.attemptId, phase: "verified", from: null, to: "7", entry: c1Entry, evidence: c1Evidence } };
+    }
     if (c1 && name === "fc_switch") {
+      if (args.p_step === "not_written") {
+        assert.equal(args.p_input.requestHash, c1Hash);
+        assert.equal(args.p_input.revision, sourcePin.commitSha);
+        state = "failed";
+      }
+      if (args.p_step === "verified") c1Entry = args.p_input.entry;
       calls.push(args.p_step);
       if (args.p_step !== "finish") return { data: { phase: args.p_step } };
+      if (interrupt) { interrupt = false; throw Error("lost transaction"); }
       assert.equal(args.p_input.functionBinding.triggerId, "trigger");
       assert.equal(args.p_input.deployment.fc_endpoint, "https://test");
       state = "succeeded";
@@ -197,7 +214,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       assert.equal(args.p_environment, appEnvironmentId);
       if (revoked) return { error: {code: "PT403"} };
       if (args.p_action === "read") return { data: { operation: op, projection, revision: "v", branch: "test", state,
-        snapshot: op && {sourcePin, fcRelease: c1, configRevision: null, archiveAttemptId: op.attemptId} } };
+        snapshot: op && {sourcePin, fcRelease: c1, fcRequestHash: c1Hash, configRevision: null, archiveAttemptId: op.attemptId} } };
       if (args.p_action === "list") return { data: { items: [] } };
       assert.equal(args.p_input.attemptId, op.attemptId);
       switch (args.p_action) {
@@ -285,6 +302,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
           },
           async createFunctionWithOptions(request: any) {
             calls.push("dispatch");
+            if (rejectCreate) throw Object.assign(Error("rejected"), {
+              statusCode: 400, name: "ClientError", code: "InvalidArgument",
+              data: { Code: "InvalidArgument", Message: "The code checksum '124' calculated by server does not match client provided checksum '123'" },
+            });
             functionBody = { ...request.body, functionName: code, functionId: "fixture", codeChecksum: "123",
               functionArn: "acs:fc:cn-hangzhou:123:functions/" + code, state: "Active", lastUpdateStatus: "Successful",
               layers: request.body.layers.map((arn: string) => ({ arn })) };
@@ -479,6 +500,13 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       }),
     });
     platform.compute.fcVersions = () => ({
+      readServing: async () => functionBody,
+      verifySwitchOwner: async (ref, aliasId, publisher) => {
+        assert.equal(aliasId, op.operationId);
+        assert.equal(publisher, op.operationId);
+        assert.equal(ref.versionId, alias);
+        calls.push("owned");
+      },
       readVersion: async () => functionBody, readStable: async () => alias ? {primary: alias, weighted: []} : null,
       publish: async target => { calls.push("publish"); return { target, versionId: "7" }; },
       switchStable: async (_, intent) => { alias = intent.to; calls.push("switch"); },
@@ -488,11 +516,26 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     c1 = true;
     secrets.push(secret);
     calls.length = 0;
+    rejectCreate = true;
+    await assert.rejects(service.finalizeDeploy(appId, await nextAttempt()), { code: "archive_unverified" });
+    assert.deepEqual(calls.slice(-2), ["dispatch", "not_written"]);
+    rejectCreate = false;
+    calls.length = 0;
     const next = await nextAttempt();
-    const live = await service.finalizeDeploy(appId, next);
-    assert.deepEqual(live, { id: appId, ...receipt, attemptId: next.attemptId });
+    await assert.rejects(service.finalizeDeploy(appId, next), { code: "deploy_outcome_unknown" });
+    await assert.rejects(service.finalizeDeploy(appId, { ...next, revision: "wrong" }), { code: "fc_candidate_conflict" });
     assert.deepEqual(calls, ["sign", "seal", "audit", "claim", "fc", "latest", "crc", "dispatch", "reserve",
       "publish", "bound", "candidate", "alias", "switch", "create", "verified", "finish"]);
+    calls.length = 0;
+    const vars = functionBody.environmentVariables;
+    vars.EXTRA = "changed";
+    await assert.rejects(service.finalizeDeploy(appId, next), { code: "deploy_outcome_unknown" });
+    assert.deepEqual(calls, ["recover"]);
+    delete vars.EXTRA;
+    calls.length = 0;
+    const live = await service.finalizeDeploy(appId, next);
+    assert.deepEqual(live, { id: appId, ...receipt, attemptId: next.attemptId });
+    assert.deepEqual(calls, ["recover", "owned", "finish"]);
     calls.length = 0;
     assert.deepEqual(await service.finalizeDeploy(appId, next), live);
     assert.deepEqual(calls, []);

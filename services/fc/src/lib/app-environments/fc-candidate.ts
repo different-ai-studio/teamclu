@@ -6,7 +6,7 @@ import { existingFcEntry, type ResourceTarget } from "./resources.js";
 import { isDeepStrictEqual } from "node:util";
 import type { FcVersions, VersionConfig } from "../app-platform/aliyun/versions.js";
 import { releaseEvidenceAttempt, unknownRelease, type deploymentRelease } from "./deployment-release.js";
-import { createFcEvidenceReader } from "./fc-evidence.js";
+import { createFcEvidenceReader, compareEvidence, type FcEvidence } from "./fc-evidence.js";
 import type { FcTarget, VersionRef } from "./fc-state.js";
 import type { EnvironmentOperations, OperationFence } from "./operations.js";
 
@@ -159,4 +159,24 @@ export function candidateDeployment(s: DeploymentSources) {
       return createFcCandidate({ ...s, versions, desired, verify }).prepareCandidate(fence, target, release.releaseId);
     },
   };
+}
+
+// The deployment's desired MAC was captured before switching. Recompute the
+// observed MAC against that immutable value. M2 separately fences config_ref.
+export async function verifyRecoveredCandidate(s: Pick<Sources, "admin" | "env" | "database">,
+  ref: VersionRef, attemptId: string, checksum: string, saved: FcEvidence | null, provider: FcVersions) {
+  check(saved && saved.attemptId === attemptId && saved.versionId === ref.versionId &&
+    isDeepStrictEqual(saved.target, ref.target) && provider.readServing);
+  const body = await provider.readServing(ref);
+  const desired = body.environmentVariables;
+  check(desired && /^[a-f0-9]{32}$/.test(desired.TEAMCLU_DEPLOY_MARKER) &&
+    (body.state == null || body.state === "Active") && (body.lastUpdateStatus == null || body.lastUpdateStatus === "Successful") &&
+    !body.customContainerConfig && body.codeChecksum === checksum);
+  const reader = createFcEvidenceReader({
+    admin: s.admin, env: s.env, readVersion: async () => body,
+    readAttempt: async () => ({ ...ref, attemptId, checksum, desired, artifactDigest: saved.artifactDigest,
+      configRef: saved.configRef, database: s.database ?? null }),
+  });
+  check(!compareEvidence(saved, await reader.captureEvidence(ref.target, attemptId)).length);
+  return body;
 }

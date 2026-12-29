@@ -29,13 +29,14 @@ export type SwitchReceipt = SwitchIntent & {
 
 type Adapter = Omit<Parameters<typeof createFcAdoption>[0], "checkpoint">;
 type Dependencies = Adapter & {
+  dispatched?(fence: OperationFence): Promise<void>;
   step(fence: OperationFence, step: Step | "finish", input: {entry?: Evidence; from: string | null; to?: string}): Promise<any>;
 };
 function check(ok: unknown): asserts ok {
   if (!ok) throw unknownRelease();
 }
 
-export function createFcSwitch({ versions, entry, load, step }: Dependencies) {
+export function createFcSwitch({ versions, entry, load, step, dispatched }: Dependencies) {
   async function execute(fence: OperationFence, target: FcTarget, intent: SwitchIntent | null): Promise<SwitchReceipt> {
     const plan = await load(fence, target);
     check(fence.appId === target.appId && fence.environmentId === target.environmentId &&
@@ -64,9 +65,15 @@ export function createFcSwitch({ versions, entry, load, step }: Dependencies) {
         const { mode, checksum, minInstances, endpoint, triggerId, login, routingDigest } = plan;
         await checkpoint(fence, "alias", { mode, target, versionId: to, checksum, minInstances, endpoint,
           triggerId, login, routingDigest, policyDigest: before.trigger.policyDigest });
-        try { await versions.switchStable(target, intent); }
-        catch (error) {
+        let ambiguous = false;
+        try {
+          await versions.switchStable(target, intent);
+        } catch (error) {
           if (!(error instanceof AliasWriteOutcomeUnknownError)) throw error;
+          ambiguous = true;
+        }
+        await dispatched?.(fence);
+        if (ambiguous) {
           // A lost write response can be reconciled by reads, never by retrying the write.
           const current = await versions.readStable(target);
           check(current?.primary === to && current.weighted.length === 0);

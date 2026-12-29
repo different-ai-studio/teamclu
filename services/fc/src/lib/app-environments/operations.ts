@@ -77,6 +77,12 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       }
       return { releaseId: data.releaseId };
     },
+    async fcReconcile(fence: OperationFence, step: "read" | "dispatched", requestHash: string) {
+      validate(fence);
+      return lifecycleRpc(db, "fc_reconcile", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_hash: requestHash,
+      });
+    },
     async fcSwitch(fence: OperationFence, step: import("./fc-adopt.js").Step | "finish" | "not_written", input: object) {
       validate(fence);
       return lifecycleRpc(db, "fc_switch", {

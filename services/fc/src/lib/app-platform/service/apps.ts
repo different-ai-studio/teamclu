@@ -1,4 +1,5 @@
-import { candidateDeployment } from "../../app-environments/fc-candidate.js";
+import { createFcReconciler } from "../../app-environments/fc-reconcile.js";
+import { candidateDeployment, verifyRecoveredCandidate } from "../../app-environments/fc-candidate.js";
 import { resolveAppPlatform } from "../index.js";
 import { createFcSwitch, fcEnabled } from "../../app-environments/fc-switch.js";
 import { fcGatewayPolicy } from "../../apps-vanity.js";
@@ -1841,7 +1842,7 @@ export function makeAppsRepo(host: any) {
         // Any in-progress status, `deploying` included (app-deploy-reclaim.ts).
         const reclaimed = await reclaimStaleDeploy(
           supabaseReclaimStore(await serviceRoleClient("reclaim stale app deployment")), appId,
-          { fcStatus: existing.fc_status, deployStartedAt: existing.deploy_started_at, deployToken: existing.deploy_token },
+          { environmentId: environment.environmentId, fcStatus: existing.fc_status, deployStartedAt: existing.deploy_started_at, deployToken: existing.deploy_token },
         );
         if (reclaimed !== "reclaimed") throw new ApiError(409, "deploy_in_progress", "a deploy is already in progress");
         existing.deploy_token = null;
@@ -2172,6 +2173,14 @@ export function makeAppsRepo(host: any) {
             input.buildProof.artifactDigest, releaseId);
           return { ...await this.presentApp({ ...row, environment_code: row.environment_code ?? existing.environment_code }), ...receipt };
         };
+        const deploymentPolicy = (resources: ResourceTarget, usesAppCodeDomain: boolean) => fcGatewayPolicy({
+          id: appId, environmentId: resources.environmentId, environmentCode: resources.environmentCode,
+          initialEnvironmentId: resources.initial ? resources.environmentId : undefined,
+          slug: existing.slug, orgId: existing.org_id, appCode: existing.app_code, usesAppCodeDomain,
+          functionNamingMode: resources.functionNamingMode, authMode: existing.auth_mode ?? "none",
+          authAudience: existing.auth_audience, authScope: existing.auth_scope, authRules: existing.auth_rules,
+          customDomain: existing.custom_domain, customDomainVerifiedAt: existing.custom_domain_verified_at,
+        }, envFor(existing));
         if (!existing.deploy_token || existing.deploy_token !== deployToken) {
           if (environment.environmentId && !existing.deploy_token) {
             const committed = ops ? await ops.rpc("replay", { token: deployToken, requestHash })
@@ -2190,6 +2199,58 @@ export function makeAppsRepo(host: any) {
           if (scoped.state === "deploying") {
             if (scoped.fcRequestHash && scoped.fcRequestHash !== requestHash)
               throw new ApiError(409, "fc_candidate_conflict", "Deployment request changed or busy");
+            // Replay only the exact request. Never enter seal, claim, migration,
+            // credential provisioning or the provider write path from here.
+            if (scoped.snapshot.fcRelease === true && scoped.fcRequestHash === requestHash &&
+                scoped.operation.token === deployToken && !image && !stageOne && forge.hostsRepo(existing)) {
+              const f: OperationFence = scoped.operation;
+              const authorize = async () => fcEnabled(f, "deploy") && usesPrivateFcOrigin() && environmentPilotEnabled(appId);
+              if (!await authorize()) throw unknownRelease();
+              const admin = await serviceRoleClient("reconcile FC deployment");
+              const r = await hydrateResources(existing, environment, f.attemptId, f);
+              if (!r || r.restoreOperationId || !["data_app", "static_web"].includes(existing.type)) throw unknownRelease();
+              const env = envFor(existing);
+              const compute = resolveAppPlatform(r.infraProfile).platform?.compute;
+              const versions = compute?.fcVersions?.();
+              const entry = compute?.ops({ originAuth: readAppsOriginAuthConfig(env) }).stableEntry?.({
+                ...appFunctionTargetFromRow(existing), appId, slug: existing.slug,
+                ...(r.initial === false && { originEnvironmentId: f.environmentId }),
+              });
+              if (!versions || !entry) throw unknownRelease();
+              const outcome = await createFcReconciler({
+                ops, requestHash, authorize, entry, versions,
+                async verify(s) {
+                  const { target, checksum, triggerId, endpoint } = s.entry;
+                  const usesAppCodeDomain = existing.uses_app_code_domain === true || existing.deploy_use_app_code_domain === true;
+                  const policy = deploymentPolicy(r, usesAppCodeDomain);
+                  if (s.kind !== "deploy" || !f.attemptId || target.accountId !== r.account || target.region !== r.region ||
+                      target.functionName !== r.functionName || (r.functionId && r.functionId !== target.functionId) ||
+                      policy.routingDigest !== s.entry.routingDigest || policy.login !== s.entry.login ||
+                      (declaration.start.alwaysOn ? 1 : 0) !== s.entry.minInstances) throw unknownRelease();
+                  const body = await verifyRecoveredCandidate({ admin, env,
+                    database: needsDatabase(existing.type) ? r.databasePin : null },
+                    { target, versionId: s.to }, f.attemptId, checksum, s.evidence, versions);
+                  return {
+                    functionBinding: { ...functionBinding(r, body), triggerId },
+                    deployment: {
+                      fc_status: "live", fc_endpoint: endpoint, uses_app_code_domain: usesAppCodeDomain,
+                      deployed_revision: gitCommitSha, git_commit_sha: gitCommitSha, runtime: declaration.build.kind,
+                      start_spec: declaration.start, artifact_verification: parseArtifactVerification(input.artifactVerification, String(input.revision)),
+                      deployed_auth_mode: policy.login, deployed_type: existing.type,
+                    },
+                  };
+                },
+              }).reconcileFcOperation(f);
+              if (outcome === "committed") {
+                const row = await ops.rpc("replay", { token: deployToken, requestHash });
+                invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code,
+                  usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
+                return presentRelease(row);
+              }
+              throw Object.assign(new ApiError(409, "deploy_outcome_unknown",
+                "Deployment remains locked. Check the original operation, access, version, stable alias and private trigger."),
+                { providerOutcomeUnknown: true });
+            }
             throw unknownRelease();
           }
           if (["awaiting_build", "building"].includes(scoped.state)) {
@@ -2282,14 +2343,7 @@ export function makeAppsRepo(host: any) {
                 serving.target.functionId !== resources.functionId || trigger?.evidence?.version !== "stable" ||
                 trigger.evidence.stableVersionId !== serving.servingVersionId) environmentUnavailable();
           }
-          const policy = fcGatewayPolicy({
-            id: appId, environmentId: resources.environmentId, environmentCode: resources.environmentCode,
-            initialEnvironmentId: resources.initial ? resources.environmentId : undefined,
-            slug: existing.slug, orgId: existing.org_id, appCode: existing.app_code, usesAppCodeDomain,
-            functionNamingMode: resources.functionNamingMode, authMode: existing.auth_mode ?? "none",
-            authAudience: existing.auth_audience, authScope: existing.auth_scope, authRules: existing.auth_rules,
-            customDomain: existing.custom_domain, customDomainVerifiedAt: existing.custom_domain_verified_at,
-          }, envFor(existing));
+          const policy = deploymentPolicy(resources, usesAppCodeDomain);
           return ops.claimFc(scoped.operation, {
             requestHash, revision, gitCommitSha, releaseId: release.releaseId, artifact: release.archiveEvidence,
             policy: { ...policy, minInstances: declaration.start.alwaysOn ? 1 : 0 },
@@ -2446,6 +2500,10 @@ export function makeAppsRepo(host: any) {
               const service = createFcSwitch({
                 entry,
                 versions: compute.fcVersions(),
+                dispatched: async f => {
+                  const ack = await ops.fcReconcile(f, "dispatched", requestHash);
+                  if (ack?.operationId !== f.operationId || ack.dispatched !== true) throw unknownRelease();
+                },
                 load: async f => {
                   await checkFence();
                   if (!fcEnabled(f, "deploy")) environmentUnavailable();
@@ -3941,7 +3999,7 @@ export function makeAppsRepo(host: any) {
       // An abandoned deploy would otherwise hold the lock against uninstall
       // forever. Not stale, or still live: begin_app_lifecycle refuses below.
       await reclaimStaleDeploy(supabaseReclaimStore(admin), appId,
-        { fcStatus: app.fc_status, deployStartedAt: app.deploy_started_at, deployToken: app.deploy_token });
+        { environmentId: target.environmentId, fcStatus: app.fc_status, deployStartedAt: app.deploy_started_at, deployToken: app.deploy_token });
       const operation = await lifecycleRpc(admin, "begin_app_lifecycle", { p_app_id: appId, p_kind: "undeploy", p_token: null, p_origin_domain: originDomain });
       if (!operation) throw new ApiError(409, "not_deployed", "app has no deployment to uninstall");
       invalidateAppHosts({ id: appId, slug: app.slug, appCode: app.app_code, usesAppCodeDomain: app.uses_app_code_domain, customDomain: app.custom_domain });

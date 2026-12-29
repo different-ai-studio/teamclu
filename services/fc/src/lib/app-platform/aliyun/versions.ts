@@ -10,6 +10,7 @@ const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
 
 export interface FcVersions {
   /** Server-only readback for evidence. Never serialize the variable map. */
+  verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string): Promise<void>;
   readServing?(ref: VersionRef): Promise<fc.Function>;
   readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
   publish(target: FcTarget, operationId: string, expectedChecksum: string): Promise<VersionRef>;
@@ -104,12 +105,13 @@ export function makeFcVersions(
     return rows;
   }
 
-  async function aliases(t: FcTarget) {
+  async function aliases(t: FcTarget, marker?: string) {
     const rows = await pages(token => client.listAliasesWithOptions(t.functionName,
       new fc.ListAliasesRequest({ nextToken: token }), {}, READ), b => b.aliases);
     const result = new Map<string, { primary: string; weighted: string[] }>();
     for (const row of rows) {
       check(typeof row.aliasName === "string" && row.aliasName && !result.has(row.aliasName));
+      if (marker && row.aliasName === "stable") check(row.description === marker);
       const weights = row.additionalVersionWeight ?? {};
       check(typeof weights === "object" && !Array.isArray(weights));
       result.set(row.aliasName, { primary: numeric(row.versionId), weighted: Object.keys(weights).map(numeric) });
@@ -160,6 +162,15 @@ export function makeFcVersions(
   }
 
   return {
+    verifySwitchOwner: ({ target, versionId }, operationId, versionOperationId) => read(async () => {
+      await identity(target);
+      const publisher = description(versionOperationId);
+      const owned = (await versions(target)).filter(row => row.description === publisher);
+      check(owned.length === 1 && owned[0].versionId === numeric(versionId));
+      const alias = (await aliases(target, description(operationId))).get("stable");
+      check(alias?.primary === versionId && !alias.weighted.length);
+      await identity(target);
+    }),
     readServing: ({ target, versionId }) => read(async () => {
       const alias = await stable(target);
       check(alias?.primary === numeric(versionId) && !alias.weighted.length);

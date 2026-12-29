@@ -13,8 +13,9 @@ const plan = { target, mode: "stable" as const, versionId: "2", minInstances: 0 
       TEAMCLU_APP_ID: "app", TEAMCLU_APP_ENVIRONMENT_ID: "env", TEAMCLU_DEPLOY_MARKER: "secret",
     } } };
 function setup(provider?: ReturnType<typeof makeFcVersions>) {
-  const state = { writes: 0, commits: 0, reserved: false, old: false, gray: false, dbDown: false };
+  const state = { dispatched: 0, writes: 0, commits: 0, reserved: false, old: false, gray: false, dbDown: false };
   const service = () => createFcSwitch({
+    dispatched: async () => { state.dispatched++; },
     versions: provider ?? {
       readStable: async () => ({ primary: state.old || !state.writes ? "1" : "2", weighted: state.gray && state.writes ? ["3"] : [] }),
       switchStable: async () => { state.writes++; },
@@ -73,18 +74,21 @@ test("pre-dispatch alias drift to the target cannot commit even on replay", asyn
   await assert.rejects(run(), /fc_version_unverified/);
   await assert.rejects(run());
   assert.equal(writes(), 0);
+  assert.equal(state.dispatched, 0);
   assert.equal(state.commits, 0);
 });
 test("an explicit SDK rejection must not be reconciled as a lost response", async () => {
   const { state, run } = providerRace(false, Object.assign(Error("AccessDenied"), {statusCode: 403}));
   await assert.rejects(run());
   assert.equal(state.commits, 0);
+  assert.equal(state.dispatched, 0);
 });
 test("lost write response with independent exact stable, no traffic or SLS", async () => {
   const { state, run, writes } = providerRace(false);
   assert.equal((await run()).to, "2");
   assert.equal(state.commits, 1);
   assert.equal(writes(), 1);
+  assert.equal(state.dispatched, 1);
 });
 test("pilot needs both a per-kind flag and the exact allowlisted pair", () => {
   const env = { APPS_FC_DEPLOY_ENABLED: "true", APPS_FC_ENVIRONMENTS: "app/env" };
