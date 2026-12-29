@@ -1,5 +1,6 @@
 import { create, type StoreApi } from "zustand";
 import { environmentKey, useAppEnvironmentStore } from "./app-environment-store";
+import { isAppSummary } from "@/lib/apps/app-summary";
 import { useAppTouchStore } from "@/lib/apps/app-recency";
 import { getBackend } from "@/lib/backend";
 import {
@@ -20,6 +21,7 @@ import type { AppTypeId } from "@/lib/apps/app-types";
 import { reportAppProvisionFailure, type AppProvisionStage } from "@/lib/telemetry/app-provision-report";
 import type {
   AppRow,
+  AppSummary,
   AppsBackend,
   AppAuthPatch,
   AppCustomDomain,
@@ -35,7 +37,7 @@ interface AppsState {
   getAppCopy: AppsBackend["getAppCopy"];
   confirmAppCopyDeployment: (appId: string) => Promise<void>;
   openAppCopy: (teamId: string, appId: string) => Promise<void>;
-  items: AppRow[];
+  items: (AppRow | AppSummary)[];
   syncApp: (app: AppRow) => void;
   loaded: boolean;
   loading: boolean;
@@ -149,7 +151,7 @@ type SetState = StoreApi<AppsState>["setState"];
 function mergeRow(set: SetState, row: AppRow): void {
   if (row.appEnvironmentId) return;
   set((s) => ({
-    items: s.items.map((a) => a.id === row.id && a.teamId === row.teamId
+    items: s.items.map((a) => a.id === row.id && a.teamId === row.teamId && !isAppSummary(a)
       ? keepRelationship(a, { ...row, environmentMode: row.environmentMode ?? a.environmentMode })
       : a),
   }));
@@ -254,7 +256,7 @@ async function patchStatus(
 ): Promise<void> {
   try {
     const updated = await getBackend().apps.updateAppProvisionStatus(appId, status, reason);
-    if (updated) set((s) => ({ items: s.items.map((a) => (a.id === appId ? keepRelationship(a, updated) : a)) }));
+    if (updated) mergeRow(set, updated);
   } catch (e) {
     console.warn("app status writeback failed (non-fatal)", e);
   }
@@ -884,7 +886,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   syncApp: (app) => {
     if (app.appEnvironmentId) return;
     set((state) => ({
-      items: state.items.map((row) => row.id === app.id && row.teamId === app.teamId
+      items: state.items.map((row) => row.id === app.id && row.teamId === app.teamId && !isAppSummary(row)
         ? { ...row, ...app, environmentMode: app.environmentMode ?? row.environmentMode, copyDeploymentPending: app.copyDeploymentPending }
         : row),
     }));
@@ -939,8 +941,8 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         const scope = { accountKey: key, teamId, appId: app.id };
         if (!modes.has(app.id) || modes.get(app.id) !== app.environmentMode) {
           navigation.clear(scope);
-        } else if (opts?.force && navigation.entries[environmentKey(scope)]?.page) {
-          void navigation.reload(scope);
+        } else if (opts?.force) {
+          navigation.refreshObserved(scope);
         }
       }
       set({
@@ -996,7 +998,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         const reason = e instanceof Error ? e.message : String(e);
         await failProvision(set, row, "adopt_dir", reason);
         await toastError("无法使用这个目录", reason);
-        return get().items.find((a) => a.id === row.id) ?? row;
+        return get().items.find((a): a is AppRow => a.id === row.id && !isAppSummary(a)) ?? row;
       }
     }
     // A local checkout is already on disk and comes back `ready`; seeding it
@@ -1033,7 +1035,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     await get().refreshLocalApps(input.teamId);
     // Return the row as it stands AFTER seeding — the caller decides what to do
     // next based on whether the app actually has its files.
-    return get().items.find((a) => a.id === row.id) ?? row;
+    return get().items.find((a): a is AppRow => a.id === row.id && !isAppSummary(a)) ?? row;
   },
   refreshLocalApps: async (teamId) => {
     if (!isTauri()) return;
@@ -1072,7 +1074,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   },
   reseed: async (appId) => {
     const app = get().items.find((a) => a.id === appId);
-    if (!app) return;
+    if (!app || isAppSummary(app)) return;
     const result = await runSeed(set, app);
     // Reseed keeps the row: the user already owns this app and can retry. Toast
     // only when a remote clone is what failed — template seed failures stay
@@ -1097,9 +1099,18 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   summaryRevision: 0,
   invalidateAppSummary: () => set((s) => ({ summaryRevision: s.summaryRevision + 1 })),
   refreshApp: async (appId) => {
-    const app = get().items.find(item => item.id === appId);
-    if (app?.environmentMode && app.environmentMode !== "legacy") {
-      if (app.environmentMode === "unknown") return null;
+    let app = get().items.find(item => item.id === appId);
+    if (!app || (get().teamId && app.teamId !== get().teamId)) return null;
+    const teamId = app.teamId;
+    const accountKey = appsCacheKey(teamId);
+    if (get().loadedKey && get().loadedKey !== accountKey) return null;
+    if (!app.environmentMode) {
+      await get().load(teamId, { force: true });
+      if (appsCacheKey(teamId) !== accountKey || get().teamId !== teamId) return null;
+      app = get().items.find(item => item.id === appId && item.teamId === teamId);
+    }
+    if (!app || !app.environmentMode || app.environmentMode === "unknown") return null;
+    if (app.environmentMode !== "legacy") {
       const scope = { accountKey: appsCacheKey(app.teamId), teamId: app.teamId, appId };
       const navigation = useAppEnvironmentStore.getState();
       const key = environmentKey(scope);
@@ -1114,7 +1125,8 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     const sequence = listSequence;
     try {
       const row = await getBackend().apps.getApp(appId);
-      if (sequence !== listSequence) return null;
+      if (sequence !== listSequence || appsCacheKey(teamId) !== accountKey ||
+          !get().items.some(item => item.id === appId && item.teamId === teamId && item.environmentMode === "legacy")) return null;
       if (row) mergeRow(set, row);
       return row;
     } catch (e) {

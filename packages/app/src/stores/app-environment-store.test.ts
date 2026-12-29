@@ -78,7 +78,7 @@ describe('window-local environment selection', () => {
     await store.getState().reload(scope)
     await store.getState().select(scope, 'test')
     api.listAppEnvironments.mockResolvedValue({
-      ...page, items: lifecycle === 'removed' ? page.items.slice(1) : [{ ...page.items[0], lifecycle }, page.items[1]],
+      ...page, items: lifecycle === 'removed' ? page.items.slice(1) : [{ ...page.items[0], ...(lifecycle === 'frozen' ? { frozen: true } : { lifecycle }) }, page.items[1]],
     })
     await store.getState().reload(scope)
     await store.getState().reload(scope)
@@ -140,4 +140,39 @@ it('rejects late team lists and keeps scoped refreshes out of the app summary', 
   expect(await useAppsStore.getState().refreshApp('app')).toEqual(detail('prod'))
   expect(apps.getApp).toHaveBeenLastCalledWith('app', { appEnvironmentId: 'prod' })
   expect(useAppsStore.getState().items).toEqual([summary])
+})
+
+it('rejects late refreshes after list removal and confirms missing capabilities from the list', async () => {
+  const { useAppsStore } = await import('./apps-store')
+  apps.getApp.mockClear()
+  useAppsStore.setState({ items: [], teamId: 'team' })
+  expect(await useAppsStore.getState().refreshApp('app')).toBeNull()
+  const row = { id: 'app', teamId: 'team' } as AppRow
+  useAppsStore.setState({ items: [row] })
+  apps.listApps.mockResolvedValueOnce([{ ...row, environmentMode: 'multi' }])
+  expect(await useAppsStore.getState().refreshApp('app')).toBeNull()
+  expect(apps.getApp).not.toHaveBeenCalled()
+  expect(useAppsStore.getState().items[0].environmentMode).toBe('multi')
+})
+
+it('force refresh invalidates even the first pending list before a revoked choice returns', async () => {
+  const { useAppsStore, appsCacheKey } = await import('./apps-store')
+  const { useAppEnvironmentStore } = await import('./app-environment-store')
+  const app = { id: 'race', teamId: 'team', environmentMode: 'multi' } as AppRow
+  const race = { ...scope, appId: app.id, accountKey: appsCacheKey('team') }
+  useAppsStore.setState({ items: [app], teamId: 'team' })
+  apps.listApps.mockResolvedValueOnce([app])
+  let finish!: (value: EnvironmentPage) => void
+  apps.listAppEnvironments.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ ...page, items: page.items.slice(0, 1), defaultEnvironmentId: null })
+  apps.getApp.mockClear()
+  const close = useAppEnvironmentStore.getState().observe(race)
+  try {
+    await useAppsStore.getState().load('team', { force: true })
+    finish(page)
+    await Promise.resolve()
+    const entry = useAppEnvironmentStore.getState().entries[environmentKey(race)]
+    expect(entry.page?.items.map(i => i.name)).toEqual(['test'])
+    expect(apps.getApp).not.toHaveBeenCalled()
+  } finally { close() }
 })

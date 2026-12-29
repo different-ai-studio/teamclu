@@ -1,7 +1,7 @@
 import type { EnvironmentChoice, EnvironmentPage } from './environment-target'
 
 export function isSelectable(choice: EnvironmentChoice) {
-  return choice.lifecycle === 'active' && !('frozen' in choice && choice.frozen)
+  return choice.lifecycle === 'active' && !choice.frozen
 }
 
 export function resolveSelection(

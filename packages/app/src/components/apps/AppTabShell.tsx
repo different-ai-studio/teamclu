@@ -1,33 +1,34 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppsStore } from '@/stores/apps-store'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 
-import { AppEnvironmentBoundary } from './AppEnvironmentPicker'
+import { AppEnvironmentBoundary, useConfirmedApp } from './AppEnvironmentPicker'
 
-interface AppTabShellProps {
-  /** Opt in only when all child operations use the scoped row. */
-  environmentAware?: boolean
+type AppTabShellProps = {
   appId: string
   title: string
   /** One line under the title saying what this surface decides. */
   description?: string
   /** Rendered to the right of the title — a create button, usually. */
   actions?: React.ReactNode
-  children: (app: AppRow) => React.ReactNode
-}
+} & (
+  | { applicationScoped: true; environmentAware?: never; children: (app: AppRow | AppSummary) => React.ReactNode }
+  | { applicationScoped?: false; environmentAware?: boolean; children: (app: AppRow) => React.ReactNode }
+)
 
 /** Legacy tabs use the list row. Environment-aware tabs receive the selected detail only. */
 export function AppTabShell({
   appId,
   environmentAware,
+  applicationScoped,
   title,
   description,
   actions,
   children,
 }: AppTabShellProps) {
   const { t } = useTranslation()
-  const app = useAppsStore((s) => s.items.find((a) => a.id === appId) ?? null)
+  const app = useConfirmedApp(useAppsStore((s) => s.items.find((a) => a.id === appId) ?? null))
 
   if (!app) {
     return (
@@ -37,7 +38,7 @@ export function AppTabShell({
     )
   }
 
-  const content = (app: AppRow) => (
+  const content = (app: AppRow | AppSummary, body: React.ReactNode) => (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <header className="shrink-0 border-b border-border-soft px-6 py-4">
         <div className="mx-auto flex w-full max-w-[880px] items-start justify-between gap-4">
@@ -56,16 +57,19 @@ export function AppTabShell({
         </div>
       </header>
       <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
-        <div className="mx-auto w-full max-w-[880px]">{children(app)}</div>
+        <div className="mx-auto w-full max-w-[880px]">{body}</div>
       </div>
     </div>
   )
 
-  if (!app.environmentMode || app.environmentMode === 'legacy') return content(app)
+  if (app.environmentMode === 'legacy') return content(app, children(app))
+  if (applicationScoped && (app.environmentMode === 'multi' || app.environmentMode === 'pilot')) {
+    return content(app, children(app))
+  }
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <AppEnvironmentBoundary app={app}>
-        {detail => environmentAware ? content(detail) : (
+        {detail => environmentAware ? content(detail, children(detail)) : (
           <p className="px-6 py-4 text-[13px] text-muted-foreground">{t('apps.environmentPicker.unsupported')}</p>
         )}
       </AppEnvironmentBoundary>

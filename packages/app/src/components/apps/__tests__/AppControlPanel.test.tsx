@@ -77,7 +77,7 @@ const toastMocks = vi.hoisted(() => ({
 vi.mock('sonner', () => ({ toast: toastMocks }))
 
 const baseApp: AppRow = {
-  id: 'app-1',
+  id: 'app-1', environmentMode: 'legacy',
   teamId: 'team-1',
   name: 'Demo App',
   slug: 'demo-app',

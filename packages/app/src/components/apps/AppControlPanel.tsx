@@ -25,14 +25,14 @@ import {
   openAppObservability,
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
-import { AppEnvironmentBoundary } from './AppEnvironmentPicker'
+import { AppEnvironmentBoundary, useConfirmedApp } from './AppEnvironmentPicker'
 import { AppStatusDot } from './AppStatusDot'
 import { AppCopyDialog } from './AppCopyDialog'
 import { AppDeployActions } from './AppDeployActions'
 import { AppLocalPathRow } from './AppLocalPathRow'
 import { AppGitUrlRow, appGitCloneUrl } from './AppGitUrlRow'
 import { AppMainSessionRow } from './AppMainSessionRow'
-import type { AppGitHead, AppRow } from '@/lib/backend/types'
+import type { AppGitHead, AppRow, AppSummary } from '@/lib/backend/types'
 import { formatBytes } from '@/lib/ui/format-bytes'
 
 /**
@@ -359,11 +359,10 @@ function AppCopyMenu({ app }: { app: AppRow }) {
   )
 }
 
-export function AppControlPanel({ app }: AppControlPanelProps) {
+export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
   const { t } = useTranslation()
-  // The Cloud API maps old list responses to explicit 'unknown'. Locally
-  // created rows may not yet have a list capability.
-  if (!app.environmentMode || app.environmentMode === 'legacy') {
+  const app = useConfirmedApp(row) ?? row
+  if (app.environmentMode === 'legacy') {
     return <LegacyAppControlPanel key={app.id} app={app} />
   }
 

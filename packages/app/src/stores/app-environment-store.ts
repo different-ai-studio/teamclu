@@ -29,6 +29,7 @@ interface Navigation {
   reload: (scope: EnvironmentScope) => Promise<void>
   select: (scope: EnvironmentScope, id: string) => Promise<void>
   observe: (scope: EnvironmentScope) => () => void
+  refreshObserved: (scope: EnvironmentScope) => void
   clear: (scope?: EnvironmentScope) => void
 }
 
@@ -106,6 +107,9 @@ export function createAppEnvironmentStore(reader: () => EnvironmentReader = () =
           // Keep the window's choice, release data and invalidate in-flight reads.
           if (entry) put(key, { ...entry, request: ++sequence, page: null, detail: null, status: 'loading' })
         }
+      },
+      refreshObserved(scope) {
+        observers.get(environmentKey(scope))?.refresh()
       },
       clear(scope) {
         if (!scope) return set({ entries: {} })

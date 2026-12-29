@@ -73,3 +73,40 @@ it('shares scoped details across the panel and tabs without starting legacy summ
   expect(screen.queryByText(/unsafe/)).toBeNull()
   expect(apps.listAppAccess).not.toHaveBeenCalled()
 })
+
+it('filters an active frozen choice after parsing the actual environment response', async () => {
+  const { readEnvironmentPage } = await import('@/lib/apps/environment-target')
+  const { AppEnvironmentBoundary } = await import('../AppEnvironmentPicker')
+  const appId = '00000000-0000-0000-0000-000000000001'
+  const id = '00000000-0000-0000-0000-000000000002'
+  const raw = { appId, items: [{ ...page.items[0], appEnvironmentId: id, frozen: true }],
+    defaultEnvironmentId: id, defaultWorkEnvironmentId: id }
+  apps.listAppEnvironments.mockResolvedValueOnce(readEnvironmentPage(appId, raw))
+  apps.getApp.mockClear()
+  render(<AppEnvironmentBoundary app={{ id: appId, teamId: 'team', environmentMode: 'multi' }}>
+    {row => <div>{row.name}</div>}
+  </AppEnvironmentBoundary>)
+  expect(await screen.findByText('apps.environmentPicker.unavailable')).toBeTruthy()
+  expect(apps.getApp).not.toHaveBeenCalled()
+  expect(screen.queryByRole('option')).toBeNull()
+  expect(() => readEnvironmentPage(appId, { ...raw, items: [{ ...raw.items[0], frozen: 'false' as never }] })).toThrow()
+})
+
+it('checks the list before exposing any legacy panel or application-level tab on a missing mode', async () => {
+  const { AppControlPanel } = await import('../AppControlPanel')
+  const { AppTabShell } = await import('../AppTabShell')
+  const { useAppsStore } = await import('@/stores/apps-store')
+  const app = { id: 'unverified', teamId: 'team', name: 'Pending' } as import('@/lib/backend/types').AppRow
+  useAppsStore.setState({ items: [app], teamId: 'team' })
+  apps.listAppAccess.mockClear()
+  const listApps = vi.fn(async () => [{ ...app, environmentMode: 'unknown' }])
+  Object.assign(apps, { listApps })
+  render(<>
+    <AppControlPanel app={app} />
+    <AppTabShell appId={app.id} applicationScoped title="Members">{() => <span>unsafe page</span>}</AppTabShell>
+  </>)
+  expect(await screen.findAllByText('apps.environmentPicker.upgrade')).toHaveLength(2)
+  expect(listApps).toHaveBeenCalledWith('team')
+  expect(screen.queryByText('unsafe page')).toBeNull()
+  expect(apps.listAppAccess).not.toHaveBeenCalled()
+})

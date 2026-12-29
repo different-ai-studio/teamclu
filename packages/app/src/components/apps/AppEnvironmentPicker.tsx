@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import type { EnvironmentPage } from '@/lib/apps/environment-target'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 import { environmentKey, useAppEnvironmentStore } from '@/stores/app-environment-store'
 import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -90,4 +90,20 @@ export function AppEnvironmentBoundary({ app, children }: BoundaryProps) {
       )}
     </>
   )
+}
+
+// A create/copy response may precede the capability-bearing list. Never use
+// its missing mode as permission to mount the legacy panel.
+export function useConfirmedApp(row: AppRow | AppSummary | null) {
+  const listed = useAppsStore(s => !row || row.environmentMode ? null :
+    s.items.find(item => item.id === row.id && item.teamId === row.teamId))
+  const app = listed ?? row
+  const teamId = app?.teamId
+  const mode = app?.environmentMode
+  React.useEffect(() => {
+    if (!teamId || mode) return
+    const state = useAppsStore.getState()
+    if (!state.loading && (!state.teamId || state.teamId === teamId)) void state.load(teamId, { force: true })
+  }, [teamId, mode, app?.id])
+  return app
 }

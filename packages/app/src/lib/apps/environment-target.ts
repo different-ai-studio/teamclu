@@ -7,6 +7,7 @@ export type EnvironmentChoice = {
   branch: string | null;
   bindingRevision: string;
   lifecycle: string;
+  frozen?: boolean;
 };
 export type EnvironmentPage = {
   items: EnvironmentChoice[];
@@ -38,16 +39,17 @@ export function readEnvironmentPage(appId: string, page: EnvironmentPage & { app
   }
   const ids = new Set<string>();
   const items = page.items.map(item => {
-    const { appEnvironmentId, code, name, branch, bindingRevision, lifecycle } = item;
+    const { appEnvironmentId, code, name, branch, bindingRevision, lifecycle, frozen } = item;
     if (!isUuid(appEnvironmentId) || ids.has(appEnvironmentId) ||
         typeof code !== "string" || typeof name !== "string" || typeof lifecycle !== "string" ||
+        (frozen !== undefined && typeof frozen !== "boolean") ||
         (branch !== null && typeof branch !== "string") ||
         typeof bindingRevision !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(bindingRevision) ||
         BigInt(bindingRevision) > 9223372036854775807n) {
       throw new Error("Invalid app environment record");
     }
     ids.add(appEnvironmentId);
-    return { appEnvironmentId, code, name, branch, bindingRevision, lifecycle };
+    return { appEnvironmentId, code, name, branch, bindingRevision, lifecycle, ...(frozen === undefined ? {} : { frozen }) };
   });
   const { defaultEnvironmentId, defaultWorkEnvironmentId } = page;
   if ([defaultEnvironmentId, defaultWorkEnvironmentId].some(id => id !== null && !ids.has(id))) {

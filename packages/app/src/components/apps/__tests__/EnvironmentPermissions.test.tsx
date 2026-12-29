@@ -10,7 +10,7 @@ const backend = vi.hoisted(() => ({
 }))
 const invalidateAppSummary = vi.fn()
 const items = ['one', 'two', 'single'].map(id => ({
-  id, teamId: 'team', multiEnvironmentEnabledAt: id === 'single' ? null : '2026-12-29',
+  id, teamId: 'team', environmentMode: id === 'single' ? 'legacy' : 'multi', multiEnvironmentEnabledAt: id === 'single' ? null : '2026-12-29',
 })) as AppRow[]
 vi.mock('@/lib/backend', () => ({ getBackend: () => ({
   apps: backend, actors: { listTeamActorsForAppAccess: async () => [] },
