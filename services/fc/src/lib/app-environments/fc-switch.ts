@@ -178,3 +178,17 @@ export async function adoptFcEntry(service: AdoptionService, scope: Scope, key: 
   check(receipt.servingDeploymentId === r.currentDeploymentId);
   return receipt;
 }
+
+/** Trusted projection of the latest succeeded switch joined to the serving
+ * version, operation and original deployment. Never project a pending intent. */
+export type ServingSelection = {
+  environmentId: string;
+  operationId: string;
+  selectionGeneration: string;
+  deploymentId: string;
+  deploymentGeneration: string;
+  releaseId: string;
+  functionId: string;
+  versionId: string;
+  bindingRevision: string;
+};
