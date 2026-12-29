@@ -12,11 +12,16 @@ update amux.apps set default_environment_id=amux.initial_app_environment(id),def
 update amux.app_environment_creation set enabled=true;
 select pg_temp.cutover(true,pg_temp.secret_check_id());
 insert into amux.app_env_vars(app_id,key,value) values(:'a','COLOR','blue');
+insert into amux.app_env_vars(app_id,key,value) values(:'a','AUTH_TOKEN','plain'),(:'a','CONFIG','Bearer abcdef');
+select amux.copy_environment_variable(:'admin',:'a',:'ea',null,null,null)->'items' pilot \gset
+select is(jsonb_array_length(:'pilot'::jsonb),1,'pilot filters sensitive keys and values');
+select ok(not (:'pilot'::jsonb->0 ? 'value'),'pilot metadata only');
 insert into amux.app_environments(app_id,name,branch) values(:'a','test','main') returning id et \gset
 -- End B1 race fixture
 select has_function('amux','copy_environment_variable',array['uuid','uuid','uuid','uuid','text','timestamptz'],'single-key atomic copy');
 select ok(not has_function_privilege('authenticated','amux.copy_environment_variable(uuid,uuid,uuid,uuid,text,timestamptz)','execute'),'private RPC');
 select amux.copy_environment_variable(:'admin',:'a',:'ea',null,null,null)->'items'->0->>'version' ver \gset
+select is(:'pilot'::jsonb->0->>'version',:'ver','registration preserves the reviewed source timestamp');
 select format('select amux.copy_environment_variable(%L,%L,%L,%L,%L,%L)',:'admin',:'a',:'ea',:'et','COLOR',:'ver') attempt \gset
 savepoint collision;
 -- The other writer commits after selection but wins the destination key.

@@ -21,6 +21,10 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
   const [current, setCurrent] = React.useState(app)
   const [open, setOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
+  const [undeployFailed, setUndeployFailed] = React.useState(false)
+  const failure = undeployFailed && <p role="alert" className="text-[12px] text-destructive">
+    {t('apps.undeploy.requestFailed', '下线请求失败，请重试。')}
+  </p>
   const [readError, setReadError] = React.useState(false)
   React.useEffect(() => { setCurrent(app) }, [app])
   React.useEffect(() => {
@@ -47,15 +51,16 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
   const deploying = useAppDeployRequestPending(app.id, app.appEnvironmentId) || isDeployInFlight(current)
   const deployed = !!current.fcStatus && !['not_deployed', 'uninstalled'].includes(current.fcStatus)
   const approve = async () => {
+    setUndeployFailed(false)
     setBusy(true)
     try {
       if (app.appEnvironmentId) {
         await getBackend().apps.undeployEnvironment({ appId: app.id, appEnvironmentId: app.appEnvironmentId })
         if (!active.current) return
-      } else if (!await undeploy(app.id)) return
+      } else if (!await undeploy(app.id)) { setUndeployFailed(true); return }
       setOpen(false)
-      await refresh(app.id)
-    } catch { setReadError(true) }
+      try { await refresh(app.id) } catch { setReadError(true) }
+    } catch { setUndeployFailed(true) }
     finally { setBusy(false) }
   }
   if (compact && current.canManageDeployment !== true) return null
@@ -78,6 +83,7 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
       </dl>
     </details>}
     {current.undeployOperation?.error && <p role="alert">{current.undeployOperation.error}</p>}
+    {!open && failure}
     {readError && <p role="alert">{t('apps.undeploy.checkFailed', '无法读取卸载状态，请刷新重试。')}</p>}
     {!compact && deploying && current.fcStatus !== 'uninstalled' && <p role="status" className="flex items-center gap-1.5 font-medium text-foreground">
       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -93,7 +99,9 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
       <AlertDialogContent size="sm"><AlertDialogHeader>
         <AlertDialogTitle>{t('apps.undeploy.confirm', '卸载线上部署？')}</AlertDialogTitle>
         <AlertDialogDescription>{app.name} — {t('apps.undeploy.hint', '线上应用将停止服务。代码、会话、数据库和上传文件会保留，之后可重新部署。')}</AlertDialogDescription>
-      </AlertDialogHeader><AlertDialogFooter>
+      </AlertDialogHeader>
+      {failure}
+      <AlertDialogFooter>
         <AlertDialogCancel disabled={busy}>{t('common.cancel', '取消')}</AlertDialogCancel>
         <AlertDialogAction disabled={busy} onClick={event => { event.preventDefault(); void approve() }}>{t('apps.undeploy.accept', '确认卸载')}</AlertDialogAction>
       </AlertDialogFooter></AlertDialogContent>

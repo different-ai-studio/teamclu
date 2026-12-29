@@ -55,18 +55,17 @@ it('rejects a scoped copy reply without matching proof of its pinned source', as
   await expect(api.startAppCopy(target, input, 'key')).rejects.toThrow()
 })
 
-it('rechecks source classification, target permissions and active scope on each variable', async () => {
+it('sends one atomic copy request, preserves microseconds and stops after switching', async () => {
   const { copyVariables } = await import('@/lib/apps/copy-environment-variables')
-  const destination = { ...target, appEnvironmentId: 'new' }
-  const keys = ['PRIVATE', 'DENIED', 'EXISTING', 'STALE']
-  const items = keys.map(key => ({ key, isSecret: key === 'PRIVATE', value: 'blue' }))
+  const destination = { ...target, appEnvironmentId: '00000000-0000-0000-0000-000000000003' }
+  const version = '2026-01-02T03:04:05.123456+00:00'
   let active = true
-  const listAppEnv = vi.fn().mockResolvedValueOnce({ items }).mockResolvedValueOnce({ canWrite: true, items: [] })
-    .mockResolvedValueOnce({ items }).mockResolvedValueOnce({ canWrite: false, items: [] })
-    .mockResolvedValueOnce({ items }).mockResolvedValueOnce({ canWrite: true, items })
-    .mockResolvedValueOnce({ items }).mockImplementationOnce(async () => { active = false; return { canWrite: true, items: [] } })
-  const putAppEnv = vi.fn()
-  await copyVariables({ listAppEnv, putAppEnv } as never, { source: target, destination, keys }, () => active)
-  expect(listAppEnv).toHaveBeenCalledTimes(8)
-  expect(putAppEnv).not.toHaveBeenCalled()
+  const post = vi.fn(async () => { active = false; return { copied: true } })
+  const put = vi.fn()
+  const api = createAppsModule({ post, put } as unknown as CloudApiClient)
+  const keys = ['COLOR', 'NEXT']
+  await copyVariables(api, { source: target, destination, keys, versions: new Map(keys.map(key => [key, version])) }, () => active)
+  expect(post).toHaveBeenCalledExactlyOnceWith('/v1/apps/' + target.appId + '/environments/' +
+    destination.appEnvironmentId + '/env/COLOR/copy', { sourceAppEnvironmentId: target.appEnvironmentId, version })
+  expect(put).not.toHaveBeenCalled()
 })

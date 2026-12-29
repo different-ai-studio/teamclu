@@ -2,7 +2,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import {vi,it,expect,beforeEach} from 'vitest';
 import {AppDeploymentControl} from '../AppDeploymentControl';
 const mocks=vi.hoisted(()=>({getApp:vi.fn(),undeployApp:vi.fn(),refreshApp:vi.fn(),syncApp:vi.fn(),deploy:vi.fn()}));
-vi.mock('@/lib/backend/provider',()=>({getBackend:()=>({apps:{getApp:mocks.getApp}})}));
+vi.mock('@/lib/backend/provider',()=>({getBackend:()=>({apps:{getApp:mocks.getApp,undeployEnvironment:mocks.undeployApp}})}));
 vi.mock('@/stores/apps-store',()=>({useAppsStore:(s:any)=>s(mocks)}));
 vi.mock('@/lib/apps/app-deploy-prompt',()=>({requestAgentDeploy:(...args:unknown[])=>mocks.deploy(...args)}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(_key:string,fallback:string)=>fallback})}));
@@ -45,3 +45,18 @@ it('offers normal redeployment instead of a disabled uninstall after cleanup', a
  expect(mocks.deploy).toHaveBeenCalledWith(expect.objectContaining({id:'a'}));
  expect(screen.getByText('查看清理详情')).toBeInTheDocument();
 });
+
+it('keeps the scoped undeploy failure visible across a successful poll until retry', async () => {
+  const app = { ...row, environmentMode: 'multi', appEnvironmentId: 'target' }
+  mocks.getApp.mockResolvedValue(app)
+  mocks.undeployApp.mockRejectedValueOnce(new Error('private'))
+  render(<AppDeploymentControl app={app} />)
+  fireEvent.click(await screen.findByRole('button', { name: '卸载部署' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
+  await waitFor(() => expect(mocks.getApp.mock.calls.length).toBeGreaterThan(1))
+  expect(await screen.findByRole('alert')).toHaveTextContent('下线请求失败')
+  expect(screen.queryByText('private')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
+  await waitFor(() => expect(mocks.refreshApp).toHaveBeenCalled())
+  expect(screen.queryByRole('alert')).toBeNull()
+})

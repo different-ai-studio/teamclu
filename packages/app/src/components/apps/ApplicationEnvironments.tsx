@@ -1,4 +1,4 @@
-import { copyVariables, isOrdinaryVariable, type VariableCopy } from '@/lib/apps/copy-environment-variables'
+import { copyVariables, type VariableCopy } from '@/lib/apps/copy-environment-variables'
 import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -266,20 +266,18 @@ function EnvironmentEditor({ sourceId, appId, draft, update, items, bin, branche
   const { t } = useTranslation()
   const { name, existing, create, newBranch, sha, editing, keys } = draft
   const [optIn, setOptIn] = React.useState(false)
-  const [available, setAvailable] = React.useState<string[]>([])
+  const [available, setAvailable] = React.useState<{key: string; version: string}[]>([])
   const [selected, setSelected] = React.useState<string[]>([])
-  const [readError, setReadError] = React.useState(false)
   React.useEffect(() => {
-    if (!optIn || !sourceId) return
+    if (editing || !sourceId) return
     let stale = false
-    setReadError(false)
-    void getBackend().apps.listAppEnv({ appId, appEnvironmentId: sourceId }).then(list => {
-      if (stale) return
-      if (!list) setReadError(true)
-      else setAvailable(list.items.filter(isOrdinaryVariable).map(item => item.key))
-    }, () => { if (!stale) setReadError(true) })
+    // A successful candidate lookup is also the capability check. Old
+    // services and unavailable sources leave creation usable without copy.
+    void getBackend().apps.listVariableCopyCandidates({ appId, appEnvironmentId: sourceId }).then(items => {
+      if (!stale) setAvailable(items)
+    }, () => { if (!stale) setAvailable([]) })
     return () => { stale = true }
-  }, [appId, sourceId, optIn])
+  }, [appId, sourceId, editing])
   const [refs, setRefs] = React.useState(branches)
   const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
@@ -323,7 +321,8 @@ function EnvironmentEditor({ sourceId, appId, draft, update, items, bin, branche
         update({ keys: new Map(keys).set(fingerprint, idempotencyKey) })
         const destination = await apps.createEnvironment(appId, { ...input, idempotencyKey })
         if (sourceId && optIn && selected.length) {
-          return { source: { appId, appEnvironmentId: sourceId }, destination, keys: selected }
+          return { source: { appId, appEnvironmentId: sourceId }, destination, keys: selected,
+            versions: new Map(available.map(({ key, version }) => [key, version])) }
         }
       },
     })
@@ -361,16 +360,14 @@ function EnvironmentEditor({ sourceId, appId, draft, update, items, bin, branche
       {failed && <span role="alert">{t('apps.environments.failed')}</span>}
     </div>}
     {shared && <p>{t('apps.environments.shared')}</p>}
-    {!editing && sourceId && <fieldset className="space-y-2">
+    {!editing && sourceId && available.length > 0 && <fieldset className="space-y-2">
       <label className={controls}>
         <input type="checkbox" checked={optIn} onChange={event => {
           setOptIn(event.target.checked)
           setSelected([])
-          setAvailable([])
         }} />{t('apps.environments.copy')}
       </label>
-      {optIn && readError && <p role="alert">{t('apps.environments.failed')}</p>}
-      {optIn && available.map(key => <label key={key} className={controls + ' font-mono'}>
+      {optIn && available.map(({ key }) => <label key={key} className={controls + ' font-mono'}>
         <input type="checkbox" checked={selected.includes(key)} onChange={event =>
           setSelected(event.target.checked ? [...selected, key] : selected.filter(item => item !== key))} />{key}
       </label>)}

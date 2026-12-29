@@ -1936,6 +1936,10 @@ export interface AppsBackend {
   listApps(teamId: string): Promise<AppListItem[]>;
   listEnvironmentBranches(appId: string, cursor?: string): Promise<EnvironmentBranchPage>;
   listEnvironmentRecycleBin(appId: string): Promise<EnvironmentRecycleBin>;
+  listVariableCopyCandidates(source: AppTarget): Promise<{ key: string; version: string }[]>;
+  copyEnvironmentVariable(destination: AppTarget, input: {
+    sourceAppEnvironmentId: string; key: string; version: string;
+  }): Promise<void>;
   createEnvironment(appId: string, input: {
     name: string; branch: string; createFromSha?: string; idempotencyKey: string;
   }): Promise<AppTarget>;

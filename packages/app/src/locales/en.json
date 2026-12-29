@@ -2945,6 +2945,7 @@
       "done": "Uninstalled",
       "retry": "Retry cleanup",
       "failed": "Could not uninstall deployment",
+      "requestFailed": "Could not submit the undeploy request. Try again.",
       "checkFailed": "Could not read cleanup status. Refresh to retry.",
       "httpTrigger": "HTTP trigger",
       "originDomain": "Origin domain mapping",

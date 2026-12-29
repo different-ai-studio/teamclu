@@ -159,6 +159,20 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       });
       return { items, atCapacity: result.atCapacity };
     },
+    async listVariableCopyCandidates(source) {
+      const result = await client.get<{ items: {key: string; version: string}[] }>(
+        environmentPath(source) + "/variable-copy-candidates",
+      );
+      return result.items.map(({key, version}) => ({key, version}));
+    },
+    async copyEnvironmentVariable(destination, { sourceAppEnvironmentId, key, version }) {
+      appEnvironmentQuery({ appId: destination.appId, appEnvironmentId: sourceAppEnvironmentId });
+      const result = await client.post<{copied: true}>(
+        environmentPath(destination) + "/env/" + encodeURIComponent(key) + "/copy",
+        { sourceAppEnvironmentId, version },
+      );
+      if (result?.copied !== true) throw new Error("Unverified variable copy");
+    },
     async createEnvironment(appId, input) {
       const row = await client.post<{ appEnvironmentId: string }>(`/v1/apps/${encodeURIComponent(appId)}/environments`, input);
       const target = { appId, appEnvironmentId: row.appEnvironmentId };

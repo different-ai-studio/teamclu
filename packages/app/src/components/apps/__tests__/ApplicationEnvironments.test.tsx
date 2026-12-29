@@ -8,7 +8,7 @@ import { AppSettingsTabContent } from '../AppSettingsTabContent'
 import { AppControlPanel } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
-  listAppEnv: vi.fn(), putAppEnv: vi.fn(),
+  listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
   listAppEnvironments: vi.fn(), getApp: vi.fn(), listEnvironmentRecycleBin: vi.fn(),
   listEnvironmentBranches: vi.fn(), createEnvironment: vi.fn(), patchEnvironment: vi.fn(),
   setEnvironmentDefaults: vi.fn(), recycleEnvironment: vi.fn(), restoreEnvironment: vi.fn(),
@@ -34,6 +34,7 @@ const show = (row = app) => {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  apps.listVariableCopyCandidates.mockResolvedValue([])
   apps.listAppEnvironments.mockResolvedValue(page)
   apps.listEnvironmentBranches.mockResolvedValue(branches)
   apps.listEnvironmentRecycleBin.mockResolvedValue({ items: [], atCapacity: false })
@@ -258,21 +259,16 @@ it.each([false, true])('lets the server decide if a sole visible non-default tar
 })
 
 it('copies selected ordinary keys only and retries just the failed key against the created ID', async () => {
-  const variable = (key: string, value: string | null = 'blue', isSecret = false) => ({ key, value, isSecret, updatedAt: '1' })
-  apps.listAppEnv.mockImplementation(async ({ appEnvironmentId }) => ({
-    canWrite: appEnvironmentId === 'new',
-    items: appEnvironmentId === 'prod' ? [variable('COLOR'), variable('SIZE'), variable('OTHER'),
-      variable('PORT'), variable('TEAMCLU_DB'), variable('MASKED', null), variable('PRIVATE', 'secret', true),
-      variable('AUTH_TOKEN'), variable('CONFIG', 'Bearer abcdef1234')] : [],
-  }))
+  const version = '2026-01-02T03:04:05.123456+00:00'
+  apps.listVariableCopyCandidates.mockResolvedValue(['COLOR','SIZE','OTHER'].map(key => ({ key, version })))
   const destination = { appId: app.id, appEnvironmentId: 'new' }
   apps.createEnvironment.mockResolvedValue(destination)
-  apps.putAppEnv.mockResolvedValueOnce(variable('COLOR')).mockRejectedValueOnce(new Error('sensitive')).mockResolvedValue(variable('SIZE'))
+  apps.copyEnvironmentVariable.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('sensitive')).mockResolvedValue(undefined)
   show()
   await click('add')
   change('name', 'Stage')
   change('branch', 'dev')
-  fireEvent.click(screen.getByLabelText(label('copy')))
+  fireEvent.click(await screen.findByLabelText(label('copy')))
   fireEvent.click(await screen.findByLabelText('COLOR'))
   fireEvent.click(screen.getByLabelText('SIZE'))
   expect(screen.queryByText(/PORT|TEAMCLU_DB|MASKED|PRIVATE|AUTH_TOKEN|CONFIG|blue/)).toBeNull()
@@ -281,8 +277,37 @@ it('copies selected ordinary keys only and retries just the failed key against t
   const retry = await screen.findByRole('button', { name: /retry.*SIZE/ })
   expect(screen.queryByText(/sensitive/)).toBeNull()
   fireEvent.click(retry)
-  await waitFor(() => expect(apps.putAppEnv).toHaveBeenCalledTimes(3))
-  expect(apps.putAppEnv.mock.calls.map(([target, key]) => [target, key])).toEqual(
-    ['COLOR', 'SIZE', 'SIZE'].map(key => [destination, key]))
+  await waitFor(() => expect(apps.copyEnvironmentVariable).toHaveBeenCalledTimes(3))
+  expect(apps.putAppEnv).not.toHaveBeenCalled()
+  expect(apps.copyEnvironmentVariable.mock.calls).toEqual(
+    ['COLOR', 'SIZE', 'SIZE'].map(key => [destination, { sourceAppEnvironmentId: "prod", key, version }]))
+  expect(apps.createEnvironment).toHaveBeenCalledOnce()
+})
+
+it('hides the copy option if the server cannot provide atomic copy candidates', async () => {
+  apps.listVariableCopyCandidates.mockRejectedValue(new Error('old service'))
+  show()
+  await click('add')
+  await waitFor(() => expect(apps.listVariableCopyCandidates).toHaveBeenCalled())
+  expect(screen.queryByLabelText(label('copy'))).toBeNull()
+})
+
+it('uses the initial pilot source version when creating the first additional environment', async () => {
+  const version = '2026-01-02T03:04:05.123456+00:00'
+  apps.listAppEnvironments.mockResolvedValue({ ...page, items: [items[0]] })
+  apps.listVariableCopyCandidates.mockResolvedValue([{ key: 'COLOR', version }])
+  const destination = { appId: app.id, appEnvironmentId: 'new' }
+  apps.createEnvironment.mockResolvedValue(destination)
+  show({ ...app, environmentMode: 'pilot' })
+  await click('add')
+  change('name', 'Stage')
+  change('branch', 'dev')
+  fireEvent.click(await screen.findByLabelText(label('copy')))
+  fireEvent.click(screen.getByLabelText('COLOR'))
+  await click('save')
+  await click('confirm')
+  await waitFor(() => expect(apps.copyEnvironmentVariable).toHaveBeenCalledExactlyOnceWith(
+    destination, { sourceAppEnvironmentId: 'prod', key: 'COLOR', version }))
+  expect(apps.putAppEnv).not.toHaveBeenCalled()
   expect(apps.createEnvironment).toHaveBeenCalledOnce()
 })
