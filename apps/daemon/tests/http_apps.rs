@@ -38,9 +38,6 @@ mod mqtt;
 mod node_install;
 #[path = "../src/pi_install/mod.rs"]
 mod pi_install;
-// `http::tools` and the pi host PATH both reach for `crate::tools_install`.
-#[path = "../src/tools_install.rs"]
-mod tools_install;
 #[path = "../src/process_util.rs"]
 mod process_util;
 #[path = "../src/proto.rs"]
@@ -57,6 +54,9 @@ mod sync;
 mod team_link;
 #[path = "../src/team_shared_env.rs"]
 mod team_shared_env;
+// `http::tools` and the pi host PATH both reach for `crate::tools_install`.
+#[path = "../src/tools_install.rs"]
+mod tools_install;
 // Same reason as `device_id` above: the modules declared here carry
 // `#[cfg(test)]` blocks that an integration-test crate compiles, and those name
 // `crate::test_brand_env` — which resolves against this root, not the bin's.
@@ -309,8 +309,11 @@ async fn seed_app_requires_scope() {
 
 // ─── /v1/app-ops ────────────────────────────────────────────────────────────
 
-/// A Cloud API that knows one live app, `a1` ("Notes"), and one that was
-/// never deployed, `a2`. Every route insists on the mock backend's token, so a
+const LIVE_APP_ID: &str = "00000000-0000-4000-8000-0000000000a1";
+const DRAFT_APP_ID: &str = "00000000-0000-4000-8000-0000000000a2";
+
+/// A Cloud API that knows one live app, `LIVE_APP_ID` ("Notes"), and one that was
+/// never deployed, `DRAFT_APP_ID`. Every route insists on the mock backend's token, so a
 /// call that went out on anything else fails loudly.
 async fn fake_cloud() -> String {
     use axum::{extract::Path, http::HeaderMap, http::StatusCode, routing::get, Json, Router};
@@ -322,8 +325,8 @@ async fn fake_cloud() -> String {
     }
     fn row(id: &str) -> Value {
         match id {
-            "a1" => serde_json::json!({
-                "id": "a1", "teamId": "team-mock", "name": "Notes", "slug": "notes",
+            LIVE_APP_ID => serde_json::json!({
+                "id": LIVE_APP_ID, "teamId": "team-mock", "environmentMode": "legacy", "name": "Notes", "slug": "notes",
                 "fcStatus": "live", "provisionStatus": "ready",
                 "publicUrl": "https://notes.apps.test",
                 "createdByActorId": "m-owner", "visibility": "personal",
@@ -331,7 +334,7 @@ async fn fake_cloud() -> String {
                 "authRules": [{ "path": "/health", "auth": "public" }],
             }),
             _ => serde_json::json!({
-                "id": id, "teamId": "team-mock", "name": "Draft", "slug": "draft",
+                "id": id, "teamId": "team-mock", "environmentMode": "legacy", "name": "Draft", "slug": "draft",
                 "fcStatus": "not_deployed", "provisionStatus": "ready",
             }),
         }
@@ -343,7 +346,7 @@ async fn fake_cloud() -> String {
             get(|headers: HeaderMap, axum::extract::RawQuery(q): axum::extract::RawQuery| async move {
                 authed(&headers)?;
                 assert_eq!(q.as_deref(), Some("teamId=team-mock&limit=100"));
-                Ok::<_, StatusCode>(Json(serde_json::json!({ "items": [row("a1"), row("a2")] })))
+                Ok::<_, StatusCode>(Json(serde_json::json!({ "items": [row(LIVE_APP_ID), row(DRAFT_APP_ID)] })))
             }),
         )
         .route(
@@ -393,7 +396,7 @@ async fn fake_cloud() -> String {
             axum::routing::put(
                 |headers: HeaderMap, Path((id, member)): Path<(String, String)>, Json(body): Json<Value>| async move {
                     authed(&headers)?;
-                    if id == "a2" {
+                    if id == DRAFT_APP_ID {
                         return Ok::<_, StatusCode>((
                             StatusCode::FORBIDDEN,
                             Json(serde_json::json!({ "error": { "code": "inherited_access_not_allowed", "message": "inherited" } })),
@@ -439,8 +442,8 @@ async fn fake_cloud() -> String {
             "/v1/apps/:id/undeploy",
             axum::routing::post(|headers: HeaderMap, Path(id): Path<String>| async move {
                 authed(&headers)?;
-                // a2 is slow: the CLI's first reply comes back while it runs.
-                if id == "a2" {
+                // Draft is slow: the CLI's first reply comes back while it runs.
+                if id == DRAFT_APP_ID {
                     tokio::time::sleep(Duration::from_millis(1500)).await;
                 }
                 Ok::<_, StatusCode>(Json(serde_json::json!({
@@ -616,7 +619,7 @@ async fn app_ops_runs_the_shared_flows_as_the_daemon_agent() {
     )
     .await;
     let logs = data_of(status, &body);
-    assert_eq!(logs["app_id"], "a1");
+    assert_eq!(logs["app_id"], LIVE_APP_ID);
     assert_eq!(logs["since_minutes"], 5);
     assert_eq!(logs["entries"][0]["message"], "listening on :9000");
 
@@ -634,8 +637,11 @@ async fn app_ops_refusals_carry_the_cli_next_step() {
     backend.state().cloud_base_url = Some(fake_cloud().await);
     let (app, _dir) = test_app_inner(Some(Arc::new(backend))).await;
 
-    let (status, body) =
-        app_ops(&app, serde_json::json!({ "action": "logs", "appId": "a2" })).await;
+    let (status, body) = app_ops(
+        &app,
+        serde_json::json!({ "action": "logs", "appId": DRAFT_APP_ID }),
+    )
+    .await;
     let e = error_of(status, &body, 6);
     assert_eq!(e["code"], "app_not_deployed");
     let message = e["message"].as_str().unwrap();
@@ -676,14 +682,14 @@ async fn app_ops_update_and_the_delete_guards() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "update", "appId": "a1", "visibility": "team" }),
+        serde_json::json!({ "action": "update", "appId": LIVE_APP_ID, "visibility": "team" }),
     )
     .await;
     assert_eq!(data_of(status, &body)["app"]["visibility"], "team");
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "update", "appId": "a1", "authMode": "third" }),
+        serde_json::json!({ "action": "update", "appId": LIVE_APP_ID, "authMode": "third" }),
     )
     .await;
     assert_eq!(error_of(status, &body, 2)["code"], "invalid_auth_mode");
@@ -704,7 +710,7 @@ async fn app_ops_update_and_the_delete_guards() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "delete", "appId": "a1" }),
+        serde_json::json!({ "action": "delete", "appId": LIVE_APP_ID }),
     )
     .await;
     let e = error_of(status, &body, 2);
@@ -712,7 +718,7 @@ async fn app_ops_update_and_the_delete_guards() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "delete", "appId": "a1", "confirm": true }),
+        serde_json::json!({ "action": "delete", "appId": LIVE_APP_ID, "confirm": true }),
     )
     .await;
     assert_eq!(data_of(status, &body)["action"], "delete");
@@ -728,7 +734,7 @@ async fn app_ops_resource_groups() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "env_list", "appId": "a1" }),
+        serde_json::json!({ "action": "env_list", "appId": LIVE_APP_ID }),
     )
     .await;
     let env = data_of(status, &body);
@@ -737,7 +743,7 @@ async fn app_ops_resource_groups() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "env_set", "appId": "a1",
+        serde_json::json!({ "action": "env_set", "appId": LIVE_APP_ID,
             "args": { "key": "STRIPE_KEY", "value": "sk_live", "isSecret": true } }),
     )
     .await;
@@ -751,21 +757,21 @@ async fn app_ops_resource_groups() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "cron_run", "appId": "a1", "args": { "job": "nightly" } }),
+        serde_json::json!({ "action": "cron_run", "appId": LIVE_APP_ID, "args": { "job": "nightly" } }),
     )
     .await;
     assert_eq!(data_of(status, &body)["outcome"]["status"], "succeeded");
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "cron_run", "appId": "a1", "args": { "job": "weekly" } }),
+        serde_json::json!({ "action": "cron_run", "appId": LIVE_APP_ID, "args": { "job": "weekly" } }),
     )
     .await;
     assert_eq!(error_of(status, &body, 5)["code"], "no_such_name");
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "domain_verify", "appId": "a1" }),
+        serde_json::json!({ "action": "domain_verify", "appId": LIVE_APP_ID }),
     )
     .await;
     let e = error_of(status, &body, 6);
@@ -774,7 +780,7 @@ async fn app_ops_resource_groups() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "data_delete", "appId": "a1",
+        serde_json::json!({ "action": "data_delete", "appId": LIVE_APP_ID,
             "args": { "table": "orders", "key": { "id": 42, "tenant": "acme" } } }),
     )
     .await;
@@ -789,7 +795,7 @@ async fn app_ops_fc_preserves_filters_and_pagination() {
     let (status, body) = app_ops(
         &app,
         serde_json::json!({
-            "action": "fc", "appId": "a1",
+            "action": "fc", "appId": LIVE_APP_ID,
             "args": {
                 "kind": "invocations", "from": "2026-12-11T17:40:00+08:00", "to": "2026-12-11T17:45:00+08:00",
                 "requestId": "req-1", "path": "/inventory stock", "functionName": "other-app"
@@ -814,17 +820,17 @@ async fn app_ops_long_operations_run_in_the_daemon() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "undeploy", "appId": "a1" }),
+        serde_json::json!({ "action": "undeploy", "appId": LIVE_APP_ID }),
     )
     .await;
     let quick = data_of(status, &body);
     assert_eq!(quick["state"], "succeeded", "{quick}");
     assert_eq!(quick["result"]["complete"], true);
-    assert_eq!(quick["app"]["id"], "a1");
+    assert_eq!(quick["app"]["id"], LIVE_APP_ID);
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "undeploy", "appId": "a2" }),
+        serde_json::json!({ "action": "undeploy", "appId": DRAFT_APP_ID }),
     )
     .await;
     let slow = data_of(status, &body);
@@ -833,7 +839,7 @@ async fn app_ops_long_operations_run_in_the_daemon() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "status", "appId": "a2" }),
+        serde_json::json!({ "action": "status", "appId": DRAFT_APP_ID }),
     )
     .await;
     assert_eq!(data_of(status, &body)["active_ops"][0]["op"], op.as_str());
@@ -949,15 +955,36 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
     let original = advance(&a, "print('baseline')");
     git(root, &["clone", bare.to_str().unwrap(), "b"]);
     let b = root.join("b");
-    let remote = "https://deploy-test.invalid/app.git";
-    git(
-        &b,
-        &[
-            "config",
-            &format!("url.{}.insteadOf", bare.display()),
-            remote,
-        ],
-    );
+    // Serve only the temporary bare repository. Both the configured and
+    // effective origin must match the credential, including after a build.
+    let addr = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    // Own the server process directly. The git wrapper can leave the
+    // daemon running with the parent test's output pipes open.
+    let server = Path::new(&git(root, &["--exec-path"])).join("git-daemon");
+    let mut forge = tokio::process::Command::new(server)
+        .args(["--listen=127.0.0.1", "--export-all", "--strict-paths"])
+        .arg(format!("--port={}", addr.port()))
+        .arg(format!("--base-path={}", root.display()))
+        .arg(&bare)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let remote = format!("git://{addr}/origin.git");
+    git(&b, &["remote", "set-url", "origin", &remote]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            assert!(forge.try_wait().unwrap().is_none(), "Git daemon exited");
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("local Git daemon did not start");
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cloud = format!("http://{}", listener.local_addr().unwrap());
@@ -969,15 +996,15 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
     let advance_at_start = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let advance_at_credential = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let router = Router::new()
-        .route("/v1/apps/a1", get(|| async { Json(json!({
-            "id":"a1","teamId":"team-mock","name":"Deploy test","provisionStatus":"ready",
+        .route(&format!("/v1/apps/{LIVE_APP_ID}"), get(|| async { Json(json!({
+            "id":LIVE_APP_ID,"teamId":"team-mock","environmentMode":"legacy","name":"Deploy test","provisionStatus":"ready",
             "gitAuthKind":"gitea_deploy_key","fcStatus":"live",
         })) }).patch(|| async { Json(json!({})) }))
-        .route("/v1/apps/a1/git-head", get({
+        .route(&format!("/v1/apps/{LIVE_APP_ID}/git-head"), get({
             let bare = bare.clone();
             move || async move { Json(json!({"sha":git(&bare, &["rev-parse","HEAD"])})) }
         }))
-        .route("/v1/apps/a1/deploy/preflight", post({
+        .route(&format!("/v1/apps/{LIVE_APP_ID}/deploy/preflight"), post({
             let events = events.clone();
             move |Json(body): Json<Value>| async move {
                 assert_eq!(body["revision"], body["gitCommitSha"]);
@@ -985,7 +1012,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
                 Json(json!({"token":"test-deploy","preview":{}}))
             }
         }))
-        .route("/v1/apps/a1/deploy", post({
+        .route(&format!("/v1/apps/{LIVE_APP_ID}/deploy"), post({
             let events = events.clone();
             let a = a.clone();
             let advance_at_start = advance_at_start.clone();
@@ -1006,7 +1033,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
                 })))
             }
         }))
-        .route("/v1/apps/a1/git-credential", get({
+        .route(&format!("/v1/apps/{LIVE_APP_ID}/git-credential"), get({
             let a = a.clone();
             let advance_at_credential = advance_at_credential.clone();
             move || async move {
@@ -1028,7 +1055,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
                 axum::http::StatusCode::OK
             }
         }))
-        .route("/v1/apps/a1/deploy/finalize", post({
+        .route(&format!("/v1/apps/{LIVE_APP_ID}/deploy/finalize"), post({
             let events = events.clone();
                 let live = live.clone();
                 let uploaded = uploaded.clone();
@@ -1037,7 +1064,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
                 let revision = body["revision"].as_str().unwrap();
                 events.lock().unwrap().push(("finalize", revision.into()));
                     *live.lock().unwrap() = uploaded.lock().unwrap().take().unwrap();
-                Json(json!({"id":"a1","fcStatus":"live","gitCommitSha":revision}))
+                Json(json!({"id":LIVE_APP_ID,"fcStatus":"live","gitCommitSha":revision}))
             }
         }))
         .route("/live", get(move || async move { live.lock().unwrap().clone() }));
@@ -1046,7 +1073,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
     let backend = backend::mock::MockBackend::new();
     backend.state().cloud_base_url = Some(cloud.clone());
     let (app, control) = test_app_inner(Some(Arc::new(backend))).await;
-    sync::app_workdir::set_override("team-mock", "a1", &b).unwrap();
+    sync::app_workdir::set_override("team-mock", LIVE_APP_ID, &b).unwrap();
     let port = config::DaemonConfig::http_port_path();
     let token = config::DaemonConfig::http_token_path();
     std::fs::create_dir_all(port.parent().unwrap()).unwrap();
@@ -1058,7 +1085,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
             .current_dir(&b)
             .env("AMUXD_HOME", &amuxd_home)
             .env_remove(teamclu_runtime_env::TEAMCLU_RUNTIME_CONTEXT_SOCK_ENV)
-            .args(["app", "deploy", "--id", "a1"])
+            .args(["app", "deploy", "--id", LIVE_APP_ID])
             .output()
             .await
             .unwrap();
@@ -1152,6 +1179,7 @@ async fn app_cli_deploy_refuses_stale_checkouts_and_head_changes() {
         "print('baseline')"
     );
 
+    forge.kill().await.unwrap();
     eprintln!("start refused pinned {remote_head}; build refused pinned {build_revision}; still serving {original}");
     for rejected in stale_errors.iter().chain([&start_race, &raced]) {
         let message = rejected["error"]["message"].as_str().unwrap();
@@ -1169,7 +1197,7 @@ async fn app_ops_runtime_sessions_and_checkout() {
     let backend = backend::mock::MockBackend::new();
     backend.state().cloud_base_url = Some(fake_cloud().await);
     let (app, dir) = test_app_inner(Some(Arc::new(backend))).await;
-    let call = |action: &str, args: Value| serde_json::json!({ "action": action, "appId": "a1", "args": args });
+    let call = |action: &str, args: Value| serde_json::json!({ "action": action, "appId": LIVE_APP_ID, "args": args });
 
     let (status, body) = app_ops(&app, call("sessions", Value::Null)).await;
     assert_eq!(data_of(status, &body)["sessions"][0]["title"], "改首页");
@@ -1211,7 +1239,7 @@ async fn app_ops_runtime_sessions_and_checkout() {
     // Moving the checkout the caller stands in is refused before anything moves.
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "checkout_move", "appId": "a1",
+        serde_json::json!({ "action": "checkout_move", "appId": LIVE_APP_ID,
             "workspacePath": folder.join("src").to_str().unwrap(),
             "args": { "dir": dir.path().join("moved").to_str().unwrap() } }),
     )
@@ -1240,7 +1268,7 @@ async fn app_ops_files() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "files_ls", "appId": "a1", "args": { "prefix": "uploads/" } }),
+        serde_json::json!({ "action": "files_ls", "appId": LIVE_APP_ID, "args": { "prefix": "uploads/" } }),
     )
     .await;
     let ls = data_of(status, &body);
@@ -1249,7 +1277,7 @@ async fn app_ops_files() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "files_sign_upload", "appId": "a1",
+        serde_json::json!({ "action": "files_sign_upload", "appId": LIVE_APP_ID,
             "args": { "path": "img/logo.png", "contentType": "image/png" } }),
     )
     .await;
@@ -1265,14 +1293,14 @@ async fn app_ops_files() {
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "files_purge", "appId": "a1", "args": {} }),
+        serde_json::json!({ "action": "files_purge", "appId": LIVE_APP_ID, "args": {} }),
     )
     .await;
     assert_eq!(error_of(status, &body, 2)["code"], "confirmation_required");
 
     let (status, body) = app_ops(
         &app,
-        serde_json::json!({ "action": "files_purge", "appId": "a1", "args": { "confirm": true } }),
+        serde_json::json!({ "action": "files_purge", "appId": LIVE_APP_ID, "args": { "confirm": true } }),
     )
     .await;
     assert_eq!(data_of(status, &body)["deleted"], 7);
@@ -1287,7 +1315,7 @@ async fn app_ops_access_and_gate() {
     let (app, _dir) = test_app_inner(Some(Arc::new(backend))).await;
     let call = |action: &str, app_id: &str, args: Value| serde_json::json!({ "action": action, "appId": app_id, "args": args });
 
-    let (status, body) = app_ops(&app, call("access_ls", "a1", Value::Null)).await;
+    let (status, body) = app_ops(&app, call("access_ls", LIVE_APP_ID, Value::Null)).await;
     let ls = data_of(status, &body);
     assert_eq!(ls["creator"]["name"], "Owner");
     assert_eq!(ls["grants"][0]["source"], "direct");
@@ -1309,7 +1337,7 @@ async fn app_ops_access_and_gate() {
         &app,
         call(
             "access_grant",
-            "a1",
+            LIVE_APP_ID,
             serde_json::json!({ "who": "王芳", "level": "write" }),
         ),
     )
@@ -1322,7 +1350,7 @@ async fn app_ops_access_and_gate() {
         &app,
         call(
             "access_grant",
-            "a2",
+            DRAFT_APP_ID,
             serde_json::json!({ "who": "王芳", "level": "admin" }),
         ),
     )
@@ -1336,7 +1364,7 @@ async fn app_ops_access_and_gate() {
         &app,
         call(
             "access_grant",
-            "a1",
+            LIVE_APP_ID,
             serde_json::json!({ "org": true, "level": "read" }),
         ),
     )
@@ -1347,7 +1375,7 @@ async fn app_ops_access_and_gate() {
         &app,
         call(
             "access_grant",
-            "a1",
+            LIVE_APP_ID,
             serde_json::json!({ "org": true, "level": "write" }),
         ),
     )
@@ -1358,7 +1386,7 @@ async fn app_ops_access_and_gate() {
         &app,
         call(
             "gate_rule_add",
-            "a1",
+            LIVE_APP_ID,
             serde_json::json!({ "path": "/admin", "auth": "required", "audience": "org" }),
         ),
     )
@@ -1369,13 +1397,17 @@ async fn app_ops_access_and_gate() {
 
     let (status, body) = app_ops(
         &app,
-        call("gate_rule_rm", "a1", serde_json::json!({ "path": "/nope" })),
+        call(
+            "gate_rule_rm",
+            LIVE_APP_ID,
+            serde_json::json!({ "path": "/nope" }),
+        ),
     )
     .await;
     let e = error_of(status, &body, 5);
     assert_eq!(e["code"], "no_such_rule");
     assert_eq!(e["next"], "amuxd app gate show", "a command, not Markdown");
 
-    let (status, body) = app_ops(&app, call("gate_set", "a1", serde_json::json!({}))).await;
+    let (status, body) = app_ops(&app, call("gate_set", LIVE_APP_ID, serde_json::json!({}))).await;
     assert_eq!(error_of(status, &body, 2)["code"], "nothing_to_set");
 }
