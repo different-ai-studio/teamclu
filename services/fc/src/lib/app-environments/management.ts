@@ -1,6 +1,7 @@
 import { ApiError } from "../http-utils.js";
 import type { AppEnvironmentMode, EnvironmentManagementRepository } from "../repository-contract.js";
 import type { TeamCluForge } from "../teamclu-apps/forge.js";
+import { resolveBuildSource, listEnvironmentBranches } from "./build-source.js";
 import { environmentPilotEnabled } from "./access.js";
 import { environmentUnavailable } from "./resolve.js";
 
@@ -15,15 +16,25 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
   serviceRoleClient: (purpose: string) => Promise<any>;
   forge: Pick<TeamCluForge, "environmentBranches">;
 }): EnvironmentManagementRepository {
+  async function actor(appId: string) {
+    const identity = await getCurrentUser();
+    const userId = identity?.data?.user?.id;
+    if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
+    if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
+    return {userId, service:await serviceRoleClient("manage app environments"), forge};
+  }
   return {
+    async listEnvironmentBranches(appId, cursor) {
+      return listEnvironmentBranches(appId, await actor(appId), cursor);
+    },
+    async resolveBuildSource(target) {
+      return resolveBuildSource(target, await actor(target.appId));
+    },
     async manageAppEnvironment({ appId, operation, input }) {
-      const identity = await getCurrentUser();
-      const userId = identity?.data?.user?.id;
-      if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
-      if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
-      const service = await serviceRoleClient("manage app environments");
+      const {userId, service} = await actor(appId);
+      const procedure = operation === "patch" && input.branch ? "manage_app_environment_branch" : "manage_app_environment";
       async function rpc(action: string, payload: object) {
-        const { data, error } = await service.rpc("manage_app_environment", {
+        const { data, error } = await service.rpc(procedure, {
           p_caller_user_id: userId, p_app_id: appId, p_operation: action, p_input: payload,
         });
         if (error?.code === "PT400") throw new ApiError(400, "validation_failed", "Invalid environment request");
@@ -48,7 +59,12 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
         const git = await forge.environmentBranches({
           id: appId, git_remote_url: work.remote.remoteUrl, git_auth_kind: work.remote.authKind,
         });
+        if (!registering && !git.repositoryId) environmentUnavailable();
+        const repositoryId = registering ? null : await git.repositoryId();
         const head = await git.head(branch);
+        if (!registering && repositoryId !== await git.repositoryId()) {
+          throw new ApiError(409, "app_environment_conflict", "Repository identity changed");
+        }
         if (!createFromSha) {
           if (!head) throw new ApiError(409, "branch_missing", "Select an existing branch");
         } else if (state === "sending") {

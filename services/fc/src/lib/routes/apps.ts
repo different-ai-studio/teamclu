@@ -593,7 +593,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       const input = { ...ctx.json };
       const allowed = {
         list: [], reserve: ["name", "branch", "createFromSha", "idempotencyKey"],
-        patch: ["name", "branch"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
+        patch: ["name", "branch", "expectedBindingRevision"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
       }[operation] as string[];
       const keys = Object.keys(input);
       if (ctx.query.toString()
@@ -603,6 +603,8 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
           || (operation === "reserve" && (!input.name || !input.branch || !input.idempotencyKey))
           || (input.name && Buffer.byteLength(input.name, "utf8") > 255)
           || (input.idempotencyKey && Buffer.byteLength(input.idempotencyKey, "utf8") > 255)
+          || (operation === "patch" && (input.branch
+            ? !isBindingRevision(input.expectedBindingRevision) : keys.includes("expectedBindingRevision")))
           || (input.branch && !validEnvironmentBranch(input.branch))
           || (input.createFromSha && !/^[a-f0-9]{40}$/.test(input.createFromSha))) {
         throw new ApiError(400, "validation_failed", "Invalid environment request");
@@ -614,6 +616,16 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       return { body: operation === "list" || operation === "defaults" ? { ...result, appId } : result };
     };
   }
+  router.get("/v1/apps/:appId/environment-branches", { noStore: true }, async (ctx) => {
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const cursors = query.getAll("cursor");
+    if (cursors.length > 1 || [...query.keys()].some(key => key !== "cursor")
+        || (cursors.length && !/^[1-9][0-9]{0,6}$/.test(cursors[0]))) {
+      throw new ApiError(400, "validation_failed", "Invalid branch query");
+    }
+    const appId = appUuid(ctx.params.appId, "appId");
+    return { body: await ctx.repository.listEnvironmentBranches(appId, cursors[0]) };
+  });
   router.get("/v1/apps/:appId/environments", { noStore: true }, management("list"));
   router.post("/v1/apps/:appId/environments", management("reserve"));
   router.patch("/v1/apps/:appId/environments/:appEnvironmentId", management("patch"));

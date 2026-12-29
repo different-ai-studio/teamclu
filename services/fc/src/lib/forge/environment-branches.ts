@@ -3,6 +3,8 @@ import type { AppRepoRow } from "../app-platform/hooks.js";
 import type { EnvironmentBranches } from "../teamclu-apps/forge-repos.js";
 import { environmentUnavailable } from "../app-environments/resolve.js";
 import { appRepoName, GITEA_AUTH_KIND, readGiteaConfig, repoOwnerFromRemote } from "./gitea/client.js";
+import { validEnvironmentBranch } from "../app-environments/create.js";
+import { GIT_HTTPS_AUTH_KIND } from "./imported-http.js";
 import { matchesHost } from "./inventory.js";
 
 export function environmentBranches(
@@ -12,33 +14,75 @@ export function environmentBranches(
   const hosted = app.git_auth_kind === GITEA_AUTH_KIND;
   const headers: Record<string,string> = { "Content-Type":"application/json" };
   let root: string;
+  let fullName: string;
+  let namespace: string;
   if (hosted) {
     const config = readGiteaConfig(env).config;
     const owner = repoOwnerFromRemote(remote);
-    const fullName = owner + "/" + appRepoName(app.id);
+    fullName = owner + "/" + appRepoName(app.id);
     if (!config || !owner || !/^[\w-][\w.-]*$/.test(owner) ||
         !matchesHost(remote,fullName,config.url,env)) environmentUnavailable();
+    namespace = "gitea:" + new URL(env.GITEA_PUBLIC_URL || config.url).host;
     root = config.url + "/api/v1/repos/" + fullName;
     headers.Authorization = "token " + config.token;
   } else {
     const match = /^https:\/\/github\.com\/([\w-]+)\/([\w-][\w.-]*?)(?:\.git)?$/.exec(remote);
     if (!match) throw new ApiError(409,"unsupported_remote","Unsupported application repository");
-    root = "https://api.github.com/repos/" + match[1] + "/" + match[2];
+    if (app.git_auth_kind === GIT_HTTPS_AUTH_KIND && !token) environmentUnavailable();
+    fullName = match[1] + "/" + match[2];
+    namespace = "github";
+    root = "https://api.github.com/repos/" + fullName;
     if (token) headers.Authorization = "Bearer " + token;
   }
   async function send(path: string, body?: object) {
     return request(root + path, { method:body ? "POST" : "GET", headers, redirect:"error",
       signal:AbortSignal.timeout(10000), body:body ? JSON.stringify(body) : undefined });
   }
+  function parseRef(ref: {name?:string; commit?:{id?:string;sha?:string}}) {
+    const sha = hosted ? ref?.commit?.id : ref?.commit?.sha;
+    if (typeof ref?.name !== "string" || !validEnvironmentBranch(ref.name)
+        || typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) environmentUnavailable();
+    return {name:ref.name, sha};
+  }
+  async function get(path: string) {
+    const result = await send(path);
+    if ([401,403].includes(result.status)) throw new ApiError(403,"forbidden","Repository read denied");
+    if (!result.ok) environmentUnavailable();
+    return result;
+  }
   return {
+    async list(cursor = "1") {
+      if (!/^[1-9][0-9]{0,6}$/.test(cursor)) throw new ApiError(400,"validation_failed","Invalid branch cursor");
+      const result = await get("/branches?page=" + cursor + (hosted ? "&limit=30" : "&per_page=30"));
+      const rows = await result.json();
+      if (!Array.isArray(rows) || rows.length > 30) environmentUnavailable();
+      const items = rows.map(parseRef);
+      // A Link header is only a continuation hint, never a request target.
+      const link = result.headers.get("link");
+      const more = link ? /;\s*rel="?next"?(?:[,;\s]|$)/i.test(link) : items.length === 30;
+      return {items, nextCursor:more ? String(Number(cursor)+1) : null};
+    },
+    async repositoryId() {
+      const repo = await (await get("")).json() as {id:number; full_name:string};
+      if (!Number.isSafeInteger(repo?.id) || repo.id <= 0 || repo.full_name !== fullName) environmentUnavailable();
+      return namespace + ":" + repo.id;
+    },
+    async tree(commitSha) {
+      if (!/^[a-f0-9]{40}$/.test(commitSha)) environmentUnavailable();
+      type Tree = {tree?:{sha?:string}};
+      const row = await (await get("/git/commits/" + commitSha)).json() as Tree & {sha:string;commit?:Tree};
+      const treeSha = (hosted ? row?.commit : row)?.tree?.sha;
+      if (row?.sha !== commitSha || typeof treeSha !== "string" || !/^[a-f0-9]{40}$/.test(treeSha)) environmentUnavailable();
+      return treeSha;
+    },
     async head(branch) {
+      if (!validEnvironmentBranch(branch)) environmentUnavailable();
       const result = await send("/branches/" + encodeURIComponent(branch));
       if (result.status === 404) return null;
       if (!result.ok) environmentUnavailable();
-      const ref = await result.json() as {name:string;commit?:{id?:string;sha?:string}};
-      const sha = hosted ? ref?.commit?.id : ref?.commit?.sha;
-      if (ref?.name !== branch || !sha || !/^[a-f0-9]{40}$/.test(sha)) environmentUnavailable();
-      return sha;
+      const ref = parseRef(await result.json());
+      if (ref.name !== branch) environmentUnavailable();
+      return ref.sha;
     },
     async create(branch,sha) {
       if (!headers.Authorization) throw new ApiError(403,"forbidden","Repository write credential required");

@@ -1419,7 +1419,18 @@ export type AppEnvironmentRecord = {
   lifecycle: string;
 };
 
+export type AppTarget = { appId: string; appEnvironmentId: string };
+export type SourcePin = AppTarget & {
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+  commitSha: string;
+  treeSha: string;
+};
+
 export interface EnvironmentManagementRepository {
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<import("./teamclu-apps/forge-repos.js").EnvironmentBranchPage>;
+  resolveBuildSource(target: AppTarget): Promise<SourcePin>;
   manageAppEnvironment(request: EnvironmentManagementInput): Promise<AppEnvironmentRecord | {
     items: AppEnvironmentRecord[];
     defaultEnvironmentId: string | null;

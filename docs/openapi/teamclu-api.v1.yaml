@@ -13476,6 +13476,13 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
                 branch: { type: string, minLength: 1 }
+                expectedBindingRevision:
+                  type: string
+                  pattern: "^(0|[1-9][0-9]{0,18})$"
+                  description: Required when rebinding a branch. Decimal int64 from the last visible environment record.
+              dependentRequired:
+                branch: [expectedBindingRevision]
+                expectedBindingRevision: [branch]
       responses:
         "200":
           description: Committed environment state.
@@ -13603,6 +13610,41 @@ paths:
         "404": { description: Unavailable target. }
         "409": { description: Lifecycle conflict or stale confirmation. }
         "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/environment-branches:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      operationId: listEnvironmentBranches
+      tags: [Apps]
+      summary: Discover branches in the registered source repository.
+      description: Pilot only. Requires application source access and at least one visible environment. Pass the previous nextCursor to continue.
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, pattern: "^[1-9][0-9]{0,6}$" }
+      responses:
+        "200":
+          description: A page of remote branch heads.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, sha]
+                      properties:
+                        name: { type: string }
+                        sha: { type: string, pattern: "^[a-f0-9]{40}$" }
+                  nextCursor: { type: [string, "null"] }
+        "400": { description: Invalid or duplicate cursor. }
+        "403": { description: Repository access denied. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: No supported remote or repository changed. }
+        "503": { description: Repository verification unavailable. }
   /v1/apps/{appId}/environment-defaults:
     parameters:
       - $ref: "#/components/parameters/AppId"
