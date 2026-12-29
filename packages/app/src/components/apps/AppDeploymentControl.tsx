@@ -1,3 +1,4 @@
+import { useAppEnvironmentStore } from '@/stores/app-environment-store'
 import { EnvironmentDeploymentHistory } from './EnvironmentDeploymentHistory'
 import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
@@ -6,7 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { getBackend } from '@/lib/backend/provider'
-import { useAppsStore } from '@/stores/apps-store'
+import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
 import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import type { AppRow } from '@/lib/backend/types'
@@ -68,6 +69,9 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     <EnvironmentDeploymentHistory
       key={JSON.stringify([app.id, app.appEnvironmentId, current.fcStatus, current.gitCommitSha, app.updatedAt])}
       appId={app.id} appEnvironmentId={app.appEnvironmentId}
+      onRefresh={compact ? () => useAppEnvironmentStore.getState().refreshObserved({
+        accountKey: appsCacheKey(app.teamId), teamId: app.teamId, appId: app.id,
+      }) : undefined}
     />
   ) : null
   if (compact && current.canManageDeployment !== true) return history

@@ -1,3 +1,4 @@
+import { useAppEnvironmentStore } from '@/stores/app-environment-store'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import {vi,it,expect,beforeEach} from 'vitest';
 import {AppDeploymentControl} from '../AppDeploymentControl';
@@ -146,4 +147,20 @@ it('marks only the serving generation when a later release failed', async () => 
   expect(evidence).toHaveTextContent('sha256:bbbbbbbb')
   fireEvent.click(evidence!.querySelector('summary')!)
   expect(evidence?.open).toBe(true)
+})
+
+it('refreshes the scoped overview actions together with the release history', async () => {
+  const app = { ...selected, teamId: 'team' }
+  const refresh = vi.spyOn(useAppEnvironmentStore.getState(), 'refreshObserved')
+  try {
+    mocks.getApp.mockResolvedValue(app)
+    mocks.getGitHead.mockResolvedValue(pin)
+    mocks.listEnvironmentDeployments.mockResolvedValue(history)
+    render(<AppDeploymentControl app={app} compact />)
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    expect(refresh).toHaveBeenCalledWith({ accountKey: 'account', teamId: 'team', appId: 'a' })
+  } finally {
+    refresh.mockRestore()
+  }
 })
