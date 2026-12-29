@@ -13235,7 +13235,7 @@ paths:
         "400": { description: Invalid request }
         "403": { description: Insufficient permission }
         "404": { description: Environment unavailable }
-        "409": { description: Ineligible or changed source, conflicting lifecycle or destination already exists }
+        "409": { description: "Ineligible or changed source, conflicting lifecycle or destination already exists" }
   /v1/apps/{appId}/env/{key}:
     put:
       operationId: putAppEnv
@@ -13804,7 +13804,7 @@ paths:
         "400": { description: Invalid or conflicting selectors. }
         "403": { description: Insufficient development access. }
         "404": { description: Session or environment unavailable. }
-        "409": { description: Missing environment, stale binding, or session already in use. }
+        "409": { description: "Missing environment, stale binding, or session already in use." }
   /v1/apps/{appId}/environment-recycle-bin:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -15020,6 +15020,29 @@ paths:
           $ref: "#/components/responses/Error"
 
 components:
+  x-server-only-schemas:
+    ReleaseManifest:
+      description: Server-only evidence. The pinned Git tree fixes declarations, runtime requirements and migration files. Locators contain no credentials.
+      type: object
+      additionalProperties: false
+      required: [source, buildInputDigest, declarationDigest, migrationDigest, artifact, configKeys]
+      properties:
+        source: { $ref: "#/components/schemas/SourcePin" }
+        buildInputDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        artifact:
+          type: object
+          additionalProperties: false
+          required: [kind, locator, digest]
+          properties:
+            kind: { type: string, enum: [zip, container] }
+            locator: { type: string, description: Immutable OSS release locator including the sealed bucket or registry repository pinned by digest }
+            digest: { $ref: "#/components/schemas/ReleaseDigest" }
+        configKeys:
+          type: array
+          uniqueItems: true
+          items: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }
   securitySchemes:
     bearerAuth:
       type: http
@@ -15356,28 +15379,6 @@ components:
         artifactDigest: { $ref: "#/components/schemas/ReleaseDigest" }
         declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
         migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
-    ReleaseManifest:
-      description: Server-only evidence. The pinned Git tree fixes declarations, runtime requirements and migration files. Locators contain no credentials.
-      type: object
-      additionalProperties: false
-      required: [source, buildInputDigest, declarationDigest, migrationDigest, artifact, configKeys]
-      properties:
-        source: { $ref: "#/components/schemas/SourcePin" }
-        buildInputDigest: { $ref: "#/components/schemas/ReleaseDigest" }
-        declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
-        migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
-        artifact:
-          type: object
-          additionalProperties: false
-          required: [kind, locator, digest]
-          properties:
-            kind: { type: string, enum: [zip, container] }
-            locator: { type: string, description: Immutable OSS release locator including the sealed bucket or registry repository pinned by digest }
-            digest: { $ref: "#/components/schemas/ReleaseDigest" }
-        configKeys:
-          type: array
-          uniqueItems: true
-          items: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }
     AppEnvironmentRecord:
       type: object
       required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]
