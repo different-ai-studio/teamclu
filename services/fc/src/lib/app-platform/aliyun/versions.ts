@@ -71,7 +71,15 @@ async function writeAlias(dispatch: () => Promise<unknown>, rejected?: () => Pro
   catch (error: any) {
     if (ambiguousWriteFailure(error) || [408, 502, 503, 504].includes(Number(error?.statusCode)))
       throw new AliasWriteOutcomeUnknownError();
-    if (Number(error?.statusCode) >= 400 && Number(error.statusCode) < 500) await rejected?.();
+    // Only a modeled response to this single, non-retried SDK write can
+    // prove rejection. HTTP status alone may be from an intermediary.
+    const { statusCode, code, data } = error ?? {};
+    if (error instanceof Error && error.name === "ClientError" && data &&
+        (data.statusCode === undefined || data.statusCode === statusCode) &&
+        (data.Code ?? data.code) === code && (data.code === undefined || data.code === code) &&
+        ((statusCode === 400 && code === "InvalidArgument") || (statusCode === 403 && code === "AccessDenied"))) {
+      await rejected?.();
+    }
     throw Error("fc_version_unverified");
   }
 }

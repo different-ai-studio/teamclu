@@ -235,6 +235,7 @@ deployment after synchronization and remote-update races were outside this run.
 
 ## C1 FC version pilot
 
+The B2 core acceptance is closed. C1 verifies stable routing independently.
 Keep C1 disabled until the [C1 acceptance checklist](../verification/application-environments-c1.md)
 and each applicable gate below have an owner and explicit authorization for
 the next step. Limit the pilot to one synthetic private Data App. Use Ops MCP
@@ -251,8 +252,9 @@ infra and ACK/GitOps with the k8s owner.
    `20261231070120_app_fc_alias_dispatch.sql`,
    `20261231070130_app_fc_rollback.sql`,
    `20261231070200_app_fc_retention.sql`,
-   `20261231070210_app_fc_cleanup_checkpoints.sql` and
-   `20261231070220_app_fc_adoption_binding.sql`. Resolve any collision
+   `20261231070210_app_fc_cleanup_checkpoints.sql`,
+   `20261231070220_app_fc_adoption_binding.sql` and
+   `20261231070230_app_fc_rollback_recovery.sql`. Resolve any collision
    before merge. Never edit an applied file.
 2. Rehearse the full chain on a disposable copy with the actual role split.
    Use one owner for C1, retain B1/B2 definer owners and verify the ability
@@ -263,7 +265,7 @@ infra and ACK/GitOps with the k8s owner.
    `lock_environment_snapshots` and `environment_uninstall`. Include SELECT
    on required secret metadata and variable columns, UPDATE on operation
    snapshot/state/lease/finish, cutover row locking and TRIGGER on release
-   references and operations. Verify service RPC access and denial of direct
+   references, operations and `amux.app_environments`. Verify service RPC access and denial of direct
    client table access. Stop on a gap and request a scoped DBA review.
 3. Verify the resident Cloud API identity in the target account and region.
    Check FC function and code reads/writes, paginated version list, publish,
@@ -350,6 +352,21 @@ Removing a pair or reverting an image does not reset persisted entry mode.
 Do not downgrade to a writer that assumes LATEST.
 
 ### Unknown results and exit
+
+- The configuration guard blocks changes to the target environment's
+  `desired_config_ref` from deployment claim through completion and throughout
+  pending adoption or rollback. Retry variable put, delete or copy only after
+  the operation ends. Do not disable the trigger.
+- After a lost rollback begin response, the same request can cancel under
+  its original fence only before Alias reservation. A reserved rollback can
+  end as failed only on a matching SDK rejection (400 InvalidArgument or
+  403 AccessDenied), matching private marker digest, no dispatch ACK and a
+  verified read of the original unweighted stable and serving evidence.
+  Older generic rejection records and ambiguous responses cannot authorize
+  failure. Only exact `rollback_cancelled`, `rollback_not_written` or success
+  receipts settle an uncertain retry. Generic 401/403/404/409 responses do
+  not. A historical receipt can outlive the generation. Refresh history for
+  the current serving pointer.
 
 - Freeze additional writes. Preserve the original request, actor, operation,
   attempt, fence, generation, binding revision and request hash securely.

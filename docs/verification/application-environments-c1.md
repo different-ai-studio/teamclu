@@ -1,24 +1,32 @@
 # C1 同环境版本发布与手动回滚验收
 
-**本地专项通过，杭州 Dev 尚未预检，不能放行试点。** 基线 `f170d7b03`，本地候选 `e17b6ff60d22b73bc8b0f750cdeef3f83421216e`。本轮没有读写云资源、发布镜像、开启开关或执行原生 Desktop 验收。[B2 记录](application-environments-b2.md)中的同桶恢复和双环境发布不能证明 stable 切流可用。先关闭 B2 剩余门槛或明确批准缩小范围。
+**本地专项通过，杭州 Dev 尚未预检，不能放行试点。** 基线 `f170d7b03`，修复前全量回归提交 `6a0d9262a`。本轮没有读写云资源、发布镜像、开启开关或执行原生 Desktop 验收。[B2 核心路径](application-environments-b2.md)已结项，其余扩展场景不增加 C1 准入条件。C1 仍需独立验证 stable 切流。
 
 ## 本地证据
 
-专项包含在回归范围内，计数不相加。数据库运行于断网的本机 Lima PG 17 隔离容器。FC 的云端响应使用替身。
+下表记录 `6a0d9262a` 的结果，专项与全量计数不相加。数据库运行于断网的本机 Lima PG 17 隔离容器。FC 的云端响应使用替身。
 
 | 范围 | 结果与边界 |
 | --- | --- |
-| pgTAP | `app_fc_versions.test.sql`、`app_fc_switch.test.sql`、`app_fc_retention.test.sql` 三份通过。全量 209 文件，0 失败，0 隔离。含操作互斥、撤白后旧写拒绝、回执提交、恢复、清理引用与卸载。分离 owner 演练中的临时授权不可视作 Dev 权限。 |
-| FC | 类型检查通过。B2/C1 专项 173 通过，0 跳过。含封存恢复、跨环境拒绝、旧路径、重放、凭据与迁移漂移、保留集及原 Cron tick 只读扫描。全量 4,084 通过，60 跳过，0 失败。跳过项包括外部数据库和本机 Supabase 集成。 |
-| Desktop | 类型检查通过，Vitest 46 文件 764 通过。含预览晚到、切换 Tab、分页在服标记、重复确认、断线后原请求重试。未安装旧客户端联测。 |
+| pgTAP | `app_fc_versions.test.sql`、`app_fc_switch.test.sql`、`app_fc_retention.test.sql` 三份通过，接管分离 owner 38/38。全量 209 文件，0 失败，0 隔离。含操作互斥、撤白后旧写拒绝、回执提交、恢复、清理引用与卸载。分离 owner 演练中的临时授权不可视作 Dev 权限。 |
+| FC | 类型检查通过。B2/C1 专项 174 通过，0 跳过。含封存恢复、跨环境拒绝、旧路径、重放、凭据与迁移漂移、保留集及原 Cron tick 只读扫描。全量 4,085 通过，60 跳过，0 失败。跳过项包括外部数据库和本机 Supabase 集成。 |
+| Desktop | 类型检查通过，Vitest 全量 5,924 通过，9 跳过。含预览晚到、切换 Tab、分页在服标记、重复确认、断线后原请求重试。未安装旧客户端联测。 |
 | API 契约 | OpenAPI lint 通过，17 条警告。内部 API 选择校验仅本地测试，见 [API3 交接](app-api-stage-4b3.md)。 |
 
 **T13 接管补验**。本地 B2/C1 专项 174/174 通过，含 [B2 封存到接管的联合用例](../../services/fc/test/app-environments/b2-deploy.test.ts)。使用真实服务代码和模拟数据库、FC 响应，核对同一部署的配置、CRC64、身份和回执。缺证据、权限撤销、仓库或绑定版本变化、代次变化均拒绝。接管提交回包丢失后不重复写入，原 B2 成功状态不变。未验证真实操作员凭据、私网权限或同包发布。
 
+### 070230 回归
+
+在上述提交上追加 `20261231070230_app_fc_rollback_recovery.sql`。隔离 PG17 账本 338 项，五份 FC pgTAP 通过。分离 owner 的切换 66/66、回滚 83/83。B2/C1 服务端专项 178/178，Desktop 对话框和 Cloud API 客户端 45/45。服务端与 Desktop 类型检查通过，OpenAPI lint 通过，17 条警告。
+
+- 发布自 claim 至结束、接管和回滚自占用至结束，环境变量写入、删除及复制不能改变目标配置。兄弟环境可写。配置写入先发生时，发布仍按原配置校验拒绝漂移。
+- 分离 owner 双会话分别让取消和 Alias 预留先持锁，确认迟到写入与迟到取消分别被拒绝。begin 回包丢失后只允许原请求取消尚未预留 Alias 的操作。
+- 仅纯回滚有明确 FC 拒绝、原标记一致、无已派发记录且旧在服复核通过时，以失败收尾。超时、泛化 4xx、旧拒绝记录及在服漂移均保锁。精确终态可跨代次只读回放，Desktop 重读历史判断当前在服。
+
 重跑前核实 PGHOST、PGDATABASE 和 current_user 指向已按序加载迁移的隔离实例。以下命令在仓库根用 Bash 分别运行。
 
 ```bash
-(cd services/supabase/tests && bash run.sh app_fc_versions.test.sql app_fc_switch.test.sql app_fc_retention.test.sql)
+(cd services/supabase/tests && bash run.sh app_fc_versions.test.sql app_fc_switch.test.sql app_fc_reconcile.test.sql app_fc_rollback.test.sql app_fc_retention.test.sql)
 (cd services/supabase/tests && bash run.sh)
 (cd services/fc && npm run typecheck && node --import tsx --test test/app-environments/{b2,c1}-*.test.ts)
 (cd services/fc && npm test)

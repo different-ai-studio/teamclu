@@ -279,3 +279,15 @@ it.each([401, 403, 404, 409])('retains an uncertain request across a blocked ret
     useAuthStore.setState({ session: previous })
   }
 })
+
+it.each(['rollback_not_written', 'rollback_cancelled'])('clears a lost response only after exact terminal %s', async code => {
+  apps.rollbackEnvironmentDeployment.mockRejectedValueOnce(new TypeError('timeout'))
+    .mockRejectedValueOnce(new CloudApiError(409, code, 'private', null))
+  render(<AppDeploymentControl app={app} compact />)
+  fireEvent.click(await fill())
+  fireEvent.click(await screen.findByText('重试原请求'))
+  await screen.findByText(/未切换版本/)
+  expect(useAppsStore.getState().rollbacks).toEqual({})
+  expect(screen.queryByText(/重试原请求|确认回滚|private/)).toBeNull()
+  expect(apps.previewEnvironmentRollback).toHaveBeenCalledTimes(1)
+})

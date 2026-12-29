@@ -13,6 +13,7 @@ export function RollbackBlocked({ reasons }: { reasons: string[] }) {
   const explain = (code: string) => {
     switch (code) {
       case 'version_unavailable': return t('apps.rollback.unavailable', '版本已清理或不可用。')
+      case 'not_written': return t('apps.rollback.notWritten', '原回滚请求已结束，未切换版本。请刷新发布记录。')
       case 'admin_required': return t('apps.rollback.admin', '仅环境管理员可以回滚。')
       case 'protected_environment': return t('apps.rollback.protected', '受保护环境不支持直接回滚。')
       case 'busy': return t('apps.rollback.busy', '该环境有操作正在进行。')
@@ -95,7 +96,8 @@ export function EnvironmentRollbackDialog({ target, teamId, accountKey, appName,
     if (outcome === 'unknown') return setUnknown(request)
     setUnknown(undefined)
     setPreview(undefined)
-    if (outcome === 'conflict') setRevision(value => value + 1)
+    if (outcome === 'not_written') setBlocked(['not_written'])
+    else if (outcome === 'conflict') setRevision(value => value + 1)
     else setBlocked(['missing_evidence'])
   }
   return <Dialog open onOpenChange={open => { if (!open && !busy) close() }}>

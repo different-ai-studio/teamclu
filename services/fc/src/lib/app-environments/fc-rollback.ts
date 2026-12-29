@@ -22,6 +22,7 @@ type Deployment = {
 type Snapshot = {
   generation: string; bindingRevision: string; servingId: string; blocked: string | null;
   fence: OperationFence | null; replay: boolean; receipt?: SwitchReceipt; cancelled?: boolean;
+  failed?: boolean; reserved?: boolean; rejectionDigest?: string | null;
   selected: Deployment; live: Deployment; manifests: Record<string, ReleaseManifest>;
   variables: unknown[]; app: Record<string, any>;
 };
@@ -57,12 +58,12 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
     const admin = await service.serviceRoleClient("verify environment rollback");
     const ops = environmentOperations(admin, userId, site);
     const requestHash = finalizeRequestHash({ userId, scope, deploymentId, confirmation });
-    async function read(action = "read"): Promise<Snapshot> {
+    async function read(action = "read", proof?: { fence: OperationFence; markerDigest: string }): Promise<Snapshot> {
       check(enabled());
       try {
         return await lifecycleRpc(admin, "fc_rollback", {
           p_user: userId, p_app: appId, p_environment: environmentId, p_deployment: deploymentId,
-          p_action: action, p_request: confirmation ? { ...confirmation, requestHash } : null,
+          p_action: action, p_request: confirmation ? { ...confirmation, requestHash, ...proof } : null,
         });
       } catch (error) {
         if (error instanceof ApiError) throw error;
@@ -134,18 +135,50 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
       return { preview, resolved };
     }
 
+    function terminal(s: Snapshot): never {
+      const f = s.fence;
+      if (!confirmation || !f || f.appId !== appId || f.environmentId !== environmentId ||
+          !uuid.test(f.operationId) || f.token !== null || f.attemptId !== null || !isBindingRevision(f.generation) ||
+          BigInt(f.generation) !== BigInt(confirmation.expectedGeneration) + 1n ||
+          (s.failed === true) === (s.cancelled === true)) unknown();
+      throw new ApiError(409, s.failed ? "rollback_not_written" : "rollback_cancelled",
+        "Rollback did not switch the alias. Review deployment history before starting another request.");
+    }
+
     const first = await read();
     if (!first) environmentUnavailable();
+    if (first.failed || first.cancelled) terminal(first);
     if (first.receipt) return receipt(first);
     if (!confirmation) return (await review(first)).preview;
     if (!first.replay) await review(first);
     const owned = first.replay ? first : await read("begin");
     if (!owned) unknown();
+    if (owned.failed || owned.cancelled) terminal(owned);
     if (owned.receipt) return receipt(owned);
     const f = owned.fence;
     if (!f) stale();
     const { selected, live } = owned;
+    // The database serializes cancellation with alias reservation. A lost
+    // begin ACK never authorizes another worker to issue the provider write.
+    async function settle(snapshot: Snapshot): Promise<never> {
+      let result: Snapshot;
+      try {
+        if (snapshot.failed || snapshot.cancelled) result = snapshot;
+        else if (snapshot.reserved === false) result = await read("cancel");
+        else {
+          const markerDigest = snapshot.rejectionDigest;
+          if (!markerDigest || !/^[a-f0-9]{64}$/.test(markerDigest) || !f) unknown();
+          // Read back the old stable target and its evidence before releasing
+          // the fence. Even an explicit rejection alone is insufficient.
+          await review(snapshot, f);
+          result = await read("not_written", { fence: f, markerDigest });
+        }
+        if (!result || !isDeepStrictEqual(result.fence, f)) unknown();
+      } catch { unknown(); }
+      terminal(result);
+    }
     if (owned.replay) {
+      if (owned.reserved === false || owned.rejectionDigest) return settle(owned);
       // Never repeat a provider write. T7 requires both the original publisher
       // and the private Alias marker before it can complete a lost response.
       try {
@@ -186,11 +219,11 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
       }).switchAndCommit(f, { operationId: f.operationId, from: live.versionId, to: selected.versionId }, plan.target);
       return receipt({ ...owned, receipt: result });
     } catch {
-      if (reserved) unknown();
-      // Only a transaction that proves no Alias reservation exists can
-      // release a failed preflight. Lost acknowledgements remain locked.
-      try { if ((await read("cancel"))?.cancelled !== true) unknown(); } catch { unknown(); }
-      stale();
+      let snapshot: Snapshot;
+      try { snapshot = await read(); } catch { unknown(); }
+      if (!snapshot || !isDeepStrictEqual(snapshot.fence, f)) unknown();
+      if (snapshot.receipt) return receipt(snapshot);
+      return settle(snapshot);
     }
   }
   return {

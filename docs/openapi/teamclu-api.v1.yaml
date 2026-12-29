@@ -13735,7 +13735,7 @@ paths:
         "401": { description: Authentication required. }
         "403": { description: Environment Admin required. }
         "404": { description: Target unavailable or pilot disabled. }
-        "409": { description: State changed or busy. For provider_outcome_unknown retry only the same confirmed request. }
+        "409": { description: State changed or busy. }
         "503": { description: Cannot verify environment. }
   /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback:
     post:
@@ -13753,7 +13753,7 @@ paths:
             schema: { $ref: "#/components/schemas/EnvironmentRollbackConfirmation" }
       responses:
         "200":
-          description: Verified control plane switch receipt. Application health is not asserted.
+          description: Verified switch receipt for this exact request. A replay can return an earlier generation. Refresh history to determine current serving state.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SwitchReceipt" }
@@ -13761,7 +13761,12 @@ paths:
         "401": { description: Authentication required. }
         "403": { description: Environment Admin required. }
         "404": { description: Target unavailable or pilot disabled. }
-        "409": { description: State changed or busy. For provider_outcome_unknown retry only the same confirmed request. }
+        "409":
+          description: >-
+            rollback_cancelled (no Alias reservation) and rollback_not_written (verified FC rejection)
+            are terminal for this exact request, including replays after a later generation.
+            For provider_outcome_unknown retry only the same confirmed request. A generic conflict
+            or access error on retry cannot settle an earlier uncertain result.
         "503": { description: Cannot verify environment. }
   /v1/apps/{appId}/environments/{appEnvironmentId}/deployments:
     get:

@@ -87,7 +87,7 @@ test("pre-dispatch alias drift to the target cannot commit even on replay", asyn
   assert.equal(state.commits, 0);
 });
 test("an explicit SDK rejection must not be reconciled as a lost response", async () => {
-  const { state, run } = providerRace(false, Object.assign(Error("AccessDenied"), {statusCode: 403}));
+  const { state, run } = providerRace(false, Object.assign(Error("AccessDenied"), { name: "ClientError", statusCode: 403, code: "AccessDenied", data: { Code: "AccessDenied" } }));
   await assert.rejects(run());
   assert.equal(state.commits, 0);
   assert.equal(state.dispatched, 0);
@@ -190,4 +190,13 @@ test("internal adoption service verifies the serving deployment before acquiring
   const receipt = await adoptFcEntry(service, {appId,environmentId}, "key", env);
   assert.equal(receipt.servingDeploymentId, deploymentId);
   assert.deepEqual(calls, ["lock","publish","write-version","alias","update","verified","finish"]);
+});
+
+test("unclassified 4xx or inconsistent provider codes never prove non-delivery", async () => {
+  for (const data of [undefined, { Code: "Other" }, { Code: "AccessDenied", code: "Timeout" }, { Code: "AccessDenied", statusCode: 408 }]) {
+    const { state, run } = providerRace(false, Object.assign(Error("denied"), { name: "ClientError", statusCode: 403, code: "AccessDenied", data }));
+    await assert.rejects(run());
+    assert.deepEqual(state.proofs, ["prepare"]);
+    assert.equal(state.commits, 0);
+  }
 });

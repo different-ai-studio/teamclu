@@ -86,7 +86,8 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       digest: string | null = null) {
       validate(fence);
       return lifecycleRpc(db, "fc_alias_dispatch", {
-        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_hash: requestHash, p_digest: digest,
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence,
+        p_step: step === "rejected" ? "refused" : step, p_hash: requestHash, p_digest: digest,
       });
     },
     async fcSwitch(fence: OperationFence, step: import("./fc-adopt.js").Step | "finish" | "not_written", input: object) {

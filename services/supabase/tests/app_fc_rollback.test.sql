@@ -48,6 +48,9 @@ select is(amux.fc_rollback_status(:'u',:'a',:'et',array[:'old_id']::uuid[])->>:'
 rollback to removed;
 select throws_ok(format('select pg_temp.rb(''begin'',%L,%L)',:'old_id',jsonb_set(:'req','{expectedGeneration}','"0"')),'PT409',null,'stale');
 select pg_temp.rb('begin',:'old_id',:'req')->'fence' rb \gset
+select throws_ok(format('select pg_temp.op(%L,''put'',''{"key":"COLOR","is_secret":false,"value":"red"}'')',:'et'),
+ 'PT409','fc_config_locked','pending rollback blocks edits before reservation');
+select is(pg_temp.rb('read',:'old_id',:'req')->>'reserved','false','lost begin can be cancelled');
 select is(pg_temp.rb('begin',:'old_id',:'req')->>'replay','true','concurrent duplicate cannot write');
 select throws_ok(format('select pg_temp.rb(''read'',%L,%L)',:'old_id',jsonb_set(:'req','{reason}','"changed"')),'PT409',null,'changed reason');
 select :'done'::jsonb||jsonb_build_object('from','43','entry',(:'done'::jsonb->'entry')||'{"mode":"stable"}',
@@ -56,15 +59,40 @@ savepoint cancel_before_write;
 select is(pg_temp.rb('cancel',:'old_id',:'req')->>'cancelled','true','safe pre-dispatch abort');
 select is((select count(*) from amux.app_environment_operations where environment_id=:'et' and finished_at is null),
  0::bigint,'pre-dispatch abort releases fence');
+select throws_ok(format('select pg_temp.sw(%L,''alias'',%L)',:'rb',:'back'),'55000',null,'late worker loses to cancel');
+update amux.app_environments set generation=generation+1 where id=:'et';
+select is(pg_temp.rb('read',:'old_id',:'req')->>'cancelled','true','cancel replay across generations');
 rollback to cancel_before_write;
 select pg_temp.sw(:'rb','alias',:'back');
 select throws_ok(format('select pg_temp.rb(''cancel'',%L,%L)',:'old_id',:'req'),'PT409',null,'reserved remains locked');
+select is(pg_temp.rb('read',:'old_id',:'req')->>'reserved','true','worker wins before cancel');
+savepoint reject;
+select repeat('d',64) marker, :'req'::jsonb||jsonb_build_object('markerDigest',repeat('d',64),'fence',:'rb'::jsonb) proof \gset
+select amux.fc_alias_dispatch(:'u',:'a',:'et',:'rb','prepare',repeat('b',64),:'marker');
+select format('select pg_temp.rb(''not_written'',%L,%L)',:'old_id',:'proof') fail_sql \gset
+select throws_ok(:'fail_sql','PT409',null,'unknown does not unlock');
+savepoint legacy_rejection;
+select amux.fc_alias_dispatch(:'u',:'a',:'et',:'rb','rejected',repeat('b',64),:'marker');
+select throws_ok(:'fail_sql','PT409',null,'legacy unclassified 4xx cannot unlock');
+rollback to legacy_rejection;
+select amux.fc_alias_dispatch(:'u',:'a',:'et',:'rb','refused',repeat('b',64),:'marker');
+select throws_ok(format('select pg_temp.rb(''not_written'',%L,%L)',:'old_id',jsonb_set(:'proof','{markerDigest}',to_jsonb(repeat('c',64)))),
+ 'PT409',null,'wrong private marker');
+select throws_ok(format('select pg_temp.rb(''not_written'',%L,%L)',:'old_id',jsonb_set(:'proof','{fence,generation}','"0"')),
+ 'PT409',null,'wrong fence');
+select is(pg_temp.rb('not_written',:'old_id',:'proof')->>'failed','true','definite rejection ends operation');
+select is((select current_deployment_id::text from amux.app_environments where id=:'et'),:'live_id','serving untouched');
+select ok(not exists(select from amux.app_environment_operations where environment_id=:'et' and finished_at is null),'released');
+update amux.app_environments set generation=generation+1 where id=:'et';
+select is(pg_temp.rb('read',:'old_id',:'req')->>'failed','true','failure replay after newer generation');
+select throws_ok(format('select pg_temp.rb(''read'',%L,%L)',:'old_id',jsonb_set(:'req','{reason}','"changed"')),'PT409',null,'failed receipt remains scoped');
+rollback to reject;
 select pg_temp.sw(:'rb','verified',:'back');
 select pg_temp.sw(:'rb','finish',:'back') finished \gset
 select is(pg_temp.rb('read',:'old_id',:'req')->'receipt',:'finished'::jsonb,'original receipt');
 select is((select snapshot#>>'{rollback,reason}' from amux.app_environment_operations where id=(:'rb'::jsonb->>'operationId')::uuid),'restore','reason audited');
 select is((select latest_attempt_id::text from amux.app_environments where id=:'et'),:'live_id','latest unchanged');
 update amux.app_environments set generation=generation+1 where id=:'et';
-select throws_ok(format('select pg_temp.rb(''read'',%L,%L)',:'old_id',:'req'),'PT409',null,'late receipt');
+select is(pg_temp.rb('read',:'old_id',:'req')->'receipt',:'finished'::jsonb,'historical receipt only');
 select * from finish();
 rollback;

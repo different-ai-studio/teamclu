@@ -2961,6 +2961,7 @@
       "daemonNotConnected": "The local service is not connected, so nothing can build. Make sure it is running, then retry."
     },
     "rollback": {
+      "notWritten": "The original rollback ended without switching versions. Refresh deployment history.",
       "retryBlocked": "The retry was blocked. The original rollback is still unconfirmed. Check your sign-in and environment permissions, then retry the original request.",
       "unavailable": "This version was removed or is unavailable.",
       "admin": "Only environment admins can roll back.",

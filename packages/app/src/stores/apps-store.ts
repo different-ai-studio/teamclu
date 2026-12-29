@@ -51,7 +51,7 @@ export function rollbackKey(accountKey: string, target: AppTarget) {
 interface AppsState {
   rollbacks: Record<string, { request: RollbackRequest; sending: boolean; retryBlocked?: boolean }>;
   submitRollback: (teamId: string, accountKey: string, target: AppTarget, request: RollbackRequest) =>
-    Promise<"success" | "conflict" | "denied" | "unknown" | "ignored">;
+    Promise<"success" | "conflict" | "denied" | "unknown" | "not_written" | "ignored">;
   listAppCopyTargets: AppsBackend["listAppCopyTargets"];
   startAppCopy: AppsBackend["startAppCopy"];
   getAppCopy: AppsBackend["getAppCopy"];
@@ -886,7 +886,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         (pending && (pending.sending || pending.request !== request))) return "ignored";
     const entry = { request, sending: true };
     set(state => ({ rollbacks: { ...state.rollbacks, [key]: entry } }));
-    let outcome: "success" | "conflict" | "denied" | "unknown";
+    let outcome: "success" | "conflict" | "denied" | "unknown" | "not_written";
     let retryBlocked = false;
     try {
       await getBackend().apps.rollbackEnvironmentDeployment(target, request.confirmation);
@@ -896,7 +896,9 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       if (error instanceof CloudApiError && error.code !== "provider_outcome_unknown") {
         // Auth, pilot and environment checks can fail before receipt lookup.
         // Once a write is uncertain, a rejected retry cannot settle that write.
-        if (pending) retryBlocked = error.status >= 400 && error.status < 500;
+        if (error.status === 409 && (error.code === "rollback_cancelled" || error.code === "rollback_not_written")) {
+          outcome = "not_written";
+        } else if (pending) retryBlocked = error.status >= 400 && error.status < 500;
         else if (error.status === 409) outcome = "conflict";
         else if ([400, 401, 403, 404, 422].includes(error.status)) outcome = "denied";
       }

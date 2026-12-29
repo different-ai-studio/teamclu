@@ -91,6 +91,8 @@ select throws_ok(format('select amux.begin_app_lifecycle(%L,''deploy'')',:'a'),'
 select is(amux.read_fc_mode(:'a',:'et'),'legacy','sibling unaffected');
 select throws_ok(format('select pg_temp.old_writer(%L,''deploy'')',:'ea'),'55000',null,'cannot publish during adoption');
 reset role;
+select throws_ok(format('update amux.app_environments set desired_config_ref=''changed'' where id=%L',:'ea'),
+ 'PT409','fc_config_locked','pending adoption pins configuration');
 select is((select count(*) from amux.app_environment_deployments where environment_id=:'ea'),0::bigint,'no synthetic deployment');
 insert into amux.app_environment_fc_versions(app_id,environment_id,operation_id,account_id,region,function_id,function_name,source,status)
  values(:'a',:'ea',(:'f'::jsonb->>'operationId')::uuid,'123','cn-hangzhou','fn','receipt-a','adopt','publishing');

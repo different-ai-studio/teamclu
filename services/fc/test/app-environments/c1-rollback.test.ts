@@ -26,6 +26,8 @@ test("OpenAPI defines two separate POST operations with strict confirmation", ()
   const base = "/v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback";
   assert.equal(doc.paths[base + "-preview"]?.post.operationId, "previewEnvironmentRollback");
   assert.equal(doc.paths[base]?.post.operationId, "rollbackEnvironmentDeployment");
+  for (const code of ["rollback_cancelled", "rollback_not_written"])
+    assert.ok(doc.paths[base].post.responses["409"].description.includes(code));
   const schema = doc.components.schemas.EnvironmentRollbackConfirmation;
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.required.sort(), Object.keys(confirmation).sort());
@@ -122,22 +124,40 @@ function fixture() {
   }
   const selected = recorded(deploymentId, "42"), live = recorded(expectedServingId, "43");
   const state = { alias: "43", writes: 0, claimed: false, committed: false, deny: false, blocked: null as string | null, lose: false,
+    loseBegin: false, loseTerminal: false, reserved: false, refused: false, reject: false, failed: false, cancelled: false, drift: false,
     current: structuredClone(selected.evidence), userId, revoked: false };
   const admin = { rpc: async (name: string, a: any) => {
     if (state.deny) return { error: { code: "PT403" } };
     if (name === "fc_rollback") {
       if (state.committed) return { data: { receipt, fence } };
       const replay = state.claimed;
-      if (a.p_action === "begin") state.claimed = true;
+      if (a.p_action === "begin") {
+        state.claimed = true;
+        if (state.loseBegin) throw Error("lost begin ACK");
+      }
+      if (a.p_action === "cancel" && !state.reserved) state.cancelled = true;
+      if (a.p_action === "not_written") {
+        assert.deepEqual(a.p_request.fence, fence);
+        assert.equal(a.p_request.markerDigest, "b".repeat(64));
+        assert.ok(state.refused);
+        state.failed = true;
+      }
+      if (state.loseTerminal && (state.failed || state.cancelled)) {
+        state.loseTerminal = false;
+        throw Error("lost terminal ACK");
+      }
+      if (state.failed || state.cancelled) return { data: { failed: state.failed, cancelled: state.cancelled, fence } };
       return { data: { generation: state.claimed ? fence.generation : expectedGeneration, bindingRevision: "3", servingId: expectedServingId,
-        selected, live, blocked: state.blocked, fence: state.claimed ? fence : null, replay } };
+        selected, live, reserved: state.reserved, rejectionDigest: state.refused ? "b".repeat(64) : null, blocked: state.blocked, fence: state.claimed ? fence : null, replay } };
     }
     if (name === "fc_alias_dispatch") {
+      if (a.p_step === "refused") state.refused = true;
       if (a.p_step === "read") return { data: { ...receipt, phase: "verified", kind: "rollback", entry: selected.entry, evidence: selected.evidence,
         targetDeploymentId: deploymentId, versionOperationId: randomUUID(), dispatched: true } };
-      return { data: { operationId: fence.operationId, dispatched: true, markerDigest: a.p_digest, rejected: false } };
+      return { data: { operationId: fence.operationId, dispatched: true, markerDigest: a.p_digest, rejected: state.refused } };
     }
     assert.equal(name, "fc_switch");
+    if (a.p_step === "alias") state.reserved = true;
     if (a.p_step === "finish") {
       if (state.lose) throw Error("sensitive");
       state.committed = true;
@@ -154,6 +174,11 @@ function fixture() {
         switchStable: async (_, intent, checkpoint) => {
           await checkpoint("prepare", "b".repeat(64));
           state.writes++;
+          if (state.reject) {
+            if (state.drift) state.alias = "45";
+            await checkpoint("rejected", "b".repeat(64));
+            throw Error("refused");
+          }
           state.alias = intent.to;
         } },
       plan: { ...selected.entry, config }, liveConfig: config,
@@ -344,3 +369,25 @@ test("production adapter reconstructs the desired static ZIP environment and fen
   assert.ok(!(await res.text()).includes(token));
   assert.equal(writes, 1);
 });
+
+for (const mode of ["loseBegin", "reject", "drift"] as const) {
+  test("rollback recovery for " + mode + " never issues a second write", async t => {
+    enable(t);
+    const { state, request } = fixture();
+    const input = await confirm(request);
+    state[mode] = true;
+    state.reject = !state.loseBegin;
+    state.loseTerminal = true;
+    const initial = await request(input);
+    assert.match(await initial.text(), /provider_outcome_unknown/);
+    if (state.loseBegin) assert.match(await (await request(input)).text(), /provider_outcome_unknown/);
+    for (let i = 0; i < 2; i++) {
+      const res = await request(input);
+      assert.equal(res.status, 409);
+      assert.match(await res.text(), new RegExp(state.loseBegin ? "rollback_cancelled" : state.drift ? "provider_outcome_unknown" : "rollback_not_written"));
+    }
+    assert.equal(state.writes, state.loseBegin ? 0 : 1);
+    assert.equal(state.failed, mode === "reject");
+    assert.equal(state.cancelled, state.loseBegin);
+  });
+}
