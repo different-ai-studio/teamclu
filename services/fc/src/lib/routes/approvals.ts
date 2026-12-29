@@ -9,7 +9,10 @@ import { ApiError } from "../http-utils.js";
  */
 export function registerApprovals(router) {
   router.get("/v1/teams/:teamId/approval-connections", async (ctx) => {
-    const items = await ctx.repository.listApprovalConnections(ctx.params.teamId);
+    const items = await ctx.repository.listApprovalConnections(ctx.params.teamId, {
+      sessionId: ctx.query.get("sessionId"),
+      triggerMessageId: ctx.query.get("triggerMessageId"),
+    });
     return { body: { items } };
   });
 
