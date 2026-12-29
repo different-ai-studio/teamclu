@@ -17888,8 +17888,9 @@ components:
             format: uuid
         appId:
           description: >-
-            The app this session belongs to, when it was created from one
-            (`amux.sessions.app_id`). Served by the list RPC as of
+            The linked app ID (`amux.sessions.app_id`). Session detail returns
+            null for ordinary sessions. Older detail responses omit this field.
+            Served by the list RPC as of
             20260907000000; `null` both for ordinary sessions and for a
             database that predates that migration.
           type:

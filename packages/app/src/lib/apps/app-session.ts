@@ -477,7 +477,7 @@ async function seatDaemonAndBind(
  * session: a runtime start for it waits on the setup in flight (see
  * `app-session-setup`).
  */
-export async function openAppSession(app: SessionApp, sessionId: string): Promise<void> {
+export async function openAppSession(app: SessionApp, sessionId: string, requireWork = false): Promise<void> {
   const scoped = app.environmentMode !== 'legacy'
   // Register before the switch. Revalidate every open, even when the
   // workspace is cached. An unbound history entry never seats an agent.
@@ -495,7 +495,8 @@ export async function openAppSession(app: SessionApp, sessionId: string): Promis
     ])
     return seatDaemonAndBind(sessionId, ctx, await resolveAppCheckout(app, ctx, workdir))
   })
-  await Promise.all([allowed, setup])
+  const [verified] = await Promise.all([allowed, setup])
+  if (requireWork && (!scoped || !verified)) throw new Error('Work session unavailable')
 }
 
 /** Resolve and prepare an existing ordinary app session for a deployment. */
@@ -574,16 +575,16 @@ export async function createAppSessionShell(
     return null
   }
 
-  // Before the session exists, so its daemon seat is created on the checkout
-  // instead of on the agent's default folder and then moved.
-  const checkout = await resolveAppCheckout(app, ctx, await prepareCheckout(app))
+  // A scoped shell has only its creator until the server accepts the pin.
+  // Legacy creation retains its original, atomic workspace assignment.
+  let checkout = target ? null : await resolveAppCheckout(app, ctx, await prepareCheckout(app))
   const localWorkspace = seatBindingFor(checkout, ctx)
 
   const { sessionId } = await createSessionShell({
     teamId: ctx.teamId,
     creatorActorId: ctx.creatorActorId,
     title: opts.title ?? app.name,
-    additionalActorIds: ctx.localDaemonActorId ? [ctx.localDaemonActorId] : [],
+    additionalActorIds: !target && ctx.localDaemonActorId ? [ctx.localDaemonActorId] : [],
     appId: app.id,
     localWorkspace,
   })
@@ -593,6 +594,7 @@ export async function createAppSessionShell(
       appEnvironmentId: target.appEnvironmentId, expectedBindingRevision: target.bindingRevision,
     })
     assertWorkTarget(binding, app.id, sessionId, target)
+    checkout = await resolveAppCheckout(app, ctx)
   }
   rememberNewAppSession(app, ctx.teamId, sessionId)
   // Recorded here so the first switch to the new session does not repeat it.

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   putAppWorkBinding: vi.fn(),
   listAppEnvironments: vi.fn(),
   getSession: vi.fn(),
+  listCurrentActorSessions: vi.fn(),
   sessionIdByAppId: {} as Record<string, string>,
   appIdBySessionId: {} as Record<string, string>,
   getAppMainSession: vi.fn(),
@@ -32,7 +33,7 @@ vi.mock('@/lib/backend', () => ({
       addParticipant: mocks.addParticipant,
       setParticipantWorkspace: mocks.setParticipantWorkspace,
     },
-    sessions: { getSession: mocks.getSession },
+    sessions: { getSession: mocks.getSession, listCurrentActorSessions: mocks.listCurrentActorSessions },
     workspaces: { listWorkspacesByIds: mocks.listWorkspacesByIds },
   }),
 }))
@@ -545,4 +546,59 @@ it('rejects a mismatched response instead of restoring another session', async (
   await expect(apps.putAppWorkBinding(appId, sessionId, target)).resolves.toEqual(row)
   expect(get).toHaveBeenCalledWith(path)
   expect(put).toHaveBeenCalledWith(path, target)
+})
+
+describe('cold runtime start', () => {
+  const multi = { ...app, environmentMode: 'multi' }
+  beforeEach(() => {
+    mocks.listApps.mockResolvedValue([multi])
+    mocks.getSession.mockImplementation(async id => ({ id, team_id: app.teamId, app_id: app.id }))
+  })
+
+  it('recovers ordinary sessions on old servers and denies cross-team app summaries', async () => {
+    const { prepareRuntimeSession } = await import('../app-session-setup')
+    mocks.getSession.mockResolvedValueOnce({ id: 'plain-old', team_id: app.teamId })
+    mocks.listCurrentActorSessions.mockResolvedValueOnce({ rows: [], nextCursor: 'next' })
+      .mockResolvedValueOnce({ rows: [{ id: 'plain-old', team_id: app.teamId, app_id: null }] })
+    await prepareRuntimeSession('plain-old', app.teamId)
+    expect(mocks.listApps).not.toHaveBeenCalled()
+    mocks.listApps.mockResolvedValueOnce([{ ...multi, teamId: 'other' }])
+    await expect(prepareRuntimeSession('hidden', app.teamId)).rejects.toThrow('unavailable')
+    expect(mocks.getAppWorkBinding).not.toHaveBeenCalled()
+  })
+
+  it('refuses missing and revoked bindings before any agent seat', async () => {
+    const { prepareRuntimeSession } = await import('../app-session-setup')
+    mocks.getAppWorkBinding.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('revoked'))
+    await expect(prepareRuntimeSession('cold-empty', app.teamId)).rejects.toThrow()
+    await expect(prepareRuntimeSession('cold-denied', app.teamId)).rejects.toThrow('revoked')
+    expect(mocks.addParticipant).not.toHaveBeenCalled()
+    expect(mocks.createDaemonWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('restores a valid cold workspace and skips ordinary sessions', async () => {
+    const { prepareRuntimeSession } = await import('../app-session-setup')
+    mocks.getSession.mockResolvedValueOnce({ id: 'plain', team_id: app.teamId, app_id: null })
+    await prepareRuntimeSession('plain', app.teamId)
+    expect(mocks.listApps).not.toHaveBeenCalled()
+    mocks.getAppWorkBinding.mockResolvedValue({ sessionId: 'cold-valid', appId: app.id })
+    mocks.createDaemonWorkspace.mockResolvedValue({ id: 'local-ws', agentId: 'daemon-1', archived: false })
+    await prepareRuntimeSession('cold-valid', app.teamId)
+    expect(mocks.setParticipantWorkspace).toHaveBeenCalledWith('cold-valid', 'daemon-1', 'local-ws')
+  })
+
+  it('leaves only the creator if pinning fails', async () => {
+    const { createAppSessionShell } = await import('../app-session')
+    mocks.listAppEnvironments.mockResolvedValue({ defaultWorkEnvironmentId: 'test',
+      items: [{ appEnvironmentId: 'test', branch: 'main', bindingRevision: '17', lifecycle: 'active' }] })
+    mocks.createSessionShell.mockResolvedValue({ sessionId: 'put-failed' })
+    mocks.putAppWorkBinding.mockRejectedValue(new Error('revoked'))
+    await expect(createAppSessionShell(multi as never)).rejects.toThrow('revoked')
+    expect(mocks.createSessionShell).toHaveBeenCalledWith(expect.objectContaining({
+      additionalActorIds: [], localWorkspace: null,
+    }))
+    expect(mocks.createDaemonWorkspace).not.toHaveBeenCalled()
+    expect(mocks.addParticipant).not.toHaveBeenCalled()
+    expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
+  })
 })

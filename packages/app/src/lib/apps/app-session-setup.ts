@@ -117,3 +117,47 @@ export function forgetAppSessionSetups(appId: string): void {
     if (entry.appId === appId) entries.delete(sessionId)
   }
 }
+
+/** Runtime starts may precede the sidebar, including after a window reload.
+ * Resolve linkage under the caller's identity before adding any participants.
+ * Only load app-session and its store graph for a linked application. */
+export async function prepareRuntimeSession(sessionId: string, teamId: string): Promise<void> {
+  const { getBackend } = await import('@/lib/backend')
+  const { sessions, apps } = getBackend()
+  const row = await sessions.getSession(sessionId, teamId)
+  if (!row || row.id !== sessionId || row.team_id !== teamId) throw new Error('Session unavailable')
+
+  let appId = row.app_id
+  if (appId === undefined) {
+    // Older detail endpoints omitted appId. The team-scoped list already
+    // exposed it, and can positively identify ordinary sessions.
+    let cursor: import('@/lib/backend/types').SessionListCursor | null = null
+    do {
+      const page = await sessions.listCurrentActorSessions({ teamId, cursor, limit: 50 })
+      const linked = page.rows.find(item => item.id === sessionId && item.team_id === teamId)
+      if (linked) {
+        appId = linked.app_id
+        break
+      }
+      cursor = page.nextCursor ?? null
+    } while (cursor)
+  }
+  if (appId !== null) {
+    if (!appId) throw new Error('Session linkage unavailable')
+    const app = (await apps.listApps(teamId)).find(item => item.id === appId && item.teamId === teamId)
+    if (!app || app.environmentMode === 'unknown') throw new Error('Work session unavailable')
+    if (app.environmentMode !== 'legacy') {
+      const { openAppSession } = await import('./app-session')
+      // openAppSession already performed the live permission check. Inspect
+      // its actual workspace result, including setup failures it normally
+      // tolerates when only the history is being displayed.
+      await openAppSession(app, sessionId, true)
+      const entry = entries.get(sessionId)
+      if (entry?.appId !== appId || !(await entry.promise) || entry !== entries.get(sessionId)) {
+        throw new Error('Work session unavailable')
+      }
+      return
+    }
+  }
+  await waitForAppSessionSetup(sessionId)
+}

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SESSION_FULL_COLUMNS, mapSessionFull } from "../../src/lib/supabase-repo/shared.js";
 import { Hono } from "hono";
 import { registerApps } from "../../src/lib/routes/apps.js";
 import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
@@ -11,6 +12,12 @@ const sessionId = "20000000-0000-4000-8000-000000000002";
 const bindingRevision = "9007199254740993";
 const request = {appEnvironmentId,expectedBindingRevision:bindingRevision};
 const binding = {appId,sessionId,appEnvironmentId,branch:"main",repositoryId:"github:31",bindingRevision};
+
+test("session detail selects and projects the linked app, including explicit null", () => {
+  assert.ok(SESSION_FULL_COLUMNS.split(", ").includes("app_id"));
+  assert.equal(mapSessionFull({id:sessionId, app_id:appId}).appId,appId);
+  assert.equal(mapSessionFull({id:sessionId, app_id:null}).appId,null);
+});
 
 test("only explicit PUT can pin, GET never takes a target", async () => {
   const api = new Hono();

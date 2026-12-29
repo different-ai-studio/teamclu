@@ -267,6 +267,7 @@ export interface SessionDisplayRow {
 }
 
 export interface SessionDetailRow {
+  app_id?: string | null;
   id: string;
   team_id: string;
   title: string;
