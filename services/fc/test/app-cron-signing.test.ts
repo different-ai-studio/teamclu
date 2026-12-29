@@ -70,6 +70,10 @@ function secretsDb(rows: any[] = []) {
   return {
     rows,
     from(table: string) {
+      if (table === "app_secret_mode") return {
+        select() { return this; }, eq() { return this; },
+        async maybeSingle() { return { data: { enabled: false }, error: null }; },
+      };
       assert.equal(table, "app_secrets");
       const filters: Record<string, any> = {};
       const q: any = {
@@ -79,6 +83,7 @@ function secretsDb(rows: any[] = []) {
         upsert: async (row: any, opts: any = {}) => {
           const i = rows.findIndex(r => r.app_id === row.app_id && r.kind === row.kind);
           if (i >= 0 && opts.ignoreDuplicates) return { error: null };
+          Object.assign(row, { revoked_at: null, encryption_version: 1, app_environment_id: null });
           if (i >= 0) rows[i] = row; else rows.push(row);
           return { error: null };
         },
@@ -136,7 +141,7 @@ test("a deployment without an app secrets key neither makes nor reads one", asyn
 });
 
 test("an unreadable key means unsigned, not a failed run", async () => {
-  const db = secretsDb([{ app_id: "app-1", kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal("some_other_kind", "x", ENV) }]);
+  const db = secretsDb([{ revoked_at: null, encryption_version: 1, app_environment_id: null, app_id: "app-1", kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal("some_other_kind", "x", ENV) }]);
   assert.equal(await loadAppCronSigningKey(db, "app-1", ENV), null);
 });
 
@@ -162,4 +167,13 @@ test("the template's copy of the verifier accepts what the platform signs", asyn
   } finally {
     if (saved === undefined) delete process.env.TEAMCLU_CRON_SIGNING_KEY; else process.env.TEAMCLU_CRON_SIGNING_KEY = saved;
   }
+});
+
+test("a legacy retry cannot reuse or dispatch with a revoked signing key", async () => {
+  const db = secretsDb();
+  await ensureAppCronSigningKey(db, "app-1", ENV);
+  db.rows[0].revoked_at = "now";
+  await assert.rejects(ensureAppCronSigningKey(db, "app-1", ENV));
+  await assert.rejects(loadAppCronSigningKey(db, "app-1", ENV));
+  assert.equal(db.rows.length, 1);
 });

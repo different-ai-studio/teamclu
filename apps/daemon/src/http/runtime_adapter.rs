@@ -171,6 +171,14 @@ pub trait RuntimeAdapter: Send + Sync {
         since: u64,
         limit: usize,
     ) -> Result<ReplayPage, HttpError>;
+
+    /// In-flight turns that can own an `amuxd approval request`: the TeamClu
+    /// session id and the human message that started the turn. Empty when
+    /// nothing is running. The HTTP adapter looks this up so a skill never
+    /// names the session or the requester itself.
+    async fn active_approval_triggers(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 #[async_trait]
@@ -217,6 +225,7 @@ pub struct StubRuntimeAdapter {
 struct StubInner {
     sessions: RwLock<HashMap<Uuid, StubSession>>,
     backlog_cap: usize,
+    approval_triggers: RwLock<Vec<(String, String)>>,
 }
 
 struct StubSession {
@@ -233,8 +242,14 @@ impl StubRuntimeAdapter {
             inner: Arc::new(StubInner {
                 sessions: RwLock::new(HashMap::new()),
                 backlog_cap,
+                approval_triggers: RwLock::new(Vec::new()),
             }),
         })
+    }
+
+    /// Test helper: pretend these session turns are in flight.
+    pub fn set_approval_triggers(&self, triggers: Vec<(String, String)>) {
+        *self.inner.approval_triggers.write() = triggers;
     }
 
     fn emit(&self, session_id: Uuid, kind: EventKind, data: serde_json::Value) -> Option<u64> {
@@ -538,6 +553,10 @@ impl RuntimeAdapter for StubRuntimeAdapter {
             next_cursor,
             window_oldest_seq: s.ring.oldest_seq(),
         })
+    }
+
+    async fn active_approval_triggers(&self) -> Vec<(String, String)> {
+        self.inner.approval_triggers.read().clone()
     }
 }
 
@@ -1513,6 +1532,10 @@ impl RuntimeAdapter for RuntimeManagerAdapter {
             next_cursor,
             window_oldest_seq: session.ring.oldest_seq(),
         })
+    }
+
+    async fn active_approval_triggers(&self) -> Vec<(String, String)> {
+        self.manager.lock().await.active_approval_triggers()
     }
 }
 

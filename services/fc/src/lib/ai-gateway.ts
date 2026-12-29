@@ -90,4 +90,10 @@ export const aiGateway = {
       method: "POST",
       body: JSON.stringify(keyId ? { keyId } : {}),
     }),
+  claimLowBalanceAlerts: (limit = 50) =>
+    call(`/credits/low-balance-alerts/claim?limit=${limit}`, { method: "POST", body: "{}" }),
+  ackLowBalanceAlerts: (teamIds: string[]) =>
+    call("/credits/low-balance-alerts/ack", { method: "POST", body: JSON.stringify({ teamIds }) }),
+  releaseLowBalanceAlerts: (teamIds: string[]) =>
+    call("/credits/low-balance-alerts/release", { method: "POST", body: JSON.stringify({ teamIds }) }),
 };

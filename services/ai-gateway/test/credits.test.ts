@@ -8,8 +8,9 @@ import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { connect, type Sql } from "../src/db.js";
 import {
-  backfillSignupGrants, pruneUsage, reconcile, release, reserve, settle,
-  SIGNUP_GRANT_CREDITS, sweepExpired, topUp,
+  ackLowBalanceAlerts, backfillSignupGrants, claimLowBalanceAlerts, pruneUsage,
+  reconcile, release, reserve, settle, SIGNUP_GRANT_CREDITS, sweepExpired, topUp,
+  DEFAULT_LOW_BALANCE_CREDITS,
 } from "../src/credits.js";
 import { usageReport } from "../src/report.js";
 
@@ -55,7 +56,30 @@ async function setBalance(credits: number) {
   await admin`
     insert into amux.team_credit_balance (team_id, balance_credits)
     values (${teamId}::uuid, ${credits})
-    on conflict (team_id) do update set balance_credits = ${credits}`;
+    on conflict (team_id) do update set
+      balance_credits = ${credits},
+      low_balance_alerted = false,
+      low_balance_alert_pending = false,
+      low_balance_alert_claimed_at = null`;
+}
+
+async function alertFlags() {
+  const [row] = await admin<{
+    low_balance_alerted: boolean;
+    low_balance_alert_pending: boolean;
+  }[]>`
+    select low_balance_alerted, low_balance_alert_pending
+      from amux.team_credit_balance where team_id = ${teamId}::uuid`;
+  return row;
+}
+
+async function settleUsage(credits: number) {
+  const [u] = await sql<{ id: string }[]>`
+    insert into amux.ai_usage_logs
+      (team_id, actor_id, public_model_id, backend_model_id, provider_id, credits)
+    values (${teamId}::uuid, ${memberId}::uuid, 'default', 'ds-v4-flash', 'deepseek', ${credits})
+    returning id`;
+  await settle(sql, { reservationId: null, teamId, actorId: memberId, credits, usageLogId: u.id });
 }
 
 beforeEach(async () => {
@@ -603,4 +627,56 @@ test("usage report attributes agent spend to the owning human", { skip: !DB }, a
     null,
     "unattributed sorts last so the UI can leave it unranked",
   );
+});
+
+test("crossing below 1000 points claims one pending admin alert", { skip: !DB }, async () => {
+  await setBalance(DEFAULT_LOW_BALANCE_CREDITS);
+  await settleUsage(1);
+  const flags = await alertFlags();
+  assert.equal(flags.low_balance_alerted, true);
+  assert.equal(flags.low_balance_alert_pending, true);
+});
+
+test("further spend while still below the threshold does not re-arm the alert", { skip: !DB }, async () => {
+  await setBalance(DEFAULT_LOW_BALANCE_CREDITS);
+  await settleUsage(1);
+  await ackLowBalanceAlerts(sql, [teamId]);
+  await settleUsage(10);
+  const flags = await alertFlags();
+  assert.equal(flags.low_balance_alerted, true);
+  assert.equal(flags.low_balance_alert_pending, false, "acked episode stays quiet");
+});
+
+test("top-up back to the threshold resets the episode so a later drop alerts again", { skip: !DB }, async () => {
+  await setBalance(DEFAULT_LOW_BALANCE_CREDITS);
+  await settleUsage(1);
+  await ackLowBalanceAlerts(sql, [teamId]);
+  await topUp(sql, {
+    teamId, amountCredits: 1, kind: "top_up", idempotencyKey: "recover-low-balance",
+  });
+  let flags = await alertFlags();
+  assert.equal(flags.low_balance_alerted, false);
+  assert.equal(flags.low_balance_alert_pending, false);
+
+  await settleUsage(1);
+  flags = await alertFlags();
+  assert.equal(flags.low_balance_alerted, true);
+  assert.equal(flags.low_balance_alert_pending, true);
+});
+
+test("a wallet that starts already below the threshold is not claimed", { skip: !DB }, async () => {
+  await setBalance(DEFAULT_LOW_BALANCE_CREDITS - 50);
+  await settleUsage(1);
+  const flags = await alertFlags();
+  assert.equal(flags.low_balance_alerted, false);
+  assert.equal(flags.low_balance_alert_pending, false);
+});
+
+test("claim leases a pending alert so a second drain does not see it", { skip: !DB }, async () => {
+  await setBalance(DEFAULT_LOW_BALANCE_CREDITS);
+  await settleUsage(1);
+  const first = await claimLowBalanceAlerts(sql);
+  assert.equal(first.some((row) => row.teamId === teamId), true);
+  const second = await claimLowBalanceAlerts(sql);
+  assert.equal(second.some((row) => row.teamId === teamId), false);
 });

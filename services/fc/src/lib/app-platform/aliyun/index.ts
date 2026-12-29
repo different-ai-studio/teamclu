@@ -18,12 +18,12 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import * as $fc from "@alicloud/fc20230330";
-import { getAppsS3Client, resolveAppsOss, type AppsOssProfile } from "./oss.js";
+import { assertReleaseBucket, assertStagingKey, resolveOssArchive, sealOssArchive, getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
+import { aliyunInventory, verifyRemoval, deleteChildren } from "./inventory.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
-import { makeAppStorageOps } from "./storage.js";
-import { getFcClient, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
+import { makeAppStorageOps, withContentMd5 } from "./storage.js";
+import { getFcClient, getFunctionForVerification, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
   AppPlatform,
@@ -31,6 +31,7 @@ import type {
   ComputeDriver,
   LogsDriver,
   ObjectStoreDriver,
+  ReleaseArchiveDriver,
 } from "../provider.js";
 
 function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
@@ -38,7 +39,11 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
 }
 
 function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
+  const resourceGroupId = env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined;
+  let archiveClient: ReturnType<typeof getAppsS3Client> | undefined;
   return {
+    deleteChildren: (r, step, signal, beforeDelete) => deleteChildren(getFcClient(profile), r, step, signal, beforeDelete, resourceGroupId),
+    verifyRemoval: (resources, step, target) => verifyRemoval(getFcClient(profile), resources, step, target, resourceGroupId),
     configured: () => !!resolveFcEndpoint(undefined, env),
     joinsPrivateNetwork: () => !!readAppsFcVpcConfig(env),
     ops: (options = {}) => {
@@ -46,8 +51,10 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
       return makeFcOps(getFcClient(inRegion(profile, region)), {
         ...options,
         bucket: profile.bucket,
+        readArchiveChecksum: (key, signal, bucket = profile.bucket, physical) =>
+          readOssArchiveChecksum(archiveClient ??= getAppsS3Client(profile), bucket, key, signal, physical),
         role: env.ROLE_ARN,
-        resourceGroupId: env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined,
+        resourceGroupId,
         region,
         // Read when a function is created or updated, the only calls that send
         // it: a half-set APPS_FC_VPC_* then fails the deploy that needs it,
@@ -65,11 +72,32 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
         },
       });
     },
-    getFunction: async (functionName, region) => {
+    getFunction: async (functionName, region, signal) => {
       const client = getFcClient(inRegion(profile, region));
-      return (await client.getFunction(functionName, new $fc.GetFunctionRequest({}))).body;
+      return (await getFunctionForVerification(client, functionName, signal)).body;
     },
     runtimes: aliyunRuntimeDiscovery(region => getFcClient(inRegion(profile, region))),
+  };
+}
+
+export function aliyunReleaseArchives(profile: AppsOssProfile, client: () => S3Client): ReleaseArchiveDriver {
+  return {
+    bucket: profile.bucket,
+    region: profile.region,
+    async prepare(account, key) {
+      const storage = client();
+      assertStagingKey(key);
+      await assertReleaseBucket(storage, profile, account);
+      return getSignedUrl(storage as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
+        expiresIn: 900,
+      });
+    },
+    resolve(input) {
+      return resolveOssArchive(client(), profile, input);
+    },
+    seal({ account, key, appId, attemptId, expectedDigest, beforeWrite }) {
+      return sealOssArchive(client(), profile, account, key, appId, attemptId, expectedDigest, beforeWrite);
+    },
   };
 }
 
@@ -77,10 +105,23 @@ function aliyunObjectStore(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Obj
   let s3: S3Client | undefined;
   const client = () => (s3 ??= getAppsS3Client(profile));
   return {
-    presignPut: (key, expiresInSeconds) =>
-      getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
+    releaseArchives: aliyunReleaseArchives(profile, client),
+    async presignPut(key, expiresInSeconds) {
+      if (key.startsWith("app-releases/")) throw Error("Protected release prefix");
+      return getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
         expiresIn: expiresInSeconds,
-      }),
+      });
+    },
+    async deleteArchives(keys) {
+      if (keys.some(key => key.startsWith("app-releases/"))) throw Error("Protected release prefix");
+      const result = await client().send(withContentMd5(new DeleteObjectsCommand({
+        Bucket: profile.bucket,
+        Delete: { Objects: keys.map(Key => ({ Key })), Quiet: true },
+      })));
+      if (result.Errors?.some(error => error.Code !== "NoSuchKey")) {
+        throw new Error("App archive deletion was incomplete");
+      }
+    },
     get client() {
       return client();
     },
@@ -124,6 +165,7 @@ export function resolveAliyunAppPlatform(env: NodeJS.ProcessEnv = process.env): 
   let objectStore: ObjectStoreDriver | undefined;
   let logs: LogsDriver | undefined;
   const platform: AppPlatform = {
+    inventory: pin => aliyunInventory(profile, pin),
     region: profile.region,
     bucket: profile.bucket,
     get compute() {

@@ -978,7 +978,15 @@ export async function daemonAppOps(
     ok?: boolean
     data?: Record<string, unknown>
     error?: { code?: string; message?: string }
-  }>('/v1/app-ops', { method: 'POST', body: JSON.stringify(body) })
+  }>('/v1/app-ops', {
+    method: 'POST',
+    // Old daemons ignore extra JSON fields. A new action fails at dispatch
+    // instead of performing a legacy write against the default environment.
+    body: JSON.stringify({ ...body, action: `b2_${body.action}` }),
+  }, false)
+  if ((!result.ok && result.status === 404) || (result.ok && result.data.error?.code === 'unknown_action')) {
+    return { ok: false, code: 'daemon_too_old', message: 'Upgrade and restart amuxd for application environments.' }
+  }
   if (!result.ok) return { ok: false, code: 'daemon_unreachable', message: result.error }
   if (result.data.ok) return { ok: true, data: result.data.data ?? {} }
   return {
@@ -1242,6 +1250,46 @@ export async function releaseDocuments(teamId: string, paths: string[]): Promise
     body: JSON.stringify({ teamId, paths }),
   })
   return out.released ?? []
+}
+
+/** One 资料库 full-text hit. Paths are sync keys such as `documents/hr/a.md`. */
+export interface DocumentsSearchHit {
+  path: string
+  name: string
+  folder: string
+  snippet: string
+  matchKind: 'filename' | 'path' | 'content' | string
+  materialized: boolean
+  score: number
+}
+
+export interface DocumentsSearchResponse {
+  results: DocumentsSearchHit[]
+  indexed: number
+  /** Some files are still being read and match by name only. */
+  indexing?: boolean
+  query: string
+}
+
+/**
+ * Search 资料库 filenames and extracted file text on this device.
+ *
+ * The daemon reconciles its index first. Lazy files that are listed but not
+ * downloaded match on filename only and come back with `materialized: false`.
+ */
+export async function searchDocuments(
+  teamId: string,
+  query: string,
+  limit = 30,
+): Promise<DocumentsSearchResponse> {
+  const params = new URLSearchParams({
+    teamId,
+    q: query,
+    limit: String(limit),
+  })
+  return daemonFetchData<DocumentsSearchResponse>(
+    `/v1/team/documents/search?${params.toString()}`,
+  )
 }
 
 /** Re-fetch the daemon actor's team MCP/env cache immediately. */

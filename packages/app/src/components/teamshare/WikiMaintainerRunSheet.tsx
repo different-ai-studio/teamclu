@@ -5,6 +5,7 @@ import { AlertTriangle, Check, ChevronRight, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ModalShell } from '@/components/teamshare/skill-detail/ModalShell'
 import { groupModelsByProvider } from '@/lib/agent/selectable-models'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import type { TranslateWithFallback } from '@/lib/translate-fn'
 import {
   toggleWikiSourceSelection,
@@ -22,6 +23,11 @@ export interface WikiCompilerModel {
   id: string
   name: string
   providerName?: string
+}
+
+export interface WikiQualityWarning {
+  kind: 'stale' | 'index_too_large' | 'duplicate_summary' | 'shared_heading' | 'other' | string
+  detail: string
 }
 
 export interface WikiPrepareSummary {
@@ -44,6 +50,8 @@ export interface WikiPrepareSummary {
   currency: string
   canPublish: boolean
   blockers: string[]
+  /** Lint findings that do not stop a publish. */
+  warnings?: WikiQualityWarning[]
   needsVisionAcceptance?: boolean
   largeSources?: WikiLargeSource[]
   needsLargeSourceDecision?: boolean
@@ -628,14 +636,14 @@ export function WikiMaintainerRunSheet({
                   <optgroup key={group.label} label={group.label}>
                     {group.models.map((model) => (
                       <option key={model.id} value={model.id}>
-                        {model.name || model.id}
+                        {model.name || formatModelIdForDisplay(model.id)}
                       </option>
                     ))}
                   </optgroup>
                 ) : (
                   group.models.map((model) => (
                     <option key={model.id} value={model.id}>
-                      {model.name || model.id}
+                      {model.name || formatModelIdForDisplay(model.id)}
                     </option>
                   ))
                 ),
@@ -837,6 +845,9 @@ export function WikiMaintainerRunSheet({
           </div>
           {summary.blockers.length > 0 && (
             <BlockerList blockers={summary.blockers} />
+          )}
+          {(summary.warnings?.length ?? 0) > 0 && (
+            <QualityWarningList warnings={summary.warnings ?? []} />
           )}
           {summary.canPublish && summary.failed > 0 && (
             <p className="text-[12px] leading-relaxed text-muted-foreground">
@@ -1101,6 +1112,72 @@ function LargeSourceChoices({
 
 function SummaryItem({ text }: { text: string }) {
   return <div className="rounded-[8px] border border-border-soft bg-panel px-3 py-2">{text}</div>
+}
+
+const MAX_WARNINGS_SHOWN = 8
+const MAX_STALE_NAMES = 5
+
+/** One row for all old pages: a row each would push the other findings out. */
+function groupStaleWarnings(warnings: WikiQualityWarning[]): WikiQualityWarning[] {
+  const stale = warnings.filter((warning) => warning.kind === 'stale')
+  if (stale.length < 2) return warnings
+  const names = stale.slice(0, MAX_STALE_NAMES).map((warning) => warning.detail).join(' · ')
+  const rest = stale.length - MAX_STALE_NAMES
+  return [
+    ...warnings.filter((warning) => warning.kind !== 'stale'),
+    { kind: 'stale', detail: rest > 0 ? `${names} +${rest}` : names },
+  ]
+}
+
+function QualityWarningList({ warnings }: { warnings: WikiQualityWarning[] }) {
+  const { t } = useTranslation()
+  const label = (warning: WikiQualityWarning): string => {
+    switch (warning.kind) {
+      case 'stale':
+        return t('teamShare.wikiWarnStale', 'Not updated for a long time: {{detail}}', {
+          detail: warning.detail,
+        })
+      case 'index_too_large':
+        return t(
+          'teamShare.wikiWarnIndex',
+          'The Wiki index is too long. Agents may miss pages near its end.',
+        )
+      case 'duplicate_summary':
+        return t('teamShare.wikiWarnSummary', 'Same summary: {{detail}}', {
+          detail: warning.detail,
+        })
+      case 'shared_heading':
+        return t('teamShare.wikiWarnHeading', 'Same section on several pages: {{detail}}', {
+          detail: warning.detail,
+        })
+      default:
+        return warning.detail
+    }
+  }
+  const rows = groupStaleWarnings(warnings)
+  const hidden = rows.length - MAX_WARNINGS_SHOWN
+  return (
+    <div
+      className="space-y-1 rounded-[8px] border border-border-soft bg-panel px-3 py-2 text-[12px] leading-relaxed text-muted-foreground"
+      data-testid="wiki-quality-warnings"
+    >
+      <div className="font-medium text-foreground">
+        {t('teamShare.wikiWarnTitle', 'Worth checking. This does not block publishing.')}
+      </div>
+      <ul className="space-y-0.5">
+        {rows.slice(0, MAX_WARNINGS_SHOWN).map((warning, index) => (
+          <li key={`${warning.kind}-${index}`} className="break-words">
+            {label(warning)}
+          </li>
+        ))}
+      </ul>
+      {hidden > 0 && (
+        <div className="text-faint">
+          {t('teamShare.wikiWarnMore', '{{count}} more', { count: hidden })}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function BlockerList({ blockers }: { blockers: string[] }) {

@@ -15,6 +15,7 @@ const TeamShareListColumn = lazyNamed(() => import('./TeamShareListColumn'), 'Te
 const AppsColumn = lazyNamed(() => import('./AppsColumn'), 'AppsColumn')
 const ActorsView = lazyNamed(() => import('@/components/panel/ActorsView'), 'ActorsView')
 const IdeasView = lazyNamed(() => import('@/components/panel/IdeasView'), 'IdeasView')
+const ApprovalsColumn = lazyNamed(() => import('./ApprovalsColumn'), 'ApprovalsColumn')
 
 export function SidebarSecondColumn({
   showNewSessionActions,
@@ -51,6 +52,7 @@ function resolveLazyColumn({
 }) {
   if (!embedMode && filter.kind === 'shortcuts') return <ShortcutsListColumn />
   if (!embedMode && filter.kind === 'ideas') return <IdeasView />
+  if (!embedMode && filter.kind === 'approvals') return <ApprovalsColumn />
   // A filter left over from a build that had the surface on must not render
   // the column once it is off.
   if (filter.kind === 'apps' && appsEnabled) return <AppsColumn />

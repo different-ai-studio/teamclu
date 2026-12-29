@@ -1,7 +1,9 @@
-import { isWecomPlaceholderEmail } from "./apps-auth-session.js";
+import { CRON_ENTRY_HEADER } from "./app-environments/cron-entry.js";
+import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
+import { APP_COOKIE, isWecomPlaceholderEmail } from "./apps-auth-session.js";
 import { readFunctionNamingMode, type FunctionNamingMode } from "./apps-function-identity.js";
 import { privateFcTriggerUrl, classifyOriginEndpoint, signOriginToken, ORIGIN_VERSION_HEADER, type OriginAuthConfig, type OriginTarget } from "./apps-origin-auth.js";
-import { appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./apps-public-host.js";
+import { appOrigins, appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./apps-public-host.js";
 
 /**
  * Serving active code domains and legacy slug/id aliases under APPS_PUBLIC_DOMAIN.
@@ -21,7 +23,7 @@ import { appCodeStorageCandidates, appPublicUrl, parseAppPublicHost } from "./ap
  * and Caddy itself), so there is no bearer token to scope RLS with. It reads
  * the control-plane database directly, like the cron and push paths do.
  */
-export interface VanityApp {
+export interface VanityApp extends EntryBinding {
   id: string;
   slug: string;
   appCode?: string | null;
@@ -102,8 +104,9 @@ export function selectByIdPrefix(rows: VanityApp[], idPrefix: string): VanityApp
 const LOOKUP_COLUMNS =
   "id, slug, app_code, function_naming_mode, uses_app_code_domain, fc_endpoint, fc_function_name, fc_status, infra_profile, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
 
-function mapVanityRow(r: any): VanityApp {
+function mapVanityRow(r: any, binding: EntryBinding): VanityApp {
   return {
+    ...binding,
     id: r.id,
     slug: r.slug,
     appCode: r.app_code ?? null,
@@ -123,52 +126,55 @@ function mapVanityRow(r: any): VanityApp {
   };
 }
 
-export function makeSupabaseVanityLookup(getClient: () => any): LookupVanityApp {
+export function makeSupabaseVanityLookup(getClient: () => any, env = process.env): LookupVanityApp {
   return async (host: string) => {
     const name = host.split(":")[0].trim().toLowerCase();
-    const parsed = parseAppPublicHost(host);
+    const parsed = parseAppPublicHost(host, env);
+    const db = getClient();
+    const serve = async (row: any, requestedId?: string) => {
+      const resolved = await servingEntry(db, row, requestedId);
+      if (!resolved) return null;
+      const app = mapVanityRow(resolved.row, resolved.binding);
+      if (app.sessionVersion !== undefined && !appOrigins(app, env).some(url => new URL(url).hostname === name)) return null;
+      return app;
+    };
+    const read = async (filter: (q: any) => any) => {
+      const { data, error } = await readEntryRows(db, LOOKUP_COLUMNS, filter);
+      if (error) throw new Error(`${parsed ? "vanity app" : "custom domain"} lookup failed: ${error.message}`);
+      return data ?? [];
+    };
+    if (parsed?.environmentCode) {
+      const { data, error } = await db.from("app_environments").select("id, app_id")
+        .eq("code", parsed.environmentCode).maybeSingle();
+      if (error) throw new Error("environment host lookup failed");
+      if (!data) return null;
+      const rows = await read(q => q.eq("id", data.app_id).limit(2));
+      if (rows.length !== 1) return null;
+      const app = await serve(rows[0], data.id);
+      return app?.functionNamingMode === "environment_code" && app.id === data.app_id && app.environmentId === data.id && app.environmentCode === parsed.environmentCode ? app : null;
+    }
     if (parsed?.appCode) {
-      const { data, error } = await getClient()
-        .from("apps")
-        .select(LOOKUP_COLUMNS)
-        .in("app_code", appCodeStorageCandidates(parsed.appCode))
-        .eq("uses_app_code_domain", true)
-        .limit(2);
-      if (error) throw new Error(`vanity app lookup failed: ${error.message}`);
-      return data?.length === 1 ? mapVanityRow(data[0]) : null;
+      const rows = await read(q => q.in("app_code", appCodeStorageCandidates(parsed.appCode))
+        .eq("uses_app_code_domain", true).limit(2));
+      return rows.length === 1 && rows[0].function_naming_mode !== "environment_code" ? serve(rows[0]) : null;
     }
     if (parsed) {
-      const { data, error } = await getClient()
-        .from("apps")
-        .select(LOOKUP_COLUMNS)
-        .eq("slug", parsed.slug)
-        .limit(50);
-      if (error) throw new Error(`vanity app lookup failed: ${error.message}`);
-      return selectByIdPrefix((data ?? []).map(mapVanityRow), parsed.idPrefix);
+      let rows = await read(q => q.eq("slug", parsed.slug).limit(50));
+      // If the slug page may be truncated, narrow by a typed UUID range, never LIKE.
+      if (rows.length >= 50) {
+        rows = await read(q => q.eq("slug", parsed.slug)
+          .gte("id", parsed.idPrefix + "-0000-0000-0000-000000000000")
+          .lte("id", parsed.idPrefix + "-ffff-ffff-ffff-ffffffffffff").limit(2));
+      }
+      const hits = rows.filter((r: any) => r.id.startsWith(parsed.idPrefix));
+      return hits.length === 1 && hits[0].function_naming_mode !== "environment_code" ? serve(hits[0]) : null;
     }
-
-    // A domain the app's owner bound. `custom_domain` is stored lowercase and
-    // in its ASCII form, which is exactly what a Host header carries, so this
-    // is an equality match rather than anything pattern-shaped.
-    //
-    // `custom_domain_verified_at is not null` is not an optimisation: an
-    // unverified domain must resolve to nothing, or the certificate gate would
-    // mint a certificate for a name whose ownership was never proven.
-    const { data, error } = await getClient()
-      .from("apps")
-      .select(LOOKUP_COLUMNS)
-      .eq("custom_domain", name)
-      .not("custom_domain_verified_at", "is", null)
-      .limit(2);
-    if (error) throw new Error(`custom domain lookup failed: ${error.message}`);
-    const rows = (data ?? []).map(mapVanityRow);
-    // The unique index makes two rows impossible; serving either would be a
-    // coin flip between owners, so serve neither if it ever happens.
-    return rows.length === 1 ? rows[0] : null;
+    const rows = await read(q => q.eq("custom_domain", name).not("custom_domain_verified_at", "is", null).limit(2));
+    return rows.length === 1 ? serve(rows[0]) : null;
   };
 }
 
-// A hostname's app, remembered briefly.
+// Remember only misses. Positive rows include live policy and DB closures.
 //
 // The cache exists because custom domains removed the cheap way to say "this
 // is not an app host". Vanity names could be rejected by parsing alone, but an
@@ -176,14 +182,13 @@ export function makeSupabaseVanityLookup(getClient: () => any): LookupVanityApp 
 // otherwise put one query in front of EVERY Cloud API request, since those
 // arrive on a hostname that parses as nothing.
 //
-// Misses are cached too, and are the common case (the API's own hostname). The
+// Misses are the common case (the API's own hostname). The
 // TTL is short because a newly verified domain must start working promptly;
 // `invalidateVanityHost` makes that immediate on the instance that verified it,
 // and the TTL covers the others on a multi-instance deployment.
-const HIT_TTL_MS = 30_000;
 const MISS_TTL_MS = 10_000;
 const CACHE_MAX = 2_000;
-const hostCache = new Map<string, { app: VanityApp | null; expiresAt: number }>();
+const hostCache = new Map<string, number>();
 
 const cacheKey = (host: string) => host.split(":")[0].trim().toLowerCase();
 
@@ -222,19 +227,24 @@ export function makeVanityLookup(deps: {
   return async (host: string) => {
     const key = cacheKey(host);
     if (!key) return null;
+    // Creation can commit on a different worker. Never cache an e- host miss.
+    if (parseAppPublicHost(key)?.environmentCode) return lookup(host);
     const now = Date.now();
-    const hit = hostCache.get(key);
-    if (hit && hit.expiresAt > now && !hit.app) return null;
+    if ((hostCache.get(key) ?? 0) > now) return null;
     // Positive answers contain authorization and lifecycle state. Never serve
     // a cached live row after another worker starts an uninstall.
 
     const app = await lookup(host);
+    if (app) {
+      hostCache.delete(key);
+      return app;
+    }
     if (hostCache.size >= CACHE_MAX) {
-      for (const [k, v] of hostCache) if (v.expiresAt <= now) hostCache.delete(k);
+      for (const [k, expires] of hostCache) if (expires <= now) hostCache.delete(k);
       if (hostCache.size >= CACHE_MAX) hostCache.clear();
     }
-    hostCache.set(key, { app, expiresAt: now + (app ? HIT_TTL_MS : MISS_TTL_MS) });
-    return app;
+    hostCache.set(key, now + MISS_TTL_MS);
+    return null;
   };
 }
 
@@ -405,6 +415,24 @@ export function httpsRedirect(request: Request, host: string): Response | null {
   });
 }
 
+const internalHeaders = ["x-teamclu-origin-token", "x-teamclu-readiness-nonce", "x-teamclu-caller-app"];
+
+function isInternalPath(path: string) {
+  try {
+    for (let i=0; i<3 && /%[0-9a-f]{2}/i.test(path); i++) path=decodeURIComponent(path);
+    if (/%[0-9a-f]{2}/i.test(path)) return true;
+    const canonical = new URL("https://internal.invalid" + path.replace(/[\\/]+/g, "/"));
+    return /^\/internal\/api\/v1(?:\/|$)/i.test(canonical.pathname);
+  } catch { return true; }
+}
+
+async function internalNamespaceReserved(appId: string) {
+  const { makeKongControllerRpc } = await import("./supabase-repo/app-api-kong-controller.js");
+  const result = await makeKongControllerRpc()("app_api_internal_namespace_reserved", {p_app_id:appId});
+  if (typeof result !== "boolean") throw Error("Internal scope unavailable");
+  return result;
+}
+
 /**
  * Proxy one request to the app's FC trigger, streaming both ways.
  *
@@ -418,6 +446,8 @@ export async function proxyToApp(
   fetchImpl: typeof fetch = fetch,
   identity: ProxyIdentity | null = null,
   origin?: { target: OriginTarget; config: OriginAuthConfig; verifiedPrivateRegion?: string },
+  appId = origin?.target.appId,
+  reserved = internalNamespaceReserved,
 ): Promise<Response> {
   let protectedOrigin = false;
   let upstream: URL;
@@ -433,11 +463,22 @@ export async function proxyToApp(
     return new Response("app origin is unavailable", { status: 503 });
   }
   const incoming = new URL(request.url);
+  // Check only reserved paths or headers. Retain the boundary across mode
+  // changes, including suspended providers and fallback to static inventory.
+  const internalPath = isInternalPath(incoming.pathname);
+  let registryApp = false;
+  if (appId && (internalPath || internalHeaders.some(name => request.headers.has(name)))) {
+    try { registryApp = await reserved(appId); }
+    catch { return new Response(null, {status:503}); }
+    if (registryApp && internalPath) return new Response(null, {status:404});
+  }
   upstream.pathname = incoming.pathname;
   upstream.search = incoming.search;
 
   const headers = strip(request.headers);
   headers.delete("host");
+  headers.delete(CRON_ENTRY_HEADER);
+  if (registryApp) for (const name of internalHeaders) headers.delete(name);
   headers.delete("x-teamclu-origin-authorization");
   // Reserve this for FC's fixed signed-version mapping, including legacy apps.
   headers.delete(ORIGIN_VERSION_HEADER);
@@ -446,6 +487,16 @@ export async function proxyToApp(
   // is null and nothing is written back. Skipping the delete in that branch
   // would let anyone hand an app a forged X-Teamclu-User-Id simply by setting
   // the header themselves.
+  // The host cookie belongs to the gateway. Forward only application cookies.
+  const cookies = headers.get("cookie");
+  if (cookies) {
+    const forwarded = cookies.split(";").filter(c => c.split("=")[0].trim() !== APP_COOKIE).join(";").trim();
+    if (forwarded) headers.set("cookie", forwarded);
+    else headers.delete("cookie");
+  }
+  headers.delete("x-teamclu-app-environment-id");
+  headers.delete("x-teamclu-environment-id");
+  headers.delete("x-teamclu-app-id");
   headers.delete("x-teamclu-user-id");
   headers.delete("x-teamclu-user-email");
   headers.delete("x-teamclu-org-id");

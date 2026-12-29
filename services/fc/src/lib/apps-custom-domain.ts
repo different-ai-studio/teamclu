@@ -172,7 +172,7 @@ export function normalizeCustomDomain(raw: unknown, env: NodeJS.ProcessEnv = pro
  * would otherwise have to remember across requests.
  */
 export function customDomainRecords(
-  app: { id: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean; functionNamingMode?: FunctionNamingMode },
+  app: { id: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean; environmentCode?: string | null; functionNamingMode?: FunctionNamingMode },
   domain: string,
   token: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -189,7 +189,7 @@ export function customDomainRecords(
   } else {
     // No apps domain configured — the FC route host is the only stable name
     // this deployment can offer to point at.
-    const route = appManagedOriginHost({ appId: app.id, slug: app.slug, appCode: app.appCode, functionNamingMode: app.functionNamingMode }, env);
+    const route = appManagedOriginHost({ appId: app.id, slug: app.slug, appCode: app.appCode, environmentCode: app.environmentCode, functionNamingMode: app.functionNamingMode }, env);
     if (route) records.unshift({ type: "CNAME", name: domain, value: route });
   }
   return records;

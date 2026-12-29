@@ -1,3 +1,11 @@
+import { registerEnvironmentApiGrants } from "./app-api-environment-grants.js";
+import { purgeHostedRepository } from "../forge/inventory.js";
+import { registerApiDiagnostics } from "./app-api-diagnostics.js";
+import { registerApiConfirmations } from "./app-api-confirmations.js";
+import { registerApiRequests } from "./app-api-requests.js";
+import { registerApiCatalog } from "./app-api-catalog.js";
+import { registerAppApiStageOne } from "./app-api-stage-one.js";
+import { readStageOneManagementConfig, type StageOneManagementConfig } from "../app-api/stage-one.js";
 import type { AppCopyTick } from "../app-copy/runtime.js";
 import { registerDiagnostics } from "./diagnostics.js";
 import { registerAuth } from "./auth.js";
@@ -30,16 +38,24 @@ import { registerTeamSkills } from "./team-skills.js";
 import { registerMarketplace } from "./marketplace.js";
 import { registerTeamMcp } from "./team-mcp.js";
 import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
+import { registerApprovals } from "./approvals.js";
 import { registerTeamEnvSecrets } from "./team-env-secrets.js";
 import { registerWecomBotLeases } from "./wecom-bot-leases.js";
 import { registerKnowledgeAcl } from "./knowledge-acl.js";
 import { registerDocumentLibraries } from "./document-libraries.js";
 import { registerTeamDocuments } from "./team-documents.js";
+import { registerDocumentTrash } from "./document-trash.js";
 import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
-export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick) {
+export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
+  registerEnvironmentApiGrants(router);
+  registerApiCatalog(router, stageOneManagement);
+  registerApiDiagnostics(router, stageOneManagement);
+  registerApiConfirmations(router, stageOneManagement);
+  registerApiRequests(router, stageOneManagement);
+  registerAppApiStageOne(router, stageOneManagement);
   registerAuth(router);
   // Owns /v1/auth/sso/* and /v1/teams/:teamId/sso/*; the team-scoped half must
   // precede workspaces' broader team match, like every team module below.
@@ -48,7 +64,7 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerAccount(router);
   registerTeams(router);
   registerSessions(router);
-  registerApps(router, appTickDeps({ forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable, appCopyTick }));
+  registerApps(router, appTickDeps({ purgeHostedRepository, forgeHeartbeat: forgeHeartbeatFromEnv(), appCopyAvailable, appCopyTick }));
   registerAppGitRoutes(router);
   registerGit(router);
   registerMessages(router);
@@ -77,6 +93,8 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerTeamMcp(router);
   // Owns /v1/teams/:teamId/capability-packs* and must precede workspaces.
   registerTeamCapabilityPacks(router);
+  // Owns /v1/teams/:teamId/approval-* and must precede workspaces.
+  registerApprovals(router);
   registerTeamEnvSecrets(router);
   // Same ordering reason: these own /v1/teams/:teamId/wecom/bot-leases* and
   // must precede workspaces' broader team match.
@@ -89,6 +107,7 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerDocumentLibraries(router);
   // Owns /v1/teams/:teamId/documents* and must precede workspaces' broader match.
   registerTeamDocuments(router);
+  registerDocumentTrash(router);
   // Owns /v1/teams/:teamId/wiki-maintainer* and must precede workspaces'
   // broader team route.
   registerWikiMaintainer(router);

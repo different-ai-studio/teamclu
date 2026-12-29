@@ -42,7 +42,7 @@ impl MqttClient {
     }
 
     pub fn connect(cfg: ClientConfig) -> Result<Self> {
-        let opts = build_mqtt_options(&cfg, false);
+        let opts = build_mqtt_options(&cfg);
         let (client, event_loop) = AsyncClient::new(opts, 64);
         Ok(Self {
             client,
@@ -62,11 +62,14 @@ pub struct MqttProbeResult {
     pub broker_url: String,
 }
 
-fn build_mqtt_options(cfg: &ClientConfig, clean_session: bool) -> MqttOptions {
+fn build_mqtt_options(cfg: &ClientConfig) -> MqttOptions {
     let broker = MqttClient::resolve_broker(cfg);
     let mut opts = MqttOptions::new(&cfg.client_id, broker.connection_address(), broker.port);
     opts.set_credentials(&cfg.username, &cfg.password);
-    opts.set_clean_session(clean_session);
+    // Each wiring gets a random client ID. A persistent session would queue
+    // live traffic for retired IDs that will never reconnect (#2695).
+    // ConnAck recovery replays the current bus subscriptions, including state.
+    opts.set_clean_session(true);
     opts.set_keep_alive(Duration::from_secs(30));
     opts.set_max_packet_size(4 * 1024 * 1024, 4 * 1024 * 1024);
 
@@ -201,16 +204,17 @@ impl SubscriptionRecovery {
     }
 
     fn connection_lost(&mut self, event_loop_pending: &mut VecDeque<Request>) {
-        // The recovery SUBSCRIBE itself is not retained by rumqttc's clean-up
-        // path. Keep the deferred application requests and retry a fresh
-        // recovery SUBSCRIBE after the next successful CONNACK.
-        let Some(pending) = self.pending.take() else {
-            return;
-        };
-        if let Some(index) = event_loop_pending.iter().position(|request| {
-            matches!(request, Request::Subscribe(subscribe) if subscribe.filters == pending.filters)
-        }) {
-            event_loop_pending.remove(index);
+        self.pending = None;
+        // rumqttc clears pending on a fresh CONNACK. Preserve accepted QoS 1
+        // publishes until restore succeeds, with new packet IDs. Rebuild
+        // subscriptions from the bus, never from obsolete SUB/UNSUB packets.
+        for request in event_loop_pending.drain(..) {
+            if let Request::Publish(mut publish) = request {
+                if publish.qos == QoS::AtLeastOnce {
+                    publish.pkid = 0;
+                    self.deferred.push_back(Request::Publish(publish));
+                }
+            }
         }
     }
 }
@@ -228,7 +232,7 @@ pub async fn probe_broker(cfg: ClientConfig, timeout: Duration) -> MqttProbeResu
     let started = Instant::now();
     let deadline = started + timeout;
 
-    let opts = build_mqtt_options(&cfg, true);
+    let opts = build_mqtt_options(&cfg);
     let (client, mut event_loop) = AsyncClient::new(opts, 8);
 
     loop {
@@ -654,7 +658,7 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_connection_registers_no_last_will() {
+    fn desktop_uses_a_clean_session_without_a_last_will() {
         // A will here published retained JSON onto the actor-presence topic
         // under a random per-connection client id; see build_mqtt_options.
         let cfg = ClientConfig {
@@ -667,11 +671,9 @@ mod tests {
             team_id: "team-1".into(),
             use_tls: true,
         };
-        for clean_session in [false, true] {
-            assert!(build_mqtt_options(&cfg, clean_session)
-                .last_will()
-                .is_none());
-        }
+        let options = build_mqtt_options(&cfg);
+        assert!(options.clean_session());
+        assert!(options.last_will().is_none());
     }
 
     #[test]
@@ -753,6 +755,36 @@ mod tests {
             }
         );
         assert_eq!(event_loop_pending, VecDeque::from([first, second]));
+    }
+
+    #[test]
+    fn clean_reconnect_restores_only_current_topics_before_retrying_publishes() {
+        let mut recovery = SubscriptionRecovery::default();
+        let mut publish = rumqttc::Publish::new("rpc/request", QoS::AtLeastOnce, vec![1]);
+        publish.pkid = 7;
+        let mut queue = VecDeque::from([
+            Request::Subscribe(Subscribe::new("old/live", QoS::AtLeastOnce)),
+            Request::Publish(publish.clone()),
+        ]);
+        recovery.connection_lost(&mut queue);
+        assert!(queue.is_empty());
+        recovery.connection_lost(&mut queue);
+        recovery.prepare(&mut queue, vec!["current/live".into()], false);
+        assert_eq!(
+            queue.pop_front(),
+            Some(Request::Subscribe(Subscribe::new(
+                "current/live",
+                QoS::AtLeastOnce
+            )))
+        );
+        assert!(queue.is_empty());
+        recovery.observe_outgoing(&Outgoing::Subscribe(1), &queue);
+        recovery.finish(
+            &mut queue,
+            &SubAck::new(1, vec![SubscribeReasonCode::Success(QoS::AtLeastOnce)]),
+        );
+        publish.pkid = 0;
+        assert_eq!(queue, VecDeque::from([Request::Publish(publish)]));
     }
 
     #[test]

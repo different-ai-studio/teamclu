@@ -109,10 +109,14 @@ describe("connected agent reads", () => {
 
   it("a write through the module is seen by the next read", async () => {
     const get = vi.fn(async () => connected);
-    const actors = createActorsModule(client({ get, post: vi.fn(async () => ({})) }));
+    const actors = createActorsModule(client({ get, put: vi.fn(async () => ({})) }));
 
     await actors.listConnectedAgents("t1");
-    await actors.upsertAgentAccess({ agentId: "ag1", memberId: "m1", permissionLevel: "prompt" });
+    await actors.setAgentAccessPolicy("ag1", {
+      mode: "restricted",
+      members: [{ actorId: "m1", level: "prompt" }],
+      roles: [],
+    });
     await actors.listConnectedAgents("t1");
 
     expect(get).toHaveBeenCalledTimes(2);

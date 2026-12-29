@@ -1,3 +1,4 @@
+import type { StageOneManagementConfig } from "./lib/app-api/stage-one.js";
 import type { AppCopyTick } from "./lib/app-copy/runtime.js";
 import type { WecomAppFlow } from "./lib/sso/wecom-app-flow.js";
 import { wecomDomainVerifyBody } from "./lib/sso/domain-verify.js";
@@ -25,9 +26,14 @@ import {
 } from "./lib/apps-action-gateway.js";
 import { makeTraefikDynamicEndpoint, type ListTraefikCustomDomains } from "./lib/apps-traefik-provider.js";
 import { renderJoinLinkPage } from "./lib/join-link-page.js";
+import { renderLoginHandoffPage } from "./lib/login-handoff-page.js";
+import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "./lib/routes/config.js";
+import { requestOrigin } from "./lib/team-llm-defaults.js";
 import { renderDeviceLoginPage } from "./lib/device-login-page.js";
 
 export type AppDeps = {
+  /** Trusted deployment override for tests; undefined reads process.env, null disables. */
+  stageOneManagement?: StageOneManagementConfig | null;
   /** App-copy discovery and enqueue require a configured background worker. */
   appCopyAvailable?: () => boolean;
   appCopyTick?: AppCopyTick;
@@ -252,7 +258,8 @@ export function createApp(deps: AppDeps): Hono {
       });
       if (gate.response) return gate.response;
 
-      const originTarget = { appId: target.id, slug: target.slug, appCode: target.appCode, functionNamingMode: target.functionNamingMode };
+      const originTarget = { appId: target.id,
+        ...(target.environmentId && target.environmentId !== target.initialEnvironmentId && {originEnvironmentId:target.environmentId}), slug: target.slug, appCode: target.appCode, environmentCode: target.environmentCode, functionNamingMode: target.functionNamingMode };
       let origin: { target: typeof originTarget; config: OriginAuthConfig; verifiedPrivateRegion?: string } | undefined;
       try {
         // The account the app lives in decides its route domain and region;
@@ -272,7 +279,8 @@ export function createApp(deps: AppDeps): Hono {
       } catch {
         return c.text("app origin is unavailable", 503);
       }
-      const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin);
+      if (target.multi && !origin) return c.text("app origin is unavailable", 503);
+      const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin, target.id);
       logReservedPrefixForward(target.id, path, res.status);
       // Sliding renewal rides along on whatever the app answered.
       if (gate.setCookie) res.headers.append("Set-Cookie", gate.setCookie);
@@ -306,7 +314,7 @@ export function createApp(deps: AppDeps): Hono {
 
   // /v1 business routes — registered through the adapter so routes/*.ts are unchanged.
   const v1Router = createHonoRouterAdapter(app, deps);
-  registerAllRoutes(v1Router as any, deps.appCopyAvailable, deps.appCopyTick);
+  registerAllRoutes(v1Router as any, deps.appCopyAvailable, deps.appCopyTick, deps.stageOneManagement);
 
   // Public join page — registered before the non-v1 limiter so a WeChat group
   // that shares one address cannot 429 the HTML itself. /join/ is also skipped
@@ -332,6 +340,65 @@ export function createApp(deps: AppDeps): Hono {
           404,
           { "Cache-Control": "no-store" },
         );
+      }
+      throw err;
+    }
+  });
+
+  // Public partner login handoff landing page — read-only, never consumes code.
+  // Attempts to open `teamclu://login?code=...` and offers a copy-paste fallback.
+  app.get("/login/:code", async (c) => {
+    const code = c.req.param("code");
+    const downloadUrl = process.env.DESKTOP_DOWNLOAD_URL?.trim() || DEFAULT_DESKTOP_DOWNLOAD_URL;
+    const repo = deps.createAuthRepository() as {
+      ssoService?: () => {
+        previewHandoff: (args: { code: string; requestOrigin?: string | null }) => Promise<{
+          orgName: string;
+          displayName: string;
+          deeplink: string;
+          willProvisionOrg: boolean;
+        }>;
+      } | null;
+    };
+    const ssoSvc = repo.ssoService?.();
+    if (!ssoSvc) {
+      return c.html(renderLoginHandoffPage({ status: "invalid", downloadUrl }), 404, {
+        "Cache-Control": "no-store",
+      });
+    }
+    try {
+      const preview = await ssoSvc.previewHandoff({
+        code,
+        requestOrigin: requestOrigin((name) => c.req.header(name)),
+      });
+      return c.html(
+        renderLoginHandoffPage({
+          status: "active",
+          orgName: preview.orgName,
+          displayName: preview.displayName,
+          deeplink: preview.deeplink,
+          willProvisionOrg: preview.willProvisionOrg,
+          downloadUrl,
+        }),
+        200,
+        { "Cache-Control": "no-store" },
+      );
+    } catch (err) {
+      const apiErr = err as { statusCode?: number; code?: string };
+      if (apiErr.statusCode === 410 && apiErr.code === "handoff_used") {
+        return c.html(renderLoginHandoffPage({ status: "used", downloadUrl }), 410, {
+          "Cache-Control": "no-store",
+        });
+      }
+      if (apiErr.statusCode === 410 && apiErr.code === "handoff_expired") {
+        return c.html(renderLoginHandoffPage({ status: "expired", downloadUrl }), 410, {
+          "Cache-Control": "no-store",
+        });
+      }
+      if (apiErr.statusCode === 404 || apiErr.statusCode === 400 || apiErr.statusCode === 501) {
+        return c.html(renderLoginHandoffPage({ status: "invalid", downloadUrl }), 404, {
+          "Cache-Control": "no-store",
+        });
       }
       throw err;
     }

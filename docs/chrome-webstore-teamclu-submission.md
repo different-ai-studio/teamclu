@@ -105,7 +105,7 @@ Test account — email + password, no email code and no 2FA needed:
 Steps:
 1. Click the TeamClu toolbar icon. The side panel opens on the sign-in screen.
 2. Select the "Password" tab (not "Email"), enter the credentials above and click "Sign in".
-3. You are in the team "chrome-review" with its agent "Chrome Review Daemon", which runs on our server 24/7. Click "New Chat" and send "Hello" — the agent replies within about 10-30 seconds. The model selector at the bottom of the chat box should show one of the team models "标准", "高级" or "旗舰" (Standard / Advanced / Flagship); if it shows anything else, open it and choose "标准".
+3. You are in the team "chrome-review" with its agent "Chrome Review Daemon", which runs on our server 24/7. Click "New Chat" and send "Hello" — the agent replies within about 10-30 seconds. The model selector at the bottom of the chat box should show one of the team models "办公", "创作" or "代码" (Mini / Pro / Max); if it shows anything else, open it and choose "办公".
 4. Link button: open Settings (gear icon) → General → "Page quick-open button", add "wikipedia.org" and click "Allow" in Chrome's site-access prompt (only that site is requested). Open https://en.wikipedia.org/wiki/Collaborative_software, hover any link in the article and click the small TeamClu button next to it. The side panel opens a new chat for that link with the link in the chat box; add e.g. "Summarize this link" and press Send — the agent replies.
 5. No site access is granted at install, and nothing from a page is sent before you click the link button and press Send. Settings → General → Privacy lets you switch error reports on/off (off by default).
 

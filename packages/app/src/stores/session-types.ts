@@ -1,5 +1,6 @@
 // ── Concrete shapes for the state the session store still hosts ──
 
+import type { KnowledgeSource } from "@/lib/knowledge/knowledge-sources";
 import type { AgentReplyAttachment } from "@/lib/attachments/agent-reply-attachments";
 
 /** One choice offered by the agent's `question` tool. */
@@ -165,6 +166,22 @@ export interface MessagePart {
  * message's `metadata.app_action`; the sender is null, so the card names the
  * app and the visitor instead of an actor.
  */
+/** An approval request posted into the original session. */
+export interface SkillApprovalView {
+  id: string;
+  actionCode: string;
+  actionName: string;
+  status: string;
+  params: Record<string, string | number>;
+  paramLabels?: Record<string, string>;
+  beforeValues: Record<string, unknown>;
+  reason: string;
+  decidedByActorId?: string;
+  decisionNote?: string;
+  /** How execution ended: `reason` is a code, `httpStatus` the business system's answer. */
+  result?: Record<string, unknown>;
+}
+
 export interface AppActionView {
   id: string;
   appId: string;
@@ -193,6 +210,8 @@ export interface Message {
   content: string;
   /** Set when this message is a visitor's action on an app page. */
   appAction?: AppActionView;
+  /** Set when this message is a skill approval card. */
+  skillApproval?: SkillApprovalView;
   /** Actor mentions rendered as UI-only chips before user-authored content.
    * Routing still uses the v2 envelope/metadata; these labels are not part of
    * the prompt delivered to an agent. */
@@ -265,6 +284,8 @@ export interface Message {
   };
   /** Turn-final agent_reply files (metadata.attachments + attachment_urls). */
   replyAttachments?: AgentReplyAttachment[];
+  /** Team-library pages the answer was built from (metadata.knowledge.sources). */
+  knowledgeSources?: KnowledgeSource[];
   /** Human message files from metadata.attachments + attachment_urls (iOS / Expo
    *  write no content token). The bubble shows the ones no content token covers. */
   userAttachments?: AgentReplyAttachment[];

@@ -176,7 +176,7 @@ export function NarrowChatHeader() {
                       setMoreOpen(false)
                       void proposeSessionToKnowledge(activeSessionId)
                         .then(() => {
-                          toast.success(t('knowledgeReview.opened', '已打开审稿页，确认后才会写入知识库'))
+                          toast.success(t('knowledgeReview.openedSession', '已打开审稿页，确认后才会存进资料库'))
                         })
                         .catch((err) => {
                           toast.error(err instanceof Error ? err.message : String(err))
@@ -184,7 +184,7 @@ export function NarrowChatHeader() {
                     }}
                   >
                     <BookmarkPlus className="mr-2 h-4 w-4" />
-                    {t('knowledgeReview.headerAction', '整理到知识库')}
+                    {t('knowledgeReview.sessionAction', '整理会话结论')}
                   </DropdownMenuItem>
                 ) : null}
                 {activeSessionId ? (

@@ -1,6 +1,6 @@
 import postgres from "postgres";
 import { ApiError } from "../http-utils.js";
-import { appSchemaName, orgDatabaseName, workbenchReaderRole } from "./pg-name.js";
+import { checkPgAdmin, checkedPgNames } from "./pg-name.js";
 import { workbenchRolePredicate, workbenchTablePredicate } from "./app-sql-reader-catalog.js";
 import { withDatabaseName } from "./app-postgres.js";
 import type { AppDataTarget } from "./app-data-db.js";
@@ -147,7 +147,7 @@ async function verifyReader(tx: postgres.TransactionSql, database: string, schem
         select 1 from pg_namespace n
         where n.nspname <> 'information_schema' and left(n.nspname, 3) <> 'pg_'
           and (has_schema_privilege(n.oid, 'CREATE') or
-            (n.nspname <> ${schema} and left(n.nspname, 4) = 'app_' and has_schema_privilege(n.oid, 'USAGE')))
+            (n.nspname <> ${schema} and left(n.nspname, 4) in ('app_', 'env_') and has_schema_privilege(n.oid, 'USAGE')))
       )
       and not exists (
         select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -274,9 +274,8 @@ export async function executeWorkbenchSql(
 ): Promise<AppDataSqlResult> {
   const start = performance.now();
   const elapsedMs = () => Math.round(performance.now() - start);
-  const database = orgDatabaseName(target.orgId);
-  const schema = appSchemaName(target.slug, target.appId);
-  const role = workbenchReaderRole(target.appId);
+  const { database, schema, reader: role } = checkedPgNames(target);
+  checkPgAdmin(target, adminUrl);
   const select = await compileWorkbenchSelect(input.sql, schema);
   checkAborted(signal);
   const timeout = input.mode === "estimate" ? 2000 : 5000;

@@ -16,6 +16,17 @@ public struct AuthHTTP: Sendable {
         self.send = send
     }
 
+    public func withBaseURL(_ newBaseURL: URL) -> AuthHTTP {
+        AuthHTTP(baseURL: newBaseURL, send: send)
+    }
+
+    public func get<T: Decodable & Sendable>(
+        _ path: String, bearer: String? = nil, as type: T.Type = T.self
+    ) async throws -> T {
+        let data = try await perform("GET", path: path, body: nil, bearer: bearer)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
     public func post<Body: Encodable & Sendable, T: Decodable & Sendable>(
         _ path: String, body: Body, bearer: String? = nil, as type: T.Type = T.self
     ) async throws -> T {

@@ -1,14 +1,13 @@
-name: Release TeamClu Beta / Copilot361 (OSS)
+name: Release TeamClu Beta (OSS)
 
-# OSS release channel for two independent products:
+# OSS release channel for the first-party TeamClu daily Beta, built from this
+# repository and published under `/beta/` for the existing TeamClaw URL to
+# remain valid. The same run also creates the GitHub Release `v<version>`
+# (installers and latest.json) so the releases page matches this beta.
 #
-# - `teamclu`: the first-party daily Beta, built from this repository and
-#   published under `/beta/` for the existing TeamClaw URL to remain valid.
-#   The same run also creates the GitHub Release `v<version>` (installers and
-#   latest.json) so the releases page matches this beta.
-# - `copilot361`: an independent OEM build, resolved from the private branding
-#   repository (see vars.BRANDING_REPO). OSS only; it does not get a TeamClu
-#   GitHub Release.
+# Copilot361 is intentionally absent. That OEM brand is delivered to the
+# customer and released from their own system. Brand/build files stay usable
+# for that handoff; see docs/release/copilot361-customer-handoff.md.
 #
 # Betly is intentionally absent: its former TeamClaw channel is now TeamClu
 # Beta, with TeamClu identity and release page copy.
@@ -24,8 +23,9 @@ name: Release TeamClu Beta / Copilot361 (OSS)
 # Release. tauri-action itself stays untagged; release.yml remains the
 # official build for tags that are not the nightly bump commit.
 #
-# Adding a brand = adding a directory in the branding repo + one `options:` entry
-# below. No other change to this file.
+# The brand-setup action still resolves OEM brands from the private branding
+# repo so a customer fork can reuse this workflow. This repository's dispatch
+# options publish TeamClu only.
 
 on:
   workflow_dispatch:
@@ -36,7 +36,6 @@ on:
         type: choice
         options:
           - teamclu
-          - copilot361
         default: teamclu
       tag:
         description: "Version tag to publish (e.g. v0.2.8-beta.1)"
@@ -123,8 +122,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # Stable GHA cache namespace across brands and nightly version bumps.
       # Measured hit rate was ~13% when the key effectively thrashed; pin by
-      # rustc target only so teamclu/copilot361 share deps and beta.N→N+1
-      # still hits. Objects are target-specific, so the target MUST be in the key.
+      # rustc target only so nightly beta.N→N+1 still hits. Objects are
+      # target-specific, so the target MUST be in the key.
       SCCACHE_GHA_VERSION: release-oss-1.97.1-${{ matrix.target }}
       # Collect each binary's DWARF into a .dSYM next to it, for the Sentry
       # symbol upload after the bundle. The shipped binary is unchanged:
@@ -1363,9 +1362,8 @@ jobs:
           URL="${CDN_BASE%/}/$OSS_PREFIX/rollout.json"
           bash scripts/ci/oss-release-cdn.sh refresh "$URL" "$URL"
 
-  # TeamClu only. Copilot361 publishes to its own OSS prefix and must not
-  # create a release on this repository. Runs beside publish-manifest: both
-  # wait for the desktop installers, neither waits for the linux amuxd build.
+  # TeamClu only. Runs beside publish-manifest: both wait for the desktop
+  # installers, neither waits for the linux amuxd build.
   publish-github-release:
     needs: [build-macos, build-windows]
     if: always() && inputs.brand == 'teamclu' && inputs.publish_mode != 'rollout' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success'

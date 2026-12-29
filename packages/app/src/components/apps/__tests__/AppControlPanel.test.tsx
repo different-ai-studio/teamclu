@@ -6,6 +6,7 @@ import { AppControlPanel, describeCodeVersion } from '../AppControlPanel'
 import type { AppRow } from '@/lib/backend/types'
 
 const backendMocks = vi.hoisted(() => ({
+  listAppEnvironments: vi.fn(), getAppMainSession: vi.fn().mockResolvedValue(null),
   listAppAccess: vi.fn(),
   listAppDataTables: vi.fn(),
   listAppFiles: vi.fn(),
@@ -49,6 +50,7 @@ vi.mock('@/lib/utils', () => ({
 }))
 
 vi.mock('@/stores/apps-store', () => ({
+  appsCacheKey: () => "account",
   useAppsStore: (sel: (s: typeof storeMocks) => unknown) => sel(storeMocks),
   // Real behaviour, not a stub: the code-version line branches on it, and a
   // stub returning true would hide the imported-app case entirely.
@@ -77,7 +79,7 @@ const toastMocks = vi.hoisted(() => ({
 vi.mock('sonner', () => ({ toast: toastMocks }))
 
 const baseApp: AppRow = {
-  id: 'app-1',
+  id: 'app-1', environmentMode: 'legacy',
   teamId: 'team-1',
   name: 'Demo App',
   slug: 'demo-app',
@@ -555,4 +557,23 @@ it('shows the copy menu for an invited admin when the app list has no permission
   render(<AppControlPanel app={app} />)
   expect(await screen.findByRole('button', { name: 'apps.copy.actions' })).toBeVisible()
   expect(backendMocks.getApp).toHaveBeenCalledWith(app.id)
+})
+
+it('binds panel queries to the visible detail and ignores a late previous result', async () => {
+  const app = { ...baseApp, environmentMode: 'multi' as const }
+  backendMocks.listAppEnvironments.mockResolvedValue({
+    items: ['test', 'prod'].map(id => ({ appEnvironmentId: id, lifecycle: 'active', name: id })),
+    defaultEnvironmentId: 'test',
+  })
+  backendMocks.getApp.mockImplementation(async (_, target) => ({ ...app, ...target }))
+  let resolve!: (value: unknown) => void
+  backendMocks.listAppEnv.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    .mockResolvedValue({ items: [] })
+  render(<AppControlPanel app={app} />)
+  const picker = await screen.findByRole('combobox')
+  await waitFor(() => expect(backendMocks.listAppEnv).toHaveBeenLastCalledWith({ appId: app.id, appEnvironmentId: 'test' }))
+  await userEvent.selectOptions(picker, 'prod')
+  await waitFor(() => expect(backendMocks.listAppDataTables).toHaveBeenLastCalledWith({ appId: app.id, appEnvironmentId: 'prod' }))
+  await act(async () => resolve({ items: [{ key: 'STALE' }] }))
+  expect(screen.getByText('0 个变量')).toBeTruthy()
 })

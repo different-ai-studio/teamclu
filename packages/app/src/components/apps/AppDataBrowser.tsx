@@ -1,3 +1,5 @@
+import { usePanelActive } from './use-panel-target'
+import { panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Database, Loader2, Pencil, Plus, RotateCcw, Terminal, Trash2 } from 'lucide-react'
@@ -41,6 +43,7 @@ type DataView = 'data' | 'structure' | 'indexes' | 'sql'
  */
 export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBrowserProps) {
   const { t } = useTranslation()
+  const active = usePanelActive()
   const [selected, setSelected] = React.useState<string | null>(
     () => tables.find((table) => table.name === initialTable)?.name ?? tables[0]?.name ?? null,
   )
@@ -74,7 +77,7 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
     setEdit(null)
     setInsertDraft(null)
     try {
-      const first = await getBackend().apps.readAppDataRows(app.id, selected)
+      const first = await getBackend().apps.readAppDataRows(panelTarget(app), selected)
       setPage(first)
       setRows(first.rows)
     } catch (e) {
@@ -84,7 +87,7 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
     } finally {
       setLoading(false)
     }
-  }, [app.id, selected])
+  }, [app, selected])
 
   React.useEffect(() => {
     void loadFirstPage()
@@ -94,13 +97,13 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
     if (!selected || !page?.nextCursor) return
     setLoadingMore(true)
     try {
-      const next = await getBackend().apps.readAppDataRows(app.id, selected, {
+      const next = await getBackend().apps.readAppDataRows(panelTarget(app), selected, {
         after: page.nextCursor,
       })
       setPage(next)
       setRows((prev) => [...prev, ...next.rows])
     } catch (e) {
-      toast.error(t('apps.data.loadFailed', '读取数据失败'), {
+      if (active.current) toast.error(t('apps.data.loadFailed', '读取数据失败'), {
         description: e instanceof Error ? e.message : String(e),
       })
     } finally {
@@ -133,14 +136,14 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
     }
     setSaving(true)
     try {
-      const stored = await getBackend().apps.updateAppDataRow(app.id, selected, edit.rowKey, patch)
+      const stored = await getBackend().apps.updateAppDataRow(panelTarget(app), selected, edit.rowKey, patch)
       setRows((prev) =>
         prev.map((r) => (appDataRowKey(page.primaryKey, r) === edit.rowKey ? stored : r)),
       )
       setEdit(null)
-      toast.success(t('apps.data.rowSaved', '已保存'))
+      if (active.current) toast.success(t('apps.data.rowSaved', '已保存'))
     } catch (e) {
-      toast.error(t('apps.data.saveFailed', '保存失败'), {
+      if (active.current) toast.error(t('apps.data.saveFailed', '保存失败'), {
         description: e instanceof Error ? e.message : String(e),
       })
     } finally {
@@ -152,12 +155,12 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
     if (!pendingDelete || !selected || !page) return
     setDeleting(true)
     try {
-      await getBackend().apps.deleteAppDataRow(app.id, selected, pendingDelete)
+      await getBackend().apps.deleteAppDataRow(panelTarget(app), selected, pendingDelete)
       setRows((prev) => prev.filter((r) => appDataRowKey(page.primaryKey, r) !== pendingDelete))
       setPendingDelete(null)
-      toast.success(t('apps.data.rowDeleted', '已删除'))
+      if (active.current) toast.success(t('apps.data.rowDeleted', '已删除'))
     } catch (e) {
-      toast.error(t('apps.data.deleteFailed', '删除失败'), {
+      if (active.current) toast.error(t('apps.data.deleteFailed', '删除失败'), {
         description: e instanceof Error ? e.message : String(e),
       })
     } finally {
@@ -188,12 +191,12 @@ export function AppDataBrowser({ app, tables, canEdit, initialTable }: AppDataBr
     }
     setInserting(true)
     try {
-      const stored = await getBackend().apps.insertAppDataRow(app.id, selected, values)
+      const stored = await getBackend().apps.insertAppDataRow(panelTarget(app), selected, values)
       setRows((prev) => [stored, ...prev])
       setInsertDraft(null)
-      toast.success(t('apps.data.rowInserted', '已新增'))
+      if (active.current) toast.success(t('apps.data.rowInserted', '已新增'))
     } catch (e) {
-      toast.error(t('apps.data.insertFailed', '新增失败'), {
+      if (active.current) toast.error(t('apps.data.insertFailed', '新增失败'), {
         description: e instanceof Error ? e.message : String(e),
       })
     } finally {

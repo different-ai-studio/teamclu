@@ -153,3 +153,20 @@ fn default_group_policy() -> String {
 fn default_true() -> bool {
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_defaults_to_websocket_and_open_groups() {
+        let config: SeaTalkConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.enabled);
+        assert_eq!(config.mode, "websocket");
+        assert_eq!(config.webhook_port, 8080);
+        assert_eq!(config.dm_policy, "open");
+        assert_eq!(config.group_policy, "open");
+        assert!(config.group_thread_session);
+        assert!(config.dm_thread_session);
+    }
+}

@@ -83,3 +83,12 @@ export async function getBalance(sql: Sql, teamId: string): Promise<number> {
     select balance_credits from amux.team_credit_balance where team_id = ${teamId}::uuid`;
   return rows[0] ? Number(rows[0].balance_credits) : 0;
 }
+
+export async function getLowBalanceThreshold(sql: Sql, teamId: string, fallback: number): Promise<number> {
+  const rows = await sql<{ low_balance_credits: string | null }[]>`
+    select low_balance_credits::text as low_balance_credits
+      from amux.team_credit_settings where team_id = ${teamId}::uuid`;
+  if (rows[0]?.low_balance_credits == null) return fallback;
+  const n = Number(rows[0].low_balance_credits);
+  return Number.isFinite(n) ? n : fallback;
+}

@@ -1,3 +1,5 @@
+import { CRON_ENTRY_HEADER, prepareCronEntry } from "./app-environments/cron-entry.js";
+import { entryBinding, readEntryRows } from "./app-environments/entry.js";
 import { computeNextRun } from "./app-cron-schedule.js";
 import { appCurrentPublicUrl } from "./apps-public-host.js";
 import { CRON_SIGNED_HEADER_NAMES, loadAppCronSigningKey, newCronNonce, signedCronHeaders } from "./app-cron-signing.js";
@@ -9,7 +11,8 @@ import { CRON_SIGNED_HEADER_NAMES, loadAppCronSigningKey, newCronNonce, signedCr
  * self-host and Belayo Dokploy. A request-serving container can restart at any
  * time, so the scheduler stays outside the request process.
  *
- * Nothing here is transactional. It does not need to be: the only state that
+ * Multi-environment jobs use the transactional claim below. For legacy jobs,
+ * nothing here is transactional. It does not need to be: the only state that
  * must not be applied twice is the claim, and that is a compare-and-set on
  * `next_run_at` (see the migration). Everything after the claim is a request
  * and a log row, and both are safe to lose.
@@ -59,6 +62,8 @@ export interface AppCronTickResult {
 }
 
 export interface JobRow {
+  environment_id?: string | null;
+  claimId?: string;
   id: string;
   app_id: string;
   name: string;
@@ -73,7 +78,7 @@ export interface JobRow {
 }
 
 export const JOB_COLUMNS =
-  "id, app_id, name, schedule_expr, timezone, method, path, headers, body, timeout_ms, next_run_at";
+  "id, app_id, environment_id, name, schedule_expr, timezone, method, path, headers, body, timeout_ms, next_run_at";
 
 export interface AppCronDeps {
   /** Service-role Supabase client. Injected so tests need no database. */
@@ -94,6 +99,7 @@ export interface AppCronDeps {
  * would let a job address a different app on the same gateway.
  */
 const FORBIDDEN_HEADERS = new Set([
+  CRON_ENTRY_HEADER,
   "host",
   "connection",
   "content-length",
@@ -147,14 +153,11 @@ export async function runDueAppCronJobs(deps: AppCronDeps): Promise<AppCronTickR
   const now = deps.now ?? new Date();
   const limit = Math.min(deps.limit ?? MAX_JOBS_PER_TICK, MAX_JOBS_PER_TICK);
 
-  const { data, error } = await db
-    .from("app_cron_jobs")
-    .select(JOB_COLUMNS)
-    .eq("enabled", true)
-    .not("next_run_at", "is", null)
-    .lte("next_run_at", now.toISOString())
-    .order("next_run_at", { ascending: true })
-    .limit(limit);
+  // Apply eligibility before the batch limit so frozen environments
+  // cannot starve later jobs. claimJob rechecks ownership and due time.
+  const { data, error } = await db.rpc("due_environment_cron", {
+    p_now: now.toISOString(), p_limit: limit,
+  });
   if (error) throw error;
 
   const jobs: JobRow[] = data ?? [];
@@ -171,7 +174,7 @@ export async function runDueAppCronJobs(deps: AppCronDeps): Promise<AppCronTickR
       if (!job) return;
       const claimed = await claimJob(db, job, now);
       if (!claimed) continue; // Another tick took it. Not an error, not a run.
-      outcomes.push(await executeJob(db, job, { env, doFetch, deadline }));
+      outcomes.push(await executeJob(db, job, { env, doFetch, deadline }, claimed === true ? undefined : claimed));
     }
   };
   await Promise.all(
@@ -182,10 +185,25 @@ export async function runDueAppCronJobs(deps: AppCronDeps): Promise<AppCronTickR
 }
 
 /**
- * Move the job's `next_run_at` forward, and only proceed if this process is the
- * one that moved it. The `eq("next_run_at", …)` is the whole concurrency story.
+ * The RPC owns the scheduled cursor and returns the canonical job. A manual
+ * run supplies an authenticated admin and never advances the cursor.
  */
-async function claimJob(db: any, job: JobRow, now: Date): Promise<boolean> {
+type CronClaim = { claimId: string; job: JobRow; entry: any };
+
+async function claimEnvironment(db: any, job: JobRow, due: string | null, next: Date | null, userId?: string): Promise<CronClaim | boolean> {
+  if (!job.environment_id) return true;
+  const { data, error } = await db.rpc("claim_environment_cron", {
+    p_app: job.app_id, p_environment: job.environment_id, p_job: job.id, p_due: due, p_next: next?.toISOString() ?? null, p_user: userId ?? null,
+  });
+  if (error || !data) return false;
+  if (data.legacy === true) return true;
+  if (!data.claimId || data.job?.id !== job.id || data.job.app_id !== job.app_id ||
+      data.job.environment_id !== job.environment_id || !data.entry?.multi ||
+      data.entry.id !== job.app_id || data.entry.app_environment_id !== job.environment_id) return false;
+  return data;
+}
+
+async function claimJob(db: any, job: JobRow, now: Date): Promise<boolean | CronClaim> {
   let next: Date | null = null;
   let scheduleError: string | null = null;
   try {
@@ -198,6 +216,8 @@ async function claimJob(db: any, job: JobRow, now: Date): Promise<boolean> {
     scheduleError = e instanceof Error ? e.message : String(e);
   }
 
+  const claim = await claimEnvironment(db, job, job.next_run_at, next);
+  if (claim !== true) return scheduleError ? false : claim;
   const { data, error } = await db
     .from("app_cron_jobs")
     .update({
@@ -206,8 +226,12 @@ async function claimJob(db: any, job: JobRow, now: Date): Promise<boolean> {
       updated_at: now.toISOString(),
     })
     .eq("id", job.id)
+    .eq("app_id", job.app_id)
+    .eq("enabled", true)
     .eq("next_run_at", job.next_run_at)
     .select("id");
+  // Cutover or deletion owns the app. No cursor advanced, no dispatch.
+  if (error?.code === "55P03" || (error?.code === "55000" && error.message === "lifecycle_conflict")) return false;
   if (error) throw error;
   if (!data || data.length === 0) return false;
 
@@ -235,35 +259,55 @@ async function claimJob(db: any, job: JobRow, now: Date): Promise<boolean> {
 export async function executeAppCronJob(
   db: any,
   job: JobRow,
-  ctx: { env?: NodeJS.ProcessEnv; doFetch?: typeof fetch },
+  ctx: { env?: NodeJS.ProcessEnv; doFetch?: typeof fetch; userId?: string },
 ): Promise<AppCronTickOutcome> {
+  const claim = await claimEnvironment(db, job, null, null, ctx.userId);
+  if (!claim) return { jobId: job.id, status: "failed", responseStatus: null, error: "无法确认定时任务的环境绑定。" };
   return executeJob(db, job, {
     env: ctx.env ?? process.env,
     doFetch: ctx.doFetch ?? fetch,
     // A manual run is one request in its own invocation — there is no tick to
     // share, so the job's own timeout is the whole budget.
     deadline: Date.now() + job.timeout_ms,
-  });
+  }, claim === true ? undefined : claim);
 }
 
 async function executeJob(
   db: any,
   job: JobRow,
   ctx: { env: NodeJS.ProcessEnv; doFetch: typeof fetch; deadline: number },
+  claim?: CronClaim,
 ): Promise<AppCronTickOutcome> {
+  if (claim) job = { ...claim.job, claimId: claim.claimId };
   const startedAt = new Date();
 
-  const { data: app, error } = await db
-    .from("apps")
-    .select("id, slug, fc_status, app_code, uses_app_code_domain")
-    .eq("id", job.app_id)
-    .maybeSingle();
-  if (error) throw error;
-
-  if (app && ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status)) {
-    return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null, error: "应用已下线，未执行定时任务。" });
+  // The due time has already advanced. A failed binding read belongs to
+  // this run, and must not abort the tick or expose database diagnostics.
+  let base: string | null;
+  let entryEnvironmentId: string | null;
+  let app;
+  try {
+    const result = claim ? { data: claim.entry, error: null } : await readEntryRows(db, "id, slug, fc_status, app_code, function_naming_mode, uses_app_code_domain",
+      q => q.eq("id", job.app_id).maybeSingle());
+    if (result.error) throw result.error;
+    app = result.data;
+    if (app && ["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status)) {
+      return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null, error: "应用已下线，未执行定时任务。" });
+    }
+    if (app?.multi_environment_enabled_at && !claim) throw new Error("Missing claim");
+    const binding = claim ? {environmentId: job.environment_id, environmentCode: app.code} : app ? entryBinding(app) : {};
+    if (job.environment_id && job.environment_id !== binding.environmentId) throw new Error("Wrong job binding");
+    entryEnvironmentId = binding.environmentId ?? null;
+    base = app ? appCurrentPublicUrl({
+      ...binding, functionNamingMode: app.function_naming_mode, id: app.id, slug: app.slug,
+      appCode: app.app_code, usesAppCodeDomain: app.uses_app_code_domain,
+    }, ctx.env) : null;
+  } catch {
+    return finish(db, job, {
+      startedAt, finishedAt: new Date(), status: "failed", responseStatus: null,
+      error: "无法确认应用环境，未执行定时任务。",
+    });
   }
-  const base = app ? appCurrentPublicUrl({ id: app.id, slug: app.slug, appCode: app.app_code, usesAppCodeDomain: app.uses_app_code_domain }, ctx.env) : null;
   if (!base) {
     return finish(db, job, {
       startedAt,
@@ -282,23 +326,36 @@ async function executeJob(
   // a configuration mistake rather than something to fail on.
   const body = method === "GET" || method === "HEAD" ? undefined : (job.body ?? undefined);
   const headers = sanitizeCronHeaders(job.headers);
-  const signingKey = await loadAppCronSigningKey(db, job.app_id, ctx.env);
-  if (signingKey) {
-    // The job's own headers cannot pose as the platform's: drop any of the
-    // signed names before adding the real ones.
-    for (const name of CRON_SIGNED_HEADER_NAMES) delete headers[name];
-    // Signed over the path as the app will see it — after URL parsing has
-    // percent-encoded anything that needed it — not as the job row spells it.
-    const sent = new URL(url);
-    Object.assign(headers, signedCronHeaders({
-      key: signingKey,
-      jobId: job.id,
-      timestamp: Math.floor(Date.now() / 1000),
-      nonce: newCronNonce(),
-      method,
-      path: sent.pathname + sent.search,
-      body,
-    }));
+  let signingKey: string | null;
+  try {
+    signingKey = await loadAppCronSigningKey(db, job.app_id, ctx.env, entryEnvironmentId, !!claim);
+    if (claim && !signingKey) throw new Error("Missing signing key");
+    if (signingKey) {
+      // Sign the URL-encoded path and query before binding the dispatch to it.
+      for (const name of CRON_SIGNED_HEADER_NAMES) delete headers[name];
+      const sent = new URL(url);
+      Object.assign(headers, signedCronHeaders({
+        key: signingKey, jobId: job.id, timestamp: Math.floor(Date.now() / 1000),
+        nonce: newCronNonce(), method, path: sent.pathname + sent.search, body,
+      }));
+      if (claim) {
+        // Never override a site's explicitly configured login policy.
+        const scoped = claim.entry.initial_environment_id && claim.entry.initial_environment_id !== job.environment_id
+          && claim.entry.auth_mode === "none";
+        if (scoped) {
+          // Consume at the gateway, where the serving binding is checked again.
+          await prepareCronEntry(claim.claimId, job.app_id, job.environment_id!, sent, method, headers, body);
+        } else {
+          const { data, error } = await db.rpc("consume_environment_cron", {
+            p_claim: claim.claimId, p_app: job.app_id, p_environment: job.environment_id, p_job: job.id,
+          });
+          if (error || data !== true) throw new Error("Invalid claim");
+        }
+      }
+    }
+  } catch {
+    return finish(db, job, { startedAt, finishedAt: new Date(), status: "failed", responseStatus: null,
+      error: "无法验证定时任务签名密钥，未发送请求。" });
   }
   const controller = new AbortController();
   // Bounded by whatever is LEFT of the tick, not just by the job's own setting.
@@ -426,6 +483,7 @@ async function finish(db: any, job: JobRow, record: RunRecord): Promise<AppCronT
 async function recordRun(db: any, job: JobRow, record: RunRecord): Promise<void> {
   const { error } = await db.from("app_cron_runs").insert({
     job_id: job.id,
+    ...(job.environment_id && {environment_id: job.environment_id, claim_id: job.claimId}),
     app_id: job.app_id,
     started_at: record.startedAt.toISOString(),
     finished_at: record.finishedAt.toISOString(),

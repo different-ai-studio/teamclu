@@ -325,3 +325,17 @@ test("runAppMigrations on a real server: app privileges only, live password kept
     await admin.end();
   }
 });
+
+test("the first migration uses the durable application login before the migrator starts", async () => {
+  let matched = false;
+  await assert.rejects(runAppMigrations("postgres://unused", {
+    appId: "app", orgId: "org", slug: "demo", databasePassword: "synthetic",
+    migrations: [m("0001_init.sql", "select 1")],
+  }, {
+    provision: async (_, p) => {
+      matched = p.password === "synthetic" && p.verifyLogin === true && p.preserveExistingPassword === true;
+      throw new Error("stop before opening the migrator connection");
+    },
+  }), /stop before/);
+  assert.ok(matched);
+});

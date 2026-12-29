@@ -5,10 +5,12 @@ const { dryRun } = require("./dry-run");
 const { loadConfig } = require("./config");
 const { extensionOf } = require("./extract-text");
 const { parsePages } = require("./extract-pdf");
+const { officeVisionPages } = require("./extract-office");
 const { imageLooksReadable } = require("./vision");
 const { documentsFilePath } = require("./win-path");
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
+const OFFICE_VISION_EXTS = new Set(["docx", "pptx"]);
 
 function sourceAbs(documentsRoot, documentsPath) {
   return documentsFilePath(documentsRoot, documentsPath);
@@ -40,6 +42,21 @@ async function estimateVision(opts) {
       }
       visionPages += 1;
       sources.push({ path: item.path, pages: 1, reason: "image" });
+      continue;
+    }
+    if (OFFICE_VISION_EXTS.has(ext)) {
+      const office = officeVisionPages(item.path, fs.readFileSync(abs));
+      if (office.unreadable) {
+        unreadable.push({ path: item.path, reason: "unreadable" });
+        continue;
+      }
+      if (office.pages === 0) continue;
+      if (office.pages > maxVisionPages) {
+        overLimit.push({ path: item.path, pages: office.pages, limit: maxVisionPages });
+        continue;
+      }
+      visionPages += office.pages;
+      sources.push({ path: item.path, pages: office.pages, reason: "image-only-or-short" });
       continue;
     }
     if (ext !== "pdf") continue;

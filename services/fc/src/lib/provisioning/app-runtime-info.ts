@@ -3,7 +3,7 @@ import { appManagedOriginHost, resolveAppFunctionName } from "../apps-function-i
 import { appFunctionTargetFromRow } from "../supabase-repo/shared.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, originJwks, readAppsOriginAuthConfig, type OriginAuthConfig, type OriginSecuritySummary, type OriginTarget } from "../apps-origin-auth.js";
 import { ApiError } from "../http-utils.js";
-import { resolveAppPlatform } from "../app-platform/index.js";
+import { resolveAppPlatform, type FunctionDeployEvidence } from "../app-platform/index.js";
 import { appsRegion } from "../app-platform/region.js";
 import { infraEnv, type InfraProfile } from "../app-platform/infra.js";
 
@@ -24,6 +24,12 @@ export function projectFunction(raw: any) {
       .filter((arn: unknown): arn is string => typeof arn === "string") : [],
     status: body?.status ?? null,
   };
+}
+
+export async function appFunctionExists(functionName: string, region: string, profile?: InfraProfile) {
+  const { platform } = resolveAppPlatform(profile);
+  if (!platform) throw Object.assign(new Error("FC credentials unavailable"), { code: "provider_unavailable" });
+  return platform.compute.ops({ region }).functionExists(functionName);
 }
 
 export async function readAppFunction(functionName: string, region: string, profile?: InfraProfile) {
@@ -89,11 +95,59 @@ export function validateAppOrigin(target: OriginTarget, readConfig: InfraProfile
     if (publicDomain && config.routeDomain === publicDomain) throw new Error("route domain");
     const host = appManagedOriginHost(target, { APPS_FC_ROUTE_DOMAIN: config.routeDomain });
     if (!host) throw new Error("origin hostname");
-    originJwks(config, target.appId);
+    originJwks(config, target.appId, target.originEnvironmentId);
     return { config, host };
   } catch {
     // Parser/provider messages and their causes can contain supplied secrets.
     throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: originAuth");
+  }
+}
+
+/** A deployment attestation must never reuse the proxy's positive trigger cache.
+ * Keep the raw provider response (including other runtime secrets) inside this check. */
+export async function verifyPrivateDeployment(
+  endpoint: string,
+  target: OriginTarget & { fcFunctionName: string },
+  config: OriginAuthConfig,
+  region: string,
+  profile: InfraProfile,
+  receipt: FunctionDeployEvidence,
+  expectedEnv: Record<string, string>,
+  signal: AbortSignal,
+  envCheck: "subset" | "exact-internal-api" = "subset",
+  expectedTriggerId?: string,
+): Promise<void> {
+  const name = resolveAppFunctionName(target);
+  const { platform } = resolveAppPlatform(profile);
+  if (!platform || platform.region !== region) throw Error("FC credentials unavailable");
+  const ops = platform.compute.ops({ region, originAuth: config });
+  const security = await ops.readPrivateOriginSecurity(name, target, endpoint, signal);
+  if (security.status !== "protected" || !security.internetUrlDisabled || !security.httpsOnly || security.driftFields.length) {
+    throw Error("Private trigger verification failed");
+  }
+  signal.throwIfAborted();
+  if (expectedTriggerId !== undefined && await ops.readHttpTriggerId?.(name, signal) !== expectedTriggerId) {
+    throw Error("Private trigger identity mismatch");
+  }
+  signal.throwIfAborted();
+  const live: any = await platform.compute.getFunction(name, region, signal);
+  const env = live?.environmentVariables;
+  const { functionId, deployMarker, artifactKind, artifactIdentity } = receipt;
+  const archive = artifactKind === "fc-zip-checksum";
+  const artifactMatches = archive
+    ? !live?.customContainerConfig && /^[0-9]{1,20}$/.test(artifactIdentity) && live?.codeChecksum === artifactIdentity
+    : artifactKind === "image-sha256" && /^[a-f0-9]{64}$/.test(artifactIdentity) &&
+      live?.customContainerConfig?.resolvedImageUri?.toLowerCase().endsWith("@sha256:" + artifactIdentity);
+  // A verified ZIP receipt can have nullable status fields. The function ID,
+  // deploy marker and archive checksum must still match that exact write.
+  if (!artifactMatches || live?.functionName !== name || !functionId || live.functionId !== functionId ||
+      (live.state !== "Active" && !(archive && live.state == null)) ||
+      (live.lastUpdateStatus !== "Successful" && !(archive && live.lastUpdateStatus == null)) ||
+      !/^[0-9a-f]{32}$/.test(deployMarker) || env?.TEAMCLU_DEPLOY_MARKER !== deployMarker ||
+      (envCheck === "exact-internal-api" && Object.keys(env).some(key =>
+        key.startsWith("TEAMCLU_INTERNAL_API_") && !Object.hasOwn(expectedEnv, key))) ||
+      Object.entries(expectedEnv).some(([key, value]) => env[key] !== value)) {
+    throw Error("Private deployment receipt mismatch");
   }
 }
 
@@ -109,7 +163,7 @@ export async function verifyAppPrivateOrigin(
   profile?: InfraProfile,
 ): Promise<void> {
   const functionName = resolveAppFunctionName(target);
-  const keyDigest = createHash("sha256").update(JSON.stringify(originJwks(config, target.appId))).digest("hex");
+  const keyDigest = createHash("sha256").update(JSON.stringify(originJwks(config, target.appId, target.originEnvironmentId))).digest("hex");
   const key = JSON.stringify([profile ?? null, region, functionName, endpoint, target.appId, keyDigest]);
   const now = Date.now();
   let entry = verifiedPrivateOrigins.get(key);
@@ -130,22 +184,22 @@ export async function verifyAppPrivateOrigin(
   }
 }
 
-type OriginRow = { app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
-type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null, profile?: InfraProfile) => Promise<OriginSecuritySummary>;
-const readProviderOrigin: OriginReader = async (functionName, host, target, config, region, profile) => {
+type OriginRow = { origin_environment_id?: string; environment_code?: string; app_code?: string | null; function_naming_mode?: unknown; id: string; slug: string; fc_endpoint?: string | null; fc_function_name?: string | null; fc_region?: string | null; infra_profile?: string | null };
+type OriginReader = (functionName: string, host: string, target: OriginTarget, config: OriginAuthConfig, region?: string | null, profile?: InfraProfile, signal?: AbortSignal) => Promise<OriginSecuritySummary>;
+const readProviderOrigin: OriginReader = async (functionName, host, target, config, region, profile, signal) => {
   const { platform } = resolveAppPlatform(profile);
   if (!platform) throw new Error("provider unavailable");
   return platform.compute.ops({ region: region || platform.region, originAuth: config })
-    .readOriginSecurity(functionName, host, target);
+    .readOriginSecurity(functionName, host, target, signal);
 };
 
 /** No writes and no migration: existing HTTP/default endpoints retain their path. */
-export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader = readProviderOrigin): Promise<OriginSecuritySummary> {
+export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader = readProviderOrigin, signal?: AbortSignal): Promise<OriginSecuritySummary> {
   const summary = projectOriginSecurity();
   let legacy = false;
   try {
     if (!row.fc_endpoint) return summary;
-    const target = appFunctionTargetFromRow(row);
+    const target = { ...appFunctionTargetFromRow(row), ...(row.origin_environment_id && {originEnvironmentId:row.origin_environment_id}) };
     const name = resolveAppFunctionName({ ...target, fcFunctionName: row.fc_function_name });
     const profile = row.infra_profile ?? null;
     const env = infraEnv(profile);
@@ -155,12 +209,12 @@ export async function readAppOriginSecurity(row: OriginRow, reader: OriginReader
       const platform = resolveAppPlatform(profile).platform;
       if (!platform || platform.region !== region) return { ...summary, driftFields: ["originAuth"] };
       const ops = platform.compute.ops({ region, originAuth: config });
-      return projectOriginSecurity(await ops.readPrivateOriginSecurity(name, target, row.fc_endpoint));
+      return projectOriginSecurity(await ops.readPrivateOriginSecurity(name, target, row.fc_endpoint, signal));
     }
     legacy = classifyOriginEndpoint(row.fc_endpoint, target, env.APPS_FC_ROUTE_DOMAIN ?? "") === "legacy";
     const { config, host } = validateAppOrigin(target, profile);
     if (!row.fc_function_name) return { ...summary, status: legacy ? "legacy_unverified" : "unavailable", driftFields: ["providerFunction"] };
-    const actual = projectOriginSecurity(await reader(row.fc_function_name, host, target, config, row.fc_region, profile));
+    const actual = projectOriginSecurity(await reader(row.fc_function_name, host, target, config, row.fc_region, profile, signal));
     return { ...actual, status: legacy ? "legacy_unverified" : actual.status };
   } catch {
     return { ...summary, status: legacy ? "legacy_unverified" : "unavailable", driftFields: ["originAuth"] };

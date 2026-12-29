@@ -57,6 +57,7 @@ vi.mock('@/lib/daemon/teamclu-rpc', () => ({
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
     sessions: {
+      getSession: async (id: string, team_id: string) => ({ id, team_id, app_id: null }),
       createSessionShell: backendMocks.createSessionShell,
       getSessionParticipants: backendMocks.getSessionParticipants,
     },

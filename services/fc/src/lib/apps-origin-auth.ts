@@ -15,6 +15,8 @@ export type OriginAuthConfig = {
   routeDomain: string;
 };
 export type OriginTarget = {
+  originEnvironmentId?: string;
+  environmentCode?: string | null;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
   appId: string;
@@ -82,11 +84,12 @@ function normalizedAppId(appId: string): string {
     invalid('application UUID');
   return appId.toLowerCase();
 }
-function deriveKey(key: OriginKey, appId: string): Buffer {
-  return createHmac('sha256', key.masterKey).update(`teamclu:fc-origin:${key.version}:${normalizedAppId(appId)}`).digest();
+function deriveKey(key: OriginKey, appId: string, environmentId?: string): Buffer {
+  const suffix = environmentId === undefined ? "" : ":" + normalizedAppId(environmentId);
+  return createHmac('sha256', key.masterKey).update(`teamclu:fc-origin:${key.version}:${normalizedAppId(appId)}${suffix}`).digest();
 }
 /** Symmetric JWKS is a secret; use only when configuring FC through its management API. */
-export function originJwks(config: OriginAuthConfig, appId: string): {
+export function originJwks(config: OriginAuthConfig, appId: string, environmentId?: string): {
   keys: Array<{
     kty: 'oct';
     alg: 'HS256';
@@ -98,7 +101,7 @@ export function originJwks(config: OriginAuthConfig, appId: string): {
   return {
     keys: [config.activeKey, ...(config.previousKey ? [config.previousKey] : [])].map(key => ({
       kty: 'oct', alg: 'HS256', use: 'sig', kid: key.version,
-      k: deriveKey(key, appId).toString('base64url'),
+      k: deriveKey(key, appId, environmentId).toString('base64url'),
     })),
   };
 }
@@ -112,7 +115,7 @@ export async function signOriginToken(config: OriginAuthConfig, target: OriginTa
   return new SignJWT({ version: config.activeKey.version, appId, originHost: hostname })
     .setProtectedHeader({ alg: 'HS256', kid: config.activeKey.version, typ: 'JWT' })
     .setIssuedAt(issuedAt).setExpirationTime(issuedAt + 60)
-    .sign(deriveKey(config.activeKey, appId));
+    .sign(deriveKey(config.activeKey, appId, target.originEnvironmentId));
 }
 
 /** Native trigger URLs are opaque provider IDs, so callers must also verify

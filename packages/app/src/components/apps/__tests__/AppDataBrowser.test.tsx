@@ -45,6 +45,7 @@ vi.mock('react-i18next', () => ({
 }))
 
 const APP = {
+  environmentMode: 'legacy',
   id: 'app-1',
   teamId: 'team-1',
   name: 'Demo',

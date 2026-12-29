@@ -11,12 +11,16 @@ import { noForge, type AppHookContext, type AppLifecycleHooks, type AppRepoRow }
 import { readForgeRepos, writeForgeRepo } from "./forge-repos.js";
 
 export interface TeamCluForge extends AppLifecycleHooks {
+  copyGit?: import("../app-copy/contract.js").CopyGit;
+  environmentBranches?(app: AppRepoRow): Promise<import("./forge-repos.js").EnvironmentBranches>;
   /** Who is in a team changed, so every team-visible app of it changed too. */
   teamAccessChanged(teamId: string): Promise<void>;
   /** A member lost the right to push to an app (removed, or narrowed to read). */
   memberWriteRevoked(appId: string, memberId: string): Promise<void>;
   /** A credential for `actorId` to clone (and unless `readOnly`, push) a hosted repo; null if none applies. */
   issueCredential(app: AppRepoRow, actorId: string, opts: { readOnly: boolean }): Promise<Record<string, unknown> | null>;
+  /** Only for internally minted credentials that failed the final issuance check. */
+  discardIssuedCredential(app: AppRepoRow, credential: Record<string, unknown>): Promise<void>;
   /** Hand back a credential `issueCredential` gave `actorId`. False when it was already gone. */
   revokeCredential(app: AppRepoRow, actorId: string, credentialId: number): Promise<boolean>;
 }
@@ -46,6 +50,7 @@ export function noTeamCluForge(): TeamCluForgeFactory {
     async teamAccessChanged() {},
     async memberWriteRevoked() {},
     async issueCredential() { return null; },
+    async discardIssuedCredential() {},
     async revokeCredential() { return false; },
   });
 }

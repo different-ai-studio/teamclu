@@ -174,6 +174,16 @@ export function TeamShareNavSection({ sections = ALL_SECTIONS }: { sections?: Te
           useTeamShareBrowserStore.getState().openDetail({ kind: 'marketplace' })
         }
       }
+      // Packs with nothing selected used to leave the main column blank. Default
+      // to the catalog browse view — same entry as Skills 市场.
+      if (section === 'packs') {
+        const detail = useTeamShareBrowserStore.getState().detailTarget
+        const packSelected =
+          detail?.kind === 'pack' || detail?.kind === 'pack-create' || detail?.kind === 'pack-catalog'
+        if (!packSelected) {
+          useTeamShareBrowserStore.getState().openDetail({ kind: 'pack-catalog' })
+        }
+      }
     },
     [setFilter, loadSection],
   )

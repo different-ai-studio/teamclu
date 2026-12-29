@@ -8,7 +8,7 @@
 
 - **适用渠道**：仅限国内 Beta 渠道（`brand=teamclu`，OSS/CDN 地址 `https://teamclaw.ucar.cc/beta/`）。
 - **首次启用前提**：早于灰度能力合入的旧版客户端不认识 `rollout.json`，只会读取 `latest.json`。因此**包含灰度能力的第一个版本必须先走默认 `direct` 全量发布**，待客户端升级至该版本后，后续版本即可按本文流程灰度放量。
-- **不影响的渠道**：官方 GitHub Release（`release.yml`）与白标渠道（如 `copilot361`）不走灰度策略，`publish_mode=rollout` 会拒绝非 `teamclu` 品牌。
+- **不影响的渠道**：官方 GitHub Release（`release.yml`）与外部白标渠道不走本仓灰度策略，`publish_mode=rollout` 会拒绝非 `teamclu` 品牌。
 
 ---
 
@@ -66,7 +66,7 @@ bucket = int.from_bytes(SHA-256("<install_id>:https://teamclaw.ucar.cc/beta")[:8
 
 #### 方式 A：指定 Tag 构建并一步配置白名单（推荐）
 
-打开 GitHub → **Actions** → **Release TeamClu Beta / Copilot361 (OSS)**（`.github/workflows/release-oss.yml`）→ **Run workflow**：
+打开 GitHub → **Actions** → **Release TeamClu Beta (OSS)**（`.github/workflows/release-oss.yml`）→ **Run workflow**：
 
 | 参数 | 建议值 | 说明 |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ gh workflow run release-oss.yml --ref main \
 
 #### 方式 B：自动 Bump 版本号并进入灰度
 
-打开 **Actions** → **Nightly TeamClu Beta / Copilot361 Release**（`.github/workflows/nightly-release-oss.yml`）→ **Run workflow**，将 `publish_mode` 设为 `rollout`（会以 `0%` 发布到 `beta/rollout.json`，完成后用第二步添加白名单或调高比例）。
+打开 **Actions** → **Nightly TeamClu Beta Release**（`.github/workflows/nightly-release-oss.yml`）→ **Run workflow**，将 `publish_mode` 设为 `rollout`（会以 `0%` 发布到 `beta/rollout.json`，完成后用第二步添加白名单或调高比例）。
 
 > 构建完成后，流水线依然会执行完整的 Windows 候选升级实测门禁；验收通过后写入 `beta/<tag>/latest.json`、`beta/<tag>/release-bundle.json` 与 `beta/rollout.json`，自动刷新 CDN 并读回校验。若刷新或读回失败会自动回滚 `beta/rollout.json`。
 

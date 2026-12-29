@@ -38,10 +38,12 @@ type CloudSessionDetail = CloudSession & {
   parentSessionId?: string | null;
   threadRootMessageId?: string | null;
   archivedAt?: string | null;
+  knowledgeMode?: "auto" | "off";
 };
 
 function mapSessionDetail(row: CloudSessionDetail): SessionDetailRow {
   const mapped: SessionDetailRow = {
+    app_id: row.appId,
     id: row.id,
     team_id: row.teamId,
     title: row.title,
@@ -61,6 +63,7 @@ function mapSessionDetail(row: CloudSessionDetail): SessionDetailRow {
     created_at: row.createdAt,
     updated_at: row.updatedAt,
     archived_at: row.archivedAt ?? null,
+    knowledge_mode: row.knowledgeMode,
   };
   rememberThreadForkFromSessionDetail(mapped);
   return mapped;
@@ -185,6 +188,9 @@ export function createSessionsModule(client: CloudApiClient): SessionsBackend {
     },
     async archiveSession(sessionId, archivedAt) {
       await client.patch(`/v1/sessions/${encodeURIComponent(sessionId)}`, { archivedAt });
+    },
+    async setSessionKnowledgeMode(sessionId, knowledgeMode) {
+      await client.patch(`/v1/sessions/${encodeURIComponent(sessionId)}`, { knowledgeMode });
     },
     async linkApp(sessionId, appId) {
       await client.post(`/v1/sessions/${encodeURIComponent(sessionId)}/app`, { appId });

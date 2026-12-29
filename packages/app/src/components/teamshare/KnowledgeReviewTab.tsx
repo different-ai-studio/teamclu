@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils'
 import {
   getKnowledgeCandidate,
   isAlreadyExistsError,
+  isNotDownloadedError,
   publishKnowledgeCandidate,
 } from '@/lib/knowledge/inbox-client'
 import type {
@@ -16,7 +17,12 @@ import type {
   KnowledgeSuggestion,
   KnowledgeSuggestionKind,
 } from '@/lib/knowledge/inbox-types'
-import { composeKnowledgeDraftFromSelection } from '@/lib/knowledge/session-knowledge-draft'
+import {
+  composeKnowledgeDraftFromSelection,
+  isLibraryFilePath,
+  sessionConclusionPath,
+} from '@/lib/knowledge/session-knowledge-draft'
+import { joinPathLike } from '@/lib/fs-path'
 import { encodeKnowledgeReviewTarget } from '@/lib/tabs/teamshare-target'
 import { useTabsStore } from '@/stores/tabs'
 import { useKnowledgeInboxStore } from '@/stores/knowledge-inbox'
@@ -29,10 +35,14 @@ const KIND_LABEL: Record<KnowledgeSuggestionKind, string> = {
   followup: '后续',
 }
 
-function vaultAbsPath(syncRoot: string | null, rel: string): string | null {
+function publishedAbsPath(
+  syncRoot: string | null,
+  rel: string,
+  toLibrary: boolean,
+): string | null {
   if (!syncRoot) return null
   const clean = rel.replace(/^\/+/, '')
-  return `${syncRoot.replace(/\/+$/, '')}/knowledge/${clean}`
+  return `${syncRoot.replace(/\/+$/, '')}/${toLibrary ? '' : 'knowledge/'}${clean}`
 }
 
 function composedBody(
@@ -60,6 +70,9 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
   const [bodyDirty, setBodyDirty] = React.useState(false)
   const [overwrite, setOverwrite] = React.useState(false)
   const [busy, setBusy] = React.useState<'publish' | 'discard' | null>(null)
+  // A session conclusion becomes a Wiki source. A draft distilled from a
+  // library file has its source there already and stays a vault page.
+  const toLibrary = candidate !== null && candidate.source !== 'document'
 
   React.useEffect(() => {
     let cancelled = false
@@ -70,7 +83,11 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
         const ids = new Set(items.map((item) => item.id))
         setCandidate(row)
         setTitle(row.title)
-        setPath(row.suggestedPath || '')
+        setPath(
+          row.source === 'document'
+            ? row.suggestedPath || ''
+            : sessionConclusionPath(row.suggestedPath || '', row.title),
+        )
         setSummary(row.summary ?? '')
         setSuggestions(items)
         setSelectedIds(ids)
@@ -125,7 +142,20 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
   const onPublish = async () => {
     const trimmedPath = path.trim()
     if (!trimmedPath) {
-      toast.error(t('knowledgeReview.pathRequired', '请填写知识库路径'))
+      toast.error(
+        toLibrary
+          ? t('knowledgeReview.libraryPathRequired', '请填写资料库路径')
+          : t('knowledgeReview.pathRequired', '请填写知识库路径'),
+      )
+      return
+    }
+    if (toLibrary && !isLibraryFilePath(trimmedPath)) {
+      toast.error(
+        t(
+          'knowledgeReview.libraryPathInvalid',
+          '请放在资料库的文件夹里，例如 documents/会话结论/示例.md',
+        ),
+      )
       return
     }
     setBusy('publish')
@@ -137,8 +167,19 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
         overwrite,
       })
       await useKnowledgeInboxStore.getState().load()
-      const abs = vaultAbsPath(useTeamShareBrowserStore.getState().syncRoot, result.path)
-      if (abs) await useWorkspaceStore.getState().selectFile(abs)
+      const syncRoot = useTeamShareBrowserStore.getState().syncRoot
+      const abs = publishedAbsPath(syncRoot, result.path, toLibrary)
+      if (abs && syncRoot) {
+        const workspace = useWorkspaceStore.getState()
+        const root = joinPathLike(syncRoot, toLibrary ? 'documents' : 'knowledge')
+        // One-time: the editor can only read a library root after it is
+        // registered. Opening 资料库 / 知识库 already does this; a session
+        // publish does it here only when that root is still unknown.
+        if (!(root in workspace.externalTrees)) {
+          await workspace.openExternalRoot(root)
+        }
+        await workspace.selectFile(abs)
+      }
       if (result.teamSync === 'quota-exceeded') {
         const fileLimit = result.teamSyncNote?.includes('file limit')
         toast.message(
@@ -157,7 +198,14 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
           t('knowledgeReview.savedLocalOnly', '已写入本机，当前没有同步到团队'),
         )
       } else {
-        toast.success(t('knowledgeReview.published', '已写入知识库'))
+        toast.success(
+          toLibrary
+            ? t(
+                'knowledgeReview.publishedLibrary',
+                '已存进资料库。管理员维护 Wiki 并发布后，才会进入 Wiki',
+              )
+            : t('knowledgeReview.published', '已写入知识库'),
+        )
       }
       closeTab()
     } catch (err) {
@@ -165,6 +213,13 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
         setOverwrite(false)
         toast.error(
           t('knowledgeReview.alreadyExists', '目标已存在。勾选覆盖后再写入。'),
+        )
+      } else if (isNotDownloadedError(err)) {
+        toast.error(
+          t(
+            'knowledgeReview.notDownloaded',
+            '资料库里已有同名文件，只是还没下载到本机。先打开它看看，或换个名字。',
+          ),
         )
       } else {
         toast.error(err instanceof Error ? err.message : String(err))
@@ -197,7 +252,9 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
           {t('knowledgeReview.kicker', '审稿')}
         </div>
         <div className="mt-1 text-[15px] font-bold text-foreground">
-          {t('knowledgeReview.title', '写入知识库前先看一遍')}
+          {toLibrary
+            ? t('knowledgeReview.titleLibrary', '存进资料库前先看一遍')
+            : t('knowledgeReview.title', '写入知识库前先看一遍')}
         </div>
         <div className="mt-1 text-[12px] text-muted-foreground">
           {t(
@@ -206,7 +263,7 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
               : 'knowledgeReview.distillHint',
             candidate.source === 'document'
               ? '这是从资料里提炼的建议，不是原文全文。勾选要留下的条目，再写入。'
-              : '这是从会话里提炼的建议，不是聊天全文。勾选要留下的条目，再写入。',
+              : '这是从会话里提炼的建议，不是聊天全文。勾选要留下的条目，存进资料库，由「维护 Wiki」编译进 Wiki。',
           )}
         </div>
         {candidate.documentPath ? (
@@ -238,12 +295,14 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
           </label>
           <label className="flex flex-col gap-1.5">
             <span className="text-[12px] font-medium text-foreground">
-              {t('knowledgeReview.fieldPath', '知识库路径')}
+              {toLibrary
+                ? t('knowledgeReview.fieldLibraryPath', '资料库路径')
+                : t('knowledgeReview.fieldPath', '知识库路径')}
             </span>
             <Input
               value={path}
               onChange={(e) => setPath(e.target.value)}
-              placeholder="example.md"
+              placeholder={toLibrary ? 'documents/会话结论/example.md' : 'example.md'}
               className="h-9 bg-paper font-mono text-[12px]"
             />
           </label>
@@ -332,6 +391,8 @@ export function KnowledgeReviewTab({ candidateId }: { candidateId: string }) {
         >
           {busy === 'publish' ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : toLibrary ? (
+            t('knowledgeReview.publishLibrary', '存进资料库')
           ) : (
             t('knowledgeReview.publish', '写入知识库')
           )}

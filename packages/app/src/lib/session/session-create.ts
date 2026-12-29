@@ -1,3 +1,4 @@
+import { knowledgeRequestMetadata } from '@/lib/knowledge/knowledge-request'
 import { runtimeHintsForAgents } from '@/lib/agent/runtime-state-resolve'
 import { getBackend } from '@/lib/backend'
 import { runtimeStart, setModel } from '@/lib/daemon/teamclu-rpc'
@@ -29,6 +30,7 @@ import {
   loadAgentWorkspaceLookups,
   runtimeStartWorkspaceArgs,
 } from '@/lib/teamclu/resolve-runtime-start-workspace'
+import { mentionPermissionMetadata } from '@/lib/session/session-permission-mode-wire'
 import { resolveSessionWorkspacePath } from '@/lib/session/session-by-workspace'
 import { RUNTIME_START_RPC_TIMEOUT_MS } from '@/lib/teamclu/runtime-rpc-timeouts'
 
@@ -470,7 +472,13 @@ export async function createSessionWithFirstMessage(
       kind: 'text',
       content: trimmed,
       model: args.modelId ?? null,
-      metadata: { mention_actor_ids: mentionActorIds },
+      metadata: {
+        mention_actor_ids: mentionActorIds,
+        // Just created here by a person, so it is interactive even though the
+        // session list has no row for it yet.
+        ...mentionPermissionMetadata(sessionId, mentionActorIds, { newInteractiveSession: true }),
+        ...knowledgeRequestMetadata(trimmed),
+      },
     })
   } catch (error) {
     sessionFlowError('session_with_first_message.insert_message.failed', error, {
@@ -623,8 +631,8 @@ export async function startAgentRuntimesAsync(
   // behind the switch so the session list stays responsive), so wait for any
   // setup still in flight for this session first.
   if (args.sessionId?.trim()) {
-    const { waitForAppSessionSetup } = await import('@/lib/apps/app-session-setup')
-    await waitForAppSessionSetup(args.sessionId)
+    const { prepareRuntimeSession } = await import('@/lib/apps/app-session-setup')
+    await prepareRuntimeSession(args.sessionId, args.teamId)
   }
   const sessionWorkspacePath = args.sessionId?.trim()
     ? (await resolveSessionWorkspacePath(args.teamId, args.sessionId).catch(() => null))?.trim() ||

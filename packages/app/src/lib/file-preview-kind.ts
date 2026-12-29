@@ -15,6 +15,12 @@ export type PreviewKind =
   | 'audio'
   | 'docx'
   | 'sheet'
+  | 'pptx'
+  | 'ppt'
+  | 'legacyDoc'
+  | 'rtf'
+  | 'odt'
+  | 'odp'
   | 'quicklook'
   | 'binary'
   | 'text'
@@ -52,17 +58,23 @@ const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm'])
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus'])
 const DOCX_EXTENSIONS = new Set(['docx'])
 const SHEET_EXTENSIONS = new Set(['xlsx', 'xls', 'xlsm', 'ods'])
-// No JavaScript renderer is faithful for these; macOS Quick Look is.
-const QUICKLOOK_EXTENSIONS = new Set([
+const PPTX_EXTENSIONS = new Set(['pptx'])
+const PPT_EXTENSIONS = new Set(['ppt'])
+const LEGACY_DOC_EXTENSIONS = new Set(['doc'])
+const RTF_EXTENSIONS = new Set(['rtf'])
+const ODT_EXTENSIONS = new Set(['odt'])
+const ODP_EXTENSIONS = new Set(['odp'])
+// Apple iWork files have no cross-platform renderer; macOS Quick Look does.
+const QUICKLOOK_EXTENSIONS = new Set(['key', 'numbers', 'pages'])
+
+/** Office kinds that macOS still opens with Quick Look, matching prior behaviour. */
+export const MAC_QUICKLOOK_OFFICE_KINDS = new Set<PreviewKind>([
   'pptx',
   'ppt',
-  'doc',
+  'legacyDoc',
   'rtf',
   'odt',
   'odp',
-  'key',
-  'numbers',
-  'pages',
 ])
 
 /** Known binaries with no preview. Not read at all. */
@@ -99,6 +111,12 @@ export function getPreviewKind(filename: string): PreviewKind {
   if (AUDIO_EXTENSIONS.has(ext)) return 'audio'
   if (DOCX_EXTENSIONS.has(ext)) return 'docx'
   if (SHEET_EXTENSIONS.has(ext)) return 'sheet'
+  if (PPTX_EXTENSIONS.has(ext)) return 'pptx'
+  if (PPT_EXTENSIONS.has(ext)) return 'ppt'
+  if (LEGACY_DOC_EXTENSIONS.has(ext)) return 'legacyDoc'
+  if (RTF_EXTENSIONS.has(ext)) return 'rtf'
+  if (ODT_EXTENSIONS.has(ext)) return 'odt'
+  if (ODP_EXTENSIONS.has(ext)) return 'odp'
   if (QUICKLOOK_EXTENSIONS.has(ext)) return 'quicklook'
   if (UNSUPPORTED_BINARY_EXTENSIONS.has(ext)) return 'binary'
   return 'text'
@@ -113,6 +131,12 @@ export function previewReadFor(kind: PreviewKind): PreviewRead {
     case 'audio':
     case 'docx':
     case 'sheet':
+    case 'pptx':
+    case 'ppt':
+    case 'legacyDoc':
+    case 'rtf':
+    case 'odt':
+    case 'odp':
       return 'asset'
     case 'quicklook':
     case 'binary':
@@ -120,6 +144,12 @@ export function previewReadFor(kind: PreviewKind): PreviewRead {
     case 'text':
       return 'text'
   }
+}
+
+/** macOS keeps Quick Look for Office formats that previously used it. */
+export function previewUsesQuickLook(kind: PreviewKind, mac: boolean): boolean {
+  if (kind === 'quicklook') return true
+  return mac && MAC_QUICKLOOK_OFFICE_KINDS.has(kind)
 }
 
 export function imageMimeType(filename: string): string {

@@ -16,6 +16,30 @@ export type ProposeKnowledgeInput = {
   documentPath?: string
 }
 
+export type StaleKnowledgePage = {
+  path: string
+  title: string
+  /** The date the page itself gives, `YYYY-MM-DD`. */
+  date: string
+  days: number
+}
+
+export type KnowledgeHealth = {
+  staleRunbooks: number
+  staleUpdatedPages: number
+  /** Oldest first, and capped; the counts above cover every page. */
+  stalePages: StaleKnowledgePage[]
+}
+
+export async function getKnowledgeHealth(): Promise<KnowledgeHealth> {
+  const result = await daemonRequest<Partial<KnowledgeHealth>>('/v1/knowledge/health')
+  return {
+    staleRunbooks: result.staleRunbooks ?? 0,
+    staleUpdatedPages: result.staleUpdatedPages ?? 0,
+    stalePages: Array.isArray(result.stalePages) ? result.stalePages : [],
+  }
+}
+
 export async function listKnowledgeInbox(): Promise<KnowledgeCandidate[]> {
   const result = await daemonRequest<{ items?: KnowledgeCandidate[] }>('/v1/knowledge/inbox')
   return Array.isArray(result.items) ? result.items : []
@@ -63,6 +87,12 @@ export async function publishKnowledgeCandidate(
       }),
     },
   )
+}
+
+/** A teammate's file is at that path, but only in the cloud. */
+export function isNotDownloadedError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err)
+  return /not_downloaded|not downloaded/i.test(raw)
 }
 
 export function isAlreadyExistsError(err: unknown): boolean {

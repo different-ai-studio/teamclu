@@ -6,6 +6,9 @@
  * importing the cloud.
  */
 
+import { uuid } from "../app-environments/inventory.js";
+import type { ResourceTarget } from "../app-environments/resources.js";
+
 type Env = NodeJS.ProcessEnv;
 
 const trimmed = (v: string | undefined) => v?.trim() || "";
@@ -25,7 +28,14 @@ const trimmed = (v: string | undefined) => v?.trim() || "";
 export const APP_FILES_PREFIX = "app-files";
 
 /** Everything under this app's file store, with the trailing slash. */
-export function appFilesPrefix(appId: string): string {
+export function appFilesPrefix(appId: string, resources?: ResourceTarget): string {
+  if (resources) {
+    const expected = resources.functionNamingMode === "environment_code"
+      ? "env-files/" + resources.environmentId + "/" : "app-files/" + resources.appId + "/";
+    if (appId.toLowerCase() !== resources.appId || resources.filePrefix !== expected ||
+        !uuid.test(resources.appId) || !uuid.test(resources.environmentId)) throw new Error("storage binding conflict");
+    return expected;
+  }
   if (!appId.trim()) throw new Error("appFilesPrefix: appId is required");
   return `${APP_FILES_PREFIX}/${appId}/`;
 }
@@ -62,8 +72,11 @@ export function assertSafeAppFilePath(path: string): string {
  * prefix is ~50 bytes of the 1024-byte budget and a path that fits on its own
  * can still overflow once prefixed.
  */
-export function appFileKey(appId: string, path: string): string {
-  const key = `${appFilesPrefix(appId)}${assertSafeAppFilePath(path)}`;
+export function appFileKey(appId: string, path: string, resources?: ResourceTarget): string {
+  if (resources && /^(?:env-files|env-deployments|apps|app-files)\/[a-f0-9-]{36}\//i.test(path)) {
+    throw new Error("path must be relative to the file store");
+  }
+  const key = `${appFilesPrefix(appId, resources)}${assertSafeAppFilePath(path)}`;
   if (Buffer.byteLength(key, "utf8") > 1024) {
     throw new Error("object key exceeds the 1024-byte limit");
   }

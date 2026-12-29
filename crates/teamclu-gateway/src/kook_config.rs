@@ -130,3 +130,21 @@ impl Default for KookGatewayStatusResponse {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_keeps_dm_closed_and_channel_mention_required() {
+        let config: KookConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.enabled);
+        assert!(!config.dm.enabled);
+        assert_eq!(config.dm.policy, "open");
+        let rule = KookChannelRule::default();
+        assert!(rule.enabled);
+        assert!(rule.require_mention);
+        let guild = KookGuildConfig::default();
+        assert!(guild.enabled);
+    }
+}

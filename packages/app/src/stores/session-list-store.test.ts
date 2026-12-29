@@ -1126,6 +1126,92 @@ describe("session-list-store", () => {
     expect(useSessionListStore.getState().rows.map((row) => row.id)).toEqual(["mine"]);
   });
 
+  it("shows a new empty session once, then reconciles archive and restore without a message", async () => {
+    const { useSessionListStore: store } = await import("./session-list-store");
+    const { handleInboxEnvelope, SESSION_LIST_REFRESH_MS, resetSessionListRefreshForTests } =
+      await import("@/lib/messages/inbox-handler");
+    const empty = { ...sessionRow({ last_message_at: null }), last_message_preview: null };
+    let visible = false;
+    mocks.listCurrentActorSessionsV2.mockImplementation(async ({ kind }) => ({
+      rows: visible && kind === "regular" ? [empty] : [],
+      nextCursor: null,
+    }));
+    await store.getState().load();
+    expect(store.getState().rows).toEqual([]);
+    const hint = {
+      topic: "inbox/user-1",
+      bytes: new TextEncoder().encode(JSON.stringify({ v: 2, type: "session.list", team_id: "team-1" })),
+    };
+    vi.useFakeTimers();
+    try {
+      visible = true;
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
+      expect(store.getState().rows).toEqual([empty]);
+      expect(store.getState().attentionBySessionId).toEqual({});
+
+      visible = false;
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
+      expect(store.getState().rows).toEqual([]);
+
+      visible = true;
+      handleInboxEnvelope(hint, "user-1", store.getState());
+      await vi.advanceTimersByTimeAsync(SESSION_LIST_REFRESH_MS);
+      expect(store.getState().rows.map((row) => row.id)).toEqual(["session-1"]);
+    } finally {
+      resetSessionListRefreshForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it("refreshes the visible kind after reconnect even with an older page in flight", async () => {
+    const { useSessionListStore: store } = await import("./session-list-store");
+    const old = { ...sessionRow(), source: "gateway" };
+    const updated = { ...old, last_message_preview: "while disconnected" };
+    const added = { ...old, id: "new" };
+    store.setState({ listKind: "channel", rows: [old] });
+    let finish!: (page: { rows: unknown[] }) => void;
+    mocks.listCurrentActorSessionsV2
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockResolvedValueOnce({ rows: [updated, added] });
+
+    const before = store.getState().load();
+    const recovery = store.getState().refreshAfterInvalidation();
+    finish({ rows: [old] });
+    await Promise.all([before, recovery]);
+
+    expect(mocks.listCurrentActorSessionsV2).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ teamId: "team-1", kind: "channel", cursor: null }),
+    );
+    expect(store.getState().listKind).toBe("channel");
+    expect(store.getState().rows).toEqual(expect.arrayContaining([updated, added]));
+    expect(store.getState().kindStale.regular).toBe(true);
+    expect(store.getState().kindStale.channel).toBe(false);
+  });
+
+  it("does not fetch for a signed-out client or a team still owned by the previous user", async () => {
+    const { useSessionListStore: store } = await import("./session-list-store");
+    useCurrentTeamStore.setState({ teamUserId: "previous-user" });
+    await store.getState().refreshAfterInvalidation();
+    useAuthStore.setState({ session: null });
+    await store.getState().refreshAfterInvalidation();
+    expect(mocks.listCurrentActorSessionsV2).not.toHaveBeenCalled();
+  });
+
+  it("ignores a reconnect page that arrives after sign-out", async () => {
+    const { useSessionListStore: store } = await import("./session-list-store");
+    mocks.listCurrentActorSessionsV2.mockResolvedValueOnce({ rows: [sessionRow()] });
+    const recovery = store.getState().refreshAfterInvalidation();
+    useAuthStore.setState({ session: null });
+    await store.getState().load();
+    await recovery;
+    expect(store.getState().rows).toEqual([]);
+    expect(store.getState().loadedTeamId).toBeNull();
+  });
+
   it("shares one request between concurrent first-page loads of the same team", async () => {
     const { useSessionListStore } = await import("./session-list-store");
     mocks.listCurrentActorSessionsV2.mockImplementation(async (input: { kind?: string }) => {

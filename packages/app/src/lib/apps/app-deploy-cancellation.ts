@@ -37,7 +37,7 @@ function isCancellationAcknowledgement(content: string): boolean {
 export function hasConfirmedAppDeployCancellation(
   messages: readonly Message[],
   deployMessageId: string,
-  app: Pick<AppRow, 'name' | 'slug'>,
+  app: Pick<AppRow, 'name' | 'slug' | 'appEnvironmentId'>,
 ): boolean {
   const deployIndex = messages.findIndex(message => message.messageId === deployMessageId)
   const deployMessage = messages[deployIndex]
@@ -50,11 +50,15 @@ export function hasConfirmedAppDeployCancellation(
     if (command.kind !== MessageKind.TEXT || command.senderActorId !== deployMessage.senderActorId ||
         !command.messageId || !isDeploymentCancelCommand(command.content, app)) return false
 
+    // Scoped requests require a direct link on both hops. An adjacent
+    // acknowledgement can belong to a prior attempt in this work session.
+    if (app.appEnvironmentId && command.replyToMessageId !== deployMessageId) return false
     return conversation.slice(index + 1).some((reply, offset) => {
       if (reply.kind !== MessageKind.AGENT_REPLY || !reply.senderActorId ||
           (recipients.length > 0 && !recipients.includes(reply.senderActorId)) ||
           !isCancellationAcknowledgement(reply.content)) return false
       if (reply.replyToMessageId) return reply.replyToMessageId === command.messageId
+      if (app.appEnvironmentId) return false
       // Older replies may lack a parent. Require the addressed agent and an
       // adjacent conversational reply so another turn cannot release the lock.
       return offset === 0 && recipients.includes(reply.senderActorId)

@@ -114,9 +114,8 @@ interface BuiltinPack {
 }
 
 /**
- * Official packs every member can see in the capability-pack list.
- * The add form is owner/admin only, so a pack that exists only as a button
- * there is invisible to everyone else until somebody adds it.
+ * Official packs an owner or admin can add from the catalog. Members only
+ * see a pack after it is in the team catalog.
  */
 const BUILTIN_PACKS: readonly BuiltinPack[] = [
   { slug: WECOM_PACK_SLUG, resolve: resolveWecomCapabilityPack, merge: mergeWecomSkillPins },
@@ -171,7 +170,7 @@ export function mergeBuiltinSkillPins(
   return builtinPack(slug)?.merge(pinned, registry) ?? null;
 }
 
-/** A catalog row that has not been added yet. Members can open it; an admin adds it. */
+/** A catalog row that has not been added yet. Only an owner or admin can open it. */
 export function isPendingBuiltinPack(pack: { id: string }): boolean {
   return pack.id.startsWith("builtin:");
 }
@@ -194,15 +193,33 @@ function pendingPack(slug: string, write: CapabilityPackWrite): CapabilityPack {
 }
 
 /**
- * Catalog rows first, then official packs the team has not added.
- * Call this only after the catalog load has finished, so a pack that is
- * already in the team does not flash as "not added".
+ * Official packs the team has not added yet. Call this only after the catalog
+ * load has finished, so a pack that is already in the team does not flash as
+ * "not added".
  */
-export function capabilityPacksVisibleToMembers(catalog: readonly CapabilityPack[]): CapabilityPack[] {
+export function pendingBuiltinCapabilityPacks(catalog: readonly CapabilityPack[]): CapabilityPack[] {
   const present = new Set(catalog.map((pack) => pack.slug));
-  const pending = BUILTIN_PACKS.flatMap((builtin) => {
+  return BUILTIN_PACKS.flatMap((builtin) => {
     if (present.has(builtin.slug)) return [];
     return [pendingPack(builtin.slug, builtin.resolve([]).pack)];
   });
-  return [...catalog, ...pending];
+}
+
+/**
+ * Official packs for the admin catalog: team rows first, then packs still
+ * waiting to be added. Members never receive the pending rows.
+ */
+export function officialCapabilityPackCatalog(catalog: readonly CapabilityPack[]): CapabilityPack[] {
+  const official = new Set(BUILTIN_PACKS.map((pack) => pack.slug));
+  const inTeam = catalog.filter((pack) => official.has(pack.slug));
+  return [...inTeam, ...pendingBuiltinCapabilityPacks(catalog)];
+}
+
+/**
+ * The sidebar list is the team catalog only. Official packs that have not
+ * been added live in the admin catalog pane, the same way Skills 市场 is
+ * separate from the team's skill list.
+ */
+export function capabilityPacksVisibleToMembers(catalog: readonly CapabilityPack[]): CapabilityPack[] {
+  return [...catalog];
 }

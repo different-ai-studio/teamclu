@@ -169,7 +169,8 @@ amuxd workspace models                            # models this workspace can us
 amuxd workspace create --path ~/proj              # register a folder
 amuxd workspace ensure-default                    # ~/TeamClu on a fresh install
 amuxd knowledge search 渠道 接入                    # the team vault
-amuxd knowledge inbox propose --title … --file page.md
+amuxd knowledge documents search 年假               # the documents library
+amuxd knowledge inbox propose --title … --file page.md --path documents/会话结论/….md
 amuxd skill ls                                    # personal skills
 amuxd cron status
 amuxd cron import --file jobs.json
@@ -184,6 +185,18 @@ amuxd tools connector status --config-file ./connector.json
 amuxd mcp team install github                     # team MCP; workspace MCP stays read-only
 amuxd system-prompt show
 amuxd system-prompt set --file prompt.md
+```
+
+## Writing to a business system
+
+`amuxd approval call` sends one write request with a credential kept in the
+cloud. If the request matches one of the team's API rules it waits for a
+person; otherwise it is sent at once. Exit 8 means it may have been sent: check
+the business system, do not retry.
+
+```bash
+amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"
+amuxd approval show <request-id>
 ```
 
 ## Apps from the command line

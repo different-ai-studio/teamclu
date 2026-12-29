@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 type Env = NodeJS.ProcessEnv;
 
 const trimmed = (v: string | undefined) => v?.trim() || "";
@@ -192,4 +194,76 @@ export function imageForPull(image: string, pullHost: string | undefined): strin
   const current = image.slice(0, slash);
   if (current === host || !/[.:]/.test(current)) return image;
   return `${host}${image.slice(slash)}`;
+}
+
+/** Bound to the operation, never to the branch or a caller-provided tag. */
+export function environmentImageTag(environmentId: string, attemptId: string): string {
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if (!uuid.test(environmentId) || !uuid.test(attemptId)) throw new Error("Invalid environment image identity");
+  return "e" + environmentId.replaceAll("-", "") + "-d" + attemptId.replaceAll("-", "");
+}
+
+export function immutableImageDigest(image: string): string | undefined {
+  return /^[^/@\s]+\/[^:@\s]+@sha256:([a-f0-9]{64})$/.exec(image)?.[1];
+}
+
+/** The daemon returns repository@digest, without the minted tag. Verify
+ * that digest against the exact attempt's manifest before dispatching FC.
+ * No host, path, authentication challenge or redirect comes from the client. */
+export async function verifyEnvironmentImagePush(cfg: AppsRegistryConfig, appId: string, image: string, tag: string) {
+  const digest = immutableImageDigest(image);
+  if (!digest || !imageBelongsToApp(cfg, appId, image) || !/^[a-zA-Z0-9.-]+(?::[0-9]+)?$/.test(cfg.host) ||
+      !cfg.namespace.split("/").every(part => /^[a-z0-9][a-z0-9_.-]*$/.test(part)) ||
+      !/^[a-f0-9-]{36}$/.test(appId) || !/^e[a-f0-9]{32}-d[a-f0-9]{32}$/.test(tag)) return false;
+  try {
+    const response = await readManifest(cfg, appId, tag, "HEAD");
+    return response.status === 200 && response.headers.get("docker-content-digest") === "sha256:" + digest;
+  } catch {
+    // Network errors may include request details.
+    return false;
+  }
+}
+
+function readManifest(cfg: AppsRegistryConfig, appId: string, reference: string, method: "HEAD" | "GET") {
+  const path = "/v2/" + cfg.namespace + "/" + appImageRepository(appId) + "/manifests/" + reference;
+  return fetch("https://" + cfg.host + path, {
+    method, redirect: "error", signal: AbortSignal.timeout(10_000),
+    headers: {
+      Authorization: "Basic " + Buffer.from(cfg.pull.username + ":" + cfg.pull.password).toString("base64"),
+      Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, " +
+        "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json",
+    },
+  });
+}
+
+/** Registry v2 / ACR. Read bytes by digest between two reads of the reserved
+ * tag. A mutable tag is never the release locator. */
+export async function resolveEnvironmentImage(cfg: AppsRegistryConfig, appId: string,
+  environmentId: string, attemptId: string, image: string) {
+  const tag = environmentImageTag(environmentId, attemptId);
+  if (!await verifyEnvironmentImagePush(cfg, appId, image, tag)) throw Error();
+  const expected = "sha256:" + immutableImageDigest(image);
+  const response = await readManifest(cfg, appId, expected, "GET");
+  if (response.status !== 200 || !response.body || response.headers.get("docker-content-digest") !== expected) {
+    await response.body?.cancel();
+    throw Error();
+  }
+  const hash = createHash("sha256");
+  const reader = response.body.getReader();
+  try {
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > 4 * 1024 * 1024) throw Error();
+      hash.update(value);
+    }
+    if (!length) throw Error();
+  } finally {
+    await reader.cancel();
+  }
+  const digest = "sha256:" + hash.digest("hex");
+  if (digest !== expected || !await verifyEnvironmentImagePush(cfg, appId, image, tag)) throw Error();
+  return { kind: "container" as const, locator: cfg.host + "/" + cfg.namespace + "/" + appImageRepository(appId) + "@" + digest, digest };
 }

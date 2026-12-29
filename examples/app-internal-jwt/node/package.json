@@ -1,0 +1,6 @@
+{
+  "name": "teamclu-app-internal-jwt-reference",
+  "private": true,
+  "type": "module",
+  "dependencies": { "jose": "6.2.18" }
+}

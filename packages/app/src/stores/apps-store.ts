@@ -1,4 +1,6 @@
 import { create, type StoreApi } from "zustand";
+import { environmentKey, useAppEnvironmentStore } from "./app-environment-store";
+import { isAppSummary } from "@/lib/apps/app-summary";
 import { useAppTouchStore } from "@/lib/apps/app-recency";
 import { getBackend } from "@/lib/backend";
 import {
@@ -19,6 +21,7 @@ import type { AppTypeId } from "@/lib/apps/app-types";
 import { reportAppProvisionFailure, type AppProvisionStage } from "@/lib/telemetry/app-provision-report";
 import type {
   AppRow,
+  AppSummary,
   AppsBackend,
   AppAuthPatch,
   AppCustomDomain,
@@ -32,9 +35,9 @@ interface AppsState {
   listAppCopyTargets: AppsBackend["listAppCopyTargets"];
   startAppCopy: AppsBackend["startAppCopy"];
   getAppCopy: AppsBackend["getAppCopy"];
-  confirmAppCopyDeployment: (appId: string) => Promise<void>;
+  confirmAppCopyDeployment: (target: Parameters<AppsBackend["confirmAppCopyDeployment"]>[0]) => Promise<void>;
   openAppCopy: (teamId: string, appId: string) => Promise<void>;
-  items: AppRow[];
+  items: (AppRow | AppSummary)[];
   syncApp: (app: AppRow) => void;
   loaded: boolean;
   loading: boolean;
@@ -133,7 +136,7 @@ interface AppsState {
   /** Forget that token. Admin only. True when it stuck. */
   clearGitCredential: (appId: string) => Promise<boolean>;
   /** Change any part of the login wall in one request. True when it stuck. */
-  updateAuthPolicy: (appId: string, patch: AppAuthPatch) => Promise<boolean>;
+  updateAuthPolicy: (target: Parameters<AppsBackend["updateAppAuth"]>[0], patch: AppAuthPatch) => Promise<boolean>;
   /** Bind a domain and get back the DNS records the owner must publish. */
   bindCustomDomain: (appId: string, domain: string) => Promise<AppCustomDomain | null>;
   verifyCustomDomain: (appId: string) => Promise<VerifyAppDomainResult>;
@@ -146,7 +149,12 @@ type SetState = StoreApi<AppsState>["setState"];
 
 /** Merge a fresh app row (from create/deploy/rename responses) into the store. */
 function mergeRow(set: SetState, row: AppRow): void {
-  set((s) => ({ items: s.items.map((a) => (a.id === row.id ? keepRelationship(a, row) : a)) }));
+  if (row.appEnvironmentId) return;
+  set((s) => ({
+    items: s.items.map((a) => a.id === row.id && a.teamId === row.teamId && !isAppSummary(a)
+      ? keepRelationship(a, { ...row, environmentMode: row.environmentMode ?? a.environmentMode })
+      : a),
+  }));
 }
 
 /**
@@ -248,7 +256,7 @@ async function patchStatus(
 ): Promise<void> {
   try {
     const updated = await getBackend().apps.updateAppProvisionStatus(appId, status, reason);
-    if (updated) set((s) => ({ items: s.items.map((a) => (a.id === appId ? keepRelationship(a, updated) : a)) }));
+    if (updated) mergeRow(set, updated);
   } catch (e) {
     console.warn("app status writeback failed (non-fatal)", e);
   }
@@ -835,19 +843,32 @@ function gitCredentialErrorReason(e: unknown): string {
  * What a cached app list is valid for: this deployment, this account, this
  * team. Any of the three changing makes the cached answer someone else's.
  */
-function appsCacheKey(teamId: string): string {
+export function appsCacheKey(teamId: string): string {
   const server = getEffectiveServerConfigSync().cloudApiUrl;
   const user = useAuthStore.getState().session?.user?.id ?? "";
   return `${server}|${user}|${teamId}`;
 }
+
+let listSequence = 0;
 
 export const useAppsStore = create<AppsState>((set, get) => ({
   items: [],
   listAppCopyTargets: (...args) => getBackend().apps.listAppCopyTargets(...args),
   startAppCopy: (...args) => getBackend().apps.startAppCopy(...args),
   getAppCopy: (...args) => getBackend().apps.getAppCopy(...args),
-  confirmAppCopyDeployment: async (appId) => {
-    mergeRow(set, await getBackend().apps.confirmAppCopyDeployment(appId));
+  confirmAppCopyDeployment: async (target) => {
+    const row = await getBackend().apps.confirmAppCopyDeployment(target);
+    if (typeof target === "string") mergeRow(set, row);
+    else if (row.id !== target.appId || row.appEnvironmentId !== target.appEnvironmentId) {
+      throw new Error("Unverified copy confirmation");
+    } else {
+      const current = get().items.find(item => item.id === row.id && item.teamId === row.teamId);
+      const scope = { accountKey: appsCacheKey(row.teamId), teamId: row.teamId, appId: row.id };
+      const navigation = useAppEnvironmentStore.getState();
+      if (current && navigation.entries[environmentKey(scope)]?.selectedId === target.appEnvironmentId) {
+        navigation.refreshObserved(scope);
+      }
+    }
   },
   openAppCopy: async (teamId, appId) => {
     const { useCurrentTeamStore } = await import("@/stores/current-team");
@@ -873,7 +894,14 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     get().selectApp(appId);
     useUIStore.getState().setSidebarFilter({ kind: "apps" });
   },
-  syncApp: (app) => set((state) => ({ items: state.items.map((row) => row.id === app.id ? { ...row, ...app, copyDeploymentPending: app.copyDeploymentPending } : row) })),
+  syncApp: (app) => {
+    if (app.appEnvironmentId) return;
+    set((state) => ({
+      items: state.items.map((row) => row.id === app.id && row.teamId === app.teamId && !isAppSummary(row)
+        ? { ...row, ...app, environmentMode: app.environmentMode ?? row.environmentMode, copyDeploymentPending: app.copyDeploymentPending }
+        : row),
+    }));
+  },
   loaded: false,
   loading: false,
   error: null,
@@ -907,9 +935,27 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     const key = appsCacheKey(teamId);
     const s = get();
     if (s.loadedKey === key && !opts?.force) return;
+    const request = ++listSequence;
+    const current = () => request === listSequence && get().teamId === teamId && appsCacheKey(teamId) === key;
+    const changedTeam = s.teamId ? s.teamId !== teamId : s.items.some(item => item.teamId !== teamId);
+    if (changedTeam || (s.loadedKey && s.loadedKey !== key)) {
+      useAppEnvironmentStore.getState().clear();
+      set({ items: [], loadedKey: null, loaded: false, selectedAppId: null });
+    }
     set({ loading: true, error: null, teamId });
     try {
       const items = await getBackend().apps.listApps(teamId);
+      if (!current()) return;
+      const modes = new Map(items.map(item => [item.id, item.environmentMode]));
+      const navigation = useAppEnvironmentStore.getState();
+      for (const app of s.items) {
+        const scope = { accountKey: key, teamId, appId: app.id };
+        if (!modes.has(app.id) || modes.get(app.id) !== app.environmentMode) {
+          navigation.clear(scope);
+        } else if (opts?.force) {
+          navigation.refreshObserved(scope);
+        }
+      }
       set({
         items,
         loaded: true,
@@ -923,6 +969,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         loadedKey: items.length > 0 ? key : null,
       });
     } catch (e) {
+      if (!current()) return;
       set({
         loading: false,
         error: e instanceof Error ? e.message : "failed to load apps",
@@ -962,7 +1009,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         const reason = e instanceof Error ? e.message : String(e);
         await failProvision(set, row, "adopt_dir", reason);
         await toastError("无法使用这个目录", reason);
-        return get().items.find((a) => a.id === row.id) ?? row;
+        return get().items.find((a): a is AppRow => a.id === row.id && !isAppSummary(a)) ?? row;
       }
     }
     // A local checkout is already on disk and comes back `ready`; seeding it
@@ -999,7 +1046,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     await get().refreshLocalApps(input.teamId);
     // Return the row as it stands AFTER seeding — the caller decides what to do
     // next based on whether the app actually has its files.
-    return get().items.find((a) => a.id === row.id) ?? row;
+    return get().items.find((a): a is AppRow => a.id === row.id && !isAppSummary(a)) ?? row;
   },
   refreshLocalApps: async (teamId) => {
     if (!isTauri()) return;
@@ -1038,7 +1085,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   },
   reseed: async (appId) => {
     const app = get().items.find((a) => a.id === appId);
-    if (!app) return;
+    if (!app || isAppSummary(app)) return;
     const result = await runSeed(set, app);
     // Reseed keeps the row: the user already owns this app and can retry. Toast
     // only when a remote clone is what failed — template seed failures stay
@@ -1063,8 +1110,34 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   summaryRevision: 0,
   invalidateAppSummary: () => set((s) => ({ summaryRevision: s.summaryRevision + 1 })),
   refreshApp: async (appId) => {
+    let app = get().items.find(item => item.id === appId);
+    if (!app || (get().teamId && app.teamId !== get().teamId)) return null;
+    const teamId = app.teamId;
+    const accountKey = appsCacheKey(teamId);
+    if (get().loadedKey && get().loadedKey !== accountKey) return null;
+    if (!app.environmentMode) {
+      await get().load(teamId, { force: true });
+      if (appsCacheKey(teamId) !== accountKey || get().teamId !== teamId) return null;
+      app = get().items.find(item => item.id === appId && item.teamId === teamId);
+    }
+    if (!app || !app.environmentMode || app.environmentMode === "unknown") return null;
+    if (app.environmentMode !== "legacy") {
+      const scope = { accountKey: appsCacheKey(app.teamId), teamId: app.teamId, appId };
+      const navigation = useAppEnvironmentStore.getState();
+      const key = environmentKey(scope);
+      const selected = navigation.entries[key]?.selectedId;
+      if (!selected || !navigation.entries[key].page) return null;
+      const pending = navigation.select(scope, selected);
+      const request = useAppEnvironmentStore.getState().entries[key]?.request;
+      await pending;
+      const result = useAppEnvironmentStore.getState().entries[key];
+      return result?.request === request ? result?.detail ?? null : null;
+    }
+    const sequence = listSequence;
     try {
       const row = await getBackend().apps.getApp(appId);
+      if (sequence !== listSequence || appsCacheKey(teamId) !== accountKey ||
+          !get().items.some(item => item.id === appId && item.teamId === teamId && item.environmentMode === "legacy")) return null;
       if (row) mergeRow(set, row);
       return row;
     } catch (e) {
@@ -1154,9 +1227,10 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       return false;
     }
   },
-  updateAuthPolicy: async (appId, patch) => {
+  updateAuthPolicy: async (target, patch) => {
     try {
-      const updated = await getBackend().apps.updateAppAuth(appId, patch);
+      const updated = await getBackend().apps.updateAppAuth(target, patch);
+      if (typeof target !== "string") return !!updated;
       if (!updated) {
         await toastError(
           i18n.t("apps.authModeUpdateFailed", "Could not change the sign-in settings"),
@@ -1171,6 +1245,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       mergeRow(set, updated);
       return true;
     } catch (e) {
+      if (typeof target !== "string") return false;
       // The server validates scope and rules as a pair, so its message names
       // the actual problem ("paths needs at least one required rule", "* is not
       // supported"). Passing it through beats a generic failure.
@@ -1249,6 +1324,8 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         );
         return false;
       }
+      const teamId = get().teamId;
+      if (teamId) useAppEnvironmentStore.getState().clear({ accountKey: appsCacheKey(teamId), teamId, appId });
       set((s) => ({
         items: s.items.filter((a) => a.id !== appId),
         selectedAppId: s.selectedAppId === appId ? null : s.selectedAppId,

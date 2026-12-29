@@ -1,4 +1,4 @@
-import { FolderInput, FolderPlus } from 'lucide-react'
+import { FolderInput, FolderPlus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -17,15 +17,18 @@ import { cn } from '@/lib/utils'
 export function DocumentsLibraryToolbar({
   onUpload,
   onNewFolder,
+  onOpenRecycleBin,
   className,
 }: {
   onUpload: () => void
   onNewFolder: () => void
+  onOpenRecycleBin?: () => void
   className?: string
 }) {
   const { t } = useTranslation()
   const uploadLabel = t('fileExplorer.uploadFile', 'Upload file')
   const newFolderLabel = t('fileExplorer.newFolder', 'New Folder')
+  const recycleLabel = t('fileExplorer.recycleBinTitle', 'Recycle bin')
   return (
     <div className={cn('flex shrink-0 items-center', className)} data-testid="documents-library-actions">
       <Button
@@ -52,6 +55,20 @@ export function DocumentsLibraryToolbar({
       >
         <FolderPlus className="h-4 w-4" />
       </Button>
+      {onOpenRecycleBin ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+          data-testid="documents-recycle-bin-open"
+          onClick={onOpenRecycleBin}
+          title={recycleLabel}
+          aria-label={recycleLabel}
+        >
+          <Trash2 className="h-4 w-4" />
+        </Button>
+      ) : null}
     </div>
   )
 }

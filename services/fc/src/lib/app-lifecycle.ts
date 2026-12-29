@@ -33,6 +33,12 @@ export function assertLifecycleAvailable(status: string | null | undefined) {
 export async function lifecycleRpc(client: any, name: string, args: Record<string, unknown>) {
     const { data, error } = await client.rpc(name, args);
     if (error) {
+        if (error.code === 'PT400') throw new ApiError(400, 'validation_failed', 'Invalid environment operation');
+        if (error.code === 'PT403') throw new ApiError(403, 'forbidden', 'Insufficient environment permission');
+        if (error.code === 'PT404') throw new ApiError(404, 'not_found', 'Environment not found');
+        if (error.code === 'PT409' || error.code === '55P03') throw new ApiError(409, 'app_environment_conflict', 'Environment changed or busy');
+        if (error.code === '55000' && error.message === 'stale_environment_operation')
+            throw new ApiError(409, 'stale_environment_operation', 'This operation no longer owns the environment.');
         if (error.code === '55000' && error.message?.includes('provider_outcome_unknown'))
             throw new ApiError(409, 'provider_outcome_unknown', 'Provider outcome unknown; operator reconciliation is required before retry or redeploy.');
         // begin_app_lifecycle raises 55000 for more than one reason, and the

@@ -29,60 +29,12 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::source_ref::{encode_source_ref, heading_at, page_title, updated_at};
+use super::source_ref::{body_start, encode_source_ref, heading_at, page_title, updated_at};
+use super::text_match::{self, Text};
 use super::{collect_md_files, err, ok, str_field, MAX_SEARCH_RESULTS};
 
 /// Characters of context kept either side of the matched term.
 const SNIPPET_RADIUS: usize = 40;
-
-/// Lowercase one char to one char.
-///
-/// `str::to_lowercase` can change a string's length (`İ` becomes two chars),
-/// which would misalign the positions found in the lowered text from the
-/// original text the snippet is cut out of. A 1:1 mapping keeps the two
-/// indexable by the same offsets, and is exact for every script this vault
-/// actually holds.
-fn lowered(text: &str) -> Vec<char> {
-    text.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
-
-fn find_sub(hay: &[char], needle: &[char]) -> Option<usize> {
-    if needle.is_empty() || needle.len() > hay.len() {
-        return None;
-    }
-    (0..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()] == *needle)
-}
-
-/// A window of `original` around the first occurrence of `needle`, with the
-/// match wrapped in `<b>`. Newlines collapse to spaces so the result stays one
-/// line in a chat.
-fn highlight(original: &[char], lower: &[char], needle: &[char]) -> Option<String> {
-    let at = find_sub(lower, needle)?;
-    let end_of_match = at + needle.len();
-    let start = at.saturating_sub(SNIPPET_RADIUS);
-    let end = (end_of_match + SNIPPET_RADIUS).min(original.len());
-    let take = |range: std::ops::Range<usize>| -> String {
-        original[range]
-            .iter()
-            .map(|c| if *c == '\n' || *c == '\r' { ' ' } else { *c })
-            .collect::<String>()
-    };
-    let mut out = String::new();
-    if start > 0 {
-        out.push('…');
-    }
-    out.push_str(take(start..at).trim_start());
-    out.push_str("<b>");
-    out.push_str(&take(at..end_of_match));
-    out.push_str("</b>");
-    out.push_str(take(end_of_match..end).trim_end());
-    if end < original.len() {
-        out.push('…');
-    }
-    Some(out)
-}
 
 /// Remove an index left behind by a build that kept one.
 ///
@@ -108,9 +60,28 @@ struct Hit {
     snippet_plain: String,
     content_hash: String,
     updated_at: Option<String>,
-    /// Title matches sort first: a page named for the thing you asked about is
-    /// a better answer than one that mentions it in passing.
-    title_match: bool,
+}
+
+/// Points for a page, given what it is for.
+///
+/// `wiki/index.md` and `_schema.md` name every subject and answer none, so on
+/// text alone they would outrank the pages they point at. Wiki pages win a tie
+/// with hand-written ones, as the agent prompt says they should.
+fn adjust(path: &str, score: &mut text_match::Score) {
+    if path == "wiki/index.md" || path == "_schema.md" {
+        score.points *= 0.4;
+        score.factor = 0.4;
+    } else if path.starts_with("wiki/pages/") {
+        score.points += 1.0;
+    }
+}
+
+fn headings_of(content: &str) -> String {
+    content
+        .lines()
+        .filter(|l| l.starts_with("##"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> String {
@@ -126,16 +97,7 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
     drop_stale_index(&root.join(".index"));
     drop_stale_index(stale_index_dir);
 
-    let terms: Vec<Vec<char>> = query
-        .split_whitespace()
-        .map(|t| {
-            t.chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<String>()
-        })
-        .filter(|s: &String| !s.is_empty())
-        .map(|s| lowered(&s))
-        .collect();
+    let terms = text_match::parse_query(query);
     if terms.is_empty() {
         return ok(json!({ "results": [], "vaultExists": true }));
     }
@@ -155,7 +117,8 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
     collect_md_files(root, root, &mut files);
     files.sort();
 
-    let mut hits: Vec<Hit> = Vec::new();
+    let mut pages = 0usize;
+    let mut hits: Vec<(text_match::Score, Hit)> = Vec::new();
     for (rel, abs) in &files {
         let Ok(content) = std::fs::read_to_string(abs) else {
             continue;
@@ -164,6 +127,7 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
         if !path_prefix.is_empty() && !rel_str.starts_with(path_prefix) {
             continue;
         }
+        pages += 1;
         let title = {
             let t = page_title(&content);
             if t.is_empty() {
@@ -173,42 +137,34 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
             }
         };
 
-        let body_chars: Vec<char> = content.chars().collect();
-        let body_lower = lowered(&content);
-        let title_lower = lowered(&title);
-
-        // Every term must appear somewhere on the page — title or body. The
-        // old `LIKE` path looked at the body alone, which lost every page whose
-        // subject is only ever named in its heading.
-        let matched = terms
-            .iter()
-            .all(|t| find_sub(&body_lower, t).is_some() || find_sub(&title_lower, t).is_some());
-        if !matched {
+        let body = Text::new(&content);
+        let Some(mut score) = text_match::score(
+            &terms,
+            &Text::new(&title),
+            &Text::new(&headings_of(&content)),
+            &body,
+            None,
+        ) else {
             continue;
-        }
-        let title_match = terms.iter().any(|t| find_sub(&title_lower, t).is_some());
-        let body_at = terms.iter().find_map(|t| find_sub(&body_lower, t));
-        let heading = body_at
-            .and_then(|at| heading_at(&content, at))
+        };
+        adjust(&rel_str, &mut score);
+        let skip = body_start(&content);
+        let found = text_match::locate(&terms, &body, skip);
+        let heading = found
+            .and_then(|(at, _)| heading_at(&content, at))
             .or_else(|| Some(title.clone()));
-        // Highlight the first term that occurs in the body; if the match is
-        // title-only, show the opening of the page instead of nothing.
-        let snippet = terms
-            .iter()
-            .find_map(|t| highlight(&body_chars, &body_lower, t))
-            .unwrap_or_else(|| {
-                let end = body_chars.len().min(SNIPPET_RADIUS * 2);
-                let mut s: String = body_chars[..end]
-                    .iter()
-                    .map(|c| if *c == '\n' || *c == '\r' { ' ' } else { *c })
-                    .collect();
-                if end < body_chars.len() {
-                    s.push('…');
-                }
-                s.trim().to_string()
-            });
-        let snippet_plain = snippet.replace("<b>", "").replace("</b>", "");
-        hits.push(Hit {
+        // A title-only match shows the opening of the page instead of nothing.
+        let (snippet, snippet_plain) = match found {
+            Some(range) => (
+                text_match::snippet(&body, range, SNIPPET_RADIUS, "<b>", "</b>"),
+                text_match::snippet(&body, range, SNIPPET_RADIUS, "", ""),
+            ),
+            None => {
+                let text = text_match::opening(&body, skip, SNIPPET_RADIUS * 2);
+                (text.clone(), text)
+            }
+        };
+        let hit = Hit {
             path: rel_str,
             title,
             heading,
@@ -216,21 +172,20 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
             snippet_plain,
             content_hash: crate::sync::oss::crypto::sha256_hex(content.as_bytes()),
             updated_at: updated_at(&content),
-            title_match,
-        });
-        // Keep scanning past the limit would only cost time; stop once the
-        // title-first ordering can no longer change the head of the list.
-        if hits.len() >= MAX_SEARCH_RESULTS * 4 {
-            break;
-        }
+        };
+        hits.push((score, hit));
     }
 
-    hits.sort_by(|a, b| b.title_match.cmp(&a.title_match).then(a.path.cmp(&b.path)));
+    // Every page is scored before any is dropped. Stopping at the first few
+    // hundred hits lost the best answer whenever its path sorted late, and
+    // `wiki/` sorts after everything.
+    let partial = text_match::rank(&mut hits, pages);
+    let total = hits.len();
     hits.truncate(limit);
 
     let results: Vec<Value> = hits
         .into_iter()
-        .map(|h| {
+        .map(|(_, h)| {
             let source_ref = encode_source_ref(&h.path, h.heading.as_deref());
             json!({
                 "path": h.path,
@@ -248,6 +203,10 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
         "results": results,
         "vaultExists": true,
         "engine": "substring",
+        // How many pages matched, so a caller can tell 8 of 8 from 8 of 300.
+        "totalMatches": total,
+        // No page has every term; these are the closest there are.
+        "partial": partial,
     }))
 }
 
@@ -271,6 +230,51 @@ mod tests {
         .unwrap();
         std::fs::write(root.join("00-home.md"), "# Home\nnothing relevant\n").unwrap();
         tmp
+    }
+
+    /// Common word, late path: the page named for it must still come first.
+    #[test]
+    fn the_best_page_is_found_however_many_match_before_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..250 {
+            std::fs::write(
+                tmp.path().join(format!("{i:03}.md")),
+                "# 周报\n\n提到了渠道。\n",
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(tmp.path().join("wiki/pages")).unwrap();
+        std::fs::write(
+            tmp.path().join("wiki/pages/渠道.md"),
+            "---\nsummary: 渠道总览\n---\n\n# 渠道\n\n## 定义\n\n渠道是指合作方。\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("wiki/index.md"),
+            "# LLM Wiki\n\n- [[pages/渠道|渠道]] — 渠道总览\n",
+        )
+        .unwrap();
+        let v = run(tmp.path(), "渠道");
+        let first = &v["result"]["results"][0];
+        assert_eq!(first["path"], "wiki/pages/渠道.md", "{first}");
+        assert_eq!(first["heading"], "定义", "cites the body, not frontmatter");
+        assert_eq!(v["result"]["totalMatches"], 252);
+        assert_eq!(v["result"]["partial"], false);
+    }
+
+    #[test]
+    fn headings_survive_windows_line_endings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let filler = "x\r\n".repeat(60);
+        std::fs::write(
+            tmp.path().join("a.md"),
+            format!("# T\r\n\r\n## 甲\r\n{filler}渠道\r\n## 乙\r\n别的\r\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            run(tmp.path(), "渠道")["result"]["results"][0]["heading"],
+            "甲"
+        );
     }
 
     fn run(root: &Path, query: &str) -> Value {
@@ -307,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn every_term_must_match_and_english_is_case_insensitive() {
+    fn a_full_match_needs_every_term_and_english_is_case_insensitive() {
         let tmp = vault();
         assert_eq!(
             run(tmp.path(), "CHANNEL status")["result"]["results"]
@@ -316,14 +320,16 @@ mod tests {
                 .len(),
             1
         );
-        // 支付 is on the runbook page, 口径 is not — nothing satisfies both.
+        // 支付 is on one page and 口径 on another. Neither satisfies both, so
+        // they come back marked as not a full match.
+        let v = run(tmp.path(), "支付 口径");
+        assert_eq!(v["result"]["results"].as_array().unwrap().len(), 2, "{v}");
+        assert_eq!(v["result"]["partial"], true);
         assert_eq!(
-            run(tmp.path(), "支付 口径")["result"]["results"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
+            run(tmp.path(), "CHANNEL status")["result"]["partial"],
+            false
         );
+        assert_eq!(run(tmp.path(), "zzz")["result"]["results"], json!([]));
     }
 
     #[test]

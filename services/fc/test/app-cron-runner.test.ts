@@ -18,6 +18,7 @@ import {
  * answer. Everything it supports is something the runner calls.
  */
 function makeDb(tables: Record<string, any[]>) {
+  tables.app_secret_mode ??= [{ singleton: true, enabled: false }];
   const applied: string[] = [];
 
   function query(table: string, copy = false) {
@@ -79,7 +80,7 @@ function makeDb(tables: Record<string, any[]>) {
         return builder;
       },
       select(value?: string) {
-        if (value) columns = value.split(",").map(c => c.trim());
+        if (value) columns = value.replace(/app_environment_migrations\(.*\)$/, "app_environment_migrations").split(",").map(c => c.trim());
         return builder;
       },
       async maybeSingle() {
@@ -97,6 +98,11 @@ function makeDb(tables: Record<string, any[]>) {
 
   return {
     applied,
+    rpc(name: string, args: any) {
+      assert.equal(name, "due_environment_cron");
+      return query("app_cron_jobs", true).builder.eq("enabled", true).not("next_run_at", "is", null)
+        .lte("next_run_at", args.p_now).order("next_run_at").limit(args.p_limit);
+    },
     tables,
     from(table: string) {
       return {
@@ -545,7 +551,7 @@ function signingDb(jobRow: Record<string, any>) {
     app_cron_jobs: [jobRow],
     apps: apps(),
     app_cron_runs: [],
-    app_secrets: [{ app_id: APP_ID, kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal(APP_CRON_SIGNING_KEY_KIND, SIGNING_KEY, env) }],
+    app_secrets: [{ revoked_at: null, encryption_version: 1, app_environment_id: null, app_id: APP_ID, kind: APP_CRON_SIGNING_KEY_KIND, ciphertext: seal(APP_CRON_SIGNING_KEY_KIND, SIGNING_KEY, env) }],
   });
   return { db, env };
 }
@@ -631,4 +637,79 @@ test("an HTML or unparseable error body adds nothing", async () => {
 test("a long message is cut to a history-sized summary", async () => {
   const out = await failWith(Response.json({ message: "很长".repeat(500) }, { status: 500 }));
   assert.ok(out && out.length <= "应用返回 500：".length + 200);
+});
+
+test("a1_entry paused jobs stay paused and concurrent ticks use the fixed environment once", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const db = makeDb({ app_cron_jobs: [job(), job({ id: "paused", enabled: false })], app_cron_runs: [],
+    apps: [{ ...apps()[0], function_naming_mode: "environment_code", app_environment_migrations: {
+      app_id: APP_ID, phase: "active", initial_environment_id: id,
+      app_environments: { app_id: APP_ID, id, code: "e-0123456789ab", lifecycle: "active" } } }] });
+  const seen: string[] = [];
+  const tick = () => runDueAppCronJobs({ client: db, env: ENV, now: new Date("2026-09-10T09:00:30.000Z"),
+    fetchImpl: async url => { seen.push(String(url)); return new Response(""); } });
+  await Promise.all([tick(), tick()]);
+  assert.deepEqual(seen, ["https://e-0123456789ab.apps.example.com/api/daily"]);
+});
+
+test("a1_entry a disabled environment records one sanitized failure without interrupting other claimed jobs", async () => {
+  const otherApp = "22222222-2222-4333-8444-555555555555";
+  function bound(appId: string, id: string, code: string, lifecycle: string) {
+    return { id: appId, slug: "demo", function_naming_mode: "environment_code",
+      app_environment_migrations: { app_id: appId, phase: "active", initial_environment_id: id,
+        app_environments: { app_id: appId, id, code, lifecycle } } };
+  }
+  const db = makeDb({
+    app_cron_jobs: [job({ id: "disabled" }), job({ id: "healthy", app_id: otherApp })],
+    app_cron_runs: [],
+    apps: [
+      bound(APP_ID, "00000000-0000-4000-8000-000000000001", "e-0123456789ab", "disabled"),
+      bound(otherApp, "00000000-0000-4000-8000-000000000002", "e-0123456789ac", "active"),
+    ],
+  });
+  const seen: string[] = [];
+  const result = await runDueAppCronJobs({ client: db, env: ENV, now: new Date("2026-09-10T09:00:30.000Z"),
+    fetchImpl: async url => { seen.push(String(url)); return new Response(""); } });
+  assert.equal(result.ran, 2);
+  assert.deepEqual(seen, ["https://e-0123456789ac.apps.example.com/api/daily"]);
+  const runs = db.tables.app_cron_runs;
+  assert.equal(runs.length, 2);
+  const failure = runs.find(row => row.job_id === "disabled");
+  assert.equal(failure.status, "failed");
+  assert.equal(failure.response_status, null);
+  assert.equal(failure.error, "无法确认应用环境，未执行定时任务。");
+  assert.equal(runs.find(row => row.job_id === "healthy").status, "success");
+});
+
+test("A2 Cron signs for the initial environment or fails without dispatch", async () => {
+  for (const reason of ["valid", "missing", "revoked", "corrupt", "no-platform-key", "unknown-mode", "wrong-environment", "wrong-entry"]) {
+    const row = job();
+    const { db, env } = signingDb(row);
+    db.tables.app_secret_mode = reason === "unknown-mode" ? [] : [{ singleton: true, enabled: true }];
+    const mapping = { app_id: APP_ID, phase: "active", initial_environment_id: "e" };
+    const initial = { id: "e", app_id: APP_ID, lifecycle: "active", code: "e-k7m2q9vx4n8p" };
+    db.tables.apps[0].app_environment_migrations = { ...mapping, app_environments: initial };
+    if (reason === "wrong-entry") {
+      db.tables.apps[0].app_environment_migrations = { ...mapping, initial_environment_id: "other",
+        app_environments: { ...initial, id: "other" } };
+    }
+    db.tables.app_environment_migrations = [mapping];
+    db.tables.app_environments = [initial];
+    Object.assign(db.tables.app_secrets[0], { id: "s", app_environment_id: reason === "wrong-environment" ? "other" : "e",
+      encryption_version: 1, credential_revision: 1, revoked_at: reason === "revoked" ? "now" : null });
+    if (reason === "missing") db.tables.app_secrets = [];
+    if (reason === "corrupt") db.tables.app_secrets[0].ciphertext = "";
+    if (reason === "no-platform-key") delete env.APP_SECRETS_ENCRYPTION_KEY;
+    let sends = 0;
+    let verified = false;
+    await executeAppCronJob(db, row as any, { env, doFetch: async (_, init) => {
+      sends++;
+      verified = verifyCronSignature({ key: SIGNING_KEY, headers: new Headers(init?.headers),
+        path: row.path, body: row.body, method: row.method }).ok;
+      return new Response("");
+    } });
+    assert.equal(sends, reason === "valid" ? 1 : 0, reason);
+    assert.equal(verified, reason === "valid", reason);
+    assert.equal(db.tables.app_cron_runs[0].status, reason === "valid" ? "success" : "failed", reason);
+  }
 });

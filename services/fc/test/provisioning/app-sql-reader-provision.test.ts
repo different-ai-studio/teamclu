@@ -136,6 +136,13 @@ test("the inventory command checks and backfills an existing App without changin
     assert.match(await invoke("--check"), /reader role absent/);
     assert.match(await invoke("--apply"), /reader provisioned and verified/);
     assert.match(await invoke("--apply"), /reader provisioned and verified/);
+    const environmentId = randomUUID();
+    const schema = "env_" + environmentId.replaceAll("-", "");
+    await writeFile(inventory, JSON.stringify([{ ...target, resources: {
+      ...target, environmentId, database, schema, role: schema,
+      reader: "env_sql_" + environmentId.replaceAll("-", ""), functionNamingMode: "environment_code",
+    } }]));
+    assert.match(await invoke("--check"), /reader role absent/);
     const runtimeAfter = postgres(app.connectionString, { onnotice: () => {} });
     try {
       const [login] = await runtimeAfter`select current_user as name,
@@ -153,5 +160,34 @@ test("the inventory command checks and backfills an existing App without changin
     await admin.unsafe(`drop role "${provisioner}"`);
     await admin.end();
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("environment migration, runtime and SQL reader agree without granting other environments", { skip: !adminUrl }, async () => {
+  const orgId = randomUUID(), appId = randomUUID(), environmentId = randomUUID();
+  const schema = "env_" + environmentId.replaceAll("-", "");
+  const reader = "env_sql_" + environmentId.replaceAll("-", "");
+  const database = orgDatabaseName(orgId);
+  const target = { orgId, appId, slug: "managed", resources: { orgId, appId, environmentId, schema,
+    role: schema, reader, database, functionNamingMode: "environment_code" as const } };
+  const admin = postgres(adminUrl!, { onnotice: () => {} });
+  const org = postgres(withDatabaseName(adminUrl!, database), { onnotice: () => {} });
+  const password = automaticWorkbenchPassword(config(), target)!;
+  const query = () => executeWorkbenchSql(adminUrl!, target, password, {
+    mode: "query", operationId: randomUUID(), sql: "select id from items",
+  }, new AbortController().signal);
+  try {
+    await runAppMigrations(adminUrl!, { ...target, migrations: [{ name: "0001_init.sql", sql: "create table items(id int);" }] });
+    const connection = await provisionAppPostgres(adminUrl!, { ...target, password: "fixture", workbenchReaderPassword: password });
+    const runtime = postgres(connection.connectionString, { onnotice: () => {} });
+    try { await runtime`insert into items(id) values(1)`; } finally { await runtime.end(); }
+    assert.equal((await query()).mode, "query");
+    await org.unsafe(`create schema env_other; grant usage on schema env_other to ${reader}`);
+    await assert.rejects(query());
+  } finally {
+    await org.end();
+    await admin.unsafe(`drop database if exists ${database} with (force)`);
+    await admin.unsafe(`drop role if exists ${reader}, ${schema}`);
+    await admin.end();
   }
 });

@@ -131,51 +131,44 @@ async function assertSkillsExist(
   }
 }
 
-async function replaceChildren(
+function skillRow(skill: CapabilityPackSkillInput) {
+  return { skill_slug: skill.slug, skill_version: skill.version };
+}
+
+function connectorRow(connector: CapabilityPackConnectorInput) {
+  return {
+    connector_key: connector.key,
+    npm_package: connector.npmPackage,
+    locked_version: connector.lockedVersion,
+    detect_bin: connector.detectBin,
+    detect_args: connector.detectArgs,
+    min_version: connector.minVersion,
+    login_check_args: connector.loginCheckArgs,
+    login_args: connector.loginArgs,
+    login_mode: connector.loginMode,
+    source: connector.source,
+    registry_url: connector.registryUrl,
+  };
+}
+
+/** Children of a pack that was just created. An edit goes through the RPC. */
+async function insertChildren(
   supabase: Host["supabase"],
   packId: string,
-  skills: CapabilityPackSkillInput[] | undefined,
-  connectors: CapabilityPackConnectorInput[] | undefined,
+  skills: CapabilityPackSkillInput[],
+  connectors: CapabilityPackConnectorInput[],
 ) {
-  if (skills) {
-    const deleted = await supabase.from("team_capability_pack_skills").delete().eq("pack_id", packId);
-    if (deleted.error) throw deleted.error;
-    if (skills.length) {
-      const inserted = await supabase.from("team_capability_pack_skills").insert(
-        skills.map((skill) => ({
-          pack_id: packId,
-          skill_slug: skill.slug,
-          skill_version: skill.version,
-        })),
-      );
-      if (inserted.error) throw inserted.error;
-    }
+  if (skills.length) {
+    const inserted = await supabase
+      .from("team_capability_pack_skills")
+      .insert(skills.map((skill) => ({ pack_id: packId, ...skillRow(skill) })));
+    if (inserted.error) throw inserted.error;
   }
-  if (connectors) {
-    const deleted = await supabase
+  if (connectors.length) {
+    const inserted = await supabase
       .from("team_capability_pack_connectors")
-      .delete()
-      .eq("pack_id", packId);
-    if (deleted.error) throw deleted.error;
-    if (connectors.length) {
-      const inserted = await supabase.from("team_capability_pack_connectors").insert(
-        connectors.map((connector) => ({
-          pack_id: packId,
-          connector_key: connector.key,
-          npm_package: connector.npmPackage,
-          locked_version: connector.lockedVersion,
-          detect_bin: connector.detectBin,
-          detect_args: connector.detectArgs,
-          min_version: connector.minVersion,
-          login_check_args: connector.loginCheckArgs,
-          login_args: connector.loginArgs,
-          login_mode: connector.loginMode,
-          source: connector.source,
-          registry_url: connector.registryUrl,
-        })),
-      );
-      if (inserted.error) throw inserted.error;
-    }
+      .insert(connectors.map((connector) => ({ pack_id: packId, ...connectorRow(connector) })));
+    if (inserted.error) throw inserted.error;
   }
 }
 
@@ -258,7 +251,7 @@ export function makeCapabilityPacksRepo(host: Host) {
         throw error;
       }
       try {
-        await replaceChildren(host.supabase, data.id, fields.skills, fields.connectors);
+        await insertChildren(host.supabase, data.id, fields.skills ?? [], fields.connectors ?? []);
       } catch (err) {
         await host.supabase.from("team_capability_packs").delete().eq("id", data.id);
         throw err;
@@ -278,19 +271,19 @@ export function makeCapabilityPacksRepo(host: Host) {
       if (!existing.data) throw new ApiError(404, "not_found", `capability pack not found: ${slug}`);
       const fields = readCapabilityPackWrite(patch, { partial: true });
       if (fields.skills) await assertSkillsExist(host.supabase, teamId, fields.skills);
-      const update: Record<string, unknown> = { updated_by: actorId };
-      if (fields.displayName !== undefined) update.display_name = fields.displayName;
-      if (fields.summary !== undefined) update.summary = fields.summary;
-      const { data, error } = await host.supabase
-        .from("team_capability_packs")
-        .update(update)
-        .eq("id", existing.data.id)
-        .select()
-        .maybeSingle();
+      // One transaction in the database: replacing the children as separate
+      // requests lost them whenever the insert after the delete failed.
+      const { data, error } = await host.supabase.rpc("update_team_capability_pack", {
+        p_pack_id: existing.data.id,
+        p_updated_by: actorId,
+        p_display_name: fields.displayName ?? null,
+        p_summary: fields.summary ?? null,
+        p_skills: fields.skills ? fields.skills.map(skillRow) : null,
+        p_connectors: fields.connectors ? fields.connectors.map(connectorRow) : null,
+      });
       if (error) throw error;
-      if (!data) throw new ApiError(403, "forbidden", "team owner or admin access required");
-      await replaceChildren(host.supabase, data.id, fields.skills, fields.connectors);
-      return loadOne(host, teamId, data.slug, actorId);
+      if (data !== true) throw new ApiError(403, "forbidden", "team owner or admin access required");
+      return loadOne(host, teamId, existing.data.slug, actorId);
     },
 
     async deleteTeamCapabilityPack(teamId: string, slug: string) {

@@ -1,3 +1,4 @@
+import { AppTabShell } from './AppTabShell'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Activity } from 'lucide-react'
@@ -9,6 +10,13 @@ import { FcTab } from './fc-observability/shared'
 const panel = 'min-h-0 flex-1 outline-none data-[state=inactive]:hidden'
 
 export function AppObservabilityTabContent({ appId }: { appId: string }) {
+  const { t } = useTranslation()
+  return <AppTabShell appId={appId} title={t('apps.observability.title', 'Observability')} environmentAware fullHeight>
+    {() => <Observability appId={appId} />}
+  </AppTabShell>
+}
+
+function Observability({ appId }: { appId: string }) {
   const { t } = useTranslation()
   const [openedRds, setOpenedRds] = useState(false)
 

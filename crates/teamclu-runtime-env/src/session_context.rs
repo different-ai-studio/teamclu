@@ -8,6 +8,10 @@ pub const TEAMCLU_RUNTIME_CONTEXT_URL_ENV: &str = "TEAMCLU_RUNTIME_CONTEXT_URL";
 pub const TEAMCLU_RUNTIME_CONTEXT_TOKEN_ENV: &str = "TEAMCLU_RUNTIME_CONTEXT_TOKEN";
 pub const TEAMCLU_HOST_GENERATION_ID_ENV: &str = "TEAMCLU_HOST_GENERATION_ID";
 pub const TEAMCLU_AGENT_BACKEND_ENV: &str = "TEAMCLU_AGENT_BACKEND";
+/// Percent-encoded backend session id of the conversation running a shell
+/// command. The pi extension sets it per command (`shell-session.mjs`), because
+/// one host serves many sessions. A claim: valid only with the token above.
+pub const TEAMCLU_BACKEND_SESSION_ID_ENV: &str = "TEAMCLU_BACKEND_SESSION_ID";
 /// Unix only: the socket on which amuxd hands its cloud access token to the
 /// processes of the agent hosts it spawned. There is no token to present on
 /// it; the daemon identifies the caller by its process ancestry

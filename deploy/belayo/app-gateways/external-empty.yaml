@@ -1,0 +1,3 @@
+_format_version: '3.0'
+# Safe initial state. Maintainer supplies reviewed static public routes separately.
+services: []

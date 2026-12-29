@@ -1,10 +1,11 @@
 "use strict";
 
-const { extractText, extensionOf, withRawFrontmatter } = require("./extract-text");
+const { extractText, extensionOf, extractorCacheKey, withRawFrontmatter } = require("./extract-text");
 const { extractOffice } = require("./extract-office");
 const { extractDoc } = require("./extract-doc");
 const { extractPdf } = require("./extract-pdf");
 const { extractImage } = require("./extract-image");
+const { readCachedResult, storeCachedResult } = require("./vision");
 
 const TEXT_EXTS = new Set(["md", "txt", "html", "htm", "csv", "json", "yaml", "yml"]);
 const OFFICE_EXTS = new Set(["docx", "pptx", "xlsx"]);
@@ -12,8 +13,20 @@ const DOC_EXTS = new Set(["doc"]);
 const PDF_EXTS = new Set(["pdf"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 const AV_EXTS = new Set(["mp3", "mp4", "mov", "wav", "m4a"]);
+const PIPELINE_VERSION = "2";
 
-async function extractSource(opts) {
+function cacheIdentity(opts, ext) {
+  const vision = typeof opts.visionExtract === "function" ? "ocr" : "text";
+  return extractorCacheKey({
+    sourceSha256: opts.sourceSha256,
+    extractorName: `pipeline-${ext || "unknown"}`,
+    extractorVersion: PIPELINE_VERSION,
+    visionModel: `${vision}:${opts.visionModel || ""}`,
+    promptVersion: opts.promptVersion || "",
+  });
+}
+
+async function dispatchExtract(opts) {
   const ext = extensionOf(opts.sourcePath);
   if (TEXT_EXTS.has(ext)) return extractText(opts);
   if (DOC_EXTS.has(ext)) return extractDoc(opts);
@@ -35,4 +48,16 @@ async function extractSource(opts) {
   throw new Error(`unsupported source extension: ${ext || "(none)"}`);
 }
 
-module.exports = { extractSource };
+async function extractSource(opts) {
+  const ext = extensionOf(opts.sourcePath);
+  const cacheKey = cacheIdentity(opts, ext);
+  const cached = readCachedResult(opts, cacheKey);
+  if (cached) return { ...cached, cached: true };
+  const result = await dispatchExtract(opts);
+  if (result && result.quality === "accepted") {
+    storeCachedResult(opts, cacheKey, result);
+  }
+  return result;
+}
+
+module.exports = { extractSource, PIPELINE_VERSION };

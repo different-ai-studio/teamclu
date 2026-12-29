@@ -95,6 +95,8 @@ export function PromptInput({
   onCommandClose,
   onHashTrigger,
   onHashClose,
+  overlayOpen = false,
+  onOverlayEscape,
   multiple = false,
   value,
   onValueChange,
@@ -111,6 +113,8 @@ export function PromptInput({
   onCommandClose?: () => void
   onHashTrigger?: (query: string) => void
   onHashClose?: () => void
+  overlayOpen?: boolean
+  onOverlayEscape?: () => void
   multiple?: boolean
   globalDrop?: boolean
   value?: string
@@ -125,6 +129,16 @@ export function PromptInput({
   const mentionStartRefState = React.useRef<number | null>(null)
   const commandStartRefState = React.useRef<number | null>(null)
   const hashStartRefState = React.useRef<number | null>(null)
+  const clearTriggerRefs = React.useCallback(() => {
+    mentionStartRefState.current = null
+    commandStartRefState.current = null
+    hashStartRefState.current = null
+  }, [])
+
+  React.useEffect(() => {
+    if (overlayOpen) clearTriggerRefs()
+  }, [overlayOpen, clearTriggerRefs])
+
   const text = value ?? internalText
   const setText = React.useCallback(
     (next: string) => {
@@ -378,6 +392,9 @@ export function PromptInput({
       mentionStartRef: mentionStartRefState,
       commandStartRef: commandStartRefState,
       hashStartRef: hashStartRefState,
+      overlayOpen,
+      onOverlayEscape,
+      clearTriggerRefs,
       undoScope,
     }}>
       <form
@@ -451,6 +468,8 @@ export function PromptInputTextarea({
     mentionStartRef,
     commandStartRef,
     hashStartRef,
+    overlayOpen,
+    onOverlayEscape,
     undoScope,
   } = usePromptInputContext()
 
@@ -672,11 +691,16 @@ export function PromptInputTextarea({
         onHashClose?.()
         return
       }
+      if (overlayOpen) {
+        event.preventDefault()
+        onOverlayEscape?.()
+        return
+      }
     }
     
     // When a popover is open, prevent ArrowUp/Down from moving the textarea cursor
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
-        (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null)) {
+        (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null || overlayOpen)) {
       event.preventDefault()
       return
     }
@@ -692,7 +716,8 @@ export function PromptInputTextarea({
       }
       
       // If mention, command, or hash popover is open, don't submit (let popover handle it)
-      if (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null) {
+      if (mentionStartRef.current !== null || commandStartRef.current !== null || hashStartRef.current !== null || overlayOpen) {
+        event.preventDefault()
         return
       }
       
@@ -841,6 +866,12 @@ export function PromptInputTextarea({
     // Get cursor position from contenteditable
     const cursorPos = getCaretPosition(textareaRef.current)
     
+    // The + overlay owns the composer until it closes. Typed triggers resume
+    // after the next edit once the overlay is gone.
+    if (overlayOpen) {
+      return
+    }
+
     // Check for @ mention trigger, / command trigger, or # hash trigger.
     // @ takes precedence: if cursor is inside @filepath (no space between @ and cursor),
     // slashes in the path must NOT trigger the command popover.

@@ -2,10 +2,18 @@
 // service_role: the sso_* tables and RPCs grant nothing to clients
 // (20261126120000_enterprise_sso.sql). resolveOrgManager runs as the caller so
 // RLS decides whether they can see the team at all.
+import { randomUUID } from "node:crypto";
 import { createWecomAppFlowStore } from "./wecom-app-flow-store.js";
 import { ApiError } from "../http-utils.js";
 import { REALTIME_TRANSPORT_OPTS } from "../supabase-repo/shared.js";
-import { SsoTenantNotBoundError, type SsoBinding, type SsoDirectoryApp, type SsoFlow, type SsoStore } from "./sso-service.js";
+import {
+  SsoTenantNotBoundError,
+  type HandoffPayload,
+  type SsoBinding,
+  type SsoDirectoryApp,
+  type SsoFlow,
+  type SsoStore,
+} from "./sso-service.js";
 
 export interface SupabaseSsoStoreOptions {
   supabaseUrl: string;
@@ -25,6 +33,7 @@ function flowFromRow(r: any): SsoFlow {
     orgId: r.org_id ?? null,
     requestedBy: r.requested_by ?? null,
     userId: r.user_id ?? null,
+    payload: (r.payload as HandoffPayload | null) ?? null,
     expiresAt: r.expires_at,
     consumedAt: r.consumed_at ?? null,
     linkedAt: r.linked_at ?? null,
@@ -66,7 +75,7 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
     db: { schema: "amux" },
     realtime: REALTIME_TRANSPORT_OPTS,
   });
-  const FLOW_COLS = "state, provider, kind, redirect, code_challenge, org_id, requested_by, user_id, expires_at, consumed_at, linked_at";
+  const FLOW_COLS = "state, provider, kind, redirect, code_challenge, org_id, requested_by, user_id, payload, expires_at, consumed_at, linked_at";
   const BINDING_COLS = "provider, tenant_id, org_id, tenant_name, created_at";
 
   async function consumeFlow(state: string, kind: "install" | "directory") {
@@ -156,6 +165,127 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
 
     async consumeDirectoryFlow(state) {
       return consumeFlow(state, "directory");
+    },
+
+    async createHandoffFlow(flow) {
+      const { error } = await admin.from("sso_flows").insert({
+        state: flow.state,
+        provider: flow.provider,
+        kind: "handoff",
+        org_id: flow.orgId,
+        exchange_code_hash: flow.codeHash,
+        payload: flow.payload,
+        expires_at: flow.expiresAt,
+      });
+      if (error) fail("create handoff flow", error);
+    },
+
+    async getHandoffByCodeHash(codeHash) {
+      const { data, error } = await admin
+        .from("sso_flows")
+        .select(FLOW_COLS)
+        .eq("exchange_code_hash", codeHash)
+        .eq("kind", "handoff")
+        .maybeSingle();
+      if (error) fail("read handoff flow", error);
+      return data ? flowFromRow(data) : null;
+    },
+
+    async consumeHandoffCode(codeHash) {
+      const { data, error } = await admin
+        .from("sso_flows")
+        .update({ consumed_at: nowIso() })
+        .eq("exchange_code_hash", codeHash)
+        .eq("kind", "handoff")
+        .is("consumed_at", null)
+        .gt("expires_at", nowIso())
+        .select(FLOW_COLS);
+      if (error) fail("consume handoff code", error);
+      return data?.[0] ? flowFromRow(data[0]) : null;
+    },
+
+    async ensureHandoffIdentity({ provider, tenantId, tenantName, subject, role, nickname, mobile, email }) {
+      const { data: prepData, error: prepErr } = await admin.rpc("prepare_handoff_org", {
+        p_provider: provider,
+        p_tenant_id: tenantId,
+        p_tenant_name: tenantName ?? null,
+        p_subject: subject,
+        p_role: role,
+        p_mobile: mobile ?? null,
+      });
+      if (prepErr) {
+        if (prepErr.code === "P0002") throw new SsoTenantNotBoundError(prepErr.message);
+        if (prepErr.code === "22023") throw new ApiError(400, "validation_failed", prepErr.message);
+        fail("prepare handoff org", prepErr);
+      }
+      const prep = Array.isArray(prepData) ? prepData[0] : prepData;
+      if (!prep?.org_id) fail("prepare handoff org", "missing org_id");
+      const orgId = String(prep.org_id);
+      if (prep.existing_user_id) {
+        return {
+          userId: String(prep.existing_user_id),
+          orgId,
+          provisionedOrg: false,
+        };
+      }
+
+      const provisionedOrg = prep.provisioned_org === true;
+      const normalizedProvider = provider.trim().toLowerCase();
+      const syntheticEmail = `${randomUUID()}@teamclu.${normalizedProvider}`;
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email: syntheticEmail,
+        email_confirm: true,
+        app_metadata: { org_id: orgId, sso_provider: normalizedProvider },
+      });
+      if (createErr || !created?.user?.id) {
+        fail("create handoff auth user", createErr ?? "no user returned");
+      }
+      const createdUserId = String(created.user.id);
+
+      const cleanupOrphanAuthUser = async () => {
+        try {
+          await admin.auth.admin.deleteUser(createdUserId);
+        } catch {
+          // Best-effort cleanup of an unused GoTrue account.
+        }
+      };
+
+      const { data: attachData, error: attachErr } = await admin.rpc("attach_handoff_identity", {
+        p_provider: provider,
+        p_tenant_id: tenantId,
+        p_subject: subject,
+        p_org_id: orgId,
+        p_user_id: createdUserId,
+        p_role: role,
+        p_provisioned_org: provisionedOrg,
+        p_nickname: nickname ?? null,
+        p_mobile: mobile ?? null,
+        p_email: email ?? null,
+      });
+      if (attachErr) {
+        await cleanupOrphanAuthUser();
+        if (attachErr.code === "P0002") throw new SsoTenantNotBoundError(attachErr.message);
+        if (attachErr.code === "22023") throw new ApiError(400, "validation_failed", attachErr.message);
+        fail("attach handoff identity", attachErr);
+      }
+      const attached = Array.isArray(attachData) ? attachData[0] : attachData;
+      if (!attached?.user_id) {
+        await cleanupOrphanAuthUser();
+        fail("attach handoff identity", "missing user_id");
+      }
+      if (attached.attached === false) {
+        await cleanupOrphanAuthUser();
+        return {
+          userId: String(attached.user_id),
+          orgId,
+          provisionedOrg: false,
+        };
+      }
+      return {
+        userId: String(attached.user_id),
+        orgId,
+        provisionedOrg,
+      };
     },
 
     async sweepExpiredFlows() {

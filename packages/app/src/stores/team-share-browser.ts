@@ -1411,6 +1411,10 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
         set({ detailTarget: { kind: 'marketplace' } })
         return
       }
+      if (section === 'packs') {
+        set({ detailTarget: { kind: 'pack-catalog' } })
+        return
+      }
       set({ detailTarget: null })
       return
     }
@@ -1499,7 +1503,8 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
     const detail = get().detailTarget
     set({
       subjectActorId: actorId,
-      detailTarget: isSkillsMarketplaceDetail(detail) ? detail : null,
+      detailTarget:
+        isSkillsMarketplaceDetail(detail) || detail?.kind === 'pack-catalog' ? detail : null,
     })
     await Promise.all([
       get().loadSection('skills', { force: true }),
@@ -2440,7 +2445,7 @@ export const useTeamShareBrowserStore = create<TeamShareBrowserState>((set, get)
     await getBackend().capabilityPacks.deleteCapabilityPack(teamId, slug)
     const detail = get().detailTarget
     if (detail?.kind === 'pack' && detail.slug === slug) {
-      set({ detailTarget: null })
+      set({ detailTarget: { kind: 'pack-catalog' } })
     }
     await get().loadSection('packs', { force: true })
   },

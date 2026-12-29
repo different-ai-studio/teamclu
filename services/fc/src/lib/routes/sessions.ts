@@ -115,6 +115,13 @@ export function registerSessions(router) {
   router.patch("/v1/sessions/:sessionId", async (ctx) => {
     const sessionId = decodeURIComponent(ctx.params.sessionId);
     const body = ctx.json ?? {};
+    if (
+      body.knowledgeMode !== undefined &&
+      body.knowledgeMode !== "auto" &&
+      body.knowledgeMode !== "off"
+    ) {
+      throw new ApiError(400, "validation_failed", "knowledgeMode must be auto or off");
+    }
     const out = await ctx.repository.patchSession(sessionId, body);
     if (!out) throw new ApiError(404, "not_found", "session not found");
     return { body: out };
@@ -127,7 +134,8 @@ export function registerSessions(router) {
       ? body.lastReadMessageId
       : null;
     // The actor is resolved server-side from the authenticated user inside the
-    // repo — the route never supplies a client actorId.
+    // repo — the route never supplies a client actorId. Unknown lastReadMessageId
+    // values are ignored by the RPC so unread still clears.
     await ctx.repository.markSessionViewed(sessionId, lastReadMessageId);
     return { statusCode: 204, body: null };
   });

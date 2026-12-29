@@ -2,6 +2,7 @@ import { ApiError } from "../http-utils.js";
 import { requireString } from "../routing-utils.js";
 import { randomUUID } from "node:crypto";
 import { mintAgentManagementGrant, verifyAgentManagementGrant } from "../agent-management-grant.js";
+import { validateAgentAccessPolicyUpdate } from "../agent-access-policy.js";
 
 const AGENT_MANAGEMENT_SCOPES = new Set([
   "capabilities:read",
@@ -204,7 +205,25 @@ export function registerActors(router) {
     const actorId = ctx.query.get("actorId");
     if (!actorId) throw new ApiError(400, "validation_failed", "actorId is required");
     const result = await ctx.repository.checkAgentPermission(agentActorId, actorId);
-    return { body: { allowed: result.allowed, role: result.role ?? null } };
+    return {
+      body: {
+        allowed: result.allowed,
+        canPrompt: result.canPrompt === true,
+        role: result.role ?? null,
+        usePolicy: result.usePolicy ?? null,
+      },
+    };
+  });
+
+  router.get("/v1/agents/:agentActorId/access-policy", async (ctx) => {
+    const agentActorId = decodeURIComponent(ctx.params.agentActorId);
+    return { body: await ctx.repository.getAgentAccessPolicy(agentActorId) };
+  });
+
+  router.put("/v1/agents/:agentActorId/access-policy", async (ctx) => {
+    const agentActorId = decodeURIComponent(ctx.params.agentActorId);
+    const policy = validateAgentAccessPolicyUpdate(ctx.json);
+    return { body: await ctx.repository.setAgentAccessPolicy(agentActorId, policy) };
   });
 
   router.get("/v1/agents/:agentActorId/access", async (ctx) => {

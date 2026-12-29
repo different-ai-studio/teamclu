@@ -1,6 +1,6 @@
 import { provisionWorkbenchReader } from "./app-sql-reader-provision.js";
 import postgres from "postgres";
-import { appSchemaName, appRoleName, orgDatabaseName } from "./pg-name.js";
+import { checkPgAdmin, checkedPgNames, appSchemaName, appRoleName, orgDatabaseName, type PgResources } from "./pg-name.js";
 import { logPgNotice, withoutStatementContext } from "./pg-notice.js";
 
 const SAFE_IDENT = /^[a-z0-9_]+$/;
@@ -34,11 +34,7 @@ export function buildProvisionStatements({ schema, role, password, preserveExist
   const pw = password.replace(/'/g, "''");
   return [
     `create schema if not exists ${schema}`,
-    // The password is ALWAYS (re)set, not only on create. The caller generates a
-    // fresh secret per deploy and writes it into the function env; leaving an
-    // existing role's password alone made every redeploy hand the app a
-    // DATABASE_URL whose password had never been applied, so a second deploy
-    // could no longer connect.
+    // Only the compatibility writer rotates a password on an existing role.
     `do $$ begin
        if exists (select 1 from pg_roles where rolname = '${role}') then
          ${preserveExistingPassword ? "null;" : `alter role ${role} with login password '${pw}';`}
@@ -49,8 +45,25 @@ export function buildProvisionStatements({ schema, role, password, preserveExist
     `grant usage, create on schema ${schema} to ${role}`,
     `alter default privileges in schema ${schema} grant all on tables to ${role}`,
     `alter default privileges in schema ${schema} grant all on sequences to ${role}`,
-    `grant all on all tables in schema ${schema} to ${role}`,
-    `grant all on all sequences in schema ${schema} to ${role}`,
+    // Restore and migrations create relations as the App. Its owner rights
+    // need no grant, and a SET-only provisioner cannot grant on its behalf.
+    // Keep repairing grants on existing externally managed relations.
+    `do $grants$
+     declare obj record;
+     begin
+       for obj in
+         select c.relname, c.relkind
+         from pg_catalog.pg_class c
+         join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = '${schema}' and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S')
+           and c.relowner <> '${role}'::pg_catalog.regrole
+         order by c.oid
+       loop
+         execute pg_catalog.format('grant all on %s %I.%I to %I',
+           case when obj.relkind = 'S' then 'sequence' else 'table' end,
+           '${schema}', obj.relname, '${role}');
+       end loop;
+     end $grants$`,
     `alter role ${role} set search_path = ${schema}`,
   ];
 }
@@ -58,6 +71,7 @@ export function buildProvisionStatements({ schema, role, password, preserveExist
 export type SqlExecutor = (sql: string) => Promise<void>;
 
 export interface EnsureAppSchemaParams {
+  resources?: PgResources;
   appId: string;
   slug: string;
   password: string;
@@ -97,19 +111,25 @@ export function percentEncodeOptions(connectionString: string): string {
 
 export async function ensureAppSchema(
   exec: SqlExecutor,
-  { appId, slug, password, baseUrl, preserveExistingPassword }: EnsureAppSchemaParams,
+  { appId, slug, password, baseUrl, preserveExistingPassword, resources }: EnsureAppSchemaParams,
 ): Promise<AppConnection> {
-  const schema = appSchemaName(slug, appId);
-  const role = appRoleName(appId);
+  const { schema, role } = resources
+    ? checkedPgNames({ appId, slug, orgId: resources.orgId, resources })
+    : { schema: appSchemaName(slug, appId), role: appRoleName(appId) };
+  if (resources && new URL(baseUrl).pathname !== "/" + resources.database) throw new Error("database binding conflict");
   for (const stmt of buildProvisionStatements({ schema, role, password, preserveExistingPassword })) {
     await exec(stmt);
   }
+  const database = decodeURIComponent(new URL(baseUrl).pathname.replace(/^\//, "")) || "postgres";
+  return { schema, role, database, connectionString: appConnectionString(baseUrl, role, schema, password) };
+}
+
+export function appConnectionString(baseUrl: string, role: string, schema: string, password: string): string {
   const u = new URL(baseUrl);
   u.username = role;
   u.password = password;
   u.searchParams.set("options", `-c search_path=${schema}`);
-  const database = decodeURIComponent(u.pathname.replace(/^\//, "")) || "postgres";
-  return { schema, role, database, connectionString: percentEncodeOptions(u.toString()) };
+  return percentEncodeOptions(u.toString());
 }
 
 /** Rewrite a postgres URL so it targets `database` (pathname). */
@@ -158,11 +178,14 @@ export async function ensureOrgDatabaseExists(
 }
 
 export interface ProvisionAppPostgresParams {
+  resources?: PgResources;
   orgId: string;
   appId: string;
   slug: string;
   password: string;
   workbenchReaderPassword?: string;
+  /** A durable release must authenticate before migrations and again before FC. */
+  verifyLogin?: boolean;
   /** See {@link ProvisionParams.preserveExistingPassword}. */
   preserveExistingPassword?: boolean;
 }
@@ -179,6 +202,22 @@ export async function provisionAppPostgres(
   params: ProvisionAppPostgresParams,
   connect: (url: string) => ReturnType<typeof postgres> = connectForProvisioning,
 ): Promise<AppConnection> {
+  const names = checkedPgNames(params);
+  checkPgAdmin(params, adminUrl);
+  const restore = params.resources?.restoreOperationId;
+  if (restore) {
+    // Suspended redeploys use only the independent migrator role. Never
+    // recreate an absent role, repair grants or test LOGIN before FC ACK.
+    const { database, schema, role } = names;
+    const url = withDatabaseName(adminUrl, database);
+    const db = connect(url);
+    try {
+      const [row] = await db`select shobj_description(oid,'pg_authid') as tag from pg_catalog.pg_roles
+        where rolname=${role} and not rolcanlogin and to_regnamespace(${schema}) is not null`;
+      if (!row?.tag?.startsWith("teamclu-offline:" + restore + ":")) throw new Error("Unverified suspended role");
+      return { ...names, connectionString: appConnectionString(url, role, schema, params.password) };
+    } finally { await db.end({ timeout: 1 }); }
+  }
   const database = await ensureOrgDatabaseExists(adminUrl, params.orgId, connect);
   const orgDbUrl = withDatabaseName(adminUrl, database);
   const sql = connect(orgDbUrl);
@@ -186,19 +225,44 @@ export async function provisionAppPostgres(
     const ensure = (db: ReturnType<typeof postgres> | postgres.TransactionSql) => ensureAppSchema(async statement => {
       await db.unsafe(statement).catch((err) => { throw withoutStatementContext(err); });
     }, {
+      resources: params.resources,
       appId: params.appId,
       slug: params.slug,
       password: params.password,
       baseUrl: orgDbUrl,
-      preserveExistingPassword: params.preserveExistingPassword,
+      preserveExistingPassword: params.verifyLogin || params.preserveExistingPassword,
     });
     const reader = params.workbenchReaderPassword;
-    if (!reader) return await ensure(sql);
-    return await sql.begin(async tx => {
+    if (!reader && !params.verifyLogin) return await ensure(sql);
+    const connection = await sql.begin(async tx => {
       const conn = await ensure(tx);
-      await provisionWorkbenchReader(tx, params, reader);
+      if (reader) await provisionWorkbenchReader(tx, params, reader);
       return conn;
     });
+    if (params.verifyLogin) await probeAppLogin(connection.connectionString, connection);
+    return connection;
+  } catch (error) {
+    // A server error can echo the password-bearing statement in its context.
+    if (params.verifyLogin) throw new Error("Cannot verify App database provisioning");
+    throw error;
+  } finally {
+    await sql.end({ timeout: 5 }).catch(() => {});
+  }
+}
+
+/** The caller constructs this URL from the platform admin endpoint and
+ * checked names. Neither a provider URL nor its query options reach the driver. */
+export async function probeAppLogin(connection: string, r: Pick<AppConnection, "role" | "database" | "schema">) {
+  const sql = connectForProvisioning(connection);
+  try {
+    const [row] = await sql`
+      select current_database() as db, current_user as login, current_schema() as schema,
+        has_schema_privilege(current_schema(), 'USAGE') and has_schema_privilege(current_schema(), 'CREATE') as allowed
+      from pg_catalog.pg_roles where rolname=current_user and rolcanlogin
+        and not rolsuper and not rolcreaterole and not rolcreatedb and not rolreplication and not rolbypassrls`;
+    if (row?.db !== r.database || row.login !== r.role || row.schema !== r.schema || !row.allowed) throw Error();
+  } catch {
+    throw new Error("Cannot verify App database login");
   } finally {
     await sql.end({ timeout: 5 }).catch(() => {});
   }

@@ -37,4 +37,27 @@ describe('distillFromDocument', () => {
     expect(draft.suggestions.some((item) => item.kind === 'followup')).toBe(true)
     expect(draft.suggestedPath).toBe('合同.md')
   })
+
+  it('keeps the 资料库 pointer and explains a failed scan OCR', () => {
+    const draft = distillFromDocument({
+      fileName: '扫描合同.pdf',
+      documentPath: 'documents/hr/扫描合同.pdf',
+      content: null,
+      extractNote: 'vision_declined',
+    })
+    expect(draft.body).toContain('documents/hr/扫描合同.pdf')
+    expect(draft.suggestions.some((item) => item.text.includes('未能识别扫描件'))).toBe(true)
+  })
+
+  it('distills extracted PDF text instead of a pointer-only stub', () => {
+    const draft = distillFromDocument({
+      fileName: '请假制度.pdf',
+      documentPath: 'documents/handbook/请假制度.pdf',
+      content: '员工请假需提前申请。年假十五天。病假需要主管审批。这段文字足够长，用来抽出要点。',
+    })
+    expect(draft.suggestions.some((item) => item.text.includes('年假十五天'))).toBe(true)
+    expect(draft.suggestions.some((item) => item.text.includes('documents/handbook/请假制度.pdf'))).toBe(
+      true,
+    )
+  })
 })

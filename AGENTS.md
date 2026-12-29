@@ -343,6 +343,7 @@ domain, that is usually a sign it is doing two things.
     admin/        platform-operator / admin console calls
     agent/        agent identity, model choice, runtime reachability and state
     apps/         the Apps feature (deploy, data browser, app sessions)
+    approvals/    skill approvals — cURL import, before/after rows
     attachments/  upload, download, image handling
     auth/         sign-in, token storage, OAuth
     backend/      the Cloud API client (see §7)

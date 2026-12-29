@@ -1,3 +1,4 @@
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { appFcRouteHost } from '../apps-public-host.js';
 import { appFunctionName, appOssObjectName } from './app-deploy.js';
 import { UNDEPLOY_STEPS, type AppDeploymentResourceSnapshot, type UndeploySteps, type UndeployStep } from '../app-lifecycle.js';
@@ -7,12 +8,17 @@ export class CleanupOutcomeUnknown extends Error {
     constructor() { super("provider outcome unknown; deployment remains fenced until operator reconciliation"); }
 }
 export type AppUndeployDeps = {
+    resources?: ResourceTarget;
+    suspendDatabase?: (resources: ResourceTarget, slug: string, operationId: string) => Promise<void>;
+    deleteChildren?: (resources: ResourceTarget, step: "aliases" | "versions", signal: AbortSignal, beforeDelete: () => void) => Promise<void>;
+    verifyRemoval?: (r: ResourceTarget, step: UndeployStep, target: string) => Promise<boolean>;
     callTimeoutMs?: number;
     deadline?: number;
     deleteHttpTrigger?: (name: string) => Promise<void>;
     deleteCustomDomain?: (name: string) => Promise<void>;
     deleteFunction?: (name: string) => Promise<void>;
     deleteArtifact?: (name: string) => Promise<void>;
+    deleteStagedArchives?: (appId: string, signal: AbortSignal, resources?: ResourceTarget) => Promise<void>;
     disableOAuthClient?: (id: string) => Promise<void>;
 };
 /** Only explicit absence is success. Do not quote provider messages containing credentials. */
@@ -25,14 +31,24 @@ export async function cleanupAppDeployment(deps: AppUndeployDeps, snapshot: AppD
     inFlight: boolean;
 }) => Promise<void>): Promise<UndeploySteps> {
     const steps = { ...completed };
-    const fn = snapshot.functionName || appFunctionName(snapshot.appId);
-    const domain = snapshot.originDomain !== undefined ? snapshot.originDomain : appFcRouteHost(snapshot.slug, snapshot.appId);
+    const r = deps.resources;
+    if (r && (r.appId !== snapshot.appId || (snapshot.infraProfile ?? null) !== r.infraProfile ||
+        (r.functionId && r.functionName !== snapshot.functionName))) throw new Error("Uninstall binding conflict");
+    const fn = r ? (r.functionId ? r.functionName : null) : snapshot.functionName || appFunctionName(snapshot.appId);
+    const deleteArtifact = deps.deleteArtifact;
+    const domain = r ? (fn ? snapshot.originDomain : null) : snapshot.originDomain !== undefined ? snapshot.originDomain : appFcRouteHost(snapshot.slug, snapshot.appId);
     const targets: Record<UndeployStep, [
         string | null | undefined,
-        ((s: string) => Promise<void>) | undefined
+        ((s: string, signal: AbortSignal) => Promise<void>) | undefined
     ]> = {
         httpTrigger: [fn, deps.deleteHttpTrigger], originDomain: [domain, deps.deleteCustomDomain], function: [fn, deps.deleteFunction],
-        artifact: [appOssObjectName(snapshot.appId), deps.deleteArtifact], oauthClient: [snapshot.oauthClientId, deps.disableOAuthClient]
+        artifact: r ? [r.bindings.some(b => b.purpose === "artifact") ? r.appId : null,
+            deps.deleteStagedArchives && ((id, signal) => deps.deleteStagedArchives!(id, signal, r))] :
+            [appOssObjectName(snapshot.appId), deleteArtifact && (async (key, signal) => {
+            await deps.deleteStagedArchives?.(snapshot.appId, signal);
+            signal.throwIfAborted();
+            await deleteArtifact(key);
+        })], oauthClient: [snapshot.oauthClientId, deps.disableOAuthClient]
     };
     for (const step of UNDEPLOY_STEPS) {
         if (steps[step]?.status === 'succeeded' || steps[step]?.status === 'skipped')
@@ -40,6 +56,11 @@ export async function cleanupAppDeployment(deps: AppUndeployDeps, snapshot: AppD
         const [target, remove] = targets[step];
         if (!target) {
             steps[step] = { status: 'skipped' };
+            await persist(steps);
+            continue;
+        }
+        if (r && UNDEPLOY_STEPS.slice(0, UNDEPLOY_STEPS.indexOf(step)).some(previous => steps[previous]?.status === "failed")) {
+            steps[step] = { status: "failed", error: "Previous cleanup step failed" };
             await persist(steps);
             continue;
         }
@@ -51,9 +72,23 @@ export async function cleanupAppDeployment(deps: AppUndeployDeps, snapshot: AppD
         if (deps.deadline !== undefined && Date.now() + (deps.callTimeoutMs ?? 20000) > deps.deadline)
             throw new CleanupYield();
         await persist(steps, { step, inFlight: true });
+        const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-            await Promise.race([remove(target), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new CleanupOutcomeUnknown()), deps.callTimeoutMs ?? 20000); })]);
+            const run = async () => {
+                if (r && ["httpTrigger", "originDomain", "function"].includes(step)) {
+                    if (!deps.verifyRemoval) throw new Error("Missing cleanup proof");
+                    if (!await deps.verifyRemoval(r, step, target)) return;
+                    controller.signal.throwIfAborted();
+                }
+                await remove(target, controller.signal);
+            };
+            await Promise.race([run(), new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                    reject(new CleanupOutcomeUnknown());
+                    controller.abort();
+                }, deps.callTimeoutMs ?? 20000);
+            })]);
             steps[step] = { status: 'succeeded' };
         }
         catch (e: any) {
@@ -62,7 +97,7 @@ export async function cleanupAppDeployment(deps: AppUndeployDeps, snapshot: AppD
                 await persist(steps, { step, inFlight: true });
                 throw new CleanupOutcomeUnknown();
             }
-            steps[step] = absent(e) ? { status: 'succeeded' } : { status: 'failed', error: cleanupError(e) };
+            steps[step] = !r && absent(e) ? { status: 'succeeded' } : { status: 'failed', error: cleanupError(e) };
         }
         finally {
             clearTimeout(timer);

@@ -44,6 +44,7 @@ import {
   reservedDocumentBasenames,
   reservedDocumentFolderNames,
 } from "@/lib/knowledge/documents-add";
+import { knownDocumentKeysUnder } from "@/lib/knowledge/documents-trash";
 import { currentDesktopOs, emailMailboxDefaultDir, importEmailFolderFromDisk } from "@/lib/knowledge/email-folder";
 import { allowFsScopeDirs } from "@/lib/fs-scope";
 import { LibraryAddDialog } from "./LibraryAddDialog";
@@ -576,6 +577,38 @@ export function FileTree({
     [],
   );
 
+  const deleteDocumentsEntry = useCallback(
+    async (absPath: string, isDirectory: boolean): Promise<boolean> => {
+      const syncKey = teamSyncKeyForPath(absPath, { syncRoot, workspacePath });
+      const knownKeys = knownDocumentKeysUnder(syncKey ?? "", knownDocsRef.current.keys(), isDirectory);
+      let localOk = true;
+      if (isTauri()) {
+        try {
+          const { exists } = await import("@tauri-apps/plugin-fs");
+          if (await exists(absPath)) {
+            localOk = await deleteItem(absPath, isDirectory);
+          }
+        } catch {
+          localOk = await deleteItem(absPath, isDirectory);
+        }
+      }
+      // Known-only files are not on disk, so the daemon cannot see a local
+      // delete. Tombstone those paths through the recycle-bin API.
+      const remoteOnly = isDirectory || placeholderPaths.has(absPath) ? knownKeys : [];
+      if (aclTeamId && remoteOnly.length > 0) {
+        try {
+          const out = await getBackend().documentTrash.trashTeamDocuments(aclTeamId, remoteOnly);
+          if (out.results.some((row) => !row.ok)) localOk = false;
+        } catch (error) {
+          console.error("[FileTree] Failed to move known documents to the recycle bin:", error);
+          localOk = false;
+        }
+      }
+      return localOk;
+    },
+    [aclTeamId, placeholderPaths, syncRoot, workspacePath],
+  );
+
   const executeDelete = useCallback(async () => {
     if (!deleteConfirm) return;
     const {
@@ -583,6 +616,7 @@ export function FileTree({
       fileTree: currentFileTree,
       clearSelection,
     } = useWorkspaceStore.getState();
+    const inDocuments = Boolean(documentsTarget);
 
     if (deleteConfirm.isBatch) {
       let allSuccess = true;
@@ -600,7 +634,7 @@ export function FileTree({
         const node = findNode(currentFileTree, filePath);
         const isDir = node?.type === "directory";
         // Backup content for undo (text files only)
-        if (!isDir && workspacePath) {
+        if (!inDocuments && !isDir && workspacePath) {
           const content = await readFileContent(workspacePath, filePath);
           if (content !== undefined) {
             pushUndo({
@@ -612,16 +646,20 @@ export function FileTree({
             });
           }
         }
-        const success = await deleteItem(filePath, isDir ?? false);
+        const success = inDocuments
+          ? await deleteDocumentsEntry(filePath, isDir ?? false)
+          : await deleteItem(filePath, isDir ?? false);
         if (!success) allSuccess = false;
       }
       if (allSuccess) {
+        if (inDocuments) await useOssSyncStore.getState().syncNow();
         await refreshFileTree();
+        if (inDocuments) await refreshKnown();
         clearSelection();
       }
     } else {
       // Backup for undo
-      if (!deleteConfirm.isDirectory && workspacePath) {
+      if (!inDocuments && !deleteConfirm.isDirectory && workspacePath) {
         const content = await readFileContent(workspacePath, deleteConfirm.path);
         if (content !== undefined) {
           pushUndo({
@@ -633,13 +671,17 @@ export function FileTree({
           });
         }
       }
-      const success = await deleteItem(deleteConfirm.path, deleteConfirm.isDirectory, workspacePath ?? undefined);
+      const success = inDocuments
+        ? await deleteDocumentsEntry(deleteConfirm.path, deleteConfirm.isDirectory)
+        : await deleteItem(deleteConfirm.path, deleteConfirm.isDirectory, workspacePath ?? undefined);
       if (success) {
+        if (inDocuments) await useOssSyncStore.getState().syncNow();
         await refreshFileTree();
+        if (inDocuments) await refreshKnown();
       }
     }
     setDeleteConfirm(null);
-  }, [deleteConfirm, refreshFileTree, pushUndo, workspacePath]);
+  }, [deleteConfirm, refreshFileTree, pushUndo, workspacePath, documentsTarget, deleteDocumentsEntry, refreshKnown]);
 
   const handleCopyPath = useCallback((path: string) => {
     copyToClipboard(path);
@@ -865,21 +907,35 @@ export function FileTree({
     (path: string) => {
       const key = teamSyncKeyForPath(path, { syncRoot, workspacePath });
       if (!key || !key.startsWith('documents/') || !workspacePath) return;
-      void proposeDocumentToKnowledge({
-        absPath: path,
-        documentPath: key,
-        workspacePath,
-        needsFetch: knownDocs.has(key),
-        teamId: aclTeamId ?? undefined,
-        readText: readFileContent,
-      })
+      const toastId = `knowledge-extract-${key}`;
+      toast.loading(t('knowledgeReview.extracting', '正在抽出资料正文…'), { id: toastId });
+      void proposeDocumentToKnowledge(
+        {
+          absPath: path,
+          documentPath: key,
+          workspacePath,
+          needsFetch: knownDocs.has(key),
+          teamId: aclTeamId ?? undefined,
+          readText: readFileContent,
+        },
+        (progress) => {
+          if (progress.stage === 'ocr') {
+            toast.loading(t('knowledgeReview.ocrRunning', '正在识别扫描件文字…'), { id: toastId });
+          } else if (progress.stage === 'extract') {
+            toast.loading(t('knowledgeReview.extracting', '正在抽出资料正文…'), { id: toastId });
+          } else if (progress.stage === 'distill') {
+            toast.loading(t('knowledgeReview.distilling', '正在提炼知识库草稿…'), { id: toastId });
+          }
+        },
+      )
         .then(() => {
           toast.success(
             t('knowledgeReview.opened', '已打开审稿页，确认后才会写入知识库'),
+            { id: toastId },
           );
         })
         .catch((err: unknown) => {
-          toast.error(err instanceof Error ? err.message : String(err));
+          toast.error(err instanceof Error ? err.message : String(err), { id: toastId });
         });
     },
     [aclTeamId, knownDocs, syncRoot, workspacePath, t],
@@ -1787,7 +1843,9 @@ export function FileTree({
                 : t("fileExplorer.confirmDeleteTitle", "Delete \"{{name}}\"?", { name: deleteConfirm?.name })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {deleteConfirm?.isBatch
+              {documentsTarget
+                ? t("fileExplorer.confirmDocumentsDeleteDesc", "This moves the selection to the 资料库 recycle bin. You can restore it from there.")
+                : deleteConfirm?.isBatch
                 ? t("fileExplorer.confirmBatchDeleteDesc", "This will permanently delete all selected items. This action cannot be undone for directories.")
                 : deleteConfirm?.isDirectory
                   ? t("fileExplorer.confirmDeleteDirDesc", "This will permanently delete this folder and all its contents.")

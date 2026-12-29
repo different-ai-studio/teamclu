@@ -7,6 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { ingestBatch } = require("./ingest");
 const { buildWord97Doc } = require("./doc-fixture");
+const { zipStore } = require("./zip");
+const { buildSimplePdf } = require("./extract-pdf");
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -726,4 +728,64 @@ test("ingestBatch compiles a legacy Word .doc into a wiki page and skips an unre
   const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
   assert.equal(state.sources["documents/handbook/leave.doc"].status, "imported");
   assert.equal(state.sources["documents/handbook/broken.doc"], undefined);
+});
+
+test("ingestBatch compiles extracted PDF and DOCX text, and OCRs a scan when vision is accepted", async () => {
+  const fx = makeHarness();
+  const config = JSON.parse(fs.readFileSync(fx.configPath, "utf8"));
+  config.sources[0].allowExtensions = ["md", "pdf", "docx"];
+  fs.writeFileSync(fx.configPath, JSON.stringify(config));
+  write(
+    path.join(fx.documentsRoot, "handbook", "leave.docx"),
+    zipStore([
+      {
+        name: "word/document.xml",
+        data: Buffer.from(
+          `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>请假制度</w:t></w:r></w:p><w:p><w:r><w:t>员工请假需提前申请。</w:t></w:r></w:p></w:body></w:document>`,
+        ),
+      },
+    ]),
+  );
+  write(
+    path.join(fx.documentsRoot, "handbook", "manual.pdf"),
+    buildSimplePdf([{ text: "员工手册正文足够长，用来通过质量门禁。" }]),
+  );
+  write(
+    path.join(fx.documentsRoot, "handbook", "scan.pdf"),
+    buildSimplePdf([{ text: "", imageOnly: true }]),
+  );
+
+  const declined = await ingestBatch({
+    configPath: fx.configPath,
+    statePath: fx.statePath,
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+  });
+  assert.equal(declined.counts.imported, 2, JSON.stringify(declined.failures));
+  const declinedFail = declined.failures.find((failure) => failure.path === "documents/handbook/scan.pdf");
+  assert.equal(declinedFail.error, "extraction vision_declined");
+
+  const accepted = await ingestBatch({
+    configPath: fx.configPath,
+    statePath: fx.statePath,
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    workRoot: fx.workRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+    acceptVisionEstimate: true,
+    visionExtract: async () => "# 扫描请假\n\n扫描件写明年假十五天。",
+  });
+  assert.equal(accepted.counts.imported, 1, JSON.stringify(accepted.failures));
+  const scanPage = fs.readFileSync(path.join(fx.workRoot, "wiki", "pages", "扫描请假.md"), "utf8");
+  assert.match(scanPage, /年假十五天/);
+  assert.match(scanPage, /documents\/handbook\/scan.pdf/);
+  const raw = fs.readFileSync(path.join(fx.workRoot, "raw", "documents/handbook/leave.docx.md"), "utf8");
+  assert.match(raw, /source_sha256:/);
+  assert.match(raw, /员工请假需提前申请/);
 });

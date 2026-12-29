@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { probeCloudApi } from "@/lib/config/bootstrap";
+import { parseLoginLink } from "@/lib/auth/login-link";
 import { parseInviteInput } from "@/lib/team/invite-deeplink";
 import { confirmInviteLinkToken } from "@/lib/team/invite-link-confirmation";
 import { parseJoinLink } from "@/lib/team/join-link";
@@ -322,9 +323,38 @@ function InviteStep({
 }) {
   const { t } = useTranslation();
   const setPendingInviteToken = useAuthStore((s) => s.setPendingInviteToken);
+  const signInWithHandoffCode = useAuthStore((s) => s.signInWithHandoffCode);
   const [raw, setRaw] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
+  const [redeemingLogin, setRedeemingLogin] = useState(false);
   const probe = useServerProbe();
+
+  const handoffErrorMessage = (code: string | undefined, fallback: string) => {
+    switch (code) {
+      case "handoff_expired":
+        return t("loginLink.expired", "This login link has expired. Generate a new one and try again.");
+      case "handoff_used":
+        return t("loginLink.used", "This login link has already been used. Generate a new one.");
+      case "handoff_invalid":
+        return t("loginLink.invalid", "This login link is invalid.");
+      case "org_not_connected":
+        return t("loginLink.orgNotConnected", "This organization has not enabled TeamClu yet. Ask an organization admin to open it first.");
+      default:
+        return fallback;
+    }
+  };
+
+  const redeemLogin = async (code: string) => {
+    setRedeemingLogin(true);
+    try {
+      const result = await signInWithHandoffCode(code);
+      if (!result.ok) {
+        setParseError(handoffErrorMessage(result.code, result.message));
+      }
+    } finally {
+      setRedeemingLogin(false);
+    }
+  };
 
   /** Stash the token for the claim that runs right after sign-in. */
   const acceptToken = (token: string) => {
@@ -337,6 +367,19 @@ function InviteStep({
     event.preventDefault();
     setParseError(null);
     probe.reset();
+    const login = parseLoginLink(raw);
+    if (login) {
+      if (login.cloudApiUrl) {
+        if (!(await probe.verifyAndApply(login.cloudApiUrl))) return;
+      } else if (!getEffectiveServerConfigSync().cloudApiUrl) {
+        setParseError(
+          t("loginLink.noServer", "Cloud API URL is not configured."),
+        );
+        return;
+      }
+      await redeemLogin(login.code);
+      return;
+    }
     const join = parseJoinLink(raw);
     if (join) {
       requestJoinLinkConfirmation(join);
@@ -370,6 +413,12 @@ function InviteStep({
   };
 
   const continueUnverified = () => {
+    const login = parseLoginLink(raw);
+    if (login?.cloudApiUrl) {
+      if (!applyServerUrl(login.cloudApiUrl)) return;
+      void redeemLogin(login.code);
+      return;
+    }
     const join = parseJoinLink(raw);
     if (join?.cloudApiUrl) {
       if (!applyServerUrl(join.cloudApiUrl)) return;
@@ -418,12 +467,14 @@ function InviteStep({
         )}
         <Button
           type="submit"
-          disabled={probe.checking || !raw.trim()}
+          disabled={probe.checking || redeemingLogin || !raw.trim()}
           className="mt-5 h-10 w-full bg-coral text-coral-foreground"
         >
-          {probe.checking
-            ? t("auth.onboarding.serverChecking", "Checking…")
-            : t("onboarding.common.next", "Next")}
+          {redeemingLogin
+            ? t("loginLink.signingIn", "Signing in…")
+            : probe.checking
+              ? t("auth.onboarding.serverChecking", "Checking…")
+              : t("onboarding.common.next", "Next")}
         </Button>
         {probe.allowUnverified && !probe.checking && (
           <button

@@ -49,6 +49,27 @@ export function defaultDraftPath(title: string): string {
   return `${slugifyDraftTitle(title)}.md`
 }
 
+/**
+ * The library folder session conclusions are saved in. The Wiki is compiled
+ * from the library and outranks hand-written vault pages, so a conclusion has
+ * to be one of its sources to count. One fixed name: a team shares the folder
+ * whatever language each member's app is in.
+ */
+export const SESSION_CONCLUSIONS_FOLDER = 'documents/会话结论/'
+
+/** `documents/<folder>/<name>`: a loose file in the library root is no Wiki source. */
+export function isLibraryFilePath(path: string): boolean {
+  return /^documents\/[^/]+\/(?:[^/]+\/)*[^/]+$/.test(path)
+}
+
+/** Where a session draft is saved, keeping a library path it already has. */
+export function sessionConclusionPath(path: string, title: string): string {
+  const clean = path.trim().replace(/\\/g, '/').replace(/^(?:\.?\/)+/, '')
+  if (isLibraryFilePath(clean)) return clean
+  const name = clean.split('/').pop()
+  return `${SESSION_CONCLUSIONS_FOLDER}${name || defaultDraftPath(title)}`
+}
+
 export function composeKnowledgeDraft(input: {
   summary: string
   suggestions: Array<Pick<KnowledgeSuggestion, 'kind' | 'text'>>

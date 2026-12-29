@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { appRelationship } from '@/lib/apps/app-relationship'
 import { useActorDirectory } from '@/stores/actor-directory-store'
 import { useMyMemberActorId } from '@/stores/app-relationship-filter'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 
 /** The word for one app, and what hovering it says. */
 export interface AppRelationshipLabel {
@@ -22,13 +22,13 @@ export interface AppRelationshipLabel {
  * settle which meaning 团队 carries, so the badge now comes from the same place
  * the chips do.
  */
-export function useAppRelationshipLabel(): (app: AppRow) => AppRelationshipLabel {
+export function useAppRelationshipLabel(): (app: AppRow | AppSummary) => AppRelationshipLabel {
   const { t } = useTranslation()
   const { actors } = useActorDirectory()
   const myActorId = useMyMemberActorId()
 
   return React.useCallback(
-    (app: AppRow) => {
+    (app: AppRow | AppSummary) => {
       const relationship = appRelationship(app, myActorId)
       if (relationship === 'owner') return { label: t('apps.relationshipOwner', '我的'), hint: null }
       if (relationship === 'team') return { label: t('apps.relationshipTeam', '团队'), hint: null }

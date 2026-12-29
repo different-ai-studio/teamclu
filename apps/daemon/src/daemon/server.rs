@@ -29,7 +29,7 @@ use crate::daemon::runtime_cursor::{
 use crate::daemon::runtime_resolution::{
     agent_type_from_name, default_advertised_agent_type, resolve_requested_agent_type,
     runtime_start_initial_model_override, session_message_model_override,
-    supported_agent_type_names,
+    session_message_permission, supported_agent_type_names,
 };
 use crate::daemon::session_events::{
     format_idea_prompt, message_attachment_urls, parse_mention_actor_ids, resolve_mention_actor_ids,
@@ -42,6 +42,7 @@ pub(crate) mod runtime_env;
 // Cron-style prompt-await handling (`handle_prompt_await` + the cron session
 // cache) lives in `server/cron.rs` as a child module so it can reach the
 // server's private fields directly.
+mod agent_use;
 mod app_git_credential;
 mod channels;
 mod command_executor;
@@ -202,6 +203,9 @@ pub struct DaemonServer {
     /// cloud row inside [`peers_workspaces::RECENT_WORKSPACE_ADD_TTL`] only
     /// re-runs the cloud upsert. See `apply_add_workspace`.
     recent_workspace_adds: HashMap<String, peers_workspaces::RecentWorkspaceAdd>,
+    /// Who may start a turn on this agent by mentioning it, per sender, on
+    /// a short TTL. See `agent_use`.
+    agent_use: agent_use::AgentUseCache,
     /// Shared flag written by the MQTT event loop and read by `/v1/info`.
     mqtt_connected_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Recovery signal receiver is installed into the supervisor exactly once.
@@ -436,6 +440,13 @@ pub(crate) enum SockCommand {
     /// from the MCP bridge and the desktop review tab. Vault writes stay in
     /// `shared/knowledge/`; `propose` writes the local inbox under `state/`.
     Knowledge {
+        payload: serde_json::Value,
+        reply_tx: oneshot::Sender<String>,
+    },
+    /// Documents-library search/read for agents. Separate from `Knowledge`
+    /// because a search may fetch cloud-only files and must not block the
+    /// control-socket loop on that download.
+    Documents {
         payload: serde_json::Value,
         reply_tx: oneshot::Sender<String>,
     },
@@ -785,6 +796,7 @@ impl DaemonServer {
             runtime_supervisor: None,
             refresh_auto_apply_task: None,
             recent_workspace_adds: HashMap::new(),
+            agent_use: agent_use::AgentUseCache::default(),
             mqtt_connected_flag: None,
             // Built without a token source: the HTTP layer owns the TokenStore
             // and has not started yet. HTTP spawn binds tokens + the local
@@ -2130,6 +2142,15 @@ impl DaemonServer {
                             Some(SockCommand::Knowledge { payload, reply_tx }) => {
                                 crate::knowledge::spawn_knowledge(payload, reply_tx);
                             }
+                            Some(SockCommand::Documents { payload, reply_tx }) => {
+                                let dispatcher = self.sync_dispatcher.clone();
+                                tokio::spawn(async move {
+                                    let fetcher =
+                                        crate::documents::DispatcherFetcher::new(dispatcher);
+                                    let reply = crate::documents::handle(payload, &fetcher).await;
+                                    let _ = reply_tx.send(reply);
+                                });
+                            }
                             Some(SockCommand::LocalRpc { payload, reply_tx }) => {
                                 let reply = self.dispatch_local_rpc(&payload).await;
                                 let _ = reply_tx.send(reply);
@@ -2651,6 +2672,32 @@ where
                                 }
                                 Err(_) => {
                                     warn!("amuxd.sock: knowledge reply dropped");
+                                }
+                            }
+                        } else if cmd == "documents" {
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            if tx
+                                .send(SockCommand::Documents {
+                                    payload: v,
+                                    reply_tx,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            match reply_rx.await {
+                                Ok(body) => {
+                                    let mut stream = reader.into_inner();
+                                    if let Err(e) = stream.write_all(body.as_bytes()).await {
+                                        warn!("amuxd.sock: documents write failed: {e}");
+                                        return;
+                                    }
+                                    let _ = stream.write_all(b"\n").await;
+                                    let _ = stream.shutdown().await;
+                                }
+                                Err(_) => {
+                                    warn!("amuxd.sock: documents reply dropped");
                                 }
                             }
                         } else if cmd == "prompt-await" {
@@ -3624,6 +3671,7 @@ pub(crate) mod tests {
                 runtime_supervisor: None,
                 refresh_auto_apply_task: None,
                 recent_workspace_adds: HashMap::new(),
+                agent_use: agent_use::AgentUseCache::default(),
                 mqtt_connected_flag: None,
                 mqtt_recovery_rx: None,
                 mqtt_recovery_handle: crate::mqtt::MqttRecoveryHandle::channel().0,
@@ -4285,6 +4333,20 @@ pub(crate) mod tests {
             })))
             .mount(srv)
             .await;
+        // The permission check answered the way a Cloud API without use
+        // policies did, so routing tests meet no use-policy gate. Lowest
+        // priority: a test that mounts its own answer gets that one.
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"^/v1/agents/[^/]+/permission$",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "allowed": false, "role": null })),
+            )
+            .with_priority(u8::MAX)
+            .mount(srv)
+            .await;
     }
 
     /// `fetch_latest_runtime_for_session` hits
@@ -4373,6 +4435,7 @@ pub(crate) mod tests {
             "kind": row.get("kind").cloned().unwrap_or(serde_json::json!("text")),
             "content": row.get("content").cloned().unwrap_or_default(),
             "metadata": row.get("metadata").cloned().unwrap_or(serde_json::json!({})),
+            "model": row.get("model").cloned().unwrap_or(serde_json::Value::Null),
             "createdAt": row.get("created_at").cloned().unwrap_or_default(),
         })
     }
@@ -4825,6 +4888,44 @@ pub(crate) mod tests {
                 .collect::<Vec<_>>(),
             vec!["msg-c"],
             "only msg-c (post-prompt drive-by) should remain silent"
+        );
+    }
+
+    #[tokio::test]
+    pub(crate) async fn catchup_runtime_applies_the_replayed_message_model() {
+        // Cold start leaves the runtime on pi's current model. Catch-up is
+        // the first delivery of the mention, so the message's own model has
+        // to land on the runtime before the prompt or the turn runs on
+        // whatever pi last used.
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        mock_messages_response(
+            &srv,
+            "session-1",
+            serde_json::json!([{
+                "id": "msg-a",
+                "session_id": "session-1",
+                "sender_actor_id": "human-1",
+                "kind": "text",
+                "content": "ask once",
+                "metadata": { "mention_actor_ids": ["agent-actor"] },
+                "model": "opencode-go/deepseek-v4.1-flash",
+                "created_at": "2025-05-22T01:00:01Z",
+            }]),
+        )
+        .await;
+
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
+        {
+            let mut agents = fixture.server.agents.lock().await;
+            agents.set_current_model("session-1", "opencode-go/kimi-k3");
+        }
+        assert!(fixture.server.catchup_runtime("session-1").await);
+        let agents = fixture.server.agents.lock().await;
+        assert_eq!(
+            agents.current_model("session-1").map(|s| s.as_str()),
+            Some("opencode-go/deepseek-v4.1-flash"),
+            "catch-up must switch the runtime onto the message model before prompting"
         );
     }
 
@@ -5283,7 +5384,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub(crate) async fn duplicate_live_message_id_is_not_sent_to_runtime_twice() {
-        let mut fixture = test_server();
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
 
         fixture
             .server
@@ -5356,7 +5459,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub(crate) async fn live_message_model_override_is_applied_before_prompt_routing() {
-        let mut fixture = test_server();
+        let srv = MockServer::start().await;
+        auth_token_mock(&srv).await;
+        let mut fixture = test_server_with_cloud_api(test_cloud_api_with_url(srv.uri()));
 
         let msg = crate::proto::teamclu::Message {
             message_id: "msg-model-1".to_string(),

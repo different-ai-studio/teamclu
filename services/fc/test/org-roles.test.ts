@@ -279,6 +279,7 @@ function makeStubHost(opts: {
   bindingCount?: number;
   staffBindingCount?: number;
   member?: boolean;
+  callerType?: string | null;
   actorUserId?: string | null;
 }) {
   const roles = opts.roles.map((r) => ({ ...r }));
@@ -646,7 +647,9 @@ function makeStubHost(opts: {
       },
     }),
     resolveCallerActorForTeam: async () =>
-      opts.member === false ? null : { id: "actor-1" },
+      opts.member === false
+        ? null
+        : { id: "actor-1", actorType: opts.callerType === undefined ? "member" : opts.callerType },
     _roles: roles,
     _bindings: bindings,
     _teamMembers: teamMembers,
@@ -745,6 +748,35 @@ describe("makeOrgRolesRepo", () => {
     assert.equal(row.isSystem, false);
     assert.equal(row.orgId, ORG);
   });
+
+  for (const callerType of ["agent", "external", null]) {
+    test(`a caller of type ${callerType} cannot change roles even with the owner role`, async () => {
+      const host = makeStubHost({
+        teamRole: "owner",
+        roles: [...systemCatalog, seededCustom],
+        bindingCount: 0,
+        callerType,
+      });
+      const repo = makeOrgRolesRepo(host);
+      const before = JSON.stringify([host._roles, host._bindings]);
+      const writes = [
+        () => repo.createOrgRole(TEAM, { name: "新角色", code: "fresh" }),
+        () => repo.patchOrgRole(TEAM, CUSTOM_ROLE, { status: "inactive" }),
+        () => repo.deleteOrgRole(TEAM, CUSTOM_ROLE),
+        () => repo.putMemberRoles(TEAM, ACTOR, [CUSTOM_ROLE]),
+      ];
+      for (const write of writes) {
+        await assert.rejects(write, (err: unknown) => {
+          assert.ok(err instanceof ApiError);
+          assert.equal(err.statusCode, 403);
+          assert.equal(err.code, "human_member_required");
+          return true;
+        });
+      }
+      assert.equal(JSON.stringify([host._roles, host._bindings]), before);
+      assert.ok((await repo.listOrgRoles(TEAM)).length > 0, "reading stays open");
+    });
+  }
 
   test("patchOrgRole on system role → 403", async () => {
     const host = makeStubHost({ teamRole: "owner", roles: [seededSystem] });

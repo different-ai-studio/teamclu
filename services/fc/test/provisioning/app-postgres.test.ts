@@ -198,3 +198,18 @@ test("preserveExistingPassword leaves a live role's password alone and still cre
   assert.doesNotMatch(stmts[1], /alter role app_x with login password/);
   assert.match(stmts[1], /create role app_x login password 'throwaway'/);
 });
+
+test("durable provisioning rechecks the login after resolve and never rotates a conflicting role",
+  { skip: !process.env.APP_MIGRATIONS_PG_URL && "requires isolated Postgres" }, async () => {
+    const { provisionAppPostgres, connectForProvisioning } = await import("../../src/lib/provisioning/app-postgres.js");
+    const { randomUUID, randomBytes } = await import("node:crypto");
+    const adminUrl = process.env.APP_MIGRATIONS_PG_URL!;
+    const target = { orgId: randomUUID(), appId: randomUUID(), slug: "stable" };
+    const conn = await provisionAppPostgres(adminUrl, { ...target, password: randomBytes(18).toString("base64url") });
+    await assert.rejects(provisionAppPostgres(adminUrl, {
+      ...target, password: "conflict", preserveExistingPassword: true, verifyLogin: true,
+    }), (e: Error) => !String(e).includes("conflict"));
+    const db = connectForProvisioning(conn.connectionString);
+    try { assert.equal((await db`select current_user as name`)[0].name, conn.role); }
+    finally { await db.end(); }
+  });

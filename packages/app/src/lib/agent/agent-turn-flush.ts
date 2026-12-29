@@ -111,7 +111,9 @@ function bumpPreviewFromAgentReply(
   bumpSessionListLastMessage(sessionId, preview, {
     at: createdAtSec > 0n ? unixTimestampSecondsToIso(createdAtSec) : undefined,
   });
-  scheduleMarkActiveSessionRead(sessionId, reply.messageId);
+  // Flush writes local parts; Cloud persist of the reply can still be in
+  // flight. Unread uses last_read_at, so mark viewed without pinning the id.
+  scheduleMarkActiveSessionRead(sessionId, null);
 }
 
 /** Shared post-persist commit: store, cache, release stream, session preview.

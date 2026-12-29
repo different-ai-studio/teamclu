@@ -1,4 +1,5 @@
 pub mod app;
+pub mod approval;
 pub mod channel;
 pub mod channel_send;
 pub mod clear;
@@ -135,6 +136,12 @@ pub enum Commands {
     ///
     /// Same JSON contract as `amuxd app`. Needs `amuxd start` running.
     Role(role::RoleArgs),
+    /// Send a write request, submit a change, or configure approval
+    /// connections, actions and roles.
+    ///
+    /// Same JSON contract as `amuxd app`. There is no approve command: a
+    /// person decides on the desktop. Needs `amuxd start` running.
+    Approval(approval::ApprovalArgs),
     /// The team's conversations: list, read, open, post, archive, seats.
     ///
     /// Same JSON contract as `amuxd app`, as this daemon's agent account.

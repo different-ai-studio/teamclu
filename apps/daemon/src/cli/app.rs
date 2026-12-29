@@ -15,6 +15,8 @@
 //! With neither `--id` nor `--app`, the app is the one whose checkout the
 //! current directory is in, which is what an agent editing an app wants.
 
+mod api;
+
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
@@ -38,6 +40,9 @@ pub struct AppArgs {
         hide_default_value = true
     )]
     pub output: String,
+    /// Target environment for runtime operations.
+    #[arg(long, global = true, value_name = "UUID")]
+    pub environment_id: Option<uuid::Uuid>,
     #[command(subcommand)]
     pub action: AppAction,
 }
@@ -55,6 +60,11 @@ pub struct AppTarget {
 
 #[derive(Subcommand, Debug)]
 pub enum AppAction {
+    /// Discover internal APIs, save drafts and suggest changes for human review.
+    Api {
+        #[command(subcommand)]
+        cmd: api::ApiCmd,
+    },
     /// Which account these commands act as, and in which team.
     ///
     /// Every command acts as this daemon's agent account; what it may do is
@@ -75,6 +85,14 @@ pub enum AppAction {
     /// Example: amuxd app show --app 记账
     #[command(name = "show", alias = "status")]
     Status(AppTarget),
+    /// List authorized environments.
+    ///
+    /// Example: amuxd app environments --id <app-uuid>
+    Environments {
+        /// App UUID.
+        #[arg(long)]
+        id: uuid::Uuid,
+    },
     /// Create an app and put its code on this machine.
     ///
     /// A starter template by default, a clone with --from-git, or a folder
@@ -160,6 +178,12 @@ pub enum AppAction {
     ///
     /// Example: amuxd app deploy
     Deploy {
+        /// Full source commit approved for this environment.
+        #[arg(long, requires = "expected_binding_revision", value_name = "SHA")]
+        expected_commit_sha: Option<String>,
+        /// Exact decimal revision approved with that commit.
+        #[arg(long, requires = "expected_commit_sha", value_name = "N")]
+        expected_binding_revision: Option<String>,
         /// Return the operation id at once.
         #[arg(long)]
         detach: bool,
@@ -1393,7 +1417,9 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
         })
     };
     let mut body = match action {
+        AppAction::Api { cmd } => return cmd.body(cwd.as_deref()),
         AppAction::Whoami | AppAction::List => json!({}),
+        AppAction::Environments { id } => json!({"appId":id}),
         AppAction::Checkout(_)
         | AppAction::Files(_)
         | AppAction::Access(_)
@@ -1529,11 +1555,17 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
             migration,
             move_domain,
             old_use_app_code_domain,
+            expected_commit_sha,
+            expected_binding_revision,
         } => {
             if *old_use_app_code_domain {
                 return Err(renamed("--use-app-code-domain", "--move-domain"));
             }
             let mut body = target(t);
+            if let (Some(sha), Some(revision)) = (expected_commit_sha, expected_binding_revision) {
+                body["expectedCommitSha"] = json!(sha);
+                body["expectedBindingRevision"] = json!(revision);
+            }
             body["migrationIntent"] = json!(migration);
             body["useAppCodeDomain"] = json!(move_domain);
             body
@@ -1590,9 +1622,11 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
 
 fn action_name(action: &AppAction) -> &'static str {
     match action {
+        AppAction::Api { .. } => unreachable!("api chooses its own scope"),
         AppAction::Whoami => "whoami",
         AppAction::List => "list",
         AppAction::Status(_) => "status",
+        AppAction::Environments { .. } => "environments",
         AppAction::Create { .. } => "create",
         AppAction::Reseed(_) => "reseed",
         AppAction::Download(_) => "download",
@@ -1662,12 +1696,36 @@ const RESTART_HINT: &str =
 /// with a 200, so a 404 means the running process has no `/v1/app-ops` at
 /// all: named by comparing its version with this binary's.
 async fn ask(daemon: &LocalDaemonClient, body: Value) -> Value {
-    let outcome = daemon.app_ops(body).await;
+    let api_write = body["action"] == "api_write";
+    let outcome = daemon.app_ops(wire_request(body)).await;
+    if api_write && matches!(&outcome, Err(_) | Ok(Err((500..=599, _)))) {
+        return error_envelope("api_outcome_unknown","Do not repeat the write. Check api status with the original team and key, or validate the current version for drafts.",None,8,false);
+    }
     if let Ok(Err((404, detail))) = &outcome {
         let running = daemon.running_version().await;
         return missing_route(detail, running.as_deref(), env!("CARGO_PKG_VERSION"));
     }
-    to_envelope(outcome)
+    let reply = to_envelope(outcome);
+    if reply["error"]["code"] == "unknown_action" {
+        return error_envelope(
+            "daemon_too_old",
+            "Upgrade the daemon for application environment support",
+            Some(RESTART_HINT),
+            7,
+            false,
+        );
+    }
+    reply
+}
+
+// A distinct action (rather than only an extra JSON field) makes an old
+// daemon reject the request before dispatch, including session-inferred writes.
+fn wire_request(mut body: Value) -> Value {
+    let action = body["action"].as_str().unwrap_or_default();
+    if teamclu_apps::environment_action(action) || action == "environments" {
+        body["action"] = json!(format!("b2_{action}"));
+    }
+    body
 }
 
 /// A 404 from the daemon, given the running daemon's version and this CLI's.
@@ -1998,13 +2056,16 @@ pub fn normalize_app_args(args: Vec<String>) -> Vec<String> {
     let mut sub = None;
     while i < args.len() {
         let a = &args[i];
-        if a == "--app" || a == "--id" {
+        if a == "--app" || a == "--id" || a == "--environment-id" {
             moved.push(a.clone());
             if let Some(v) = args.get(i + 1) {
                 moved.push(v.clone());
             }
             i += 2;
-        } else if a.starts_with("--app=") || a.starts_with("--id=") {
+        } else if a.starts_with("--app=")
+            || a.starts_with("--id=")
+            || a.starts_with("--environment-id=")
+        {
             moved.push(a.clone());
             i += 1;
         } else if a == "-o" || a == "--output" {
@@ -2358,6 +2419,23 @@ fn op_outcome(snap: &Value) -> Value {
     match snap["state"].as_str() {
         Some("succeeded") => {
             let mut data = snap["result"].clone();
+            if snap["action"] == "deploy"
+                && !snap["appEnvironmentId"].is_null()
+                && (!snap["attemptId"].is_string()
+                    || data["attemptId"] != snap["attemptId"]
+                    || data["appEnvironmentId"] != snap["appEnvironmentId"]
+                    || data["status"] != "live"
+                    || if data["deploymentKind"] == "pilot" {
+                        !data["artifactDigest"].is_null() || !data["releaseId"].is_null()
+                    } else {
+                        !data["artifactDigest"].is_string() || !data["releaseId"].is_string()
+                    })
+            {
+                let mut out = error_envelope("deploy_outcome_unknown", "The deployment receipt does not match the operation. Check this environment before retrying.",None,8,false);
+                out["error"]["op"] = op;
+                copy_deployment_ids(snap, &mut out["error"]);
+                return out;
+            }
             if let Some(obj) = data.as_object_mut() {
                 obj.insert("op".into(), op);
             }
@@ -2376,7 +2454,16 @@ fn op_outcome(snap: &Value) -> Value {
                     .clone();
             }
             error["op"] = op;
+            copy_deployment_ids(snap, &mut error);
             json!({ "v": 1, "ok": false, "error": error })
+        }
+    }
+}
+
+fn copy_deployment_ids(snap: &Value, error: &mut Value) {
+    for key in ["appEnvironmentId", "attemptId"] {
+        if snap[key].is_string() {
+            error[key] = snap[key].clone();
         }
     }
 }
@@ -2404,10 +2491,17 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
             }
         }
         match op_snapshot(&reply) {
-            Some(next) => snap = next.clone(),
+            Some(next)
+                if next["op"] == op
+                    && ["appEnvironmentId", "attemptId"]
+                        .iter()
+                        .all(|&key| snap[key].is_null() || snap[key] == next[key]) =>
+            {
+                snap = next.clone()
+            }
             // The daemon went away mid-wait: whatever it was doing stopped
             // with it, at a point nobody saw.
-            None => {
+            _ => {
                 let mut e = error_envelope(
                     "outcome_unknown",
                     &format!(
@@ -2419,6 +2513,7 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
                     false,
                 );
                 e["error"]["op"] = json!(op);
+                copy_deployment_ids(&snap, &mut e["error"]);
                 return e;
             }
         }
@@ -2469,7 +2564,7 @@ async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> V
         let mut done = body;
         done["action"] = json!("files_uploaded");
         // Only a notification: the file is already stored.
-        let _ = daemon.app_ops(done).await;
+        let _ = daemon.app_ops(wire_request(done)).await;
         Ok::<_, Value>(success(json!({
             "action": "files_put",
             "app_id": signed["app_id"],
@@ -2481,11 +2576,43 @@ async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> V
     run.await.unwrap_or_else(|e| e)
 }
 
+// Clap rejects duplicate flags at the same command depth, but global
+// arguments can be repeated on both sides of a subcommand and the last wins.
+fn duplicate_environment(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> bool {
+    args.into_iter()
+        .take_while(|arg| arg.as_ref() != "--")
+        .filter(|arg| {
+            arg.as_ref()
+                .to_str()
+                .is_some_and(|s| s == "--environment-id" || s.starts_with("--environment-id="))
+        })
+        .nth(1)
+        .is_some()
+}
+
 pub fn run(args: AppArgs) -> anyhow::Result<i32> {
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|dir| dir.to_string_lossy().into_owned());
-    let body = match request_body(&args.action, cwd) {
+    if args.environment_id.is_some() && duplicate_environment(std::env::args_os()) {
+        return Ok(emit(
+            &args.output,
+            error_envelope(
+                "invalid_environment_selector",
+                "Pass --environment-id only once",
+                None,
+                2,
+                false,
+            ),
+        ));
+    }
+    // Resolve API inputs from the process cwd, even if an ancestor was
+    // renamed after the CLI started. Never reopen a lossy absolute path.
+    let cwd = if matches!(&args.action, AppAction::Api { .. }) {
+        Some(".".to_owned())
+    } else {
+        std::env::current_dir()
+            .ok()
+            .map(|dir| dir.to_string_lossy().into_owned())
+    };
+    let mut body = match request_body(&args.action, cwd) {
         Ok(body) => body,
         Err(u) => {
             return Ok(emit(
@@ -2494,6 +2621,21 @@ pub fn run(args: AppArgs) -> anyhow::Result<i32> {
             ))
         }
     };
+    if let Some(id) = args.environment_id {
+        if !teamclu_apps::environment_action(body["action"].as_str().unwrap_or_default()) {
+            return Ok(emit(
+                &args.output,
+                error_envelope(
+                    "invalid_environment_selector",
+                    "This operation does not accept --environment-id",
+                    None,
+                    2,
+                    false,
+                ),
+            ));
+        }
+        body["appEnvironmentId"] = json!(id);
+    }
     // The two transfers: the daemon signs, the bytes move here.
     let mut download = None;
     let mut upload = None;
@@ -2615,6 +2757,77 @@ mod tests {
     }
 
     #[test]
+    fn b2_environment_explicit_selector_and_list() {
+        let parse = |words: &[&str]| {
+            <crate::cli::Cli as clap::CommandFactory>::command().try_get_matches_from(argv(words))
+        };
+        let id = "11111111-2222-4333-8444-555555555555";
+        assert!(parse(&["amuxd", "app", "show", "--environment-id", id]).is_ok());
+        let approved = body_of(&[
+            "deploy",
+            "--expected-commit-sha",
+            &"a".repeat(40),
+            "--expected-binding-revision",
+            "9007199254740993",
+        ]);
+        assert_eq!(approved["expectedCommitSha"], "a".repeat(40));
+        assert_eq!(approved["expectedBindingRevision"], "9007199254740993");
+        assert!(parse(&["amuxd", "app", "env", "ls", "--environment-id", id]).is_ok());
+        assert!(parse(&["amuxd", "app", "environments", "--id", id]).is_ok());
+        assert!(duplicate_environment([
+            "amuxd",
+            "app",
+            "--environment-id",
+            id,
+            "deploy",
+            "--environment-id",
+            id
+        ]));
+        assert!(duplicate_environment([
+            "app",
+            "env",
+            "--environment-id=x",
+            "ls",
+            "--environment-id=y"
+        ]));
+        assert!(!duplicate_environment([
+            "app",
+            "env",
+            "--environment-id=x",
+            "ls"
+        ]));
+        assert!(parse(&["amuxd", "app", "deploy", "--environment-id", "prod"]).is_err());
+        assert!(parse(&[
+            "amuxd",
+            "app",
+            "deploy",
+            "--environment-id",
+            id,
+            "--environment-id",
+            id
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn b2_environment_old_daemon_never_dispatches_legacy_writes() {
+        for action in [
+            "deploy",
+            "undeploy",
+            "files_sign_upload",
+            "files_uploaded",
+            "env_set",
+            "cron_update",
+            "agent_enable",
+            "action_ack",
+        ] {
+            let wire = wire_request(json!({"action":action,"appEnvironmentId":"e"}));
+            assert_eq!(wire["action"], format!("b2_{action}"));
+            assert_eq!(wire["appEnvironmentId"], "e");
+        }
+    }
+
+    #[test]
     fn env_set_takes_a_plain_value_positionally() {
         let parse = |words: &[&str]| {
             <crate::cli::Cli as clap::CommandFactory>::command().try_get_matches_from(argv(words))
@@ -2642,6 +2855,62 @@ mod tests {
 
     fn refusal(argv: &[&str]) -> Usage {
         request_body(&parse(argv), Some("/work/site".into())).unwrap_err()
+    }
+
+    #[test]
+    fn app_ops_api_search_is_explicit_and_never_uses_cwd() {
+        let body = body_of(&["api", "search", "--team", "T", "--query", "same"]);
+        assert_eq!(
+            body,
+            json!({"action":"api_read","args":{"command":"search","teamId":"T","query":"same","cursor":null}})
+        );
+        assert!(Harness::try_parse_from(["app", "api", "invoke"]).is_err());
+        assert!(Harness::try_parse_from(["app", "api", "grant", "--app", "same"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_ops_api_rejects_root_and_link_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder/doc"), "document").unwrap();
+        std::os::unix::fs::symlink("folder", root.join("link")).unwrap();
+        std::os::unix::fs::symlink("folder/doc", root.join("alias")).unwrap();
+        let read = |cwd: &std::path::Path, file: &str| {
+            let cmd = parse(&[
+                "api", "validate", "--team", "T", "--id", "A", "--file", file,
+            ]);
+            request_body(&cmd, Some(cwd.display().to_string()))
+        };
+        assert_eq!(
+            read(root, "folder/doc").unwrap()["args"]["content"],
+            "document"
+        );
+        assert!(read(root, "link/doc").is_err());
+        assert!(read(root, "alias").is_err());
+        assert!(read(root, "folder/../folder/doc").is_err());
+        assert!(read(
+            std::path::Path::new("/"),
+            root.join("folder/doc")
+                .strip_prefix("/")
+                .unwrap()
+                .to_str()
+                .unwrap()
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_ops_api_refuses_outside_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("doc")).unwrap();
+        let command = parse(&[
+            "api", "validate", "--team", "T", "--id", "A", "--file", "doc",
+        ]);
+        assert!(request_body(&command, Some(dir.path().display().to_string())).is_err());
     }
 
     #[test]
@@ -2855,6 +3124,41 @@ mod tests {
             &("text/plain".to_string(), "0".to_string(), 0),
             "an empty file still carries its length"
         );
+    }
+
+    #[test]
+    fn b2_deploy_cli_rejects_mismatched_terminal_receipts() {
+        let mut snap = json!({"state":"succeeded","action":"deploy","op":"op_1","appEnvironmentId":"e","attemptId":"a","result":{"status":"live","appEnvironmentId":"e","attemptId":"a","releaseId":"r","artifactDigest":"digest"}});
+        assert_eq!(op_outcome(&snap)["data"]["attemptId"], "a");
+        for key in [
+            "attemptId",
+            "appEnvironmentId",
+            "status",
+            "artifactDigest",
+            "releaseId",
+        ] {
+            let prev = snap["result"][key].take();
+            let out = op_outcome(&snap);
+            assert_eq!(exit_of(&out), 8, "{key}");
+            assert_eq!(out["error"]["attemptId"], "a");
+            snap["result"][key] = prev;
+        }
+        snap["result"] = json!({"deploymentKind":"pilot","appEnvironmentId":"e","attemptId":"a","status":"live"});
+        assert_eq!(op_outcome(&snap)["data"]["deploymentKind"], "pilot");
+        snap["result"]["attemptId"] = json!("foreign");
+        assert_eq!(exit_of(&op_outcome(&snap)), 8);
+    }
+
+    #[test]
+    fn b2_deploy_cli_retains_identity_on_failure_or_unknown() {
+        for state in ["failed", "unknown"] {
+            let out = op_outcome(
+                &json!({"state":state,"op":"op_1","action":"deploy","appEnvironmentId":"e","attemptId":"a","error":{"code":"failure","retryable":false}}),
+            );
+            assert_eq!(out["error"]["appEnvironmentId"], "e");
+            assert_eq!(out["error"]["attemptId"], "a");
+            assert_eq!(out["error"]["op"], "op_1");
+        }
     }
 
     #[test]

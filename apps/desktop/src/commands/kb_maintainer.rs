@@ -164,6 +164,16 @@ pub struct DiscoverResponse {
     unsupported: Vec<String>,
 }
 
+/// Written by `desktop-runner.js` after each compile.
+const REVIEWED_SOURCES: &str = "state/reviewed-sources.json";
+
+/// A lint finding that does not stop a publish.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct QualityWarning {
+    kind: String,
+    detail: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrepareSummary {
@@ -190,6 +200,8 @@ pub struct PrepareSummary {
     currency: String,
     can_publish: bool,
     blockers: Vec<String>,
+    #[serde(default)]
+    warnings: Vec<QualityWarning>,
     #[serde(default)]
     needs_vision_acceptance: bool,
     #[serde(default)]
@@ -624,6 +636,131 @@ pub async fn kb_maintainer_imported_source_paths(team_id: String) -> Result<Vec<
     Ok(paths)
 }
 
+/// A document this large is refused by the compiler anyway.
+const MAX_HASHED_SOURCE: u64 = 100 * 1024 * 1024;
+
+type SourceHashes = BTreeMap<String, Option<String>>;
+
+/// How the library differs from what the last compile looked at. Counts only.
+#[derive(Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceChanges {
+    added: usize,
+    changed: usize,
+    deleted: usize,
+}
+
+/// `current`: the sources that exist now; `None` where the bytes are not on this
+/// machine. `reviewed`: what the last run on this machine dealt with, without the
+/// sources its compiler failed on, or `None` when that run happened elsewhere, in which case new files cannot be told from
+/// ones that run refused.
+fn count_source_changes(
+    current: &SourceHashes,
+    imported: &SourceHashes,
+    reviewed: Option<&SourceHashes>,
+) -> SourceChanges {
+    let before = reviewed.unwrap_or(imported);
+    let mut changes = SourceChanges::default();
+    for (path, now) in current {
+        match before.get(path) {
+            Some(Some(then)) if now.as_ref().is_some_and(|now| now != then) => changes.changed += 1,
+            None if reviewed.is_some() => changes.added += 1,
+            _ => {}
+        }
+    }
+    changes.deleted = imported
+        .keys()
+        .filter(|path| !current.contains_key(*path))
+        .count();
+    changes
+}
+
+/// `sources` of a maintainer state file, as path → `sourceSha256` or the value
+/// itself. `None` when the file does not exist.
+fn read_source_hashes(path: &Path, only_imported: bool) -> Result<Option<SourceHashes>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_slice(
+        &fs::read(path).map_err(|e| format!("Cannot read Wiki state: {e}"))?,
+    )
+    .map_err(|e| format!("Invalid Wiki state: {e}"))?;
+    let Some(sources) = value.get("sources").and_then(Value::as_object) else {
+        return Ok(Some(SourceHashes::new()));
+    };
+    Ok(Some(
+        sources
+            .iter()
+            .filter(|(_, entry)| {
+                !only_imported || entry.get("status").and_then(Value::as_str) == Some("imported")
+            })
+            .map(|(path, entry)| {
+                let hash = entry.get("sourceSha256").unwrap_or(entry).as_str();
+                (path.clone(), hash.map(str::to_owned))
+            })
+            .collect(),
+    ))
+}
+
+fn hash_source(path: &Path) -> Option<String> {
+    if fs::metadata(path).ok()?.len() > MAX_HASHED_SOURCE {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(format!("{:x}", hasher.finalize()))
+}
+
+/// What changed in the selected documents since they were last compiled.
+///
+/// `known` are the documents listed but not downloaded; `restricted` prefixes
+/// are left out entirely, as they are from a compile.
+#[tauri::command]
+pub async fn kb_maintainer_source_changes(
+    team_id: String,
+    source_directories: Vec<String>,
+    known: Vec<String>,
+    restricted: Vec<String>,
+) -> Result<SourceChanges, String> {
+    let selections: Vec<String> = source_directories
+        .iter()
+        .map(|path| normalize_source_selection(path))
+        .collect::<Result<_, _>>()?;
+    let root = work_root(&team_id)?;
+    let (documents_root, _) = team_paths(&team_id)?;
+    tokio::task::spawn_blocking(move || {
+        let in_scope = |path: &str| {
+            selections.iter().any(|s| selection_covers(s, path))
+                && !restricted.iter().any(|prefix| {
+                    let folder = format!("{}/", prefix.trim_end_matches('/'));
+                    path == prefix || path.starts_with(&folder)
+                })
+        };
+        let Some(mut imported) = read_source_hashes(&root.join("state/state.json"), true)? else {
+            return Ok(SourceChanges::default());
+        };
+        imported.retain(|path, _| in_scope(path));
+        let reviewed = read_source_hashes(&root.join(REVIEWED_SOURCES), false)?;
+        let mut current = SourceHashes::new();
+        for abs in walk_document_files(&documents_root)? {
+            let path = to_documents_path(&documents_root, &abs)?;
+            if in_scope(&path) && normalize_source_selection(&path).is_ok() {
+                let hash = hash_source(&abs);
+                current.insert(path, hash);
+            }
+        }
+        for path in known {
+            if in_scope(&path) && normalize_source_selection(&path).is_ok() {
+                current.entry(path).or_insert(None);
+            }
+        }
+        Ok(count_source_changes(&current, &imported, reviewed.as_ref()))
+    })
+    .await
+    .map_err(|e| format!("Cannot compare Wiki sources: {e}"))?
+}
+
 fn work_root(team_id: &str) -> Result<PathBuf, String> {
     let team_id = safe_team_id(team_id)?;
     let config =
@@ -712,9 +849,18 @@ fn validate_existing_directory(path: &Path, expected_parent: &Path) -> Result<()
 }
 
 fn script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    maintainer_script_path(app, "desktop-runner.js")
+}
+
+fn extract_cli_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    maintainer_script_path(app, "extract-cli.js")
+}
+
+fn maintainer_script_path(app: &tauri::AppHandle, file_name: &str) -> Result<PathBuf, String> {
     let development = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
-        .join("scripts/kb-maintainer/desktop-runner.js");
+        .join("scripts/kb-maintainer")
+        .join(file_name);
     if cfg!(debug_assertions) && development.is_file() {
         return Ok(development);
     }
@@ -722,7 +868,8 @@ fn script_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .path()
         .resource_dir()
         .map_err(|e| format!("Cannot locate application resources: {e}"))?
-        .join("kb-maintainer/desktop-runner.js");
+        .join("kb-maintainer")
+        .join(file_name);
     if resource.is_file() {
         Ok(resource)
     } else {
@@ -1238,6 +1385,8 @@ pub async fn kb_maintainer_restore_checkpoint(
     if manifest.get("teamId").and_then(Value::as_str) != Some(expected_team_id.as_str()) {
         return Err("Wiki checkpoint belongs to another team.".to_string());
     }
+    // It lists what a compile on this machine looked at, not the restored one.
+    let _ = fs::remove_file(root.join(REVIEWED_SOURCES));
     Ok(manifest)
 }
 
@@ -1615,11 +1764,226 @@ pub async fn kb_maintainer_adopt_wiki(
     result
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractDocumentRequest {
+    team_id: String,
+    workspace_path: String,
+    path: String,
+    source_path: String,
+    ocr: Option<bool>,
+    compiler_model: Option<String>,
+}
+
+fn documents_source_path(source_path: &str) -> Result<String, String> {
+    let normalized = source_path.replace('\\', "/");
+    if !normalized.starts_with("documents/") || normalized.contains("..") {
+        return Err("Document extraction only reads files inside team documents.".to_string());
+    }
+    Ok(normalized)
+}
+
+async fn run_extract_cli(app: &tauri::AppHandle, input_path: &Path) -> Result<Value, String> {
+    let node = teamclu_runtime_env::path_for_node(&node_path()?);
+    let script = teamclu_runtime_env::path_for_node(&extract_cli_path(app)?);
+    let input_path = teamclu_runtime_env::path_for_node(input_path);
+    let amuxd_home = teamclu_runtime_env::path_for_node(&super::amuxd_home_dir());
+    let app = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        sanitize_node_input(&input_path)?;
+        let mut cmd = StdCommand::new(&node);
+        cmd.arg(&script)
+            .arg(&input_path)
+            .env(teamclu_runtime_env::AMUXD_HOME_ENV, &amuxd_home)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = script.parent() {
+            if dir.is_dir() {
+                cmd.current_dir(dir);
+            }
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Cannot start document extraction: {e}"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "Document extraction stderr is unavailable.".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Document extraction stdout is unavailable.".to_string())?;
+        let progress_app = app.clone();
+        let stderr_thread = thread::spawn(move || {
+            let mut other = String::new();
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if let Some(payload) = line.strip_prefix("EXTRACT_PROGRESS ") {
+                    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                        let _ = progress_app.emit("document-extract:progress", value);
+                        continue;
+                    }
+                }
+                if !other.is_empty() {
+                    other.push('\n');
+                }
+                other.push_str(&line);
+            }
+            other
+        });
+        let stdout_text = {
+            let mut buf = String::new();
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&line);
+            }
+            buf
+        };
+        let status = child
+            .wait()
+            .map_err(|e| format!("Document extraction stopped unexpectedly: {e}"))?;
+        let stderr_text = stderr_thread
+            .join()
+            .unwrap_or_else(|_| "Document extraction stderr reader failed.".to_string());
+        if !status.success() {
+            let stderr = stderr_text.trim();
+            return Err(if stderr.is_empty() {
+                "Document extraction stopped unexpectedly.".to_string()
+            } else {
+                stderr.to_string()
+            });
+        }
+        let line = stdout_text
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .ok_or_else(|| "Document extraction returned no result.".to_string())?;
+        serde_json::from_str(line).map_err(|e| format!("Invalid document extraction result: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Document extraction task failed: {e}"))?
+}
+
+/// Extract structured text from a 资料库 PDF, Office file, or image so
+/// 「整理到知识库」 can distill the body instead of a binary pointer.
+#[tauri::command]
+pub async fn kb_extract_document(
+    app: tauri::AppHandle,
+    request: ExtractDocumentRequest,
+) -> Result<Value, String> {
+    let source_path = documents_source_path(&request.source_path)?;
+    super::daemon_workspaces::ensure_known_root(&request.workspace_path).await?;
+    let workspace = PathBuf::from(&request.workspace_path)
+        .canonicalize()
+        .map_err(|e| format!("Workspace is unavailable: {e}"))?;
+    let target = PathBuf::from(&request.path)
+        .canonicalize()
+        .map_err(|_| "This document is not on this computer yet.".to_string())?;
+    if !target.starts_with(&workspace) {
+        return Err(format!(
+            "Path is outside workspace view: {}",
+            target.display()
+        ));
+    }
+    if !target.is_file() {
+        return Err("This document is not on this computer yet.".to_string());
+    }
+    let root = work_root(&request.team_id)?;
+    fs::create_dir_all(root.join("state/extract-cache"))
+        .map_err(|e| format!("Cannot create extract cache: {e}"))?;
+    let input_path = root.join(format!("state/extract-{}.json", uuid::Uuid::new_v4()));
+    write_json(
+        &input_path,
+        &json!({
+            "filePath": target,
+            "sourcePath": source_path,
+            "ocr": request.ocr.unwrap_or(true),
+            "compilerModel": request.compiler_model.unwrap_or_default(),
+            "workRoot": root,
+            "cacheDir": root.join("state/extract-cache"),
+            "promptVersion": "v1",
+        }),
+    )?;
+    let result = run_extract_cli(&app, &input_path).await;
+    let _ = fs::remove_file(&input_path);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    fn hashes(items: &[(&str, Option<&str>)]) -> SourceHashes {
+        items
+            .iter()
+            .map(|(path, hash)| (path.to_string(), hash.map(str::to_owned)))
+            .collect()
+    }
+
+    #[test]
+    fn source_changes_are_counted_against_the_last_run() {
+        let imported = hashes(&[
+            ("a.md", Some("1")),
+            ("b.md", Some("1")),
+            ("gone.md", Some("1")),
+        ]);
+        // The last run saw `scan.pdf` and refused it: not news.
+        let reviewed = hashes(&[
+            ("a.md", Some("1")),
+            ("b.md", Some("1")),
+            ("gone.md", Some("1")),
+            ("scan.pdf", None),
+        ]);
+        let current = hashes(&[
+            ("a.md", Some("2")),
+            ("b.md", None),
+            ("scan.pdf", Some("9")),
+            ("new.md", Some("1")),
+        ]);
+        assert_eq!(
+            count_source_changes(&current, &imported, Some(&reviewed)),
+            SourceChanges {
+                added: 1,
+                changed: 1,
+                deleted: 1
+            }
+        );
+        // Without that record a refused file looks like a new one, so neither
+        // is reported.
+        assert_eq!(
+            count_source_changes(&current, &imported, None),
+            SourceChanges {
+                added: 0,
+                changed: 1,
+                deleted: 1
+            }
+        );
+    }
+
+    #[test]
+    fn source_hashes_read_from_both_state_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.json");
+        assert_eq!(read_source_hashes(&state, true).unwrap(), None);
+        fs::write(
+            &state,
+            r#"{"sources":{"a.md":{"status":"imported","sourceSha256":"1"},"b.md":{"pending":{}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_source_hashes(&state, true).unwrap().unwrap(),
+            hashes(&[("a.md", Some("1"))])
+        );
+        fs::write(&state, r#"{"sources":{"a.md":"1","scan.pdf":null}}"#).unwrap();
+        assert_eq!(
+            read_source_hashes(&state, false).unwrap().unwrap(),
+            hashes(&[("a.md", Some("1")), ("scan.pdf", None)])
+        );
+    }
 
     #[test]
     fn maintainer_input_drops_verbatim_drive_prefixes_before_node_sees_them() {
@@ -1637,6 +2001,16 @@ mod tests {
         assert_eq!(input["sources"][0], "documents/AI行业应用/");
         assert_eq!(input["compilerModel"], "team/旗舰");
         assert!(!rewrite_verbatim_node_paths(&mut input));
+    }
+
+    #[test]
+    fn extract_document_only_accepts_documents_paths() {
+        assert_eq!(
+            documents_source_path("documents/hr/合同.pdf").unwrap(),
+            "documents/hr/合同.pdf"
+        );
+        assert!(documents_source_path("knowledge/wiki/index.md").is_err());
+        assert!(documents_source_path("documents/../secret.pdf").is_err());
     }
 
     #[test]

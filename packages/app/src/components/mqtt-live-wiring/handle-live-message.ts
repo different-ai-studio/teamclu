@@ -186,7 +186,9 @@ export function handleLiveMessage(
                     ? unixTimestampSecondsToIso(createdAtSec)
                     : undefined,
                 });
-                scheduleMarkActiveSessionRead(sid, decoded.message.messageId);
+                // Daemon live publish can precede Cloud persist for any kind.
+                // Unread uses last_read_at, so mark viewed without pinning.
+                scheduleMarkActiveSessionRead(sid, null);
               } else {
                 // Invited to a new session: bump is a no-op until the row exists.
                 scheduleSessionListRefresh(() => listStore.loadFirstPage());

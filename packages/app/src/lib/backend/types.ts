@@ -1,18 +1,22 @@
+import type { AppTarget, EnvironmentMode, EnvironmentPage } from "@/lib/apps/environment-target";
 import type { TeamSkillsBackend } from "@/lib/backend/cloud-api/team-skills";
 import type { MarketplaceBackend } from "@/lib/backend/cloud-api/marketplace";
 import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
 import type { CapabilityPacksBackend } from "@/lib/backend/cloud-api/capability-packs";
 import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl";
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
+import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-trash";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+import type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
 import type { OrgSsoBackend } from "@/lib/backend/cloud-api/org-sso";
 import type { AdminBackend } from "@/lib/backend/cloud-api/admin";
 import type { OAuthProvider } from "@/lib/auth";
 import type { AppTypeId } from "@/lib/apps/app-types";
 
 export type { MemberRoleRef, OrgRole, OrgRoleCreate, OrgRolePatch, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+export type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
 export type {
   AdminBackend,
   AdminMemberQuota,
@@ -155,6 +159,8 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  redeemLoginHandoff?(code: string): Promise<AuthSession | null>;
   /** Device login (#2322): open a QR code another device of this account can
    *  scan (POST /v1/auth/device-login). */
   startDeviceLogin(): Promise<DeviceLoginTicket>;
@@ -261,6 +267,7 @@ export interface SessionDisplayRow {
 }
 
 export interface SessionDetailRow {
+  app_id?: string | null;
   id: string;
   team_id: string;
   title: string;
@@ -281,6 +288,8 @@ export interface SessionDetailRow {
   updated_at: string | null;
   /** Set when archived; absent on older FC responses (treat as live). */
   archived_at?: string | null;
+  /** Team library lookup; absent on servers without the setting. */
+  knowledge_mode?: "auto" | "off";
 }
 
 export interface SessionsBackend {
@@ -331,6 +340,8 @@ export interface SessionsBackend {
    * chat list filters on (`archived_at is null`).
    */
   archiveSession(sessionId: string, archivedAt: string | null): Promise<void>;
+  /** Whether agents in this session look things up in the team library. */
+  setSessionKnowledgeMode(sessionId: string, mode: "auto" | "off"): Promise<void>;
   /**
    * Link an existing session to an app (`POST /v1/sessions/:id/app`). Linking
    * to the app it already has is a no-op; another app is a 409. It only links:
@@ -628,6 +639,9 @@ export interface TeamCredits {
   balanceCredits: number;
   usedCredits: number;
   period: { range: string; startUtc: string; endUtc: string };
+  /** True when the wallet is below the low-balance threshold. */
+  lowBalance?: boolean;
+  lowBalanceThresholdCredits?: number | null;
 }
 
 export interface CreditLedgerEntry {
@@ -868,17 +882,28 @@ export interface ConnectedAgentRow extends ActorDirectoryEntry {
   permission_level?: string | null;
   visibility?: string | null;
   is_owner?: boolean | null;
+  /** The caller may edit who can use this agent (owner, its managers, team owner/admin). */
+  can_manage?: boolean | null;
 }
 
-export interface AgentAccessBackendRow {
-  id: string;
+export type AgentAccessLevel = "prompt" | "admin";
+
+/** `GET /v1/agents/:id/access-policy` — readable by the agent's managers only. */
+export interface AgentAccessPolicy {
   agentId: string;
-  memberId: string;
-  memberName: string;
-  permissionLevel: "view" | "prompt" | "admin";
-  grantedByMemberId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  visibility: "personal" | "team";
+  mode: "everyone" | "restricted";
+  owner: { actorId: string; displayName: string | null };
+  members: Array<{ actorId: string; displayName: string | null; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; code: string; name: string; status: string; level: AgentAccessLevel }>;
+  canEdit: boolean;
+}
+
+/** `PUT /v1/agents/:id/access-policy` — replaces the whole grant set. */
+export interface AgentAccessPolicyUpdate {
+  mode: "everyone" | "restricted";
+  members: Array<{ actorId: string; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; level: AgentAccessLevel }>;
 }
 
 export interface TeamMemberOptionBackendRow {
@@ -973,17 +998,11 @@ export interface ActorsBackend {
     defaultAgentType?: string | null;
     defaultWorkspaceId?: string | null;
   }): Promise<void>;
-  listAgentAccess(agentId: string): Promise<AgentAccessBackendRow[]>;
+  getAgentAccessPolicy(agentId: string): Promise<AgentAccessPolicy>;
+  setAgentAccessPolicy(agentId: string, update: AgentAccessPolicyUpdate): Promise<AgentAccessPolicy>;
   listTeamMembersForAccess(teamId: string): Promise<TeamMemberOptionBackendRow[]>;
   /** Members and agents of the team, for the app access picker. */
   listTeamActorsForAppAccess(teamId: string): Promise<AppAccessCandidate[]>;
-  upsertAgentAccess(input: {
-    agentId: string;
-    memberId: string;
-    permissionLevel: "view" | "prompt" | "admin";
-    grantedByMemberId: string | null;
-  }): Promise<void>;
-  removeAgentAccess(accessId: string): Promise<void>;
   makeAgentPersonal(agentActorId: string): Promise<void>;
   /** Returns the calling member's default agent id for a team (null if unset). */
   getMemberDefaultAgent(teamId: string): Promise<string | null>;
@@ -1363,7 +1382,17 @@ export interface AppUndeployOperation {
 }
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
+export type AppSummary = Pick<AppRow, "id" | "teamId" | "name" | "slug" | "type" | "createdAt" | "updatedAt" |
+  "workspaceId" | "visibility" | "createdByActorId" | "multiEnvironmentEnabledAt" | "relationship" | "invitedByActorId" | "environmentCapabilities"> & {
+  environmentMode: "multi" | "unknown";
+};
+export type AppListItem = AppSummary | (AppRow & { environmentMode: "legacy" | "pilot" });
+
 export interface AppRow {
+  environmentCapabilities?: { canManageEnvironments: boolean };
+  environmentMode?: EnvironmentMode;
+  appEnvironmentId?: string;
+  multiEnvironmentEnabledAt?: string | null;
   copyDeploymentPending?: true;
   /** Direct target admins only, from the pinned snapshot while setup is pending. */
   copyPendingMigrationNames?: string[];
@@ -1486,7 +1515,10 @@ export interface AppGitHttpsCredentialInput {
   token: string;
 }
 
+export type AppSourcePin = Omit<WorkBinding, "sessionId"> & { commitSha: string; treeSha: string };
+
 export interface AppGitHead {
+  sourcePin?: AppSourcePin;
   /** Default-branch HEAD on the app's own Gitea repo. */
   sha: string;
   /** The default branch's name, so "3 commits behind" says behind what. */
@@ -1516,6 +1548,17 @@ export interface AppMembership {
  * `admin`). They were `view` | `prompt` | `admin` before 2026-11-17.
  */
 export type AppPermissionLevel = "read" | "write" | "admin";
+
+export type EnvironmentPermissionLevel = AppPermissionLevel | "none" | "inherit";
+export interface AppEnvironmentPermission {
+  appEnvironmentId: string;
+  name: string;
+  memberId: string;
+  level: EnvironmentPermissionLevel;
+  effectiveRole: AppPermissionLevel | "none";
+  bindingRevision: string;
+  editable: boolean;
+}
 
 /** Row from `GET /v1/apps/:id/access` or `PUT …/access/:memberId`. */
 export interface AppMemberAccessRow {
@@ -1566,6 +1609,13 @@ export interface AppAccessCandidate {
 }
 
 /** `GET /v1/apps/:id/agent` — the app's main session (spec 2026-11-29 §4.1). */
+export type WorkBinding = AppTarget & {
+  sessionId: string;
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+};
+
 export interface AppMainSessionRow {
   appId: string;
   sessionId: string;
@@ -1859,6 +1909,7 @@ export interface AppCopyInput {
   sharedContentConfirmed: true;
 }
 export interface AppCopyJob {
+  source?: { appEnvironmentId: string; branch: string; sha: string; tree: string; servingSha: string | null };
   id: string;
   status: "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
   stage: "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
@@ -1866,13 +1917,66 @@ export interface AppCopyJob {
   errorCode?: string;
 }
 
+export type EnvironmentBranchPage = {
+  items: {name: string; sha: string}[];
+  nextCursor: string | null;
+};
+export type EnvironmentRecycleBin = {
+  items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+  atCapacity: boolean;
+};
+export type EnvironmentPatch = { name: string; branch?: never; expectedBindingRevision?: never }
+  | { name?: string; branch: string; expectedBindingRevision: string };
+export type EnvironmentDefaults = { defaultEnvironmentId: string } | { defaultWorkEnvironmentId: string };
+
+export type EnvironmentDeploymentAttempt = {
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
 export interface AppsBackend {
+  listEnvironmentDeployments(target: AppTarget, cursor?: string): Promise<EnvironmentDeploymentPage>;
+  internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
-  startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
-  getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
-  confirmAppCopyDeployment(appId: string): Promise<AppRow>;
-  getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
-  listApps(teamId: string): Promise<AppRow[]>;
+  startAppCopy(target: string | AppTarget, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
+  getAppCopy(target: string | AppTarget, jobId: string): Promise<AppCopyJob>;
+  confirmAppCopyDeployment(target: string | AppTarget): Promise<AppRow>;
+  getAppAuthInfo(target: string | AppTarget): Promise<AppAuthInfo>;
+  listApps(teamId: string): Promise<AppListItem[]>;
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<EnvironmentBranchPage>;
+  listEnvironmentRecycleBin(appId: string): Promise<EnvironmentRecycleBin>;
+  listVariableCopyCandidates(source: AppTarget): Promise<{ key: string; version: string }[]>;
+  copyEnvironmentVariable(destination: AppTarget, input: {
+    sourceAppEnvironmentId: string; key: string; version: string;
+  }): Promise<void>;
+  createEnvironment(appId: string, input: {
+    name: string; branch: string; createFromSha?: string; idempotencyKey: string;
+  }): Promise<AppTarget>;
+  patchEnvironment(target: AppTarget, patch: EnvironmentPatch): Promise<void>;
+  setEnvironmentDefaults(appId: string, patch: EnvironmentDefaults): Promise<void>;
+  recycleEnvironment(target: AppTarget): Promise<void>;
+  restoreEnvironment(target: AppTarget): Promise<void>;
+  undeployEnvironment(target: AppTarget): Promise<void>;
+  listAppEnvironments(appId: string): Promise<EnvironmentPage>;
   createApp(input: {
     teamId: string;
     name: string;
@@ -1884,14 +1988,17 @@ export interface AppsBackend {
     /** Agents to grant `write` on the new app (they get nothing by default). */
     grantActorIds?: string[];
   }): Promise<AppRow>;
-  getApp(appId: string): Promise<AppRow | null>;
+  getApp(appId: string, options?: { includeOriginSecurity?: boolean; appEnvironmentId?: string }): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
   /** The app's main session, or null when it has none. */
-  getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
+  getAppWorkBinding(appId: string, sessionId: string): Promise<WorkBinding | null>;
+  putAppWorkBinding(appId: string, sessionId: string,
+    target: { appEnvironmentId: string; expectedBindingRevision: string }): Promise<WorkBinding>;
+  getAppMainSession(target: string | AppTarget): Promise<AppMainSessionRow | null>;
   /** Stop taking visitor actions. Needs admin; the session stays. */
-  disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
+  disableAppMainSession(target: string | AppTarget): Promise<AppMainSessionRow>;
   /** Let the app's backend post actions, or stop it. Needs admin. */
-  setAppServerActions(appId: string, enabled: boolean): Promise<AppMainSessionRow>;
+  setAppServerActions(target: string | AppTarget, enabled: boolean): Promise<AppMainSessionRow>;
   /**
    * Report the seed lifecycle the desktop drives. `provisionError` is why an
    * `error` happened; the server stores it so the row says what went wrong.
@@ -1942,9 +2049,12 @@ export interface AppsBackend {
   revokeGitCredential(appId: string, deployKeyId: number): Promise<void>;
   /** Default-branch HEAD on the app's Gitea repo (same visibility as getApp).
    *  Null for an app that is not Gitea-managed. */
-  getGitHead(appId: string, opts?: { compare?: boolean }): Promise<AppGitHead | null>;
+  getGitHead(appId: string, opts?: { compare?: boolean; appEnvironmentId?: string }): Promise<AppGitHead | null>;
   /** Whether the caller is a member of the app's team (platform-auth templates). */
   getAppMembership(appId: string): Promise<AppMembership | null>;
+  listAppEnvironmentPermissions(appId: string): Promise<AppEnvironmentPermission[]>;
+  setAppEnvironmentPermission(appId: string, appEnvironmentId: string, memberId: string,
+    level: EnvironmentPermissionLevel, expectedRevision: string): Promise<{ bindingRevision: string }>;
   /** List per-member grants (creator or app admin only). Null on 404. */
   listAppAccess(appId: string): Promise<AppMemberAccessRow[] | null>;
   /**
@@ -1963,7 +2073,7 @@ export interface AppsBackend {
   /** Revoke a member grant (creator or app admin only). False on 404. */
   removeAppAccess(appId: string, memberId: string): Promise<boolean>;
   /** Delete an app (admin required). False on 404. */
-  undeployApp(appId: string): Promise<AppUndeployResult>;
+  undeployApp(target: string | AppTarget): Promise<AppUndeployResult>;
   deleteApp(appId: string): Promise<boolean>;
   /** Change auth mode (creator only). Returns null on 404. */
   /**
@@ -1973,7 +2083,7 @@ export interface AppsBackend {
    * pair — `paths` with nothing `required` is refused — so splitting them
    * across two PATCHes would be rejected on the intermediate state.
    */
-  updateAppAuth(appId: string, patch: AppAuthPatch): Promise<AppRow | null>;
+  updateAppAuth(target: string | AppTarget, patch: AppAuthPatch): Promise<AppRow | null>;
   /**
    * The bound domain with the DNS records to publish. Admin only: null (404)
    * for anyone who may not change it, who reads the domain off the app row.
@@ -1990,16 +2100,16 @@ export interface AppsBackend {
   // non-member, so the tier never learns the feature exists.
 
   /** Tables in the app's own database, or why there are none. Null on 404. */
-  listAppDataTables(appId: string): Promise<AppDataTablesResult | null>;
-  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails>;
-  runAppDataSql(appId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
-  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true }>;
+  listAppDataTables(target: string | AppTarget): Promise<AppDataTablesResult | null>;
+  getAppDataTableDetails(target: string | AppTarget, table: string): Promise<AppDataTableDetails>;
+  runAppDataSql(target: string | AppTarget, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelAppDataSql(target: string | AppTarget, operationId: string): Promise<{ accepted: true }>;
   /** One page of rows, keyset-paged over the primary key. */
-  readAppDataRows(appId: string, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
+  readAppDataRows(target: string | AppTarget, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
   /** Update one row by key; returns the row **re-read after the write**, so
    *  triggers and defaults that rewrote the submitted value are visible. */
   updateAppDataRow(
-    appId: string,
+    target: string | AppTarget,
     table: string,
     rowKey: string,
     patch: Record<string, unknown>,
@@ -2007,12 +2117,12 @@ export interface AppsBackend {
   /** Insert one row; columns left out take their default. Returns the row
    *  **re-read after the write**, generated key included. */
   insertAppDataRow(
-    appId: string,
+    target: string | AppTarget,
     table: string,
     values: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
   /** Delete one row by key. */
-  deleteAppDataRow(appId: string, table: string, rowKey: string): Promise<void>;
+  deleteAppDataRow(target: string | AppTarget, table: string, rowKey: string): Promise<void>;
 
   // --- File storage (design 2026-09-09-app-storage-design) ---
   // `read` may browse and download, `write` may also upload and delete,
@@ -2020,61 +2130,61 @@ export interface AppsBackend {
   // prefix of a shared bucket; there is no bucket per app.
 
   /** One page of the app's files. Null on 404. */
-  listAppFiles(appId: string, query?: AppFilesQuery): Promise<AppFilesPage | null>;
+  listAppFiles(target: string | AppTarget, query?: AppFilesQuery): Promise<AppFilesPage | null>;
   /** Bytes used and the quota in force. `bytes` is deliberately stale. */
-  getAppStorageUsage(appId: string): Promise<AppStorageUsage | null>;
+  getAppStorageUsage(target: string | AppTarget): Promise<AppStorageUsage | null>;
   /** Re-measure now, rather than waiting for the periodic sweep. */
-  refreshAppStorageUsage(appId: string): Promise<AppStorageUsage | null>;
+  refreshAppStorageUsage(target: string | AppTarget): Promise<AppStorageUsage | null>;
   /** Signed PUT; the browser sends the bytes straight to storage. */
   createAppFileUploadUrl(
-    appId: string,
+    target: string | AppTarget,
     input: { path: string; contentType?: string | null },
   ): Promise<{ url: string; path: string; expiresIn: number } | null>;
   /** Signed GET, forced to download rather than render. */
   createAppFileDownloadUrl(
-    appId: string,
+    target: string | AppTarget,
     path: string,
   ): Promise<{ url: string; size?: number; contentType?: string | null } | null>;
   /** Delete one file. */
-  deleteAppFile(appId: string, path: string): Promise<void>;
+  deleteAppFile(target: string | AppTarget, path: string): Promise<void>;
   /** Delete every key under one folder. `prompt`+, like deleting each file. */
-  deleteAppFolder(appId: string, prefix: string): Promise<{ deleted: number } | null>;
+  deleteAppFolder(target: string | AppTarget, prefix: string): Promise<{ deleted: number } | null>;
   /** Delete every file. Irreversible, `admin` only. */
-  purgeAppFiles(appId: string): Promise<{ deleted: number } | null>;
+  purgeAppFiles(target: string | AppTarget): Promise<{ deleted: number } | null>;
   /** Set or clear (null) this app's ceiling. */
-  setAppStorageQuota(appId: string, quotaBytes: number | null): Promise<{ quotaBytes: number | null } | null>;
+  setAppStorageQuota(target: string | AppTarget, quotaBytes: number | null): Promise<{ quotaBytes: number | null } | null>;
 
   // --- Environment (design 2026-09-10-app-control-panel §9) ---
   // `prompt` may read (the tier that writes the app's code), `admin` may write.
   // A secret's value is never returned, so there is no "reveal".
 
   /** The app's variables, plus whether this caller may change them. Null on 404. */
-  listAppEnv(appId: string): Promise<AppEnvList | null>;
+  listAppEnv(target: string | AppTarget): Promise<AppEnvList | null>;
   /** Set or replace one variable. `admin` only. Null on 404. */
   putAppEnv(
-    appId: string,
+    target: string | AppTarget,
     key: string,
     input: { value: string; isSecret?: boolean },
   ): Promise<AppEnvVar | null>;
   /** Remove one variable. `admin` only. False on 404. */
-  deleteAppEnv(appId: string, key: string): Promise<boolean>;
+  deleteAppEnv(target: string | AppTarget, key: string): Promise<boolean>;
 
   // --- Scheduled tasks (design 2026-09-10-app-control-panel §5) ---
   // Any tier may read the schedule; only `admin` may change it. Null is 404,
   // which is also what "not yours" answers.
 
   /** This app's scheduled tasks, oldest first. Null on 404. */
-  listAppCronJobs(appId: string): Promise<AppCronJob[] | null>;
+  listAppCronJobs(target: string | AppTarget): Promise<AppCronJob[] | null>;
   /** Create one. `admin` only; at most 20 per app. Null on 404. */
-  createAppCronJob(appId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
+  createAppCronJob(target: string | AppTarget, input: AppCronJobInput): Promise<AppCronJob | null>;
   /** Patch one; absent fields are left alone. `admin` only. Null on 404. */
-  updateAppCronJob(appId: string, jobId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
+  updateAppCronJob(target: string | AppTarget, jobId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
   /** Delete one. `admin` only. False on 404. */
-  deleteAppCronJob(appId: string, jobId: string): Promise<boolean>;
+  deleteAppCronJob(target: string | AppTarget, jobId: string): Promise<boolean>;
   /** Send the request now without advancing the schedule. `admin` only. */
-  runAppCronJobNow(appId: string, jobId: string): Promise<AppCronRunOutcome | null>;
+  runAppCronJobNow(target: string | AppTarget, jobId: string): Promise<AppCronRunOutcome | null>;
   /** Execution history, newest first. Only the last 20 are kept. */
-  listAppCronRuns(appId: string, jobId: string, limit?: number): Promise<AppCronRun[] | null>;
+  listAppCronRuns(target: string | AppTarget, jobId: string, limit?: number): Promise<AppCronRun[] | null>;
 
   /**
    * What the deployed function printed, newest first. Null on 404.
@@ -2082,9 +2192,9 @@ export interface AppsBackend {
    * Same tier as the data browser: a log line carries whatever the app decided
    * to print, which is its users' data.
    */
-  readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
-  readAppRdsObservability(appId: string, query: AppRdsWindow): Promise<AppRdsObservability>;
-  readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
+  readAppFcObservability(target: string | AppTarget, query: AppFcQuery): Promise<AppFcPage>;
+  readAppRdsObservability(target: string | AppTarget, query: AppRdsWindow): Promise<AppRdsObservability>;
+  readAppLogs(target: string | AppTarget, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 
 export interface AppFile {
@@ -2236,9 +2346,11 @@ export interface TeamCluBackend {
   capabilityPacks: CapabilityPacksBackend;
   knowledgeAcl: KnowledgeAclBackend;
   documentLibraries: DocumentLibrariesBackend;
+  documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
+  approvals: ApprovalsBackend;
   /** Enterprise IM sign-in binding of the team's org (WeCom). */
   orgSso: OrgSsoBackend;
   /** Platform operators of this deployment — not a team role. */

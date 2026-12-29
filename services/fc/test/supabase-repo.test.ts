@@ -1,3 +1,4 @@
+import { APP_ENVIRONMENT_COLUMNS } from "../src/lib/supabase-repo/shared.js";
 import { appsSupabase, appsRepo, fakeGitea } from "./fixtures/apps-repository.js";
 import { startDeploy as provisionStartDeploy, finalizeDeploy as provisionFinalizeDeploy } from "../src/lib/provisioning/app-deploy.js";
 import { ApiError } from "../src/lib/http-utils.js";
@@ -1600,6 +1601,11 @@ function createTableQuery(table: any, calls: any, data: any, error: any, hooks: 
   return {
     select(columns) {
       calls.push({ table, op: "select", columns });
+      if (table === "apps" && columns === APP_ENVIRONMENT_COLUMNS && !error) {
+        return createSelectableQuery(table, calls, [], {
+          code: "42703", message: "column apps.default_environment_id does not exist",
+        });
+      }
       return createSelectableQuery(table, calls, data, error);
     },
     insert(row) {
@@ -2450,6 +2456,7 @@ function removeParticipantFixture({
   actors = [] as any[],
   callerActors = [] as any[],
   publish = null as null | ((topic: string, body: string) => Promise<void>),
+  judgedLevel = null as string | null,
 } = {}) {
   const callerCalls: any[] = [];
   const adminCalls: any[] = [];
@@ -2473,6 +2480,9 @@ function removeParticipantFixture({
       actors,
     },
   });
+  const rpc = admin.rpc.bind(admin);
+  admin.rpc = async (name: string, args: any) =>
+    name === "check_agent_permission" ? { data: judgedLevel, error: null } : rpc(name, args);
   const repo = createRepo(caller, {
     createServiceRoleClient: () => admin,
     ...(publish ? { publishSessionParticipantInbox: publish } : {}),
@@ -2506,6 +2516,31 @@ test("removeSessionParticipant lets the agent's owner or an admin remove it", as
   });
   await admin.repo.removeSessionParticipant("session-1", "agent-1");
   assert.equal(admin.deletes(admin.adminCalls).length, 1);
+});
+
+test("removeSessionParticipant lets a member holding admin through an org role remove the agent", async () => {
+  const f = removeParticipantFixture({
+    callerId: "member-9",
+    actors: [{ id: "member-9", actor_type: "member" }],
+    judgedLevel: "admin",
+  });
+  await f.repo.removeSessionParticipant("session-1", "agent-1");
+  assert.equal(f.deletes(f.adminCalls).length, 1);
+});
+
+test("removeSessionParticipant does not let an agent act for another through its owner's level", async () => {
+  // Under D7 the judgment rates an agent at its owner's level; that is for
+  // using the other agent, not for speaking as it.
+  const f = removeParticipantFixture({
+    callerId: "agent-9",
+    actors: [{ id: "agent-9", actor_type: "agent" }],
+    judgedLevel: "admin",
+  });
+  await assert.rejects(
+    () => f.repo.removeSessionParticipant("session-1", "agent-1"),
+    (err: any) => err.statusCode === 403,
+  );
+  assert.equal(f.deletes(f.adminCalls).length, 0);
 });
 
 test("removeSessionParticipant refuses a member who neither created the session nor speaks for the agent", async () => {
@@ -2551,6 +2586,56 @@ test("removeSessionParticipant answers 404 when nothing was deleted", async () =
 function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve));
 }
+
+test("patchSession invalidates each member's list on archive and restore without exposing the session", async () => {
+  const sent: { topic: string; body: string }[] = [];
+  const tableCalls = [];
+  const repo = createRepo(fakeSupabase({
+    tableCalls,
+    tableData: {
+      sessions: [{ id: "session-1", team_id: "team-1" }],
+      session_participants: [{ actor_id: "member-1" }, { actor_id: "member-2" }],
+      actors: [{ user_id: "u1" }, { user_id: "u2" }, { user_id: "u1" }],
+    },
+    rpcData: { apply_generated_session_title: [{ title: "generated", applied: true }] },
+  }), {
+    publishSessionParticipantInbox: async (topic: string, body: string) => { sent.push({ topic, body }); },
+  });
+  await repo.patchSession("session-1", { knowledgeMode: "off" });
+  await flushMicrotasks();
+  assert.equal(sent.length, 0);
+
+  const archivedAt = "2026-12-26T10:00:00Z";
+  for (const patch of [{ archivedAt }, { archivedAt: null, title: "manual", titleLocked: true },
+    { archivedAt, title: "generated" }]) {
+    await repo.patchSession("session-1", patch);
+    await flushMicrotasks();
+    assert.deepEqual(sent.map((item) => item.topic).sort(), ["inbox/u1", "inbox/u2"]);
+    const { ts, ...payload } = JSON.parse(sent[0].body);
+    assert.equal(typeof ts, "number");
+    assert.deepEqual(payload, { v: 2, type: "session.list", team_id: "team-1" });
+    sent.length = 0;
+  }
+  assert.ok(tableCalls.some((c) => c.table === "actors" && c.column === "actor_type" && c.value === "member"));
+});
+
+test("patchSession only notifies after success and tolerates a failed inbox publish", async () => {
+  let attempts = 0;
+  const deps = { publishSessionParticipantInbox: async () => { attempts++; throw new Error("offline"); } };
+  const failed = createRepo(fakeSupabase({ tableErrors: { sessions: new Error("write failed") } }), deps);
+  await assert.rejects(() => failed.patchSession("session-1", { archivedAt: null }), /write failed/);
+  await flushMicrotasks();
+  assert.equal(attempts, 0);
+
+  const repo = createRepo(fakeSupabase({ tableData: {
+    sessions: [{ id: "session-1", team_id: "team-1" }],
+    session_participants: [{ actor_id: "member-1" }],
+    actors: [{ user_id: "u1" }],
+  } }), deps);
+  assert.equal((await repo.patchSession("session-1", { archivedAt: null }))?.id, "session-1");
+  await flushMicrotasks();
+  assert.equal(attempts, 1);
+});
 
 test("upsertSessionParticipant notifies human members only when this call inserts a row", async () => {
   const published: { topic: string; body: string }[] = [];
@@ -2769,7 +2854,7 @@ test("apps: mapApp exposes exactly the canonical keys", async () => {
   assert.deepEqual(Object.keys(items[0]).sort(), [
     "appCode", "appCodeUrl", "usesAppCodeDomain",
     "authMode", "authAudience", "authScope", "authRules", "authModePendingRedeploy",
-    "envPendingRedeploy", "typePendingRedeploy", "artifactVerification", "deployProgress",
+    "environmentCapabilities", "environmentMode", "envPendingRedeploy", "typePendingRedeploy", "artifactVerification", "deployProgress",
     "createdAt", "createdByActorId",
     "fcStatus", "fcEndpoint", "fcFunctionName", "fcRegion",
     "gitAccountAuth", "gitAuthKind", "gitCommitSha", "gitHttpUrl", "gitRemoteUrl", "id", "invitedByActorId", "name", "oauthClientId",
@@ -3003,7 +3088,7 @@ test("apps: list and get read the custom domain back, never its token", async ()
   }
   // The columns have to be asked for; a fake that returns the whole row would
   // otherwise pass this without the select ever naming them.
-  for (const call of calls.filter((c) => c.table === "apps" && c.op === "select" && c.columns !== "*")) {
+  for (const call of calls.filter((c) => c.columns !== APP_ENVIRONMENT_COLUMNS && c.table === "apps" && c.op === "select" && c.columns !== "*")) {
     assert.ok(call.columns.includes("custom_domain"), call.columns);
     assert.ok(call.columns.includes("custom_domain_verified_at"), call.columns);
     assert.ok(!call.columns.includes("custom_domain_token"), call.columns);
@@ -3542,6 +3627,7 @@ test("apps: deleteApp requires completed uninstall, archives workspace, and remo
     seed: {
       apps: [{
         ...GITEA_MANAGED_APP,
+        type: "static_web",
         workspace_id: "ws-1",
         fc_function_name: "tc-app-app-1",
         fc_status: "uninstalled",
@@ -5478,6 +5564,71 @@ test("upsertWorkspace disambiguates name when same agent already has that name a
   assert.equal(out.name, "teamclu (2)");
 });
 
+test("createSession notifies only seated humans before the first message, including the creator", async () => {
+  const creator = { id: "creator", actor_type: "member", user_id: "u1" };
+  const db = appsSupabase({
+    actorRow: creator,
+    seed: { actors: [
+      creator,
+      { id: "peer", actor_type: "member", user_id: "u2" },
+      { id: "agent", actor_type: "agent", user_id: "bot" },
+      { id: "other", actor_type: "member", user_id: "other" },
+    ] },
+  });
+  const sent: { topic: string; body: string }[] = [];
+  const repo = appsRepo(db, {
+    publishSessionParticipantInbox: async (topic: string, body: string) => { sent.push({ topic, body }); },
+  });
+  const created = await repo.createSession({
+    id: "empty", teamId: "team-1", title: "Empty session",
+    additionalActorIds: ["peer", "agent"], participantActorIds: ["peer"],
+  });
+  assert.equal(created.sessionId, "empty");
+  await flushMicrotasks();
+  assert.deepEqual(sent.map((item) => item.topic).sort(), ["inbox/u1", "inbox/u2"]);
+  for (const { body } of sent) {
+    const { ts, ...payload } = JSON.parse(body);
+    assert.equal(typeof ts, "number");
+    assert.deepEqual(payload, { v: 2, type: "session.list", team_id: "team-1" });
+  }
+});
+
+test("createSession still succeeds if the creator's inbox is unavailable", async () => {
+  const creator = { id: "creator", actor_type: "member", user_id: "u1" };
+  const db = appsSupabase({ actorRow: creator, seed: { actors: [creator] } });
+  let attempts = 0;
+  const repo = appsRepo(db, {
+    publishSessionParticipantInbox: async () => {
+      attempts++;
+      throw new Error("offline");
+    },
+  });
+  const created = await repo.createSession({ id: "empty", teamId: "team-1", title: "Empty session" });
+  await flushMicrotasks();
+  assert.equal(created.sessionId, "empty");
+  assert.equal(attempts, 1);
+});
+
+test("createSession does not schedule an inbox lookup when participant seeding fails", async () => {
+  const calls: any[] = [];
+  const db = appsSupabase({ calls });
+  const from = db.from.bind(db);
+  db.from = (table: string) => {
+    const query = from(table);
+    if (table === "session_participants") {
+      query.upsert = async () => ({ error: new Error("seat write failed") });
+    }
+    return query;
+  };
+  const repo = appsRepo(db, { publishSessionParticipantInbox: async () => {} });
+  await assert.rejects(
+    () => repo.createSession({ id: "empty", teamId: "team-1", title: "Empty session" }),
+    /seat write failed/,
+  );
+  await flushMicrotasks();
+  assert.ok(!calls.some((c) => c.table === "sessions" && c.op === "select" && c.columns === "team_id"));
+});
+
 test("createSession is server-authoritative for created_by (ignores client createdByActorId)", async () => {
   const calls: any[] = [];
   // The authenticated caller resolves to actor-app-1 for this team; the client
@@ -7325,7 +7476,7 @@ test("apps: custom-domain responses propagate the stored code mode into CNAME re
       const repo = appsRepo(db);
       const result = await repo.setAppCustomDomain("18e4ecad-6189-495b-a873-7fe09179a5f5", "shop.example.org");
       assert.equal(result.dns[0].value, mode === true ? "a-k7m2q9vx4n8p.apps.example.com" : "shop-18e4ecad.apps.example.com");
-      for (const call of calls.filter(c => c.table === "apps" && ["select", "update.select"].includes(c.op) && c.columns !== "*")) {
+      for (const call of calls.filter(c => c.columns !== APP_ENVIRONMENT_COLUMNS && c.table === "apps" && ["select", "update.select"].includes(c.op) && c.columns !== "*")) {
         assert.ok(call.columns.includes("app_code"));
         assert.ok(call.columns.includes("uses_app_code_domain"));
       }
@@ -7822,7 +7973,7 @@ test("code logs and runtime select trusted actual function and metadata", async 
   await repo.getAppLogs(CODE_RESOURCE_ROW.id);const runtime=await repo.getAppRuntimeInfo(CODE_RESOURCE_ROW.id);
   assert.deepEqual(seen,["a-p35cg2kk6bh3","a-p35cg2kk6bh3"]);
   assert.equal(runtime.currentDeployment.functionName,"a-p35cg2kk6bh3");
-  assert.ok(calls.filter(c=>c.table==='apps'&&c.op==='select').every(c=>c.columns.includes('function_naming_mode')&&c.columns.includes('app_code')));
+  assert.ok(calls.filter(c=> c.columns !== APP_ENVIRONMENT_COLUMNS && c.table==='apps'&&c.op==='select').every(c=>c.columns.includes('function_naming_mode')&&c.columns.includes('app_code')));
  } finally {if(prev===undefined)delete process.env.APPS_FC_ROUTE_DOMAIN;else process.env.APPS_FC_ROUTE_DOMAIN=prev;}
 });
 

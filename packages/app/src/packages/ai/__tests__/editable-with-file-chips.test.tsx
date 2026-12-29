@@ -653,6 +653,16 @@ describe('EditableWithFileChips', () => {
     pressUndo(editable)
     expect(screen.getByTestId('value').textContent).toBe('next')
   })
+
+  it('serializes an empty placeholder break as empty text', async () => {
+    render(<TestHarness initialValue="" />)
+    const editable = document.querySelector('[contenteditable="true"]') as HTMLElement
+    editable.innerHTML = '<br>'
+    fireEvent.input(editable)
+    await waitFor(() => {
+      expect(screen.getByTestId('value').textContent).toBe('')
+    })
+  })
 })
 
 function typeWithoutBeforeInput(editable: HTMLElement, text: string) {

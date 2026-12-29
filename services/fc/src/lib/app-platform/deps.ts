@@ -26,21 +26,23 @@
  */
 import { readAppsOriginAuthConfig } from "../apps-origin-auth.js";
 import { readAppOriginSecurity } from "../provisioning/app-runtime-info.js";
-import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl } from "../provisioning/app-deploy.js";
-import type { AppMigration } from "../provisioning/app-migrations.js";
+import { startDeploy as startDeployImpl, finalizeDeploy as finalizeDeployImpl, type FinalizeInput } from "../provisioning/app-deploy.js";
 import { readAppsAdminUrl } from "../provisioning/app-postgres.js";
 import { appSqlWorkbenchConfig, makeAppDataOps, type AppDataOps } from "../provisioning/app-data-db.js";
-import { makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
+import { createHash } from "node:crypto";
+import type { ResourceTarget } from "../app-environments/resources.js";
+import { deleteStagedAppArchives, makeTeardownAppDeps, type TeardownAppDeps } from "../provisioning/app-delete.js";
 import type { AppStorageOps } from "../provisioning/app-storage.js";
 import {
   appImageReference,
   appImageTag,
+  verifyEnvironmentImagePush,
   imageBelongsToApp,
   resolveAppsRegistry,
 } from "../provisioning/apps-registry.js";
 import { makeAppFcObservabilityReader } from "../provisioning/app-fc-observability.js";
 import { makeAppLogsReader } from "../provisioning/app-logs.js";
-import { resolveAppPlatform, type LogsOps } from "./index.js";
+import { appComputeAccount, resolveAppPlatform, type LogsOps } from "./index.js";
 import { infraEnv, InfraProfileError, normalizeInfraProfile, type InfraProfile } from "./infra.js";
 
 /** The profile's environment, or the configuration problem as a reason string. */
@@ -63,15 +65,14 @@ const FC_ENDPOINT_MISSING =
  * read path (which queries it), because those two must never disagree about
  * which logstore an app's logs are in.
  *
- * `ensure` is memoized and remembers a failure: an account whose key cannot
- * create an SLS project would otherwise retry on every deploy and — worse —
- * keep handing the FC API a `logConfig` naming a project that does not exist,
- * which fails the whole deploy. After a failed ensure, `config()` reads as
- * undefined and functions are created with no log config at all.
+ * The configured destination is stable even while SLS is unavailable.
+ * Only hand FC a destination after its store has been confirmed. Concurrent
+ * deployments share one check, and only success is cached across attempts.
  */
 interface AppLogsProvisioner {
   unavailableReason?: string;
   ops?: LogsOps;
+  destination?: { project: string; logstore: string };
   config: () => { project: string; logstore: string } | undefined;
   ensure: () => Promise<void>;
 }
@@ -87,20 +88,17 @@ function buildAppLogsProvisioner(profile: string | null): AppLogsProvisioner {
     };
   }
   const { ops, destination } = logs;
-  let state: "unknown" | "ready" | "failed" = "unknown";
+  let ready = false;
+  let checking: Promise<void> | undefined;
   return {
     ops,
-    config: () =>
-      state === "failed" ? undefined : { project: destination.project, logstore: destination.logstore },
-    ensure: async () => {
-      if (state !== "unknown") return;
-      try {
-        await ops.ensureLogStore();
-        state = "ready";
-      } catch (e) {
-        state = "failed";
-        throw e;
-      }
+    destination,
+    config: () => ready ? destination : undefined,
+    ensure: () => {
+      if (ready) return Promise.resolve();
+      // One attempt per deployment, with no background retry loop.
+      return checking ??= ops.ensureLogStore().then(() => { ready = true; })
+        .finally(() => { checking = undefined; });
     },
   };
 }
@@ -135,7 +133,7 @@ export function makeAppLogsDeps(profile?: InfraProfile) {
   return {
     appLogs: makeAppLogsReader(provisioner.ops),
     appFcObservability: makeAppFcObservabilityReader(provisioner.ops),
-    appLogDestination: provisioner.config(),
+    appLogDestination: provisioner.destination,
   };
 }
 
@@ -157,12 +155,12 @@ export function makeDeployDeps(profile?: InfraProfile) {
   const registry = resolveAppsRegistry();
   const registryConfig = registry.config;
   const mintImagePush = registry.config
-    ? async (appId: string, gitCommitSha: string | null | undefined) => {
+    ? async (appId: string, gitCommitSha: string | null | undefined, tag?: string) => {
         const cfg = registry.config;
         return {
           // Pushed to the host the developer's machine can reach, pulled from
           // whichever host the function can — the same image either way.
-          reference: appImageReference(cfg, appId, appImageTag(gitCommitSha)),
+          reference: appImageReference(cfg, appId, tag ?? appImageTag(gitCommitSha)),
           registry: cfg.host,
           ...cfg.push,
         };
@@ -191,6 +189,13 @@ export function makeDeployDeps(profile?: InfraProfile) {
   // URL and using it, and a cold install on a modest laptop outlasts 15.
   const mintUploadUrl = (ossObjectName: string) => platform.objectStore.presignPut(ossObjectName, 1800);
 
+  function checkArchive(r?: ResourceTarget) {
+    if (r?.artifactKey && (r.artifactBucket !== platform.bucket || r.region !== platform.region ||
+        r.account !== appComputeAccount(platform.region, env) || r.infraProfile !== normalizeInfraProfile(profile))) {
+      throw new Error("Deploy archive placement conflict");
+    }
+  }
+
   return {
     // The caller's `region` is ignored: `fc_region` must record where the
     // function actually went, which is the apps region, not the deployment's
@@ -200,24 +205,19 @@ export function makeDeployDeps(profile?: InfraProfile) {
       appId: string;
       region: string;
       buildKind?: string;
+      archiveAttemptId?: string;
+      resources?: ResourceTarget;
       gitCommitSha?: string | null;
-    }) =>
-      startDeployImpl(
+    }) => {
+      checkArchive(a.resources);
+      return startDeployImpl(
         { mintUploadUrl, mintImagePush, imagePushUnavailable: registry.error },
         { ...a, region: platform.region },
-      ),
-    finalizeDeploy: (a: {
-      appId: string;
-      slug: string;
-      orgId?: string | null;
-      appType: string;
-      fcFunctionName: string;
-      ossObjectName: string;
-      platformAuthEnv?: Record<string, string>;
-      migrations?: AppMigration[];
-      gitCommitSha?: string | null;
-    }) =>
-      finalizeDeployImpl(
+      );
+    },
+    finalizeDeploy: (a: FinalizeInput) => {
+      checkArchive(a.resources);
+      return finalizeDeployImpl(
         {
           // The profile's route domain and keyring view: the origin host this
           // finalize writes must be under the account the function lives in.
@@ -227,22 +227,29 @@ export function makeDeployDeps(profile?: InfraProfile) {
           env,
           fcOps: {
             ensureFunction: (name, args) => secureFcOps().ensureFunction(name, args),
-            waitUntilReady: name => secureFcOps().waitUntilReady(name),
-            ensurePrivateOrigin: (name, target) => secureFcOps().ensurePrivateOrigin(name, target),
-            ensureHttpTrigger: name => secureFcOps().ensureHttpTrigger(name),
-            ensureCustomDomain: (name, domain, target) => secureFcOps().ensureCustomDomain(name, domain, target),
-            setMinInstances: (name, min) => secureFcOps().setMinInstances(name, min),
+            ensureScopedFunction: (name, args, prepareWrite) => secureFcOps().ensureFunction(name, { ...args, prepareWrite }),
+            waitUntilReady: (name, opts) => secureFcOps().waitUntilReady(name, opts),
+            ensurePrivateOrigin: (name, target, signal) => secureFcOps().ensurePrivateOrigin(name, target, signal),
+            readHttpTriggerId: (name, signal) => secureFcOps().readHttpTriggerId!(name, signal),
+            ensureHttpTrigger: (name, signal) => secureFcOps().ensureHttpTrigger(name, signal),
+            ensureCustomDomain: (name, domain, target, signal) => secureFcOps().ensureCustomDomain(name, domain, target, signal),
+            setMinInstances: (name, min, signal) => secureFcOps().setMinInstances(name, min, signal),
           },
           ensureLogStore: () => appLogsProvisioner(profile).ensure(),
+          logDestination: () => appLogsProvisioner(profile).destination,
           joinsPrivateNetwork: () => platform.compute.joinsPrivateNetwork(),
           // Bound to this deployment's registry, so finalize can tell an image
           // this app's build pushed from any other the registry holds.
+          verifyImagePush: registryConfig
+            ? (appId, image, tag) => verifyEnvironmentImagePush(registryConfig, appId, image, tag)
+            : undefined,
           ownsImage: registryConfig
             ? (appId: string, image: string) => imageBelongsToApp(registryConfig, appId, image)
             : undefined,
         },
         a,
-      ),
+      );
+    },
   };
 }
 
@@ -274,6 +281,83 @@ export function makeAppStorageDeps(profile?: InfraProfile): { appStorage?: AppSt
   const resolved = resolveAppPlatform(profile);
   if (resolved.error) return { appStorageUnavailableReason: resolved.error };
   return { appStorage: resolved.platform.objectStore.storage() };
+}
+
+/** Reclaim each staged ZIP through the account that issued its upload. */
+export async function cleanupStagedAppArchives(admin: { from(table: string): any; rpc?(name: string, args: Record<string, unknown>): PromiseLike<{ error: unknown }> }, appId: string, signal?: AbortSignal,
+  resources?: ResourceTarget, uninstall = false) {
+  if (resources) {
+    if (resources.appId !== appId.toLowerCase()) throw Error("Archive owner mismatch");
+    const binding = resources.bindings.find(b => b.purpose === "artifact");
+    if (!binding) return; // A container-only app may have no OSS allocation.
+    const { account, region, artifactBucket: bucket, infraProfile } = resources;
+    const { platform } = resolveAppPlatform(infraProfile);
+    if (!platform?.inventory || platform.bucket !== bucket || platform.region !== region ||
+        !platform.objectStore.deleteArchives) throw new Error("App archive storage is unavailable");
+    const keys = new Set<string>();
+    const historical = new Set<string>();
+    await deleteStagedAppArchives(admin, appId, async (_, page) => {
+      for (const key of page) keys.add(key);
+    }, signal, resources, historical);
+    // Only the historical uninstall contract owns a root ZIP. App deletion
+    // rechecks staged attempts for late uploads and never expands that set.
+    if (uninstall && binding.manager === "legacy" && resources.functionNamingMode !== "environment_code") {
+      keys.add(binding.subpath + "code.zip");
+      historical.add(binding.subpath + "code.zip");
+    }
+    if (!keys.size) return;
+    const inventory = platform.inventory({ account, region, bucket });
+    const versions = await inventory.versions(bucket, binding.subpath);
+    const latest = new Map<string, boolean>();
+    const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+    const observed: Record<string, string> = {};
+    for (const row of versions) {
+      if (row.prefix !== binding.subpath || !row.object || row.latest === undefined) throw Error("Invalid archive evidence");
+      const key = row.prefix + row.object;
+      if (!row.latest || !keys.has(key)) continue;
+      if (latest.has(key)) throw Error("Conflicting archive evidence");
+      latest.set(key, row.deleted);
+      if (!row.deleted && historical.has(key)) observed[hash(key)] = hash(JSON.stringify(row));
+    }
+    // Never purge versions or remove a delete marker (which can revive old code).
+    const live = [...latest].filter(([, deleted]) => !deleted).map(([key]) => key);
+    const pinned = binding.evidence?.cleanupVersions;
+    if (pinned) {
+      // Missing objects and deletion markers are complete. Never adopt a
+      // replacement, including an object absent at the first verification.
+      if (Object.entries(observed).some(([key, version]) => pinned[key] !== version)) {
+        throw Error("Historical archive versions changed");
+      }
+    } else if (Object.keys(observed).length) {
+      // The inventory hash covers all old versions (including markers).
+      // Exclude only the exact attempt keys issued after activation.
+      const original = versions.filter(row => {
+        const key = row.prefix + row.object;
+        return !keys.has(key) || historical.has(key);
+      }).map(row => JSON.stringify(row)).sort();
+      const digest = hash(JSON.stringify(original));
+      if (binding.evidence?.version !== digest) throw Error("Historical archive versions changed");
+      if (!admin.rpc) throw Error("Archive cleanup checkpoint unavailable");
+      signal?.throwIfAborted();
+      const { error } = await admin.rpc("pin_environment_archive_cleanup", {
+        p_app: resources.appId, p_environment: resources.environmentId, p_generation: resources.generation,
+        p_bucket: bucket, p_digest: digest, p_objects: observed,
+      });
+      if (error) throw Error("Archive cleanup checkpoint unavailable");
+    }
+    for (let i = 0; i < live.length; i += 100) {
+      signal?.throwIfAborted();
+      await platform.objectStore.deleteArchives(live.slice(i, i + 100));
+    }
+    return;
+  }
+  return deleteStagedAppArchives(admin, appId, async (profile, keys) => {
+    const resolved = resolveAppPlatform(profile);
+    if (resolved.error) throw new Error("App archive storage is unavailable");
+    const { objectStore } = resolved.platform;
+    if (!objectStore.deleteArchives) throw new Error("App archive deletion is unavailable");
+    await objectStore.deleteArchives(keys);
+  }, signal);
 }
 
 /**
@@ -314,3 +398,7 @@ export function makeAppPlatformDeps(profile?: InfraProfile) {
   };
 }
 export type AppPlatformDeps = ReturnType<typeof makeAppPlatformDeps>;
+
+// The offline inventory reads repository metadata without lifecycle hooks or writes.
+export { readRepository as readInventoryRepository } from "../forge/inventory.js";
+export { isEnvironmentRepositoryId } from "../forge/environment-branches.js";

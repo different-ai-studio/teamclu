@@ -25,7 +25,7 @@ describe('SaveToKnowledgeButton', () => {
   it('opens a review draft for the current session', async () => {
     proposeSessionToKnowledge.mockResolvedValue('cand-1')
     render(<SaveToKnowledgeButton sessionId="sess-9" />)
-    fireEvent.click(screen.getByRole('button', { name: '整理到知识库' }))
+    fireEvent.click(screen.getByRole('button', { name: '整理会话结论' }))
     await waitFor(() => {
       expect(proposeSessionToKnowledge).toHaveBeenCalledWith('sess-9')
       expect(toastSuccess).toHaveBeenCalled()
@@ -35,7 +35,7 @@ describe('SaveToKnowledgeButton', () => {
   it('toasts on failure', async () => {
     proposeSessionToKnowledge.mockRejectedValue(new Error('daemon down'))
     render(<SaveToKnowledgeButton sessionId="sess-9" />)
-    fireEvent.click(screen.getByRole('button', { name: '整理到知识库' }))
+    fireEvent.click(screen.getByRole('button', { name: '整理会话结论' }))
     await waitFor(() => {
       expect(toastError).toHaveBeenCalled()
     })

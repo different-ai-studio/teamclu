@@ -1,3 +1,5 @@
+import type { AppEnvironmentRepository } from "../repository-contract.js";
+type Scope = Pick<AppEnvironmentRepository,"actionScope">;
 /**
  * An app's main session and its actions, as the people and agents who work
  * on the app see them (`docs/specs/2026-11-29-app-agent-session-design.md`
@@ -10,11 +12,8 @@
  * service role.
  */
 import { ApiError } from "../http-utils.js";
-import {
-  APP_ACTION_TOKEN_KIND,
-  constantTimeEquals,
-  getAppSecretSupabase,
-} from "../provisioning/app-secrets.js";
+import { runtimeIdentity } from "../app-environments/runtime-auth.js";
+import { APP_ACTION_TOKEN_KIND } from "../provisioning/app-secrets.js";
 import { appIso } from "../supabase-repo/shared.js";
 
 const ACTION_STATUSES = ["queued", "delivered", "done", "failed", "expired"] as const;
@@ -119,29 +118,39 @@ export function makeAppMainSessionRepo(host: {
    * failure shape for a wrong token and an unknown app, and no token in any
    * error or log.
    */
-  async function assertActionToken(appId: string, token: string): Promise<void> {
-    const expected = token ? await getAppSecretSupabase(supabase, appId, APP_ACTION_TOKEN_KIND) : null;
-    if (!expected || !constantTimeEquals(expected, token)) {
+  async function assertActionToken(appId: string, token: string, appEnvironmentId?: string) {
+    const identity = await runtimeIdentity(supabase, appId, APP_ACTION_TOKEN_KIND, token, appEnvironmentId);
+    if (!identity) {
       throw new ApiError(401, "unauthorized", "app action token is not valid");
     }
+    return identity.multi ? identity.environmentId : null;
+  }
+
+  function scoped(query: any, id?: string | null) {
+    return id ? query.eq("environment_id", id) : query;
+  }
+
+  function rpc(id: string | null | undefined, name: string, args: object) {
+    return id ? supabase.rpc("scoped_" + name, { ...args, p_environment: id }) : supabase.rpc(name, args);
   }
 
   return {
-    async getAppMainSession(appId: string) {
-      const { data, error } = await supabase
+    async getAppMainSession(this: Scope, appId: string) {
+      const { data, error } = await scoped(supabase
         .from("app_agent_sessions")
         .select("*")
-        .eq("app_id", appId)
+        .eq("app_id", appId), await this.actionScope(appId, "read"))
         .maybeSingle();
       if (error) throw error;
       return data ? mapMainSession(data) : null;
     },
 
     async enableAppMainSession(
+      this: Scope,
       appId: string,
       input: { sessionId: string; agentActorId: string; worktreePath?: string | null },
     ) {
-      const { data, error } = await supabase.rpc("app_agent_enable", {
+      const { data, error } = await rpc(await this.actionScope(appId, "admin"), "app_agent_enable", {
         p_app_id: appId,
         p_session_id: input.sessionId,
         p_agent_actor_id: input.agentActorId,
@@ -151,14 +160,14 @@ export function makeAppMainSessionRepo(host: {
       return mapMainSession(data);
     },
 
-    async disableAppMainSession(appId: string) {
-      const { data, error } = await supabase.rpc("app_agent_disable", { p_app_id: appId });
+    async disableAppMainSession(this: Scope, appId: string) {
+      const { data, error } = await rpc(await this.actionScope(appId, "admin"), "app_agent_disable", { p_app_id: appId });
       if (error) throw rpcError(error, "disable the main session");
       return mapMainSession(data);
     },
 
-    async setAppServerActions(appId: string, enabled: boolean) {
-      const { data, error } = await supabase.rpc("app_agent_set_server_actions", {
+    async setAppServerActions(this: Scope, appId: string, enabled: boolean) {
+      const { data, error } = await rpc(await this.actionScope(appId, "admin"), "app_agent_set_server_actions", {
         p_app_id: appId,
         p_enabled: enabled,
       });
@@ -175,8 +184,9 @@ export function makeAppMainSessionRepo(host: {
       appId: string,
       token: string,
       input: { name?: unknown; data?: unknown; clientId?: unknown; subject?: unknown },
+      appEnvironmentId?: string,
     ): Promise<{ outcome: ServerPostOutcome; action: { id: string; status: string } | null }> {
-      await assertActionToken(appId, token);
+      const id = await assertActionToken(appId, token, appEnvironmentId);
       const name = typeof input.name === "string" ? input.name : "";
       if (!SERVER_ACTION_NAME_RE.test(name)) {
         throw new ApiError(400, "invalid_name", "name must match ^[a-z][a-z0-9_.-]{0,63}$");
@@ -190,7 +200,7 @@ export function makeAppMainSessionRepo(host: {
         throw new ApiError(400, "invalid_body", `data must be at most ${MAX_SERVER_ACTION_DATA_BYTES} bytes of JSON`);
       }
       const subject = input.subject && typeof input.subject === "object" ? (input.subject as Record<string, unknown>) : {};
-      const { data: rows, error } = await supabase.rpc("post_app_server_action", {
+      const { data: rows, error } = await rpc(id, "post_app_server_action", {
         p_app_id: appId,
         p_name: name,
         p_data: data,
@@ -221,9 +231,9 @@ export function makeAppMainSessionRepo(host: {
       return { outcome, action: a ? { id: String(a.id), status: String(a.status) } : null };
     },
 
-    async getAppServerAction(appId: string, token: string, actionId: string) {
-      await assertActionToken(appId, token);
-      const { data, error } = await supabase.rpc("get_app_server_action", {
+    async getAppServerAction(appId: string, token: string, actionId: string, appEnvironmentId?: string) {
+      const id = await assertActionToken(appId, token, appEnvironmentId);
+      const { data, error } = await rpc(id, "get_app_server_action", {
         p_app_id: appId,
         p_action_id: actionId,
       });
@@ -231,13 +241,13 @@ export function makeAppMainSessionRepo(host: {
       return data ?? null;
     },
 
-    async listAppActions(appId: string, opts: { status?: string | null; limit?: number } = {}) {
+    async listAppActions(this: Scope, appId: string, opts: { status?: string | null; limit?: number } = {}) {
       const limit = Math.max(1, Math.min(opts.limit ?? 50, 200));
       const status = opts.status ?? null;
       if (status && !(ACTION_STATUSES as readonly string[]).includes(status)) {
         throw new ApiError(400, "validation_failed", `status must be one of: ${ACTION_STATUSES.join(", ")}`);
       }
-      let query = supabase.from("app_actions").select(ACTION_COLUMNS).eq("app_id", appId);
+      let query = scoped(supabase.from("app_actions").select(ACTION_COLUMNS).eq("app_id", appId), await this.actionScope(appId, "write"));
       // Expired is computed, not stored: filter the stored states it comes
       // from and sort it out below.
       if (status === "expired" || status === "queued" || status === "delivered") {
@@ -251,18 +261,19 @@ export function makeAppMainSessionRepo(host: {
       return { items: status ? items.filter((a: any) => a.status === status) : items };
     },
 
-    async getAppAction(appId: string, actionId: string) {
-      const { data, error } = await supabase
+    async getAppAction(this: Scope, appId: string, actionId: string) {
+      const { data, error } = await scoped(supabase
         .from("app_actions")
         .select(ACTION_COLUMNS)
         .eq("app_id", appId)
-        .eq("id", actionId)
+        .eq("id", actionId), await this.actionScope(appId, "write"))
         .maybeSingle();
       if (error) throw error;
       return data ? mapAction(data) : null;
     },
 
     async ackAppAction(
+      this: Scope,
       appId: string,
       actionId: string,
       input: { status: string; reply?: string | null; result?: unknown },
@@ -276,7 +287,7 @@ export function makeAppMainSessionRepo(host: {
       if (input.result !== undefined && JSON.stringify(input.result).length > MAX_RESULT_BYTES) {
         throw new ApiError(400, "validation_failed", `result must be at most ${MAX_RESULT_BYTES} bytes of JSON`);
       }
-      const { data, error } = await supabase.rpc("ack_app_action", {
+      const { data, error } = await rpc(await this.actionScope(appId, "write"), "ack_app_action", {
         p_app_id: appId,
         p_action_id: actionId,
         p_status: input.status,

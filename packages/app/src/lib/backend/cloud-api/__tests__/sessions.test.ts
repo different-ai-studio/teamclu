@@ -36,6 +36,13 @@ const cloudSession = {
 };
 
 describe("sessions module", () => {
+  it("preserves app linkage and distinguishes ordinary sessions from older responses", async () => {
+    for (const appId of ["app-1", null, undefined]) {
+      const client = mockClient({ "GET /v1/sessions/session-1": { ...cloudSession, appId } });
+      expect((await createSessionsModule(client).getSession("session-1", "team-1"))?.app_id).toBe(appId);
+    }
+  });
+
   it("listCurrentActorSessions calls /v1/sessions and maps fields", async () => {
     const client = mockClient({ "GET /v1/sessions?limit=50&teamId=team-1&kind=all": { items: [cloudSession], nextCursor: "cursor-1" } });
     const mod = createSessionsModule(client);
@@ -72,6 +79,18 @@ describe("sessions module", () => {
     await expect(
       mod.listCurrentActorSessions({ limit: 50, cursor: null, teamId: "" }),
     ).rejects.toThrow(/requires teamId/);
+  });
+
+  it("reads and writes the knowledge mode", async () => {
+    const patches: unknown[] = [];
+    const client = {
+      async get() { return { id: "session-1", teamId: "t", title: "x", mode: "solo", knowledgeMode: "off" }; },
+      async patch(path: string, body: unknown) { patches.push([path, body]); return {}; },
+    } as unknown as CloudApiClient;
+    const mod = createSessionsModule(client);
+    expect((await mod.getSession("session-1"))?.knowledge_mode).toBe("off");
+    await mod.setSessionKnowledgeMode("session-1", "auto");
+    expect(patches).toEqual([["/v1/sessions/session-1", { knowledgeMode: "auto" }]]);
   });
 
   it("manual rename sends titleLocked and a generated title does not", async () => {

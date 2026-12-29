@@ -18,12 +18,14 @@ import { lazyNamed } from "@/lib/lazy-component";
 import { ToolCallCard } from "./ToolCallCard";
 import { AppLinkPrompt } from "./AppLinkPrompt";
 import { AppActionCard } from "./AppActionCard";
+import { SkillApprovalCard } from "./SkillApprovalCard";
 import { CompactionRow } from "./CompactionRow";
 import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { AgentProcessCollapsible } from "./AgentProcessCollapsible";
 import { UserMessageWithMentions } from "./UserMessageWithMentions";
 import { AgentReplyAttachments } from "./AgentReplyAttachments";
+import { KnowledgeSources } from "./KnowledgeSources";
 import { MessageStatusDot } from "./MessageStatusDot";
 import { ActorLabel } from "./ActorLabel";
 import { MessageTokenUsage } from "./MessageTokenUsage";
@@ -99,6 +101,11 @@ export const ChatMessage = React.memo(function ChatMessage(props: ChatMessagePro
   if (props.message.appAction) {
     return (
       <AppActionCard action={props.message.appAction} timestamp={props.message.timestamp} />
+    );
+  }
+  if (props.message.skillApproval) {
+    return (
+      <SkillApprovalCard request={props.message.skillApproval} timestamp={props.message.timestamp} />
     );
   }
   return <ChatMessageBody {...props} />;
@@ -653,6 +660,12 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
       latestMessage.replyAttachments.length > 0 ? (
         <div className="pl-1 max-w-full">
           <AgentReplyAttachments attachments={latestMessage.replyAttachments} />
+        </div>
+      ) : null}
+
+      {!isUser && !latestMessage.isStreaming && latestMessage.knowledgeSources?.length ? (
+        <div className="pl-1 max-w-full">
+          <KnowledgeSources sources={latestMessage.knowledgeSources} />
         </div>
       ) : null}
 

@@ -12,6 +12,8 @@ mod cron;
 // crate root only has the modules it declares here.
 #[path = "../../src/device_id.rs"]
 mod device_id;
+#[path = "../../src/documents_search/mod.rs"]
+mod documents_search;
 // Streaming download helper shared by runtime installers; integration-test
 // crate roots only have the modules they declare here.
 #[path = "../../src/download_progress.rs"]

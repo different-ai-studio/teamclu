@@ -10,6 +10,8 @@ import {
   __resetSpentCodes,
   consumeAuthCode,
   mintSsoSession,
+  matchesWecomNonce,
+  mintWecomNonce,
   verifySsoSession,
 } from "../src/lib/apps-auth-session.js";
 import {
@@ -1351,5 +1353,66 @@ test("old linked WeCom SSO cookies are refreshed before issuing another app code
     const claims = await consumeAuthCode(code, { appId: APP_ID, redirect: ORIGIN, orgId: ORG_ID }, async () => true);
     assert.equal(claims?.email, "member@example.test");
     assert.equal((await verifySsoSession(cookieValue(result!, SSO_COOKIE)))?.email, "member@example.test");
+  });
+});
+
+test("WeCom QR and silent handoff cannot outlive the initiating environment or its session version", async () => {
+  await withEnv({}, async () => {
+    const initial = "11111111-2222-4333-8444-555555555556";
+    const original = { ...APP, initialEnvironmentId: initial, environmentId: initial, sessionVersion: "0" };
+    let current: LoginApp = original;
+    const { wecomApps, starts } = wecomTestFlow();
+    let consumed = 0;
+    const d = {
+      ...deps({ lookupApp: async () => current }),
+      wecomApps: {
+        ...wecomApps,
+        async handoff(_handoff: string, nonce: string) {
+          if (nonce !== starts.at(-1)?.browserNonce && nonce !== "legacy-browser") return null;
+          return {
+            appId: APP_ID, orgId: ORG_ID, tenantId: "bound-corp", origin: ORIGIN, next: "/",
+            userId: "member", mode: "qr" as const, state: "state",
+            browserHash: "hash", expiresAt: "", callbackAt: "", consumedAt: null, handoffHash: "hash",
+          };
+        },
+        async consume() { consumed++; return true; },
+      },
+    };
+    const complete = (nonce: string) => handleLoginRequest(get("/oauth/wecom/complete?handoff=test", {
+      cookie: "__teamclu_wecom_nonce=" + nonce,
+    }), d);
+    for (const mode of ["qr", "silent"]) {
+      current = original;
+      const start = mode === "qr" ? get("/oauth/wecom?app=" + APP_ID) :
+        get("/?app=" + APP_ID, { "user-agent": "wxwork/5.0.0" });
+      const response = (await handleLoginRequest(start, d))!;
+      const nonce = cookieValue(response, "__teamclu_wecom_nonce");
+      assert.equal(starts.at(-1)?.mode, mode);
+      assert.equal(starts.at(-1)?.browserNonce, nonce);
+      assert.equal(await matchesWecomNonce(nonce, { ...original, id: "another-app" }), false);
+      assert.equal(await matchesWecomNonce(nonce + "invalid", original), false);
+      assert.equal(await matchesWecomNonce(await mintWecomNonce(original, -1), original), false);
+      assert.equal(await matchesWecomNonce((await mintSsoSession({ sub: "member", email: "member@example.test" })).token, original), false);
+      const before = consumed;
+      for (const change of [
+        { sessionVersion: "2" }, // freeze and thaw
+        { sessionVersion: "1" }, // offline then redeploy
+        { environmentId: "rebuilt", initialEnvironmentId: "rebuilt" },
+      ]) {
+        current = { ...original, ...change };
+        const failed = await complete(nonce);
+        assert.equal(failed?.status, 400);
+        assert.equal(failed?.headers.get("set-cookie"), null);
+      }
+      assert.equal(consumed, before);
+      current = original;
+      assert.equal((await complete(nonce))?.status, 302);
+      assert.equal(consumed, before + 1);
+    }
+    assert.equal((await complete("legacy-browser"))?.status, 302);
+    current = { ...original, sessionVersion: "1" };
+    assert.equal((await complete("legacy-browser"))?.status, 400);
+    current = { ...original, environmentId: "secondary" };
+    assert.equal((await complete("legacy-browser"))?.status, 400);
   });
 });

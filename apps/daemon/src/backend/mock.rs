@@ -140,6 +140,13 @@ pub struct MockState {
     pub session_bindings: HashMap<String, String>,
     pub admin_member_actor_ids: HashMap<String, Vec<String>>,
     pub agent_permissions: HashMap<(String, String), Option<String>>,
+    /// `(agent, sender)` → what `agent_use` answers; missing pairs are
+    /// `NotGoverned`, so tests that never set it see no gate.
+    pub agent_uses: HashMap<(String, String), super::AgentUse>,
+    /// When set, `agent_use` fails with this message (a Cloud API blip).
+    pub agent_use_error: Option<String>,
+    /// Every `(agent, sender)` pair `agent_use` was asked about, in order.
+    pub agent_use_lookups: Vec<(String, String)>,
     pub external_actor_results: HashMap<(String, String, String), String>,
     pub ensure_gateway_session_result: Option<(String, String, bool)>,
     /// One chat's session lineage, keyed by gateway_key (the chat's binding).
@@ -583,6 +590,24 @@ impl Backend for MockBackend {
             .unwrap_or(None))
     }
 
+    async fn agent_use(&self, agent_id: &str, actor_id: &str) -> BackendResult<super::AgentUse> {
+        let mut st = self.state.lock().unwrap();
+        st.agent_use_lookups
+            .push((agent_id.to_string(), actor_id.to_string()));
+        if let Some(message) = &st.agent_use_error {
+            return Err(BackendError::Provider {
+                provider: "mock",
+                code: None,
+                message: message.clone(),
+            });
+        }
+        Ok(st
+            .agent_uses
+            .get(&(agent_id.to_string(), actor_id.to_string()))
+            .copied()
+            .unwrap_or(super::AgentUse::NotGoverned))
+    }
+
     async fn heartbeat(&self) -> BackendResult<()> {
         self.state.lock().unwrap().heartbeats += 1;
         Ok(())
@@ -771,6 +796,7 @@ impl Backend for MockBackend {
             title: Some(snap.session.title.clone()).filter(|t| !t.trim().is_empty()),
             self_agent: None,
             app_context: None,
+            knowledge_mode: None,
             items,
         })
     }
@@ -1437,6 +1463,7 @@ mod tests {
                     content: "first".into(),
                     metadata_json: "{}".into(),
                     created_at: 100,
+                    model: String::new(),
                 },
                 StoredMessage {
                     id: "m-2".into(),
@@ -1446,6 +1473,7 @@ mod tests {
                     content: "second".into(),
                     metadata_json: "{}".into(),
                     created_at: 200,
+                    model: String::new(),
                 },
             ],
         );

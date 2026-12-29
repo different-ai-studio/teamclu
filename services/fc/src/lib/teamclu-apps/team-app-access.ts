@@ -47,6 +47,7 @@ export type TeamAppAccess = {
   workspaceId: string | null;
   createdByActorId: string | null;
   teamVisible: boolean;
+  repositoryFrozen: boolean;
   /** User grants whose account has an actor in the app's team, oldest first. */
   grants: TeamAppGrant[];
   /** Agents reaching the app through their owner; an agent with its own grant is still listed. */
@@ -60,7 +61,7 @@ const ACTOR_COLUMNS = "id, team_id, actor_type, user_id, display_name";
 /** null when the app does not exist or has no TeamClu link. */
 export async function readTeamAppAccess(admin: any, appId: string): Promise<TeamAppAccess | null> {
   const [{ data: app, error: appErr }, { data: link, error: linkErr }] = await Promise.all([
-    admin.from("apps").select("id, name, org_id, created_by_user_id").eq("id", appId).maybeSingle(),
+    admin.from("apps").select("id, name, org_id, created_by_user_id, recycle_batch_id").eq("id", appId).maybeSingle(),
     admin.from("app_links").select("team_id, workspace_id, created_by_actor_id").eq("app_id", appId).maybeSingle(),
   ]);
   if (appErr) throw appErr;
@@ -158,6 +159,7 @@ export async function readTeamAppAccess(admin: any, appId: string): Promise<Team
     workspaceId: link.workspace_id ?? null,
     createdByActorId: link.created_by_actor_id ?? null,
     teamVisible,
+    repositoryFrozen: app.recycle_batch_id != null,
     grants,
     inherited,
     actors,

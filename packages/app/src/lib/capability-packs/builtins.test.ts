@@ -4,6 +4,8 @@ import {
   capabilityPacksVisibleToMembers,
   isPendingBuiltinPack,
   mergeBuiltinSkillPins,
+  officialCapabilityPackCatalog,
+  pendingBuiltinCapabilityPacks,
   resolveBuiltinCapabilityPack,
 } from "./builtins";
 
@@ -25,10 +27,15 @@ function catalogPack(slug: string, displayName: string): CapabilityPack {
 }
 
 describe("builtin capability packs", () => {
-  test("members see official packs that are not in the catalog yet", () => {
+  test("members only see packs already in the team catalog", () => {
     const rows = capabilityPacksVisibleToMembers([catalogPack("custom", "自定义")]);
+    expect(rows.map((pack) => pack.slug)).toEqual(["custom"]);
+    expect(isPendingBuiltinPack(rows[0])).toBe(false);
+  });
+
+  test("the admin catalog lists official packs that are not in the team yet", () => {
+    const rows = officialCapabilityPackCatalog([catalogPack("custom", "自定义")]);
     expect(rows.map((pack) => pack.slug)).toEqual([
-      "custom",
       "wecom",
       "feishu",
       "ops-mcp",
@@ -49,19 +56,20 @@ describe("builtin capability packs", () => {
       "libtv",
       "zhihu",
     ]);
-    const feishu = rows[2];
+    const feishu = rows[1];
     expect(feishu.displayName).toBe("飞书");
     expect(feishu.installed).toBe(false);
     expect(isPendingBuiltinPack(feishu)).toBe(true);
     expect(feishu.connectors[0]?.npmPackage).toBe("@larksuite/cli");
-    expect(isPendingBuiltinPack(rows[0])).toBe(false);
   });
 
   test("a pack already in the catalog is not listed twice", () => {
-    const rows = capabilityPacksVisibleToMembers([catalogPack("feishu", "飞书")]);
-    expect(rows.filter((pack) => pack.slug === "feishu")).toHaveLength(1);
-    expect(rows[0].id).toBe("id-feishu");
-    expect(rows.map((pack) => pack.slug)).toContain("wecom");
+    const pending = pendingBuiltinCapabilityPacks([catalogPack("feishu", "飞书")]);
+    expect(pending.filter((pack) => pack.slug === "feishu")).toHaveLength(0);
+    expect(pending.map((pack) => pack.slug)).toContain("wecom");
+    const catalog = officialCapabilityPackCatalog([catalogPack("feishu", "飞书")]);
+    expect(catalog.filter((pack) => pack.slug === "feishu")).toHaveLength(1);
+    expect(catalog[0].id).toBe("id-feishu");
   });
 
   test("resolves and merges pins for a known official pack", () => {

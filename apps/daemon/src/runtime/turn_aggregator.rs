@@ -40,6 +40,7 @@
 
 use crate::proto::amux;
 use crate::proto::teamclu::MessageKind;
+use crate::runtime::knowledge_sources::{self, KnowledgeSource};
 
 /// Durable AGENT_REPLY body when the user aborts a turn.
 ///
@@ -265,6 +266,7 @@ pub struct TurnAggregator {
     tool_names: std::collections::HashMap<String, String>,
     turn_attachments: Vec<teamclu_gateway::AttachmentRecord>,
     turn_attachment_urls: Vec<String>,
+    turn_sources: Vec<KnowledgeSource>,
 }
 
 impl TurnAggregator {
@@ -337,6 +339,10 @@ impl TurnAggregator {
                     }
                     self.turn_attachments.push(parsed.record);
                 }
+                knowledge_sources::collect(
+                    &mut self.turn_sources,
+                    knowledge_sources::sources_from_tool_result(tool_name, tr),
+                );
                 let metadata = tool_result_metadata(tr);
                 out.push(EmittedMessage {
                     kind: MessageKind::AgentToolResult,
@@ -399,6 +405,7 @@ impl TurnAggregator {
                     self.tool_names.clear();
                     self.turn_attachments.clear();
                     self.turn_attachment_urls.clear();
+                    self.turn_sources.clear();
                     self.ensure_turn_started();
                 }
                 // Active -> Idle is the canonical "turn ended" signal.
@@ -485,6 +492,7 @@ impl TurnAggregator {
                     self.tool_names.clear();
                     self.turn_attachments.clear();
                     self.turn_attachment_urls.clear();
+                    self.turn_sources.clear();
                     self.current_turn_id = None;
                 }
             }
@@ -551,7 +559,10 @@ impl TurnAggregator {
         EmittedMessage {
             kind: MessageKind::AgentReply,
             content,
-            metadata_json,
+            metadata_json: knowledge_sources::stamp(
+                metadata_json,
+                std::mem::take(&mut self.turn_sources),
+            ),
             turn_id: self.current_turn_id.clone().unwrap_or_default(),
             cloud_persist,
             attachments: std::mem::take(&mut self.turn_attachments),
@@ -1365,6 +1376,33 @@ mod tests {
             .metadata_json
             .contains("\"turn_status\":\"no_final_reply\""));
         assert!(TurnAggregator::cloud_persistent(&idle[0]));
+    }
+
+    #[test]
+    fn pages_read_this_turn_ride_on_the_final_reply_only() {
+        let mut agg = TurnAggregator::new();
+        agg.ingest(&status_change(
+            amux::AgentStatus::Idle,
+            amux::AgentStatus::Active,
+        ));
+        agg.ingest(&tool_use("k", "knowledge_read", "read"));
+        agg.ingest(&tool_result(
+            "k",
+            true,
+            r#"{"chunks":[{"sourceRef":"kb:v1:a.md","path":"a.md","title":"A","contentHash":"h"}]}"#,
+        ));
+        agg.ingest(&output_chunk("年假十天"));
+        let end = status_change(amux::AgentStatus::Active, amux::AgentStatus::Idle);
+        let reply = agg.ingest(&end);
+        let metadata: serde_json::Value = serde_json::from_str(&reply[0].metadata_json).unwrap();
+        assert_eq!(metadata["knowledge"]["sources"][0]["path"], "a.md");
+
+        agg.ingest(&status_change(
+            amux::AgentStatus::Idle,
+            amux::AgentStatus::Active,
+        ));
+        agg.ingest(&output_chunk("好的"));
+        assert_eq!(agg.ingest(&end)[0].metadata_json, "", "not carried over");
     }
 
     #[test]

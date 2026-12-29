@@ -1,3 +1,29 @@
+import type { ApiEdgeInput } from "./app-api/environment-scope.js";
+import type { EnrollmentAction, EnrollmentCommand, EnrollmentView, RegistryScope } from './app-api/enrollment-types.js';
+import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
+
+/** Human management of desired grants; service-only transactional RPCs enforce authority. */
+export type EnvironmentApiGrantKey = Pick<ApiEdgeInput, "targetAppId" | "targetAppEnvironmentId"> & { edgeId: string };
+export type EnvironmentApiGrantReceipt = {
+  edgeId: string;
+  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified";
+};
+export interface EnvironmentApiGrantRepository {
+  prepareEnvironmentApiGrant(input: ApiEdgeInput, requestId: string): Promise<EnvironmentApiGrantReceipt>;
+  getEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
+  revokeEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
+}
+
+export interface StageOneManagementRepository {
+  enrollAppRole(command: EnrollmentCommand): Promise<EnrollmentView>;
+  getEnrollment(appId: string, environmentId: string, scope: RegistryScope): Promise<EnrollmentView>;
+  applyEnrollmentAction(command: EnrollmentAction): Promise<EnrollmentView>;
+  listStageOneRoutes(targetAppId: string, environmentId: string, scope?: RegistryScope): Promise<StageOneRouteView[]>;
+  putStageOneRoute(targetAppId: string, routeId: string, input: StageOneRouteInput,
+    expectedVersion: number, idempotencyKey: string, environmentId: string,
+    appAllowlist?: readonly string[], scope?: RegistryScope): Promise<StageOnePutReceipt>;
+}
+
 import type { AppDataSqlResult, AppDataTableDetails } from "./provisioning/app-data-sql-contract.js";
 
 import type { CopyJobView, CopyRequest } from "./app-copy/contract.js";
@@ -219,6 +245,14 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
     });
     assert.equal(renamedAgain.title, "发布计划");
     assert.equal(renamedAgain.titleLocked, true);
+  });
+
+  test("repository contract: patchSession sets knowledgeMode and leaves the title alone", async () => {
+    const repo = createRepository();
+    const before = await repo.getSession("session-1");
+    const off = await repo.patchSession("session-1", { knowledgeMode: "off" });
+    assert.equal(off.knowledgeMode, "off");
+    assert.equal(off.title, before.title);
   });
 
   test("repository contract: createSession returns session with participants", async () => {
@@ -590,6 +624,105 @@ export function runBusinessRepositoryContract({ test, assert, createRepository }
   test("repository contract: revokeAgentAccess removes access", async () => {
     const repo = createRepository();
     await repo.revokeAgentAccess("agent-1", "actor-to-remove");
+  });
+
+  test("repository contract: checkAgentPermission reports canPrompt and usePolicy", async () => {
+    const repo = createRepository();
+    const allowed = await repo.checkAgentPermission("agent-1", "actor-1");
+    assert.equal(allowed.canPrompt, true);
+    assert.ok("usePolicy" in allowed, "usePolicy is reported, null for a personal agent");
+    assert.equal((await repo.checkAgentPermission("agent-1", "actor-no-access")).canPrompt, false);
+  });
+
+  test("repository contract: access policy is replaced whole and keeps the owner", async () => {
+    const repo = createRepository();
+    const before = await repo.getAgentAccessPolicy("agent-1");
+    assert.deepEqual(Object.keys(before).sort(), [
+      "agentId", "canEdit", "members", "mode", "owner", "roles", "visibility",
+    ]);
+    const saved = await repo.setAgentAccessPolicy("agent-1", {
+      mode: "restricted",
+      members: [{ actorId: "actor-2", level: "prompt" }],
+      roles: [{ roleId: "role-finance", level: "prompt" }],
+    });
+    assert.equal(saved.mode, "restricted");
+    assert.deepEqual(saved.members.map((m) => [m.actorId, m.level]), [["actor-2", "prompt"]]);
+    assert.deepEqual(saved.roles.map((r) => [r.roleId, r.level]), [["role-finance", "prompt"]]);
+    assert.equal(saved.owner.actorId, before.owner.actorId);
+    assert.deepEqual(await repo.getAgentAccessPolicy("agent-1"), saved);
+  });
+
+  test("repository contract: access policy errors map to 400/403/404/409", async () => {
+    const repo = createRepository();
+    await assert.rejects(repo.getAgentAccessPolicy("agent-missing"), (e: any) => e.statusCode === 404);
+    await assert.rejects(repo.getAgentAccessPolicy("agent-not-managed"), (e: any) => e.statusCode === 403);
+    await assert.rejects(
+      repo.setAgentAccessPolicy("agent-personal", { mode: "restricted", members: [], roles: [] }),
+      (e: any) => e.statusCode === 409,
+    );
+    await assert.rejects(
+      repo.setAgentAccessPolicy("agent-1", {
+        mode: "restricted",
+        members: [{ actorId: "actor-other-team", level: "prompt" }],
+        roles: [],
+      }),
+      (e: any) => e.statusCode === 400,
+    );
+  });
+
+  test("repository contract: a legacy grant is visible in the access policy", async () => {
+    const repo = createRepository();
+    await repo.grantAgentAccess("agent-1", { actorId: "actor-3", role: "prompt" });
+    const policy = await repo.getAgentAccessPolicy("agent-1");
+    assert.ok(policy.members.some((m) => m.actorId === "actor-3" && m.level === "prompt"));
+  });
+
+  const isAgentNotPermitted = (agentId) => (e: any) =>
+    e.statusCode === 403 &&
+    e.code === "agent_not_permitted" &&
+    e.details?.agentIds?.includes(agentId) &&
+    Array.isArray(e.details?.agentNames);
+
+  test("repository contract: mentioning an agent the sender may not use is 403 and writes nothing", async () => {
+    const repo = createRepository();
+    await assert.rejects(
+      repo.insertMessage("session-1", {
+        id: "msg-denied",
+        teamId: "team-1",
+        senderActorId: "actor-1",
+        content: "@agent",
+        metadata: { mention_actor_ids: ["agent-restricted"] },
+      }),
+      isAgentNotPermitted("agent-restricted"),
+    );
+    const messages = await repo.listMessages("session-1", { limit: 50, cursor: null });
+    assert.ok(!messages.some((m) => m.id === "msg-denied"));
+    const ok = await repo.insertMessage("session-1", {
+      id: "msg-allowed",
+      teamId: "team-1",
+      senderActorId: "actor-1",
+      content: "@agent",
+      metadata: { mention_actor_ids: ["agent-1"] },
+    });
+    assert.equal(ok.id, "msg-allowed");
+  });
+
+  test("repository contract: seating an agent the caller may not use is 403", async () => {
+    const repo = createRepository();
+    await assert.rejects(
+      repo.createSession({
+        id: "session-denied",
+        teamId: "team-1",
+        title: "t",
+        mode: "collab",
+        additionalActorIds: ["agent-restricted"],
+      }),
+      isAgentNotPermitted("agent-restricted"),
+    );
+    await assert.rejects(
+      repo.upsertSessionParticipant("session-1", { actorId: "agent-restricted" }),
+      isAgentNotPermitted("agent-restricted"),
+    );
   });
 
   test("repository contract: listAgentAdminMembers returns admin actor IDs", async () => {
@@ -1180,4 +1313,189 @@ function compareSessionRows(left, right) {
 function compareMessageRows(left, right) {
   if (left.createdAt !== right.createdAt) return left.createdAt.localeCompare(right.createdAt);
   return left.id.localeCompare(right.id);
+}
+
+export type CatalogAction = 'validate' | 'draft' | 'diff' | 'publish' | 'list' | 'detail';
+export interface CatalogRepository {
+  catalog(action: CatalogAction, scope: { appId: string } | { teamId: string },
+    input: Record<string, unknown>): Promise<Record<string, unknown>>;
+}
+
+export type EnvironmentPermissionInput = {
+  appId: string;
+  appEnvironmentId: string;
+  memberId: string;
+  level: import("./app-permission.js").EnvironmentRole | "inherit";
+  expectedRevision: string;
+};
+
+export interface EnvironmentAccessRepository {
+  listAppEnvironmentPermissions(appId: string): Promise<Array<{
+    appEnvironmentId: string;
+    name: string;
+    memberId: string;
+    level: EnvironmentPermissionInput["level"];
+    effectiveRole: import("./app-permission.js").EnvironmentRole;
+    bindingRevision: string;
+    editable: boolean;
+  }>>;
+  setAppEnvironmentPermission(input: EnvironmentPermissionInput): Promise<{ bindingRevision: string }>;
+}
+
+/** Runtime routes use the path and the matching environment credential.
+ * Omitting the path is reserved for fixed-initial callbacks. */
+export interface AppRuntimeRepository {
+  mintAppStorageCredentials(appId: string, token: string, appEnvironmentId?: string): Promise<{credentials: unknown} | null>;
+  postAppServerAction(appId: string, token: string, input: {name?: unknown; data?: unknown; clientId?: unknown; subject?: unknown},
+    appEnvironmentId?: string): Promise<{outcome: string; action: {id: string; status: string} | null}>;
+  getAppServerAction(appId: string, token: string, actionId: string, appEnvironmentId?: string): Promise<unknown>;
+}
+
+export type RecycleRequest = {
+  appId: string;
+  appEnvironmentId: string | null;
+  action: "delete" | "restore" | "purge";
+  confirmation?: { operationId: string; revision: string };
+};
+
+export type RecycleReceipt = {
+  operationId: string;
+  revision: string;
+  lifecycle: "active" | "recycled" | "purging";
+  deletedAt: string | null;
+  purgeAfter: string | null;
+};
+
+/** One request's selection. Do not mutate a shared repository or gateway scope. */
+export interface AppEnvironmentRepository {
+  recycleApp(request: RecycleRequest): Promise<RecycleReceipt>;
+  /** Validates management reads before the caller-scoped Action query. */
+  actionScope(appId: string, level: "read" | "write" | "admin"): Promise<string | null>;
+  withAppEnvironment(appEnvironmentId: string): this;
+}
+
+export type AppEnvironmentMode = "legacy" | "pilot" | "multi";
+
+export type AppEnvironmentSummary = {
+  checkout?: { provisionStatus: string; gitRemoteUrl: string | null; gitAuthKind: string | null };
+  environmentMode?: AppEnvironmentMode;
+  environmentCapabilities?: { canManageEnvironments: boolean };
+  appEnvironmentId?: string;
+  defaultEnvironmentId?: string | null;
+  defaultWorkEnvironmentId?: string | null;
+  multiEnvironmentEnabledAt?: string | null;
+};
+
+export type OperationAction = 'preview' | 'own' | 'bind' | 'grant' | 'revoke' | 'withdraw' | 'retire';
+export type RequestAction = 'create' | 'list' | 'cancel' | 'inbox' | 'decision';
+export type CatalogAccessInput = {
+  gatewayEnvironmentId: string;
+  callerAppId?: string;
+  approvedOperationIds?: string[];
+  [key: string]: unknown;
+};
+export interface CatalogAccessRepository {
+  catalogAccess(action: OperationAction | RequestAction, appId: string, input: CatalogAccessInput): Promise<Record<string, unknown>>;
+}
+
+export type ConfirmationAction = 'propose' | 'list' | 'get' | 'approve' | 'reject' | 'status';
+export interface ConfirmationRepository {
+  confirmation(action: ConfirmationAction, teamId: string, input: Record<string, unknown>,
+    controllerUnavailable?: boolean): Promise<Record<string, unknown>>;
+}
+
+export type EntryEvidence = {
+  namespaceReserved: boolean | null;
+  originStatus: 'protected' | 'legacy_unverified' | 'drift' | 'unavailable';
+  guardStatus: 'probe_passed' | 'risk_accepted' | 'unverified' | null;
+  checkedAt: string;
+  reasons: Array<'namespace_unknown' | 'namespace_unreserved' | 'origin_unavailable' | 'legacy_origin' |
+    'origin_drift' | 'public_url' | 'extra_trigger' | 'domain_alias' | 'guard_unverified' | 'risk_accepted'>;
+};
+
+export interface DiagnosticRepository {
+  readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
+  diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
+}
+
+export type EnvironmentManagementInput = {
+  appId: string;
+  operation: "list" | "reserve" | "patch" | "defaults";
+  input: Record<string, string>;
+};
+
+export type AppEnvironmentRecord = {
+  appEnvironmentId: string;
+  code: string;
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  lifecycle: string;
+};
+
+export type AppTarget = { appId: string; appEnvironmentId: string };
+export type SourcePin = AppTarget & {
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+  commitSha: string;
+  treeSha: string;
+};
+
+/** Internal evidence produced by server-side verification, never a request DTO. */
+export type ReleaseManifest = {
+  source: SourcePin;
+  buildInputDigest: string;
+  declarationDigest: string;
+  migrationDigest: string;
+  artifact:
+    | { kind: "zip"; locator: string; digest: string; versionId: string; crc64: string; size: number }
+    | { kind: "container"; locator: string; digest: string };
+  configKeys: string[];
+};
+
+export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId: string };
+export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
+
+export type EnvironmentDeploymentAttempt = {
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
+export interface EnvironmentManagementRepository {
+  listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;
+  environmentVariableCopy(appId: string, sourceId: string, write?: {
+    destinationId: string; key: string; version: string;
+  }): Promise<{items: {key: string; version: string}[]} | {copied: true}>;
+  listEnvironmentRecycleBin(appId: string): Promise<{
+    items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+    atCapacity: boolean;
+  }>;
+  appWorkBinding(appId: string, sessionId: string, target?: WorkTarget): Promise<WorkBinding | null>;
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<import("./teamclu-apps/forge-repos.js").EnvironmentBranchPage>;
+  resolveBuildSource(target: AppTarget): Promise<SourcePin>;
+  manageAppEnvironment(request: EnvironmentManagementInput): Promise<AppEnvironmentRecord | {
+    items: AppEnvironmentRecord[];
+    defaultEnvironmentId: string | null;
+    defaultWorkEnvironmentId: string | null;
+  }>;
 }

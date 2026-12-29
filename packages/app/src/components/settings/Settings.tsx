@@ -17,6 +17,7 @@ import {
   Bot,
   LifeBuoy,
   Users,
+  ClipboardCheck,
   Building2,
   Trophy,
   KeyRound,
@@ -60,6 +61,7 @@ const teamManagementSections: Section[] = [
   { id: 'tokenUsage', label: 'Token Usage', labelKey: 'settings.nav.tokenUsage', icon: Coins },
   { id: 'leaderboard', label: 'Leaderboard', labelKey: 'settings.nav.leaderboard', icon: Trophy },
   { id: 'teamRoles', label: '组织角色', labelKey: 'settings.nav.teamRoles', icon: Users },
+  { id: 'approvalActions', label: '审批动作', labelKey: 'settings.nav.approvalActions', icon: ClipboardCheck },
 ]
 
 // Platform operator sections. Shown only to an operator of this deployment,

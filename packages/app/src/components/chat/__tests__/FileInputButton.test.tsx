@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
-import { FileInputButton } from '../FileInputButton'
+import { createRef } from 'react'
+import { FileInputButton, type FileInputButtonHandle } from '../FileInputButton'
 
 const platformState = vi.hoisted(() => ({ tauriInvoke: false }))
 
@@ -81,5 +82,19 @@ describe('FileInputButton', () => {
     })
     fireEvent.change(input, { target: { files: [big] } })
     expect(onFilesSelected).not.toHaveBeenCalled()
+  })
+
+  it('can hide the trigger and open the picker through a ref', () => {
+    const onFilesSelected = vi.fn()
+    const ref = createRef<FileInputButtonHandle>()
+    render(
+      <FileInputButton ref={ref} showTrigger={false} onFilesSelected={onFilesSelected} />,
+    )
+
+    expect(screen.queryByRole('button', { name: /添加附件/ })).toBeNull()
+    const input = screen.getByTestId('file-input-browser') as HTMLInputElement
+    const clickSpy = vi.spyOn(input, 'click')
+    ref.current?.openPicker()
+    expect(clickSpy).toHaveBeenCalledTimes(1)
   })
 })

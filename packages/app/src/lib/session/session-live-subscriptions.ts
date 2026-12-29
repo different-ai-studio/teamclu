@@ -58,33 +58,44 @@ export async function ensureSessionLiveSubscribed(
   noteSessionLiveInterest(teamId, trimmed);
 
   const topic = sessionLiveTopic(teamId, trimmed);
-  while (true) {
-    if (subscribedSessionTopics.has(topic)) return;
-    const pending = pendingSessionSubscriptions.get(topic);
-    if (pending) {
-      await pending;
-      continue;
-    }
+  if (subscribedSessionTopics.has(topic)) return;
+  const pending = pendingSessionSubscriptions.get(topic);
+  if (pending) return pending;
 
-    const epoch = subscriptionEpoch;
-    const subscription = mqttSubscribe(topic);
-    pendingSessionSubscriptions.set(topic, subscription);
-    try {
-      await subscription;
-    } finally {
-      if (pendingSessionSubscriptions.get(topic) === subscription) {
-        pendingSessionSubscriptions.delete(topic);
-      }
+  const epoch = subscriptionEpoch;
+  const subscription = mqttSubscribe(topic);
+  pendingSessionSubscriptions.set(topic, subscription);
+  try {
+    await subscription;
+  } finally {
+    if (pendingSessionSubscriptions.get(topic) === subscription) {
+      pendingSessionSubscriptions.delete(topic);
     }
-    if (subscriptionEpoch === epoch) {
-      subscribedSessionTopics.add(topic);
-      return;
-    }
+  }
+  // The new connection resubscribes its current interest independently.
+  if (subscriptionEpoch !== epoch) return;
+  subscribedSessionTopics.add(topic);
+  // Direct SUBs from send/promotion can finish after a switch or sign-out.
+  // Avoid holding up the sync chain on a browser SUB with no timeout.
+  if (interestTeamId !== teamId || !interestSessionIds.has(trimmed)) {
+    await releaseSessionTopic(topic);
   }
 }
 
 export function isSessionLiveInterest(sessionId: string): boolean {
   return interestSessionIds.has(sessionId);
+}
+
+async function releaseSessionTopic(topic: string): Promise<void> {
+  const epoch = subscriptionEpoch;
+  subscribedSessionTopics.delete(topic);
+  try {
+    await mqttUnsubscribe(topic);
+  } catch {
+    // Keep tracking the topic so a later sync can retry cleanup.
+    if (epoch === subscriptionEpoch) subscribedSessionTopics.add(topic);
+    console.warn("[MQTT] unsubscribe session/live topic failed");
+  }
 }
 
 async function runSyncSessionLiveInterest(
@@ -94,46 +105,22 @@ async function runSyncSessionLiveInterest(
   const epoch = ++syncInterestEpoch;
   const nextIds = new Set(sessionIds.map((id) => id.trim()).filter(Boolean));
 
-  if (!teamId || nextIds.size === 0) {
-    const topicsToRelease = interestTeamId ? [...subscribedSessionTopics] : [];
-    for (const topic of topicsToRelease) {
-      if (!isSyncEpochCurrent(epoch)) return;
-      try {
-        await mqttUnsubscribe(topic);
-      } catch (error) {
-        console.warn("[MQTT] unsubscribe session/live topic failed", { topic, error });
-      }
-      if (!isSyncEpochCurrent(epoch)) return;
-      subscribedSessionTopics.delete(topic);
-    }
-    if (!isSyncEpochCurrent(epoch)) return;
-    interestTeamId = null;
-    interestSessionIds.clear();
-    return;
-  }
-
   const desiredTopics = new Set(
-    [...nextIds].map((sessionId) => sessionLiveTopic(teamId, sessionId)),
+    teamId ? [...nextIds].map((id) => sessionLiveTopic(teamId, id)) : [],
   );
+
+  // A direct SUB can complete during an unrelated slow UNSUB.
+  interestTeamId = nextIds.size ? teamId : null;
+  interestSessionIds = teamId ? nextIds : new Set();
 
   for (const topic of [...subscribedSessionTopics]) {
     if (desiredTopics.has(topic)) continue;
     if (!isSyncEpochCurrent(epoch)) return;
-    try {
-      await mqttUnsubscribe(topic);
-    } catch (error) {
-      console.warn("[MQTT] unsubscribe session/live topic failed", { topic, error });
-    }
-    if (!isSyncEpochCurrent(epoch)) return;
-    subscribedSessionTopics.delete(topic);
+    await releaseSessionTopic(topic);
   }
 
   if (!isSyncEpochCurrent(epoch)) return;
-
-  // Update before SUB so MqttLiveWiring accepts live events (incl. local SSE)
-  // while subscriptions are still in flight.
-  interestTeamId = teamId;
-  interestSessionIds = nextIds;
+  if (!teamId || nextIds.size === 0) return;
 
   await Promise.all(
     [...nextIds].map((sessionId) => ensureSessionLiveSubscribed(teamId, sessionId)),

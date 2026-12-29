@@ -225,3 +225,24 @@ fn default_max_delay() -> u64 {
 fn default_jitter() -> f64 {
     0.1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discord_defaults_close_dms_to_an_allowlist() {
+        let config: DiscordConfig = serde_json::from_str("{}").unwrap();
+        assert!(!config.enabled);
+        assert!(config.dm.enabled);
+        assert_eq!(config.dm.policy, "allowlist");
+        assert!(config.dm.allow_from.is_empty());
+        assert!(config.guilds.is_empty());
+    }
+
+    #[test]
+    fn channel_rule_accepts_legacy_enabled_alias() {
+        let rule: ChannelRule = serde_json::from_str(r#"{ "enabled": true }"#).unwrap();
+        assert!(rule.allow);
+    }
+}

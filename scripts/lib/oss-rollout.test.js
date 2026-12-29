@@ -32,10 +32,9 @@ test("rollout-oss provides status/start/scale/pause/resume/abort/promote with CD
   assert.match(rolloutOss, /oss_rollout\.py restore-rollout/);
 });
 
-test("nightly-release-oss forwards publish_mode to teamclu while keeping copilot361 direct", () => {
+test("nightly-release-oss forwards publish_mode to teamclu", () => {
   assert.match(nightlyOss, /publish_mode:/);
-  assert.match(nightlyOss, /brand="teamclu"[\s\S]*publish_mode="\$TEAMCLU_PUBLISH_MODE"/);
-  assert.match(nightlyOss, /brand="copilot361"[\s\S]*publish_mode="direct"/);
+  assert.match(nightlyOss, /brand=teamclu[\s\S]*publish_mode="\$TEAMCLU_PUBLISH_MODE"/);
 });
 
 test("TeamClu domestic Beta rollout policy and lifecycle unit tests", () => {

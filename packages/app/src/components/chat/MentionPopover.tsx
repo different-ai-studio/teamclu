@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { User, Sparkles, Loader2, MessageSquare } from 'lucide-react'
+import { BookOpen, User, Sparkles, Loader2, MessageSquare } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
@@ -13,9 +13,11 @@ import {
   resolveAgentDevicePresenceSync,
 } from '@/lib/agent/agent-device-reachability'
 import { useActorPresenceStore } from '@/stores/actor-presence-store'
+import { useUnusableTeamAgentIds } from '@/stores/usable-agents-store'
 import { isSupersededLocalAgent } from '@/lib/daemon/local-daemon-identity'
 import { type MentionedPerson } from '@/packages/ai/prompt-input'
 import type { AttachedAgent } from '@/packages/ai/prompt-input-insert-hooks'
+import { ComposerPopoverBackButton, useComposerPopoverOutsideClose } from './ComposerPlusMenu'
 
 export type { MentionedPerson }
 
@@ -35,6 +37,9 @@ interface MentionPopoverProps {
   engagedAgentIds?: readonly string[]
   onSelectMember: (person: MentionedPerson, options?: MemberMentionSelectOptions) => void
   onSelectAgent: (agent: AttachedAgent) => void
+  /** Offers `@知识库`, inserting the given label. Omit to leave it out. */
+  onSelectKnowledge?: (label: string) => void
+  onBack?: () => void
 }
 
 type ParticipantRow = {
@@ -46,7 +51,9 @@ type ParticipantRow = {
 /** `external` selects like a member — it is a person, not a runtime — so the
  *  composer keeps one insertion path for humans. Where they differ is what the
  *  mention *does*: the daemon pushes the message out to that person's chat. */
-type MentionItem = ParticipantRow & { itemType: 'member' | 'agent' | 'external' }
+type MentionItem =
+  | (ParticipantRow & { itemType: 'member' | 'agent' | 'external' })
+  | { itemType: 'knowledge'; display_name: string }
 
 type PopoverStep = 'browse' | 'confirm'
 
@@ -122,11 +129,18 @@ export function MentionPopover({
   engagedAgentIds,
   onSelectMember,
   onSelectAgent,
+  onSelectKnowledge,
+  onBack,
 }: MentionPopoverProps) {
   const { t } = useTranslation()
+  const rootRef = React.useRef<HTMLDivElement>(null)
+  useComposerPopoverOutsideClose(open && Boolean(onBack), rootRef, () => onOpenChange(false))
   const selectedSessionId = useSessionSelectionStore(s => s.currentSessionId)
   const sessionId = sessionIdProp ?? selectedSessionId
   const currentMemberActorId = useCurrentTeamStore(s => s.currentMember?.id ?? null)
+  const teamId = useCurrentTeamStore(s => s.team?.id ?? null)
+  // Someone else may have seated a restricted agent this member cannot use.
+  const unusableAgentIds = useUnusableTeamAgentIds(teamId, open)
   const ensureParticipants = useSessionParticipantStore(s => s.ensureParticipants)
   const sessionParticipants = useSessionParticipantStore(s =>
     sessionId ? s.participantsBySession[sessionId] : undefined,
@@ -176,20 +190,29 @@ export function MentionPopover({
     [filtered],
   )
   const agents = React.useMemo(
-    () => filtered.filter(r => r.actor_type === 'agent'),
-    [filtered],
+    () => filtered.filter(r => r.actor_type === 'agent' && !unusableAgentIds.has(r.id)),
+    [filtered, unusableAgentIds],
   )
   const externals = React.useMemo(
     () => filtered.filter(r => r.actor_type === 'external'),
     [filtered],
   )
+  const knowledgeLabel = t('chat.mentionKnowledge', '知识库')
+  const showKnowledge =
+    Boolean(onSelectKnowledge) &&
+    [knowledgeLabel, '知识库', 'knowledge'].some((name) =>
+      name.toLowerCase().includes(searchQuery.toLowerCase()),
+    )
   const allItems = React.useMemo<MentionItem[]>(
     () => [
       ...members.map(m => ({ ...m, itemType: 'member' as const })),
       ...agents.map(a => ({ ...a, itemType: 'agent' as const })),
       ...externals.map(e => ({ ...e, itemType: 'external' as const })),
+      ...(showKnowledge
+        ? [{ itemType: 'knowledge' as const, display_name: knowledgeLabel }]
+        : []),
     ],
-    [members, agents, externals],
+    [members, agents, externals, showKnowledge, knowledgeLabel],
   )
 
   allItemsRef.current = allItems
@@ -240,6 +263,12 @@ export function MentionPopover({
   }, [])
 
   const handleSelect = React.useCallback((item: MentionItem) => {
+    if (item.itemType === 'knowledge') {
+      onSelectKnowledge?.(item.display_name)
+      resetConfirmState()
+      onOpenChange(false)
+      return
+    }
     if (item.itemType === 'member' || item.itemType === 'external') {
       const person = { id: item.id, name: item.display_name }
       if (needsAgentClearConfirm) {
@@ -257,6 +286,7 @@ export function MentionPopover({
     beginMemberConfirm,
     finalizeMember,
     onSelectAgent,
+    onSelectKnowledge,
     onOpenChange,
     resetConfirmState,
   ])
@@ -309,6 +339,14 @@ export function MentionPopover({
         return
       }
 
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        if (onBack) onBack()
+        else onOpenChange(false)
+        return
+      }
+
       const currentItems = allItemsRef.current
       if (currentItems.length === 0) return
 
@@ -334,30 +372,27 @@ export function MentionPopover({
         e.stopPropagation()
         const item = currentItems[highlightedIndexRef.current]
         if (item) handleSelect(item)
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        onOpenChange(false)
       }
     }
 
     document.addEventListener('keydown', onKeyDown, true)
     return () => document.removeEventListener('keydown', onKeyDown, true)
-  }, [open, handleSelect, onOpenChange, finalizeMember, resetConfirmState])
+  }, [open, handleSelect, onOpenChange, finalizeMember, resetConfirmState, onBack])
 
   if (!open) return null
 
   const showLoading = loading && sessionParticipants === undefined
   const showError = Boolean(loadError)
-  const isEmpty = !showLoading && !showError && filtered.length === 0
+  const isEmpty = !showLoading && !showError && allItems.length === 0
   let currentIndex = 0
   const agentName = engagedAgent?.displayName ?? ''
   const memberName = pendingMember?.name ?? ''
 
   return (
-    <div className="absolute bottom-full left-0 mb-2 w-80 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
+    <div ref={rootRef} data-testid="mention-popover" className="absolute bottom-full left-0 mb-2 w-80 rounded-lg border bg-popover shadow-lg z-50 animate-in fade-in slide-in-from-bottom-2 duration-200">
       <div className="flex items-center justify-between px-3 py-2 text-[10px] text-muted-foreground border-b bg-muted/30">
-        <span className="font-medium">
+        <span className="flex items-center gap-1 font-medium">
+          {onBack && step !== 'confirm' ? <ComposerPopoverBackButton onBack={onBack} /> : null}
           {step === 'confirm'
             ? t('chat.mentionAgentClearConfirm.title')
             : t('chat.mentionPopoverTitle')}
@@ -539,6 +574,31 @@ export function MentionPopover({
                 )
               })}
             </>
+          )}
+          {showKnowledge && (
+            <div
+              data-index={currentIndex}
+              data-testid="mention-knowledge"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => handleSelect({ itemType: 'knowledge', display_name: knowledgeLabel })}
+              onMouseEnter={() => {
+                const index = allItems.length - 1
+                setHighlightedIndex(index)
+                highlightedIndexRef.current = index
+              }}
+              className={cn(
+                'flex items-center gap-2 rounded-sm px-2 py-1.5 cursor-pointer select-none transition-colors',
+                highlightedIndex === allItems.length - 1
+                  ? 'bg-accent text-accent-foreground'
+                  : 'text-foreground hover:bg-accent/50',
+              )}
+            >
+              <BookOpen className="h-4 w-4 text-muted-foreground shrink-0" />
+              <span className="text-xs font-medium truncate flex-1">{knowledgeLabel}</span>
+              <span className="text-[10px] text-faint shrink-0">
+                {t('chat.mentionKnowledgeHint', '这条消息查团队知识')}
+              </span>
+            </div>
           )}
         </div>
       )}

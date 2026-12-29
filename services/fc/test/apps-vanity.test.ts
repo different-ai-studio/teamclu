@@ -1226,3 +1226,106 @@ test("verified native FC HTTPS proxy signs only the private endpoint and preserv
   }
   assert.equal(calls, 1);
 });
+
+test('public denial survives registry rollback and strips reserved headers while preserving business login',async()=>{
+  const proxy=(path:string)=>proxyToApp(new Request('https://site.test'+path,{headers:{
+    'x-teamclu-origin-token':'forged','x-teamclu-readiness-nonce':'forged','authorization':'Bearer business',
+  }}),'https://'+ORIGIN_HOST,async(_,init)=>{
+    const headers=new Headers(init?.headers);
+    assert.equal(headers.get('x-teamclu-origin-token'),null);
+    assert.equal(headers.get('x-teamclu-readiness-nonce'),null);
+    assert.equal(headers.get('authorization'),'Bearer business');
+    return new Response('ok');
+  },null,originOptions(),APP_ID,async id=>id===APP_ID);
+  for(const path of ['/internal/api/v1/teamclu-readiness','/%69nternal/api/v1/items','//internal/api/v1/items'])
+    assert.equal((await proxy(path)).status,404);
+  assert.equal((await proxy('/login')).status,200);
+});
+
+test('internal boundary leaves unrelated Apps unchanged and fails closed on uncertain scope',async()=>{
+  for (const [state,status] of [['legacy',200],['provider',404],['unknown',503]] as const) {
+    const response=await proxyToApp(new Request('https://site.test/internal/api/v1/items'),
+      'https://'+ORIGIN_HOST,async()=>new Response('ok'),null,undefined,APP_ID,async()=>{
+        if(state==='unknown')throw Error('offline');
+        return state==='provider';
+      });
+    assert.equal(response.status,status);
+  }
+});
+
+test("a1_entry the gateway signs only the environment origin and strips its credential from the response", async t => {
+  const environmentCode = "e-0123456789ab";
+  const host = environmentCode + "." + DOMAIN;
+  const upstream = environmentCode + "." + ROUTE_DOMAIN;
+  const previous = process.env;
+  process.env = { ...previous, ...originEnv, ...env, APPS_FC_ORIGIN_MODE: "" };
+  t.after(() => { process.env = previous; });
+  let destination = "";
+  let sent = new Headers();
+  t.mock.method(globalThis, "fetch", async (url: URL, init: RequestInit) => {
+    destination = String(url);
+    sent = new Headers(init.headers);
+    return new Response("page", { headers: { "x-teamclu-origin-authorization": "sensitive" } });
+  });
+  const app = createApp(deps(async () => ({ id: APP_ID, slug: "demo", environmentCode, functionNamingMode: "environment_code",
+    fcStatus: "live", fcEndpoint: "https://" + upstream, authMode: "none" })));
+  const response = await app.request("https://" + host + "/deep?x=1", { headers: { host, "x-forwarded-proto": "https" } });
+  assert.equal(response.status, 200);
+  assert.equal(destination, "https://" + upstream + "/deep?x=1");
+  await verifyOriginHeader(sent, upstream);
+  assert.equal(response.headers.has("x-teamclu-origin-authorization"), false);
+});
+test('first publication protects every public alias without a provider enrollment or a cached decision', async t => {
+  const row = {...CODE_ROW,auth_mode:'none',auth_scope:'all',auth_audience:'any'};
+  const {client} = codeHostClient([row]);
+  const service = createApp(deps(makeVanityLookup({ getServiceRoleClient: () => client })));
+  let reserved: boolean | null = false;
+  const checks: unknown[] = [];
+  const upstream: string[] = [];
+  t.mock.method(globalThis,'fetch',async (request: Parameters<typeof fetch>[0],init?: RequestInit) => {
+    const url = new URL(request instanceof Request ? request.url : String(request));
+    if (url.hostname === 'db.invalid' && url.pathname.endsWith('/rpc/app_api_internal_namespace_reserved')) {
+      checks.push(JSON.parse(String(init?.body)));
+      return Response.json(reserved);
+    }
+    upstream.push(url.href);
+    return new Response('legacy');
+  });
+  await withOriginEnv(async () => {
+    __resetVanityCache();
+    try {
+      const hosts = [`a-k7m2q9vx4n8p.${DOMAIN}`,`shop-18e4ecad.${DOMAIN}`, 'shop.example.org'];
+      const read = (host: string, path='/internal/api/v1/items') => service.request(
+        'https://'+host+path,{headers:{host,'x-forwarded-proto':'https'}});
+      assert.equal((await read(hosts[0])).status,200);
+      reserved=true;
+      for (const host of hosts) assert.equal((await read(host)).status,404);
+      row.auth_mode='platform';
+      for (const host of hosts) {
+        const response = await read(host, '/ordinary');
+        assert.equal(response.status, 302);
+        assert.equal(new URL(response.headers.get('location')!).hostname, 'login.example.com');
+      }
+      row.auth_mode='none';
+      reserved=null;
+      assert.equal((await read(hosts[2])).status,503);
+      assert.equal((await read(hosts[2],'/ordinary')).status,200);
+      assert.deepEqual(checks,Array(5).fill({p_app_id:APP_ID}));
+      assert.deepEqual(upstream,['https://right.example/internal/api/v1/items','https://right.example/ordinary']);
+    } finally {
+      __resetVanityCache();
+    }
+  },{SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test-fixture'});
+});
+
+test('a caller identity alone is stripped from ordinary public requests to a reserved App', async () => {
+  let forwarded: Headers | undefined;
+  const response = await proxyToApp(new Request('https://site.test/ordinary', {
+    headers: { 'X-TeamClu-Caller-App': 'forged' },
+  }), 'https://' + ORIGIN_HOST, async (_, init) => {
+    forwarded = new Headers(init?.headers);
+    return new Response('ok');
+  }, null, originOptions(), APP_ID, async id => id === APP_ID);
+  assert.equal(response.status, 200);
+  assert.equal(forwarded?.has('x-teamclu-caller-app'), false);
+});

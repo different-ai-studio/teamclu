@@ -27,6 +27,7 @@
  * That is stated in the API description rather than hidden.
  */
 
+import { ApiError } from "../http-utils.js";
 import type { SlsRow } from "../app-platform/aliyun/sls.js";
 
 /** Which of the two useful topics a caller wants. */
@@ -322,3 +323,11 @@ export function makeAppLogsReader(ops: {
 }
 
 export type AppLogsReader = ReturnType<typeof makeAppLogsReader>;
+
+/** Check precisely the destination which will be sent in the FC request. */
+export function checkedLogDestination(pin: string | undefined, destination?: { project: string; logstore: string }) {
+  if (pin !== undefined && (!destination || pin !== destination.project + "/" + destination.logstore)) {
+    throw new ApiError(409, "log_binding_conflict", "The configured log destination no longer matches the binding");
+  }
+  return destination;
+}

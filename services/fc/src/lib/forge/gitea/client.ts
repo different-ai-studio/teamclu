@@ -225,15 +225,19 @@ export function makeGiteaClient(opts: GiteaClientOptions) {
    * (`MAX_RESPONSE_ITEMS`), and a 51st team member read as "not a member" would
    * never be removed again. Bounded so a server that ignores `page` cannot loop.
    */
-  async function giteaListAll<T>(path: string, signal?: AbortSignal): Promise<T[] | null> {
+  async function giteaListAll<T>(path: string, signal?: AbortSignal, requireComplete = false): Promise<T[] | null> {
     const out: T[] = [];
     for (let page = 1; page <= LIST_MAX_PAGES; page += 1) {
       const res = await giteaGetOrNull(`${path}${path.includes("?") ? "&" : "?"}limit=${LIST_PAGE_SIZE}&page=${page}`, signal);
       if (!res) {
+        if (requireComplete) throw new Error("Missing Gitea inventory page");
         if (page === 1) return null;
         break;
       }
       const items = (await res.json()) as T[];
+      if (requireComplete && (!Array.isArray(items) || (page === LIST_MAX_PAGES && items.length >= LIST_PAGE_SIZE))) {
+        throw new Error("Incomplete Gitea inventory");
+      }
       if (!Array.isArray(items) || items.length === 0) break;
       out.push(...items);
       if (items.length < LIST_PAGE_SIZE) break;
@@ -244,6 +248,16 @@ export function makeGiteaClient(opts: GiteaClientOptions) {
   return {
     /** The repo owner every per-app call below acts on. */
     owner: opts.owner,
+
+    async freezeIdentity(appId: string, signal: AbortSignal) {
+      const name = appRepoName(appId);
+      const response = await giteaFetch(`/api/v1/repos/${enc(opts.owner)}/${enc(name)}`, {redirect:"error", signal});
+      const repo = await response.json() as {id:number;private:boolean;full_name:string;owner:{login:string};permissions:{admin:boolean}};
+      if (repo.full_name !== opts.owner + "/" + name || repo.owner?.login !== opts.owner ||
+          !Number.isSafeInteger(repo.id) || repo.id <= 0 || repo.private !== true || repo.permissions?.admin !== true)
+        throw Error("unverified_repository");
+      return {provider:base,repository:String(repo.id)};
+    },
 
     /**
      * The same client bound to another repo owner. Apps created before
@@ -523,11 +537,12 @@ export function makeGiteaClient(opts: GiteaClientOptions) {
     async listAllDeployKeys(appId: string, signal: AbortSignal): Promise<{ id: number; title: string }[]> {
       const repo = appRepoName(appId);
       const keys = await giteaListAll<{ id?: number; title?: string }>(
-        `/api/v1/repos/${enc(opts.owner)}/${enc(repo)}/keys`, signal,
+        `/api/v1/repos/${enc(opts.owner)}/${enc(repo)}/keys`, signal, true,
       );
-      return (keys ?? [])
-        .filter((key) => Number.isInteger(key.id))
-        .map((key) => ({ id: key.id!, title: String(key.title ?? "") }));
+      if (!keys || keys.some(k => !Number.isSafeInteger(k?.id) || k.id! <= 0 || typeof k.title !== "string")) {
+        throw new Error("Invalid deploy key inventory");
+      }
+      return keys.map(k => ({ id: k.id!, title: k.title! }));
     },
 
     async deleteDeployKey(appId: string, keyId: number, signal?: AbortSignal): Promise<void> {

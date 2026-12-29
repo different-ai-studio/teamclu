@@ -34,6 +34,7 @@ import {
   modelsFromLiveRuntime,
   findRuntimeForWorkspace,
 } from '@/lib/cron/cron-workspace-models'
+import { teamModelDisplayLabelForId } from '@/lib/agent/team-model-label'
 
 describe('resolveDaemonWorkspacePath', () => {
   beforeEach(() => {
@@ -91,6 +92,10 @@ describe('modelsFromLiveRuntime', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0].backend).toBe('pi')
     expect(groups[0].models.map((m) => m.ref)).toEqual(['team/default', 'team/pro'])
+    expect(groups[0].models.map((m) => m.name)).toEqual([
+      teamModelDisplayLabelForId('team/default'),
+      teamModelDisplayLabelForId('team/pro'),
+    ])
     expect(findRuntimeForWorkspace('/Users/me/ws')?.info.runtimeId).toBe('rt-new')
   })
 })
@@ -135,6 +140,7 @@ describe('loadCronDialogModels', () => {
 
     expect(result.hint).toBeNull()
     expect(result.groups[0].models[0].ref).toBe('team/default')
+    expect(result.groups[0].models[0].name).toBe(teamModelDisplayLabelForId('team/default'))
     expect(mocks.getDaemonModelCatalog).not.toHaveBeenCalled()
   })
 
@@ -179,6 +185,7 @@ describe('loadCronDialogModels', () => {
     expect(result.groups).toHaveLength(1)
     expect(result.groups[0].backend).toBe('opencode')
     expect(result.groups[0].models.map((m) => m.ref)).toEqual(['team/default'])
+    expect(result.groups[0].models[0].name).toBe(teamModelDisplayLabelForId('team/default'))
   })
 
   it('falls back to cloud daemon default when local registry has no default flag', async () => {

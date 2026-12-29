@@ -6,6 +6,8 @@
 use crate::process_util::CommandNoWindow;
 use crate::sync::app_git::{self, SshEnv};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -93,6 +95,8 @@ pub struct BuildGitContext<'a> {
     pub commit_sha: &'a str,
     pub remote_url: &'a str,
     pub deploy_key_pem: &'a str,
+    pub http_url: Option<&'a str>,
+    pub pin: Option<&'a SourcePin>,
 }
 
 /// Recursively zip `dir` into in-memory deflate bytes, with paths relative to `dir`.
@@ -488,17 +492,52 @@ fn build_tool_program(cmd: &str) -> String {
         .unwrap_or_else(|| well_known_bin::spawn_name(cmd))
 }
 
+/// Scoped app commands must not inherit daemon credentials or user
+/// config. Each build has its own home, outside the tree being packaged.
+#[derive(Clone, Copy)]
+enum BuildEnv<'a> {
+    Legacy,
+    Scoped(&'a Path),
+}
+
+impl BuildEnv<'_> {
+    fn command(self, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        if let Self::Scoped(home) = self {
+            cmd.env_clear()
+                .env("PATH", crate::runtime::well_known_bin::augmented_path())
+                .env("HOME", home)
+                .env("TMPDIR", home)
+                .env("LANG", "en_US.UTF-8");
+            #[cfg(windows)]
+            {
+                cmd.env("USERPROFILE", home)
+                    .env("TEMP", home)
+                    .env("TMP", home);
+                for key in ["SystemRoot", "ComSpec", "PATHEXT"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        cmd.env(key, value);
+                    }
+                }
+            }
+        }
+        cmd
+    }
+}
+
 fn run_with_timeout(
+    env_policy: BuildEnv<'_>,
     cmd: &str,
     args: &[&str],
     cwd: &Path,
     timeout: Duration,
     timeout_msg: &str,
 ) -> anyhow::Result<Output> {
-    run_with_timeout_env(cmd, args, cwd, timeout, timeout_msg, &[])
+    run_with_timeout_env(env_policy, cmd, args, cwd, timeout, timeout_msg, &[])
 }
 
 fn run_with_timeout_env(
+    env_policy: BuildEnv<'_>,
     cmd: &str,
     args: &[&str],
     cwd: &Path,
@@ -506,7 +545,7 @@ fn run_with_timeout_env(
     timeout_msg: &str,
     env: &[(&str, &str)],
 ) -> anyhow::Result<Output> {
-    let mut command = Command::new(build_tool_program(cmd));
+    let mut command = env_policy.command(&build_tool_program(cmd));
     command
         .no_window()
         .args(args)
@@ -531,6 +570,9 @@ fn run_with_timeout_env(
         }
     };
     if !out.status.success() {
+        if matches!(env_policy, BuildEnv::Scoped(_)) {
+            anyhow::bail!("Scoped build command failed");
+        }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let msg = if cmd == "pnpm" {
@@ -570,9 +612,15 @@ pub fn default_build_plan(kind: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-fn run_shell_override(command: &str, workdir: &Path, image: Option<&str>) -> anyhow::Result<()> {
+fn run_shell_override(
+    env_policy: BuildEnv<'_>,
+    command: &str,
+    workdir: &Path,
+    image: Option<&str>,
+) -> anyhow::Result<()> {
     let image_env = image.map(|value| [("TEAMCLU_IMAGE", value)]);
     run_with_timeout_env(
+        env_policy,
         "sh",
         &["-c", command],
         workdir,
@@ -583,10 +631,16 @@ fn run_shell_override(command: &str, workdir: &Path, image: Option<&str>) -> any
     .map(|_| ())
 }
 
-fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result<()> {
+fn run_default_build(
+    env_policy: BuildEnv<'_>,
+    kind: &str,
+    output: &str,
+    workdir: &Path,
+) -> anyhow::Result<()> {
     match kind {
         "node" => {
             run_with_timeout(
+                env_policy,
                 "pnpm",
                 &["install", "--frozen-lockfile"],
                 workdir,
@@ -594,6 +648,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 ERR_INSTALL_TIMEOUT,
             )?;
             run_with_timeout(
+                env_policy,
                 "pnpm",
                 &["build"],
                 workdir,
@@ -604,6 +659,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
         "python" => {
             if workdir.join("requirements.txt").is_file() {
                 run_with_timeout(
+                    env_policy,
                     "pip",
                     &["install", "-r", "requirements.txt", "-t", output],
                     workdir,
@@ -615,7 +671,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
         "go" => {
             std::fs::create_dir_all(workdir.join(output))?;
             let output_main = format!("{output}/main");
-            let mut command = Command::new(build_tool_program("go"));
+            let mut command = env_policy.command(&build_tool_program("go"));
             command
                 .no_window()
                 .args(["build", "-o", &output_main, "."])
@@ -630,6 +686,9 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 ERR_BUILD_COMMAND_TIMEOUT,
             )?;
             if !out.status.success() {
+                if matches!(env_policy, BuildEnv::Scoped(_)) {
+                    anyhow::bail!("Scoped Go build failed");
+                }
                 let combined = [
                     String::from_utf8_lossy(&out.stdout).trim().to_string(),
                     String::from_utf8_lossy(&out.stderr).trim().to_string(),
@@ -644,6 +703,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
         "php" => {
             if workdir.join("composer.json").is_file() {
                 run_with_timeout(
+                    env_policy,
                     "composer",
                     &["install", "--no-dev"],
                     workdir,
@@ -656,6 +716,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
             if workdir.join("pom.xml").is_file() {
                 if workdir.join("mvnw").is_file() {
                     run_with_timeout(
+                        env_policy,
                         "./mvnw",
                         &["package"],
                         workdir,
@@ -664,6 +725,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                     )?;
                 } else {
                     run_with_timeout(
+                        env_policy,
                         "mvn",
                         &["package"],
                         workdir,
@@ -673,6 +735,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 }
             } else if workdir.join("gradlew").is_file() {
                 run_with_timeout(
+                    env_policy,
                     "./gradlew",
                     &["build"],
                     workdir,
@@ -681,6 +744,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 )?;
             } else {
                 run_with_timeout(
+                    env_policy,
                     "gradle",
                     &["build"],
                     workdir,
@@ -704,6 +768,14 @@ pub fn prepare_git_build(
     workdir: &Path,
     git: &BuildGitContext<'_>,
 ) -> anyhow::Result<Option<String>> {
+    if git.pin.is_some() {
+        verify_git_build_revision(workdir, git)?;
+        return Ok(Some(git.commit_sha.to_string()));
+    }
+    app_git::check_build_origin(
+        workdir,
+        &[git.remote_url, git.http_url.unwrap_or(git.remote_url)],
+    )?;
     app_git::init_if_needed(workdir)?;
     // Re-stamped on every deploy so the shim path survives an amuxd upgrade
     // that moves the binary. Cheap, idempotent, and the only self-healing this
@@ -722,15 +794,42 @@ pub fn prepare_git_build(
 
     // Preflight was bound to a clean checkout at the exact remote HEAD.
     // Publishing pending edits here would change the revision after approval.
-    app_git::ensure_exact_remote_head(workdir, git.commit_sha, Some(&ssh))?;
+    app_git::ensure_exact_remote_head(workdir, None, git.commit_sha, Some(&ssh))?;
     app_git::checkout_fetched_sha(workdir, git.commit_sha)?;
     Ok(Some(git.commit_sha.to_string()))
 }
 
 /// Recheck after build commands: they may edit source or the remote may advance.
 pub fn verify_git_build_revision(workdir: &Path, git: &BuildGitContext<'_>) -> anyhow::Result<()> {
+    if let Some(pin) = git.pin {
+        anyhow::ensure!(
+            pin.app_id.to_string() == git.app_id
+                && pin.commit_sha == git.commit_sha
+                && pin.commit_sha.len() == 40,
+            "Build pin does not match app revision"
+        );
+        let local = app_git::environment_checkout(
+            workdir,
+            &[git.remote_url, git.http_url.unwrap_or(git.remote_url)],
+            &pin.branch,
+            true,
+        )?;
+        anyhow::ensure!(
+            local["treeSha"] == pin.tree_sha && local["commitSha"] == pin.commit_sha,
+            "Checkout differs from confirmed source"
+        );
+        let ssh = (!git.deploy_key_pem.is_empty())
+            .then(|| SshEnv::from_deploy_key_pem(git.deploy_key_pem))
+            .transpose()?;
+        return app_git::ensure_exact_remote_head(
+            workdir,
+            Some(&pin.branch),
+            git.commit_sha,
+            ssh.as_ref(),
+        );
+    }
     let ssh = SshEnv::from_deploy_key_pem(git.deploy_key_pem)?;
-    app_git::ensure_exact_remote_head(workdir, git.commit_sha, Some(&ssh))
+    app_git::ensure_exact_remote_head(workdir, None, git.commit_sha, Some(&ssh))
 }
 
 const DEFAULT_OUTPUT: &str = ".output";
@@ -1088,10 +1187,11 @@ pub fn build_artifact_for_deploy(
     imported_revision: Option<&str>,
 ) -> anyhow::Result<BuildOutput> {
     build_artifact_with_push(
+        BuildEnv::Legacy,
         workdir,
         git,
         push,
-        &push_image,
+        &|dir, target| push_image(BuildEnv::Legacy, dir, target),
         &|path| {
             if let Some(ctx) = git {
                 verify_git_build_revision(path, ctx)?;
@@ -1103,11 +1203,12 @@ pub fn build_artifact_for_deploy(
             }
             Ok(())
         },
-        &verify_image_platform,
+        &|dir, image| verify_image_platform(BuildEnv::Legacy, dir, image),
     )
 }
 
 fn build_artifact_with_push(
+    env_policy: BuildEnv<'_>,
     workdir: &Path,
     git: Option<&BuildGitContext<'_>>,
     push: Option<&ImagePushTarget<'_>>,
@@ -1148,9 +1249,9 @@ fn build_artifact_with_push(
             // `$TEAMCLU_IMAGE`; pushing remains daemon-owned so registry
             // credentials stay out of the app command and the user's Docker
             // config.
-            run_shell_override(command, workdir, Some(target.image))?;
+            run_shell_override(env_policy, command, workdir, Some(target.image))?;
         } else {
-            build_image(workdir, &declaration.build, &target)?;
+            build_image(env_policy, workdir, &declaration.build, &target)?;
         }
         verify_source(workdir)?;
         let artifact_verification = verify_image(workdir, target.image)?;
@@ -1167,7 +1268,7 @@ fn build_artifact_with_push(
     let output_dir = workdir.join(&declaration.build.output);
     if let Some(command) = build_override {
         // An override is the complete build, not an extra post-build step.
-        run_shell_override(command, workdir, None)?;
+        run_shell_override(env_policy, command, workdir, None)?;
     } else {
         match declaration.build.kind.as_str() {
             "node" if !workdir.join("package.json").is_file() => {
@@ -1190,7 +1291,12 @@ fn build_artifact_with_push(
             }
             _ => {}
         }
-        run_default_build(&declaration.build.kind, &declaration.build.output, workdir)?;
+        run_default_build(
+            env_policy,
+            &declaration.build.kind,
+            &declaration.build.output,
+            workdir,
+        )?;
     }
 
     if !output_dir.is_dir() || !output_dir_has_files(&output_dir) {
@@ -1249,8 +1355,13 @@ fn image_platform_result(platform: Option<&str>) -> anyhow::Result<ArtifactVerif
 
 /// Inspect the local image after build and before the registry push. An
 /// unavailable inspection cannot establish compatibility and stays unknown.
-fn verify_image_platform(workdir: &Path, image: &str) -> anyhow::Result<ArtifactVerification> {
+fn verify_image_platform(
+    env_policy: BuildEnv<'_>,
+    workdir: &Path,
+    image: &str,
+) -> anyhow::Result<ArtifactVerification> {
     let inspected = run_docker(
+        env_policy,
         &[
             "image",
             "inspect",
@@ -1276,6 +1387,7 @@ fn verify_image_platform(workdir: &Path, image: &str) -> anyhow::Result<Artifact
 /// and the push wants credentials the machine must not keep. Splitting them
 /// lets each have what it needs — see [`push_image`].
 fn build_image(
+    env_policy: BuildEnv<'_>,
     workdir: &Path,
     build: &AppBuildSpec,
     target: &ImagePushTarget<'_>,
@@ -1285,6 +1397,7 @@ fn build_image(
         anyhow::bail!("{ERR_NO_DOCKERFILE}: {}", build.dockerfile);
     }
     run_docker(
+        env_policy,
         &build_image_args(build, target),
         workdir,
         None,
@@ -1325,13 +1438,18 @@ fn build_image_args<'a>(build: &'a AppBuildSpec, target: &'a ImagePushTarget<'_>
 /// builder state in the config dir, and an empty one makes it create a fresh
 /// builder with no layer cache — turning a two-minute rebuild into the full
 /// emulated build every time.
-fn push_image(workdir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Result<String> {
+fn push_image(
+    env_policy: BuildEnv<'_>,
+    workdir: &Path,
+    target: &ImagePushTarget<'_>,
+) -> anyhow::Result<String> {
     let config_dir = tempfile::Builder::new()
         .prefix("teamclu-registry-")
         .tempdir()
         .map_err(|e| anyhow::anyhow!("could not stage registry credentials: {e}"))?;
     write_registry_config(config_dir.path(), target)?;
     let out = run_docker(
+        env_policy,
         &["push", target.image],
         workdir,
         Some(config_dir.path()),
@@ -1397,13 +1515,14 @@ fn write_registry_config(dir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Re
 
 /// Run one `docker` command, mapping the failures a user can act on.
 fn run_docker(
+    env_policy: BuildEnv<'_>,
     args: &[&str],
     cwd: &Path,
     config_dir: Option<&Path>,
     timeout: Duration,
     timeout_msg: &str,
 ) -> anyhow::Result<Output> {
-    let mut command = Command::new("docker");
+    let mut command = env_policy.command("docker");
     command.no_window().args(args).current_dir(cwd);
     if let Some(dir) = config_dir {
         command.env("DOCKER_CONFIG", dir);
@@ -1423,6 +1542,9 @@ fn run_docker(
     };
     if out.status.success() {
         return Ok(out);
+    }
+    if matches!(env_policy, BuildEnv::Scoped(_)) {
+        anyhow::bail!("Scoped image command failed");
     }
     let combined = [
         String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -1827,6 +1949,7 @@ mod tests {
         };
         let pushes = std::cell::Cell::new(0);
         let error = match build_artifact_with_push(
+            BuildEnv::Legacy,
             tmp.path(),
             None,
             Some(&target),
@@ -2372,6 +2495,7 @@ mod tests {
         };
         let pushes = std::cell::Cell::new(0);
         let err = match build_artifact_with_push(
+            BuildEnv::Legacy,
             tmp.path(),
             None,
             Some(&target),
@@ -2399,6 +2523,7 @@ mod tests {
     fn container_override_receives_the_minted_image_reference() {
         let tmp = tempfile::tempdir().unwrap();
         run_shell_override(
+            BuildEnv::Legacy,
             "printf %s \"$TEAMCLU_IMAGE\" > image.txt",
             tmp.path(),
             Some("registry.example.com/apps/a:sha"),
@@ -2443,6 +2568,7 @@ mod tests {
         };
         let digest_reference = format!("registry.example/apps/a@sha256:{}", "a".repeat(64));
         let built = build_artifact_with_push(
+            BuildEnv::Legacy,
             tmp.path(),
             None,
             Some(&target),
@@ -2571,7 +2697,7 @@ mod tests {
             password: "p",
         };
 
-        let err = build_image(tmp.path(), &declaration.build, &target)
+        let err = build_image(BuildEnv::Legacy, tmp.path(), &declaration.build, &target)
             .unwrap_err()
             .to_string();
         assert!(err.starts_with(ERR_NO_DOCKERFILE), "{err}");
@@ -2749,6 +2875,7 @@ mod tests {
              echo 0123456789012345678901234567890123456789012345678901234567890123 >&2; \
              i=$((i+1)); done";
         let out = run_with_timeout(
+            BuildEnv::Legacy,
             "sh",
             &["-c", script],
             tmp.path(),
@@ -2838,4 +2965,319 @@ mod tests {
             "{err}"
         );
     }
+}
+
+#[test]
+fn b2_artifact_snapshot_uses_only_git_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-b", "test"]);
+    std::fs::write(dir.path().join("input"), "confirmed").unwrap();
+    git(&["add", "input"]);
+    git(&[
+        "-c",
+        "user.name=A",
+        "-c",
+        "user.email=a@example.org",
+        "commit",
+        "-m",
+        "input",
+    ]);
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(dir.path().join("input"), "changed").unwrap();
+    std::fs::write(dir.path().join(".env"), "ignored").unwrap();
+    let snapshot = app_git::build_snapshot(dir.path(), &tree).unwrap();
+    assert_eq!(
+        std::fs::read(snapshot.path().join("input")).unwrap(),
+        b"confirmed"
+    );
+    assert!(!snapshot.path().join(".env").exists());
+    assert!(!snapshot.path().join(".git").exists());
+    snapshot.verify().unwrap();
+    assert!(snapshot
+        .path()
+        .join("input")
+        .metadata()
+        .unwrap()
+        .permissions()
+        .readonly());
+    std::fs::remove_file(snapshot.path().join("input")).unwrap();
+    std::fs::write(snapshot.path().join("input"), "replaced").unwrap();
+    assert!(snapshot.verify().is_err());
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourcePin {
+    app_id: uuid::Uuid,
+    app_environment_id: uuid::Uuid,
+    repository_id: String,
+    branch: String,
+    binding_revision: String,
+    commit_sha: String,
+    tree_sha: String,
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+// AppDeclaration and migrations use ASCII field names, strings, booleans
+// and integer ports. Sort explicitly even when serde_json preserves order.
+fn canonical_digest(value: impl Serialize) -> anyhow::Result<String> {
+    let mut value = serde_json::to_value(value)?;
+    value.sort_all_objects();
+    Ok(sha256(&serde_json::to_vec(&value)?))
+}
+
+fn build_toolchain(workdir: &Path, spec: &AppBuildSpec) -> anyhow::Result<Value> {
+    let tools: &[&str] = if spec
+        .command
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        if spec.kind == "container" {
+            &["sh", "docker"]
+        } else {
+            &["sh"]
+        }
+    } else {
+        match spec.kind.as_str() {
+            "node" => &["node", "pnpm"],
+            "go" => &["go"],
+            "container" => &["docker"],
+            "php" if workdir.join("composer.json").is_file() => &["composer", "php"],
+            "python" if workdir.join("requirements.txt").is_file() => &["pip"],
+            "java" if workdir.join("pom.xml").is_file() && !workdir.join("mvnw").is_file() => {
+                &["java", "mvn"]
+            }
+            "java" if !workdir.join("pom.xml").is_file() && !workdir.join("gradlew").is_file() => {
+                &["java", "gradle"]
+            }
+            "java" => &["java"],
+            _ => &[],
+        }
+    };
+    let mut programs = json!({});
+    for tool in tools {
+        let mut file = std::fs::File::open(build_tool_program(tool))
+            .map_err(|_| anyhow::anyhow!("Cannot identify {tool} for build"))?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        programs[*tool] = json!(format!("sha256:{:x}", hash.finalize()));
+    }
+    Ok(programs)
+}
+
+/// Keep the caller's checkout out of the build. No key, login, config,
+/// attempt-specific registry tag or staging URL is part of the input hash.
+pub fn build_scoped(
+    workdir: &Path,
+    git: &BuildGitContext<'_>,
+    push: Option<&ImagePushTarget<'_>>,
+    expected: &AppDeclaration,
+) -> anyhow::Result<(BuildOutput, Value)> {
+    let pin = git
+        .pin
+        .ok_or_else(|| anyhow::anyhow!("Missing source pin"))?;
+    let commit = prepare_git_build(workdir, git)?;
+    let snapshot = app_git::build_snapshot(workdir, &pin.tree_sha)?;
+    let dir = snapshot.path();
+    let declaration = read_app_declaration(dir)?;
+    anyhow::ensure!(
+        &declaration == expected && (declaration.build.kind == "container") == push.is_some(),
+        "Deployment declaration changed"
+    );
+    let migrations = super::app_migrations::read_app_migrations(dir)?;
+    let declaration_digest = canonical_digest(&declaration)?;
+    let migration_digest = canonical_digest(&migrations)?;
+    let toolchain = build_toolchain(dir, &declaration.build)?;
+    let inputs = canonical_digest(json!({
+        "treeSha": pin.tree_sha, "declarationDigest":declaration_digest, "migrationDigest":migration_digest,
+        "lockfiles":snapshot.lockfiles(),"toolchain":toolchain, "daemon":env!("CARGO_PKG_VERSION"),
+        "platform":FC_PLATFORM,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+        "build":declaration.build, "defaultPlan":default_build_plan(&declaration.build.kind)
+    }))?;
+    let verify = |_: &Path| -> anyhow::Result<()> {
+        snapshot.verify()?;
+        if push.is_none() {
+            let output = dir.join(&declaration.build.output);
+            anyhow::ensure!(
+                output.canonicalize()?.starts_with(dir.canonicalize()?),
+                "Build output escaped snapshot"
+            );
+            for file in walkdir::WalkDir::new(output).follow_links(false) {
+                anyhow::ensure!(
+                    !file?.path_is_symlink(),
+                    "Build output cannot contain symbolic links"
+                );
+            }
+        }
+        verify_git_build_revision(workdir, git)
+    };
+    // Omitting the legacy Git context here preserves the exact attempt tag.
+    let home = tempfile::tempdir()?;
+    let policy = BuildEnv::Scoped(home.path());
+    let mut built = build_artifact_with_push(
+        policy,
+        dir,
+        None,
+        push,
+        &|dir, target| push_image(policy, dir, target),
+        &verify,
+        &|dir, image| verify_image_platform(policy, dir, image),
+    )?;
+    verify(dir)?;
+    anyhow::ensure!(
+        built.declaration == declaration && built.migrations == migrations,
+        "Build inputs changed"
+    );
+    let artifact_digest = match &built.product {
+        BuildProduct::Archive(bytes) => sha256(bytes),
+        BuildProduct::Image(image) => image
+            .split_once('@')
+            .ok_or_else(|| anyhow::anyhow!("Missing pushed manifest digest"))?
+            .1
+            .to_owned(),
+    };
+    built.git_commit_sha = commit;
+    Ok((
+        built,
+        json!({"commitSha":pin.commit_sha,"treeSha":pin.tree_sha,
+        "declarationDigest":declaration_digest,"migrationDigest":migration_digest,
+        "artifactDigest":artifact_digest,"buildInputDigest":inputs}),
+    ))
+}
+
+#[test]
+#[cfg(unix)]
+fn b2_artifact_real_scoped_zip_and_source_drift() {
+    // Set a parent sentinel in a separate process, never in the concurrent test runner.
+    if std::env::var_os("TEAMCLU_BUILD_FIXTURE_SECRET").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync::app_build::b2_artifact_real_scoped_zip_and_source_drift",
+            ])
+            .env("TEAMCLU_BUILD_FIXTURE_SECRET", "test-sentinel-4301")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("checkout");
+    std::fs::create_dir(&dir).unwrap();
+    let remote = root.path().join("remote.git");
+    let url = remote.to_str().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "--bare", "-b", "main", url]);
+    git(&["init", "-b", "test"]);
+    git(&["remote", "add", "origin", url]);
+    git(&["config", "user.name", "A"]);
+    git(&["config", "user.email", "a@example.org"]);
+    std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(dir.join(".env"), "ignored").unwrap();
+    std::fs::write(dir.join("input"), "console.log(1)").unwrap();
+    std::fs::write(dir.join("pnpm-lock.yaml"), "fixture").unwrap();
+    std::fs::create_dir(dir.join("migrations")).unwrap();
+    std::fs::write(dir.join("migrations/1_test.sql"), "SELECT 1;\n").unwrap();
+    std::fs::write(dir.join(MANIFEST_FILE),json!({
+        "build":{"kind":"node","command":"mkdir out && cat input > out/server.js && printf %s \"$TEAMCLU_BUILD_FIXTURE_SECRET\" >> out/server.js","output":"out"},
+        "start":{"command":["node"],"args":["server.js"],"fcRuntime":"custom.debian12","layers":[],"port":9000}
+    }).to_string()).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "fixture"]);
+    git(&["push", "origin", "test"]);
+    git(&["branch", "prod"]);
+    git(&["push", "origin", "prod"]);
+    let pin = SourcePin {
+        app_id: uuid::Uuid::nil(),
+        app_environment_id: uuid::Uuid::from_u128(1),
+        branch: "test".into(),
+        repository_id: "github:123".into(),
+        binding_revision: "3".into(),
+        commit_sha: git(&["rev-parse", "HEAD"]),
+        tree_sha: git(&["rev-parse", "HEAD^{tree}"]),
+    };
+    let ctx = BuildGitContext {
+        app_id: &pin.app_id.to_string(),
+        commit_sha: &pin.commit_sha,
+        remote_url: url,
+        http_url: None,
+        deploy_key_pem: "",
+        pin: Some(&pin),
+    };
+    let home = tempfile::tempdir().unwrap();
+    let failure = run_shell_override(
+        BuildEnv::Scoped(home.path()),
+        "printf test-sentinel-4301 >&2; exit 1",
+        &dir,
+        None,
+    )
+    .unwrap_err();
+    assert!(!format!("{failure:?}").contains("test-sentinel-4301"));
+    let declaration = read_app_declaration(&dir).unwrap();
+    let (built, proof) = build_scoped(&dir, &ctx, None, &declaration).unwrap();
+    let bytes = built.product.archive().unwrap();
+    assert!(!proof.to_string().contains("test-sentinel-4301"));
+    assert_eq!(proof["artifactDigest"], sha256(&bytes));
+    assert_eq!(
+        proof["declarationDigest"],
+        "sha256:148098bb8e5e3f4ad3e741be7505f9d535c0085526f1976fd9095025171cb5e7"
+    );
+    assert_eq!(
+        proof["migrationDigest"],
+        "sha256:e945c0d2413701ae3329776b0415eb7d78408249fa12a18117501b6ffbd70758"
+    );
+    assert_eq!(
+        canonical_digest(json!([])).unwrap(),
+        "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    );
+    assert_eq!(proof["buildInputDigest"].as_str().unwrap().len(), 71);
+    assert!(!dir.join("out").exists());
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut text = String::new();
+    archive
+        .by_name("server.js")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "console.log(1)");
+    git(&["switch", "prod"]);
+    assert!(verify_git_build_revision(&dir, &ctx).is_err());
+    git(&["commit", "--allow-empty", "-m", "moved"]);
+    git(&["push", "origin", "HEAD:refs/heads/test"]);
+    git(&["switch", "test"]);
+    assert!(verify_git_build_revision(&dir, &ctx)
+        .unwrap_err()
+        .to_string()
+        .contains(app_git::ERR_DEPLOY_REMOTE_MOVED));
+    let wrong = BuildGitContext {
+        remote_url: "git@example.org:wrong.git",
+        pin: None,
+        ..ctx
+    };
+    assert!(prepare_git_build(&dir, &wrong).is_err());
+    assert_eq!(git(&["remote", "get-url", "origin"]), url);
+    assert!(git(&["config", "--local", "--list"])
+        .find("core.sshcommand=")
+        .is_none());
 }

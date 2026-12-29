@@ -1,3 +1,5 @@
+import { useAuthStore } from '@/stores/auth-store'
+import * as backend from '@/lib/backend'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { AppLibraryView } from '../AppLibraryView'
@@ -80,6 +82,36 @@ describe('AppLibraryView', () => {
       refreshLocalApps,
       download,
     })
+  })
+
+  it('checks a remote app without downloading or starting chat and clears on role change', async () => {
+    const getApp = vi.fn().mockResolvedValue(mkApp('app-2', 'Teamed', { canManageDeployment: true }))
+    const entryEvidence = vi.fn().mockResolvedValue({
+      namespaceReserved: null,
+      originStatus: 'unavailable',
+      guardStatus: null,
+      reasons: ['namespace_unknown', 'origin_unavailable'],
+      checkedAt: '2026-10-12T10:11:12Z',
+    })
+    vi.spyOn(backend, 'getBackend').mockReturnValue({
+      apps: { getApp, internalApi: { catalog: async () => ({ items: [] }), entryEvidence } },
+    } as unknown as ReturnType<typeof backend.getBackend>)
+    useAuthStore.setState({ session: { user: { id: 'human' } }, loading: false })
+    const currentMember = { id: 'member', displayName: 'Member', role: 'admin', joinedAt: null }
+    useCurrentTeamStore.setState({ currentMember, teamUserId: 'human' })
+    render(<AppLibraryView />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'internalApi.appApi' })[1])
+    fireEvent.click(await screen.findByText('internalApi.checkEntry'))
+    expect(await screen.findByText('internalApi.originMissing')).toBeInTheDocument()
+    expect(screen.getByText('internalApi.namespaceUnknown')).toBeInTheDocument()
+    expect(entryEvidence).toHaveBeenCalledExactlyOnceWith('app-2')
+    expect(download).not.toHaveBeenCalled()
+    expect(startPrefilled).not.toHaveBeenCalled()
+    getApp.mockResolvedValue(mkApp('app-2', 'Teamed', { canManageDeployment: false }))
+    act(() => useCurrentTeamStore.setState({ currentMember: { ...currentMember, role: 'member' } }))
+    expect(screen.queryByText('internalApi.originMissing')).toBeNull()
+    await screen.findByText('internalApi.catalog')
+    expect(screen.queryByText('internalApi.checkEntry')).toBeNull()
   })
 
   it('lists every app the caller can see, downloaded or not', () => {

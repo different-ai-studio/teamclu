@@ -83,6 +83,14 @@ describe('AppListColumn', () => {
     expect(screen.getByRole('button', { name: /Beta/ })).toContainElement(marks[0])
   })
 
+  it('never shows an unselected app runtime or its public badge', () => {
+    useAppsStore.setState({ items: [mkApp('app-1', 'Alpha', { environmentMode: 'multi', fcStatus: 'live' })] })
+    render(<AppListColumn />)
+    expect(screen.getByText('Alpha')).toBeInTheDocument()
+    expect(screen.queryByTestId('app-row-status')).not.toBeInTheDocument()
+    expect(screen.queryByText('公开')).not.toBeInTheDocument()
+  })
+
   it('marks nothing while the daemon has not answered yet', () => {
     // `null` is "unknown", not "none": greying every row out would say the
     // user's apps are gone every time the daemon is slow to start.

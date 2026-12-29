@@ -5,7 +5,9 @@
  *
  * `org_id` is always `amux.teams.oid` for the path's teamId. Authz:
  * - list catalog / list member roles: any team member
- * - create/patch/delete roles + put member roles: current_team_role in (owner, admin)
+ * - create/patch/delete roles + put member roles: a human member whose
+ *   current_team_role is owner or admin. Agents copy their inviter's roles, so
+ *   the role alone does not tell a person from an agent.
  * - system roles are immutable (403); delete with bindings → 409
  * - admin cannot grant/revoke owner; last owner removal → 409
  *
@@ -67,7 +69,7 @@ interface OrgRolesHost {
   /** Service-role client factory; RLS bypassed. `what` is for the error text. */
   serviceRoleClient: (what: string) => Promise<any>;
   /** Resolves the bearer caller's actor in this team, or null. */
-  resolveCallerActorForTeam: (teamId: string) => Promise<{ id: string } | null>;
+  resolveCallerActorForTeam: (teamId: string) => Promise<{ id: string; actorType: string | null } | null>;
 }
 
 function mapRole(row: any): OrgRole {
@@ -448,13 +450,17 @@ async function refreshDocumentLibrariesAfterRoleChange(
 }
 
 export function makeOrgRolesRepo(host: OrgRolesHost) {
-  async function requireTeamMember(teamId: string): Promise<void> {
+  async function requireTeamMember(teamId: string): Promise<{ id: string; actorType: string | null }> {
     const actor = await host.resolveCallerActorForTeam(teamId);
     if (!actor) throw new ApiError(403, "forbidden", "not a member of this team");
+    return actor;
   }
 
   async function requireTeamManager(teamId: string): Promise<string> {
-    await requireTeamMember(teamId);
+    const actor = await requireTeamMember(teamId);
+    if (actor.actorType !== "member") {
+      throw new ApiError(403, "human_member_required", "only a human member of this team can change roles");
+    }
     const { data, error } = await host.supabase.rpc("current_team_role", {
       target_team_id: teamId,
     });
@@ -688,7 +694,7 @@ export function makeOrgRolesRepo(host: OrgRolesHost) {
         .eq("org_id", orgId);
       if (error) {
         if (error.code === "23503") {
-          throw new ApiError(409, "conflict", "role is still used by a document library");
+          throw new ApiError(409, "conflict", "role is still granted on a document library or an agent");
         }
         throw error;
       }

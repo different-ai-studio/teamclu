@@ -1,4 +1,5 @@
-import { hkdfSync, randomUUID } from "node:crypto";
+import { acceptLegacySession, type EntryBinding } from "./app-environments/entry.js";
+import { createHash, hkdfSync, randomUUID } from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { ApiError } from "./http-utils.js";
 
@@ -6,7 +7,7 @@ import { ApiError } from "./http-utils.js";
  * Session primitives for the deployed-apps login wall
  * (`docs/specs/2026-09-08-apps-login-and-custom-domain-design.md` §4.5-§4.6).
  *
- * Four ticket kinds, one signing key, told apart by JWT `aud`:
+ * Five ticket kinds, one signing key, told apart by JWT `aud`:
  *
  *   * **SSO session** — lives on the central login domain. Holding one is what
  *     lets a visitor walk into a second app without seeing the login page.
@@ -16,6 +17,8 @@ import { ApiError } from "./http-utils.js";
  *     be read by `app.example.com`.
  *   * **Login state** — a short-lived HttpOnly cookie that binds a browser
  *     OAuth callback to its PKCE verifier and app return address.
+ *   * **WeCom nonce** — pins an app login handoff to the initiating browser,
+ *     environment and session version.
  *
  * The audience separation is load-bearing, not decoration: without it an SSO
  * cookie lifted from the central domain would verify as an app session, and the
@@ -29,9 +32,11 @@ import { ApiError } from "./http-utils.js";
 
 const ISSUER = "teamclu-fc";
 
+const AUD_CRON = "teamclu-apps-cron-entry";
 const AUD_SSO = "teamclu-apps-sso";
 const AUD_APP = "teamclu-apps-session";
 const AUD_CODE = "teamclu-apps-code";
+const AUD_WECOM_NONCE = "teamclu-apps-wecom-nonce";
 const AUD_LOGIN_STATE = "teamclu-apps-login-state";
 
 /** A visitor stays signed in to the platform for a month. */
@@ -66,7 +71,24 @@ export const APP_AUTH_LOGOUT_PATH = "/__teamclu/auth/logout";
 
 export type WecomSessionScope = { orgId: string; tenantId: string; linkedAt?: string };
 export type SsoSessionClaims = { sub: string; email: string; wecom?: WecomSessionScope };
-export type AppSessionClaims = {
+type TicketScope = Pick<EntryBinding, "environmentId" | "sessionVersion">;
+
+export function ticketScope(entry: TicketScope): TicketScope {
+  return entry.environmentId ? {environmentId: entry.environmentId, sessionVersion: entry.sessionVersion ?? "0"} : {};
+}
+
+export function matchesEntry(ticket: TicketScope & {aid?: unknown; appId?: string}, entry?: EntryBinding) {
+  if (ticket.environmentId !== undefined || ticket.sessionVersion !== undefined) {
+    return !!ticket.environmentId && ticket.environmentId === entry?.environmentId &&
+      ticket.sessionVersion === (entry?.sessionVersion ?? "0");
+  }
+  if (!entry?.environmentId && !entry?.initialEnvironmentId) return true;
+  return (entry.sessionVersion ?? "0") === "0" &&
+    acceptLegacySession(ticket.appId ?? str(ticket.aid), entry.environmentId ?? "", entry.initialEnvironmentId ?? "");
+}
+
+export type AppSessionClaims = TicketScope & {
+  sessionId?: string;
   sub: string;
   email: string;
   appId: string;
@@ -74,7 +96,7 @@ export type AppSessionClaims = {
   /** Epoch seconds. Exposed so the gateway can decide on sliding renewal. */
   expiresAt: number;
 };
-export type AuthCodeClaims = {
+export type AuthCodeClaims = TicketScope & {
   sub: string;
   email: string;
   appId: string;
@@ -89,7 +111,7 @@ export type AuthCodeClaims = {
  * The PKCE verifier never goes in the URL; the signed cookie is the only place
  * the callback can recover it.
  */
-export type LoginStateClaims = {
+export type LoginStateClaims = TicketScope & {
   appId: string;
   redirect: string;
   next: string;
@@ -172,6 +194,19 @@ async function mint(
   return { token, expiresAt: exp };
 }
 
+// A dispatch ticket cannot establish a user session. The gateway still
+// has to atomically consume the platform claim against the live deployment.
+export function mintCronTicket(claimId: string, appId: string, environmentId: string, digest: string) {
+  return mint(AUD_CRON, { jti: claimId, aid: appId, environmentId, digest }, 30);
+}
+
+export async function verifyCronTicket(token: string, appId: string, environmentId: string) {
+  const p = await verify(token, AUD_CRON);
+  if (!p || p.aid !== appId || p.environmentId !== environmentId ||
+      typeof p.jti !== "string" || typeof p.digest !== "string") return null;
+  return { claimId: p.jti, digest: p.digest };
+}
+
 export function mintSsoSession(
   claims: SsoSessionClaims,
   ttlSeconds = SSO_TTL_SECONDS,
@@ -183,7 +218,14 @@ export function mintAppSession(
   claims: Omit<AppSessionClaims, "expiresAt">,
   ttlSeconds = APP_TTL_SECONDS,
 ): Promise<{ token: string; expiresAt: number }> {
-  return mint(AUD_APP, { sub: claims.sub, email: claims.email, aid: claims.appId, ...(claims.wecom ? { wecom: claims.wecom } : {}) }, ttlSeconds);
+  return mint(AUD_APP, {
+    ...ticketScope(claims),
+    ...(claims.environmentId && { sid: claims.sessionId ?? randomUUID() }),
+    sub: claims.sub,
+    email: claims.email,
+    aid: claims.appId,
+    ...(claims.wecom ? { wecom: claims.wecom } : {}),
+  }, ttlSeconds);
 }
 
 /**
@@ -200,6 +242,7 @@ export function mintAuthCode(
     {
       sub: claims.sub,
       email: claims.email,
+      ...ticketScope(claims),
       aid: claims.appId,
       redirect: claims.redirect,
       jti: randomUUID(),
@@ -209,6 +252,23 @@ export function mintAuthCode(
   );
 }
 
+/** The shared WeCom flow stores the digest of this entire cookie. The
+ * browser cannot substitute another scope without breaking that binding. */
+export async function mintWecomNonce(app: EntryBinding & { id: string }, ttlSeconds: number) {
+  const { token } = await mint(AUD_WECOM_NONCE, {
+    aid: app.id, jti: randomUUID(), ...ticketScope(app),
+  }, ttlSeconds);
+  return token;
+}
+
+/** Call only after the handoff store has verified the browser nonce digest.
+ * Pre-upgrade random nonces had no JWT separators and no environment scope. */
+export async function matchesWecomNonce(nonce: string, app: EntryBinding & { id: string }) {
+  if (!nonce.includes(".")) return matchesEntry({ appId: app.id }, app);
+  const claims = await verify(nonce, AUD_WECOM_NONCE);
+  return !!claims && claims.aid === app.id && !!str(claims.jti) && matchesEntry(claims, app);
+}
+
 export function mintLoginState(
   claims: LoginStateClaims,
   ttlSeconds = LOGIN_STATE_TTL_SECONDS,
@@ -216,6 +276,7 @@ export function mintLoginState(
   return mint(
     AUD_LOGIN_STATE,
     {
+      ...ticketScope(claims),
       aid: claims.appId,
       redirect: claims.redirect,
       next: claims.next,
@@ -244,7 +305,7 @@ async function verify(token: string, audience: string): Promise<Record<string, u
       audience,
       algorithms: ["HS256"],
     });
-    return payload as Record<string, unknown>;
+    return typeof payload.exp === "number" ? payload as Record<string, unknown> : null;
   } catch {
     return null;
   }
@@ -293,6 +354,7 @@ export async function verifySsoSession(token: string): Promise<SsoSessionClaims 
 export async function verifyAppSession(
   token: string,
   expectedAppId: string,
+  entry?: EntryBinding,
 ): Promise<AppSessionClaims | null> {
   const payload = await verify(token, AUD_APP);
   if (!payload) return null;
@@ -304,6 +366,12 @@ export async function verifyAppSession(
   };
   if (!claims.sub || !claims.appId) return null;
   if (!expectedAppId || claims.appId !== expectedAppId) return null;
+  if (!matchesEntry(payload, entry)) return null;
+  if (entry?.environmentId) {
+    claims.sessionId = str(payload.sid) || createHash("sha256").update(token).digest("hex");
+    if (entry.sessionActive && !await entry.sessionActive(claims.sessionId)) return null;
+    Object.assign(claims, ticketScope(entry));
+  }
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
     if (!scope) return null;
@@ -333,7 +401,7 @@ function sweepSpentCodes(now = Date.now()): void {
  */
 export async function consumeAuthCode(
   token: string,
-  expected: { appId: string; redirect: string; orgId?: string | null },
+  expected: EntryBinding & { appId: string; redirect: string; orgId?: string | null },
   consumeWecomCode?: ConsumeWecomAppCode,
 ): Promise<AuthCodeClaims | null> {
   const payload = await verify(token, AUD_CODE);
@@ -348,7 +416,7 @@ export async function consumeAuthCode(
   };
   if (!claims.sub || !claims.appId || !claims.redirect || !claims.jti) return null;
   if (claims.appId !== expected.appId) return null;
-  if (claims.redirect !== expected.redirect) return null;
+  if (!matchesEntry(payload, expected) || claims.redirect !== expected.redirect) return null;
   if (payload.wecom !== undefined) {
     const scope = parseWecomScope(payload.wecom);
     if (!scope || !hasSessionEmail(payload, scope) || scope.orgId !== expected.orgId || !consumeWecomCode ||
@@ -368,6 +436,7 @@ export async function verifyLoginState(token: string): Promise<LoginStateClaims 
   const payload = await verify(token, AUD_LOGIN_STATE);
   if (!payload) return null;
   const claims: LoginStateClaims = {
+    ...ticketScope(payload),
     appId: str(payload.aid),
     redirect: str(payload.redirect),
     next: str(payload.next),

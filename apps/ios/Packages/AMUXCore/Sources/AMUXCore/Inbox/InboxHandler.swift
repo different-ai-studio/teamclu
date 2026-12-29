@@ -29,6 +29,9 @@ public enum InboxParseError: Error, Equatable, Sendable {
     case malformedPayload
     /// Decoded JSON had an empty `session_id`.
     case missingSessionID
+    /// A hint this build does not apply (for example `credits.low_balance`).
+    /// Not a chat message, and not a parse error worth logging as one.
+    case ignoredHint
 }
 
 // MARK: - Pure parser
@@ -49,9 +52,20 @@ public func parseInboxEnvelope(
     }
     do {
         let ping = try JSONDecoder().decode(InboxPing.self, from: payload)
+        if let type = ping.type, type != "message", type != "read" {
+            return .failure(.ignoredHint)
+        }
         guard !ping.sessionID.isEmpty else { return .failure(.missingSessionID) }
         return .success(ping)
     } catch {
+        // Hints such as `credits.low_balance` carry no session_id. Treat a
+        // typed non-message payload as ignored rather than malformed so a
+        // future alert cannot light a false unread badge or spam the log.
+        if let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
+           let type = obj["type"] as? String,
+           type != "message", type != "read" {
+            return .failure(.ignoredHint)
+        }
         return .failure(.malformedPayload)
     }
 }
