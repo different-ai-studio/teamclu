@@ -2892,6 +2892,10 @@ export function makeAppsRepo(host: any) {
         .maybeSingle();
       if (selErr) throw selErr;
       if (!found) return null;
+      const summary = (await environmentSummaries([found.id])).get(found.id);
+      if (summary?.multiEnvironmentEnabledAt != null) {
+        throw new ApiError(409, "app_environment_required", "Specify appEnvironmentId");
+      }
       const existing = await withRepo(found);
       // Null for a repo this deployment does not host: "we cannot see the
       // branch" is a legitimate, permanent state for an imported app.

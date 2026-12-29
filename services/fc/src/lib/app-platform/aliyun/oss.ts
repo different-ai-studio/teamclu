@@ -1,5 +1,7 @@
 import Credential, { OIDCRoleArnCredentialsProvider } from "@alicloud/credentials";
-import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { createHash } from "node:crypto";
+import type { Readable } from "node:stream";
+import { HeadObjectCommand, GetBucketVersioningCommand, GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   ACCESS_KEY_ID,
   ACCESS_KEY_SECRET,
@@ -250,4 +252,118 @@ export function getAppsS3Client(profile: AppsOssProfile): S3Client {
     requestChecksumCalculation: "WHEN_REQUIRED",
     responseChecksumValidation: "WHEN_REQUIRED",
   });
+}
+
+/** Only a single, non-null, live version can prove the upload for this attempt.
+ * The version id is provider data. It never travels through the daemon. */
+async function singleVersion(client: S3Client, Bucket: string, Key: string) {
+  const page = await client.send(new ListObjectVersionsCommand({ Bucket, Prefix: Key, MaxKeys: 2 }));
+  if (page.IsTruncated !== false || page.DeleteMarkers?.length || page.CommonPrefixes?.length) throw Error();
+  if (!page.Versions?.length) return null;
+  const [v] = page.Versions;
+  if (page.Versions.length !== 1 || v.Key !== Key || !v.IsLatest || !v.VersionId || v.VersionId === "null"
+    || !Number.isSafeInteger(v.Size) || v.Size <= 0) throw Error();
+  return { id: v.VersionId, size: v.Size };
+}
+
+function conditionalPut(Bucket: string, Key: string, Body: Readable, ContentLength: number) {
+  const put = new PutObjectCommand({ Bucket, Key, Body, ContentLength, IfNoneMatch: "*", ContentType: "application/zip" });
+  put.middlewareStack.add(next => async args => {
+    (args.request as { headers: Record<string, string> }).headers["x-oss-forbid-overwrite"] = "true";
+    return next(args);
+  }, { step: "build", name: "ossForbidReleaseOverwrite" });
+  return put;
+}
+
+// A versioned staging bucket provides addressable uploads. OSS's native
+// forbid-overwrite condition requires a separate, never-versioned bucket.
+// S3 GetBucketVersioning returns HTTP 200 without Status for that case.
+async function assertUnversioned(client: S3Client, Bucket: string) {
+  const result = await client.send(new GetBucketVersioningCommand({ Bucket }));
+  if (result.$metadata?.httpStatusCode !== 200 || result.Status !== undefined) throw Error();
+}
+
+export async function assertReleaseBuckets(client: S3Client, profile: AppsOssProfile, account: string) {
+  const bucket = profile.env?.APPS_RELEASE_OSS_BUCKET?.trim();
+  if (!bucket || profile.bucket === bucket || profile.forcePathStyle) throw Error();
+  const { verifiedBucket } = await import("./inventory.js");
+  await Promise.all([
+    verifiedBucket(profile, account, profile.region, profile.bucket, client),
+    verifiedBucket({ ...profile, bucket }, account, profile.region, bucket, client),
+  ]);
+  const stage = await client.send(new GetBucketVersioningCommand({ Bucket: profile.bucket }));
+  if (stage.Status !== "Enabled") throw Error();
+  await assertUnversioned(client, bucket);
+  return bucket;
+}
+
+async function releaseExists(client: S3Client, Bucket: string, Key: string) {
+  try {
+    await client.send(new HeadObjectCommand({ Bucket, Key }));
+    return true;
+  } catch (e: any) {
+    if (e?.$metadata?.httpStatusCode === 404) return false;
+    throw e;
+  }
+}
+
+// OSS returns x-oss-version-id outside the AWS response model.
+async function getVersion(client: S3Client, Bucket: string, Key: string, VersionId: string | undefined, size: number) {
+  const command = new GetObjectCommand({ Bucket, Key, VersionId });
+  let ossVersion: string | undefined;
+  command.middlewareStack.add(next => async args => {
+    const result = await next(args);
+    const response = result.response as { headers?: Record<string, string> };
+    ossVersion = response.headers?.["x-oss-version-id"];
+    return result;
+  }, { step: "deserialize", priority: "high", name: "ossReleaseVersion" });
+  const reply = await client.send(command);
+  const body = reply.Body as Readable;
+  if (!body || (reply.VersionId ?? ossVersion) !== VersionId || (ossVersion && ossVersion !== VersionId)
+      || reply.ContentLength !== size) {
+    body?.destroy();
+    throw Error();
+  }
+  return body;
+}
+
+async function hashVersion(client: S3Client, bucket: string, key: string, version: { id: string | undefined; size: number }) {
+  const hash = createHash("sha256");
+  const stream = await getVersion(client, bucket, key, version.id, version.size);
+  let length = 0;
+  for await (const chunk of stream) {
+    length += chunk.length;
+    hash.update(chunk);
+  }
+  if (length !== version.size) throw Error();
+  return "sha256:" + hash.digest("hex");
+}
+
+/** The daemon can PUT only to stage. A retry may read the same sealed version,
+ * never replace it. Re-read the pinned version for the PUT to bound memory. */
+export async function sealOssArchive(client: S3Client, profile: AppsOssProfile, account: string, stage: string,
+  appId: string, attemptId: string, expectedDigest: string, beforeWrite: () => Promise<void>) {
+  const release = await assertReleaseBuckets(client, profile, account);
+  const bucket = profile.bucket;
+  const version = await singleVersion(client, bucket, stage);
+  if (!version) throw Error();
+  const digest = await hashVersion(client, bucket, stage, version);
+  if (digest !== expectedDigest) throw Error();
+  const id = createHash("sha256").update(JSON.stringify([bucket, stage, version.id])).digest("hex");
+  const key = `app-releases/${appId}/${attemptId}/${id}/code.zip`;
+  if (!await releaseExists(client, release, key)) {
+    await beforeWrite();
+    if ((await singleVersion(client, bucket, stage))?.id !== version.id) throw Error();
+    await assertUnversioned(client, release);
+    const Body = await getVersion(client, bucket, stage, version.id, version.size);
+    try {
+      await client.send(conditionalPut(release, key, Body, version.size));
+    } finally {
+      Body.destroy();
+    }
+  }
+  if (await hashVersion(client, release, key, { id: undefined, size: version.size }) !== digest
+    || (await singleVersion(client, bucket, stage))?.id !== version.id) throw Error();
+  await assertUnversioned(client, release);
+  return { kind: "zip" as const, locator: `oss://${release}/${key}`, digest };
 }

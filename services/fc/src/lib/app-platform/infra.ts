@@ -51,6 +51,7 @@ export const INFRA_PROFILE_KEYS = [
   "APPS_ACCESS_KEY_SECRET",
   // object storage
   "APPS_OSS_BUCKET",
+  "APPS_RELEASE_OSS_BUCKET",
   "APPS_OSS_ENDPOINT",
   "APPS_STS_ROLE_ARN",
   // compute

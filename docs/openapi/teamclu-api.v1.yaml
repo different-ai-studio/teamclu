@@ -11732,8 +11732,22 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/App"
                   - type: object
-                    required: [ossObjectName, presignedPut, deployToken]
+                    required: [deployToken]
+                    oneOf:
+                      - required: [ossObjectName, presignedPut]
+                      - required: [image]
                     properties:
+                      attemptId: { type: string, format: uuid }
+                      sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                      image:
+                        type: object
+                        description: Attempt-tagged registry push handle. Never log credentials.
+                        required: [reference, registry, username, password]
+                        properties:
+                          reference: { type: string }
+                          registry: { type: string }
+                          username: { type: string }
+                          password: { type: string }
                       ossObjectName: { type: string }
                       presignedPut:
                         type: string
@@ -11793,6 +11807,9 @@ paths:
               type: object
               required: [deployToken, revision, declaration]
               properties:
+                attemptId: { type: string, format: uuid }
+                sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                buildProof: { $ref: "#/components/schemas/BuildProof" }
                 revision: { type: string }
                 gitCommitSha:
                   type: string
@@ -12589,9 +12606,12 @@ paths:
   /v1/apps/{appId}/git-head:
     get:
       operationId: getAppGitHead
-      summary: Default-branch HEAD commit on the app's Gitea repo
+      summary: Read the bound branch HEAD or legacy default HEAD
       description: |
-        Reads the default branch SHA via the server-side Gitea bot token.
+        With appEnvironmentId returns the authorized exact branch, repository,
+        binding revision, commit and tree in sourcePin. Comparison is unavailable
+        for this response. Without an explicit target, a legacy request
+        reads the default branch SHA via the server-side Gitea bot token.
         Visible to the same callers as `getApp`. 404 when the app is not
         Gitea-managed (`gitAuthKind` is null) — such an app's repo belongs to
         someone else and this deployment holds no credential for it.
@@ -12603,6 +12623,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: compare
           in: query
           required: false
@@ -12612,10 +12633,16 @@ paths:
           schema: { type: string, enum: ["1"] }
       responses:
         "200":
-          description: Default branch HEAD.
+          description: Bound source or default branch HEAD.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppGitHead" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
         "503":
@@ -15167,6 +15194,24 @@ components:
     ReleaseDigest:
       type: string
       pattern: '^sha256:[0-9a-f]{64}$'
+    BuildProof:
+      description: |
+        Required for a pinned build. Hash compact UTF-8 JSON with object keys
+        sorted recursively for declarationDigest (raw declaration) and
+        migrationDigest (array of name and sql objects in ascending ASCII
+        file name order, empty array if absent). The daemon hashes its build
+        inputs without credentials or runtime configuration. The platform
+        recomputes artifactDigest from ZIP bytes or the registry manifest.
+      type: object
+      additionalProperties: false
+      required: [commitSha, treeSha, buildInputDigest, artifactDigest, declarationDigest, migrationDigest]
+      properties:
+        commitSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+        treeSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+        buildInputDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        artifactDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
     ReleaseManifest:
       description: Server-only evidence. The pinned Git tree fixes declarations, runtime requirements and migration files. Locators contain no credentials.
       type: object
@@ -15183,7 +15228,7 @@ components:
           required: [kind, locator, digest]
           properties:
             kind: { type: string, enum: [zip, container] }
-            locator: { type: string, description: Immutable OSS object key or registry repository pinned by digest }
+            locator: { type: string, description: Immutable OSS release locator including the sealed bucket or registry repository pinned by digest }
             digest: { $ref: "#/components/schemas/ReleaseDigest" }
         configKeys:
           type: array
@@ -17061,13 +17106,14 @@ components:
       type: object
       required: [sha, branch, deployedSha, undeployedCommits]
       properties:
+        sourcePin: { $ref: "#/components/schemas/SourcePin" }
         sha:
           type: string
-          description: Default-branch HEAD commit id on the app's Gitea repo.
+          description: Bound or default branch HEAD commit id.
         branch:
           type: string
           description: >-
-            The default branch's name. Returned because "3 commits behind" is
+            The bound or default branch name. Returned because "3 commits behind" is
             much easier to act on when it also says behind what.
         deployedSha:
           type: [string, "null"]
