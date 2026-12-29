@@ -105,3 +105,35 @@ end $$;
 revoke all on function amux.app_api_apig_material(uuid,bigint,uuid),amux.app_api_apig_repair(uuid)
   from public,anon,authenticated;
 grant execute on function amux.app_api_apig_material(uuid,bigint,uuid),amux.app_api_apig_repair(uuid) to service_role;
+
+-- If a process dies between writing APIG and noticing a concurrent revoke,
+-- remove the grant immediately, then verify once more after its old lease.
+alter table amux.app_api_apig_jobs add column recheck_after timestamptz;
+create index apig_interrupted on amux.app_api_apig_jobs(environment_id,recheck_after)
+  where recheck_after is not null;
+create function amux.app_api_apig_interrupted() returns trigger
+language plpgsql set search_path=pg_catalog as $$
+begin
+  new.recheck_after:=greatest(clock_timestamp(),old.lease_until)+interval '10 seconds';
+  return new;
+end $$;
+create trigger remember_interrupted_grant before update of state on amux.app_api_apig_jobs
+  for each row when (not old.withdrawal and old.state='running' and new.state='superseded')
+  execute function amux.app_api_apig_interrupted();
+
+create function amux.app_api_apig_next(p_gateway uuid,p_owner text,p_seconds integer)
+returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
+declare prior record;
+begin
+  select id,edge_id into prior from amux.app_api_apig_jobs where environment_id=p_gateway
+    and recheck_after<=clock_timestamp() order by recheck_after,id limit 1;
+  if found then
+    perform amux.app_api_lock_environment_edge(prior.edge_id);
+    update amux.app_api_apig_jobs set recheck_after=null where id=prior.id and recheck_after is not null;
+    if found then perform amux.app_api_apig_repair(prior.id); end if;
+  end if;
+  return amux.app_api_apig_claim(p_gateway,p_owner,p_seconds);
+end $$;
+revoke all on function amux.app_api_apig_interrupted(),amux.app_api_apig_next(uuid,text,integer)
+  from public,anon,authenticated,service_role;
+grant execute on function amux.app_api_apig_next(uuid,text,integer) to service_role;

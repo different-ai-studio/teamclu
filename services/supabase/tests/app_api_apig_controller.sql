@@ -50,6 +50,14 @@ select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,nu
  'revocation_confirmed','configuration readback is not a denial probe');
 select throws_ok(:'grant_sql','PT409',null,'cannot resurrect revoked edge');
 select is(amux.app_api_apig_material(:'jid',1,:'lease'),null::jsonb,'withdrawal fences secret');
+savepoint lost_process;
+reset role;
+select ok((select recheck_after is not null from amux.app_api_apig_jobs where id=:'jid'),'remember interrupted grant on disk');
+update amux.app_api_apig_jobs set recheck_after=now()-interval '1 second' where id=:'jid';
+set local role service_role;
+select ok((amux.app_api_apig_next(:'env','restart',30)->>'withdrawal')::boolean,'recheck after old worker disappears');
+select is(amux.app_api_apig_next(:'env','second',30),null::jsonb,'do not repeatedly steal withdrawal');
+rollback to lost_process;
 select ok(amux.app_api_apig_repair(:'jid'),'late grant requeues current withdrawal');
 select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
  'revoking','late write invalidates absence readback');
