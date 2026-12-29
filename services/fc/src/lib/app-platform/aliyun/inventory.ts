@@ -7,7 +7,7 @@ import {
   ListObjectVersionsCommand,
   type ListObjectVersionsCommandOutput,
 } from "@aws-sdk/client-s3";
-import { fcEndpoint, getFcClient } from "./fc.js";
+import { fcEndpoint, functionExistsInGroup, getFcClient } from "./fc.js";
 import { getAppsS3Client, type AppsOssProfile } from "./oss.js";
 import { getSlsClient } from "./sls.js";
 import { resolveAppFunctionName, appManagedOriginHost } from "../../apps-function-identity.js";
@@ -282,15 +282,20 @@ async function readCloud(s: Source, p: Placement, receipt?: Receipt) {
 
 /** False means the exact resource is already gone. Unknown ownership fails closed. */
 export async function verifyRemoval(
-  client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain">,
+  client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain" | "listFunctions">,
   r: import("../../app-environments/resources.js").ResourceTarget,
   step: string,
   target: string,
+  resourceGroupId?: string,
 ): Promise<boolean> {
   const name = r.functionName;
   verify(r.functionId && (step === "originDomain" || target === name));
-  const fn = await client.getFunction(name, new GetFunctionRequest({})).catch(error => {
+  const fn = await client.getFunction(name, new GetFunctionRequest({})).catch(async error => {
     if (error?.code === "FunctionNotFound") return null;
+    // A deleted function loses its group-scoped GetFunction grant. An
+    // existing or ambiguous match must never authorize removal by name.
+    if (step === "function" && resourceGroupId && error?.statusCode === 403 && error.code === "AccessDenied" &&
+        !(await functionExistsInGroup(resourceGroupId, name, request => client.listFunctions(request)))) return null;
     throw error;
   });
   const arn = "acs:fc:" + r.region + ":" + r.account + ":functions/" + name;
@@ -331,14 +336,14 @@ export async function verifyRemoval(
 // An exclusive FC function owns its aliases and published versions. Re-list
 // the first page after each batch, so a partially deleted batch is resumable.
 export async function deleteChildren(
-  client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain" |
+  client: Pick<ReturnType<typeof getFcClient>, "getFunction" | "getTrigger" | "getCustomDomain" | "listFunctions" |
     "listAliases" | "listFunctionVersions" | "deleteAlias" | "deleteFunctionVersion">,
   r: import("../../app-environments/resources.js").ResourceTarget,
-  step: "aliases" | "versions", signal: AbortSignal, beforeDelete?: () => void,
+  step: "aliases" | "versions", signal: AbortSignal, beforeDelete?: () => void, resourceGroupId?: string,
 ) {
   verify(r.bindings.some(b => b.purpose === "function" && b.is_exclusive && b.external_id === r.functionId));
   const name = r.functionName;
-  while (await verifyRemoval(client, r, "function", name)) {
+  while (await verifyRemoval(client, r, "function", name, resourceGroupId)) {
     signal.throwIfAborted();
     const page = step === "aliases"
       ? (await client.listAliases(name, new ListAliasesRequest({}))).body
@@ -349,7 +354,7 @@ export async function deleteChildren(
     if (!ids.length) return;
     for (const id of ids) {
       verify(id && (step === "aliases" ? /^[A-Za-z0-9_-]+$/.test(id) : /^[0-9]+$/.test(id)));
-      if (!await verifyRemoval(client, r, "function", name)) return;
+      if (!await verifyRemoval(client, r, "function", name, resourceGroupId)) return;
       signal.throwIfAborted();
       beforeDelete?.();
       if (step === "aliases") await client.deleteAlias(name, id);

@@ -1,3 +1,4 @@
+import { prepareCronEntry } from "../src/lib/app-environments/cron-entry.js";
 import { buildAppAuthInfo } from "../src/lib/apps-auth-info.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { parseAuthRules } from "../src/lib/apps-auth-paths.js";
@@ -1141,3 +1142,25 @@ for (const origin of [ORIGIN, "https://a-k7m2q9vx4n8p.apps.example.com", "https:
     });
   });
 }
+
+test("only a redeemed scheduler request may cross the secondary membership wall", async () => {
+  await withEnv({}, async () => {
+    let calls = 0;
+    const target = app({
+      multi: true, environmentId: TEAM_ID, initialEnvironmentId: APP_ID,
+      authorizeEntry: async () => false,
+      consumeCron: async () => ++calls === 1,
+    });
+    const headers = { "x-teamclu-cron-job": TEAM_ID };
+    await prepareCronEntry(TEAM_ID,APP_ID,TEAM_ID,new URL(ORIGIN+"/scheduled"),"GET",headers);
+    const dispatch = () => req("/scheduled", headers);
+    assert.equal((await applyAuthGate(dispatch(), {...target,consumeCron:undefined}, deps())).response?.status,403);
+    assert.equal((await applyAuthGate(req("/scheduled",{"x-teamclu-cron-entry":"invalid"}),target,deps())).response?.status,403);
+    assert.equal((await applyAuthGate(req("/scheduled"), target, deps())).response?.status, 302);
+    const ok = await applyAuthGate(dispatch(), target, deps());
+    assert.equal(ok.response, null);
+    assert.equal(ok.identity, null);
+    assert.equal((await applyAuthGate(dispatch(), target, deps())).response?.status, 403);
+    assert.equal(calls, 2);
+  });
+});
