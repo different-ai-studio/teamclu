@@ -3209,6 +3209,7 @@
       "updaterDeviceId": "灰度设备 ID",
       "updaterDeviceIdDesc": "用于将本机加入灰度升级白名单。",
       "updaterDeviceIdCopied": "设备 ID 已复制",
+      "copyFailed": "无法复制到剪贴板",
       "notifications": "通知",
       "notificationsDesc": "接收桌面通知",
       "mqttBroker": "MQTT Broker",

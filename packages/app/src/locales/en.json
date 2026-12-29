@@ -3209,6 +3209,7 @@
       "updaterDeviceId": "Rollout device ID",
       "updaterDeviceIdDesc": "Used to target this device in staged update rollouts.",
       "updaterDeviceIdCopied": "Device ID copied",
+      "copyFailed": "Could not copy to clipboard",
       "notifications": "Notifications",
       "notificationsDesc": "Receive desktop notifications",
       "mqttBroker": "MQTT broker",
