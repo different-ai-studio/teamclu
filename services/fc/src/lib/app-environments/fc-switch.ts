@@ -9,7 +9,7 @@ import { runtimeEntry } from "./runtime-auth.js";
 import { isDeepStrictEqual } from "node:util";
 import { createFcAdoption, type EntryPlan, type Evidence, type Step } from "./fc-adopt.js";
 import type { FcTarget, SwitchIntent } from "./fc-state.js";
-import { environmentOperations, type OperationFence } from "./operations.js";
+import { environmentOperations, type EnvironmentOperations, type OperationFence } from "./operations.js";
 import { unknownRelease } from "./deployment-release.js";
 import { finalizeRequestHash } from "./fence.js";
 import { environmentUnavailable } from "./resolve.js";
@@ -29,6 +29,7 @@ export type SwitchReceipt = SwitchIntent & {
 
 type Adapter = Omit<Parameters<typeof createFcAdoption>[0], "checkpoint">;
 type Dependencies = Adapter & {
+  aliasDispatch?(fence: OperationFence, step: "prepare" | "rejected", digest: string): Promise<void>;
   dispatched?(fence: OperationFence): Promise<void>;
   step(fence: OperationFence, step: Step | "finish", input: {entry?: Evidence; from: string | null; to?: string}): Promise<any>;
 };
@@ -36,7 +37,23 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw unknownRelease();
 }
 
-export function createFcSwitch({ versions, entry, load, step, dispatched }: Dependencies) {
+/** Use the same checkpoints for deployment and rollback. The version's
+ * publisher may differ; the Alias always belongs to the current operation. */
+export function aliasCheckpoints(ops: Pick<EnvironmentOperations, "fcReconcile">, requestHash: string) {
+  return {
+    async aliasDispatch(f: OperationFence, action: "prepare" | "rejected", digest: string) {
+      const saved = await ops.fcReconcile(f, action, requestHash, digest);
+      check(saved?.operationId === f.operationId && saved.markerDigest === digest &&
+        saved.rejected === (action === "rejected"));
+    },
+    async dispatched(f: OperationFence) {
+      const ack = await ops.fcReconcile(f, "dispatched", requestHash);
+      check(ack?.operationId === f.operationId && ack.dispatched === true);
+    },
+  };
+}
+
+export function createFcSwitch({ versions, entry, load, step, dispatched, aliasDispatch }: Dependencies) {
   async function execute(fence: OperationFence, target: FcTarget, intent: SwitchIntent | null): Promise<SwitchReceipt> {
     const plan = await load(fence, target);
     check(fence.appId === target.appId && fence.environmentId === target.environmentId &&
@@ -66,16 +83,21 @@ export function createFcSwitch({ versions, entry, load, step, dispatched }: Depe
         await checkpoint(fence, "alias", { mode, target, versionId: to, checksum, minInstances, endpoint,
           triggerId, login, routingDigest, policyDigest: before.trigger.policyDigest });
         let ambiguous = false;
+        let proof: { operationId: string; digest: string } | undefined;
         try {
-          await versions.switchStable(target, intent);
+          await versions.switchStable(target, intent, aliasDispatch && (async (action, digest) => {
+            await aliasDispatch(fence, action, digest);
+            if (action === "prepare") proof = { operationId: fence.operationId, digest };
+          }));
         } catch (error) {
           if (!(error instanceof AliasWriteOutcomeUnknownError)) throw error;
           ambiguous = true;
         }
+        check(!aliasDispatch || proof);
         await dispatched?.(fence);
-        if (ambiguous) {
+        if (ambiguous || proof) {
           // A lost write response can be reconciled by reads, never by retrying the write.
-          const current = await versions.readStable(target);
+          const current = await versions.readStable(target, proof);
           check(current?.primary === to && current.weighted.length === 0);
         }
       }

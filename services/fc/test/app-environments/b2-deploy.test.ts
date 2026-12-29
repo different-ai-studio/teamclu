@@ -186,7 +186,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       }
       return { data: { state: step === "latest" ? "write" : step === "reserve" ? "reserved" : step, versionId: body.versionId } };
     }
-    if (c1 && name === "fc_reconcile") {
+    if (c1 && name === "fc_alias_dispatch") {
       calls.push("recover");
       assert.equal(args.p_hash, c1Hash);
       assert.deepEqual(args.p_fence, op);

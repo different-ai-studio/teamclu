@@ -1,7 +1,7 @@
 import { createFcReconciler } from "../../app-environments/fc-reconcile.js";
 import { candidateDeployment, verifyRecoveredCandidate } from "../../app-environments/fc-candidate.js";
 import { resolveAppPlatform } from "../index.js";
-import { createFcSwitch, fcEnabled } from "../../app-environments/fc-switch.js";
+import { aliasCheckpoints, createFcSwitch, fcEnabled } from "../../app-environments/fc-switch.js";
 import { fcGatewayPolicy } from "../../apps-vanity.js";
 import { readAppsOriginAuthConfig, usesPrivateFcOrigin } from "../../apps-origin-auth.js";
 import { b1Enabled } from "../../app-api/b1-gate.js";
@@ -2500,10 +2500,7 @@ export function makeAppsRepo(host: any) {
               const service = createFcSwitch({
                 entry,
                 versions: compute.fcVersions(),
-                dispatched: async f => {
-                  const ack = await ops.fcReconcile(f, "dispatched", requestHash);
-                  if (ack?.operationId !== f.operationId || ack.dispatched !== true) throw unknownRelease();
-                },
+                ...aliasCheckpoints(ops, requestHash),
                 load: async f => {
                   await checkFence();
                   if (!fcEnabled(f, "deploy")) environmentUnavailable();

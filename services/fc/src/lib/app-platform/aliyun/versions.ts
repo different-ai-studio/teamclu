@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { RuntimeOptions } from "@alicloud/tea-util";
 import FcClient, * as fc from "@alicloud/fc20230330";
 import type { FcTarget, SwitchIntent, VersionRef } from "../../app-environments/fc-state.js";
@@ -8,14 +9,18 @@ import { ambiguousWriteFailure, FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIM
 const WRITE = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
 const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
 
+type AliasProof = { operationId: string; digest: string };
+type DispatchProof = (step: "prepare" | "rejected", digest: string) => Promise<void>;
+const markerHash = (value: string) => createHash("sha256").update(value).digest("hex");
+
 export interface FcVersions {
   /** Server-only readback for evidence. Never serialize the variable map. */
-  verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string): Promise<void>;
+  verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string, markerDigest?: string | null): Promise<void>;
   readServing?(ref: VersionRef): Promise<fc.Function>;
   readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
   publish(target: FcTarget, operationId: string, expectedChecksum: string): Promise<VersionRef>;
-  readStable(target: FcTarget): Promise<{ primary: string; weighted: string[] } | null>;
-  switchStable(target: FcTarget, intent: SwitchIntent): Promise<void>;
+  readStable(target: FcTarget, proof?: AliasProof): Promise<{ primary: string; weighted: string[] } | null>;
+  switchStable(target: FcTarget, intent: SwitchIntent, proof?: DispatchProof): Promise<void>;
   references(target: FcTarget): Promise<Set<string>>;
   remove(ref: VersionRef): Promise<void>;
 }
@@ -51,11 +56,12 @@ async function write<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch { throw Error("fc_version_write_unknown"); }
 }
 
-async function writeAlias(dispatch: () => Promise<unknown>) {
+async function writeAlias(dispatch: () => Promise<unknown>, rejected?: () => Promise<void>) {
   try { await dispatch(); }
   catch (error: any) {
     if (ambiguousWriteFailure(error) || [408, 502, 503, 504].includes(Number(error?.statusCode)))
       throw new AliasWriteOutcomeUnknownError();
+    if (Number(error?.statusCode) >= 400 && Number(error.statusCode) < 500) await rejected?.();
     throw Error("fc_version_unverified");
   }
 }
@@ -105,13 +111,17 @@ export function makeFcVersions(
     return rows;
   }
 
-  async function aliases(t: FcTarget, marker?: string) {
+  async function aliases(t: FcTarget, marker?: string, digest?: string | null) {
     const rows = await pages(token => client.listAliasesWithOptions(t.functionName,
       new fc.ListAliasesRequest({ nextToken: token }), {}, READ), b => b.aliases);
     const result = new Map<string, { primary: string; weighted: string[] }>();
     for (const row of rows) {
       check(typeof row.aliasName === "string" && row.aliasName && !result.has(row.aliasName));
-      if (marker && row.aliasName === "stable") check(row.description === marker);
+      if (marker && row.aliasName === "stable") {
+        if (digest == null) check(row.description === marker);
+        else check(row.description?.startsWith(marker + ":") &&
+          /^[a-f0-9]{32}$/.test(row.description.slice(marker.length + 1)) && markerHash(row.description) === digest);
+      }
       const weights = row.additionalVersionWeight ?? {};
       check(typeof weights === "object" && !Array.isArray(weights));
       result.set(row.aliasName, { primary: numeric(row.versionId), weighted: Object.keys(weights).map(numeric) });
@@ -119,9 +129,9 @@ export function makeFcVersions(
     return result;
   }
 
-  async function stable(t: FcTarget) {
+  async function stable(t: FcTarget, proof?: AliasProof) {
     await identity(t);
-    const alias = (await aliases(t)).get("stable") ?? null;
+    const alias = (await aliases(t, proof && description(proof.operationId), proof?.digest)).get("stable") ?? null;
     await identity(t);
     return alias;
   }
@@ -162,12 +172,12 @@ export function makeFcVersions(
   }
 
   return {
-    verifySwitchOwner: ({ target, versionId }, operationId, versionOperationId) => read(async () => {
+    verifySwitchOwner: ({ target, versionId }, operationId, versionOperationId, markerDigest) => read(async () => {
       await identity(target);
       const publisher = description(versionOperationId);
       const owned = (await versions(target)).filter(row => row.description === publisher);
       check(owned.length === 1 && owned[0].versionId === numeric(versionId));
-      const alias = (await aliases(target, description(operationId))).get("stable");
+      const alias = (await aliases(target, description(operationId), markerDigest)).get("stable");
       check(alias?.primary === versionId && !alias.weighted.length);
       await identity(target);
     }),
@@ -206,8 +216,8 @@ export function makeFcVersions(
         return { target, versionId: numeric(result.body?.versionId) };
       });
     },
-    readStable: target => read(() => stable(target)),
-    async switchStable(target, intent) {
+    readStable: (target, proof) => read(() => stable(target, proof)),
+    async switchStable(target, intent, proof) {
       const to = numeric(intent.to);
       const marker = description(intent.operationId);
       await read(async () => {
@@ -222,8 +232,14 @@ export function makeFcVersions(
         const request = new fc.CreateAliasRequest({ body });
         await writeAlias(() => client.createAliasWithOptions(target.functionName, request, {}, WRITE));
       } else {
+        // Only the provider request carries the nonce. Seeing the numeric
+        // target, operation ID or DB reservation alone cannot prove delivery.
+        if (proof) fields.description += ":" + randomBytes(16).toString("hex");
         const request = new fc.UpdateAliasRequest({ body: new fc.UpdateAliasInput(fields) });
-        await writeAlias(() => client.updateAliasWithOptions(target.functionName, "stable", request, {}, WRITE));
+        const digest = markerHash(fields.description);
+        await proof?.("prepare", digest);
+        await writeAlias(() => client.updateAliasWithOptions(target.functionName, "stable", request, {}, WRITE),
+          proof && (() => proof("rejected", digest)));
       }
     },
     references: target => read(() => references(target)),

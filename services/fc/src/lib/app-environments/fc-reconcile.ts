@@ -11,6 +11,8 @@ type Intent = {
   from: string | null;
   to: string;
   dispatched: boolean;
+  markerDigest?: string | null;
+  rejected?: boolean;
   versionOperationId: string;
   targetDeploymentId: string;
   entry: Evidence;
@@ -40,7 +42,11 @@ export function createFcReconciler({ ops, requestHash, entry, versions, authoriz
         if (s.phase === "failed") return "failed";
         // New triggers and adoption require M2's post-attach readback. An
         // incomplete Publish or CreateFunction has no authority to switch.
-        if (s.phase !== "verified" && !(s.phase === "alias" && s.from && s.dispatched === true)) return "unknown";
+        // A matching private alias marker can replace a lost SDK ACK. Its
+        // digest alone is not proof: verifySwitchOwner must match it on FC.
+        if (s.rejected || (s.markerDigest != null && !/^[a-f0-9]{64}$/.test(s.markerDigest))) return "unknown";
+        if (s.phase !== "verified" && !(s.phase === "alias" && s.from &&
+            (s.dispatched === true || s.markerDigest))) return "unknown";
         const { target, versionId, triggerId, endpoint, policyDigest, minInstances } = s.entry;
         if (!versions.verifySwitchOwner || !target.functionId || target.appId !== fence.appId ||
             target.environmentId !== fence.environmentId || !versionId || !/^[1-9]\d*$/.test(versionId) ||
@@ -52,7 +58,7 @@ export function createFcReconciler({ ops, requestHash, entry, versions, authoriz
         const { trigger, stable } = await entry.inspect(target);
         if (trigger?.qualifier !== "stable" || trigger.triggerId !== triggerId || trigger.endpoint !== endpoint ||
             trigger.policyDigest !== policyDigest || (stable ?? 0) !== minInstances) return "unknown";
-        await versions.verifySwitchOwner({ target, versionId }, fence.operationId, s.versionOperationId);
+        await versions.verifySwitchOwner({ target, versionId }, fence.operationId, s.versionOperationId, s.markerDigest);
         if (!await authorize(fence)) return "unknown";
         const data = { requestHash, from: s.from, entry: s.entry };
         if (s.phase === "alias") await ops.fcSwitch(fence, "verified", data);

@@ -13,12 +13,16 @@ const plan = { target, mode: "stable" as const, versionId: "2", minInstances: 0 
       TEAMCLU_APP_ID: "app", TEAMCLU_APP_ENVIRONMENT_ID: "env", TEAMCLU_DEPLOY_MARKER: "secret",
     } } };
 function setup(provider?: ReturnType<typeof makeFcVersions>) {
-  const state = { dispatched: 0, writes: 0, commits: 0, reserved: false, old: false, gray: false, dbDown: false };
+  const state = { proofs: [] as string[], dispatched: 0, writes: 0, commits: 0, reserved: false, old: false, gray: false, dbDown: false };
   const service = () => createFcSwitch({
+    aliasDispatch: async (_, step) => { state.proofs.push(step); },
     dispatched: async () => { state.dispatched++; },
     versions: provider ?? {
       readStable: async () => ({ primary: state.old || !state.writes ? "1" : "2", weighted: state.gray && state.writes ? ["3"] : [] }),
-      switchStable: async () => { state.writes++; },
+      switchStable: async (_target, _intent, checkpoint) => {
+        await checkpoint?.("prepare", "a".repeat(64));
+        state.writes++;
+      },
       publish: async () => { throw Error("must not publish"); },
     },
     entry: {
@@ -53,19 +57,23 @@ for (const bad of ["old","gray"] as const) test("no live commit after " + bad + 
 test("lost commit and restart cannot repeat alias mutation", async () => {
   const { state, run } = setup();
   state.dbDown = true;
-  await assert.rejects(run());
+  await assert.rejects(run(), /db/);
   await assert.rejects(run());
   assert.equal(state.writes, 1);
   assert.equal(state.commits, 0);
 });
-function providerRace(driftBeforeDispatch: boolean, failure = Error("timeout")) {
-  let reads = 0, writes = 0;
+function providerRace(driftBeforeDispatch: boolean, failure = Error("timeout"), discardMarker = false) {
+  let reads = 0, writes = 0, marker = "";
   const provider = makeFcVersions({
     getFunctionWithOptions: async () => ({ body: { functionId: "id", functionName: "fn" } }),
     listFunctionVersionsWithOptions: async () => ({ body: { versions: [{ versionId: "2" }] } }),
-    listAliasesWithOptions: async () => ({ body: { aliases: [{ aliasName: "stable",
+    listAliasesWithOptions: async () => ({ body: { aliases: [{ aliasName: "stable", description: marker,
       versionId: (++reads > 1 && driftBeforeDispatch) || writes ? "2" : "1" }] } }),
-    updateAliasWithOptions: async () => { writes++; throw failure; },
+    updateAliasWithOptions: async (_n: string, _a: string, req: any) => {
+      writes++;
+      marker = discardMarker ? "teamclu:op" : req.body.description;
+      throw failure;
+    },
   } as any, target);
   return { ...setup(provider), writes: () => writes };
 }
@@ -74,6 +82,7 @@ test("pre-dispatch alias drift to the target cannot commit even on replay", asyn
   await assert.rejects(run(), /fc_version_unverified/);
   await assert.rejects(run());
   assert.equal(writes(), 0);
+  assert.deepEqual(state.proofs, []);
   assert.equal(state.dispatched, 0);
   assert.equal(state.commits, 0);
 });
@@ -82,6 +91,13 @@ test("an explicit SDK rejection must not be reconciled as a lost response", asyn
   await assert.rejects(run());
   assert.equal(state.commits, 0);
   assert.equal(state.dispatched, 0);
+  assert.deepEqual(state.proofs, ["prepare", "rejected"]);
+});
+test("an ambiguous alias write cannot commit a concurrent unmarked update", async () => {
+  const { state, run, writes } = providerRace(false, Error("timeout"), true);
+  await assert.rejects(run());
+  assert.equal(state.commits, 0);
+  assert.equal(writes(), 1);
 });
 test("lost write response with independent exact stable, no traffic or SLS", async () => {
   const { state, run, writes } = providerRace(false);
