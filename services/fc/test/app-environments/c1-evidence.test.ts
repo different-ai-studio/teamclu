@@ -90,14 +90,17 @@ test("equal plaintext after rotation, revocation, mismatched FC identity, missin
   await assert.rejects(f.capture(), /fc_evidence_unavailable/);
 });
 
-test("read the actual schema after a partial migration, independent of row order, without creating missing tables", async t => {
-  const pg = new PGlite();
-  t.after(() => pg.close());
-  const session: MigrationSession = { transaction: fn => pg.transaction(tx => fn({
+function ledgerSession(pg: PGlite): MigrationSession {
+  return { transaction: fn => pg.transaction(tx => fn({
     query: async (sql, params) => (await tx.query(sql, params)).rows as never,
     script: async sql => { await tx.exec(sql); },
   })) };
-  const read = () => readMigrationLedger(session, "app_test");
+}
+
+test("read the actual schema after a partial migration, independent of row order, without creating missing tables", async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  const read = () => readMigrationLedger(ledgerSession(pg), "app_test");
   await pg.exec("create schema app_test; create table public._teamclu_migrations(name text, checksum text)");
   assert.equal((await read()).ledgerState, "unreadable");
   await pg.exec("create table app_test._teamclu_migrations(name text, checksum text)");
@@ -198,4 +201,32 @@ test("the credential encryption key cannot double as evidence key and key rotati
   assert.ok(compareEvidence(saved, await f.capture()).includes("key_changed"));
   f.profile.APPS_FC_EVIDENCE_KEY = f.profile.APP_SECRETS_ENCRYPTION_KEY;
   await assert.rejects(f.capture(), /^Error: fc_evidence_unavailable$/);
+});
+
+test("FORCE RLS hiding a committed migration from the app owner makes the ledger unreadable", async t => {
+  const pg = new PGlite();
+  t.after(() => pg.close());
+  await pg.exec(`
+    create role app_owner nosuperuser nobypassrls;
+    create schema app_test authorization app_owner;
+    set role app_owner;
+    create table app_test._teamclu_migrations(name text primary key, checksum text not null);
+    insert into app_test._teamclu_migrations values ('01_a.sql',repeat('a',64));
+  `);
+  const read = () => readMigrationLedger(ledgerSession(pg), "app_test");
+  const before = await read();
+  assert.equal(before.ledgerState, "present");
+  await pg.exec(`
+    insert into app_test._teamclu_migrations values ('02_b.sql',repeat('b',64));
+    alter table app_test._teamclu_migrations enable row level security;
+    alter table app_test._teamclu_migrations force row level security;
+    create policy hide_new on app_test._teamclu_migrations for select using (name='01_a.sql');
+  `);
+  const visible = () => pg.query("select name from app_test._teamclu_migrations order by name").then(r => r.rows);
+  assert.deepEqual(await visible(), [{ name: "01_a.sql" }]);
+  const after = await read();
+  assert.deepEqual(after, { ledgerState: "unreadable", ledgerDigest: null });
+  assert.deepEqual(await visible(), [{ name: "01_a.sql" }]);
+  await pg.exec("reset role");
+  assert.deepEqual(await visible(), [{ name: "01_a.sql" }, { name: "02_b.sql" }]);
 });

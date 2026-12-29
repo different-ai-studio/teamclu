@@ -545,6 +545,9 @@ export async function readMigrationLedger(session: MigrationSession, schema: str
     if (schema.length > 63) return unreadable();
     return await session.transaction<LedgerEvidence>(async tx => {
       await tx.query("set transaction read only");
+      // Abort if RLS would filter rows, even for an owner under FORCE RLS.
+      // This setting does not grant the app role permission to bypass RLS.
+      await tx.query("set local row_security = off");
       await tx.query("set local search_path = pg_catalog");
       await tx.query("set local statement_timeout = '10s'");
       await tx.query("select pg_advisory_xact_lock($1, hashtext($2))", [APP_MIGRATION_ADVISORY_NAMESPACE, schema]);
