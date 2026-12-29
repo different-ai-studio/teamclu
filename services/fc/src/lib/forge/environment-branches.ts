@@ -44,8 +44,9 @@ export function environmentBranches(
         || typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) environmentUnavailable();
     return {name:ref.name, sha};
   }
-  async function get(path: string) {
+  async function get(path: string, allowMissing = false) {
     const result = await send(path);
+    if (allowMissing && result.status === 404) return null;
     if ([401,403].includes(result.status)) throw new ApiError(403,"forbidden","Repository read denied");
     if (!result.ok) environmentUnavailable();
     return result;
@@ -77,9 +78,8 @@ export function environmentBranches(
     },
     async head(branch) {
       if (!validEnvironmentBranch(branch)) environmentUnavailable();
-      const result = await send("/branches/" + encodeURIComponent(branch));
-      if (result.status === 404) return null;
-      if (!result.ok) environmentUnavailable();
+      const result = await get("/branches/" + encodeURIComponent(branch), true);
+      if (!result) return null;
       const ref = parseRef(await result.json());
       if (ref.name !== branch) environmentUnavailable();
       return ref.sha;

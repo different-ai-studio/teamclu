@@ -86,7 +86,9 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
         // Only a definitive rejection of our own POST can release sending.
         const rejected = error instanceof ApiError && error.statusCode < 500;
         if (registering && (state === "pending" || (posting && rejected))) {
-          await rpc("cancel", { ...ticket, state, retryable: !rejected });
+          // A denied pre-read can be retried after credentials are restored.
+          const deniedRead = state === "pending" && error instanceof ApiError && error.statusCode === 403;
+          await rpc("cancel", { ...ticket, state, retryable: !rejected || deniedRead });
         }
         if (rejected) throw error;
         environmentUnavailable();

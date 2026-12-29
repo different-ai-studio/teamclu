@@ -88,6 +88,21 @@ for (const hosted of [true,false]) {
     assert.equal(reads,0);
   });
 
+  test(provider+" readable repository with denied branch maps to forbidden, missing branch stays null", async () => {
+    let status = 403;
+    const git = environmentBranches(app,"fixture",config,async url => {
+      if (url === root) return Response.json({full_name:fullName,id:31});
+      assert.equal(url, root+"/branches/team%2Fmain");
+      return new Response(null,{status});
+    });
+    assert.equal(await git.repositoryId(),hosted ? "gitea:forge.test:31":"github:31");
+    for (status of [403,401]) await assert.rejects(git.head(branch),{statusCode:403,code:"forbidden"});
+    status = 404;
+    assert.equal(await git.head(branch),null);
+    status = 500;
+    await assert.rejects(git.head(branch),{statusCode:503});
+  });
+
   test(provider+" paginates without following untrusted provider URLs and refuses missing credentials",async () => {
     let called = "";
     const git = environmentBranches(app,"fixture",config,async url => {
