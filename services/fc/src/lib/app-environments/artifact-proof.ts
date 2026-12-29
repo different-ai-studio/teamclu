@@ -60,6 +60,13 @@ type Context = {
   assertFence: (fence: OperationFence) => Promise<unknown>;
   oss?: AppsOssProfile;
   registry?: AppsRegistryConfig;
+  /** Trusted issuer enforcing a single repository:tag, never a repository-wide push login. */
+  mintImageUpload?: (reference: string) => Promise<{
+    reference: string;
+    username: string;
+    password: string;
+    expiresAt: number;
+  }>;
   client?: S3Client;
 };
 
@@ -140,11 +147,28 @@ export function environmentArtifacts(context: Context) {
       await check(fence);
       if (!zip) {
         const tag = environmentImageTag(environmentId, attemptId);
-        return {
-          attemptId,
-          sourcePin,
-          image: { reference: appImageReference(registry, appId, tag), registry: registry.host, ...registry.push },
-        };
+        const reference = appImageReference(registry, appId, tag);
+        const image = await provider(async () => {
+          if (!context.mintImageUpload) throw Error();
+          const grant = await context.mintImageUpload(reference);
+          const ttl = grant.expiresAt - Date.now();
+          if (
+            grant.reference !== reference ||
+            !Number.isSafeInteger(grant.expiresAt) ||
+            ttl <= 0 ||
+            ttl > 900_000 ||
+            typeof grant.username !== "string" ||
+            !grant.username ||
+            typeof grant.password !== "string" ||
+            !grant.password ||
+            grant.password === registry.push.password ||
+            grant.password === registry.pull?.password
+          )
+            throw Error();
+          return { reference, registry: registry.host, username: grant.username, password: grant.password };
+        });
+        await check(fence);
+        return { attemptId, sourcePin, image };
       }
       const presignedPut = await provider(async () => {
         await assertReleaseBuckets(storage(), oss, r.account);

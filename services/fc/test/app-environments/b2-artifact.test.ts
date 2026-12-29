@@ -93,10 +93,23 @@ test("git-head never falls back to default after multi-environment activation", 
   await assert.rejects(repo.getAppGitHead(appId), { code: "app_environment_required" });
 });
 
+const policy = JSON.stringify({
+  Version: "1",
+  Statement: [
+    {
+      Effect: "Deny",
+      Principal: ["*"],
+      Action: ["oss:PutObject", "oss:DeleteObject"],
+      Resource: ["acs:oss:*:*:releases/*"],
+      Condition: { StringNotEquals: { "acs:PrincipalARN": "fixture-publisher" } },
+    },
+  ],
+});
+
 async function fixture() {
   const { environmentArtifacts } = await import("../../src/lib/app-environments/artifact-proof.js");
   const oss = {
-    env: { APPS_RELEASE_OSS_BUCKET: "releases" },
+    env: { APPS_RELEASE_OSS_BUCKET: "releases", APPS_RELEASE_OSS_POLICY_SHA256: digest(policy) },
     bucket: "artifacts",
     accessKeyId: "fixture",
     accessKeySecret: "fixture",
@@ -117,6 +130,8 @@ async function fixture() {
     afterRead: () => {},
     corrupt: false,
     releaseStatus: undefined,
+    policy,
+    acl: "private",
     releaseOwner: "1234567890123456",
     httpStatus: 200,
   };
@@ -125,7 +140,17 @@ async function fixture() {
     assert.ok(Bucket === "releases" || Bucket === oss.bucket);
     switch (cmd.constructor.name) {
       case "GetBucketAclCommand":
-        return { Owner: { ID: state.releaseOwner } };
+        return {
+          Owner: { ID: state.releaseOwner },
+          Grants:
+            state.acl === "private"
+              ? [{ Grantee: { ID: state.releaseOwner, Type: "CanonicalUser" }, Permission: "FULL_CONTROL" }]
+              : state.acl
+                ? [{ Grantee: { Type: "Group", URI: "AllUsers" }, Permission: "WRITE" }]
+                : undefined,
+        };
+      case "GetBucketPolicyCommand":
+        return { Policy: state.policy };
       case "GetBucketLocationCommand":
         return { LocationConstraint: "oss-cn-hangzhou" };
       case "GetBucketVersioningCommand":
@@ -279,7 +304,7 @@ test("registry resolves attempt tag and reads the digest manifest, rejects tag m
     if (moved) tagDigest = digest("moved");
     return new Response(bytes, { headers: { "Docker-Content-Digest": d } });
   });
-  assert.equal((await prepareArtifact(fence)).image.reference, ref + ":" + tag);
+  await assert.rejects(prepareArtifact(fence), { code: "artifact_unverified" });
   assert.deepEqual(await verifyArtifact(fence, input), { kind: "container", locator: input.image, digest: d });
   await assert.rejects(verifyArtifact(fence, { ...input, image: ref + ":latest" }));
   await assert.rejects(verifyArtifact(fence, { ...input, image: "other.test/apps/x@" + d }));
@@ -309,8 +334,9 @@ test("require dedicated unversioned release bucket in the same account before si
 });
 
 test("OSS SDK carries pinned version query and native forbid-overwrite through signing", async () => {
-  const { options } = await fixture();
+  const { options, environmentArtifacts } = await fixture();
   const client = getAppsS3Client(options.oss);
+  let grant = "private";
   let uploaded = "",
     forbidden = false,
     versionedReads = 0;
@@ -324,7 +350,12 @@ test("OSS SDK carries pinned version query and native forbid-overwrite through s
       },
     });
     if ("acl" in req.query)
-      return reply("<AccessControlPolicy><Owner><ID>1234567890123456</ID></Owner></AccessControlPolicy>");
+      return reply(
+        "<AccessControlPolicy><Owner><ID>1234567890123456</ID></Owner><AccessControlList><Grant>" +
+          grant +
+          "</Grant></AccessControlList></AccessControlPolicy>",
+      );
+    if ("policy" in req.query) return reply(policy);
     if ("location" in req.query)
       return reply(
         '<LocationConstraint xmlns="http://oss.aliyuncs.com/doc/2006-03-01/">oss-cn-hangzhou</LocationConstraint>',
@@ -369,4 +400,79 @@ test("OSS SDK carries pinned version query and native forbid-overwrite through s
   assert.equal(versionedReads, 2);
   assert.equal(forbidden, true);
   assert.equal(uploaded, "bytes");
+  grant = "public-read-write";
+  const scoped = environmentArtifacts({ ...options, client });
+  for (const action of [() => scoped.prepareArtifact(fence), () => scoped.verifyArtifact(fence, receipt)]) {
+    await assert.rejects(action, (e) => {
+      assert.equal(e.code, "artifact_unverified");
+      assert.doesNotMatch(JSON.stringify(e), /public-read-write|1234567890123456|PrincipalARN|fixture-publisher/);
+      return true;
+    });
+  }
+  assert.equal(versionedReads, 2);
+});
+
+test("correct bucket owner alone cannot prove private access or exclusive writing", async () => {
+  for (const change of [
+    (s) => (s.acl = "public-read-write"),
+    (s) => (s.acl = undefined),
+    (s) => (s.policy = undefined),
+    (s) => (s.policy = "{}"),
+    (s, o) => delete o.env.APPS_RELEASE_OSS_POLICY_SHA256,
+    (s, o) => {
+      s.policy = policy.replace("Deny", "Allow");
+      o.env.APPS_RELEASE_OSS_POLICY_SHA256 = digest(s.policy);
+    },
+  ]) {
+    const { state, options, prepareArtifact, verifyArtifact } = await fixture();
+    change(state, options.oss);
+    await assert.rejects(prepareArtifact(fence));
+    await assert.rejects(verifyArtifact(fence, receipt));
+    assert.equal(state.writes, 0);
+  }
+});
+
+test("same app environments cannot exchange short-lived tag grants or obtain the deployment login", async () => {
+  const { options, environmentArtifacts } = await fixture();
+  const registry = { host: "registry.test", namespace: "apps", push: { username: "static", password: "secret" } };
+  const grants = new Map<string, string>();
+  async function mintImageUpload(reference: string) {
+    const password = "token-" + grants.size;
+    grants.set(password, reference);
+    return { reference, password, username: "temporary", expiresAt: Date.now() + 60_000 };
+  }
+  async function start(id: string, attempt: string, issuer: unknown) {
+    const pin = { ...sourcePin, appEnvironmentId: id };
+    const ctx = {
+      ...options,
+      registry,
+      sourcePin: pin,
+      resolveBuildSource: async () => pin,
+      assertFence: async () => {},
+      resources: { ...options.resources, environmentId: id, deploymentAttemptId: attempt, artifactKey: null },
+      mintImageUpload: issuer,
+    };
+    return (await environmentArtifacts(ctx).prepareArtifact({ ...fence, environmentId: id, attemptId: attempt }))
+      .image;
+  }
+  const first = await start(environmentId, attemptId, mintImageUpload);
+  const second = await start(appId, environmentId, mintImageUpload);
+  assert.equal(grants.get(first.password), first.reference);
+  assert.equal(grants.get(second.password), second.reference);
+  assert.notEqual(grants.get(first.password), second.reference);
+  assert.notEqual(grants.get(second.password), first.reference);
+  for (const issuer of [
+    undefined,
+    async () => ({ ...first, expiresAt: Date.now() + 60000 }),
+    async (reference) => ({ ...registry.push, reference, expiresAt: Date.now() + 60000 }),
+    async (reference) => ({ ...second, reference, expiresAt: Date.now() - 1 }),
+  ])
+    await assert.rejects(start(appId, environmentId, issuer));
+});
+
+test("revoked privacy after reading the staging version blocks the write", async () => {
+  const { state, verifyArtifact } = await fixture();
+  state.afterRead = () => (state.acl = "public-read-write");
+  await assert.rejects(verifyArtifact(fence, receipt), { code: "artifact_unverified" });
+  assert.equal(state.writes, 0);
 });

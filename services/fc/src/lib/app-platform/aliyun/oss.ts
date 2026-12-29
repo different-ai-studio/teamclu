@@ -1,7 +1,7 @@
 import Credential, { OIDCRoleArnCredentialsProvider } from "@alicloud/credentials";
 import { createHash } from "node:crypto";
-import type { Readable } from "node:stream";
-import { HeadObjectCommand, GetBucketVersioningCommand, GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { Readable } from "node:stream";
+import { GetBucketAclCommand, GetBucketPolicyCommand, HeadObjectCommand, GetBucketVersioningCommand, GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   ACCESS_KEY_ID,
   ACCESS_KEY_SECRET,
@@ -283,6 +283,49 @@ async function assertUnversioned(client: S3Client, Bucket: string) {
   if (result.$metadata?.httpStatusCode !== 200 || result.Status !== undefined) throw Error();
 }
 
+// SDK v3 decodes both native OSS "private" and "public-read-write" into
+// Grants:[{}]. Capture the native response before deserialization. Only
+// accept one unambiguous grant. Never include policy or ACL data in errors.
+async function assertPrivateAcl(client: S3Client, Bucket: string, account: string) {
+  const command = new GetBucketAclCommand({ Bucket });
+  let nativePrivate = false;
+  command.middlewareStack.addRelativeTo(next => async args => {
+    const result = await next(args);
+    const response = result.response as { body: Readable };
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > 65536) throw Error();
+      chunks.push(chunk);
+    }
+    const xml = Buffer.concat(chunks).toString("utf8");
+    nativePrivate = !xml.includes("<!") && /<AccessControlList>\s*<Grant>private<\/Grant>\s*<\/AccessControlList>/.test(xml);
+    response.body = Readable.from(chunks);
+    return result;
+  }, { relation: "after", toMiddleware: "deserializerMiddleware", name: "ossReleaseAcl" });
+  const { Owner, Grants } = await client.send(command);
+  if (!account || Owner?.ID !== account || Grants?.length !== 1) throw Error();
+  const [grant] = Grants;
+  if (nativePrivate && Object.keys(grant).length === 0) return;
+  if (grant.Permission !== "FULL_CONTROL" || grant.Grantee?.ID !== account
+      || grant.Grantee.Type !== "CanonicalUser" || grant.Grantee.URI || grant.Grantee.EmailAddress) throw Error();
+}
+
+// The profile pins a separately reviewed, deny-only policy excluding every
+// writer other than the publisher. Hash the exact UTF-8 GetBucketPolicy
+// response, without parsing/re-serializing or trimming whitespace.
+async function assertReleaseAccess(client: S3Client, profile: AppsOssProfile, account: string, Bucket: string) {
+  const pin = profile.env?.APPS_RELEASE_OSS_POLICY_SHA256;
+  if (!pin || !/^sha256:[a-f0-9]{64}$/.test(pin)) throw Error();
+  await assertPrivateAcl(client, Bucket, account);
+  const { Policy } = await client.send(new GetBucketPolicyCommand({ Bucket }));
+  if (!Policy || "sha256:" + createHash("sha256").update(Policy).digest("hex") !== pin) throw Error();
+  const rules = JSON.parse(Policy).Statement;
+  if (!Array.isArray(rules) || !rules.length || rules.some(rule => rule?.Effect !== "Deny")) throw Error();
+  await assertUnversioned(client, Bucket);
+}
+
 export async function assertReleaseBuckets(client: S3Client, profile: AppsOssProfile, account: string) {
   const bucket = profile.env?.APPS_RELEASE_OSS_BUCKET?.trim();
   if (!bucket || profile.bucket === bucket || profile.forcePathStyle) throw Error();
@@ -293,7 +336,7 @@ export async function assertReleaseBuckets(client: S3Client, profile: AppsOssPro
   ]);
   const stage = await client.send(new GetBucketVersioningCommand({ Bucket: profile.bucket }));
   if (stage.Status !== "Enabled") throw Error();
-  await assertUnversioned(client, bucket);
+  await assertReleaseAccess(client, profile, account, bucket);
   return bucket;
 }
 
@@ -354,7 +397,7 @@ export async function sealOssArchive(client: S3Client, profile: AppsOssProfile, 
   if (!await releaseExists(client, release, key)) {
     await beforeWrite();
     if ((await singleVersion(client, bucket, stage))?.id !== version.id) throw Error();
-    await assertUnversioned(client, release);
+    await assertReleaseAccess(client, profile, account, release);
     const Body = await getVersion(client, bucket, stage, version.id, version.size);
     try {
       await client.send(conditionalPut(release, key, Body, version.size));
@@ -364,6 +407,6 @@ export async function sealOssArchive(client: S3Client, profile: AppsOssProfile, 
   }
   if (await hashVersion(client, release, key, { id: undefined, size: version.size }) !== digest
     || (await singleVersion(client, bucket, stage))?.id !== version.id) throw Error();
-  await assertUnversioned(client, release);
+  await assertReleaseAccess(client, profile, account, release);
   return { kind: "zip" as const, locator: `oss://${release}/${key}`, digest };
 }

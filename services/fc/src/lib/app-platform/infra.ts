@@ -52,6 +52,7 @@ export const INFRA_PROFILE_KEYS = [
   // object storage
   "APPS_OSS_BUCKET",
   "APPS_RELEASE_OSS_BUCKET",
+  "APPS_RELEASE_OSS_POLICY_SHA256",
   "APPS_OSS_ENDPOINT",
   "APPS_STS_ROLE_ARN",
   // compute
