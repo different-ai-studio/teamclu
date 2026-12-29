@@ -247,6 +247,15 @@ pub struct LocalSyncState {
     /// still loads, and an older daemon still reads a newer one.
     #[serde(default)]
     pub quota_block: Option<QuotaBlock>,
+    /// Whether the documents starter template has already been laid down (or
+    /// deliberately skipped) for this team.
+    ///
+    /// Set on the first full-manifest tick, so a template file the team later
+    /// deletes is never put back. `serde(default)` so an older state file still
+    /// loads and an older daemon still reads a newer one, without bumping the
+    /// schema version — the same treatment `quarantined` and `known` got.
+    #[serde(default)]
+    pub documents_template_seeded: bool,
 }
 
 /// How long to wait before asking the server about uploads again.
@@ -398,6 +407,7 @@ impl LocalSyncState {
             push_failures: HashMap::new(),
             write_denied_prefixes: Vec::new(),
             quota_block: None,
+            documents_template_seeded: false,
         };
         let body = match std::fs::read_to_string(&path) {
             Ok(body) => body,
@@ -458,6 +468,7 @@ impl LocalSyncState {
             push_failures: HashMap::new(),
             write_denied_prefixes: Vec::new(),
             quota_block: None,
+            documents_template_seeded: false,
         }
     }
 

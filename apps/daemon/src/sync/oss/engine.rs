@@ -14,6 +14,7 @@ use futures::StreamExt;
 use super::{
     conflict::write_conflict_sidecar,
     crypto::sha256_hex,
+    documents_template::seed_documents_template,
     error::SyncError,
     fc_client::{
         BatchItemOutcome, CompleteResult, DeleteBatchItem, FcClient, ManifestItem, PrepareBatchItem,
@@ -407,6 +408,33 @@ pub async fn tick_with_progress(
             cursor = state.last_server_seq,
             "some files could not be applied; the cursor moved on and they are retried every tick"
         );
+    }
+
+    // ── DOCUMENTS TEMPLATE ───────────────────────────────────────────────────
+    // A brand-new team starts with the standard documents library instead of
+    // an empty root (issue #2796). Runs after the pull and before the scan so
+    // the freshly written files go out in this very tick's push.
+    if should_seed_documents_template(&state, since_seq, &all_items, Path::new(content_root)) {
+        match seed_documents_template(Path::new(content_root)) {
+            Ok(written) => {
+                state.documents_template_seeded = true;
+                if written > 0 {
+                    tracing::info!(
+                        team_id,
+                        files = written,
+                        "seeded the documents template for a new team"
+                    );
+                }
+            }
+            // Left unflagged on purpose: the next full drain retries, and writing
+            // nothing is better than half a template — the files that did land
+            // are already picked up by this tick's scan.
+            Err(e) => tracing::warn!(
+                team_id,
+                error = %e,
+                "could not seed the documents template"
+            ),
+        }
     }
 
     // ── PUSH ─────────────────────────────────────────────────────────────────
@@ -823,6 +851,53 @@ fn apply_revocations(
         );
     }
     revoked
+}
+
+/// Whether this tick should lay down the starter documents template.
+///
+/// Only a team that has never had any documents gets it (issue #2796):
+///
+/// - the manifest must be a FULL drain (`since_seq == 0`). An incremental page
+///   cannot tell "this team has no documents" from "no documents changed";
+/// - no row at all under `documents/` — live or tombstoned. Any row means the
+///   team already owns documents (including a team that emptied the folder on
+///   purpose); old teams are left alone, never topped up;
+/// - no files on disk under `documents/` either, so local content that predates
+///   the first sync is not joined by a template nobody asked for;
+/// - not already handled on this device — see
+///   [`LocalSyncState::documents_template_seeded`].
+fn should_seed_documents_template(
+    state: &LocalSyncState,
+    since_seq: i64,
+    manifest_items: &[ManifestItem],
+    content_root: &Path,
+) -> bool {
+    if state.documents_template_seeded || since_seq != 0 {
+        return false;
+    }
+    if manifest_items.iter().any(|item| item.path.starts_with("documents/")) {
+        return false;
+    }
+    !dir_has_any_file(&content_root.join("documents"))
+}
+
+/// Whether any file (or symlink) sits under `dir` at any depth. A tree of
+/// empty folders counts as empty — directories are not sync objects.
+fn dir_has_any_file(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if dir_has_any_file(&path) {
+                return true;
+            }
+        } else {
+            return true;
+        }
+    }
+    false
 }
 
 /// How often to drain the whole manifest instead of just the changes.
@@ -1645,9 +1720,23 @@ async fn handle_push_conflict(
     state: &mut LocalSyncState,
     stats: &mut PhaseStats,
 ) {
+    let abs_path = Path::new(content_root).join(path);
+    // Both sides hold the same bytes — two devices laying down the new-team
+    // documents template at once, or two teammates making the same edit. Nothing
+    // was overwritten, so there is nothing to reconcile: adopt the remote
+    // version instead of leaving a conflict copy of identical text on disk.
+    let same_content = remote_cipher_hash.as_deref().is_some_and(|hash| {
+        std::fs::read(&abs_path).map(|bytes| sha256_hex(&bytes) == hash).unwrap_or(false)
+    });
+    if same_content {
+        if let Some(hash) = remote_cipher_hash {
+            let version = remote_version.unwrap_or(0);
+            let _ = download_and_write(content_root, path, &hash, version, key, fc, state).await;
+        }
+        return;
+    }
     stats.conflicts += 1;
     tracing::warn!("[oss_sync] push conflict {path}: remote_version={remote_version:?}");
-    let abs_path = Path::new(content_root).join(path);
     if let Ok(local_bytes) = std::fs::read(&abs_path) {
         let local_cipher_hash = state
             .files
@@ -2370,6 +2459,7 @@ mod tests {
             push_failures: Default::default(),
             write_denied_prefixes: Vec::new(),
             quota_block: None,
+            documents_template_seeded: false,
             last_reconcile_at: 0,
             schema_version: 1,
             team_id: "t".into(),
@@ -2404,6 +2494,95 @@ mod tests {
 
     fn sizes_of(pairs: &[(&'static str, u64)]) -> std::collections::HashMap<&'static str, u64> {
         pairs.iter().copied().collect()
+    }
+
+    // ── new-team documents template ───────────────────────────────────────
+
+    fn manifest_item(path: &str, deleted: bool) -> ManifestItem {
+        ManifestItem {
+            path: path.into(),
+            version: 1,
+            content_hash: None,
+            size: None,
+            deleted,
+            change_seq: 1,
+            updated_at: None,
+        }
+    }
+
+    /// A plain `documents/` root with no files in it: the state a brand-new
+    /// team's first tick sees.
+    fn blank_team_root() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("documents")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_brand_new_team_gets_the_documents_template() {
+        let dir = blank_team_root();
+        let state = empty_state();
+        assert!(should_seed_documents_template(&state, 0, &[], dir.path()));
+    }
+
+    #[test]
+    fn an_incremental_page_never_counts_as_a_blank_team() {
+        // Without a full drain we cannot tell "no documents" from "no documents
+        // changed", and seeding on the latter would put the template on old
+        // teams.
+        let dir = blank_team_root();
+        let state = empty_state();
+        assert!(!should_seed_documents_template(&state, 12, &[], dir.path()));
+    }
+
+    #[test]
+    fn a_team_with_any_documents_history_is_left_alone() {
+        let dir = blank_team_root();
+        let state = empty_state();
+
+        // Live row.
+        let live = vec![manifest_item("documents/公司介绍/公司简介.md", false)];
+        assert!(!should_seed_documents_template(&state, 0, &live, dir.path()));
+
+        // Tombstone only: the team deleted its documents on purpose and must
+        // not have the template put back.
+        let gone = vec![manifest_item("documents/公司介绍/公司简介.md", true)];
+        assert!(!should_seed_documents_template(&state, 0, &gone, dir.path()));
+    }
+
+    #[test]
+    fn knowledge_rows_do_not_count_as_documents() {
+        // A team whose Wiki exists but has never had a documents file is still
+        // a team with no documents; the template is about `documents/` only.
+        let dir = blank_team_root();
+        let state = empty_state();
+        let items = vec![manifest_item("knowledge/wiki/index.md", false)];
+        assert!(should_seed_documents_template(&state, 0, &items, dir.path()));
+    }
+
+    #[test]
+    fn local_files_before_the_first_sync_win_over_the_template() {
+        let dir = blank_team_root();
+        let state = empty_state();
+        std::fs::create_dir_all(dir.path().join("documents/已有资料")).unwrap();
+        std::fs::write(dir.path().join("documents/已有资料/制度.md"), "old\n").unwrap();
+        assert!(!should_seed_documents_template(&state, 0, &[], dir.path()));
+    }
+
+    #[test]
+    fn empty_folders_alone_do_not_block_the_template() {
+        let dir = blank_team_root();
+        std::fs::create_dir_all(dir.path().join("documents/空目录")).unwrap();
+        let state = empty_state();
+        assert!(should_seed_documents_template(&state, 0, &[], dir.path()));
+    }
+
+    #[test]
+    fn the_template_is_seeded_once_per_device() {
+        let dir = blank_team_root();
+        let mut state = empty_state();
+        state.documents_template_seeded = true;
+        assert!(!should_seed_documents_template(&state, 0, &[], dir.path()));
     }
 
     // ── revocation cleanup ────────────────────────────────────────────────

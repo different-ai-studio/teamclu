@@ -1,6 +1,7 @@
 //! OSS (FC-mediated, AES-256-GCM) team sync engine, moved from the desktop.
 pub mod conflict;
 pub mod crypto;
+pub mod documents_template;
 pub mod engine;
 pub mod error;
 pub mod fc_client;
