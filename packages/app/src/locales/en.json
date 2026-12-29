@@ -2730,6 +2730,17 @@
       "empty": "Nothing was logged in this window. Try a longer one, or visit the app and look again.",
       "truncated": "Truncated — only the most recent entries are shown. A shorter window shows more of them."
     },
+    "environmentPicker": {
+      "label": "Environment",
+      "choose": "Choose an environment",
+      "defaultOpen": "Default access",
+      "defaultWork": "Default development",
+      "loading": "Loading environment…",
+      "unavailable": "No accessible environment.",
+      "retry": "Retry",
+      "upgrade": "Upgrade the server to select an environment.",
+      "unsupported": "This page does not yet support environment selection."
+    },
     "controlPanel": {
       "deployGroup": "Deploy",
       "settings": "App settings",

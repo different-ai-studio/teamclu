@@ -3,7 +3,11 @@ import { useTranslation } from 'react-i18next'
 import { useAppsStore } from '@/stores/apps-store'
 import type { AppRow } from '@/lib/backend/types'
 
+import { AppEnvironmentBoundary } from './AppEnvironmentPicker'
+
 interface AppTabShellProps {
+  /** Opt in only when all child operations use the scoped row. */
+  environmentAware?: boolean
   appId: string
   title: string
   /** One line under the title saying what this surface decides. */
@@ -13,21 +17,10 @@ interface AppTabShellProps {
   children: (app: AppRow) => React.ReactNode
 }
 
-/**
- * The frame every app management tab shares: resolve the app, or say it is gone.
- *
- * Four tabs open from the control panel and all four are addressed by app id
- * alone, so all four need the same three things — the row out of the store, a
- * heading naming which app is being changed, and a single width the content
- * sits in. Repeating that four times is how three of them end up with a
- * different max-width and the fourth forgets to handle a deleted app.
- *
- * The app comes from the store rather than a fetch: the panel that opened this
- * tab is reading the same row, and a tab that re-fetched would show a stale
- * name for as long as it took to load.
- */
+/** Legacy tabs use the list row. Environment-aware tabs receive the selected detail only. */
 export function AppTabShell({
   appId,
+  environmentAware,
   title,
   description,
   actions,
@@ -44,7 +37,7 @@ export function AppTabShell({
     )
   }
 
-  return (
+  const content = (app: AppRow) => (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <header className="shrink-0 border-b border-border-soft px-6 py-4">
         <div className="mx-auto flex w-full max-w-[880px] items-start justify-between gap-4">
@@ -65,6 +58,17 @@ export function AppTabShell({
       <div className="min-h-0 flex-1 overflow-auto px-6 py-5">
         <div className="mx-auto w-full max-w-[880px]">{children(app)}</div>
       </div>
+    </div>
+  )
+
+  if (!app.environmentMode || app.environmentMode === 'legacy') return content(app)
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <AppEnvironmentBoundary app={app}>
+        {detail => environmentAware ? content(detail) : (
+          <p className="px-6 py-4 text-[13px] text-muted-foreground">{t('apps.environmentPicker.unsupported')}</p>
+        )}
+      </AppEnvironmentBoundary>
     </div>
   )
 }

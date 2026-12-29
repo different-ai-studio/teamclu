@@ -25,6 +25,7 @@ import {
   openAppObservability,
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
+import { AppEnvironmentBoundary } from './AppEnvironmentPicker'
 import { AppStatusDot } from './AppStatusDot'
 import { AppCopyDialog } from './AppCopyDialog'
 import { AppDeployActions } from './AppDeployActions'
@@ -359,6 +360,36 @@ function AppCopyMenu({ app }: { app: AppRow }) {
 }
 
 export function AppControlPanel({ app }: AppControlPanelProps) {
+  const { t } = useTranslation()
+  // The Cloud API maps old list responses to explicit 'unknown'. Locally
+  // created rows may not yet have a list capability.
+  if (!app.environmentMode || app.environmentMode === 'legacy') {
+    return <LegacyAppControlPanel key={app.id} app={app} />
+  }
+
+  // Keep the unscoped summary queries and deploy actions unmounted until
+  // each surface supports an explicit target.
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-auto bg-background">
+      <AppEnvironmentBoundary app={app}>
+        {detail => {
+          const status = appStatusMeta(detail)
+          return (
+            <div className="border-t border-border-soft px-3.5 py-3">
+              <h2 className="truncate text-[15px] font-bold text-foreground">{detail.name}</h2>
+              <p className="mt-1 flex items-center gap-2 text-[12px] text-muted-foreground">
+                <AppStatusDot tone={status.dot} />
+                {t(status.key, status.fallback)}
+              </p>
+            </div>
+          )
+        }}
+      </AppEnvironmentBoundary>
+    </div>
+  )
+}
+
+function LegacyAppControlPanel({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
 

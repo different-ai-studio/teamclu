@@ -1,4 +1,5 @@
 import { create, type StoreApi } from "zustand";
+import { environmentKey, useAppEnvironmentStore } from "./app-environment-store";
 import { useAppTouchStore } from "@/lib/apps/app-recency";
 import { getBackend } from "@/lib/backend";
 import {
@@ -146,7 +147,12 @@ type SetState = StoreApi<AppsState>["setState"];
 
 /** Merge a fresh app row (from create/deploy/rename responses) into the store. */
 function mergeRow(set: SetState, row: AppRow): void {
-  set((s) => ({ items: s.items.map((a) => (a.id === row.id ? keepRelationship(a, row) : a)) }));
+  if (row.appEnvironmentId) return;
+  set((s) => ({
+    items: s.items.map((a) => a.id === row.id && a.teamId === row.teamId
+      ? keepRelationship(a, { ...row, environmentMode: row.environmentMode ?? a.environmentMode })
+      : a),
+  }));
 }
 
 /**
@@ -835,11 +841,13 @@ function gitCredentialErrorReason(e: unknown): string {
  * What a cached app list is valid for: this deployment, this account, this
  * team. Any of the three changing makes the cached answer someone else's.
  */
-function appsCacheKey(teamId: string): string {
+export function appsCacheKey(teamId: string): string {
   const server = getEffectiveServerConfigSync().cloudApiUrl;
   const user = useAuthStore.getState().session?.user?.id ?? "";
   return `${server}|${user}|${teamId}`;
 }
+
+let listSequence = 0;
 
 export const useAppsStore = create<AppsState>((set, get) => ({
   items: [],
@@ -873,7 +881,14 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     get().selectApp(appId);
     useUIStore.getState().setSidebarFilter({ kind: "apps" });
   },
-  syncApp: (app) => set((state) => ({ items: state.items.map((row) => row.id === app.id ? { ...row, ...app, copyDeploymentPending: app.copyDeploymentPending } : row) })),
+  syncApp: (app) => {
+    if (app.appEnvironmentId) return;
+    set((state) => ({
+      items: state.items.map((row) => row.id === app.id && row.teamId === app.teamId
+        ? { ...row, ...app, environmentMode: app.environmentMode ?? row.environmentMode, copyDeploymentPending: app.copyDeploymentPending }
+        : row),
+    }));
+  },
   loaded: false,
   loading: false,
   error: null,
@@ -907,9 +922,27 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     const key = appsCacheKey(teamId);
     const s = get();
     if (s.loadedKey === key && !opts?.force) return;
+    const request = ++listSequence;
+    const current = () => request === listSequence && get().teamId === teamId && appsCacheKey(teamId) === key;
+    const changedTeam = s.teamId ? s.teamId !== teamId : s.items.some(item => item.teamId !== teamId);
+    if (changedTeam || (s.loadedKey && s.loadedKey !== key)) {
+      useAppEnvironmentStore.getState().clear();
+      set({ items: [], loadedKey: null, loaded: false, selectedAppId: null });
+    }
     set({ loading: true, error: null, teamId });
     try {
       const items = await getBackend().apps.listApps(teamId);
+      if (!current()) return;
+      const modes = new Map(items.map(item => [item.id, item.environmentMode]));
+      const navigation = useAppEnvironmentStore.getState();
+      for (const app of s.items) {
+        const scope = { accountKey: key, teamId, appId: app.id };
+        if (!modes.has(app.id) || modes.get(app.id) !== app.environmentMode) {
+          navigation.clear(scope);
+        } else if (opts?.force && navigation.entries[environmentKey(scope)]?.page) {
+          void navigation.reload(scope);
+        }
+      }
       set({
         items,
         loaded: true,
@@ -923,6 +956,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         loadedKey: items.length > 0 ? key : null,
       });
     } catch (e) {
+      if (!current()) return;
       set({
         loading: false,
         error: e instanceof Error ? e.message : "failed to load apps",
@@ -1063,8 +1097,24 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   summaryRevision: 0,
   invalidateAppSummary: () => set((s) => ({ summaryRevision: s.summaryRevision + 1 })),
   refreshApp: async (appId) => {
+    const app = get().items.find(item => item.id === appId);
+    if (app?.environmentMode && app.environmentMode !== "legacy") {
+      if (app.environmentMode === "unknown") return null;
+      const scope = { accountKey: appsCacheKey(app.teamId), teamId: app.teamId, appId };
+      const navigation = useAppEnvironmentStore.getState();
+      const key = environmentKey(scope);
+      const selected = navigation.entries[key]?.selectedId;
+      if (!selected || !navigation.entries[key].page) return null;
+      const pending = navigation.select(scope, selected);
+      const request = useAppEnvironmentStore.getState().entries[key]?.request;
+      await pending;
+      const result = useAppEnvironmentStore.getState().entries[key];
+      return result?.request === request ? result?.detail ?? null : null;
+    }
+    const sequence = listSequence;
     try {
       const row = await getBackend().apps.getApp(appId);
+      if (sequence !== listSequence) return null;
       if (row) mergeRow(set, row);
       return row;
     } catch (e) {
@@ -1249,6 +1299,8 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         );
         return false;
       }
+      const teamId = get().teamId;
+      if (teamId) useAppEnvironmentStore.getState().clear({ accountKey: appsCacheKey(teamId), teamId, appId });
       set((s) => ({
         items: s.items.filter((a) => a.id !== appId),
         selectedAppId: s.selectedAppId === appId ? null : s.selectedAppId,
