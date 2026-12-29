@@ -10299,6 +10299,7 @@ paths:
                 deployError:
                   type: string
                   description: "Reason stored alongside `fcStatus: deploy_error`. This transition atomically clears the attempt token and start time and finishes its matching non-in-flight deploy lifecycle."
+                attemptId: { type: string, format: uuid, description: Required for scoped build callbacks. }
                 deployToken:
                   type: string
                   description: "Required when reporting deploy_error; must match the current local build attempt. Active provider finalization cannot be failed by a client."
@@ -11579,9 +11580,9 @@ paths:
       operationId: preflightAppDeploy
       summary: Validate a pinned app declaration before approval, upload, or build
       description: >-
-        Admin only. Compares the proposed declaration with the last successful
-        deployment and current provider function. For a Gitea app the revision
-        must be the exact remote HEAD; for an import it is a sha256 content
+        Scoped deployments require environment admin permission and the bound sourcePin.
+        Both revision and gitCommitSha must equal the bound HEAD for all hosts.
+        For legacy apps, use app admin permission and the exact Gitea HEAD or an imported content
         digest. The returned token is stored on this app and must be passed to
         deploy and finalize. A new preflight cannot replace an active deploy.
         Validates origin keys and target Host before reserving
@@ -11598,6 +11599,7 @@ paths:
               type: object
               required: [revision, declaration]
               properties:
+                sourcePin: { $ref: "#/components/schemas/SourcePin" }
                 revision: { type: string }
                 gitCommitSha: { type: string, pattern: "^[0-9a-f]{40}$" }
                 declaration:
@@ -11619,6 +11621,7 @@ paths:
                 required: [token, preview]
                 properties:
                   token: { type: string }
+                  sourcePin: { $ref: "#/components/schemas/SourcePin" }
                   attemptId:
                     type: [string, "null"]
                     format: uuid
@@ -11664,6 +11667,7 @@ paths:
               required: [deployToken]
               properties:
                 deployToken: { type: string, minLength: 1 }
+                attemptId: { type: string, format: uuid }
       responses:
         "409": { $ref: "#/components/responses/Error" }
         "200":
@@ -11684,8 +11688,9 @@ paths:
       operationId: deployApp
       summary: Start a deploy — mint the artifact upload handle (admin required)
       description: |
-        Requires `provisionStatus: ready` and `admin` permission on the app
-        (the creator is treated as admin). Returns 404 for an app the caller
+        Requires `provisionStatus: ready` and admin permission on the target environment
+        or the app for legacy requests. Scoped builds must repeat the preflight attemptId,
+        sourcePin, revision and gitCommitSha. Returns 404 for an app the caller
         cannot see. Moves `fcStatus` to `awaiting_build` and returns a
         short-lived presigned OSS PUT URL. The caller then kicks its local
         daemon to build the app and upload the artifact there, and calls
@@ -11702,6 +11707,8 @@ paths:
               type: object
               required: [revision, declaration, preflightToken]
               properties:
+                sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                attemptId: { type: string, format: uuid, description: Required for scoped deployments. }
                 useAppCodeDomain:
                   type: boolean
                   default: false
@@ -11718,11 +11725,8 @@ paths:
                   type: string
                   pattern: "^[0-9a-f]{40}$"
                   description: >-
-                    Git commit SHA (7–40 hex) being deployed. Required for an
-                    app whose `gitAuthKind` is `gitea_deploy_key`; omitted for
-                    one imported from an external remote, whose deploy builds
-                    the local checkout as it sits and has no forge commit to
-                    pin itself to.
+                    Full Git commit SHA. Required for scoped builds and legacy Gitea.
+                    Legacy imports omit it.
       responses:
         "202":
           description: Deploy started.
@@ -11776,8 +11780,9 @@ paths:
       operationId: finalizeAppDeploy
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
-        Requires `admin` permission on the app (the creator is treated as
-        admin). Returns 404 for an app the caller cannot see. Provisions
+        Scoped builds require environment admin permission, attemptId, sourcePin, buildProof,
+        revision and gitCommitSha. Only sealed archives or verified image digests are published.
+        Legacy requests require app admin. Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
         disables the default public URL and verifies HTTP JWT origin routing
@@ -11793,8 +11798,9 @@ paths:
         new file numbered before the latest applied one 409
         `migration_out_of_order`, and migrations on an app without a database
         409 `app_has_no_database`.
-        Failures land on `deploy_error` with the reason in `provisionError`;
-        retry by calling `/deploy` again.
+        After deploy_outcome_unknown query the same scoped app for deploymentReceipt.
+        A lost response may be replayed with the original body. Never upload again
+        or release the lock while the outcome remains unknown.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppEnvironmentId"
@@ -11853,10 +11859,15 @@ paths:
                       sql: { type: string }
       responses:
         "200":
-          description: The app, now live.
+          description: The live app. Scoped success also includes the five receipt fields at the top level.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/App" }
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/App"
+                  - allOf:
+                      - $ref: "#/components/schemas/App"
+                      - $ref: "#/components/schemas/AppDeploymentReceipt"
         "403":
           $ref: "#/components/responses/AppAdminRequired"
         "404":
@@ -16741,10 +16752,20 @@ components:
         hostOs: { type: string }
         hostArch: { type: string }
         unknownFiles: { type: array, items: { type: string }, maxItems: 0 }
+    AppDeploymentReceipt:
+      type: object
+      required: [status, appEnvironmentId, attemptId, releaseId, artifactDigest]
+      properties:
+        status: { type: string, enum: [live] }
+        appEnvironmentId: { type: string, format: uuid }
+        attemptId: { type: string, format: uuid }
+        releaseId: { type: string, format: uuid }
+        artifactDigest: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
     App:
       type: object
       required: [id, teamId, name, slug, appCode, usesAppCodeDomain, appCodeUrl, publicUrl, type, visibility, provisionStatus, createdAt, updatedAt]
       properties:
+        deploymentReceipt: { $ref: "#/components/schemas/AppDeploymentReceipt" }
         defaultEnvironmentId: { type: [string, "null"], format: uuid }
         defaultWorkEnvironmentId: { type: [string, "null"], format: uuid }
         multiEnvironmentEnabledAt: { type: [string, "null"], format: date-time }

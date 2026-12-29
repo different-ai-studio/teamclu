@@ -51,8 +51,9 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
       return makeFcOps(getFcClient(inRegion(profile, region)), {
         ...options,
         bucket: profile.bucket,
-        readArchiveChecksum: (key, signal) =>
-          readOssArchiveChecksum(archiveClient ??= getAppsS3Client(profile), profile.bucket, key, signal),
+        releaseBucket: profile.env?.APPS_RELEASE_OSS_BUCKET?.trim(),
+        readArchiveChecksum: (key, signal, bucket = profile.bucket) =>
+          readOssArchiveChecksum(archiveClient ??= getAppsS3Client(profile), bucket, key, signal),
         role: env.ROLE_ARN,
         resourceGroupId,
         region,

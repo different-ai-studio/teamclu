@@ -123,7 +123,8 @@ export function readAppsFcVpcConfig(env: NodeJS.ProcessEnv = process.env): AppsF
 }
 
 export interface FcOpsConfig {
-  readArchiveChecksum?: (key: string, signal?: AbortSignal) => Promise<string | undefined>;
+  releaseBucket?: string;
+  readArchiveChecksum?: (key: string, signal?: AbortSignal, bucket?: string) => Promise<string | undefined>;
   /** Server-only origin credentials. Required only for entrypoint operations. */
   originAuth?: OriginAuthConfig;
   bucket: string;
@@ -162,6 +163,7 @@ export interface FcOpsConfig {
 export interface EnsureFunctionArgs {
   expectedFunction?: { id: string | null; account: string; region: string; log?: string };
   ossObjectName: string;
+  ossBucketName?: string;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
   declaration?: AppDeployDeclaration;
@@ -768,10 +770,15 @@ export function functionReadiness(body: any): Exclude<FunctionReadiness, { statu
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function makeFcOps(client: any, cfg: FcOpsConfig) {
   async function codeLocation(args: EnsureFunctionArgs, signal?: AbortSignal) {
+    const bucket = args.ossBucketName ?? cfg.bucket;
+    if (args.ossBucketName !== undefined && (!args.verifyDeployment || !bucket || bucket === cfg.bucket ||
+        bucket !== cfg.releaseBucket || !args.ossObjectName.startsWith("app-releases/"))) {
+      throw new Error("Unverified release bucket");
+    }
     let checksum: string | undefined;
     if (args.verifyDeployment && args.declaration && !isContainerKind(args.declaration.build.kind)) {
       try {
-        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal));
+        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal, bucket));
       } catch {
         if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       }
@@ -780,7 +787,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }
     }
     return (ossObjectName: string) => new $fc.InputCodeLocation({
-      ossBucketName: cfg.bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
+      ossBucketName: bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
     });
   }
   async function functionExists(functionName: string, signal?: AbortSignal, legacy404 = false): Promise<boolean> {

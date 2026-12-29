@@ -1,3 +1,5 @@
+import { deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
+import type { BuildProof } from "../../app-environments/artifact-proof.js";
 import { recycleBatch } from "../../app-environments/recycle.js";
 import { activateEnvironmentLogin } from "../../app-environments/uninstall.js";
 import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../../app-environments/service-scope.js";
@@ -858,6 +860,12 @@ export function makeAppsRepo(host: any) {
     return resources;
   }
 
+  async function releaseStatus(user: string, appId: string, environmentId: string) {
+    return lifecycleRpc(await serviceRoleClient("verify deployment receipt"), "environment_release_status", {
+      p_user: user, p_app: appId, p_environment: environmentId,
+    });
+  }
+
   async function pinStorage(app: any, r: ResourceTarget, purpose: "storage" | "artifact", operationId: string | null) {
     const ops: AppStorageOps = platformFor(app).appStorage;
     if (!ops?.verifyBucket) environmentUnavailable();
@@ -1088,12 +1096,26 @@ export function makeAppsRepo(host: any) {
       // An org grant alone makes the old app row visible, but grants no
       // environment access. Check the sticky marker using caller RLS only.
       let summary: AppEnvironmentSummary | undefined;
+      let deploymentReceipt;
       if (permission) {
         if (environmentPilotEnabled(data.id) && this.appEnvironmentId) {
           const scope = await serviceAccess(data, this.appEnvironmentId, permission, "read");
           if (scope.resources && !Array.isArray(data.auth_rules)) environmentUnavailable();
           permission.level = scope.level;
-          if (scope.resources) summary = { environmentMode: "multi" };
+          if (scope.resources) {
+            summary = { environmentMode: "multi" };
+            const progress = await releaseStatus(permission.callerUserId, data.id, this.appEnvironmentId);
+            data.deploy_attempt_id = progress.attemptId;
+            data.deploy_started_at = progress.startedAt;
+            data.deploy_token = ["reserved", "uploading"].includes(progress.state) ? true : null;
+            if (["awaiting_build", "building", "deploying"].includes(progress.state)) data.fc_status = progress.state;
+            if (progress.state === "failed") data.fc_status = "deploy_error";
+            if (progress.deploymentReceipt && data.fc_status === "live" &&
+                scope.resources.currentDeploymentId === progress.attemptId) {
+              deploymentReceipt = verifiedReceipt(progress, this.appEnvironmentId, progress.attemptId,
+                progress.deploymentReceipt.artifactDigest);
+            }
+          }
           else ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
         } else {
           ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
@@ -1121,6 +1143,7 @@ export function makeAppsRepo(host: any) {
       return { ...appView(data), ...fields[0], ...summary, canManageDeployment: permission?.level === "admin", ...extra,
         environmentMode: summary?.environmentMode ?? appEnvironmentMode(data.id, summary?.multiEnvironmentEnabledAt),
         ...(this.appEnvironmentId ? { appEnvironmentId: this.appEnvironmentId } : {}),
+        ...(deploymentReceipt ? { deploymentReceipt } : {}),
         ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
         ...(options?.includeOriginSecurity === false ? {} :
           { originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) }) };
@@ -1258,6 +1281,7 @@ export function makeAppsRepo(host: any) {
         fcStatus?: string;
         deployError?: string;
         deployToken?: string;
+        attemptId?: string;
         authMode?: string;
         authAudience?: string;
         authScope?: string;
@@ -1285,11 +1309,11 @@ export function makeAppsRepo(host: any) {
       if (deployment?.ops) {
         const { ops } = deployment;
         if (!["building", "deploy_error"].includes(patch.fcStatus!) ||
-            Object.keys(patch).some(k => !["fcStatus", "deployToken", "deployError"].includes(k))) {
+            Object.keys(patch).some(k => !["fcStatus", "deployToken", "deployError", "attemptId"].includes(k))) {
           throw new ApiError(409, "lifecycle_conflict", "Report the build transition separately");
         }
         const { operation } = await ops.read(cur);
-        if (!patch.deployToken || patch.deployToken !== operation?.token) {
+        if (!patch.deployToken || patch.deployToken !== operation?.token || !patch.attemptId || patch.attemptId !== operation.attemptId) {
           throw new ApiError(409, "deploy_token_mismatch", "Build callback does not own this deployment");
         }
         const row = await ops.transition(patch.fcStatus === "building" ? "building" : "buildFailed", operation);
@@ -1697,7 +1721,7 @@ export function makeAppsRepo(host: any) {
       return { ...resolved, permission, callerUserId: permission.callerUserId };
     },
 
-    async preflightAppDeploy(appId: string, input: { revision?: string; gitCommitSha?: string; declaration?: unknown; migrationIntent?: boolean }) {
+    async preflightAppDeploy(appId: string, input: DeploySource & { declaration?: unknown; migrationIntent?: boolean }) {
       const { data: found, error } = await supabase.from("apps")
         .select("id, org_id, infra_profile, copy_infra_pinned, copy_deployment_pending, slug, app_code, function_naming_mode, fc_function_name, fc_endpoint, env_deployed_at, start_spec, provision_status, deployed_revision, fc_status, deploy_started_at, deploy_token, deploy_attempt_id")
         .eq("id", appId).maybeSingle();
@@ -1736,9 +1760,12 @@ export function makeAppsRepo(host: any) {
       }
       const revision = String(input?.revision ?? "");
       const hosted = forge.hostsRepo(existing);
-      if (!hosted && !revision.startsWith("sha256:")) {
+      if (!ops && !hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires a content digest");
       }
+      const sourcePin = ops ? requireSource(input, appId, environment.environmentId!,
+        await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! })) : undefined;
+      if (!ops && input.sourcePin) environmentUnavailable();
       if (hosted || ops) await forge.deployGuard(existing, "preflight", {
         revision, gitCommitSha: input.gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
       });
@@ -1756,18 +1783,20 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(409, "preflight_in_progress", "another approved preflight is still valid; retry after ten minutes");
         }
         if (ops) {
+          if (!scoped.snapshot?.sourcePin) environmentUnavailable();
+          requireSource(input, appId, environment.environmentId!, scoped.snapshot.sourcePin);
           if (scoped.state !== "reserved") throw new ApiError(409, "deploy_in_progress", "Upload already started");
           await ops.transition("assert", scoped.operation, { gitCommitSha: input.gitCommitSha });
         } else if (environment.environmentId) {
           await reserveEnvironmentDeploy(await serviceRoleClient("verify preflight reservation"),
             environment.environmentId, existing, existing.deploy_token, existing.deploy_attempt_id, callerUserId);
         }
-        return { ...result, token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
+        return { ...result, ...(ops ? { sourcePin } : {}), token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
       }
       const attemptId = randomUUID();
       if (ops) {
-        await ops.beginEnvironmentOperation("deploy", scoped.revision, attemptId, { token: result.token, attemptId, revision, gitCommitSha: input.gitCommitSha });
-        return { ...result, attemptId };
+        await ops.beginEnvironmentOperation("deploy", scoped.revision, attemptId, { token: result.token, attemptId, revision, gitCommitSha: input.gitCommitSha, sourcePin });
+        return { ...result, attemptId, sourcePin };
       }
       if (environment.environmentId) {
         await reserveEnvironmentDeploy(await serviceRoleClient("reserve environment deployment"),
@@ -1786,7 +1815,7 @@ export function makeAppsRepo(host: any) {
       return { ...result, attemptId };
     },
 
-    async cancelAppDeployPreflight(appId: string, input: { deployToken?: string }) {
+    async cancelAppDeployPreflight(appId: string, input: { deployToken?: string; attemptId?: string }) {
       if (typeof input?.deployToken !== "string" || !input.deployToken.trim()) {
         throw new ApiError(400, "validation_failed", "deployToken is required");
       }
@@ -1797,7 +1826,7 @@ export function makeAppsRepo(host: any) {
       const { ops } = await this.deploymentTarget(appId);
       if (ops) {
         const { operation } = await ops.read(existing);
-        if (operation?.token !== input.deployToken) return { cancelled: false };
+        if (operation?.token !== input.deployToken || (input.attemptId !== undefined && operation.attemptId !== input.attemptId)) return { cancelled: false };
         return { cancelled: await ops.transition("cancel", operation) === true };
       }
       const admin = await serviceRoleClient("cancel app deployment preflight");
@@ -1805,7 +1834,7 @@ export function makeAppsRepo(host: any) {
       return { cancelled: cancelled === true };
     },
 
-    async deployApp(appId: string, input: { gitCommitSha?: string; revision?: string; declaration?: unknown; preflightToken?: string; useAppCodeDomain?: boolean }) {
+    async deployApp(appId: string, input: DeploySource & { declaration?: unknown; preflightToken?: string; useAppCodeDomain?: boolean }) {
       // Legacy imports may omit the SHA. An environment-bound deploy must pin the selected branch.
       const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
       // What the checkout declares, read by the daemon before it asked for a
@@ -1838,12 +1867,18 @@ export function makeAppsRepo(host: any) {
       if (isAppDeployPreflightExpired(input.preflightToken)) throw new ApiError(409, "preflight_expired", "preflight expired; retry");
       const revision = String(input.revision ?? "");
       const hosted = forge.hostsRepo(existing);
-      if (!hosted && !revision.startsWith("sha256:")) {
+      if (!ops && !hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires its content digest");
       }
       if (hosted || ops) await forge.deployGuard(existing, "deploy", {
         revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
       });
+      if (ops) {
+        if (!scoped.snapshot?.sourcePin || !input.attemptId || input.attemptId !== scoped.operation?.attemptId) {
+          throw new ApiError(409, "preflight_mismatch", "Deployment attempt changed");
+        }
+        requireSource(input, appId, environment.environmentId!, scoped.snapshot.sourcePin);
+      } else if (input.sourcePin) environmentUnavailable();
       if (existing.provision_status !== "ready") {
         throw new ApiError(409, "app_not_ready", "app must be seeded (provision_status=ready) before deploy");
       }
@@ -1898,7 +1933,17 @@ export function makeAppsRepo(host: any) {
           if (!resources.artifactKey) environmentUnavailable();
           await pinStorage(existing, resources, "artifact", lifecycle.id);
         }
-        if (ops) await ops.transition("assert", scoped.operation);
+        if (ops) {
+          if (!resources) environmentUnavailable();
+          const prepared = await deploymentRelease(resources, ops, scoped.snapshot, target => this.resolveBuildSource(target))
+            .prepare(scoped.operation);
+          recordingUpload = true;
+          const row = await ops.transition("uploaded", scoped.operation, {
+            fc_function_name: resources.functionName, fc_region: resources.region,
+          });
+          return { ...(await this.presentApp({ ...row, environment_code: existing.environment_code })),
+            ...prepared, deployToken, gitCommitSha, revision };
+        }
         const r = await cloud.startDeploy({
           ...appFunctionTargetFromRow(existing),
           ...(resources ? { resources } : {}),
@@ -1915,16 +1960,6 @@ export function makeAppsRepo(host: any) {
         if (resources && (r.fcFunctionName !== resources.functionName || r.fcRegion !== resources.region)) environmentUnavailable();
         if (archiveAttemptId && r.ossObjectName !== (resources?.artifactKey ?? appOssObjectName(appId, archiveAttemptId))) {
           throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive upload did not match the reserved attempt");
-        }
-        if (ops) {
-          // A lost RPC response may already have advanced the operation.
-          // Never reject that upload or mask a later presentation failure.
-          recordingUpload = true;
-          const row = await ops.transition("uploaded", scoped.operation, {
-            fc_function_name: r.fcFunctionName, fc_region: r.fcRegion,
-          });
-          return { ...(await this.presentApp({ ...row, environment_code: existing.environment_code })),
-            ossObjectName: r.ossObjectName, presignedPut: r.presignedPut, image: r.image, deployToken, gitCommitSha, revision };
         }
         let update = writer
           .from("apps")
@@ -1959,7 +1994,7 @@ export function makeAppsRepo(host: any) {
         };
       } catch (e: any) {
         if (ops) {
-          if (recordingUpload) throw e;
+          if (recordingUpload) throw unknownRelease();
           await ops.transition("rejectUpload", scoped.operation);
           if (e instanceof ApiError) throw e;
           throw new ApiError(502, "deploy_failed", "Could not issue upload handle");
@@ -1986,10 +2021,13 @@ export function makeAppsRepo(host: any) {
 
     async finalizeDeploy(
       appId: string,
-      input: { gitCommitSha?: string; revision?: string; deployToken: string; declaration?: unknown; image?: unknown; artifactVerification?: unknown; migrations?: unknown },
+      input: DeploySource & { buildProof?: BuildProof; deployToken: string; declaration?: unknown; image?: unknown; artifactVerification?: unknown; migrations?: unknown },
     ) {
       const stageOneConfig = readStageOneManagementConfig();
       const stageOne = stageOneConfig && stageOneAppAllowed(stageOneConfig, appId) ? stageOneConfig : null;
+      // Arm cleanup only after matching the full attempt. Once claim has
+      // been sent a lost response must never fail a possibly running deploy.
+      let rejectBuild: (() => Promise<unknown>) | undefined;
       const finalize = async (verificationSignal?: AbortSignal, clearDeadline?: () => void) => {
         const gitCommitSha = parseOptionalGitCommitSha(input?.gitCommitSha);
         const declaration = parseAppDeployDeclaration(input?.declaration);
@@ -2013,16 +2051,35 @@ export function makeAppsRepo(host: any) {
         if (ops && image && !immutableImageDigest(image)) {
           throw new ApiError(409, "image_binding_conflict", "This environment requires an immutable image digest");
         }
+        if (!ops && (input.sourcePin || input.buildProof)) environmentUnavailable();
         const requestHash = environment.environmentId ? finalizeRequestHash(input) : "";
+        const presentRelease = async (row: any, releaseId?: string) => {
+          if (!input.attemptId || !input.buildProof || row.deploy_attempt_id !== input.attemptId ||
+              row.fc_status !== "live") throw unknownRelease();
+          const status = await releaseStatus(callerUserId, appId, environment.environmentId!);
+          const receipt = verifiedReceipt(status, environment.environmentId!, input.attemptId,
+            input.buildProof.artifactDigest, releaseId);
+          return { ...await this.presentApp({ ...row, environment_code: row.environment_code ?? existing.environment_code }), ...receipt };
+        };
         if (!existing.deploy_token || existing.deploy_token !== deployToken) {
           if (environment.environmentId && !existing.deploy_token) {
             const committed = ops ? await ops.rpc("replay", { token: deployToken, requestHash })
               : await lifecycleRpc(await serviceRoleClient("verify completed deployment"), "replay_environment_deploy", {
               p_app: appId, p_environment: environment.environmentId, p_token: deployToken, p_request_hash: requestHash,
             });
-            if (committed) return this.presentApp(committed);
+            if (committed) return ops ? presentRelease(committed) : this.presentApp(committed);
           }
           throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
+        }
+        if (ops) {
+          if (!input.attemptId || input.attemptId !== scoped.operation?.attemptId || !scoped.snapshot?.sourcePin) {
+            throw new ApiError(409, "deploy_token_mismatch", "Deployment attempt changed");
+          }
+          if (scoped.state === "deploying") throw unknownRelease();
+          if (["awaiting_build", "building"].includes(scoped.state)) {
+            rejectBuild = () => ops.transition("buildFailed", scoped.operation);
+          }
+          requireSource(input, appId, environment.environmentId!, scoped.snapshot.sourcePin);
         }
         const resources = await hydrateResources(existing, environment, isContainerKind(declaration.build.kind) ? null : existing.deploy_attempt_id, scoped?.operation);
         verifyDeployLogs(resources, existing);
@@ -2062,6 +2119,8 @@ export function makeAppsRepo(host: any) {
         const fence = ops ? scoped.operation : operationFence(lifecycle, environment.environmentId);
         if (fence) await assertFence(fence, lifecycleAdmin);
         if (resources && String(fence?.generation) !== String(resources.generation)) environmentUnavailable();
+        const release = ops ? await deploymentRelease(resources!, ops, scoped.snapshot,
+          target => this.resolveBuildSource(target)).seal(scoped.operation, input) : undefined;
         if (resources && fence) {
           const { error } = await lifecycleAdmin.rpc("reserve_environment_function", {
             p_op: fence.operationId, p_generation: fence.generation, p_account: resources.account,
@@ -2091,8 +2150,22 @@ export function makeAppsRepo(host: any) {
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.
         verificationSignal?.throwIfAborted();
+        if (ops) requireSource(input, appId, environment.environmentId!,
+          await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
+        const claimRelease = async () => {
+          try {
+            const claim = await ops!.transition("claim", scoped.operation, { requestHash, revision, gitCommitSha });
+            rejectBuild = undefined;
+            return claim;
+          } catch (error) {
+            // Only a definitive rollback permits a build failure transition.
+            if (error instanceof ApiError && error.statusCode < 500) throw error;
+            rejectBuild = undefined;
+            throw unknownRelease();
+          }
+        };
         const { data: claimed, error: claimError } = ops
-          ? { data: await ops.transition("claim", scoped.operation, { requestHash, revision, gitCommitSha }), error: null }
+          ? { data: await claimRelease(), error: null }
           : await writer.from("apps")
           .update({ fc_status: "deploying", updated_at: new Date().toISOString() })
           .eq("id", appId).eq("deploy_token", deployToken).eq("fc_status", existing.fc_status)
@@ -2207,7 +2280,8 @@ export function makeAppsRepo(host: any) {
             appType: existing.type,
             ...(databasePassword !== undefined ? { databasePassword } : {}),
             fcFunctionName: existing.fc_function_name,
-            ossObjectName: resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
+            ossObjectName: release ? release.ossObjectName ?? "" : resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
+            ...(release?.ossBucketName ? { ossBucketName: release.ossBucketName } : {}),
             platformAuthEnv,
             ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
             // Both are platform-injected env; finalizeDeploy merges this map
@@ -2219,7 +2293,7 @@ export function makeAppsRepo(host: any) {
             userEnv,
             // What the daemon read out of the app's own declaration.
             declaration,
-            image,
+            image: release ? release.image : image,
             // The repo's migrations/*.sql at the built revision; run before the
             // function is touched (app-migrations.ts).
             migrations,
@@ -2231,6 +2305,18 @@ export function makeAppsRepo(host: any) {
           if (resources && commit) {
             const raw = await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
             const proof = functionBinding(resources, raw);
+            if (owner && !image) {
+              const body = raw?.body ?? raw;
+              const evidence = r.deploymentEvidence;
+              if (evidence?.artifactKind !== "fc-zip-checksum" || !/^[0-9]{1,20}$/.test(evidence.artifactIdentity) ||
+                  (body.state != null && body.state !== "Active") ||
+                  (body.lastUpdateStatus != null && body.lastUpdateStatus !== "Successful") ||
+                  body.codeChecksum !== evidence.artifactIdentity || body.customContainerConfig ||
+                  !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
+                  body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
+                  body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
+                  body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId) throw unknownRelease();
+            }
             if (owner && image) {
               const body = raw?.body ?? raw;
               const evidence = r.deploymentEvidence;
@@ -2334,16 +2420,17 @@ export function makeAppsRepo(host: any) {
           }
           // The proxy caches fc_endpoint/fc_status per host.
           invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
+          if (release) return await presentRelease(row, release.releaseId);
           return this.presentApp({ ...row, environment_code: existing.environment_code });
         } catch (e: any) {
           // This attempt can still commit. A deploy_error write would discard
           // the token needed to reconcile the surviving in-flight operation.
           verificationSignal?.throwIfAborted();
-          if (e?.providerOutcomeUnknown) throw e;
+          if (e?.providerOutcomeUnknown) throw ops ? unknownRelease() : e;
           if (commit) {
             // A successful provider write followed by a lost database response
             // needs reconciliation. Never convert it to a failed deployment.
-            if (providerInvoked && e?.providerOutcome !== "not_written") throw unknownDeploymentOutcome();
+            if (providerInvoked && e?.providerOutcome !== "not_written") throw ops ? unknownRelease() : unknownDeploymentOutcome();
             await commit.finish(lifecycleAdmin);
             if (e instanceof ApiError) throw e;
             throw new ApiError(502, "finalize_failed", "Deployment could not be confirmed");
@@ -2366,7 +2453,15 @@ export function makeAppsRepo(host: any) {
           throw new ApiError(502, "finalize_failed", String(e?.message ?? e));
         }
       };
-      return stageOne ? withStageOneFinalizeDeadline(finalize) : finalize();
+      try {
+        return await (stageOne ? withStageOneFinalizeDeadline(finalize) : finalize());
+      } catch (error) {
+        if (rejectBuild && error instanceof ApiError &&
+            (error.statusCode < 500 || error.code === "artifact_unverified")) {
+          await rejectBuild();
+        }
+        throw error;
+      }
     },
 
     /**

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import postgres from "postgres";
 import { appsSupabase } from "../fixtures/apps-repository.js";
@@ -182,13 +182,16 @@ test("secondary finalize injects only its identity, rejects reserved overrides b
 test("service finalizes the authorized projection with the claimed variables, credentials and FC receipt", async t => {
   const { appsRepo } = await import("../fixtures/apps-repository.js");
   const { preflightAppDeploy } = await import("../../src/lib/provisioning/app-deploy-preflight.js");
-  const config = { ...env, AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test", TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, APPS_CLOUD_API_URL: "https://example.invalid" };
+  const config = { ...env, APPS_REGISTRY_HOST: "registry.invalid", APPS_REGISTRY_USERNAME: "build",
+    APPS_REGISTRY_PASSWORD: "fixture-password", APPS_REGISTRY_NAMESPACE: "project", AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test", TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, APPS_CLOUD_API_URL: "https://example.invalid" };
   for (const [k,v] of Object.entries(config)) {
     const saved = process.env[k];
     t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });
     process.env[k] = v;
   }
-  const code = "e-k7m2q9vx4n8p", revision = "sha256:" + "c".repeat(64), gitCommitSha = "a".repeat(40);
+  const code = "e-k7m2q9vx4n8p", revision = "a".repeat(40), gitCommitSha = revision;
+  const sourcePin = { appId, appEnvironmentId: environmentId, branch: "test", bindingRevision: "4", repositoryId: "github:13",
+    commitSha: gitCommitSha, treeSha: "b".repeat(40) };
   const declaration = { build: { kind: "container" }, start: { port: 8080 } };
   const { token } = preflightAppDeploy(appId, revision, declaration, null, { region: env.APPS_REGION, capabilities: [] });
   const operation = { ...fence, token };
@@ -203,19 +206,32 @@ test("service finalizes the authorized projection with the claimed variables, cr
   await admin.from("apps").insert(app);
   const secret = admin.rpc.bind(admin);
   let claimed: any, sent: any, receipt: any;
-  const digest = "a".repeat(64), marker = "b".repeat(32);
-  const image = "registry.invalid/project/demo@sha256:" + digest;
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const digest = hash("manifest"), marker = "b".repeat(32), releaseId = randomUUID();
+  const image = "registry.invalid/project/tc-app-" + appId + "@sha256:" + digest;
   let resolved = image;
   admin.rpc = async (name: string, args: any) => {
     if (name === "environment_operation") {
       assert.equal(args.p_environment, environmentId);
       switch (args.p_action) {
         case "put": claimed = args.p_input; return { data: claimed };
-        case "read": return { data: { operation, revision: "v", branch: "test", projection, snapshot: {} } };
+        case "assert": return { data: true };
+        case "list": return { data: { items: [{ key: "KEY" }] } };
+        case "read": return { data: { operation, revision: "v", branch: "test", projection,
+          snapshot: {sourcePin, configRevision: "config"} } };
         case "claim": return { data: { variables: [claimed], envDeployedAt: new Date().toISOString() } };
         case "finish": receipt = args.p_input; return { data: { ...app, ...projection, fc_status: "live" } };
       }
     }
+    if (name === "seal_release") {
+      assert.equal(args.p_manifest.artifact.locator, image);
+      assert.deepEqual(args.p_manifest.configKeys, ["KEY"]);
+      assert.equal(args.p_config_revision, "config");
+      return { data: { releaseId } };
+    }
+    if (name === "environment_release_status") return { data: { state: "succeeded", attemptId: operation.attemptId,
+      deploymentReceipt: { appEnvironmentId: environmentId, attemptId: operation.attemptId,
+        releaseId, status: "live", artifactDigest: "sha256:" + digest } } };
     if (name === "read_environment_deploy_target") {
       assert.deepEqual(args.p_fence, operation);
       return { data: { app: { ...app, ...projection }, initial: false, code, environmentId, generation: 1,
@@ -228,7 +244,9 @@ test("service finalizes the authorized projection with the claimed variables, cr
     }
     assert.fail(name);
   };
-  t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: gitCommitSha } }));
+  t.mock.method(globalThis, "fetch", async (url: string, init: any) => String(url).startsWith("https://registry.invalid/")
+    ? new Response(init.method === "HEAD" ? null : "manifest", { headers: { "Docker-Content-Digest": "sha256:" + digest } })
+    : Response.json({ name: "test", commit: { sha: gitCommitSha } }));
   const repo = appsRepo(admin, {
     appFunctionExists: async () => false,
     readAppFunction: async () => ({ functionName: code, functionId: "test-id", state: "Active", lastUpdateStatus: "Successful",
@@ -241,12 +259,17 @@ test("service finalizes the authorized projection with the claimed variables, cr
         deploymentEvidence: { functionId: "test-id", artifactKind: "image-sha256", artifactIdentity: digest, deployMarker: marker } };
     },
   }).withAppEnvironment(environmentId);
-  const service = { ...repo, isAppCreator: async () => true, resolveAppCallerPermissionForApp: async () => ({ level: "admin", callerUserId: "user" }), getAppRuntimeInfo: async () => ({ originSecurity: { driftFields: [] }, currentDeployment: null }),
+  const service = { ...repo, resolveBuildSource: async () => sourcePin, isAppCreator: async () => true, resolveAppCallerPermissionForApp: async () => ({ level: "admin", callerUserId: "user" }), getAppRuntimeInfo: async () => ({ originSecurity: { driftFields: [] }, currentDeployment: null }),
     presentApp: async (row: any) => row };
   await service.putAppEnv(appId, "KEY", { value: "private", isSecret: true });
   assert.equal(claimed.value, null);
-  const input = { declaration, deployToken: token, revision, gitCommitSha, image };
-  await service.finalizeDeploy(appId, input);
+  const input = { declaration, deployToken: token, revision, gitCommitSha, image, sourcePin, attemptId: fence.attemptId,
+    buildProof: { commitSha: gitCommitSha, treeSha: sourcePin.treeSha, buildInputDigest: "sha256:" + hash("inputs"),
+      declarationDigest: "sha256:" + hash(JSON.stringify(declaration)), migrationDigest: "sha256:" + hash("[]"),
+      artifactDigest: "sha256:" + digest } };
+  const result = await service.finalizeDeploy(appId, input);
+  assert.equal(result.releaseId, releaseId);
+  assert.equal(sent.image, image);
   assert.equal(sent.deploymentEnvironmentId, environmentId);
   assert.equal(sent.platformAuthEnv.APP_PUBLIC_URL, "https://" + code + ".apps.test");
   assert.equal(sent.storageEnv.TEAMCLU_ACTION_URL, config.APPS_CLOUD_API_URL + "/v1/apps/" + appId + "/environments/" + environmentId + "/server-actions");
@@ -259,7 +282,7 @@ test("service finalizes the authorized projection with the claimed variables, cr
   assert.ok(!JSON.stringify(receipt).includes("private"));
   receipt = undefined;
   resolved = "registry.invalid/project/demo@sha256:" + "d".repeat(64);
-  await assert.rejects(service.finalizeDeploy(appId, input), { code: "provider_outcome_unknown" });
+  await assert.rejects(service.finalizeDeploy(appId, input), { code: "deploy_outcome_unknown" });
   assert.equal(receipt, undefined);
 });
 
@@ -291,8 +314,9 @@ test("same SHA uses distinct B1 push tags and validates manifest ownership witho
       { rpc: async () => ({ data, error: null }) }, env);
     const input = { resources, appId, region: env.APPS_REGION, functionNamingMode: "environment_code", environmentCode: code,
       gitCommitSha, buildKind: "container" };
-    const result = await deps.startDeploy!(input);
-    return { reference: result.image!.reference, resources };
+    await assert.rejects(deps.startDeploy!(input), { code: "image_binding_conflict" });
+    const { environmentImageTag } = await import("../../src/lib/provisioning/apps-registry.js");
+    return { reference: "registry.example/demo/tc-app-" + appId + ":" + environmentImageTag(id, attempt), resources };
   }
   const [a,b,c] = await Promise.all([push(initial, fence.attemptId), push(environmentId, fence.attemptId), push(environmentId, randomUUID())]);
   assert.equal(new Set([a.reference, b.reference, c.reference]).size, 3);

@@ -381,11 +381,7 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     }
     const r = input.resources;
     if (r?.deploymentAttemptId || r?.initial === false) {
-      if (!r.deploymentAttemptId) throw new ApiError(409, "image_binding_conflict", "Missing deployment attempt");
-      const tag = environmentImageTag(r.environmentId, r.deploymentAttemptId);
-      const image = await deps.mintImagePush(input.appId, input.gitCommitSha, tag);
-      if (!image.reference.endsWith(":" + tag)) throw new ApiError(409, "image_binding_conflict", "Incorrect deployment tag");
-      return { ...base, image };
+      throw new ApiError(409, "image_binding_conflict", "Scoped uploads require a single-attempt image grant");
     }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
@@ -444,6 +440,7 @@ export interface FinalizeDeps {
       a: {
         expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
+        ossBucketName?: string;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
@@ -496,6 +493,7 @@ export interface FinalizeInput {
   appType: string;
   fcFunctionName: string;
   ossObjectName: string;
+  ossBucketName?: string;
   /**
    * Injected by the repo when auth_mode=platform. Convenience for the app's own
    * code only — the login wall itself lives in the proxy. Never a service role.
@@ -623,10 +621,22 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   // image the app's own build could not have pushed makes this a rejected
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
+  const scopedZip = input.deploymentEnvironmentId && input.declaration && !isContainerKind(input.declaration.build.kind);
+  if (scopedZip) {
+    const attempt = input.resources?.deploymentAttemptId;
+    const prefix = "app-releases/" + input.appId + "/" + attempt + "/";
+    if (!input.requireConfirmedDeployment || !attempt || !input.ossBucketName ||
+        input.ossBucketName === input.resources?.artifactBucket || !input.ossObjectName.startsWith(prefix) ||
+        !/^[a-f0-9]{64}\/code\.zip$/.test(input.ossObjectName.slice(prefix.length))) {
+      throw new ApiError(409, "artifact_conflict", "A sealed deployment archive is required");
+    }
+  } else if (input.ossBucketName !== undefined) {
+    throw new ApiError(409, "artifact_conflict", "Unexpected release bucket");
+  }
   if (input.resources && input.declaration &&
       (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
         ? input.resources.artifactKey !== null
-        : !input.resources.artifactKey || input.ossObjectName !== input.resources.artifactKey))) {
+        : !input.resources.artifactKey || (!scopedZip && input.ossObjectName !== input.resources.artifactKey)))) {
     throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation mismatch");
   }
   if (input.image && deps.ownsImage && !deps.ownsImage(input.appId, input.image)) {
@@ -788,6 +798,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
+      ...(scopedZip ? { ossBucketName: input.ossBucketName } : {}),
       env,
       declaration: input.declaration,
       image: input.image,
