@@ -1,7 +1,8 @@
 import { RuntimeOptions } from "@alicloud/tea-util";
 import FcClient, * as fc from "@alicloud/fc20230330";
 import type { FcTarget, SwitchIntent, VersionRef } from "../../app-environments/fc-state.js";
-import { FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIME,
+import { AliasWriteOutcomeUnknownError } from "../provider.js";
+import { ambiguousWriteFailure, FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIME,
   functionMatchesWrite, validArchiveChecksum } from "./fc.js";
 
 const WRITE = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
@@ -47,6 +48,15 @@ async function read<T>(fn: () => Promise<T>): Promise<T> {
 // must stay locked until reconciled; an empty list alone never permits a retry.
 async function write<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch { throw Error("fc_version_write_unknown"); }
+}
+
+async function writeAlias(dispatch: () => Promise<unknown>) {
+  try { await dispatch(); }
+  catch (error: any) {
+    if (ambiguousWriteFailure(error) || [408, 502, 503, 504].includes(Number(error?.statusCode)))
+      throw new AliasWriteOutcomeUnknownError();
+    throw Error("fc_version_unverified");
+  }
 }
 
 async function pages<B extends { nextToken?: string }, T>(
@@ -196,15 +206,14 @@ export function makeFcVersions(
         check((alias?.primary ?? null) === intent.from && !alias?.weighted.length);
       });
       const fields = { versionId: to, description: marker, additionalVersionWeight: {} };
-      await write(async () => {
-        if (intent.from === null) {
-          const body = new fc.CreateAliasInput({ ...fields, aliasName: "stable" });
-          await client.createAliasWithOptions(target.functionName, new fc.CreateAliasRequest({ body }), {}, WRITE);
-        } else {
-          const body = new fc.UpdateAliasInput(fields);
-          await client.updateAliasWithOptions(target.functionName, "stable", new fc.UpdateAliasRequest({ body }), {}, WRITE);
-        }
-      });
+      if (intent.from === null) {
+        const body = new fc.CreateAliasInput({ ...fields, aliasName: "stable" });
+        const request = new fc.CreateAliasRequest({ body });
+        await writeAlias(() => client.createAliasWithOptions(target.functionName, request, {}, WRITE));
+      } else {
+        const request = new fc.UpdateAliasRequest({ body: new fc.UpdateAliasInput(fields) });
+        await writeAlias(() => client.updateAliasWithOptions(target.functionName, "stable", request, {}, WRITE));
+      }
     },
     references: target => read(() => references(target)),
     async remove({ target, versionId }) {

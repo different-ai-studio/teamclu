@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { makeFcVersions } from "../../src/lib/app-platform/aliyun/versions.js";
 import { createFcSwitch, fcEnabled } from "../../src/lib/app-environments/fc-switch.js";
 
 const fence = { operationId: "op", appId: "app", environmentId: "env", generation: "8", token: "token", attemptId: "d" };
@@ -11,12 +12,12 @@ const plan = { target, mode: "stable" as const, versionId: "2", minInstances: 0 
     diskSize: 512, internetAccess: true, environmentVariables: {
       TEAMCLU_APP_ID: "app", TEAMCLU_APP_ENVIRONMENT_ID: "env", TEAMCLU_DEPLOY_MARKER: "secret",
     } } };
-function setup() {
-  const state = { writes: 0, commits: 0, reserved: false, old: false, gray: false, timeout: false, dbDown: false };
+function setup(provider?: ReturnType<typeof makeFcVersions>) {
+  const state = { writes: 0, commits: 0, reserved: false, old: false, gray: false, dbDown: false };
   const service = () => createFcSwitch({
-    versions: {
+    versions: provider ?? {
       readStable: async () => ({ primary: state.old || !state.writes ? "1" : "2", weighted: state.gray && state.writes ? ["3"] : [] }),
-      switchStable: async () => { state.writes++; if (state.timeout) throw Error("timeout"); },
+      switchStable: async () => { state.writes++; },
       publish: async () => { throw Error("must not publish"); },
     },
     entry: {
@@ -56,12 +57,34 @@ test("lost commit and restart cannot repeat alias mutation", async () => {
   assert.equal(state.writes, 1);
   assert.equal(state.commits, 0);
 });
+function providerRace(driftBeforeDispatch: boolean, failure = Error("timeout")) {
+  let reads = 0, writes = 0;
+  const provider = makeFcVersions({
+    getFunctionWithOptions: async () => ({ body: { functionId: "id", functionName: "fn" } }),
+    listFunctionVersionsWithOptions: async () => ({ body: { versions: [{ versionId: "2" }] } }),
+    listAliasesWithOptions: async () => ({ body: { aliases: [{ aliasName: "stable",
+      versionId: (++reads > 1 && driftBeforeDispatch) || writes ? "2" : "1" }] } }),
+    updateAliasWithOptions: async () => { writes++; throw failure; },
+  } as any, target);
+  return { ...setup(provider), writes: () => writes };
+}
+test("pre-dispatch alias drift to the target cannot commit even on replay", async () => {
+  const { state, run, writes } = providerRace(true);
+  await assert.rejects(run(), /fc_version_unverified/);
+  await assert.rejects(run());
+  assert.equal(writes(), 0);
+  assert.equal(state.commits, 0);
+});
+test("an explicit SDK rejection must not be reconciled as a lost response", async () => {
+  const { state, run } = providerRace(false, Object.assign(Error("AccessDenied"), {statusCode: 403}));
+  await assert.rejects(run());
+  assert.equal(state.commits, 0);
+});
 test("lost write response with independent exact stable, no traffic or SLS", async () => {
-  const { state, run } = setup();
-  state.timeout = true;
+  const { state, run, writes } = providerRace(false);
   assert.equal((await run()).to, "2");
   assert.equal(state.commits, 1);
-  assert.equal(state.writes, 1);
+  assert.equal(writes(), 1);
 });
 test("pilot needs both a per-kind flag and the exact allowlisted pair", () => {
   const env = { APPS_FC_DEPLOY_ENABLED: "true", APPS_FC_ENVIRONMENTS: "app/env" };

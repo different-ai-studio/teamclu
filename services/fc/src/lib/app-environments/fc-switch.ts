@@ -1,3 +1,4 @@
+import { AliasWriteOutcomeUnknownError } from "../app-platform/provider.js";
 import { resolveAppPlatform } from "../app-platform/index.js";
 import { infraEnv } from "../app-platform/infra.js";
 import { isHostedRepositoryId } from "../app-platform/deps.js";
@@ -64,7 +65,8 @@ export function createFcSwitch({ versions, entry, load, step }: Dependencies) {
         await checkpoint(fence, "alias", { mode, target, versionId: to, checksum, minInstances, endpoint,
           triggerId, login, routingDigest, policyDigest: before.trigger.policyDigest });
         try { await versions.switchStable(target, intent); }
-        catch {
+        catch (error) {
+          if (!(error instanceof AliasWriteOutcomeUnknownError)) throw error;
           // A lost write response can be reconciled by reads, never by retrying the write.
           const current = await versions.readStable(target);
           check(current?.primary === to && current.weighted.length === 0);

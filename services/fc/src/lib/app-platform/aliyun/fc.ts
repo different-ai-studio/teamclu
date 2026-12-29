@@ -540,7 +540,7 @@ function checkWriteRejection(error: unknown, update: boolean, pinnedChecksum?: s
   }
 }
 
-function ambiguousWriteFailure(error: any): boolean {
+export function ambiguousWriteFailure(error: any): boolean {
   if (Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500) return false;
   return /timeout|timedout|econnreset|econnaborted/i.test(
     `${String(error?.code ?? "")} ${String(error?.name ?? "")} ${String(error?.message ?? "")}`,
