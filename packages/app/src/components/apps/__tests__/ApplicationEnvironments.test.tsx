@@ -1,3 +1,4 @@
+import * as tabs from '@/lib/tabs/app-tabs'
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -5,7 +6,8 @@ import { useAppsStore } from '@/stores/apps-store'
 import { useAppEnvironmentStore } from '@/stores/app-environment-store'
 import type { AppRow } from '@/lib/backend/types'
 import { AppSettingsTabContent } from '../AppSettingsTabContent'
-import { AppControlPanel } from '../AppControlPanel'
+import { SessionDrawer } from '@/components/session-drawer/SessionDrawer'
+import { AppControlPanel, AppEnvironmentAction } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
   listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
@@ -48,8 +50,12 @@ it('opens pilot settings without any visible default, rejects duplicate names an
   apps.listAppEnvironments.mockResolvedValue({ items: [items[1]], defaultEnvironmentId: null, defaultWorkEnvironmentId: null })
   const pilot = { ...app, environmentMode: 'pilot' } as AppRow
   show(pilot)
-  render(<AppControlPanel app={pilot} />)
-  expect(screen.getByTestId('app-control-open-settings')).toBeTruthy()
+  render(<SessionDrawer open title="Overview" onClose={vi.fn()} action={<AppEnvironmentAction app={pilot} />}>
+    <AppControlPanel app={pilot} />
+  </SessionDrawer>)
+  const header = screen.getByTestId('session-drawer-pin').parentElement!
+  expect(within(header).getByTestId('app-control-open-settings')).toHaveTextContent(label('manage'))
+  expect(screen.getAllByTestId('app-control-open-settings')).toHaveLength(1)
   await click('add')
   change('name', 'Test')
   change('branch', 'main')
@@ -92,7 +98,7 @@ it('blocks creation without a verified remote and allows renaming', async () => 
   show()
   expect(await screen.findByText(label('remote'))).toBeTruthy()
   expect(screen.getByRole('button', { name: label('add') })).toBeDisabled()
-  await click('edit')
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.environments.edit · Prod' }))
   change('name', '新名称')
   await click('save')
   await click('confirm')
@@ -101,7 +107,7 @@ it('blocks creation without a verified remote and allows renaming', async () => 
 
 it('passes the displayed binding revision for branch changes', async () => {
   show()
-  await click('edit')
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.environments.edit · Prod' }))
   change('branch', 'dev')
   await click('save')
   await click('confirm')
@@ -341,4 +347,46 @@ it('pins a new branch to the selected source commit and preserves a custom branc
   expect(apps.createEnvironment).toHaveBeenCalledWith('a', expect.objectContaining({
     name: '预览', branch: 'qa-review', createFromSha: 'a'.repeat(40),
   }))
+})
+
+it('only previews the selected live environment and never falls back to the app URL', async () => {
+  const preview = vi.spyOn(tabs, 'openAppPreview').mockImplementation(() => {})
+  try {
+    apps.getApp.mockImplementation(async (id, { appEnvironmentId }) => ({
+      ...app, id, appEnvironmentId, publicUrl: 'https://' + appEnvironmentId + '.invalid',
+      fcStatus: appEnvironmentId === 'prod' ? 'not_deployed' : 'live',
+    }))
+    show()
+    expect(await screen.findByRole('button', { name: 'apps.preview' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Test' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'apps.preview' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'apps.preview' }))
+    expect(preview).toHaveBeenCalledWith(expect.objectContaining({ appEnvironmentId: 'test', publicUrl: 'https://test.invalid' }))
+  } finally {
+    preview.mockRestore()
+  }
+})
+
+it('opens the clicked row editor only after reading its own deployment permission', async () => {
+  show()
+  const edit = await screen.findByRole('button', { name: 'apps.environments.edit · Test' })
+  fireEvent.click(edit)
+  expect(await screen.findByDisplayValue('Test')).toBeVisible()
+  change('branch', 'dev')
+  await click('save')
+  await click('confirm')
+  expect(apps.patchEnvironment).toHaveBeenCalledWith({ appId: 'a', appEnvironmentId: 'test' },
+    { branch: 'dev', expectedBindingRevision: '17' })
+  expect(apps.setEnvironmentDefaults).not.toHaveBeenCalled()
+})
+
+it('keeps the editor closed when a different row is read-only', async () => {
+  apps.getApp.mockImplementation(async (id, { appEnvironmentId }) => ({
+    ...app, id, appEnvironmentId, canManageDeployment: appEnvironmentId === 'prod',
+  }))
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.environments.edit · Test' }))
+  expect(await screen.findByText(label('cannotEdit'))).toBeVisible()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(apps.patchEnvironment).not.toHaveBeenCalled()
 })

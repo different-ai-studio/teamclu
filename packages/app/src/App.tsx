@@ -121,6 +121,10 @@ const AutomationPanelDialog = lazyNamed(
   () => import("@/components/settings/AutomationPanelDialog"),
   "AutomationPanelDialog",
 );
+const AppEnvironmentAction = lazyNamed(
+  () => import("@/components/apps/AppControlPanel"),
+  "AppEnvironmentAction",
+);
 const AppControlPanel = lazyNamed(
   () => import("@/components/apps/AppControlPanel"),
   "AppControlPanel",
@@ -262,7 +266,7 @@ function AppContent() {
   const showRightWorkspacePanel = isPanelOpen && !showAppControlPanel;
   const showRightSidePanel = showRightWorkspacePanel || showAppControlPanel;
   const sessionDrawerTitle = showAppControlPanel
-    ? t("apps.controlPanel.title", "应用设置")
+    ? t("apps.controlPanel.title", "应用概览")
     : activeTab === "actors"
       ? t("chat.actorSheet.title", "Actors")
       : t("navigation.files", "files");
@@ -676,7 +680,7 @@ function AppContent() {
               {controlPanelApp && (
                 <HeaderPanelTab
                   icon={SlidersHorizontal}
-                  label={t("apps.controlPanel.title", "应用设置")}
+                  label={t("apps.controlPanel.title", "应用概览")}
                   isActive={showAppControlPanel}
                   onClick={() => toggleAppControlPanel()}
                 />
@@ -702,6 +706,11 @@ function AppContent() {
             <SessionDrawer
               open={showRightSidePanel}
               title={sessionDrawerTitle}
+              action={showAppControlPanel && controlPanelApp && (
+                <React.Suspense fallback={null}>
+                  <AppEnvironmentAction app={controlPanelApp} />
+                </React.Suspense>
+              )}
               onClose={closeSessionDrawer}
             >
               {showRightWorkspacePanel && (

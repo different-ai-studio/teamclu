@@ -1,8 +1,11 @@
+import { Bot, Globe, Plus } from 'lucide-react'
+import { EnvironmentPreview } from './EnvironmentPreview'
 import { copyVariables, type VariableCopy } from '@/lib/apps/copy-environment-variables'
 import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -52,7 +55,10 @@ export function ApplicationEnvironments(props: Props) {
   const { t } = useTranslation()
   const active = usePanelActive()
   const [pending, setPending] = React.useState<VariableCopy | null>(null)
-  const [draft, setDraft] = React.useState<Draft | null>(null)
+  const [draft, setDraft] = React.useState<Draft | null>(() => {
+    const row = props.page?.items.find(item => item.appEnvironmentId === props.editOnOpen)
+    return row ? startDraft(row) : null
+  })
   const writing = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const { scope } = props
@@ -79,7 +85,7 @@ export function ApplicationEnvironments(props: Props) {
   </>
 }
 
-function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, setDraft, writing, busy, setBusy }: Props & EditorState & {
+function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnOpen, selectForEdit, draft, setDraft, writing, busy, setBusy }: Props & EditorState & {
   pendingCopy: boolean
   copy: (plan: VariableCopy) => Promise<void>
   writing: React.RefObject<boolean>
@@ -160,30 +166,44 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
   const status = detail && appStatusMeta(detail)
   return (
     <div className="space-y-4 text-[12.5px] text-ink-2">
-      <section className={group}>
+      <section className="min-w-0 space-y-4">
         <div className={controls}>
-          <h2 className="mr-auto text-[15px] font-bold text-foreground">{t('apps.environments.title')}</h2>
+          <div className="mr-auto min-w-0 flex-1 basis-48">
+            <h2 className="text-[18px] font-bold text-foreground">{t('apps.environments.title')}</h2>
+            <p className="mt-1 text-[12px] text-muted-foreground">{t('apps.environments.description')}</p>
+          </div>
           <Button size="sm" variant="ghost" onClick={reload}>{t('apps.environments.refresh')}</Button>
           {managed && <Button size="sm" variant="outline"
             onClick={() => openAppAccess(app, t('apps.environments.permissions'))}>{t('apps.environments.permissions')}</Button>}
           {managed && page && <Button size="sm" disabled={pendingCopy || bin.atCapacity || !branches || !!draft || busy}
-            onClick={() => setDraft(startDraft(null))}>{t('apps.environments.add')}</Button>}
+            onClick={() => setDraft(startDraft(null))}><Plus className="size-3.5" />{t('apps.environments.add')}</Button>}
         </div>
         {binError && <p role="alert">{t('apps.environments.binError')}</p>}
         {remoteError && <p>{t('apps.environments.remote')}</p>}
         {bin?.atCapacity && <p>{t('apps.environments.full')}</p>}
         {page && page.items.length > 0 && <>
-          <EnvironmentTable appId={appId} page={page} selectedId={current?.appEnvironmentId} busy={busy}
+          <EnvironmentTable appId={appId} page={page} selectedId={current?.appEnvironmentId} busy={busy || !!draft}
+            onEdit={managed && (branches || remoteError) && selectForEdit ? id => {
+              if (current?.appEnvironmentId !== id) selectForEdit(id)
+              else if (targetAdmin) setDraft(startDraft(current))
+              else setError(t('apps.environments.cannotEdit'))
+            } : undefined}
             onSelect={id => { void useAppEnvironmentStore.getState().select(scope, id) }} />
-          <p className="text-[12px] text-muted-foreground">{t('apps.environments.selectionHint')}</p>
+          <div className="flex flex-wrap justify-between gap-2 text-[12px] text-muted-foreground">
+            {managed && <span>{t('apps.environments.usage', { count: page.items.length, recycled: bin.items.length })}</span>}
+            <span>{t('apps.environments.selectionHint')}</span>
+          </div>
+          {editOnOpen && current?.appEnvironmentId === editOnOpen && detail?.canManageDeployment !== true &&
+            <p role="status">{t('apps.environments.cannotEdit')}</p>}
         </>}
         {page && current && target && detail && status && <>
-          <div className={controls}>
+          <div className={controls + " border-t border-border-soft pt-3"}>
             <strong className="break-all text-[13px]">{current.name}</strong>
             <span className="break-all font-mono text-[12px]">{current.branch ?? t('apps.environments.unbound')}</span>
-            <span className="mr-auto text-muted-foreground">{t(status.key, status.fallback)}</span>
-            {targetAdmin && <Button size="sm" variant="outline" disabled={!!draft || busy || (!branches && !remoteError)}
-              onClick={() => setDraft(startDraft(current))}>{t('apps.environments.edit')}</Button>}
+            <span className="mr-auto text-muted-foreground">
+              {status.key === 'apps.ready' ? t('apps.environmentPicker.unpublished') : t(status.key, status.fallback)}
+            </span>
+            <EnvironmentPreview app={detail} />
             {detail.canManageDeployment === true && !offline && !!detail.fcStatus && (
               <Button size="sm" variant="outline" disabled={detail.fcStatus === 'uninstalling' || isDeployInFlight(detail)}
                 onClick={() => ask({ title: t('apps.environments.undeploy'), subject: current.name,
@@ -200,10 +220,18 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
           {targetAdmin && offline && defaultTarget && <p>{t('apps.environments.last')}</p>}
         </>}
         {managed && page && draft && validDraft && (branches || remoteError) && !busy &&
-          <EnvironmentEditor sourceId={current?.appEnvironmentId} appId={appId} draft={draft} update={patch => setDraft({ ...draft, ...patch })}
-            items={page.items} bin={bin} branches={branches}
-            onCancel={() => { setDraft(null); setError('') }} ask={ask} />}
-        {error && <p role="alert" className="text-destructive">{error}</p>}
+          <Dialog open onOpenChange={open => { if (!open && !action) { setDraft(null); setError('') } }}>
+            <DialogContent aria-describedby={undefined} className="max-h-[85vh] overflow-y-auto">
+              <DialogHeader>
+                <DialogTitle>{editing ? t('apps.environments.edit') + ' · ' + editing.name : t('apps.environments.add')}</DialogTitle>
+              </DialogHeader>
+              <EnvironmentEditor sourceId={current?.appEnvironmentId} appId={appId} draft={draft} update={patch => setDraft({ ...draft, ...patch })}
+                items={page.items} bin={bin} branches={branches}
+                onCancel={() => { setDraft(null); setError('') }} ask={ask} />
+              {error && <p role="alert" className="text-destructive">{error}</p>}
+            </DialogContent>
+          </Dialog>}
+        {!draft && error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
       {managed && page && page.items.length > 0 && <section className={group}>
         <h2 className="text-[15px] font-bold text-foreground">{t('apps.environments.defaults')}</h2>
@@ -211,19 +239,22 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
           const field = kind === 'open' ? 'defaultEnvironmentId' : 'defaultWorkEnvironmentId'
           const title = kind === 'open' ? t('apps.environments.open') : t('apps.environments.work')
           const hint = kind === 'open' ? t('apps.environments.openHint') : t('apps.environments.workHint')
-          return <div key={kind} className="space-y-1.5">
-            <label className={controls}>{title}
-              <select aria-label={title} disabled={busy} className={selectStyle} value={page[field] ?? ''} onChange={event => {
-                const next = page.items.find(row => row.appEnvironmentId === event.target.value)
-                if (!next || next.appEnvironmentId === page[field]) return
-                ask({ title, subject: next.name, hint, run: () => apps.setEnvironmentDefaults(appId, kind === 'open'
-                  ? { defaultEnvironmentId: next.appEnvironmentId } : { defaultWorkEnvironmentId: next.appEnvironmentId }) })
-              }}>
-                <option disabled value="">{t('apps.environmentPicker.choose')}</option>
-                {page.items.map(row => <option key={row.appEnvironmentId} value={row.appEnvironmentId}>{row.name}</option>)}
-              </select>
-            </label>
-            <p className="text-[12px] text-muted-foreground">{hint}</p>
+          const Icon = kind === 'open' ? Globe : Bot
+          return <div key={kind} className="flex flex-wrap items-center gap-3 border-t border-border-soft pt-3">
+            <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-40 flex-1">
+              <div className="font-semibold text-foreground">{title}</div>
+              <p className="mt-1 text-[12px] text-muted-foreground">{hint}</p>
+            </div>
+            <select aria-label={title} disabled={busy} className={selectStyle} value={page[field] ?? ''} onChange={event => {
+              const next = page.items.find(row => row.appEnvironmentId === event.target.value)
+              if (!next || next.appEnvironmentId === page[field]) return
+              ask({ title, subject: next.name, hint, run: () => apps.setEnvironmentDefaults(appId, kind === 'open'
+                ? { defaultEnvironmentId: next.appEnvironmentId } : { defaultWorkEnvironmentId: next.appEnvironmentId }) })
+            }}>
+              <option disabled value="">{t('apps.environmentPicker.choose')}</option>
+              {page.items.map(row => <option key={row.appEnvironmentId} value={row.appEnvironmentId}>{row.name}</option>)}
+            </select>
           </div>
         })}
       </section>}

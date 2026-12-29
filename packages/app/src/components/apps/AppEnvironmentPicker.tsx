@@ -63,6 +63,7 @@ export function AppEnvironmentPicker({ page, selectedId, onSelect }: PickerProps
       <EnvironmentUses page={page} id={selected.appEnvironmentId} />
       <div className="flex items-center gap-1.5 text-muted-foreground">
         <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className="mr-auto shrink-0">{t('apps.environmentPicker.gitBranch')}</span>
         {selected.branch ? <code className="break-all">{selected.branch}</code> : t('apps.environments.bindHint')}
       </div>
     </> : <p>{t('apps.environmentPicker.choose')}</p>}
@@ -71,6 +72,8 @@ export function AppEnvironmentPicker({ page, selectedId, onSelect }: PickerProps
 
 export interface EnvironmentOverview {
   request: number
+  editOnOpen?: string
+  selectForEdit?: (id: string) => void
   refreshing: boolean
   scope: EnvironmentScope
   page: EnvironmentPage | null
@@ -78,6 +81,7 @@ export interface EnvironmentOverview {
 }
 
 interface BoundaryProps {
+  beforePicker?: (detail: AppRow | null) => React.ReactNode
   tableSelection?: boolean
   overview?: (context: EnvironmentOverview) => React.ReactNode
   app: Pick<AppRow, 'id' | 'teamId' | 'environmentMode'>
@@ -90,7 +94,7 @@ function subscribeToServer(change: () => void) {
 }
 
 /** The panel and all tabs in this window observe one choice per application. */
-export function AppEnvironmentBoundary({ app, children, overview, tableSelection }: BoundaryProps) {
+export function AppEnvironmentBoundary({ app, children, overview, tableSelection, beforePicker }: BoundaryProps) {
   const { t } = useTranslation()
   const { teamId, id: appId, environmentMode } = app
   const team = useAppsStore(s => s.teamId)
@@ -100,6 +104,8 @@ export function AppEnvironmentBoundary({ app, children, overview, tableSelection
   const accountKey = React.useSyncExternalStore(subscribeToServer, () => appsCacheKey(teamId))
   const scope = React.useMemo(() => ({ accountKey, teamId, appId }), [accountKey, teamId, appId])
   const key = environmentKey(scope)
+  // A row shortcut belongs to this drawer and one verified selection only.
+  const [edit, setEdit] = React.useState<{ key: string; id: string; request: number }>()
   const entry = useAppEnvironmentStore(s => s.entries[key])
   const { observe, reload, select } = useAppEnvironmentStore.getState()
   const supported = environmentMode === 'pilot' || environmentMode === 'multi'
@@ -113,7 +119,8 @@ export function AppEnvironmentBoundary({ app, children, overview, tableSelection
   if (!active) return null
   return (
     <>
-      <div className="shrink-0 px-3.5 py-3 empty:hidden">
+      {beforePicker?.(entry?.detail ?? null)}
+      <div className="shrink-0 px-3.5 pb-2 pt-2 empty:hidden">
         {!tableSelection && entry?.page?.items.length ? (
           <AppEnvironmentPicker page={entry.page} selectedId={entry.selectedId} onSelect={id => void select(scope, id)} />
         ) : null}
@@ -131,6 +138,12 @@ export function AppEnvironmentBoundary({ app, children, overview, tableSelection
       {overview ? entry && (
         <React.Fragment key={JSON.stringify([key, entry.selectedId])}>
           {overview({ scope, page: entry.page, detail: entry.detail,
+            editOnOpen: edit?.key === key && edit.request === entry.request ? edit.id : undefined,
+            selectForEdit: id => {
+              void select(scope, id)
+              const next = useAppEnvironmentStore.getState().entries[key]
+              if (next?.selectedId === id) setEdit({ key, id, request: next.request })
+            },
             request: entry.request, refreshing: entry.status === 'loading' })}
         </React.Fragment>
       ) : entry?.detail && (

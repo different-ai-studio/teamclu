@@ -22,7 +22,7 @@ function complete(attempt: EnvironmentDeploymentAttempt) {
   return !!(attempt.releaseId && attempt.gitCommitSha && attempt.artifactDigest && attempt.manifestDigest)
 }
 
-export function EnvironmentDeploymentHistory({ appId, appEnvironmentId }: AppTarget) {
+export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, onRefresh }: AppTarget & { onRefresh?: () => void }) {
   const { t } = useTranslation()
   const [page, setPage] = useState<EnvironmentDeploymentPage>()
   const [head, setHead] = useState<string>()
@@ -78,7 +78,7 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId }: AppTar
   return <section className="w-full min-w-0 space-y-1.5 break-words text-[12px] text-muted-foreground">
     <div className="flex items-center justify-between gap-2">
       <span className="font-semibold text-foreground">{t('apps.deploymentHistory.title', '发布记录')}{page && ' · ' + page.name}</span>
-      <button type="button" className="shrink-0 hover:text-foreground" disabled={loading} onClick={() => read()}>{t('apps.deploymentHistory.refresh', '刷新')}</button>
+      <button type="button" className="shrink-0 hover:text-foreground" disabled={loading} onClick={() => { read(); onRefresh?.() }}>{t('apps.deploymentHistory.refresh', '刷新')}</button>
     </div>
     {failed && <p>{t('apps.deploymentHistory.error', '无法读取部署历史，请刷新或升级服务。')}</p>}
     {page && <>

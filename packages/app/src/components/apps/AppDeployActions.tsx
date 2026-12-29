@@ -1,3 +1,4 @@
+import { EnvironmentPreview } from './EnvironmentPreview'
 import { usePanelActive } from './use-panel-target'
 import { useTranslation } from 'react-i18next'
 import { Eye, Globe, Loader2, Rocket, Sparkles } from 'lucide-react'
@@ -88,7 +89,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
   return (
     <div className="space-y-2.5" data-testid="app-deploy-actions">
-      <div className="grid grid-cols-2 gap-2">
+      <div className={app.appEnvironmentId ? "grid" : "grid grid-cols-2 gap-2"}>
         <Button
           type="button"
           size="sm"
@@ -103,9 +104,9 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           ) : (
             <Rocket className="h-3.5 w-3.5" />
           )}
-          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : deploy.label ?? t('apps.deploy', '部署')}
+          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : app.appEnvironmentId ? t('apps.publish', '发布') : t('apps.deploy', '部署')}
         </Button>
-        <Button
+        {!app.appEnvironmentId && <Button
           type="button"
           variant="outline"
           size="sm"
@@ -116,7 +117,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         >
           <Eye className="h-3.5 w-3.5" />
           {t('apps.preview', '预览')}
-        </Button>
+        </Button>}
       </div>
 
       {deploy.confirmation}
@@ -175,10 +176,10 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         </Dialog>
       )}
 
-      <p className="flex items-center gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
+      {!app.appEnvironmentId && <p className="flex items-center gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
         <Sparkles className="h-3 w-3 shrink-0 text-faint" />
-        {app.appEnvironmentId ? t('apps.confirmPinHint') : t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
-      </p>
+        {t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
+      </p>}
 
       {blocked && !['uninstalling', 'uninstall_failed'].includes(app.fcStatus ?? '') && (
         <p className="text-[11.5px] leading-snug text-faint">
@@ -206,6 +207,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
               </span>
             </a>
           )}
+          {app.appEnvironmentId && <EnvironmentPreview app={app} />}
           <AppDeploymentControl key={app.appEnvironmentId ?? app.id} app={app} compact disabled={requesting || inFlight} />
         </div>
       )}
