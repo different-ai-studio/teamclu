@@ -4,7 +4,10 @@
  * Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §5, §7
  *
  * The four tables are service-role only. The caller's own client is used for
- * exactly two things: who they are, and current_team_role for config admin.
+ * exactly two things: who they are, and current_team_role for a human admin.
+ * An agent may configure only when the human who asked is an active owner or
+ * admin; that check reads the trigger person's team_members.role, never the
+ * agent's copied current_team_role.
  */
 
 import { createHash } from "node:crypto";
@@ -24,6 +27,10 @@ type Host = {
   fanoutMessage?: (row: Record<string, unknown>) => Promise<unknown>;
   send?: Send;
 };
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type AdminTrigger = { sessionId?: unknown; triggerMessageId?: unknown };
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "待审批",
@@ -119,13 +126,46 @@ function buildApprovals(host: Host) {
     return data === "owner" || data === "admin";
   }
 
-  async function requireAdmin(teamId: string): Promise<string> {
+  async function triggerTeamRole(teamId: string, actorId: string): Promise<string | null> {
+    const c = await db();
+    const row = rows<any>(
+      await c.from("team_members").select("role").eq("team_id", teamId).eq("member_id", actorId).limit(1).maybeSingle(),
+    );
+    return typeof row?.role === "string" ? row.role : null;
+  }
+
+  /**
+   * Human owner/admin: unchanged. Agent: resolve the person who asked, then
+   * require that person to be an active human owner or admin. Returns the
+   * authorizing human's actor id (created_by / updated_by / granted_by).
+   */
+  async function requireAdmin(teamId: string, trigger: AdminTrigger = {}): Promise<string> {
     const caller = await callerIdentity(teamId);
-    if (!caller.actorId || caller.actorType !== "member") {
+    if (caller.actorType === "member" && caller.actorId) {
+      if (!(await isTeamAdmin(teamId))) throw new ApiError(403, "forbidden", "team owner or admin access required");
+      return caller.actorId;
+    }
+    if (caller.actorType !== "agent" || !caller.actorId) {
       throw new ApiError(403, "human_member_required", "only a human member of this team can do this");
     }
-    if (!(await isTeamAdmin(teamId))) throw new ApiError(403, "forbidden", "team owner or admin access required");
-    return caller.actorId;
+    if (typeof trigger.sessionId !== "string" || !UUID_RE.test(trigger.sessionId)) {
+      throw new ApiError(400, "validation_failed", "sessionId is required for an agent");
+    }
+    if (typeof trigger.triggerMessageId !== "string" || !UUID_RE.test(trigger.triggerMessageId)) {
+      throw new ApiError(400, "validation_failed", "triggerMessageId is required for an agent");
+    }
+    const resolved = await store.resolveTrigger(teamId, caller.actorId, trigger.sessionId, trigger.triggerMessageId);
+    if ("reason" in resolved) {
+      throw new ApiError(403, "requester_unresolved", "cannot tell who asked for this", { details: { reason: resolved.reason } });
+    }
+    if (!(await store.isActiveMember(teamId, resolved.userId))) {
+      throw new ApiError(403, "forbidden", "the person who asked is not an active member of this team");
+    }
+    const role = await triggerTeamRole(teamId, resolved.actorId);
+    if (role !== "owner" && role !== "admin") {
+      throw new ApiError(403, "forbidden", "team owner or admin access required");
+    }
+    return resolved.actorId;
   }
 
   async function getActionRow(teamId: string, code: string) {
@@ -293,14 +333,14 @@ function buildApprovals(host: Host) {
   });
 
   const repo = {
-    async listApprovalConnections(teamId: string) {
-      await requireAdmin(teamId);
+    async listApprovalConnections(teamId: string, trigger: AdminTrigger = {}) {
+      await requireAdmin(teamId, trigger);
       const c = await db();
       return (rows<any[]>(await c.from("approval_connections").select("*").eq("team_id", teamId)) ?? []).map(mapConnection);
     },
 
     async createApprovalConnection(teamId: string, body: unknown) {
-      const actorId = await requireAdmin(teamId);
+      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const w = readConnectionWrite(body, { requireSecret: true });
       const c = await db();
       const row = rows<any>(
@@ -314,7 +354,7 @@ function buildApprovals(host: Host) {
     },
 
     async updateApprovalConnection(teamId: string, connectionId: string, body: unknown) {
-      const actorId = await requireAdmin(teamId);
+      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const w = readConnectionWrite(body, { requireSecret: false });
       const c = await db();
       const existing = rows<any>(
@@ -355,7 +395,7 @@ function buildApprovals(host: Host) {
     },
 
     async testApprovalRead(teamId: string, body: unknown) {
-      await requireAdmin(teamId);
+      await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const t = readReadTest(body);
       if (t.connection) {
         const { baseUrl, authHeader, secret } = t.connection;
@@ -375,7 +415,7 @@ function buildApprovals(host: Host) {
     },
 
     async putApprovalAction(teamId: string, rawCode: string, body: unknown) {
-      const actorId = await requireAdmin(teamId);
+      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const code = readActionCode(rawCode);
       const raw = (body ?? {}) as Record<string, unknown>;
       const kind = raw.kind === "api" ? "api" : "change";
@@ -412,7 +452,7 @@ function buildApprovals(host: Host) {
     },
 
     async putApprovalActionRoles(teamId: string, rawCode: string, body: any) {
-      const actorId = await requireAdmin(teamId);
+      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const action = await getActionRow(teamId, readActionCode(rawCode));
       if (!action) throw new ApiError(404, "not_found", "approval action not found");
       const read = (k: string): string[] => {
