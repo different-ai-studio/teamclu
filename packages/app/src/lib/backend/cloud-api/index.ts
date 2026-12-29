@@ -33,6 +33,7 @@ import { createApprovalsModule } from "@/lib/backend/cloud-api/approvals";
 import { createOrgSsoModule } from "@/lib/backend/cloud-api/org-sso";
 import { createAdminModule } from "@/lib/backend/cloud-api/admin";
 import { createWikiMaintainerModule } from "@/lib/backend/cloud-api/wiki-maintainer";
+import { createUiTemplatesModule } from "@/lib/backend/cloud-api/ui-templates";
 
 export function hasCloudApiBackendConfig(config: ServerConfig): boolean {
   return Boolean(config.cloudApiUrl);
@@ -79,6 +80,7 @@ export function createCloudApiBackend(
     documentLibraries: createDocumentLibrariesModule(client),
     documentTrash: createDocumentTrashModule(client),
     wikiMaintainer: createWikiMaintainerModule(client),
+    uiTemplates: createUiTemplatesModule(client),
     teamEnvSecrets: createTeamEnvSecretsModule(client),
     orgRoles: createOrgRolesModule(client),
     approvals: createApprovalsModule(client),

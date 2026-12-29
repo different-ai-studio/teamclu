@@ -51,6 +51,7 @@ import {
 } from "@/hooks/use-quick-chat-readiness";
 import { MessageList, type MessageListHandle } from "./MessageList";
 import { useChatSend } from "./use-chat-send";
+import { registerDynamicUISessionSender } from "@/lib/dynamic-ui/action-bridge";
 import type { VoiceSendIntent } from "@/lib/messages/voice-send-intent";
 import type { VoiceRoute, VoiceSegment } from "@/lib/voice/local-voice-input";
 import { voiceSegmentTextForSend } from "@/lib/voice/voice-segment-text";
@@ -878,6 +879,17 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
     setWelcomeSessionStarting,
     messageListRef,
   });
+
+  const sendIntoSessionRef = React.useRef(sendIntoSession);
+  sendIntoSessionRef.current = sendIntoSession;
+
+  React.useEffect(() => {
+    const sid = activeSessionId || displaySessionId;
+    if (!sid) return;
+    return registerDynamicUISessionSender(sid, async (text) => {
+      await sendIntoSessionRef.current(sid, { text, mentions: [] });
+    });
+  }, [activeSessionId, displaySessionId]);
 
   const handleVoiceSegment = React.useCallback(
     async (segment: VoiceSegment, sessionId: string, route: VoiceRoute) => {

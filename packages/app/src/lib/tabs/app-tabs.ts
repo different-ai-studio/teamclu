@@ -86,6 +86,7 @@ const APP_ACCESS_PREFIX = 'app-access:'
 const APP_AUTH_PREFIX = 'app-auth:'
 const APP_FILES_PREFIX = 'app-files:'
 const APP_CRON_PREFIX = 'app-cron:'
+const APP_VIEWS_PREFIX = 'app-views:'
 const APP_ENV_PREFIX = 'app-env:'
 const APP_SETTINGS_PREFIX = 'app-settings:'
 const APP_OBSERVABILITY_PREFIX = 'app-observability:'
@@ -122,6 +123,8 @@ export const decodeAppFilesTarget = (target: string) =>
   decodeAppScopedTarget(APP_FILES_PREFIX, target)
 export const decodeAppCronTarget = (target: string) =>
   decodeAppScopedTarget(APP_CRON_PREFIX, target)
+export const decodeAppViewsTarget = (target: string) =>
+  decodeAppScopedTarget(APP_VIEWS_PREFIX, target)
 export const decodeAppEnvTarget = (target: string) =>
   decodeAppScopedTarget(APP_ENV_PREFIX, target)
 
@@ -140,6 +143,10 @@ export const openAppFiles = (app: AppRow, label: string) =>
 /** Cloud-scheduled requests against the deployed site. */
 export const openAppCron = (app: AppRow, label: string) =>
   openAppScopedTab(APP_CRON_PREFIX, app, label)
+
+/** Declared chat views synced from teamclu.app.json for the right-hand side panel. */
+export const openAppViews = (app: Pick<AppRow, 'id' | 'name'>, label: string) =>
+  openAppScopedTab(APP_VIEWS_PREFIX, app, label)
 
 /** The variables and secrets the deployed app runs with. */
 export const openAppEnv = (app: AppRow, label: string) =>

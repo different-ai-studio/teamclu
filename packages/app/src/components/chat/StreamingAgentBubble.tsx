@@ -6,14 +6,14 @@ import {
   streamTranscriptRevision,
 } from "@/lib/stream/live-agent-stream";
 import type { AgentStreamEntry } from "@/stores/v2-streaming-store";
-import { Message, MessageContent, MessageResponse } from "@/packages/ai/message";
+import { Message, MessageContent } from "@/packages/ai/message";
 import { useStreamAwaitingNextEvent } from "@/hooks/use-stream-awaiting-next-event";
 import { useStreamRevealText } from "@/hooks/use-stream-reveal-text";
 import { ToolCallCard } from "./ToolCallCard";
 import { CompactionRow } from "./CompactionRow";
 import { ActorLabel } from "./ActorLabel";
 import { ThinkingBlock } from "./ThinkingBlock";
-import { StreamMarkdown } from "./StreamMarkdown";
+import { InlineDynamicUIContent } from "@/lib/dynamic-ui/InlineDynamicUIContent";
 import type { MessagePart } from "@/stores/session-types";
 import { cn } from "@/lib/utils";
 
@@ -27,11 +27,7 @@ function StreamRevealedResponse({
   const displayed = useStreamRevealText(text, reveal);
   return (
     <MessageContent>
-      {reveal ? (
-        <StreamMarkdown text={displayed} />
-      ) : (
-        <MessageResponse>{displayed}</MessageResponse>
-      )}
+      <InlineDynamicUIContent text={displayed} isStreaming={reveal} />
     </MessageContent>
   );
 }

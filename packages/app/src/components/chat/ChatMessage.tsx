@@ -1,7 +1,6 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, Loader2 } from "lucide-react";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { Message as StoreMessage } from "@/stores/session-types";
 import {
@@ -9,18 +8,14 @@ import {
   MessageContent,
   MessageResponse,
 } from "@/packages/ai/message";
-// Leaf imports on purpose: the component catalog (zod + json-render schema)
-// and the renderer are not needed until a message actually carries a UI tree.
-// The renderer loads on first use.
-import { extractUITreeFromResponse } from "@/lib/dynamic-ui/generator";
-import { parseStreamingUITree } from "@/lib/dynamic-ui/streaming";
-import { lazyNamed } from "@/lib/lazy-component";
+// Leaf import on purpose: the component catalog (zod + json-render schema)
+// and the renderer are not needed until a message actually carries a UI block.
+import { InlineDynamicUIContent } from "@/lib/dynamic-ui/InlineDynamicUIContent";
 import { ToolCallCard } from "./ToolCallCard";
 import { AppLinkPrompt } from "./AppLinkPrompt";
 import { AppActionCard } from "./AppActionCard";
 import { SkillApprovalCard } from "./SkillApprovalCard";
 import { CompactionRow } from "./CompactionRow";
-import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { AgentProcessCollapsible } from "./AgentProcessCollapsible";
 import { UserMessageWithMentions } from "./UserMessageWithMentions";
@@ -50,11 +45,6 @@ import { ThreadBadge } from "./ThreadBadge";
 import { MessageActionIconButton } from "./MessageActionIconButton";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
 import { useCurrentTeamStore } from "@/stores/current-team";
-
-const DynamicUIMessage = lazyNamed(
-  () => import("@/lib/dynamic-ui/DynamicUI"),
-  "DynamicUIMessage",
-);
 
 const EMPTY_COMPACTION_PARTS: MessagePart[] = [];
 
@@ -360,26 +350,6 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     latestMessage.isStreaming &&
     shouldShowThinking;
 
-  // Try to extract UITree from assistant message
-  const uiState = React.useMemo(() => {
-    if (isUser || !textContent)
-      return { tree: null, isComplete: false, elementCount: 0 };
-
-    if (latestMessage.isStreaming) {
-      return parseStreamingUITree(textContent);
-    } else {
-      const tree = extractUITreeFromResponse(textContent);
-      return {
-        tree,
-        isComplete: true,
-        elementCount: tree ? Object.keys(tree.elements).length : 0,
-      };
-    }
-  }, [isUser, latestMessage.isStreaming, textContent]);
-
-  const uiTree = uiState.tree;
-  const isStreamingUI = latestMessage.isStreaming && uiTree !== null;
-
   // Tool-call-only messages get tighter spacing
   const isToolCallOnly = !isUser && !textContent && hasToolCalls && !hasReasoning && !showLoadingIndicator;
 
@@ -591,11 +561,12 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
             return (
               <Message key={part.id} from="assistant" basePath={basePath}>
                 <MessageContent>
-                  {isGrowingPart ? (
-                    <StreamMarkdown text={partText} />
-                  ) : (
-                    <MessageResponse>{partText}</MessageResponse>
-                  )}
+                  <InlineDynamicUIContent
+                    text={partText}
+                    isStreaming={isGrowingPart}
+                    sessionId={latestMessage.sessionId}
+                    messageId={`${message.id}:${part.id}`}
+                  />
                 </MessageContent>
               </Message>
             );
@@ -603,7 +574,12 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           {showFallbackAssistantBody ? (
               <Message from="assistant" basePath={basePath}>
                 <MessageContent>
-                  <MessageResponse>{textContent}</MessageResponse>
+                  <InlineDynamicUIContent
+                    text={textContent}
+                    isStreaming={false}
+                    sessionId={latestMessage.sessionId}
+                    messageId={message.id}
+                  />
                 </MessageContent>
               </Message>
             ) : null}
@@ -618,40 +594,23 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
       )}
 
       {!isUser && !shouldRenderOrderedAssistantParts && textContent && (
-        <>
-          {uiTree ? (
-            <div className="mt-2">
-              <ErrorBoundary scope="Dynamic UI" inline>
-                <React.Suspense fallback={null}>
-                  <DynamicUIMessage tree={uiTree} loading={isStreamingUI} />
-                </React.Suspense>
-              </ErrorBoundary>
-              {isStreamingUI && (
-                <div className="flex items-center gap-2 mt-2 text-xs text-muted-foreground">
-                  <div className="h-3 w-3 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                  <span>{t("chat.generatingComponents", "Generating... ({{count}} components)", { count: uiState.elementCount })}</span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <Message from="assistant" basePath={basePath}>
-              <MessageContent>
-                {latestMessage.isStreaming ? (
-                  <StreamMarkdown text={textContent} />
-                ) : (
-                  <MessageResponse>{textContent}</MessageResponse>
-                )}
-                {latestMessage.isStreaming && textContent && (
-                  <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_infinite]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.2s_infinite]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.4s_infinite]" />
-                  </span>
-                )}
-              </MessageContent>
-            </Message>
-          )}
-        </>
+        <Message from="assistant" basePath={basePath}>
+          <MessageContent>
+            <InlineDynamicUIContent
+              text={textContent}
+              isStreaming={latestMessage.isStreaming}
+              sessionId={latestMessage.sessionId}
+              messageId={message.id}
+            />
+            {latestMessage.isStreaming && textContent && (
+              <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_infinite]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.2s_infinite]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.4s_infinite]" />
+              </span>
+            )}
+          </MessageContent>
+        </Message>
       )}
 
       {!isUser &&

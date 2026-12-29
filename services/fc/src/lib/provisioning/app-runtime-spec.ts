@@ -53,9 +53,18 @@ export interface AppStartSpec {
   alwaysOn?: boolean;
 }
 
+export interface AppViewSpec {
+  id: string;
+  title: string;
+  description?: string;
+  path: string;
+  paramsSchema?: Record<string, unknown>;
+}
+
 export interface AppDeployDeclaration {
   build: AppBuildSpec;
   start: AppStartSpec;
+  views?: AppViewSpec[];
 }
 
 export const FC_CODE_RUNTIMES: readonly string[] = [
@@ -380,6 +389,54 @@ export function checkStartEnvironment(build: AppBuildSpec, start: AppStartSpec):
   return warnings;
 }
 
+const VIEW_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function parseViews(raw: unknown): AppViewSpec[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new ApiError(400, "validation_failed", "views in teamclu.app.json must be an array");
+  }
+  const seen = new Set<string>();
+  const out: AppViewSpec[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = requireObject(raw[i], `teamclu.app.json views[${i}]`);
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const title = typeof item.title === "string" ? item.title.trim() : "";
+    const path = typeof item.path === "string" ? item.path.trim() : "";
+    if (!VIEW_ID_RE.test(id)) {
+      throw new ApiError(400, "validation_failed", `views[${i}].id must match ${VIEW_ID_RE}`);
+    }
+    if (seen.has(id)) {
+      throw new ApiError(400, "validation_failed", `duplicate view id "${id}" in teamclu.app.json`);
+    }
+    seen.add(id);
+    if (!title) {
+      throw new ApiError(400, "validation_failed", `views[${i}].title is required`);
+    }
+    if (!path.startsWith("/") || path.startsWith("//")) {
+      throw new ApiError(400, "validation_failed", `views[${i}].path must be a relative path starting with /`);
+    }
+    const view: AppViewSpec = { id, title, path };
+    const descRaw =
+      typeof item.description === "string" && item.description.trim()
+        ? item.description.trim()
+        : typeof item.summary === "string" && item.summary.trim()
+          ? item.summary.trim()
+          : "";
+    if (descRaw) {
+      view.description = descRaw;
+    }
+    if (item.paramsSchema !== undefined) {
+      if (!item.paramsSchema || typeof item.paramsSchema !== "object" || Array.isArray(item.paramsSchema)) {
+        throw new ApiError(400, "validation_failed", `views[${i}].paramsSchema must be an object`);
+      }
+      view.paramsSchema = item.paramsSchema as Record<string, unknown>;
+    }
+    out.push(view);
+  }
+  return out;
+}
+
 export function parseAppDeployDeclaration(raw: unknown): AppDeployDeclaration {
   const root = requireObject(raw, "teamclu.app.json");
   rejectLegacyShape(root);
@@ -391,10 +448,11 @@ export function parseAppDeployDeclaration(raw: unknown): AppDeployDeclaration {
   }
   const build = parseBuild(root.build);
   const start = parseStart(build, root.start);
+  const views = parseViews(root.views);
   for (const warning of checkStartEnvironment(build, start)) {
     console.warn(`[apps] teamclu.app.json: ${warning}`);
   }
-  return { build, start };
+  return views ? { build, start, views } : { build, start };
 }
 
 export function parseDeclaredBuildKind(raw: unknown): AppBuildKind | undefined {

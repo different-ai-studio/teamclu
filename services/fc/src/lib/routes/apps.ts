@@ -13,6 +13,7 @@ import { parseLimit, requireString } from "../routing-utils.js";
 import { runDueAppCronJobs } from "../app-cron-runner.js";
 import { createServiceRoleClient } from "../supabase.js";
 import { isRateLimited } from "../rate-limit.js";
+import { mintAppEmbedToken } from "../apps-embed-token.js";
 import type { ForgeHeartbeat } from "../app-platform/hooks.js";
 
 /**
@@ -546,6 +547,80 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     const out = await ctx.repository.getAppMembership(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
     return { body: out };
+  });
+
+  // List declared chat views synced from teamclu.app.json (#2816).
+  router.get("/v1/apps/:appId/views", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const app = await ctx.repository.getApp(appId);
+    if (!app) throw new ApiError(404, "not_found", "app not found");
+    const items = typeof ctx.repository.listAppViews === "function"
+      ? await ctx.repository.listAppViews(appId)
+      : [];
+    return { body: { items } };
+  });
+
+  // Runtime enable/disable switch for a declared chat view without redeploying (#2816).
+  router.patch("/v1/apps/:appId/views/:viewId", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const viewId = decodeURIComponent(ctx.params.viewId).trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(viewId)) {
+      throw new ApiError(400, "validation_failed", "invalid viewId");
+    }
+    const body = ctx.json ?? {};
+    if (typeof body.enabled !== "boolean") {
+      throw new ApiError(400, "validation_failed", "enabled must be a boolean");
+    }
+    const app = await ctx.repository.getApp(appId);
+    if (!app) throw new ApiError(404, "not_found", "app not found");
+    const canManage =
+      (app as any).canManageDeployment === true ||
+      ((app as any).canManageDeployment === undefined &&
+        ((app as any).relationship === "owner" || (app as any).relationship === "admin"));
+    if (!canManage) {
+      throw new ApiError(403, "forbidden", "app admin required to toggle chat views");
+    }
+    if (typeof ctx.repository.setAppViewEnabled !== "function") {
+      throw new ApiError(501, "not_implemented", "app views store unavailable");
+    }
+    const updated = await ctx.repository.setAppViewEnabled(appId, viewId, body.enabled);
+    if (!updated) throw new ApiError(404, "not_found", "app view not found");
+    return { body: updated };
+  });
+
+  // Viewer-scoped short-lived embed token for the single-instance App Side Panel (#2816).
+  router.post("/v1/apps/:appId/views/:viewId/embed-token", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const viewId = decodeURIComponent(ctx.params.viewId).trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(viewId)) {
+      throw new ApiError(400, "validation_failed", "invalid viewId");
+    }
+    const membership = await ctx.repository.getAppMembership(appId);
+    if (!membership) throw new ApiError(404, "not_found", "app not found");
+    const app = await ctx.repository.getApp(appId);
+    if (!app) throw new ApiError(404, "not_found", "app not found");
+    const registeredView =
+      typeof ctx.repository.getAppView === "function"
+        ? await ctx.repository.getAppView(appId, viewId)
+        : null;
+    if (registeredView && !registeredView.enabled) {
+      throw new ApiError(403, "view_disabled", "this chat view is currently disabled");
+    }
+    const body = ctx.json ?? {};
+    const pathPrefix =
+      typeof body.pathPrefix === "string" && body.pathPrefix.startsWith("/")
+        ? body.pathPrefix
+        : "/";
+    const minted = mintAppEmbedToken({
+      sub: String(membership.userId ?? ctx.user?.id ?? ""),
+      email: String(ctx.user?.email ?? ""),
+      orgId: String((app as any).orgId ?? (app as any).org_id ?? ""),
+      appId,
+      viewId,
+      pathPrefix,
+      roles: Array.isArray((membership as any).roles) ? (membership as any).roles : [],
+    });
+    return { body: { token: minted.token, expiresAt: minted.expiresAt, appId, viewId } };
   });
 
   router.get("/v1/apps/:appId/custom-domain", environmentRequest(async (ctx) => {
