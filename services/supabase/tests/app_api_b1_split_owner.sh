@@ -53,7 +53,12 @@ grant execute on function amux.environment_operation(uuid,uuid,uuid,text,jsonb),
   amux.runtime_app(uuid,uuid) to teamclu_migration_owner;
 grant execute on function amux.lock_environment_snapshots(uuid[],uuid[]),
   amux.app_api_resolve_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text),
-  amux.app_api_scoped_binding(uuid,uuid,uuid,text) to teamclu_migration_owner;
+  amux.app_api_scoped_binding(uuid,uuid,uuid,text),
+  amux.app_api_scoped_placement(uuid,uuid,uuid,uuid,uuid,uuid,text,text),
+  amux.app_api_bootstrap_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text,uuid[],uuid[]),
+  amux.app_api_prepare_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text,jsonb,uuid),
+  amux.app_api_issue_environment_caller(uuid,uuid,uuid,bigint,uuid,uuid,text)
+  to teamclu_migration_owner;
 grant select on amux.environment_gateway_dependencies to teamclu_platform_admin,teamclu_migration_owner;
 
 -- Model the actual table-owner path for the helpers. The old definer can
@@ -65,7 +70,7 @@ from pg_class where relnamespace='amux'::regnamespace and relkind in ('r','p')
    'app_api_environment_identities','app_api_environment_edges','app_api_identity_retirements',
    'actors','app_secrets','app_releases','app_release_archive_recoveries','app_environment_bindings',
    'app_environment_migrations','app_api_scoped_origins','app_api_environments','app_api_gateway_releases',
-   'app_api_jobs','app_api_scoped_observations','app_api_environment_edge_attempts',
+   'app_api_callers','app_api_stage_one_routes','app_api_jobs','app_api_scoped_observations','app_api_environment_edge_attempts',
    'app_api_scoped_key_jobs','app_api_scoped_withdrawals') order by oid \gexec
 -- app_api_actor checks the active member under FOR SHARE. Allow the
 -- fixture team's membership check only, without permitting writes.
@@ -100,7 +105,7 @@ reject 'permission denied for schema amux' -c "$old" -c "$replace_probe"
 # Pin the local predecessor to the filesystem, never to the observed ledger.
 # Dev has historical rows outside the repository and uses its own manifest.
 precheck=$manual/app-api-b1-precheck.sql
-mapfile -t before < <(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | grep -vE '^20261231060[0-4]00_app_api_b1_')
+mapfile -t before < <(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | LC_ALL=C awk '$0 < "20261231060000_"')
 digest=$(printf '%s\n' "${before[@]}" | head -c -1 | md5sum | cut -d' ' -f1)
 check_before() {
   db -1 -v predecessor_count="${#before[@]}" -v predecessor_md5="$digest" "$@" -f "$precheck" -c rollback
