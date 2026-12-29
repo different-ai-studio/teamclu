@@ -1,4 +1,4 @@
-import type { EnvironmentMode, EnvironmentPage } from "@/lib/apps/environment-target";
+import type { AppTarget, EnvironmentMode, EnvironmentPage } from "@/lib/apps/environment-target";
 import type { TeamSkillsBackend } from "@/lib/backend/cloud-api/team-skills";
 import type { MarketplaceBackend } from "@/lib/backend/cloud-api/marketplace";
 import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
@@ -1905,6 +1905,18 @@ export interface AppCopyJob {
   errorCode?: string;
 }
 
+export type EnvironmentBranchPage = {
+  items: {name: string; sha: string}[];
+  nextCursor: string | null;
+};
+export type EnvironmentRecycleBin = {
+  items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+  atCapacity: boolean;
+};
+export type EnvironmentPatch = { name: string; branch?: never; expectedBindingRevision?: never }
+  | { name?: string; branch: string; expectedBindingRevision: string };
+export type EnvironmentDefaults = { defaultEnvironmentId: string } | { defaultWorkEnvironmentId: string };
+
 export interface AppsBackend {
   internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
@@ -1913,6 +1925,16 @@ export interface AppsBackend {
   confirmAppCopyDeployment(appId: string): Promise<AppRow>;
   getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
   listApps(teamId: string): Promise<AppListItem[]>;
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<EnvironmentBranchPage>;
+  listEnvironmentRecycleBin(appId: string): Promise<EnvironmentRecycleBin>;
+  createEnvironment(appId: string, input: {
+    name: string; branch: string; createFromSha?: string; idempotencyKey: string;
+  }): Promise<void>;
+  patchEnvironment(target: AppTarget, patch: EnvironmentPatch): Promise<void>;
+  setEnvironmentDefaults(appId: string, patch: EnvironmentDefaults): Promise<void>;
+  recycleEnvironment(target: AppTarget): Promise<void>;
+  restoreEnvironment(target: AppTarget): Promise<void>;
+  undeployEnvironment(target: AppTarget): Promise<void>;
   listAppEnvironments(appId: string): Promise<EnvironmentPage>;
   createApp(input: {
     teamId: string;

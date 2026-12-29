@@ -1,7 +1,9 @@
-import { appEnvironmentQuery, environmentMode, readEnvironmentPage, type EnvironmentPage } from "@/lib/apps/environment-target";
+import { appEnvironmentQuery, environmentMode, readEnvironmentPage, type AppTarget, type EnvironmentPage } from "@/lib/apps/environment-target";
 import { createInternalApi } from "./internal-api";
 import type {
   AppsBackend,
+  EnvironmentBranchPage,
+  EnvironmentRecycleBin,
   AppCopyTargetsPage,
   AppCopyJob,
   AppUndeployResult,
@@ -46,6 +48,12 @@ type Page<T> = { items: T[]; nextCursor?: string | null };
 const APP_PAGE_SIZE = 100;
 /** A guard against a cursor that never ends, not a size anyone should reach. */
 const MAX_APP_PAGES = 50;
+
+function environmentPath(target: AppTarget) {
+  // Validate both UUIDs before constructing a destructive path.
+  appEnvironmentQuery(target);
+  return `/v1/apps/${target.appId}/environments/${target.appEnvironmentId}`;
+}
 
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
@@ -101,6 +109,45 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         `/v1/apps/${encodeURIComponent(appId)}/environments`,
       );
       return readEnvironmentPage(appId, page);
+    },
+    async listEnvironmentBranches(appId, cursor) {
+      const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+      return client.get<EnvironmentBranchPage>(`/v1/apps/${encodeURIComponent(appId)}/environment-branches${suffix}`);
+    },
+    async listEnvironmentRecycleBin(appId) {
+      const result = await client.get<EnvironmentRecycleBin & { appId: string }>(
+        `/v1/apps/${encodeURIComponent(appId)}/environment-recycle-bin`,
+      );
+      if (result?.appId !== appId || !Array.isArray(result.items) || typeof result.atCapacity !== "boolean") {
+        throw new Error("Unverified environment recycle bin");
+      }
+      const items = result.items.map(({ appEnvironmentId, name, purgeAfter, restorable }) => {
+        appEnvironmentQuery({ appId, appEnvironmentId });
+        if (typeof name !== "string" || typeof purgeAfter !== "string" ||
+            !Number.isFinite(Date.parse(purgeAfter)) || typeof restorable !== "boolean") {
+          throw new Error("Invalid recycled environment");
+        }
+        return { appEnvironmentId, name, purgeAfter, restorable };
+      });
+      return { items, atCapacity: result.atCapacity };
+    },
+    async createEnvironment(appId, input) {
+      await client.post(`/v1/apps/${encodeURIComponent(appId)}/environments`, input);
+    },
+    async patchEnvironment(target, patch) {
+      await client.patch(environmentPath(target), patch);
+    },
+    async setEnvironmentDefaults(appId, patch) {
+      await client.patch(`/v1/apps/${encodeURIComponent(appId)}/environment-defaults`, patch);
+    },
+    async recycleEnvironment(target) {
+      await client.delete(environmentPath(target));
+    },
+    async restoreEnvironment(target) {
+      await client.post(environmentPath(target) + "/restore", {});
+    },
+    async undeployEnvironment(target) {
+      await client.post(`/v1/apps/${encodeURIComponent(target.appId)}/undeploy${appEnvironmentQuery(target)}`, {});
     },
     async createApp(input) {
       return client.post<AppRow>("/v1/apps", input);
