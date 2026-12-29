@@ -15,7 +15,9 @@ import {
   reencryptAppSecretRow,
   sealPlaintext,
 } from "../lib/reencrypt.mjs";
-import { MIGRATION_TABLES, SKIPPED_AMUX_TABLES } from "../lib/tables.mjs";
+import { MIGRATION_TABLES, SKIPPED_AMUX_TABLES, discoverActiveOrgsSql, isSkippedAmuxTable } from "../lib/tables.mjs";
+import { formatDiscoveredOrgsFile, resolvePrecheckConfig } from "../lib/precheck-options.mjs";
+import { readOrgIdsFile } from "../lib/psql.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -117,10 +119,10 @@ test("table catalog accounts for every amux table created in active migrations",
   }
 
   const migrated = new Set(MIGRATION_TABLES.filter((t) => t.schema === "amux").map((t) => t.table));
-  const missing = [...declared].filter((t) => !migrated.has(t) && !SKIPPED_AMUX_TABLES.has(t));
+  const missing = [...declared].filter((t) => !migrated.has(t) && !isSkippedAmuxTable(t));
   assert.deepEqual(missing, [], `Unclassified amux tables: ${missing.join(", ")}`);
 
-  const overlap = [...migrated].filter((t) => SKIPPED_AMUX_TABLES.has(t));
+  const overlap = [...migrated].filter((t) => isSkippedAmuxTable(t));
   assert.deepEqual(overlap, [], `Tables in both MIGRATION_TABLES and SKIPPED_AMUX_TABLES: ${overlap.join(", ")}`);
 });
 
@@ -165,5 +167,75 @@ test("05-migrate-local-amuxd.sh copies teams, preserves secrets, retargets backe
     assert.ok(rewritten.includes('actor_id = "actor-1"'));
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("resolvePrecheckConfig validates --belayo-only and --discover-orgs combinations", () => {
+  const belayoOnly = resolvePrecheckConfig(
+    ["--belayo-only", "--discover-orgs", "--write-orgs-file", "/tmp/out.txt"],
+    { BELAYO_DATABASE_URL: "postgres://belayo" },
+  );
+  assert.equal(belayoOnly.belayoOnly, true);
+  assert.equal(belayoOnly.discoverOrgs, true);
+  assert.equal(belayoOnly.writeOrgsFile, "/tmp/out.txt");
+  assert.equal(belayoOnly.prodUrl, null);
+
+  // --write-orgs-file implies --discover-orgs
+  const impliedDiscover = resolvePrecheckConfig(
+    ["--belayo-only", "--write-orgs-file", "/tmp/out.txt"],
+    { BELAYO_DATABASE_URL: "postgres://belayo" },
+  );
+  assert.equal(impliedDiscover.discoverOrgs, true);
+
+  // Dual-DB mode still requires PROD_DATABASE_URL
+  assert.throws(
+    () => resolvePrecheckConfig(["--orgs-file", "/tmp/orgs.txt"], { BELAYO_DATABASE_URL: "postgres://belayo" }),
+    /PROD_DATABASE_URL/,
+  );
+
+  // Cannot combine --orgs-file with --discover-orgs
+  assert.throws(
+    () =>
+      resolvePrecheckConfig(
+        ["--orgs-file", "/tmp/orgs.txt", "--discover-orgs", "--belayo-only"],
+        { BELAYO_DATABASE_URL: "postgres://belayo" },
+      ),
+    /Cannot combine/,
+  );
+});
+
+test("formatDiscoveredOrgsFile round-trips cleanly through readOrgIdsFile", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "belayo-orgs-test-"));
+  try {
+    const outPath = path.join(tmpDir, "orgs.txt");
+    const content = formatDiscoveredOrgsFile([
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "Banana #1\nGym",
+        teams: 3,
+        actors: 12,
+        sessions: 240,
+        apps: 2,
+        staff_users: 8,
+      },
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "",
+        teams: 1,
+        actors: 2,
+        sessions: 5,
+        apps: 0,
+        staff_users: 2,
+      },
+    ]);
+    fs.writeFileSync(outPath, content, "utf8");
+    assert.deepEqual(readOrgIdsFile(outPath), [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222",
+    ]);
+    assert.ok(discoverActiveOrgsSql({ hasApps: true }).includes("amux.apps"));
+    assert.ok(!discoverActiveOrgsSql({ hasApps: false }).includes("amux.apps"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
