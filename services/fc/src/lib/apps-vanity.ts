@@ -415,14 +415,21 @@ export function httpsRedirect(request: Request, host: string): Response | null {
   });
 }
 
-const internalHeaders = ["x-teamclu-origin-token", "x-teamclu-readiness-nonce", "x-teamclu-caller-app"];
+const internalHeaders = ["x-mse-consumer", "x-teamclu-origin-token", "x-teamclu-readiness-nonce", "x-teamclu-caller-app"];
 
 function isInternalPath(path: string) {
   try {
     for (let i=0; i<3 && /%[0-9a-f]{2}/i.test(path); i++) path=decodeURIComponent(path);
     if (/%[0-9a-f]{2}/i.test(path)) return true;
-    const canonical = new URL("https://internal.invalid" + path.replace(/[\\/]+/g, "/"));
-    return /^\/internal\/api\/v1(?:\/|$)/i.test(canonical.pathname);
+    // Some routers discard per-segment matrix parameters before resolving
+    // dot segments. Check both interpretations without rewriting the request.
+    const normalized = path.replace(/[\\/]+/g, "/");
+    const matches = (candidate: string) => {
+      const canonical = new URL("https://internal.invalid" + candidate);
+      return /^\/internal\/api\/v1(?:\/|$)/i.test(canonical.pathname);
+    };
+    return matches(normalized) ||
+      (normalized.includes(";") && matches(normalized.replace(/;[^/]*/g, "").replace(/\/{2,}/g, "/")));
   } catch { return true; }
 }
 
