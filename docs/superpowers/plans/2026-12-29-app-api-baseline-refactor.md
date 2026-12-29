@@ -82,10 +82,12 @@ node --import tsx --test --test-concurrency=1 test/app-api/apig-routes.test.ts
 
 ### Task 5: 验证公网和私网入口隔离
 
-- [ ] 新建 T/apig-ingress.test.ts，覆盖默认域名、自定义域名、已登录和匿名、公网内部路径及框架规范化后落入内部命名空间的请求。断言被拒请求没有发往 FC。先验证现状。
-- [ ] 核对 F/src/app.ts、L/apps-public-host.ts、apps-origin-auth.ts、app-platform/aliyun/fc.ts。仅补缺失的拒绝检查。公网页面、登录跳转、用户 JWT 和 HS256 回源保持不变。私网调用不取用公网回源令牌。
-- [ ] 在 E/guard.mjs 和 guard.test.mjs 区分旧 RS256 契约与 APIG 模式。保留旧校验，禁止遇到无签名请求自动降级。X-MSE-Consumer 仅用作网关提供的调用标识，不能单独证明来源。需要签名声明的 App 未改造前保留旧入口。
-- [ ] 执行 node --test examples/internal-api/guard.test.mjs 和入口单测。记录需由 T9 实测的 RAM、身份头覆盖及直调限制，提交入口保护。
+[本地验收记录](../../verification/app-api-apig-dev.md#task-5-本地入口隔离)。真实 RAM、身份头和直调限制留待 Task 9。
+
+- [x] 新建 T/apig-ingress.test.ts，覆盖默认域名、自定义域名、已登录和匿名、公网内部路径及框架规范化后落入内部命名空间的请求。断言被拒请求没有发往 FC。先验证现状。
+- [x] 核对 F/src/app.ts、L/apps-public-host.ts、apps-origin-auth.ts、app-platform/aliyun/fc.ts。仅补缺失的拒绝检查。公网页面、登录跳转、用户 JWT 和 HS256 回源保持不变。私网调用不取用公网回源令牌。
+- [x] 在 E/guard.mjs 和 guard.test.mjs 区分旧 RS256 契约与 APIG 模式。保留旧校验，禁止遇到无签名请求自动降级。X-MSE-Consumer 仅用作网关提供的调用标识，不能单独证明来源。需要签名声明的 App 未改造前保留旧入口。
+- [x] 执行 node --test examples/internal-api/guard.test.mjs 和入口单测。记录需由 T9 实测的 RAM、身份头覆盖及直调限制，提交入口保护。
 
 ### Task 6: 凭据、部署、撤出与重新授权
 
