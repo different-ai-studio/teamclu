@@ -369,19 +369,19 @@ export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto bg-background">
-      <AppEnvironmentBoundary app={app}>
-        {detail => <SelectedAppControlPanel app={detail} />}
-      </AppEnvironmentBoundary>
       {(app.environmentMode === 'pilot' || app.environmentMode === 'multi') && (
-        <div className="border-t border-border-soft p-2">
+        <div className="border-b border-border-soft px-3.5 py-1">
           <SummaryRow
-            label={t('apps.controlPanel.settings', '应用设置')}
+            label={t('apps.environments.manage')}
             value={null}
             testId="app-control-open-settings"
-            onOpen={() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置'))}
+            onOpen={() => openAppSettings(app, t('apps.environments.manage'))}
           />
         </div>
       )}
+      <AppEnvironmentBoundary app={app}>
+        {detail => <SelectedAppControlPanel app={detail} />}
+      </AppEnvironmentBoundary>
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Bot, GitBranch, Globe } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { EnvironmentPage } from '@/lib/apps/environment-target'
 import type { AppRow, AppSummary } from '@/lib/backend/types'
@@ -12,26 +13,60 @@ interface PickerProps {
   onSelect: (id: string) => void
 }
 
+export function EnvironmentUses({ page, id }: { page: EnvironmentPage; id: string }) {
+  const { t } = useTranslation()
+  const badge = 'inline-flex items-center gap-1 rounded-[5px] border border-border-soft bg-panel px-1.5 py-0.5 text-[11px] text-ink-2'
+  return <div className="flex flex-wrap gap-1">
+    {page.defaultEnvironmentId === id && <span className={badge}>
+      <Globe className="size-3" />{t('apps.environmentPicker.defaultOpen')}
+    </span>}
+    {page.defaultWorkEnvironmentId === id && <span className={badge}>
+      <Bot className="size-3" />{t('apps.environmentPicker.defaultWork')}
+    </span>}
+  </div>
+}
+
 export function AppEnvironmentPicker({ page, selectedId, onSelect }: PickerProps) {
   const { t } = useTranslation()
-  return (
-    <label className="flex min-w-0 items-center gap-2 text-[12px] text-ink-2">
-      {t('apps.environmentPicker.label')}
-      <select
-        className="min-w-0 flex-1 truncate rounded-[7px] border border-border bg-paper px-2 py-1.5 text-[13px] text-foreground"
-        value={selectedId ?? ''}
-        onChange={event => onSelect(event.target.value)}
-      >
-        <option value="" disabled>{t('apps.environmentPicker.choose')}</option>
-        {page.items.map(({ appEnvironmentId: id, name }) => (
-          <option key={id} value={id}>
-            {[name, id === page.defaultEnvironmentId && t('apps.environmentPicker.defaultOpen'),
-              id === page.defaultWorkEnvironmentId && t('apps.environmentPicker.defaultWork')].filter(Boolean).join(' · ')}
-          </option>
+  const selected = page.items.find(item => item.appEnvironmentId === selectedId)
+  const multi = page.items.length > 1
+  if (!page.items.length) return null
+  function move(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
+    const n = page.items.length
+    const next = new Map([['ArrowLeft', (index + n - 1) % n], ['ArrowRight', (index + 1) % n],
+      ['Home', 0], ['End', n - 1]]).get(event.key)
+    if (next === undefined) return
+    event.preventDefault()
+    // Navigation must not retarget an open form. Enter/Space activates the button.
+    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+  }
+  return <div className="min-w-0 space-y-2 text-[12px] text-ink-2">
+    {multi ? (
+      <div role="tablist" aria-label={t('apps.environmentPicker.label')}
+        className="flex gap-4 overflow-x-auto border-b border-border-soft">
+        {page.items.map(({ appEnvironmentId: id, name }, index) => (
+          <button key={id} type="button" role="tab" aria-selected={selectedId === id}
+            tabIndex={(selected ? selectedId === id : index === 0) ? 0 : -1}
+            className="shrink-0 whitespace-nowrap border-b-2 border-transparent px-1 py-2 text-[13px] text-muted-foreground hover:text-foreground focus-visible:outline-offset-[-2px] aria-selected:border-foreground aria-selected:text-foreground"
+            onKeyDown={event => move(event, index)}
+            onClick={() => onSelect(id)}>
+            {name}
+          </button>
         ))}
-      </select>
-    </label>
-  )
+      </div>
+    ) : selected ? <strong className="break-all text-[13px]">{selected.name}</strong> : (
+      <button type="button" className="break-all underline" onClick={() => onSelect(page.items[0].appEnvironmentId)}>
+        {page.items[0]?.name}
+      </button>
+    )}
+    {selected ? <>
+      <EnvironmentUses page={page} id={selected.appEnvironmentId} />
+      <div className="flex items-center gap-1.5 text-muted-foreground">
+        <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+        {selected.branch ? <code className="break-all">{selected.branch}</code> : t('apps.environments.bindHint')}
+      </div>
+    </> : <p>{t('apps.environmentPicker.choose')}</p>}
+  </div>
 }
 
 export interface EnvironmentOverview {
@@ -43,6 +78,7 @@ export interface EnvironmentOverview {
 }
 
 interface BoundaryProps {
+  tableSelection?: boolean
   overview?: (context: EnvironmentOverview) => React.ReactNode
   app: Pick<AppRow, 'id' | 'teamId' | 'environmentMode'>
   children: (detail: AppRow) => React.ReactNode
@@ -54,7 +90,7 @@ function subscribeToServer(change: () => void) {
 }
 
 /** The panel and all tabs in this window observe one choice per application. */
-export function AppEnvironmentBoundary({ app, children, overview }: BoundaryProps) {
+export function AppEnvironmentBoundary({ app, children, overview, tableSelection }: BoundaryProps) {
   const { t } = useTranslation()
   const { teamId, id: appId, environmentMode } = app
   const team = useAppsStore(s => s.teamId)
@@ -77,8 +113,8 @@ export function AppEnvironmentBoundary({ app, children, overview }: BoundaryProp
   if (!active) return null
   return (
     <>
-      <div className="shrink-0 px-3.5 py-3">
-        {entry?.page?.items.length ? (
+      <div className="shrink-0 px-3.5 py-3 empty:hidden">
+        {!tableSelection && entry?.page?.items.length ? (
           <AppEnvironmentPicker page={entry.page} selectedId={entry.selectedId} onSelect={id => void select(scope, id)} />
         ) : null}
         {!entry || entry.status === 'loading' ? (
@@ -98,9 +134,11 @@ export function AppEnvironmentBoundary({ app, children, overview }: BoundaryProp
             request: entry.request, refreshing: entry.status === 'loading' })}
         </React.Fragment>
       ) : entry?.detail && (
-        <React.Fragment key={JSON.stringify([key, entry.selectedId])}>
+        <div key={JSON.stringify([key, entry.selectedId])} className="flex min-h-0 flex-1 flex-col"
+          role={entry.page && entry.page.items.length > 1 ? 'tabpanel' : undefined}
+          aria-label={entry.page?.items.find(item => item.appEnvironmentId === entry.selectedId)?.name}>
           {children(entry.detail)}
-        </React.Fragment>
+        </div>
       )}
     </>
   )

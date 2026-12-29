@@ -15,6 +15,7 @@ import { appStatusMeta, isDeployInFlight } from '@/lib/apps/app-list-helpers'
 import { openAppAccess } from '@/lib/tabs/app-tabs'
 import { useAppEnvironmentStore } from '@/stores/app-environment-store'
 import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
+import { EnvironmentTable } from './EnvironmentTable'
 import type { EnvironmentOverview } from './AppEnvironmentPicker'
 
 type Props = EnvironmentOverview & { app: AppRow | AppSummary }
@@ -29,6 +30,8 @@ type Draft = {
   existing: string
   create: boolean
   newBranch: string
+  branchEdited?: boolean
+  baseBranch?: string
   sha: string
   keys: Map<string, string>
 }
@@ -169,6 +172,11 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
         {binError && <p role="alert">{t('apps.environments.binError')}</p>}
         {remoteError && <p>{t('apps.environments.remote')}</p>}
         {bin?.atCapacity && <p>{t('apps.environments.full')}</p>}
+        {page && page.items.length > 0 && <>
+          <EnvironmentTable appId={appId} page={page} selectedId={current?.appEnvironmentId} busy={busy}
+            onSelect={id => { void useAppEnvironmentStore.getState().select(scope, id) }} />
+          <p className="text-[12px] text-muted-foreground">{t('apps.environments.selectionHint')}</p>
+        </>}
         {page && current && target && detail && status && <>
           <div className={controls}>
             <strong className="break-all text-[13px]">{current.name}</strong>
@@ -198,13 +206,14 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
       {managed && page && page.items.length > 0 && <section className={group}>
+        <h2 className="text-[15px] font-bold text-foreground">{t('apps.environments.defaults')}</h2>
         {(['open', 'work'] as const).map(kind => {
           const field = kind === 'open' ? 'defaultEnvironmentId' : 'defaultWorkEnvironmentId'
           const title = kind === 'open' ? t('apps.environments.open') : t('apps.environments.work')
           const hint = kind === 'open' ? t('apps.environments.openHint') : t('apps.environments.workHint')
           return <div key={kind} className="space-y-1.5">
             <label className={controls}>{title}
-              <select aria-label={title} className={selectStyle} value={page[field] ?? ''} onChange={event => {
+              <select aria-label={title} disabled={busy} className={selectStyle} value={page[field] ?? ''} onChange={event => {
                 const next = page.items.find(row => row.appEnvironmentId === event.target.value)
                 if (!next || next.appEnvironmentId === page[field]) return
                 ask({ title, subject: next.name, hint, run: () => apps.setEnvironmentDefaults(appId, kind === 'open'
@@ -330,7 +339,11 @@ function EnvironmentEditor({ sourceId, appId, draft, update, items, bin, branche
 
   return <div className="space-y-3 border-t border-border-soft pt-3">
     <label className="grid gap-1">{t('apps.environments.name')}
-      <Input value={name} onChange={event => update({ name: event.target.value })} />
+      <Input value={name} onChange={event => {
+        const value = event.target.value
+        const slug = value.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+        update({ name: value, ...(!editing && !draft.branchEdited && slug ? { newBranch: slug } : {}) })
+      }} />
     </label>
     {duplicate && <p className="text-destructive">{t('apps.environments.duplicate')}</p>}
     {!editing && <label className={controls}>
@@ -339,10 +352,25 @@ function EnvironmentEditor({ sourceId, appId, draft, update, items, bin, branche
     </label>}
     {create ? <>
       <label className="grid gap-1">{t('apps.environments.branch')}
-        <Input className="font-mono" value={newBranch} onChange={event => update({ newBranch: event.target.value })} />
+        <Input className="font-mono" value={newBranch} onChange={event => update({ newBranch: event.target.value, branchEdited: true })} />
       </label>
+      <label className="grid gap-1">{t('apps.environments.baseBranch')}
+        <select aria-label={t('apps.environments.baseBranch')} className={selectStyle}
+          value={refs?.items.some(row => row.name === draft.baseBranch && row.sha === sha) ? draft.baseBranch : ''}
+          onChange={event => {
+            const source = refs?.items.find(row => row.name === event.target.value)
+            update({ baseBranch: source?.name, sha: source?.sha ?? '' })
+          }}>
+          <option value="">{t('apps.environments.manualSha')}</option>
+          {refs?.items.map(row => <option key={row.name} value={row.name}>{row.name} · {row.sha.slice(0, 8)}</option>)}
+        </select>
+      </label>
+      {refs?.nextCursor && <Button size="sm" variant="ghost" disabled={loading} onClick={() => void more()}>
+        {t('apps.environments.more')}
+      </Button>}
+      {failed && <p role="alert">{t('apps.environments.remote')}</p>}
       <label className="grid gap-1">{t('apps.environments.sha')}
-        <Input className="font-mono" value={sha} onChange={event => update({ sha: event.target.value.trim() })} />
+        <Input className="font-mono" value={sha} onChange={event => update({ baseBranch: undefined, sha: event.target.value.trim() })} />
       </label>
     </> : refs && <div className={controls}>
       <label className={controls}>{t('apps.environments.branch')}

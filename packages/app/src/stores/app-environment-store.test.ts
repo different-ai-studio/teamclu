@@ -176,3 +176,14 @@ it('force refresh invalidates even the first pending list before a revoked choic
     expect(apps.getApp).not.toHaveBeenCalled()
   } finally { close() }
 })
+
+it('activating the visible access default explicitly overrides the work default without reloading', async () => {
+  const { api, store, entry } = setup()
+  await store.getState().reload(scope)
+  const original = entry()
+  expect(resolveSelection('work', original.explicitId, page)).toBe('test')
+  await store.getState().select(scope, 'prod')
+  expect(resolveSelection('work', entry().explicitId, page)).toBe('prod')
+  expect(entry().request).toBe(original.request)
+  expect(api.getApp).toHaveBeenCalledTimes(1)
+})

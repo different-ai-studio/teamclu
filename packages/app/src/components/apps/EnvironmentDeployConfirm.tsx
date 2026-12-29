@@ -71,7 +71,7 @@ export function useDeployConfirmation(app: AppRow) {
   const label = appEnvironmentId ? t('apps.publishTo', '发布到 {{name}}', { name: choice?.name ?? t('apps.selectedEnvironment') }) : null
   return {
     requesting, start, label,
-    disabled: appEnvironmentId ? app.canManageDeployment !== true : app.environmentMode !== 'legacy',
+    disabled: appEnvironmentId ? app.canManageDeployment !== true || choice?.branch === null : app.environmentMode !== 'legacy',
     confirmation: dialog && <EnvironmentDeployConfirm target={dialog} cancel={cancel} confirm={confirm} />,
   }
 }

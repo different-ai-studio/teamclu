@@ -16,16 +16,22 @@ const page = {
 it('labels both purposes and changes only the local selection', () => {
   const select = vi.fn()
   render(<AppEnvironmentPicker page={page} selectedId="prod" onSelect={select} />)
-  expect(screen.getByRole('option', { name: /Test.*defaultWork/ })).toBeTruthy()
-  expect(screen.getByRole('option', { name: /Prod.*defaultOpen/ })).toBeTruthy()
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'test' } })
+  const selected = screen.getByRole('tab', { name: 'Prod', selected: true })
+  expect(screen.getByText('apps.environmentPicker.defaultOpen')).toBeVisible()
+  fireEvent.keyDown(selected, { key: 'ArrowRight' })
+  expect(screen.getByRole('tab', { name: 'Test' })).toHaveFocus()
+  expect(select).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('tab', { name: 'Test' }))
   expect(select).toHaveBeenCalledWith('test')
+  fireEvent.click(selected)
+  expect(select).toHaveBeenLastCalledWith('prod')
 })
 
 it('requires a choice when only Test is visible and neither default is visible', () => {
   const select = vi.fn()
   render(<AppEnvironmentPicker page={{ items: page.items.slice(0, 1), defaultEnvironmentId: null, defaultWorkEnvironmentId: null }} selectedId={null} onSelect={select} />)
-  expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('')
+  expect(screen.queryByRole('tablist')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Test' })).toBeEnabled()
   expect(screen.queryByText(/Prod/)).toBeNull()
   expect(select).not.toHaveBeenCalled()
 })
@@ -48,12 +54,12 @@ it('loads only scoped details, hides stale children during switching and blocks 
   const { rerender } = render(view('multi'))
   expect(await screen.findByText('First detail')).toBeTruthy()
   apps.getApp.mockImplementationOnce(() => new Promise(() => {}))
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'test' } })
+  fireEvent.click(screen.getByRole('tab', { name: 'Test' }))
   expect(screen.queryByText('First detail')).toBeNull()
   expect(apps.getApp).toHaveBeenLastCalledWith('app', { appEnvironmentId: 'test' })
   rerender(view('unknown'))
   expect(screen.getByText('apps.environmentPicker.upgrade')).toBeTruthy()
-  expect(screen.queryByRole('combobox')).toBeNull()
+  expect(screen.queryByRole('tablist')).toBeNull()
   expect(apps.getApp).toHaveBeenCalledTimes(2)
 })
 
@@ -126,7 +132,7 @@ it('retains the overview owner across focus reads but replaces it on an explicit
   render(<AppEnvironmentBoundary app={app} overview={({ refreshing }) => <DraftOwner refreshing={refreshing} />}>
     {() => null}
   </AppEnvironmentBoundary>)
-  await screen.findByRole('option', { name: /Prod/ })
+  await screen.findByRole('tab', { name: 'Prod' })
   fireEvent.change(screen.getByLabelText('draft'), { target: { value: 'feature' } })
   let finish!: (value: typeof page) => void
   apps.listAppEnvironments.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -134,6 +140,15 @@ it('retains the overview owner across focus reads but replaces it on an explicit
   expect(screen.getByLabelText('draft')).toBeDisabled()
   await React.act(async () => finish(page))
   expect(screen.getByLabelText('draft')).toHaveValue('feature')
-  await React.act(async () => { fireEvent.change(screen.getByRole('combobox'), { target: { value: 'test' } }) })
+  await React.act(async () => { fireEvent.click(screen.getByRole('tab', { name: 'Test' })) })
   expect(screen.getByLabelText('draft')).toHaveValue('')
+})
+
+it('shows a single bound environment without tabs or a selector', () => {
+  render(<AppEnvironmentPicker page={{ ...page, items: [{ ...page.items[0], branch: 'feature/review' }] }}
+    selectedId="test" onSelect={vi.fn()} />)
+  expect(screen.queryByRole('tablist')).toBeNull()
+  expect(screen.queryByRole('combobox')).toBeNull()
+  expect(screen.getByText('feature/review')).toBeVisible()
+  expect(screen.getByText('apps.environmentPicker.defaultWork')).toBeVisible()
 })

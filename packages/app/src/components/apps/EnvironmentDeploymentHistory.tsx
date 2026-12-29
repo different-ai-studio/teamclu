@@ -8,8 +8,13 @@ function Evidence({ attempt }: { attempt: EnvironmentDeploymentAttempt }) {
   const { t } = useTranslation()
   return <>
     {attempt.gitCommitSha && <code title={attempt.gitCommitSha}>{attempt.gitCommitSha.slice(0, 10)}</code>}
-    {attempt.artifactDigest && <span>{t('apps.deploymentHistory.artifact', '制品')} <code title={attempt.artifactDigest}>{attempt.artifactDigest.slice(0, 17)}</code></span>}
-    {attempt.manifestDigest && <span>{t('apps.deploymentHistory.manifest', '清单')} <code title={attempt.manifestDigest}>{attempt.manifestDigest.slice(0, 17)}</code></span>}
+    {(attempt.artifactDigest || attempt.manifestDigest) && (
+      <details className="min-w-0 text-[11px]">
+        <summary className="cursor-pointer font-sans hover:text-foreground">{t('apps.deploymentHistory.details', '版本详情')}</summary>
+        {attempt.artifactDigest && <div className="break-all">{t('apps.deploymentHistory.artifact', '制品')} <code>{attempt.artifactDigest}</code></div>}
+        {attempt.manifestDigest && <div className="break-all">{t('apps.deploymentHistory.manifest', '清单')} <code>{attempt.manifestDigest}</code></div>}
+      </details>
+    )}
   </>
 }
 
@@ -72,24 +77,32 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId }: AppTar
   }
   return <section className="w-full min-w-0 space-y-1.5 break-words text-[12px] text-muted-foreground">
     <div className="flex items-center justify-between gap-2">
-      <span className="font-semibold text-foreground">{t('apps.deploymentHistory.title', '部署历史')}{page && ' · ' + page.name}</span>
+      <span className="font-semibold text-foreground">{t('apps.deploymentHistory.title', '发布记录')}{page && ' · ' + page.name}</span>
       <button type="button" className="shrink-0 hover:text-foreground" disabled={loading} onClick={() => read()}>{t('apps.deploymentHistory.refresh', '刷新')}</button>
     </div>
     {failed && <p>{t('apps.deploymentHistory.error', '无法读取部署历史，请刷新或升级服务。')}</p>}
     {page && <>
       <p>{t('apps.deploymentHistory.head', '分支 HEAD')} · <code>{page.branch ?? '—'}</code> <code title={head}>{head?.slice(0, 10) ?? '—'}</code></p>
       {live ? <>
-        <p className="flex flex-wrap gap-x-2">{t('apps.deploymentHistory.live', '在服提交')} <Evidence attempt={live}/></p>
+        <div className="flex flex-wrap items-center gap-x-2">{t('apps.deploymentHistory.live', '在服提交')} <Evidence attempt={live}/></div>
         <p>{!head || !complete(live) ? incomplete : head === live.gitCommitSha
           ? t('apps.deploymentHistory.same', '提交相同') : t('apps.deploymentHistory.different', '提交不同')}</p>
       </> : <p>{t('apps.deploymentHistory.none', '暂无在服部署')}</p>}
-      <ol className="divide-y divide-border-soft">
-        {page.items.map(item => <li key={item.attemptId} className="flex flex-wrap gap-x-2 py-1.5">
-          <code title={item.attemptId}>#{item.generation}</code>
+      <ol className="ml-1 mt-3 border-l border-border">
+        {page.items.map(item => <li key={item.attemptId} aria-current={item.serving || undefined}
+          className="relative flex flex-wrap items-center gap-x-2 gap-y-1 pb-4 pl-3 last:pb-0">
+          <span aria-hidden="true" className={'absolute -left-1 top-1.5 size-2 rounded-full border ' +
+            (item.serving ? 'border-foreground bg-foreground' : 'border-muted-foreground bg-paper')} />
+          <code className="font-semibold text-foreground" title={item.attemptId}>#{item.generation}</code>
           <span className="text-foreground">{labels[item.status]}</span>
-          <time className="font-mono text-[11px]" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString()}</time>
-          <code>{item.branch}</code>
-          <Evidence attempt={item}/>
+          {item.serving && <span className="rounded bg-panel px-1 text-[11px] text-ink-2">{t('apps.environments.serving', '在服')}</span>}
+          <time className="font-mono text-[11px]" dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(undefined, {
+            month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
+          })}</time>
+          <div className="flex w-full flex-wrap gap-x-2 break-all font-mono text-[11px]">
+            <span>{item.branch}</span>
+            <Evidence attempt={item}/>
+          </div>
           {!complete(item) && <span>{incomplete}</span>}
         </li>)}
       </ol>
