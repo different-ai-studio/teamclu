@@ -98,7 +98,7 @@ it('blocks creation without a verified remote and allows renaming', async () => 
   show()
   expect(await screen.findByText(label('remote'))).toBeTruthy()
   expect(screen.getByRole('button', { name: label('add') })).toBeDisabled()
-  await click('edit')
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.environments.edit · Prod' }))
   change('name', '新名称')
   await click('save')
   await click('confirm')
@@ -107,7 +107,7 @@ it('blocks creation without a verified remote and allows renaming', async () => 
 
 it('passes the displayed binding revision for branch changes', async () => {
   show()
-  await click('edit')
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.environments.edit · Prod' }))
   change('branch', 'dev')
   await click('save')
   await click('confirm')
@@ -365,4 +365,28 @@ it('only previews the selected live environment and never falls back to the app 
   } finally {
     preview.mockRestore()
   }
+})
+
+it('opens the clicked row editor only after reading its own deployment permission', async () => {
+  show()
+  const edit = await screen.findByRole('button', { name: 'apps.environments.edit · Test' })
+  fireEvent.click(edit)
+  expect(await screen.findByDisplayValue('Test')).toBeVisible()
+  change('branch', 'dev')
+  await click('save')
+  await click('confirm')
+  expect(apps.patchEnvironment).toHaveBeenCalledWith({ appId: 'a', appEnvironmentId: 'test' },
+    { branch: 'dev', expectedBindingRevision: '17' })
+  expect(apps.setEnvironmentDefaults).not.toHaveBeenCalled()
+})
+
+it('keeps the editor closed when a different row is read-only', async () => {
+  apps.getApp.mockImplementation(async (id, { appEnvironmentId }) => ({
+    ...app, id, appEnvironmentId, canManageDeployment: appEnvironmentId === 'prod',
+  }))
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.environments.edit · Test' }))
+  expect(await screen.findByText(label('cannotEdit'))).toBeVisible()
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(apps.patchEnvironment).not.toHaveBeenCalled()
 })

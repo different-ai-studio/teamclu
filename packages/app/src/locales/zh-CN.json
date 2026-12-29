@@ -2739,6 +2739,10 @@
       "truncated": "结果被截断了，只显示最近的一部分。缩短时间范围可以看得更全。"
     },
     "environments": {
+      "actions": "操作",
+      "description": "查看各环境的分支和在服版本，设置默认访问与工作环境。",
+      "usage": "可见 {{count}} 个，回收站 {{recycled}} 个，最多 3 个",
+      "cannotEdit": "你没有编辑此环境的权限。",
       "baseBranch": "基于分支",
       "manualSha": "手动填写提交 SHA",
       "bindHint": "先绑定 Git 分支，再新建工作会话或发布。",

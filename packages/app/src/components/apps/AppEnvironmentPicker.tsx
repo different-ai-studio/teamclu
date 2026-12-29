@@ -72,6 +72,8 @@ export function AppEnvironmentPicker({ page, selectedId, onSelect }: PickerProps
 
 export interface EnvironmentOverview {
   request: number
+  editOnOpen?: string
+  selectForEdit?: (id: string) => void
   refreshing: boolean
   scope: EnvironmentScope
   page: EnvironmentPage | null
@@ -102,6 +104,8 @@ export function AppEnvironmentBoundary({ app, children, overview, tableSelection
   const accountKey = React.useSyncExternalStore(subscribeToServer, () => appsCacheKey(teamId))
   const scope = React.useMemo(() => ({ accountKey, teamId, appId }), [accountKey, teamId, appId])
   const key = environmentKey(scope)
+  // A row shortcut belongs to this drawer and one verified selection only.
+  const [edit, setEdit] = React.useState<{ key: string; id: string; request: number }>()
   const entry = useAppEnvironmentStore(s => s.entries[key])
   const { observe, reload, select } = useAppEnvironmentStore.getState()
   const supported = environmentMode === 'pilot' || environmentMode === 'multi'
@@ -134,6 +138,12 @@ export function AppEnvironmentBoundary({ app, children, overview, tableSelection
       {overview ? entry && (
         <React.Fragment key={JSON.stringify([key, entry.selectedId])}>
           {overview({ scope, page: entry.page, detail: entry.detail,
+            editOnOpen: edit?.key === key && edit.request === entry.request ? edit.id : undefined,
+            selectForEdit: id => {
+              void select(scope, id)
+              const next = useAppEnvironmentStore.getState().entries[key]
+              if (next?.selectedId === id) setEdit({ key, id, request: next.request })
+            },
             request: entry.request, refreshing: entry.status === 'loading' })}
         </React.Fragment>
       ) : entry?.detail && (
