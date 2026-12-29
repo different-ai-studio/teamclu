@@ -1,3 +1,4 @@
+import { privateFcTriggerUrl } from "../apps-origin-auth.js";
 import { isBindingRevision } from "./access.js";
 import type { OperationFence } from "./operations.js";
 import { createClient } from "@supabase/supabase-js";
@@ -188,4 +189,17 @@ export function functionBinding(resources: ResourceTarget, raw: any) {
   const store = body.logConfig?.logstore;
   if (project || store) check(project && store && /^[A-Za-z0-9_-]+$/.test(project) && /^[A-Za-z0-9_-]+$/.test(store));
   return { name, account, region, profile, id: body.functionId as string, ...(project ? { log: project + "/" + store } : {}) };
+}
+
+/** Resolve the existing site from a validated resource snapshot and its
+ * serving receipt. Newly-created functions use the separate first-site path. */
+export function existingFcEntry(r: ResourceTarget, servingDeploymentId: string, storedEndpoint: string) {
+  const { appId, environmentId, account: accountId, region, functionName, functionId } = r;
+  const endpoint = privateFcTriggerUrl(storedEndpoint, region);
+  check(endpoint && functionId && servingDeploymentId && r.currentDeploymentId === servingDeploymentId);
+  const binding = (kind: Binding["purpose"]) => r.bindings.find(b => b.purpose === kind);
+  const fn = binding("function"), trigger = binding("trigger"), address = binding("endpoint");
+  check(fn?.is_exclusive && fn.external_id === functionId && trigger?.is_exclusive && trigger.external_id);
+  if (address) check(address.is_exclusive && address.external_id === new URL(endpoint).hostname);
+  return { target: { appId, environmentId, accountId, region, functionName, functionId }, endpoint, triggerId: trigger.external_id };
 }

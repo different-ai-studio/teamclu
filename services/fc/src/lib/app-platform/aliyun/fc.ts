@@ -4,7 +4,11 @@ import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-functio
 import { privateFcTriggerUrl, originJwks, ORIGIN_VERSION_HEADER, ORIGIN_VERSION_CLAIM_MAPPING, type OriginAuthConfig, type OriginTarget, type OriginSecuritySummary } from "../../apps-origin-auth.js";
 import FcClient, * as $fc from "@alicloud/fc20230330";
 import { Config } from "@alicloud/openapi-client";
-import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { RuntimeOptions } from "@alicloud/tea-util";
+import type { StableEntry } from "../../app-environments/fc-adopt.js";
+import type { FcTarget, VersionRef } from "../../app-environments/fc-state.js";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { appsRegion } from "../region.js";
 import { appsOpenApiCredentials, type AppsOssProfile } from "./oss.js";
@@ -124,6 +128,9 @@ export function readAppsFcVpcConfig(env: NodeJS.ProcessEnv = process.env): AppsF
 }
 
 export interface FcOpsConfig {
+  /** Server-resolved persisted mode. Admission flags never select this branch. */
+  fcEntry?: { mode: "adopting" } | { mode: "stable"; ref: VersionRef; origin: OriginTarget;
+    endpoint: string; triggerId: string; minInstances: 0 | 1 };
   readArchiveChecksum?: (key: string, signal?: AbortSignal, bucket?: string,
     physical?: Pick<ZipArtifact, "versionId" | "size">) => Promise<string | undefined>;
   /** Server-only origin credentials. Required only for entrypoint operations. */
@@ -785,8 +792,143 @@ export function functionReadiness(body: any): Exclude<FunctionReadiness, { statu
   return { status: "ready" };
 }
 
+declare module "../provider.js" {
+  interface ComputeOps {
+    stableEntry?(origin: OriginTarget): StableEntry;
+  }
+}
+
+function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginTarget): StableEntry {
+  const auth = requireOriginConfig(cfg);
+  const jwt = jwtInfo(auth, origin);
+  const triggerConfig = JSON.stringify({
+    authType: "jwt", disableURLInternet: true, methods: HTTP_METHODS,
+    authConfig: { JWKS: jwt.jwks, TokenLookup: jwt.tokenLookup, ClaimPassBy: jwt.claimPassBy },
+  });
+  function check(ok: unknown): asserts ok {
+    if (!ok) throw Error("fc_entry_unverified");
+  }
+  async function guarded<T>(write: boolean, action: () => Promise<T>): Promise<T> {
+    try { return await action(); } catch { throw Error(write ? "fc_entry_write_unknown" : "fc_entry_unverified"); }
+  }
+  const read = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
+  const write = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
+  async function identity(t: FcTarget, qualifier?: string) {
+    check(t.region === cfg.region && t.appId === origin.appId && validFunctionId(t.functionId) &&
+      (!origin.originEnvironmentId || origin.originEnvironmentId === t.environmentId) &&
+      resolveAppFunctionName({ ...origin, fcFunctionName: t.functionName }) === t.functionName);
+    const { body } = await client.getFunctionWithOptions(t.functionName, new $fc.GetFunctionRequest({ qualifier }), {}, read);
+    const arn = "acs:fc:" + t.region + ":" + t.accountId + ":functions/" + t.functionName;
+    check(body?.functionId === t.functionId && body.functionName === t.functionName &&
+      (body.functionArn === arn || (qualifier && body.functionArn === arn + "/" + qualifier)));
+    return body;
+  }
+  async function list<B extends { nextToken?: string }, T>(
+    fetch: (token?: string) => Promise<{ body?: B }>, rows: (body: B) => T[] | undefined,
+  ) {
+    let token: string | undefined;
+    const seen = new Set<string>(), result: T[] = [];
+    do {
+      const { body } = await fetch(token);
+      check(body);
+      const page = rows(body);
+      check(Array.isArray(page));
+      result.push(...page);
+      token = body.nextToken;
+      if (token != null) {
+        check(typeof token === "string" && !seen.has(token));
+        seen.add(token);
+      }
+    } while (token);
+    return result;
+  }
+
+  return {
+    inspect: t => guarded(false, async () => {
+      const { functionArn } = await identity(t);
+      const name = t.functionName;
+      const domains = await list(nextToken => client.listCustomDomainsWithOptions(
+        new $fc.ListCustomDomainsRequest({ limit: 1, nextToken }), {}, read), body => body.customDomains);
+      for (const d of domains) {
+        const routes = d.routeConfig?.routes;
+        check(d.domainName && Array.isArray(routes) && routes.every(r => r.functionName && r.functionName !== name));
+      }
+      const configs = await list(nextToken => client.listScalingConfigsWithOptions(
+        new $fc.ListScalingConfigsRequest({ functionName: name, nextToken }), {}, read), body => body.scalingConfigs);
+      const capacity = new Map<string, number>();
+      for (const c of configs) {
+        const qualifier = c.functionArn === functionArn + "/stable" ? "stable" : "LATEST";
+        check(c.functionArn === functionArn + "/" + qualifier && !capacity.has(qualifier) &&
+          (c.minInstances === 0 || c.minInstances === 1) && !c.currentError && !c.enableMixMode &&
+          c.enableOnDemandScaling !== false && !c.residentPoolId && !c.requestDispatchPolicy &&
+          !c.scheduledPolicies?.length && !c.horizontalScalingPolicies?.length);
+        capacity.set(qualifier, c.minInstances);
+      }
+      const limits = { latest: capacity.get("LATEST") ?? 0, stable: capacity.get("stable") ?? null };
+      const triggers = await list(nextToken => client.listTriggersWithOptions(name,
+        new $fc.ListTriggersRequest({ limit: 1, nextToken }), {}, read), body => body.triggers);
+      if (!triggers.length) return { ...limits, trigger: null };
+      check(triggers.length === 1 && triggers[0].triggerName === "http" && triggers[0].triggerType === "http");
+      const { body } = await client.getTriggerWithOptions(name, "http", {}, read);
+      const qualifier = body?.qualifier ?? "LATEST";
+      check((body?.status == null || ["Enable", "Enabled"].includes(body.status)) &&
+        body?.triggerName === "http" && body.triggerType === "http" && validFunctionId(body.triggerId) &&
+        (!body.targetArn || body.targetArn === functionArn) &&
+        (qualifier === "stable" || qualifier === "LATEST") &&
+        (!triggers[0].triggerId || triggers[0].triggerId === body.triggerId) &&
+        (triggers[0].qualifier ?? "LATEST") === qualifier);
+      const endpoint = privateFcTriggerUrl(body.httpTrigger?.urlIntranet, cfg.region);
+      const actual = jsonObject(body.triggerConfig), info = jsonObject(actual?.authConfig);
+      check(endpoint && actual?.disableURLInternet === true && Array.isArray(actual.methods) &&
+        isDeepStrictEqual([...actual.methods].sort(), [...HTTP_METHODS].sort()) &&
+        !jwtDrift(actual.authType, info && {
+          jwks: info.JWKS, tokenLookup: info.TokenLookup, claimPassBy: info.ClaimPassBy,
+        }, auth, origin).length);
+      // Never persist the symmetric JWKS or the raw trigger configuration.
+      const policyDigest = createHash("sha256").update(triggerConfig).digest("hex");
+      return { ...limits, trigger: { endpoint, triggerId: body.triggerId, qualifier, policyDigest } };
+    }),
+    verify: (plan, version) => guarded(false, async () => {
+      const fn = await identity(plan.target, version);
+      check(validArchiveChecksum(plan.checksum) && fn.codeChecksum === plan.checksum && !fn.customContainerConfig &&
+        isDeepStrictEqual(fn.environmentVariables, plan.config.environmentVariables) &&
+        functionMatchesWrite(fn, plan.config, plan.target.functionName, true));
+    }),
+    scale: (t, minInstances) => guarded(true, async () => {
+      await identity(t);
+      await client.putScalingConfigWithOptions(t.functionName, new $fc.PutScalingConfigRequest({
+        qualifier: "stable", body: new $fc.PutScalingConfigInput({ minInstances }),
+      }), {}, write);
+    }),
+    attach: (t, create) => guarded(true, async () => {
+      await identity(t);
+      if (create) {
+        const body = new $fc.CreateTriggerInput({ triggerName: "http", triggerType: "http", qualifier: "stable", triggerConfig });
+        await client.createTriggerWithOptions(t.functionName, new $fc.CreateTriggerRequest({ body }), {}, write);
+      } else {
+        const body = new $fc.UpdateTriggerInput({ qualifier: "stable" });
+        await client.updateTriggerWithOptions(t.functionName, "http", new $fc.UpdateTriggerRequest({ body }), {}, write);
+      }
+    }),
+  };
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function makeFcOps(client: any, cfg: FcOpsConfig) {
+  async function verifyManaged(name: string, origin?: OriginTarget) {
+    const e = cfg.fcEntry;
+    if (e?.mode !== "stable" || e.ref.target.functionName !== name ||
+        (origin && !isDeepStrictEqual(origin, e.origin))) throw driftError(["fcEntry"]);
+    const observed = await stableEntry(client, cfg, e.origin).inspect(e.ref.target);
+    const t = observed.trigger;
+    if (t?.qualifier !== "stable" || t.endpoint !== e.endpoint || t.triggerId !== e.triggerId ||
+        (observed.stable ?? 0) !== e.minInstances) throw driftError(["fcEntry"]);
+    const { makeFcVersions } = await import("./versions.js");
+    const alias = await makeFcVersions(client, e.ref.target).readStable(e.ref.target);
+    if (alias?.primary !== e.ref.versionId || alias.weighted.length) throw driftError(["stable"]);
+    return e;
+  }
+
   async function codeLocation(args: EnsureFunctionArgs, signal?: AbortSignal) {
     const bucket = cfg.bucket;
     const pinned = args.archiveEvidence?.crc64;
@@ -835,6 +977,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   async function writeHttpTrigger<T>(
     stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>, signal?: AbortSignal,
   ): Promise<T> {
+    if (cfg.fcEntry) throw driftError(["fcEntry"]);
     let operation = "createTrigger";
     return originCall(stage, () => retryOriginPropagation(async () => {
       operation = "createTrigger";
@@ -924,8 +1067,10 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   }
 
   const ops = {
+    stableEntry: (origin: OriginTarget) => stableEntry(client, cfg, origin),
     functionExists,
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
+      if (cfg.fcEntry) await verifyManaged(functionName);
       const tagEnvironment = cfg.tagEnvironment;
       const signal = args.verifyDeployment ? args.verificationSignal : undefined;
       const exists = await functionExists(functionName, signal, true);
@@ -971,6 +1116,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       return this.updateFunctionCode(functionName, args);
     },
     async updateFunctionCode(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
+      if (cfg.fcEntry) await verifyManaged(functionName);
       // The layer and the start command are re-sent on every update, not just
       // at create. Functions created before the Node layer existed boot with
       // `command: ["node"]` against an image that has no node, and a code-only
@@ -1048,10 +1194,14 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
     /**
      * Converge the function's minimum instance count. Reads first so an
-     * unchanged app makes no write; the scaling config belongs to the LATEST
-     * qualifier, which is what the HTTP trigger serves.
+     * unchanged app makes no write. Only legacy sync may mutate LATEST.
+     * Managed sync verifies stable and leaves edits to the fenced writer.
      */
     async setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }> {
+      if (cfg.fcEntry) {
+        if ((await verifyManaged(functionName)).minInstances !== minInstances) throw driftError(["minInstances"]);
+        return { changed: false };
+      }
       let current: number | undefined;
       try {
         const { body }: any = await verificationCall(signal, () =>
@@ -1082,6 +1232,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }
     },
     async readHttpTriggerId(functionName: string, signal?: AbortSignal) {
+      if (cfg.fcEntry) return (await verifyManaged(functionName)).triggerId;
       const body = (await verificationCall(signal, () => client.getTrigger(functionName, "http")) as any)?.body;
       if (body?.triggerType !== "http" || body.triggerName !== "http" ||
           (body.qualifier && body.qualifier !== "LATEST") ||
@@ -1098,6 +1249,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
 
     async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
+      if (cfg.fcEntry) return (await verifyManaged(functionName, target)).endpoint;
       const config = requireOriginConfig(cfg);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
       const jwt = jwtInfo(config, target);
@@ -1115,6 +1267,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
 
     readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal) {
+      if (cfg.fcEntry) return verifyManaged(functionName, target).then(e => e.endpoint);
       return originCall("getTrigger", () => readPrivateTrigger(functionName, target, signal, signal !== undefined));
     },
 
@@ -1142,6 +1295,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     /** Configure only the current app's controlled domain, then verify all target mappings. */
     async ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
       const config = requireOriginConfig(cfg);
+      if (cfg.fcEntry) throw driftError(["fcEntry"]);
       assertOriginTarget(config, domainName, target);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
       const body = {
