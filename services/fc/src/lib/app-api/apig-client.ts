@@ -1,0 +1,274 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as same } from 'node:util';
+import { check, id, sdkCall, transport, type ApigCall } from './apig-client-transport.js';
+import type { ApigRoute } from './apig-routes.js';
+import { isInternalApiRoute, stageOneUuid } from './stage-one.js';
+
+export type { ApigCall };
+export type ApigConfig = {
+  gatewayEnvironmentId: string; instanceId: string; httpApiId: string; environmentId: string;
+  region: string; accountId: string; domainIds: Record<string, string>;
+};
+export type ApigIds = { consumerId: string; serviceId: string; routeId: string; ruleId: string };
+export type ApigWithdrawal = { [K in keyof ApigIds]: string | null } & {
+  gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; routeKey: string;
+  current: () => Promise<boolean>;
+};
+export type ApigGrant = ApigWithdrawal & { route: ApigRoute; apiKey: string };
+type Row = Record<string, any>;
+
+function one<T>(items: T[]): T | undefined {
+  check(Array.isArray(items) && items.length <= 1);
+  return items[0];
+}
+function confirmed<T>(item: T | undefined): T {
+  if (!item) throw new Error('apig_unconfirmed');
+  return item;
+}
+function assertPinned(actual: string, expected: string | null) {
+  check(id(actual) && (expected == null || actual === expected));
+}
+function hash(...parts: string[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+function parsePolicy(value: unknown) {
+  check(typeof value === 'string');
+  try { return JSON.parse(value); } catch { throw new Error('apig_conflict'); }
+}
+
+// Trusted infrastructure owns the HTTP API, environment, private hosts and RAM.
+// The controller must supply a compiled route, never user-selected ARNs or hosts.
+export function createApigClient(config: ApigConfig, call?: ApigCall) {
+  const { gatewayEnvironmentId, instanceId: gatewayId, httpApiId, environmentId, accountId, region } = config;
+  const domains = { ...config.domainIds };
+  check(region === 'cn-hangzhou' && /^[1-9][0-9]{0,19}$/.test(accountId));
+  stageOneUuid(gatewayEnvironmentId);
+  const hp = 'http-apis/' + id(httpApiId);
+  const routes = hp + '/routes';
+  const scope = { gatewayId: id(gatewayId), environmentId: id(environmentId) };
+  const invoke = call ?? sdkCall(region, accountId);
+
+  function session(input: ApigWithdrawal) {
+    check(input.gatewayEnvironmentId === gatewayEnvironmentId && input.instanceId === gatewayId);
+    const [gw, target, method, path, extra] = input.routeKey.split(':');
+    check(gw === gatewayEnvironmentId && !extra && input.routeKey === [gw,target,method,path].join(':') &&
+      isInternalApiRoute(method, path) && path !== '/internal/api/v1/teamclu-readiness');
+    stageOneUuid(target);
+    stageOneUuid(input.callerAppEnvironmentId);
+    for (const key of ['consumerId','serviceId','routeId','ruleId'] as const) {
+      if (input[key] !== null) id(input[key]);
+    }
+    const { get, list, write } = transport(invoke, input.current);
+    const owner = (kind: string, key: string) => {
+      const token = hash('teamclu-apig-v1', accountId, region, gw, gatewayId, environmentId, httpApiId, kind, key);
+      return { name: 'tc-' + kind + '-' + token.slice(0, 24), description: 'teamclu-apig-v1:' + token };
+    };
+    const consumer = owner('consumer', input.callerAppEnvironmentId);
+    const route = owner('route', input.routeKey);
+    function owned(rows: Row[], metadata: typeof route, field: string, pinned: string | null) {
+      const row = one(rows.filter(r => r.name === metadata.name || r.description === metadata.description || r[field] === pinned));
+      if (row) {
+        check(row.name === metadata.name && row.description === metadata.description);
+        assertPinned(row[field], pinned);
+      } else check(!pinned);
+      return row;
+    }
+    async function findConsumer() {
+      const rows = await list('ListConsumers', 'consumers', 'consumerId', { gatewayType: 'API', nameLike: consumer.name });
+      return owned(rows, consumer, 'consumerId', input.consumerId);
+    }
+    async function ensureConsumer(apiKey: string) {
+      const cfg = { type: 'Apikey', apikeySource: { source: 'Header', value: 'X-Api-Key' },
+        credentials: [{ generateMode: 'Custom', apikey: apiKey }] };
+      let row = await findConsumer();
+      if (!row) {
+        const created = await write('CreateConsumer', 'consumers', {
+          ...consumer, enable: true, gatewayType: 'API', apikeyIdentityConfig: cfg,
+        }, { clientToken: hash(consumer.description) });
+        row = confirmed(await findConsumer());
+        assertPinned(row.consumerId, created?.consumerId);
+      }
+      const detail = await get('GetConsumer', 'consumers/' + row.consumerId);
+      const identity = detail?.apiKeyIdentityConfig;
+      const credential = one<Row>(identity?.credentials);
+      check(detail?.consumerId === row.consumerId && detail.name === consumer.name && detail.description === consumer.description &&
+        detail.enable === true && !detail.jwtIdentityConfig && !detail.akSkIdentityConfigs?.length && !detail.consumerGroups?.length &&
+        identity.type === cfg.type && same(identity.apikeySource, cfg.apikeySource) &&
+        (!identity.apikeySources?.length || same(identity.apikeySources, [cfg.apikeySource])) &&
+        credential?.generateMode === 'Custom' && credential.apikey === apiKey);
+      return row.consumerId as string;
+    }
+    async function findRoute() {
+      const rows = await list('ListHttpApiRoutes', routes, 'routeId', { gatewayId, withAuthPolicyInfo: 'true' });
+      return owned(rows, route, 'routeId', input.routeId);
+    }
+    const policies = () => list('ListPolicies', 'policies', 'policyId', { ...scope, withAttachments: 'true' });
+    async function policy(className: string, resourceId: string, config: Row, create: boolean) {
+      const attachResourceType = className === 'ServiceTls' ? 'GatewayService' : 'GatewayRoute';
+      const metadata = owner(className.toLowerCase(), (className === 'ServiceTls' ? target : input.routeKey) + ':' + resourceId);
+      async function find() {
+        const row = one((await policies()).filter(p => p.name === metadata.name || (p.className === className &&
+          p.attachments?.some((a: Row) => a.attachResourceId === resourceId || a.attachResourceIds?.includes(resourceId)))));
+        if (!row) return;
+        const a = one<Row>(row.attachments);
+        check(row.name === metadata.name && row.className === className && same(parsePolicy(row.config), config) &&
+          a?.attachResourceType === attachResourceType && a.gatewayId === gatewayId && a.environmentId === environmentId &&
+          a.attachResourceId === resourceId && (!a.attachResourceIds?.length || same(a.attachResourceIds, [resourceId])));
+        return row.policyId;
+      }
+      if (await find()) return;
+      check(create);
+      const result = await write('CreateAndAttachPolicy', 'policies', { ...scope, ...metadata, className,
+        config: JSON.stringify(config), attachResourceType, attachResourceIds: [resourceId] });
+      assertPinned(confirmed(await find()), result?.policyId);
+    }
+
+    async function service(backend: ApigRoute['backend'], create: boolean, pinned: string | null) {
+      const { functionName: name, qualifier } = backend;
+      const find = async () => {
+        const rows = await list('ListServices', 'services', 'serviceId', { gatewayId });
+        const row = one(rows.filter(s => s.name === name || s.serviceId === pinned));
+        if (row) {
+          assertPinned(row.serviceId, pinned);
+          check(row.sourceType === 'FC3' && row.gatewayId === gatewayId && row.name === name && row.qualifier === qualifier);
+        } else check(!pinned);
+        return row;
+      };
+      let row = await find();
+      let registered = !!pinned;
+      if (!row) {
+        check(create);
+        const result = await write('CreateService', 'services', {
+          gatewayId, sourceType: 'FC3', serviceConfigs: [{ name, qualifier }],
+        }, { clientToken: hash(owner('service', target).description, name, qualifier) });
+        row = confirmed(await find());
+        if (result?.serviceIds) {
+          check(row.serviceId === one(result.serviceIds));
+          registered = true;
+        }
+      }
+      // FC3 has no description. Without an acknowledged ID require the dedicated
+      // policy as corroboration. Never attach a policy to a same-name stranger.
+      await policy('ServiceTls', row.serviceId, { mode: 'SIMPLE', enable: true }, create && registered);
+      return row.serviceId as string;
+    }
+    async function auth(routeId: string, create: boolean) {
+      await policy('Authentication', routeId, { authenticationType: 'Apikey', enable: true }, create);
+      await policy('HeaderModify', routeId, { enable: true, headerOpItems: [
+        { directionType: 'Request', opType: 'Remove', key: 'X-Api-Key', value: '', policyValueGenerateMode: 'Custom' },
+      ] }, create);
+    }
+    async function publish(r: ApigRoute, serviceId: string) {
+      const domainId = id(domains[r.host]);
+      const match = { ignoreUriCase: false, path: { type: 'Exact', value: path }, methods: [method] };
+      const backend = { serviceId, sourceType: 'FC3', protocol: 'HTTPS', port: 443, weight: 100 };
+      let row = await findRoute();
+      if (!row) {
+        const result = await write('CreateHttpApiRoute', routes, {
+          gatewayId, ...route, domainIds: [domainId], match, backendConfig: { scene: 'SingleService', services: [backend] },
+        });
+        row = confirmed(await findRoute());
+        assertPinned(row.routeId, result?.routeId);
+      }
+      const routeId = row.routeId as string;
+      function verify(actual: Row) {
+        const domain = one<Row>(actual.domainInfos);
+        const dest = one<Row>(actual.backend?.services);
+        const m = actual.match;
+        check(actual.routeId === routeId && domain?.domainId === domainId && domain.name === r.host &&
+          m?.ignoreUriCase === false && same(m.path, match.path) && same(m.methods, match.methods) &&
+          !m.headers?.length && !m.queryParams?.length && ['Single', 'SingleService'].includes(actual.backend.scene) &&
+          dest && Object.entries(backend).every(([k,v]) => dest[k] === v));
+        if (actual.deployStatus === 'Deployed') {
+          check(actual.enableAuth !== false && actual.authConfig?.authMode !== 'NoAuth' &&
+            (actual.authConfig?.authType == null || actual.authConfig.authType === 'Apikey'));
+        }
+        if (actual.environmentInfo || actual.deployStatus === 'Deployed') {
+          check(actual.environmentInfo?.environmentId === environmentId &&
+            actual.environmentInfo.gatewayInfo?.gatewayId === gatewayId);
+        }
+      }
+      verify(row);
+      if (['NotDeployed','Undeployed'].includes(row.deployStatus)) {
+        await auth(routeId, true);
+        await service(r.backend, false, serviceId);
+        await auth(routeId, false);
+        row = confirmed(await findRoute());
+        verify(row);
+        check(['NotDeployed','Undeployed'].includes(row.deployStatus));
+        await write('DeployHttpApi', hp + '/deploy', { routeId, httpApiConfig: { gatewayId, routeIds: [routeId] } });
+        row = confirmed(await findRoute());
+        verify(row);
+      }
+      if (row.deployStatus !== 'Deployed') throw new Error('apig_unconfirmed');
+      await service(r.backend, false, serviceId);
+      await auth(routeId, false);
+      return routeId;
+    }
+
+    async function rules(consumerId: string, routeId: string) {
+      const rows = await list('QueryConsumerAuthorizationRules', 'authorization-rules', 'consumerAuthorizationRuleId',
+        { ...scope, resourceId: routeId, resourceType: 'HttpApiRoute', parentResourceId: httpApiId });
+      const siblings: string[] = [];
+      const mine = one(rows.filter(row => {
+        const caller = id(row.consumerId ?? row.consumerInfo?.consumerId);
+        check(row.resourceType === 'HttpApiRoute' && row.resourceId === routeId && row.apiInfo?.httpApiId === httpApiId &&
+          row.gatewayInfo?.gatewayId === gatewayId && row.environmentInfo?.environmentId === environmentId &&
+          row.principalType === 'Consumer' && (!row.consumerInfo || row.consumerInfo.consumerId === caller));
+        if (caller !== consumerId) {
+          check(row.consumerAuthorizationRuleId !== input.ruleId);
+          siblings.push(caller + ':' + row.consumerAuthorizationRuleId);
+          return false;
+        }
+        assertPinned(row.consumerAuthorizationRuleId, input.ruleId);
+        return true;
+      }));
+      return { mine, siblings: siblings.sort() };
+    }
+    async function bind(consumerId: string, routeId: string) {
+      let { mine } = await rules(consumerId, routeId);
+      if (!mine) {
+        check(!input.ruleId);
+        const result = await write('CreateConsumerAuthorizationRules', 'authorization-rules', { authorizationRules: [{
+          principalType: 'Consumer', consumerId, resourceType: 'HttpApiRoute', expireMode: 'LongTerm',
+          resourceIdentifier: { ...scope, resourceId: routeId, parentResourceId: httpApiId },
+        }] });
+        mine = confirmed((await rules(consumerId, routeId)).mine);
+        if (result?.consumerAuthorizationRuleIds) check(one(result.consumerAuthorizationRuleIds) === mine.consumerAuthorizationRuleId);
+      }
+      check(mine.expireMode === 'LongTerm');
+      return mine.consumerAuthorizationRuleId as string;
+    }
+    async function revoke() {
+      const c = await findConsumer();
+      const r = await findRoute();
+      if (!c || !r) { check(!input.ruleId); return; }
+      const { mine, siblings } = await rules(c.consumerId, r.routeId);
+      if (mine) {
+        await write('RemoveConsumerAuthorizationRule', 'authorization-rules/' + mine.consumerAuthorizationRuleId,
+          undefined, {}, 'DELETE');
+        const after = await rules(c.consumerId, r.routeId);
+        if (after.mine || !same(after.siblings, siblings)) throw new Error('apig_unconfirmed');
+      }
+      if (r.deployStatus === 'Deployed') await auth(r.routeId, false);
+    }
+    async function grant(r: ApigRoute, apiKey: string): Promise<ApigIds> {
+      const b = r.backend;
+      check(r.routeKey === input.routeKey && r.targetAppEnvironmentId === target && r.gatewayEnvironmentId === gw &&
+        r.method === method && r.path === path && r.host.startsWith(target + '.') && id(domains[r.host]) &&
+        b.region === region && b.accountId === accountId && b.serviceTls === 'SIMPLE' &&
+        /^[A-Za-z0-9_-]{1,128}$/.test(b.functionName) && /^(?:[1-9][0-9]{0,19}|[A-Za-z][A-Za-z0-9_-]{0,127})$/.test(b.qualifier) &&
+        b.qualifier.toUpperCase() !== 'LATEST' && /^[A-Za-z0-9_-]{43}$/.test(apiKey));
+      const serviceId = await service(b, true, input.serviceId);
+      const consumerId = await ensureConsumer(apiKey);
+      const routeId = await publish(r, serviceId);
+      const ruleId = await bind(consumerId, routeId);
+      return { consumerId, serviceId, routeId, ruleId };
+    }
+    return { grant, revoke };
+  }
+  return {
+    async grant(input: ApigGrant) { return session(input).grant(input.route, input.apiKey); },
+    async revoke(input: ApigWithdrawal) { return session(input).revoke(); },
+  };
+}
