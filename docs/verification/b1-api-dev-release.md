@@ -35,3 +35,11 @@ aee32dcedebf5a08ad5a963eba85cf099044d1d8ddaa6cc8429729cd991e8bb0  20261231060400
 - 本地 PG17.6 按目录 324→329。与杭州 dev 的历史账本不同。分别在两套一次性库运行 [compat](../../services/supabase/tests/app_api_b1_compat.sh) 和 [split owner](../../services/supabase/tests/app_api_b1_split_owner.sh)。首文件入账，第二文件事务断连回滚，重跑后五份全部跳过，入口安装断连也可重试。分离 owner 专项 9 个文件通过，缺文件、同数异名、旧角色缺权、错摘要、错 owner、RLS 或策略漂移均被拦截。
 - [Cloud API 兼容测试](../../services/fc/test/app-api/b1-compat.test.ts) 在前一套 compat 容器上单独执行通过。实际 B2 操作客户端与 PG RPC 在切换前开始、切换后重放并复核，新操作也成功。新授权默认关闭时无数据库事务，模拟误开且旧定义仍在时返回 503。切换后摘要检查通过，测试在身份查询前主动截停。未运行整版旧镜像、真实 PostgREST 或线上发布任务。
 - services/fc 执行 pnpm typecheck、B1 专项和 pnpm test。专项 104 通过、2 跳过，全量 3964 通过、60 跳过，均无失败。另验签名探测与准入 18 项通过。真实 Kong 历史结果见 [Task 4](b1-api-runtime-local.md)，本轮没有重跑真实 Kong。
+
+## teamclu-db 联合复核
+
+DBA 只读回读仍为 318 条，B2 修复仅在断网副本完成 8/8、重跑全部跳过、原版 221 项和按 Dev 开关调整后的 220 项断言及两个并发脚本。线上未重试。当前 318 份文件名加原 B2 八份可推算 326，另加本批五份可推算 331。该推算不替代发布前清单。B2 若调整未入账文件，必须重核最终 SQL 和摘要。
+
+- 318 快照中的两个入口均归 teamclu_platform_admin。按 pg_get_functiondef 全文重算，两项均与安装脚本要求的原始 MD5 一致，正文与恢复脚本一致。B2 六项 EXECUTE 包含 environment_operation，发布后检查准许迁移 owner 对此入口的无转授执行权。
+- 另缺 amux.assert_environment_fence(uuid,uuid,uuid,bigint) 对 teamclu_migration_owner 的 EXECUTE。DBA 单独获批后按精确签名处理并独立回读。无需预补 apps 权限。原管理员经已有角色继承获得读写权，适用策略和实际调用在联验时核对。actors 和 members 由迁移角色拥有，318 快照中 RLS 开启且非 FORCE。operation_fence 和 app_api_actor 属迁移角色，runtime_app 有既有执行权。
+- 原管理员到迁移角色存在显式 SET 路径，允许单向直接 SET、无继承、无管理权。无成员关系的隔离环境也支持。禁止反向、间接路径、继承或管理权。预检与复核只检查，不修改角色关系。分离角色脚本模拟现有路径及非法变体。

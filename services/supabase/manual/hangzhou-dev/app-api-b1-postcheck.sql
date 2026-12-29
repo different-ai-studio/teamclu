@@ -11,11 +11,16 @@ begin
   if has_schema_privilege(legacy,'amux','create')
     or not has_schema_privilege(legacy,'amux','usage')
     or not has_schema_privilege(scoped,'amux','usage')
-    or pg_has_role(scoped,legacy,'member') or pg_has_role(legacy,scoped,'member')
+    -- Permit only the existing direct SET-only runner path, or no membership.
+    or (pg_has_role(scoped,legacy,'member') or pg_has_role(legacy,scoped,'usage')
+    or exists(select from pg_auth_members m where m.member=legacy
+      and ((m.roleid=scoped and (m.inherit_option or m.admin_option or not m.set_option))
+        or (m.roleid<>scoped and pg_has_role(m.roleid,scoped,'member')))))
     or exists(select from pg_roles where oid in (legacy,scoped) and (rolsuper or rolbypassrls))
     or not has_table_privilege(scoped,'amux.environment_gateway_dependencies','select')
     or not has_function_privilege(scoped,'amux.lock_environment_snapshots(uuid[],uuid[])','execute')
     or not has_function_privilege(scoped,'amux.read_environment_snapshot(uuid,uuid,uuid)','execute')
+    or not has_function_privilege(scoped,'amux.environment_operation(uuid,uuid,uuid,text,jsonb)','execute')
     or not has_function_privilege(scoped,'amux.assert_environment_fence(uuid,uuid,uuid,bigint)','execute')
     or not has_function_privilege(scoped,'amux.operation_fence(amux.app_environment_operations)','execute')
     then raise exception 'b1_owner_postcheck' using errcode='42501'; end if;
@@ -84,7 +89,9 @@ begin
       or (p.definition_md5 is not null and md5(pg_get_functiondef(p.oid))<>p.definition_md5)
       or (p.caller is not null and not has_function_privilege(p.caller,p.oid,'execute'))
       or exists(select from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-        where a.grantee<>p.proowner and not (a.grantee=scoped and p.oid='amux.assert_environment_fence(uuid,uuid,uuid,bigint)'::regprocedure and not a.is_grantable)
+        where a.grantee<>p.proowner and not (a.grantee=scoped and not a.is_grantable and p.oid in (
+          'amux.environment_operation(uuid,uuid,uuid,text,jsonb)'::regprocedure,
+          'amux.assert_environment_fence(uuid,uuid,uuid,bigint)'::regprocedure))
           and (a.grantee is distinct from p.caller or a.is_grantable))
       or exists(select from unnest(array[legacy,svc,'anon'::regrole::oid,'authenticated'::regrole::oid]) r
         where r<>p.proowner and r is distinct from p.caller and has_function_privilege(r,p.oid,'execute'))

@@ -13,6 +13,7 @@ with roles as (
  ('amux.assert_environment_fence(uuid,uuid,uuid,bigint)','9ff80fe3ef3b218ad37970f03cd8aeab')
 ), dependencies(sig) as (
  select unnest(array[
+  'amux.environment_operation(uuid,uuid,uuid,text,jsonb)',
   'amux.lock_environment_snapshots(uuid[],uuid[])','amux.read_environment_snapshot(uuid,uuid,uuid)',
   'amux.app_api_resolve_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text)',
   'amux.app_api_scoped_binding(uuid,uuid,uuid,text)','amux.assert_environment_fence(uuid,uuid,uuid,bigint)',
@@ -26,7 +27,11 @@ with roles as (
  select 'PG17 and closed DDL window',current_setting('server_version_num')::int/10000=17
   and not has_schema_privilege(old_owner,'amux','create') and has_schema_privilege(old_owner,'amux','usage')
   and has_schema_privilege(ddl,'amux','create') and has_schema_privilege(ddl,'amux','usage')
-  and not pg_has_role(ddl,old_owner,'member') and not pg_has_role(old_owner,ddl,'member')
+  -- Permit only the existing direct SET-only runner path, or no membership.
+    and not (pg_has_role(ddl,old_owner,'member') or pg_has_role(old_owner,ddl,'usage')
+    or exists(select from pg_auth_members m where m.member=old_owner
+      and ((m.roleid=ddl and (m.inherit_option or m.admin_option or not m.set_option))
+        or (m.roleid<>ddl and pg_has_role(m.roleid,ddl,'member')))))
   and not exists(select from pg_roles where oid in (ddl,old_owner) and (rolsuper or rolbypassrls))
  from roles
  union all

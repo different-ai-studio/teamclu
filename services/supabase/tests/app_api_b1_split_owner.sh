@@ -44,7 +44,9 @@ grant execute on function amux.assert_initial_environment_fence(uuid,uuid,uuid,b
   amux.operation_fence(amux.app_environment_operations) to teamclu_platform_admin;
 grant execute on function amux.read_environment_snapshot(uuid,uuid,uuid)
   to teamclu_platform_admin,teamclu_migration_owner;
-grant execute on function amux.assert_environment_fence(uuid,uuid,uuid,bigint),
+-- B2 calls the original environment_operation as the migration owner.
+grant execute on function amux.environment_operation(uuid,uuid,uuid,text,jsonb),
+  amux.assert_environment_fence(uuid,uuid,uuid,bigint),
   amux.operation_fence(amux.app_environment_operations),amux.app_api_lock_environment_edge(uuid),
   amux.app_api_actor(uuid,uuid,text),amux.app_api_environment_admin(uuid,jsonb),amux.app_api_environment_edge_ready(uuid),
   amux.app_api_scoped_origin(uuid,uuid,uuid),amux.app_api_scoped_public_key(uuid,uuid,uuid),
@@ -105,6 +107,13 @@ check_before() {
 }
 baseline=$(check_before)
 [[ -z $baseline ]]
+# Hangzhou's runner has an existing SET-only path. Do not make its
+# privileges available to the old DEFINER without an explicit role switch.
+runner_role='grant teamclu_migration_owner to teamclu_platform_admin with inherit false, set true, admin false'
+runner_check=$(check_before -c "$runner_role")
+[[ -z $runner_check ]]
+[[ $(check_before -c 'grant teamclu_migration_owner to teamclu_platform_admin with inherit true') == *'closed DDL window'* ]]
+[[ $(check_before -c 'grant teamclu_platform_admin to teamclu_migration_owner with inherit false') == *'closed DDL window'* ]]
 [[ $(check_before -c 'drop policy b1_app on amux.app_environment_operations') == 'legacy RLS app_environment_operations' ]]
 [[ $(check_before -c 'alter table amux.app_api_environment_edges force row level security') == *'DDL visibility app_api_environment_edges'* ]]
 [[ $(check_before -c 'alter table amux.app_api_environment_edges disable row level security') == 'scoped RLS app_api_environment_edges' ]]
@@ -161,7 +170,10 @@ reject b1_definition_mismatch -c "$window" -c "$old" -f "$restore"
 swap "$install"
 db -f "$postcheck"
 reject b1_guard_postcheck -c 'alter table amux.app_environment_operations disable trigger b1_require_ack' -f "$postcheck"
+db -1 -c "$runner_role" -f "$postcheck" -c rollback >/dev/null
+reject b1_owner_postcheck -c 'grant teamclu_migration_owner to teamclu_platform_admin with inherit false, set true, admin true' -f "$postcheck"
 reject b1_owner_postcheck -c "$window" -f "$postcheck"
+reject b1_function_postcheck -c 'grant execute on function amux.environment_operation(uuid,uuid,uuid,text,jsonb) to teamclu_migration_owner with grant option' -f "$postcheck"
 reject b1_function_postcheck -c 'grant execute on function amux.app_api_b1_lock(uuid,uuid) to service_role' -f "$postcheck"
 reject b1_scope_postcheck -c 'alter table amux.app_api_deploy_scopes disable row level security' -f "$postcheck"
 reject b1_scope_postcheck -c 'grant select on amux.app_api_deploy_scopes to teamclu_platform_admin' -f "$postcheck"
