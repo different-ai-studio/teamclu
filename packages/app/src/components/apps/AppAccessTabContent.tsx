@@ -24,6 +24,7 @@ import type {
   AppMemberAccessRow,
   AppPermissionLevel,
   AppRow,
+  AppSummary,
 } from '@/lib/backend/types'
 
 const PERMISSION_LEVELS: AppPermissionLevel[] = ['read', 'write', 'admin']
@@ -50,6 +51,7 @@ export function AppAccessTabContent({ appId }: { appId: string }) {
   const { t } = useTranslation()
   return (
     <AppTabShell
+      applicationScoped
       appId={appId}
       title={t('apps.access.tabTitle', '协作权限')}
       description={t(
@@ -62,7 +64,7 @@ export function AppAccessTabContent({ appId }: { appId: string }) {
   )
 }
 
-function AccessBody({ app }: { app: AppRow }) {
+function AccessBody({ app }: { app: AppRow | AppSummary }) {
   const { t } = useTranslation()
   const [members, setMembers] = React.useState<AppAccessCandidate[]>([])
   const [rows, setRows] = React.useState<AppMemberAccessRow[] | null>(null)

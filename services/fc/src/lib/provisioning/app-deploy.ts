@@ -1,3 +1,4 @@
+import { validArchiveSource, type ZipArtifact } from "../app-environments/archive-evidence.js";
 import { prepareScopedDeployment, ScopedWriteRejected, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
 import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
 import { parseEnvKey } from "../app-env.js";
@@ -17,7 +18,7 @@ import {
   resolveAppConnectionString,
 } from "./app-postgres.js";
 import { runAppMigrations, type AppMigration } from "./app-migrations.js";
-import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
+import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -382,11 +383,7 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     }
     const r = input.resources;
     if (r?.deploymentAttemptId || r?.initial === false) {
-      if (!r.deploymentAttemptId) throw new ApiError(409, "image_binding_conflict", "Missing deployment attempt");
-      const tag = environmentImageTag(r.environmentId, r.deploymentAttemptId);
-      const image = await deps.mintImagePush(input.appId, input.gitCommitSha, tag);
-      if (!image.reference.endsWith(":" + tag)) throw new ApiError(409, "image_binding_conflict", "Incorrect deployment tag");
-      return { ...base, image };
+      throw new ApiError(409, "image_binding_conflict", "Scoped uploads require a single-attempt image grant");
     }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
@@ -452,6 +449,8 @@ export interface FinalizeDeps {
       a: {
         expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
+        ossBucketName?: string;
+        archiveEvidence?: ZipArtifact;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
@@ -504,6 +503,8 @@ export interface FinalizeInput {
   appType: string;
   fcFunctionName: string;
   ossObjectName: string;
+  ossBucketName?: string;
+  archiveEvidence?: ZipArtifact;
   /**
    * Injected by the repo when auth_mode=platform. Convenience for the app's own
    * code only — the login wall itself lives in the proxy. Never a service role.
@@ -598,6 +599,10 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     }
     return { ...result, providerOutcome: "confirmed" };
   } catch (error) {
+    if (error instanceof FunctionArchiveRejectedError && !input.verificationSignal?.aborted) {
+      throw Object.assign(new ApiError(409, "archive_unverified", "The deployment archive could not be verified"),
+        { providerOutcome: "not_written" as const });
+    }
     if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {
       throw Object.assign(new ApiError(502, "function_update_rejected", error.message),
         { providerOutcome: "not_written" as const });
@@ -631,10 +636,22 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   // image the app's own build could not have pushed makes this a rejected
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
+  const scopedZip = input.deploymentEnvironmentId && input.declaration && !isContainerKind(input.declaration.build.kind);
+  if (scopedZip) {
+    const attempt = input.resources?.deploymentAttemptId;
+    if (!input.requireConfirmedDeployment || !attempt || !input.ossBucketName ||
+        input.ossBucketName !== input.resources?.artifactBucket ||
+        !validArchiveSource(input.ossBucketName, input.ossObjectName, input.archiveEvidence,
+          { appId: input.appId, attemptId: attempt })) {
+      throw new ApiError(409, "artifact_conflict", "A sealed deployment archive is required");
+    }
+  } else if (input.ossBucketName !== undefined || input.archiveEvidence !== undefined) {
+    throw new ApiError(409, "artifact_conflict", "Unexpected release archive");
+  }
   if (input.resources && input.declaration &&
       (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
         ? input.resources.artifactKey !== null
-        : !input.resources.artifactKey || input.ossObjectName !== input.resources.artifactKey))) {
+        : !input.resources.artifactKey || (!scopedZip && input.ossObjectName !== input.resources.artifactKey)))) {
     throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation mismatch");
   }
   if (input.image && deps.ownsImage && !deps.ownsImage(input.appId, input.image)) {
@@ -801,6 +818,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
+      ...(scopedZip ? { ossBucketName: input.ossBucketName, archiveEvidence: input.archiveEvidence } : {}),
       env,
       declaration: input.declaration,
       image: input.image,
@@ -820,6 +838,8 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
+      if (scopedZip && (readyEvidence.artifactKind !== "fc-zip-checksum" ||
+          readyEvidence.artifactIdentity !== input.archiveEvidence?.crc64)) throw new Error("Archive checksum mismatch");
       if (scopedContainer && (readyEvidence.artifactKind !== "image-sha256" ||
           readyEvidence.artifactIdentity !== digest)) throw new Error("Container digest mismatch");
     } else {
@@ -828,7 +848,8 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   } catch (error) {
     verificationSignal?.throwIfAborted();
     if (error instanceof ScopedWriteRejected) throw error;
-    if (error instanceof FunctionUpdateRejectedError && input.requireConfirmedDeployment) throw error;
+    if (input.requireConfirmedDeployment && (error instanceof FunctionUpdateRejectedError ||
+        (scopedZip && error instanceof FunctionArchiveRejectedError))) throw error;
     if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);
   }

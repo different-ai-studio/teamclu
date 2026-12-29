@@ -15,6 +15,8 @@ export function EnvironmentPermissions({
   appId, appEnvironmentId, memberId, memberName, name, effectiveRole, level, expectedRevision, editable, onSave,
 }: Props) {
   const { t } = useTranslation()
+  const canEdit = editable && typeof expectedRevision === 'string' &&
+    /^(0|[1-9][0-9]{0,18})$/.test(expectedRevision) && BigInt(expectedRevision) <= 9223372036854775807n
   const label = (value: EnvironmentPermissionLevel) => {
     if (value === 'inherit') return t('apps.access.inherit', '继承应用权限')
     if (value === 'none') return t('apps.access.none', '无权限')
@@ -28,11 +30,11 @@ export function EnvironmentPermissions({
       <select
         aria-label={`${memberName} · ${name}`}
         className="h-8 rounded-[7px] border border-border bg-paper px-2 text-foreground disabled:opacity-50"
-        disabled={!editable}
+        disabled={!canEdit}
         value={level}
         onChange={(event) => {
           const value = levels.find(option => option === event.target.value)
-          if (editable && value && value !== level) {
+          if (canEdit && value && value !== level) {
             void onSave(appId, appEnvironmentId, memberId, value, expectedRevision)
           }
         }}

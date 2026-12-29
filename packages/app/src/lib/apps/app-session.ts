@@ -20,10 +20,67 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { useAuthStore } from '@/stores/auth-store'
 import { isTauri } from '@/lib/utils'
 import { resolveAppType } from '@/lib/apps/app-types'
-import { recordAppSessionSetup, runAppSessionSetupOnce } from '@/lib/apps/app-session-setup'
-import type { AppRow, AppSessionRow } from '@/lib/backend/types'
+import { isSelectable, resolveSelection } from './environment-selection'
+import { registerWorkCheck, recordAppSessionSetup, runAppSessionSetupOnce } from '@/lib/apps/app-session-setup'
+import type { AppRow, AppSessionRow, AppSummary, WorkBinding } from '@/lib/backend/types'
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
 import { useSessionListStore } from '@/stores/session-list-store'
+
+export type SessionApp = AppRow | AppSummary
+
+export type WorkTarget = Pick<WorkBinding, 'appEnvironmentId' | 'branch' | 'bindingRevision'>
+
+function checkWork(appId: string, sessionId: string) {
+  const verify = async () => !!(await getBackend().apps.getAppWorkBinding(appId, sessionId))
+  registerWorkCheck(sessionId, verify)
+  return verify
+}
+
+function assertWorkTarget(binding: WorkBinding, appId: string, sessionId: string, target: WorkTarget) {
+  if (binding.appId !== appId || binding.sessionId !== sessionId ||
+      binding.appEnvironmentId !== target.appEnvironmentId || binding.branch !== target.branch ||
+      binding.bindingRevision !== target.bindingRevision) {
+    throw new Error('Work binding changed. Confirm a new session.')
+  }
+  return binding
+}
+
+/** A confirmed first write may pin an old session. Never reassign it. */
+export async function ensureAppWorkBinding(appId: string, sessionId: string, target: WorkTarget) {
+  const apps = getBackend().apps
+  checkWork(appId, sessionId)
+  const existing = await apps.getAppWorkBinding(appId, sessionId)
+  const binding = existing ?? await apps.putAppWorkBinding(appId, sessionId, {
+    appEnvironmentId: target.appEnvironmentId, expectedBindingRevision: target.bindingRevision,
+  })
+  return assertWorkTarget(binding, appId, sessionId, target)
+}
+
+async function newWorkTarget(app: SessionApp, confirmed?: WorkTarget): Promise<WorkTarget> {
+  const { appsCacheKey } = await import('@/stores/apps-store')
+  const { useAppEnvironmentStore, environmentKey } = await import('@/stores/app-environment-store')
+  const key = () => environmentKey({ accountKey: appsCacheKey(app.teamId), teamId: app.teamId, appId: app.id })
+  const scope = key()
+  const entry = useAppEnvironmentStore.getState().entries[scope]
+  const explicit = confirmed?.appEnvironmentId ?? entry?.explicitId
+  const expected = confirmed ?? entry?.page?.items.find(row => row.appEnvironmentId === explicit)
+  const page = await getBackend().apps.listAppEnvironments(app.id)
+  const id = resolveSelection('work', explicit, page)
+  const item = page.items.find(row => row.appEnvironmentId === id)
+  if (scope !== key() || entry !== useAppEnvironmentStore.getState().entries[scope] || !item?.branch ||
+      (expected && (item.bindingRevision !== expected.bindingRevision || item.branch !== expected.branch))) {
+    throw new Error('Confirm an available work environment')
+  }
+  return { appEnvironmentId: item.appEnvironmentId, branch: item.branch, bindingRevision: item.bindingRevision }
+}
+
+/** Reuse the local workdir for summaries. Automatic cloning requires verified Git metadata. */
+async function prepareCheckout(app: SessionApp) {
+  if (isAppSummary(app) || app.environmentMode !== 'legacy') return null
+  const { ensureAppCheckout } = await import('@/stores/apps-store')
+  return ensureAppCheckout(app)
+}
 
 /**
  * The local daemon's per-app workdir.
@@ -96,7 +153,7 @@ interface AppSessionContext {
   viewerMemberId: string | null
 }
 
-async function loadContext(app: AppRow): Promise<AppSessionContext> {
+async function loadContext(app: SessionApp): Promise<AppSessionContext> {
   const team = useCurrentTeamStore.getState()
   const teamId = team.team?.id ?? app.teamId
   const authUserId = useAuthStore.getState().session?.user?.id ?? null
@@ -172,7 +229,7 @@ interface AppWorkspaceRow {
  * the workspaces update policy refuses when someone else created it.
  */
 async function ensureAppWorkspaceRow(
-  app: AppRow,
+  app: SessionApp,
   appWorkdir: string,
   ctx: AppSessionContext,
 ): Promise<AppWorkspaceRow | null> {
@@ -277,7 +334,7 @@ interface AppCheckout {
 
 /** Find the app's checkout on this machine and the workspace row that stands for it. */
 async function resolveAppCheckout(
-  app: AppRow,
+  app: SessionApp,
   ctx: AppSessionContext,
   /** The checkout directory when the caller already has it, so the daemon is not asked twice. */
   knownWorkdir?: string | null,
@@ -420,23 +477,52 @@ async function seatDaemonAndBind(
  * session: a runtime start for it waits on the setup in flight (see
  * `app-session-setup`).
  */
-export function openAppSession(app: AppRow, sessionId: string): Promise<void> {
-  return runAppSessionSetupOnce(app.id, sessionId, async () => {
+export async function openAppSession(app: SessionApp, sessionId: string, requireWork = false): Promise<void> {
+  const scoped = app.environmentMode !== 'legacy'
+  // Register before the switch. Revalidate every open, even when the
+  // workspace is cached. An unbound history entry never seats an agent.
+  const allowed = scoped ? checkWork(app.id, sessionId)() : Promise.resolve(true)
+  const setup = runAppSessionSetupOnce(app.id, sessionId, async () => {
+    if (!(await allowed)) return false
     // The app's main session keeps its agent on its own worktree
     // (spec 2026-11-29 §4.1, §4.7): moving the seat back to the checkout
     // would put its turns in the ordinary pi host, where deploying is allowed.
-    if (await isAppMainSession(app.id, sessionId)) return true
+    if (!scoped && await isAppMainSession(app.id, sessionId)) return true
     // Independent: one asks who we are, the other makes sure the code is here.
     const [ctx, workdir] = await Promise.all([
       loadContext(app),
-      import('@/stores/apps-store').then(({ ensureAppCheckout }) => ensureAppCheckout(app)),
+      prepareCheckout(app),
     ])
     return seatDaemonAndBind(sessionId, ctx, await resolveAppCheckout(app, ctx, workdir))
   })
+  const [verified] = await Promise.all([allowed, setup]).catch(async error => {
+    // The work RPC rejects runtime sessions with a binding conflict. Never
+    // infer runtime authority from that conflict alone. On cold start there
+    // is no picker, so check exact membership in each visible active scope.
+    if (!scoped || error?.code !== 'app_work_binding_conflict') throw error
+    const apps = getBackend().apps
+    const id = 'appEnvironmentId' in app && app.appEnvironmentId
+    const candidates = id ? [id] : (await apps.listAppEnvironments(app.id)).items
+      .filter(isSelectable).map(item => item.appEnvironmentId)
+    for (const appEnvironmentId of candidates) {
+      const main = await apps.getAppMainSession({ appId: app.id, appEnvironmentId })
+      if (main?.appId === app.id && main.sessionId === sessionId && main.enabled && main.worktreePath) {
+        recordAppSessionSetup(app.id, sessionId)
+        return [true]
+      }
+    }
+    throw new Error('Runtime session unavailable')
+  })
+  if (requireWork && (!scoped || !verified)) throw new Error('Work session unavailable')
 }
 
 /** Resolve and prepare an existing ordinary app session for a deployment. */
 export async function ensureAppSession(app: AppRow, activeSessionId?: string | null): Promise<string | null> {
+  if (app.environmentMode !== 'legacy') {
+    if (!activeSessionId || !(await checkWork(app.id, activeSessionId)())) return null
+    await openAppSession(app, activeSessionId)
+    return activeSessionId
+  }
   const { useAppsStore } = await import('@/stores/apps-store')
   const backend = getBackend()
   const [sessions, main] = await Promise.all([
@@ -482,7 +568,7 @@ export async function ensureAppSession(app: AppRow, activeSessionId?: string | n
 }
 
 /** A session just created for `app`, into the session-list cache before anything opens it. */
-function rememberNewAppSession(app: AppRow, teamId: string, sessionId: string): void {
+function rememberNewAppSession(app: SessionApp, teamId: string, sessionId: string): void {
   const now = new Date().toISOString()
   upsertAppSessionsIntoList(app.id, [
     { id: sessionId, teamId, title: app.name, mode: 'collab', lastMessageAt: null, createdAt: now, updatedAt: now },
@@ -493,29 +579,40 @@ function rememberNewAppSession(app: AppRow, teamId: string, sessionId: string): 
  * Create an empty session linked to the app (no opening message).
  */
 export async function createAppSessionShell(
-  app: AppRow,
-  opts: { title?: string } = {},
+  app: SessionApp,
+  opts: { title?: string; workTarget?: WorkTarget } = {},
 ): Promise<string | null> {
+  if (!app.environmentMode || app.environmentMode === 'unknown') throw new Error('Upgrade required')
+  if (app.environmentMode === 'legacy' && opts.workTarget) throw new Error('Upgrade required')
+  const target = app.environmentMode !== 'legacy' ? await newWorkTarget(app, opts.workTarget) : null
   const ctx = await loadContext(app)
+  if (ctx.teamId !== app.teamId) throw new Error('Work team changed')
   if (!ctx.creatorActorId) {
     console.error('[app-session] cannot create a session: no current actor')
     return null
   }
 
-  const { ensureAppCheckout } = await import('@/stores/apps-store')
-  // Before the session exists, so its daemon seat is created on the checkout
-  // instead of on the agent's default folder and then moved.
-  const checkout = await resolveAppCheckout(app, ctx, await ensureAppCheckout(app))
+  // A scoped shell has only its creator until the server accepts the pin.
+  // Legacy creation retains its original, atomic workspace assignment.
+  let checkout = target ? null : await resolveAppCheckout(app, ctx, await prepareCheckout(app))
   const localWorkspace = seatBindingFor(checkout, ctx)
 
   const { sessionId } = await createSessionShell({
     teamId: ctx.teamId,
     creatorActorId: ctx.creatorActorId,
     title: opts.title ?? app.name,
-    additionalActorIds: ctx.localDaemonActorId ? [ctx.localDaemonActorId] : [],
+    additionalActorIds: !target && ctx.localDaemonActorId ? [ctx.localDaemonActorId] : [],
     appId: app.id,
     localWorkspace,
   })
+  if (target) {
+    checkWork(app.id, sessionId)
+    const binding = await getBackend().apps.putAppWorkBinding(app.id, sessionId, {
+      appEnvironmentId: target.appEnvironmentId, expectedBindingRevision: target.bindingRevision,
+    })
+    assertWorkTarget(binding, app.id, sessionId, target)
+    checkout = await resolveAppCheckout(app, ctx)
+  }
   rememberNewAppSession(app, ctx.teamId, sessionId)
   // Recorded here so the first switch to the new session does not repeat it.
   if (await seatDaemonAndBind(sessionId, ctx, checkout, localWorkspace !== null)) {
@@ -534,6 +631,12 @@ export async function createAppSessionShell(
  * opening message at all.
  */
 export async function startAppFirstSession(app: AppRow): Promise<string | null> {
+  // The legacy first-message path starts the agent immediately, before
+  // there is a session ID to bind. Scoped apps need a pinned shell first.
+  const mode = app.environmentMode ?? (await getBackend().apps.listApps(app.teamId))
+    .find(row => row.id === app.id && row.teamId === app.teamId)?.environmentMode
+  if (mode === 'multi' || mode === 'pilot') return createAppSessionShell({ ...app, environmentMode: mode })
+  if (mode !== 'legacy') throw new Error('Upgrade required')
   const ctx = await loadContext(app)
   if (!ctx.creatorActorId) {
     console.error('[app-session] cannot start the first session: no current actor')
@@ -597,15 +700,38 @@ export async function isAppMainSession(appId: string, sessionId: string): Promis
  * main session's worktree and seats its agent there.
  */
 export async function enableAppMainSession(
-  app: AppRow,
+  app: SessionApp,
   title: string,
   existingSessionId?: string,
 ): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }> {
-  // Turning it back on keeps the session it had, and its history.
-  const sessionId = existingSessionId ?? (await createAppSessionShell(app, { title }))
+  const scoped = app.environmentMode !== 'legacy'
+  const appEnvironmentId = 'appEnvironmentId' in app ? app.appEnvironmentId : undefined
+  if (scoped && (!appEnvironmentId || !['multi', 'pilot'].includes(app.environmentMode ?? '') ||
+      !('canManageDeployment' in app && app.canManageDeployment === true))) {
+    return { ok: false, message: 'Explicit runtime environment and admin access required' }
+  }
+  let sessionId = existingSessionId
+  if (!sessionId && scoped) {
+    // No work binding and no default checkout: agent_enable seats this
+    // participant in the runtime's own worktree before enabling actions.
+    const ctx = await loadContext(app)
+    if (!ctx.creatorActorId || !ctx.localDaemonActorId || ctx.teamId !== app.teamId) {
+      return { ok: false, message: 'Runtime session unavailable' }
+    }
+    const session = await createSessionShell({
+      teamId: ctx.teamId, appId: app.id, creatorActorId: ctx.creatorActorId, title,
+      additionalActorIds: [ctx.localDaemonActorId], localWorkspace: null,
+    })
+    sessionId = session.sessionId
+    rememberNewAppSession(app, ctx.teamId, sessionId)
+  } else if (!sessionId) {
+    sessionId = await createAppSessionShell(app, { title }) ?? undefined
+  }
   if (!sessionId) return { ok: false, message: 'could not create the session' }
   const { daemonAppOps } = await import('@/lib/daemon/daemon-local-client')
-  const out = await daemonAppOps({ action: 'agent_enable', appId: app.id, args: { session: sessionId } })
+  const out = await daemonAppOps({
+    action: 'agent_enable', appId: app.id, ...(scoped && { appEnvironmentId }), args: { session: sessionId },
+  })
   if (!out.ok) return { ok: false, message: out.message }
   return { ok: true, sessionId }
 }

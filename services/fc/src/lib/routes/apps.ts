@@ -8,7 +8,7 @@ import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
 import { MAX_APP_SQL_BODY_BYTES } from "../provisioning/app-data-sql-contract.js";
 import { makeUndeployStore, runAppUndeployTick } from "../app-undeploy-runner.js";
 import { makeAppUndeployDeps } from "../provisioning/app-undeploy-config.js";
-import { ApiError } from "../http-utils.js";
+import { ApiError, decodeBody } from "../http-utils.js";
 import { parseLimit, requireString } from "../routing-utils.js";
 import { runDueAppCronJobs } from "../app-cron-runner.js";
 import { createServiceRoleClient } from "../supabase.js";
@@ -593,7 +593,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       const input = { ...ctx.json };
       const allowed = {
         list: [], reserve: ["name", "branch", "createFromSha", "idempotencyKey"],
-        patch: ["name", "branch"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
+        patch: ["name", "branch", "expectedBindingRevision"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
       }[operation] as string[];
       const keys = Object.keys(input);
       if (ctx.query.toString()
@@ -603,6 +603,8 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
           || (operation === "reserve" && (!input.name || !input.branch || !input.idempotencyKey))
           || (input.name && Buffer.byteLength(input.name, "utf8") > 255)
           || (input.idempotencyKey && Buffer.byteLength(input.idempotencyKey, "utf8") > 255)
+          || (operation === "patch" && (input.branch
+            ? !isBindingRevision(input.expectedBindingRevision) : keys.includes("expectedBindingRevision")))
           || (input.branch && !validEnvironmentBranch(input.branch))
           || (input.createFromSha && !/^[a-f0-9]{40}$/.test(input.createFromSha))) {
         throw new ApiError(400, "validation_failed", "Invalid environment request");
@@ -610,9 +612,69 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       if (operation === "patch") input.appEnvironmentId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
       if (operation === "defaults") for (const k of keys) input[k] = appUuid(input[k], k);
       const appId = appUuid(ctx.params.appId, "appId");
-      return { body: await ctx.repository.manageAppEnvironment({ appId, operation, input }) };
+      const result = await ctx.repository.manageAppEnvironment({ appId, operation, input });
+      return { body: operation === "list" || operation === "defaults" ? { ...result, appId } : result };
     };
   }
+  const workPath = "/v1/apps/:appId/sessions/:sessionId/work-binding";
+  router.get(workPath, { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected work selector");
+    return { body: await ctx.repository.appWorkBinding(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.sessionId, "sessionId"),
+    ) };
+  });
+  router.put(workPath, async (ctx) => {
+    const body = ctx.json ?? {};
+    // Only UUID and decimal string values are legal, so a colon can only
+    // separate a key from a value. JSON.parse alone collapses duplicate keys.
+    const keys = Object.keys(body);
+    const raw = decodeBody(ctx.event);
+    if (ctx.query.toString() || (raw && (raw.match(/:/g)?.length ?? 0) !== keys.length)
+        || keys.some(k => k !== "appEnvironmentId" && k !== "expectedBindingRevision")) {
+      throw new ApiError(400, "validation_failed", "Unexpected work selector");
+    }
+    if (!Object.hasOwn(body, "appEnvironmentId")) {
+      throw new ApiError(409, "app_environment_required", "Specify appEnvironmentId");
+    }
+    if (!isBindingRevision(body.expectedBindingRevision)) {
+      throw new ApiError(400, "validation_failed", "Expected a binding revision");
+    }
+    return { body: await ctx.repository.appWorkBinding(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.sessionId, "sessionId"),
+      { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
+    ) };
+  });
+  router.get("/v1/apps/:appId/environments/:appEnvironmentId/deployments", { noStore: true }, async (ctx) => {
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const limit = query.get("limit") ?? "20";
+    const cursor = query.get("cursor");
+    if (query.getAll("limit").length > 1 || query.getAll("cursor").length > 1 ||
+        [...query.keys()].some(key => key !== "limit" && key !== "cursor") ||
+        !/^([1-9][0-9]?|100)$/.test(limit) || decodeBody(ctx.event)) {
+      throw new ApiError(400, "validation_failed", "Invalid deployment history query");
+    }
+    const target = { appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") };
+    return { body: await ctx.repository.listEnvironmentDeployments(
+      target, Number(limit), cursor === null ? null : appUuid(cursor, "cursor"),
+    ) };
+  });
+  router.get("/v1/apps/:appId/environment-recycle-bin", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected recycle selector");
+    const appId = appUuid(ctx.params.appId, "appId");
+    const { items, atCapacity } = await ctx.repository.listEnvironmentRecycleBin(appId);
+    return { body: { appId, items, atCapacity } };
+  });
+  router.get("/v1/apps/:appId/environment-branches", { noStore: true }, async (ctx) => {
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const cursors = query.getAll("cursor");
+    if (cursors.length > 1 || [...query.keys()].some(key => key !== "cursor")
+        || (cursors.length && !/^[1-9][0-9]{0,6}$/.test(cursors[0]))) {
+      throw new ApiError(400, "validation_failed", "Invalid branch query");
+    }
+    const appId = appUuid(ctx.params.appId, "appId");
+    return { body: await ctx.repository.listEnvironmentBranches(appId, cursors[0]) };
+  });
   router.get("/v1/apps/:appId/environments", { noStore: true }, management("list"));
   router.post("/v1/apps/:appId/environments", management("reserve"));
   router.patch("/v1/apps/:appId/environments/:appEnvironmentId", management("patch"));
@@ -757,6 +819,30 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // `:key` is an ordinary path segment: env names are letters, digits and
   // underscores, so unlike a file path or a table row key there is nothing here
   // that needs encoding to survive one.
+
+  const scopedEnv = "/v1/apps/:appId/environments/:appEnvironmentId";
+  router.get(scopedEnv + "/variable-copy-candidates", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected selector");
+    return { body: await ctx.repository.environmentVariableCopy(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.appEnvironmentId, "appEnvironmentId"),
+    ) };
+  });
+  router.post(scopedEnv + "/env/:key/copy", async (ctx) => {
+    const destinationId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
+    const body = ctx.json ?? {};
+    const sourceId = appUuid(body.sourceAppEnvironmentId, "sourceAppEnvironmentId");
+    const { version } = body;
+    const key = ctx.params.key;
+    if (ctx.query.toString() || sourceId === destinationId || Object.keys(body).length !== 2 ||
+        !/^[a-z_][a-z0-9_]{0,127}$/i.test(key) || typeof version !== "string" ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(version) ||
+        !Number.isFinite(Date.parse(version))) {
+      throw new ApiError(400, "validation_failed", "Invalid variable copy request");
+    }
+    return { body: await ctx.repository.environmentVariableCopy(
+      appUuid(ctx.params.appId, "appId"), sourceId, { destinationId, key, version },
+    ) };
+  });
 
   router.get("/v1/apps/:appId/env", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);

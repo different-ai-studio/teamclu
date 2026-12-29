@@ -1,3 +1,4 @@
+import { panelTarget } from '@/lib/apps/environment-request'
 import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,13 +26,14 @@ import {
   openAppObservability,
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
+import { AppEnvironmentBoundary, useConfirmedApp } from './AppEnvironmentPicker'
 import { AppStatusDot } from './AppStatusDot'
 import { AppCopyDialog } from './AppCopyDialog'
 import { AppDeployActions } from './AppDeployActions'
 import { AppLocalPathRow } from './AppLocalPathRow'
 import { AppGitUrlRow, appGitCloneUrl } from './AppGitUrlRow'
 import { AppMainSessionRow } from './AppMainSessionRow'
-import type { AppGitHead, AppRow } from '@/lib/backend/types'
+import type { AppGitHead, AppRow, AppSummary } from '@/lib/backend/types'
 import { formatBytes } from '@/lib/ui/format-bytes'
 
 /**
@@ -228,10 +230,10 @@ function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
 
 /** Each surface settles independently so one slow endpoint cannot hold the panel open. */
 function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading } {
-  const managed = isGiteaManaged(app)
+  const managed = !app.appEnvironmentId && isGiteaManaged(app)
   // Re-run when a tab reports it changed something these counts describe.
   const revision = useAppsStore((s) => s.summaryRevision)
-  const key = JSON.stringify([app.id, revision, managed])
+  const key = JSON.stringify([app.id, app.appEnvironmentId, revision, managed])
   const [snapshot, setSnapshot] = React.useState(() => emptySummarySnapshot(key, managed))
   // The first render after an app switch must not display the previous app's
   // counts before the effect has a chance to reset them.
@@ -258,7 +260,7 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
 
     settle('members', async () => (await backend.listAppAccess(app.id))?.length ?? null)
     settle('tables', async () => {
-      const result = await backend.listAppDataTables(app.id)
+      const result = await backend.listAppDataTables(panelTarget(app))
       if (!result) return null
       return result.status === 'ok'
         ? { count: result.tables.length, first: result.tables[0]?.name ?? null }
@@ -267,14 +269,14 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
     let usedBytes: number | null = null
     settle('files', async () => {
       // This count needs an ungrouped first page; usage is an optional detail.
-      const page = await backend.listAppFiles(app.id, { limit: 100 })
+      const page = await backend.listAppFiles(panelTarget(app), { limit: 100 })
       return page ? {
         count: page.items.length,
         more: Boolean(page.nextCursor),
         bytes: usedBytes,
       } : null
     })
-    void Promise.resolve().then(() => backend.getAppStorageUsage(app.id)).then(
+    void Promise.resolve().then(() => backend.getAppStorageUsage(panelTarget(app))).then(
       (usage) => {
         usedBytes = usage?.bytes ?? null
         update((state) => {
@@ -288,9 +290,9 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
       },
       () => {},
     )
-    settle('cronJobs', async () => (await backend.listAppCronJobs(app.id))?.length ?? null)
+    settle('cronJobs', async () => (await backend.listAppCronJobs(panelTarget(app)))?.length ?? null)
     settle('env', async () => {
-      const env = await backend.listAppEnv(app.id)
+      const env = await backend.listAppEnv(panelTarget(app))
       return env ? {
         count: env.items.length,
         secrets: env.items.filter((item) => item.isSecret).length,
@@ -302,7 +304,7 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
     return () => {
       cancelled = true
     }
-  }, [app.id, revision, managed, key])
+  }, [app, revision, managed, key])
 
   return { summary: current.summary, loading: current.loading }
 }
@@ -321,7 +323,7 @@ function AppCopyMenu({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const [open, setOpen] = React.useState(false)
   const [invitedAdmin, setInvitedAdmin] = React.useState(false)
-  const needsPermission = app.canManageDeployment === undefined && app.relationship === 'invited'
+  const needsPermission = !app.appEnvironmentId && app.canManageDeployment === undefined && app.relationship === 'invited'
   React.useEffect(() => {
     if (!needsPermission) return
     let cancelled = false
@@ -358,7 +360,33 @@ function AppCopyMenu({ app }: { app: AppRow }) {
   )
 }
 
-export function AppControlPanel({ app }: AppControlPanelProps) {
+export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
+  const { t } = useTranslation()
+  const app = useConfirmedApp(row) ?? row
+  if (app.environmentMode === 'legacy') {
+    return <SelectedAppControlPanel key={app.id} app={app} />
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-auto bg-background">
+      <AppEnvironmentBoundary app={app}>
+        {detail => <SelectedAppControlPanel app={detail} />}
+      </AppEnvironmentBoundary>
+      {(app.environmentMode === 'pilot' || app.environmentMode === 'multi') && (
+        <div className="border-t border-border-soft p-2">
+          <SummaryRow
+            label={t('apps.controlPanel.settings', '应用设置')}
+            value={null}
+            testId="app-control-open-settings"
+            onOpen={() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置'))}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SelectedAppControlPanel({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
 
@@ -553,12 +581,12 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               </Button>
             </>
           )}
-          {isGiteaManaged(app) && (app.canManageDeployment ?? (app.relationship === 'owner' || app.relationship === 'invited')) && (
+          {isGiteaManaged(app) && (app.canManageDeployment ?? (!app.appEnvironmentId && (app.relationship === 'owner' || app.relationship === 'invited'))) && (
             <AppCopyMenu key={app.id} app={app} />
           )}
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
-        <div className="mt-2">
+        {!app.appEnvironmentId && <div className="mt-2">
           {summaryLoading.gitHead ? (
             <div className="flex items-center gap-2 py-1 text-[12.5px] text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -577,7 +605,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               })()}
             </p>
           )}
-        </div>
+        </div>}
       </header>
 
       <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3.5">
@@ -630,7 +658,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
         </Group>
         {apiOpen && <InternalApiDialog teamId={app.teamId} appId={app.id} close={() => setApiOpen(false)} />}
         <Group title={t('apps.controlPanel.configGroup', '访问与配置')}>
-          <SummaryRow label={t('internalApi.title', '内部 API')} value={null} onOpen={() => setApiOpen(true)} />
+          {!app.appEnvironmentId && <SummaryRow label={t('internalApi.title', '内部 API')} value={null} onOpen={() => setApiOpen(true)} />}
           <SummaryRow
             label={t('apps.access.tabTitle', '协作权限')}
             description={t('apps.controlPanel.accessHint', '谁能管理应用')}
@@ -654,14 +682,14 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
             onOpen={() => openAppEnv(app, t('apps.env.tabTitle', '变量与密钥'))}
           />
         </Group>
-        <div className="mt-5 border-t border-border-soft pt-3">
+        {!app.appEnvironmentId && <div className="mt-5 border-t border-border-soft pt-3">
           <SummaryRow
             label={t('apps.controlPanel.settings', '应用设置')}
             value={null}
             testId="app-control-open-settings"
             onOpen={() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置'))}
           />
-        </div>
+        </div>}
       </div>
     </div>
   )

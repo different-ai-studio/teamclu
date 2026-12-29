@@ -19,6 +19,7 @@
  * line, it does not redesign what crosses it. See
  * docs/specs/2026-11-24-app-platform-infra-decoupling-design.md §4 / §8 (P0).
  */
+import type { ZipArtifact } from "../app-environments/archive-evidence.js";
 import type { Source, Receipt } from "../app-environments/evidence.js";
 import type { Resource, Snapshot } from "../app-environments/classify.js";
 import type { OriginSecuritySummary, OriginTarget } from "../apps-origin-auth.js";
@@ -39,6 +40,16 @@ export type FunctionReadiness =
   | { status: "pending"; reason?: string }
   | { status: "failed"; reason: string }
   | { status: "timeout"; reason?: string };
+
+/** Raised only by the archive preparation step, before any FC write.
+ * Never infer this outcome from a transport error's code or text. */
+export class FunctionArchiveRejectedError extends Error {
+  readonly code = "ArchiveChecksumUnavailable";
+  constructor() {
+    super("App archive checksum unavailable before Function Compute write");
+    this.name = "FunctionArchiveRejectedError";
+  }
+}
 
 /** The update was conclusively rejected before being applied. Never attach the SDK request or error. */
 export class FunctionUpdateRejectedError extends Error {
@@ -123,7 +134,23 @@ export interface ComputeDriver {
   readonly runtimes: RuntimeDiscovery;
 }
 
+export interface ReleaseArchiveDriver {
+  readonly bucket: string;
+  readonly region: string;
+  prepare(account: string, key: string): Promise<string>;
+  seal(input: {
+    account: string; key: string; appId: string; attemptId: string;
+    expectedDigest: string; beforeWrite: () => Promise<void>;
+  }): Promise<ZipArtifact>;
+  resolve(input: {
+    account: string; appId: string; attemptId: string;
+    artifact: ZipArtifact; beforeWrite: () => Promise<void>;
+  }): Promise<ZipArtifact>;
+}
+
 export interface ObjectStoreDriver {
+  /** Optional capability. Missing support must block scoped ZIP publication. */
+  readonly releaseArchives?: ReleaseArchiveDriver;
   /** A URL the developer's machine PUTs the build artifact to. */
   presignPut(key: string, expiresInSeconds: number): Promise<string>;
   /** Delete exact deployment archive keys in this profile’s artifact bucket. */

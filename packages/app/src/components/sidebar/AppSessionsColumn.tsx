@@ -28,7 +28,8 @@ import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } fr
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
-import type { AppRow, AppSessionRow } from '@/lib/backend/types'
+import type { SessionApp } from '@/lib/apps/app-session'
+import type { AppSessionRow } from '@/lib/backend/types'
 
 function SessionTitleInput({
   defaultValue,
@@ -276,7 +277,7 @@ function ArchivedSessionRow({
  * to decide between this and the list, and passing it down is what makes "no
  * app" unrepresentable here instead of a second empty state to keep in sync.
  */
-export function AppSessionsColumn({ app }: { app: AppRow }) {
+export function AppSessionsColumn({ app }: { app: SessionApp }) {
   const { t } = useTranslation()
   const { state: sidebarState } = useSidebar()
   const sidebarCollapsed = sidebarState === 'collapsed'
@@ -382,7 +383,7 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   }, [])
 
   const openSession = React.useCallback(
-    async (targetApp: AppRow, sessionId: string) => {
+    async (targetApp: SessionApp, sessionId: string) => {
       // Started first, awaited last. The setup seats the daemon and binds the
       // checkout — daemon calls and Cloud API round trips on a first open — and
       // awaiting it before the switch left every click in this list sitting

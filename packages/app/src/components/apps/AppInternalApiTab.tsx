@@ -1,9 +1,10 @@
+import { isAppSummary } from '@/lib/apps/app-summary'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Dialog, DialogTitle, DialogContent, DialogDescription } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 import { getBackend } from '@/lib/backend'
 import { useAppsStore } from '@/stores/apps-store'
 import { useAuthStore } from '@/stores/auth-store'
@@ -44,7 +45,7 @@ export function InternalApiDialog({
   const loading = useCurrentTeamStore((s) => s.loading)
   const app = useAppsStore((s) => s.items.find((item) => item.id === appId && item.teamId === teamId))
   const l = useLabel()
-  if (!user || user.isAnonymous || current !== teamId || teamUserId !== user.id || !member || loading) return null
+  if ((app && isAppSummary(app)) || !user || user.isAnonymous || current !== teamId || teamUserId !== user.id || !member || loading) return null
   const context = JSON.stringify([
     member.id, member.role, member.roles,
     app?.relationship, app?.canManageDeployment, app?.updatedAt, app?.fcStatus,
@@ -170,7 +171,7 @@ function AppPermission({
   const [detail, setDetail] = React.useState<AppRow | null>()
   const [focused, setFocused] = React.useState(() => !document.hidden)
   const [revision, recheck] = React.useReducer((n) => n + 1, 0)
-  const [verified, setVerified] = React.useState<{ revision: number; listed?: AppRow }>()
+  const [verified, setVerified] = React.useState<{ revision: number; listed?: AppRow | AppSummary }>()
 
   React.useEffect(() => {
     const blur = () => setFocused(false)

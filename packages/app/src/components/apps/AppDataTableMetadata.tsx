@@ -1,3 +1,4 @@
+import { usePanelTarget } from './use-panel-target'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getBackend } from '@/lib/backend'
@@ -8,17 +9,18 @@ export function AppDataTableMetadata({ appId, table, view }: {
   table: string
   view: 'structure' | 'indexes'
 }) {
+  const target = usePanelTarget(appId)
   const { t } = useTranslation()
   const [details, setDetails] = useState<AppDataTableDetails | 'loading' | 'failed'>('loading')
 
   useEffect(() => {
     let current = true
-    void getBackend().apps.getAppDataTableDetails(appId, table).then(
+    void getBackend().apps.getAppDataTableDetails(target, table).then(
       (result) => { if (current) setDetails(result) },
       () => { if (current) setDetails('failed') },
     )
     return () => { current = false }
-  }, [appId, table])
+  }, [target, table])
 
   if (details === 'loading') {
     return <p className="p-4 text-[12px] text-muted-foreground">{t('common.loading', 'Loading…')}</p>

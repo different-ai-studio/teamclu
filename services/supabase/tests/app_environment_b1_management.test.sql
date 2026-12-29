@@ -50,6 +50,13 @@ insert into amux.app_environment_permissions values(:'a',:'id','00000000-0000-00
 select is(amux.manage_app_environment(:'reader',:'a','list','{}')->>'defaultWorkEnvironmentId',null,'hidden default not substituted');
 select throws_ok(format('select amux.manage_app_environment(%L,%L,''reserve'',%L)',:'reader',:'a',:'req'),'PT403',null,'admin required');
 select pg_temp.manage('defaults',jsonb_build_object('defaultWorkEnvironmentId',:'ea'));
+savepoint test_only;
+delete from amux.app_environment_permissions where app_id=:'a' and app_environment_id=:'id';
+insert into amux.app_environment_permissions values(:'a',:'ea','00000000-0000-0010-0000-000000000402','none');
+select is(amux.manage_app_environment(:'reader',:'a','list','{}'),
+ jsonb_build_object('items',jsonb_build_array((select amux.environment_record(e) from amux.app_environments e where e.id=:'id')),
+ 'defaultEnvironmentId',null,'defaultWorkEnvironmentId',null),'Test only reader sees neither hidden default nor initial entry');
+rollback to test_only;
 select jsonb_build_object('appEnvironmentId',:'id','branch','dev') patch \gset
 select pg_temp.manage('inspect',:'patch') evidence \gset
 select is(pg_temp.manage('patch',:'patch'::jsonb||:'evidence'::jsonb)->>'branch','dev','verified branch rebound');

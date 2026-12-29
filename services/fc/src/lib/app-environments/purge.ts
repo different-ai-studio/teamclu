@@ -42,6 +42,11 @@ export async function sweepVersions(
   signal: AbortSignal,
   verifyOnly = false,
 ) {
+  // Only B1 staging and user files belong to an environment purge. T10's
+  // separate app-releases namespace can be shared by multiple deployments.
+  const parts = Prefix.split("/");
+  check(parts.length === 3 && !parts[2] && uuid.test(parts[1]) &&
+    ["env-files", "app-files", "apps", "env-deployments"].includes(parts[0]));
   const request = (command: unknown) => {
     signal.throwIfAborted();
     return client.send(command, { abortSignal: signal });

@@ -14,11 +14,13 @@ import zhCN from '@/locales/zh-CN.json'
 
 const mocks = vi.hoisted(() => ({
   activeSessionId: null as string | null,
+  getGitHead: vi.fn(), listAppEnvironments: vi.fn(), getApp: vi.fn(), binding: vi.fn(), open: vi.fn(),
   recordAppSession: vi.fn(),
   switchToSession: vi.fn(),
   ensureAppSession: vi.fn(),
   createAppSessionShell: vi.fn(),
   send: vi.fn(),
+  mentions: vi.fn(),
   refreshApp: vi.fn(),
   toastError: vi.fn(),
 }))
@@ -29,6 +31,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('@/lib/tabs/app-tabs', () => ({ openAppPreview: vi.fn() }))
 vi.mock('@/components/apps/AppDeploymentControl', () => ({ AppDeploymentControl: () => null }))
 
+vi.mock('@/lib/backend/provider', () => ({ getBackend: () => ({ apps: mocks }) }))
 vi.mock('@/lib/i18n', () => ({
   default: {
     t: (_k: string, fallback: string, vars?: Record<string, string>) =>
@@ -36,7 +39,7 @@ vi.mock('@/lib/i18n', () => ({
   },
 }))
 vi.mock('@/stores/session-selection-store', () => ({
-  useSessionSelectionStore: { getState: () => ({ activeSessionId: mocks.activeSessionId }) },
+  useSessionSelectionStore: Object.assign(() => mocks.activeSessionId, { getState: () => ({ activeSessionId: mocks.activeSessionId }) }),
 }))
 const apps = createStore(() => ({
   items: [] as AppRow[],
@@ -44,8 +47,8 @@ const apps = createStore(() => ({
   recordAppSession: mocks.recordAppSession,
   refreshApp: mocks.refreshApp,
 }))
-const outbox = createStore(() => ({ byId: {} as Record<string, Partial<OutboxEntry>> }))
-const messages = createStore(() => ({ messages: {} as Record<string, Partial<Message>[]> }))
+const outbox = createStore(() => ({ enqueue: vi.fn(), byId: {} as Record<string, Partial<OutboxEntry>> }))
+const messages = createStore(() => ({ appendMessage: vi.fn(), messages: {} as Record<string, Partial<Message>[]> }))
 
 vi.mock('@/stores/apps-store', () => ({ useAppsStore: apps }))
 vi.mock('@/stores/outbox-store', () => ({ useOutboxStore: outbox }))
@@ -55,16 +58,26 @@ vi.mock('@/stores/ui', () => ({
   useUIStore: { getState: () => ({ switchToSession: mocks.switchToSession }) },
 }))
 vi.mock('@/lib/apps/app-session', () => ({
+  ensureAppWorkBinding: mocks.binding, openAppSession: mocks.open,
   ensureAppSession: (...a: unknown[]) => mocks.ensureAppSession(...a),
   createAppSessionShell: (...a: unknown[]) => mocks.createAppSessionShell(...a),
 }))
+vi.mock('@/stores/auth-store', () => ({ useAuthStore: { getState: () => ({ session: { user: { id: 'user' } } }) } }))
+vi.mock('@/stores/current-team', () => ({ useCurrentTeamStore: { getState: () => ({ team: { id: 't' } }) } }))
+vi.mock('@/stores/session-list-store', () => ({ useSessionListStore: { getState: () => ({ rows: [] }) } }))
+vi.mock('@/stores/engaged-agent-store', () => ({ useEngagedAgentStore: { getState: () => ({ get: () => null }) } }))
+vi.mock('@/stores/session-store', () => ({ useSessionStore: { getState: () => ({}) } }))
+vi.mock('@/lib/actor/current-actor', () => ({ resolveCurrentMemberActorId: async () => 'actor' }))
+vi.mock('@/lib/actor/resolve-session-mention-ids', () => ({ resolveSessionMentionActorIds: mocks.mentions }))
+vi.mock('@/lib/messages/send-path-resolve', () => ({ resolveAgentRuntimeIdsForSend: () => [] }))
+vi.mock('@/lib/session/session-list-preview', () => ({ bumpSessionListLastMessage: vi.fn() }))
 vi.mock('@/lib/session/session-send-agent', () => ({
   sendAgentPromptInActiveSession: (...a: unknown[]) => mocks.send(...a),
 }))
 
 import { deployPromptForApp, requestAgentDeploy } from '../app-deploy-prompt'
 
-const app = { id: 'app-1', teamId: 't', name: ' Alpha ', updatedAt: '2026-12-15T00:00:00Z' } as AppRow
+const app = { id: 'app-1', environmentMode: 'legacy', teamId: 't', name: ' Alpha ', updatedAt: '2026-12-15T00:00:00Z' } as AppRow
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -116,7 +129,7 @@ describe('requestAgentDeploy', () => {
     await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
 
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(
-      expect.stringContaining('若工作区干净且分支仅落后，建议运行 git pull --ff-only'),
+      expect.stringContaining('若工作区干净且分支仅落后，建议运行 git pull --ff-only'), expect.any(Function),
     ))
   })
 
@@ -370,13 +383,47 @@ describe('requestAgentDeploy', () => {
     })
   })
 
+  it.each(['pilot', 'multi', 'removed', 'other team', 'other session', 'legacy'])(
+    'checks the latest legacy destination after delayed mention resolution (%s)', async change => {
+      const sender = await vi.importActual<typeof import('@/lib/session/session-send-agent')>('@/lib/session/session-send-agent')
+      mocks.send.mockImplementationOnce(sender.sendAgentPromptInActiveSession)
+      mocks.activeSessionId = 's-open'
+      apps.setState({ appIdBySessionId: { 's-open': app.id } })
+      let resume!: () => void
+      mocks.mentions.mockReturnValueOnce(new Promise<string[]>(resolve => { resume = () => resolve([]) }))
+      const pending = requestAgentDeploy(app)
+      await waitFor(() => expect(mocks.mentions).toHaveBeenCalledOnce())
+      if (change === 'pilot' || change === 'multi') apps.setState({ items: [{ ...app, environmentMode: change }] })
+      if (change === 'removed') apps.setState({ items: [] })
+      if (change === 'other team') apps.setState({ items: [{ ...app, teamId: 'other' }] })
+      if (change === 'other session') mocks.activeSessionId = 's-other'
+      resume()
+      const result = await pending
+      apps.setState({ items: [app] })
+      const count = change === 'legacy' ? 1 : 0
+      expect(messages.getState().appendMessage).toHaveBeenCalledTimes(count)
+      expect(outbox.getState().enqueue).toHaveBeenCalledTimes(count)
+      expect(result).toBe(count ? 's-open' : null)
+    },
+  )
+
+  it('does not send an unscoped legacy prompt after pilot activation', async () => {
+    mocks.activeSessionId = 's-open'
+    mocks.ensureAppSession.mockImplementationOnce(async () => {
+      apps.setState({ items: [{ ...app, environmentMode: 'pilot' }] })
+      return 's-open'
+    })
+    await expect(requestAgentDeploy(app)).resolves.toBeNull()
+    expect(mocks.send).not.toHaveBeenCalled()
+  })
+
   it('sends into the open session when it belongs to this app', async () => {
     mocks.activeSessionId = 's-open'
     apps.setState({ appIdBySessionId: { 's-open': 'app-1' } })
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
     expect(mocks.ensureAppSession).toHaveBeenCalledWith(app, 's-open')
     expect(mocks.switchToSession).not.toHaveBeenCalled()
-    expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'))
+    expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'), expect.any(Function))
   })
 
   it("switches to the app's latest session when another one is open", async () => {
@@ -410,5 +457,82 @@ describe('requestAgentDeploy', () => {
     await expect(requestAgentDeploy(app)).resolves.toBeNull()
     expect(mocks.send).not.toHaveBeenCalled()
     expect(mocks.createAppSessionShell).not.toHaveBeenCalled()
+  })
+})
+
+describe('scoped handoff', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  const appEnvironmentId = '22222222-2222-4222-8222-222222222222'
+  const row = { ...app, id, appEnvironmentId, environmentMode: 'multi', canManageDeployment: true, provisionStatus: 'ready',
+    gitRemoteUrl: 'https://token@private.invalid', publicUrl: 'https://test.invalid?signature=secret' } as AppRow
+  const pin = { appId: id, appEnvironmentId, repositoryId: 'github:9', branch: 'test', bindingRevision: '9007199254740993',
+    commitSha: 'a'.repeat(40), treeSha: 'b'.repeat(40) }
+  const target = { ...pin, sessionId: 's1', name: 'Test', formal: false, url: 'https://test.invalid/', current: () => true, owner: () => true, refresh: vi.fn() }
+  beforeEach(() => {
+    mocks.activeSessionId = 's1'
+    mocks.getGitHead.mockResolvedValue({ sourcePin: pin, sha: pin.commitSha, branch: pin.branch })
+    mocks.getApp.mockResolvedValue(row)
+    mocks.listAppEnvironments.mockResolvedValue({ items: [{ ...pin, name: 'Test', lifecycle: 'active' }], defaultEnvironmentId: null })
+    mocks.binding.mockResolvedValue(target)
+  })
+  it.each(['changed session', 'permission', 'revision', 'workspace', 'missing target'])('refuses %s', async reason => {
+    if (reason === 'changed session') mocks.activeSessionId = 's2'
+    if (reason === 'permission') mocks.getApp.mockResolvedValue({ ...row, canManageDeployment: false })
+    if (reason === 'revision') mocks.getGitHead.mockResolvedValue({ sourcePin: { ...pin, bindingRevision: '4' } })
+    if (reason === 'workspace') mocks.open.mockRejectedValueOnce(new Error('secret'))
+    await requestAgentDeploy(row, reason === 'missing target' ? undefined : target)
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.toastError.mock.calls.flat().join(' ')).not.toContain('secret')
+  })
+  it('does not send after the target changes during session setup', async () => {
+    let active = true
+    mocks.open.mockImplementationOnce(async () => { active = false })
+    expect(await requestAgentDeploy(row, { ...target, current: () => active })).toBeNull()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it('requires a new confirmation when HEAD advances while opening the workspace', async () => {
+    const next = { ...pin, commitSha: 'f'.repeat(40) }
+    mocks.open.mockImplementationOnce(async () => {
+      mocks.getGitHead.mockResolvedValue({ sourcePin: next, branch: next.branch, sha: next.commitSha })
+    })
+    expect(await requestAgentDeploy(row, target)).toBeNull()
+    expect(mocks.send).not.toHaveBeenCalled()
+    expect(mocks.toastError).toHaveBeenCalled()
+  })
+
+  it('requires scoped cancellation and acknowledgement to link to this exact request', async () => {
+    const { hasConfirmedAppDeployCancellation } = await import('../app-deploy-cancellation')
+    const deploy = { messageId: 'm', senderActorId: 'user', metadataJson: '{"mention_actor_ids":["agent"]}' }
+    const cancel = { messageId: 'c', senderActorId: 'user', content: '取消部署', kind: MessageKind.TEXT, replyToMessageId: 'm' }
+    const ack = { senderActorId: 'agent', content: '已取消', kind: MessageKind.AGENT_REPLY, replyToMessageId: 'c' }
+    const confirmed = (request: string, command: string) => hasConfirmedAppDeployCancellation(
+      [deploy, { ...cancel, replyToMessageId: request }, { ...ack, replyToMessageId: command }] as Message[], 'm', row)
+    expect(confirmed('m', 'c')).toBe(true)
+    expect(confirmed('old', 'c')).toBe(false)
+    expect(confirmed('m', '')).toBe(false)
+  })
+
+  it('pins once, ignores late replies and other deployments, and clears only a correlated reply', async () => {
+    const { deployRequestKey } = await import('../app-deploy-request-state')
+    const key = deployRequestKey(id, appEnvironmentId, 's1')
+    expect(key).not.toBe(deployRequestKey(id, appEnvironmentId, 's2'))
+    await Promise.all([requestAgentDeploy(row, target), requestAgentDeploy(row, target)])
+    expect(mocks.open).toHaveBeenCalledWith(row, 's1', true)
+    expect(mocks.send).toHaveBeenCalledTimes(1)
+    const prompt = mocks.send.mock.calls[0][0]
+    for (const command of ['show', 'deploy']) expect(prompt).toContain(`amuxd app ${command} --id ${id} --environment-id ${appEnvironmentId}`)
+    expect(prompt).toContain(`--expected-commit-sha ${pin.commitSha} --expected-binding-revision ${pin.bindingRevision}`)
+    expect(prompt).toContain('github:9')
+    expect(prompt).not.toMatch(/token|secret|signature/)
+    const reply = (replyToMessageId: string) => messages.setState({ messages: { s1: [{ kind: MessageKind.AGENT_REPLY, replyToMessageId }] } })
+    reply('old')
+    apps.setState({ items: [{ ...row, appEnvironmentId: 'prod', fcStatus: 'live' }] })
+    expect(useAppDeployRequestStore.getState().pendingByAppId[key]).toBe(true)
+    reply('msg-1')
+    await waitFor(() => expect(useAppDeployRequestStore.getState().pendingByAppId[key]).toBeUndefined())
+    expect(mocks.refreshApp).not.toHaveBeenCalled()
+    expect(target.refresh).toHaveBeenCalledOnce()
   })
 })

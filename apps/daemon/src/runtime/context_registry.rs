@@ -91,6 +91,24 @@ pub struct RuntimeContextRegistry {
 }
 
 impl RuntimeContextRegistry {
+    /// A process identifies a host, not a particular tab. Never guess which
+    /// session is issuing a command when several are attached.
+    #[cfg(unix)]
+    pub fn unique_host_session(&self, host: &HostCaller) -> Option<String> {
+        let mut active = self
+            .entries
+            .iter()
+            .filter(|(key, b)| {
+                key.backend_kind == host.backend_kind
+                    && key.host_generation_id == host.host_generation_id
+                    && b.lifecycle_state == LifecycleState::Active
+                    && b.parent_backend_session_id.is_none()
+            })
+            .map(|(_, b)| &b.teamclu_session_id);
+        let id = active.next()?;
+        (!id.is_empty() && active.all(|other| other == id)).then(|| id.clone())
+    }
+
     pub fn register_parent(
         &mut self,
         backend_kind: impl Into<String>,
@@ -569,4 +587,24 @@ mod tests {
             SESSION_A
         );
     }
+}
+
+#[test]
+#[cfg(unix)]
+fn b2_environment_requires_a_unique_live_session() {
+    let host = HostCaller {
+        backend_kind: "test".into(),
+        host_generation_id: "h".into(),
+        host_pid: 1,
+    };
+    let mut registry = RuntimeContextRegistry::default();
+    assert_eq!(registry.unique_host_session(&host), None);
+    registry.register_parent("test", "h", "a", "one", "r");
+    registry.register_child("test", "h", "child", "a");
+    registry.register_parent("test", "other", "a", "elsewhere", "r");
+    assert_eq!(registry.unique_host_session(&host).as_deref(), Some("one"));
+    registry.register_parent("test", "h", "b", "two", "r");
+    assert_eq!(registry.unique_host_session(&host), None);
+    registry.unregister_backend_session("test", "h", "b");
+    assert_eq!(registry.unique_host_session(&host).as_deref(), Some("one"));
 }

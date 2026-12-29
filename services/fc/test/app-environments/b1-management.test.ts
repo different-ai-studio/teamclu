@@ -139,13 +139,16 @@ test("first Git read failures release pending work before any write claim", asyn
       getCurrentUser: async () => ({data:{user:{id:"user"}}}),
       serviceRoleClient: async () => ({rpc: async (_,p) => {
         operations.push(p.p_operation);
-        if (p.p_operation === "cancel") assert.equal(p.p_input.state,"pending");
+        if (p.p_operation === "cancel") {
+          assert.equal(p.p_input.state,"pending");
+          assert.equal(p.p_input.retryable,true);
+        }
         return {data:{appEnvironmentId,state:"pending",idempotencyKey:create.idempotencyKey,
           remote:{remoteUrl:"https://github.com/example/demo"}}};
       }}),
       forge:{environmentBranches:async app => environmentBranches(app,undefined,{},async () => new Response(null,{status}))},
     });
-    await assert.rejects(repo.manageAppEnvironment({appId,operation:"reserve",input:create}), {statusCode:503});
+    await assert.rejects(repo.manageAppEnvironment({appId,operation:"reserve",input:create}), {statusCode:status === 503 ? 503 : 403});
     assert.deepEqual(operations,["reserve","cancel"]);
   }
 });

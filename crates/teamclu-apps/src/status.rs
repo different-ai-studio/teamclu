@@ -24,7 +24,9 @@ impl AppOps<'_> {
         let f = |k: &str| row.get(k).cloned().unwrap_or(Value::Null);
         out["slug"] = f("slug");
         out["created_by_actor_id"] = f("createdByActorId");
-        out["git_remote_url"] = f("gitRemoteUrl");
+        out["git_remote_url"] = row_str(row, "gitRemoteUrl")
+            .map(|url| Value::String(crate::redact_url_credentials(url)))
+            .unwrap_or(Value::Null);
         out["git_managed"] = json!(is_gitea_managed(row));
         out["custom_domain"] = f("customDomain");
         out["custom_domain_verified"] = json!(row_str(row, "customDomainVerifiedAt").is_some());
@@ -50,7 +52,9 @@ impl AppOps<'_> {
             });
         }
 
-        let head = if is_gitea_managed(row) && !app_id.is_empty() {
+        let head = if row["sourcePin"].is_object() {
+            Some(json!({"branch":row["sourcePin"]["branch"],"sha":row["sourcePin"]["commitSha"]}))
+        } else if row["appEnvironmentId"].is_null() && is_gitea_managed(row) && !app_id.is_empty() {
             self.cloud
                 .send(
                     Method::Get,

@@ -110,7 +110,7 @@ it("a1_entry keeps legacy list, detail and session requests app-scoped despite c
   const get = vi.fn().mockResolvedValueOnce({ items: [row] }).mockResolvedValueOnce(row)
     .mockResolvedValueOnce({ items: [{ id: "session-1", appId: id }] });
   const api = createAppsModule({ get } as unknown as CloudApiClient);
-  expect(await api.listApps("team")).toEqual([row]);
+  expect(await api.listApps("team")).toEqual([{ id, environmentMode: "unknown" }]);
   expect(await api.getApp(id)).toEqual(row);
   expect(await api.listAppSessions(id)).toEqual([{ id: "session-1", appId: id }]);
   expect(get.mock.calls).toEqual([["/v1/apps?teamId=team&limit=100"], [`/v1/apps/${id}`], [`/v1/apps/${id}/sessions`]]);
@@ -140,4 +140,89 @@ it("reads pilot overrides and sends only the selected level and exact revision t
   expect(put).toHaveBeenCalledWith("/v1/apps/app%201/environments/env%2F1/permissions/member%201",
     { level: "none", expectedRevision: revision });
   await expect(apps.listAppEnvironmentPermissions("app 2")).rejects.toMatchObject({ status: 404 });
+});
+
+describe("explicit app environment targets", () => {
+  const appId = "10000000-0000-4000-8000-000000000001";
+  const appEnvironmentId = "30000000-0000-4000-8000-000000000003";
+  const item = { appEnvironmentId, code: "test", name: "Test", branch: null,
+    bindingRevision: "9007199254740993", lifecycle: "active" };
+  const page = { items: [item], defaultEnvironmentId: null, defaultWorkEnvironmentId: null };
+
+  it("preserves hidden defaults, app ownership and decimal revisions", async () => {
+    const get = vi.fn().mockResolvedValueOnce({ appId, ...page })
+      .mockResolvedValueOnce({ appId: appEnvironmentId, ...page })
+      .mockResolvedValueOnce({ appId, ...page, items: [{ ...item, bindingRevision: 1 }] })
+      .mockResolvedValueOnce({ appId, ...page, defaultWorkEnvironmentId: appId })
+      .mockResolvedValueOnce(page);
+    const api = createAppsModule({ get } as unknown as CloudApiClient);
+    expect(await api.listAppEnvironments(appId)).toEqual(page);
+    expect(get).toHaveBeenCalledWith(`/v1/apps/${appId}/environments`);
+    for (let i = 0; i < 4; i++) await expect(api.listAppEnvironments(appId)).rejects.toThrow();
+  });
+
+  it("rejects mismatched and old details and never retries a 404 without a target", async () => {
+    const row = { id: appId, appEnvironmentId, environmentMode: "multi" };
+    const get = vi.fn().mockResolvedValueOnce(row).mockResolvedValueOnce({ id: appId })
+      .mockResolvedValueOnce({ ...row, id: appEnvironmentId }).mockResolvedValueOnce({ ...row, appEnvironmentId: appId })
+      .mockRejectedValueOnce(new CloudApiError(404, "not_found", "missing", null));
+    const api = createAppsModule({ get } as unknown as CloudApiClient);
+    const read = () => api.getApp(appId, { appEnvironmentId, includeOriginSecurity: false });
+    expect(await read()).toEqual(row);
+    for (let i = 0; i < 3; i++) await expect(read()).rejects.toThrow();
+    await expect(read()).resolves.toBeNull();
+    expect(get.mock.calls).toEqual(Array(5).fill([`/v1/apps/${appId}?includeOriginSecurity=false&appEnvironmentId=${appEnvironmentId}`]));
+  });
+
+  it.each([403, 404, 409])("never falls back from an unavailable environment list (%i)", async status => {
+    const error = new CloudApiError(status, "unavailable", "failed", null);
+    const get = vi.fn().mockRejectedValue(error);
+    const api = createAppsModule({ get } as unknown as CloudApiClient);
+    await expect(api.listAppEnvironments(appId)).rejects.toBe(error);
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats missing or future capabilities as unknown and rejects competing selectors", async () => {
+    const { environmentMode, appEnvironmentQuery } = await import("@/lib/apps/environment-target");
+    for (const value of [undefined, "future", null]) expect(environmentMode(value)).toBe("unknown");
+    for (const value of ["legacy", "multi", "pilot"]) expect(environmentMode(value)).toBe(value);
+    for (const key of ["appEnvironmentId", "environmentId", "gatewayEnvironmentId"]) {
+      expect(() => appEnvironmentQuery({ appId, appEnvironmentId }, new URLSearchParams({ [key]: appId }))).toThrow();
+    }
+  });
+});
+
+it("retains multi app capabilities without exposing a runtime before selection", async () => {
+  const row = { id: "a", environmentMode: "multi", environmentCapabilities: { canManageEnvironments: true } };
+  const get = vi.fn().mockResolvedValue({ items: [{ ...row, fcEndpoint: "hidden" }] });
+  const [item] = await createAppsModule({ get } as unknown as CloudApiClient).listApps("team");
+  expect(item).toMatchObject(row);
+  if (item.environmentMode === "multi") {
+    // @ts-expect-error a summary has no verified runtime endpoint
+    expect(item.fcEndpoint).toBeUndefined();
+  }
+});
+
+it("reads the exact environment Git head once and never falls back to legacy", async () => {
+  const appId = "11111111-1111-4111-8111-111111111111";
+  const appEnvironmentId = "22222222-2222-4222-8222-222222222222";
+  const get = vi.fn().mockRejectedValue(new CloudApiError(404, "not_found", "unavailable", null));
+  const apps = createAppsModule({ get } as unknown as CloudApiClient);
+  expect(await apps.getGitHead(appId, { appEnvironmentId })).toBeNull();
+  expect(get).toHaveBeenCalledWith(`/v1/apps/${appId}/git-head?appEnvironmentId=${appEnvironmentId}`);
+  await expect(apps.getGitHead(appId, { appEnvironmentId: "" })).rejects.toThrow();
+  expect(get).toHaveBeenCalledTimes(1);
+});
+
+it("requires a matching target on the deployment page and every attempt, including the serving row",async()=>{
+  const target={appId:"10000000-0000-4000-8000-000000000001",appEnvironmentId:"20000000-0000-4000-8000-000000000002"};
+  const cursor="30000000-0000-4000-8000-000000000003";
+  const page={...target,items:[],servingAttempt:null,name:"Test",branch:null,bindingRevision:"1",nextCursor:null};
+  const get=vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce({...page,appId:cursor})
+    .mockResolvedValueOnce({...page,items:[{appEnvironmentId:cursor}]})
+    .mockResolvedValueOnce({...page,servingAttempt:{appEnvironmentId:cursor}});
+  const api=createAppsModule({get} as unknown as CloudApiClient);
+  expect(await api.listEnvironmentDeployments(target,cursor)).toEqual(page);
+  expect(get).toHaveBeenCalledWith(`/v1/apps/${target.appId}/environments/${target.appEnvironmentId}/deployments?cursor=${cursor}`);
+  for(let i=0;i<3;i++) await expect(api.listEnvironmentDeployments(target)).rejects.toThrow();
 });

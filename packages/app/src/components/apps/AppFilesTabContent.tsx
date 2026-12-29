@@ -1,3 +1,4 @@
+import { canManagePanel } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { getBackend } from '@/lib/backend'
@@ -16,7 +17,7 @@ import type { AppRow } from '@/lib/backend/types'
 export function AppFilesTabContent({ appId }: { appId: string }) {
   const { t } = useTranslation()
   return (
-    <AppTabShell
+    <AppTabShell environmentAware
       appId={appId}
       title={t('apps.files.tabTitle', '应用附件')}
       description={t(
@@ -39,8 +40,8 @@ function FilesBody({ app }: { app: AppRow }) {
     let cancelled = false
     void (async () => {
       try {
-        const grants = await getBackend().apps.listAppAccess(app.id)
-        if (!cancelled) setCanManage(grants !== null)
+        const admin = await canManagePanel(getBackend().apps, app)
+        if (!cancelled) setCanManage(admin)
       } catch {
         if (!cancelled) setCanManage(false)
       }
@@ -48,7 +49,7 @@ function FilesBody({ app }: { app: AppRow }) {
     return () => {
       cancelled = true
     }
-  }, [app.id])
+  }, [app])
 
   return <AppFilesSection app={app} canManage={canManage} />
 }

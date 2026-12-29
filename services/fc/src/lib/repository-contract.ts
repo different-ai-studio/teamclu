@@ -1362,7 +1362,13 @@ export interface AppEnvironmentRepository {
   withAppEnvironment(appEnvironmentId: string): this;
 }
 
+export type AppEnvironmentMode = "legacy" | "pilot" | "multi";
+
 export type AppEnvironmentSummary = {
+  checkout?: { provisionStatus: string; gitRemoteUrl: string | null; gitAuthKind: string | null };
+  environmentMode?: AppEnvironmentMode;
+  environmentCapabilities?: { canManageEnvironments: boolean };
+  appEnvironmentId?: string;
   defaultEnvironmentId?: string | null;
   defaultWorkEnvironmentId?: string | null;
   multiEnvironmentEnabledAt?: string | null;
@@ -1415,7 +1421,66 @@ export type AppEnvironmentRecord = {
   lifecycle: string;
 };
 
+export type AppTarget = { appId: string; appEnvironmentId: string };
+export type SourcePin = AppTarget & {
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+  commitSha: string;
+  treeSha: string;
+};
+
+/** Internal evidence produced by server-side verification, never a request DTO. */
+export type ReleaseManifest = {
+  source: SourcePin;
+  buildInputDigest: string;
+  declarationDigest: string;
+  migrationDigest: string;
+  artifact:
+    | { kind: "zip"; locator: string; digest: string; versionId: string; crc64: string; size: number }
+    | { kind: "container"; locator: string; digest: string };
+  configKeys: string[];
+};
+
+export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId: string };
+export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
+
+export type EnvironmentDeploymentAttempt = {
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
 export interface EnvironmentManagementRepository {
+  listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;
+  environmentVariableCopy(appId: string, sourceId: string, write?: {
+    destinationId: string; key: string; version: string;
+  }): Promise<{items: {key: string; version: string}[]} | {copied: true}>;
+  listEnvironmentRecycleBin(appId: string): Promise<{
+    items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+    atCapacity: boolean;
+  }>;
+  appWorkBinding(appId: string, sessionId: string, target?: WorkTarget): Promise<WorkBinding | null>;
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<import("./teamclu-apps/forge-repos.js").EnvironmentBranchPage>;
+  resolveBuildSource(target: AppTarget): Promise<SourcePin>;
   manageAppEnvironment(request: EnvironmentManagementInput): Promise<AppEnvironmentRecord | {
     items: AppEnvironmentRecord[];
     defaultEnvironmentId: string | null;

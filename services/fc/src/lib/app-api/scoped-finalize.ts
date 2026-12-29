@@ -7,7 +7,9 @@ import { buildScopedDeployment, type ScopedDeployment } from './deploy-receipt.j
 
 type DeploymentTarget = ScopedDeployment & {
   generation: string;
+  // The attempt reserves a staging key. Only the sealed manifest supplies FC code.
   artifactKey: string | null;
+  sealedArchive?: { locator: string; digest: string };
   image: string | null;
   gitCommitSha: string | null;
 };
@@ -49,7 +51,7 @@ export async function prepareScopedDeployment(
       )
         unavailable();
       const { target, callers, providers } = material;
-      const { appId, appEnvironmentId, attemptId, revision, generation, artifactKey, image, gitCommitSha } =
+      const { appId, appEnvironmentId, attemptId, revision, generation, artifactKey, sealedArchive, image, gitCommitSha } =
         target;
       if (
         appId !== input.appId ||
@@ -73,10 +75,14 @@ export async function prepareScopedDeployment(
           : 'apps/' + appId + '/deploys/';
       if (
         isContainerKind(input.declaration.build.kind)
-          ? !image || artifactKey !== null || input.ossObjectName !== ''
+          ? !image || artifactKey !== null || sealedArchive !== undefined || input.ossObjectName !== ''
           : image !== null ||
             artifactKey !== prefix + attemptId + '/code.zip' ||
-            input.ossObjectName !== artifactKey
+            !sealedArchive ||
+            !/^sha256:[a-f0-9]{64}$/.test(revision) ||
+            sealedArchive.digest !== revision ||
+            sealedArchive.digest !== input.archiveEvidence?.digest ||
+            sealedArchive.locator !== input.archiveEvidence.locator
       )
         unavailable();
       return { material, variables: buildScopedDeployment(target, callers, providers, env) };

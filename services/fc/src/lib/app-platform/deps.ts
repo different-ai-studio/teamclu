@@ -400,3 +400,4 @@ export type AppPlatformDeps = ReturnType<typeof makeAppPlatformDeps>;
 
 // The offline inventory reads repository metadata without lifecycle hooks or writes.
 export { readRepository as readInventoryRepository } from "../forge/inventory.js";
+export { isEnvironmentRepositoryId } from "../forge/environment-branches.js";

@@ -1,3 +1,4 @@
+import { usePanelTarget } from '../use-panel-target'
 import { useEffect, useRef, useState } from 'react'
 import { getBackend } from '@/lib/backend'
 import type { AppFcEntry, AppFcQuery } from '@/lib/backend/types'
@@ -14,8 +15,9 @@ export interface FcData {
 const LOADING: FcData = { items: [], cursor: null, status: 'loading', partial: false }
 
 export function useFcData(appId: string, query: AppFcQuery, pages = 1, revision = 0) {
+  const target = usePanelTarget(appId)
   const serialized = JSON.stringify(query)
-  const key = JSON.stringify([appId, serialized, pages, revision])
+  const key = JSON.stringify([target, serialized, pages, revision])
   const [result, setResult] = useState<{ key: string; data: FcData }>()
   const loadMore = useRef<() => void>(() => {})
   const data = result?.key === key ? result.data : LOADING
@@ -31,7 +33,7 @@ export function useFcData(appId: string, query: AppFcQuery, pages = 1, revision 
       const next: FcData = { ...data, items: [...data.items], status: 'ready' }
       try {
         for (let index = 0; index < count; index++) {
-          const page = await getBackend().apps.readAppFcObservability(appId, {
+          const page = await getBackend().apps.readAppFcObservability(target, {
             ...params, limit: 100, ...(next.cursor ? { cursor: next.cursor } : {}),
           })
           if (!current) return
@@ -57,7 +59,7 @@ export function useFcData(appId: string, query: AppFcQuery, pages = 1, revision 
     loadMore.current = () => { if (data.cursor) void read(pages) }
     void read(pages)
     return () => { current = false }
-  }, [appId, key, pages, serialized])
+  }, [target, key, pages, serialized])
 
   return { data, onMore: () => loadMore.current() }
 }
