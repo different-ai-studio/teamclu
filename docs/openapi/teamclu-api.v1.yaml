@@ -15152,6 +15152,43 @@ components:
         environmentCapabilities: { $ref: "#/components/schemas/AppEnvironmentCapabilities" }
         environmentMode: { type: string, enum: [multi] }
         multiEnvironmentEnabledAt: { type: string, format: date-time }
+    SourcePin:
+      type: object
+      additionalProperties: false
+      required: [appId, appEnvironmentId, repositoryId, branch, bindingRevision, commitSha, treeSha]
+      properties:
+        appId: { type: string, format: uuid }
+        appEnvironmentId: { type: string, format: uuid }
+        repositoryId: { type: string, pattern: '^(github|gitea:[A-Za-z0-9.:-]+):[1-9][0-9]*$' }
+        branch: { type: string, minLength: 1 }
+        bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+        commitSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+        treeSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+    ReleaseDigest:
+      type: string
+      pattern: '^sha256:[0-9a-f]{64}$'
+    ReleaseManifest:
+      description: Server-only evidence. The pinned Git tree fixes declarations, runtime requirements and migration files. Locators contain no credentials.
+      type: object
+      additionalProperties: false
+      required: [source, buildInputDigest, declarationDigest, migrationDigest, artifact, configKeys]
+      properties:
+        source: { $ref: "#/components/schemas/SourcePin" }
+        buildInputDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        artifact:
+          type: object
+          additionalProperties: false
+          required: [kind, locator, digest]
+          properties:
+            kind: { type: string, enum: [zip, container] }
+            locator: { type: string, description: Immutable OSS object key or registry repository pinned by digest }
+            digest: { $ref: "#/components/schemas/ReleaseDigest" }
+        configKeys:
+          type: array
+          uniqueItems: true
+          items: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }
     AppEnvironmentRecord:
       type: object
       required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]

@@ -1429,6 +1429,16 @@ export type SourcePin = AppTarget & {
   treeSha: string;
 };
 
+/** Internal evidence produced by server-side verification, never a request DTO. */
+export type ReleaseManifest = {
+  source: SourcePin;
+  buildInputDigest: string;
+  declarationDigest: string;
+  migrationDigest: string;
+  artifact: { kind: "zip" | "container"; locator: string; digest: string };
+  configKeys: string[];
+};
+
 export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId: string };
 export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
 
