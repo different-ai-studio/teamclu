@@ -5,15 +5,16 @@ begin;
 
 select plan(12);
 
--- 1. Static guard: neither handoff RPC references amux.ensure_org_system_roles.
+-- 1. Static guard: neither handoff RPC calls amux.ensure_org_system_roles
+--    in executable SQL (ignoring line comments).
 select ok(
-  position('ensure_org_system_roles' in prosrc) = 0,
+  position('ensure_org_system_roles' in regexp_replace(prosrc, '--[^\n]*', '', 'g')) = 0,
   'prepare_handoff_org does not call ensure_org_system_roles')
 from pg_proc
 where oid = 'amux.prepare_handoff_org(text,text,text,text,text,text)'::regprocedure;
 
 select ok(
-  position('ensure_org_system_roles' in prosrc) = 0,
+  position('ensure_org_system_roles' in regexp_replace(prosrc, '--[^\n]*', '', 'g')) = 0,
   'attach_handoff_identity does not call ensure_org_system_roles')
 from pg_proc
 where oid = 'amux.attach_handoff_identity(text,text,text,uuid,uuid,text,boolean,text,text,text)'::regprocedure;
@@ -75,8 +76,8 @@ from amux.prepare_handoff_org(
 ) r \gset
 reset role;
 
-select ok(:'prep_org_id' <> '', 'prepare_handoff_org succeeds across owners and JIT-provisions org');
-select is(:'prep_existing_uid', '', 'prepare_handoff_org returns null existing_user_id for new user');
+select ok(:'prep_org_id'::text <> '', 'prepare_handoff_org succeeds across owners and JIT-provisions org');
+select is(:'prep_existing_uid'::text, ''::text, 'prepare_handoff_org returns null existing_user_id for new user');
 select is(:'prep_provisioned'::boolean, true, 'prepare_handoff_org reports provisioned_org = true');
 select is(
   (select count(*)::int
@@ -122,13 +123,13 @@ select is(
   4,
   'attach_handoff_identity re-seeds missing system roles directly');
 select is(
-  (select r.code
+  (select r.code::text
      from amux.org_roles_users oru
      join public.roles r on r.id = oru.role_id
     where oru.user_id = '78aa0000-0000-4000-8000-000000000001'
       and oru.org_id = :'prep_org_id'::uuid
     limit 1),
-  'owner',
+  'owner'::text,
   'attach_handoff_identity assigns owner collaboration role');
 
 -- 5. Privileges remain locked to service_role only.
