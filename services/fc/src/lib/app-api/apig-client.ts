@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
-import { check, id, sdkCall, transport, type ApigCall } from './apig-client-transport.js';
+import { resolveApigTransport, type ApigCall } from '../app-platform/index.js';
+import { check, id, transport } from './apig-client-transport.js';
 import type { ApigRoute } from './apig-routes.js';
 import { isInternalApiRoute, stageOneUuid } from './stage-one.js';
 
@@ -46,7 +47,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
   const hp = 'http-apis/' + id(httpApiId);
   const routes = hp + '/routes';
   const scope = { gatewayId: id(gatewayId), environmentId: id(environmentId) };
-  const invoke = call ?? sdkCall(region, accountId);
+  const invoke = call ?? resolveApigTransport(region, accountId);
 
   function session(input: ApigWithdrawal) {
     check(input.gatewayEnvironmentId === gatewayEnvironmentId && input.instanceId === gatewayId);

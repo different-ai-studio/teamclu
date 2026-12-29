@@ -1,35 +1,8 @@
-import { accountIdFromRoleArn } from '../app-platform/aliyun/fc.js';
-import OpenApi, { Config, OpenApiRequest, Params } from '@alicloud/openapi-client';
-import { RuntimeOptions } from '@alicloud/tea-util';
 import { setTimeout as wait } from 'node:timers/promises';
-import { appsOpenApiCredentials, resolveAppsOss } from '../app-platform/aliyun/oss.js';
+import type { ApigCall } from '../app-platform/index.js';
 
 type Row = Record<string, any>;
-type Request = {
-  action: string; method: 'GET' | 'POST' | 'DELETE' | 'PUT';
-  pathname: string; query: Record<string, string>; body?: Row;
-};
-export type ApigCall = (request: Request) => Promise<unknown>;
-
-export function sdkCall(regionId: string, accountId: string): ApigCall {
-  const { profile } = resolveAppsOss();
-  const configured = process.env.ALIYUN_ACCOUNT_ID?.trim() || accountIdFromRoleArn(process.env.ROLE_ARN);
-  if (!profile || profile.region !== regionId || configured !== accountId ||
-      (profile.rrsa && accountIdFromRoleArn(process.env.ALIBABA_CLOUD_ROLE_ARN) !== accountId)) {
-    throw new Error('apig_denied');
-  }
-  const client = new OpenApi.default(new Config({
-    regionId, endpoint: 'apig.cn-hangzhou.aliyuncs.com', ...appsOpenApiCredentials(profile),
-    connectTimeout: 2000, readTimeout: 5000,
-  }));
-  return async ({ action, method, pathname, query, body }) => {
-    const response = await client.callApi(new Params({
-      action, version: '2024-03-27', protocol: 'HTTPS', pathname, method, authType: 'AK',
-      bodyType: 'json', reqBodyType: 'json', style: 'ROA',
-    }), new OpenApiRequest({ query, body }), new RuntimeOptions({ autoretry: false }));
-    return response.body;
-  };
-}
+type ApigRequest = Parameters<ApigCall>[0];
 
 export function check(condition: unknown): asserts condition {
   if (!condition) throw new Error('apig_conflict');
@@ -52,7 +25,7 @@ function classification(e: any) {
 }
 
 export function transport(call: ApigCall, current: () => Promise<boolean>) {
-  async function request(req: Request): Promise<Row | undefined> {
+  async function request(req: ApigRequest): Promise<Row | undefined> {
     const write = req.method !== 'GET';
     for (let attempt = 0; ; attempt++) {
       if (write && await current() !== true) throw new Error('apig_stale');
@@ -94,7 +67,7 @@ export function transport(call: ApigCall, current: () => Promise<boolean>) {
     throw new Error('apig_incomplete');
   }
   const write = (action: string, path: string, body?: Row, query: Record<string,string> = {},
-    method: Request['method'] = 'POST') =>
+    method: ApigRequest['method'] = 'POST') =>
     request({ action, method, pathname: '/v1/' + path, query, body: structuredClone(body) });
   return { get, list, write };
 }
