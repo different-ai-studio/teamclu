@@ -81,7 +81,8 @@ export async function prepareScopedDeployment(
             !sealedArchive ||
             !/^sha256:[a-f0-9]{64}$/.test(revision) ||
             sealedArchive.digest !== revision ||
-            sealedArchive.locator !== `oss://${input.ossBucketName}/${input.ossObjectName}`
+            sealedArchive.digest !== input.archiveEvidence?.digest ||
+            sealedArchive.locator !== input.archiveEvidence.locator
       )
         unavailable();
       return { material, variables: buildScopedDeployment(target, callers, providers, env) };

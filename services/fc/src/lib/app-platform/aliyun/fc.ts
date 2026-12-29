@@ -1,3 +1,4 @@
+import { validArchiveSource, type ZipArtifact } from "../../app-environments/archive-evidence.js";
 import { checkedLogDestination } from "../../provisioning/app-logs.js";
 import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-function-identity.js";
 import { privateFcTriggerUrl, originJwks, ORIGIN_VERSION_HEADER, ORIGIN_VERSION_CLAIM_MAPPING, type OriginAuthConfig, type OriginTarget, type OriginSecuritySummary } from "../../apps-origin-auth.js";
@@ -123,7 +124,6 @@ export function readAppsFcVpcConfig(env: NodeJS.ProcessEnv = process.env): AppsF
 }
 
 export interface FcOpsConfig {
-  releaseBucket?: string;
   readArchiveChecksum?: (key: string, signal?: AbortSignal, bucket?: string) => Promise<string | undefined>;
   /** Server-only origin credentials. Required only for entrypoint operations. */
   originAuth?: OriginAuthConfig;
@@ -166,6 +166,7 @@ export interface EnsureFunctionArgs {
   expectedFunction?: { id: string | null; account: string; region: string; log?: string };
   ossObjectName: string;
   ossBucketName?: string;
+  archiveEvidence?: ZipArtifact;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
   declaration?: AppDeployDeclaration;
@@ -495,16 +496,28 @@ function deploymentVerifier(
 
 const RECONCILE_DELAYS_MS = [0, 500, 1_000, 2_000];
 
-// Only the direct response to a single UpdateFunction write can establish rejection.
+// Only the direct response to a single FC write can establish rejection.
 // FC SDK ClientError carries HTTP status on the exception and the service code in data.
-function rejectedUpdate(error: unknown): boolean {
-  if (!(error instanceof Error) || error.name !== "ClientError") return false;
+function checkWriteRejection(error: unknown, update: boolean, pinnedChecksum?: string): void {
+  if (!(error instanceof Error) || error.name !== "ClientError") return;
   const { statusCode, code, data } = error as { statusCode?: unknown; code?: unknown; data?: Record<string, unknown> };
   if (!data || (data.statusCode !== undefined && data.statusCode !== statusCode) ||
       (data.Code ?? data.code) !== code ||
-      (data.code !== undefined && data.code !== code)) return false;
-  return (statusCode === 400 && code === "InvalidArgument") ||
-    (statusCode === 403 && code === "AccessDenied");
+      (data.code !== undefined && data.code !== code)) return;
+  const invalid = statusCode === 400 && code === "InvalidArgument";
+  if (invalid && pinnedChecksum !== undefined) {
+    // Match the service payload, never the wrapped SDK exception text. The
+    // rejected checksum must be the one we sent, including all 64 bits.
+    const message = data.Message ?? data.message;
+    if (typeof message !== "string" || (data.message !== undefined && message !== data.message)) return;
+    const match = /^The code checksum '([0-9]{1,20})' calculated by server does not match client provided checksum '([0-9]{1,20})'$/.exec(message);
+    if (match && validArchiveChecksum(match[1]) && match[2] === pinnedChecksum &&
+        BigInt(match[1]) !== BigInt(pinnedChecksum)) throw new FunctionArchiveRejectedError();
+    return;
+  }
+  if (update && (invalid || (statusCode === 403 && code === "AccessDenied"))) {
+    throw new FunctionUpdateRejectedError();
+  }
 }
 
 function ambiguousWriteFailure(error: any): boolean {
@@ -772,9 +785,11 @@ export function functionReadiness(body: any): Exclude<FunctionReadiness, { statu
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function makeFcOps(client: any, cfg: FcOpsConfig) {
   async function codeLocation(args: EnsureFunctionArgs, signal?: AbortSignal) {
-    const bucket = args.ossBucketName ?? cfg.bucket;
-    if (args.ossBucketName !== undefined && (!args.verifyDeployment || !bucket || bucket === cfg.bucket ||
-        bucket !== cfg.releaseBucket || !args.ossObjectName.startsWith("app-releases/"))) {
+    const bucket = cfg.bucket;
+    const pinned = args.archiveEvidence?.crc64;
+    if ((args.ossBucketName !== undefined || args.archiveEvidence !== undefined || args.ossObjectName?.startsWith("app-releases/")) &&
+        (!args.verifyDeployment || !args.declaration || isContainerKind(args.declaration.build.kind) ||
+          args.ossBucketName !== bucket || !validArchiveSource(bucket, args.ossObjectName, args.archiveEvidence))) {
       throw new FunctionArchiveRejectedError();
     }
     let checksum: string | undefined;
@@ -784,9 +799,12 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       } catch {
         if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       }
-      if (!validArchiveChecksum(checksum)) {
+      if (!validArchiveChecksum(checksum) || (pinned !== undefined && checksum !== pinned)) {
         throw new FunctionArchiveRejectedError();
       }
+      // HEAD detects drift early. FC must enforce the original checksum if
+      // the object changes again between this read and the actual write.
+      checksum = pinned ?? checksum;
     }
     return (ossObjectName: string) => new $fc.InputCodeLocation({
       ossBucketName: bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
@@ -941,6 +959,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
             new $fc.CreateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
           ));
         } catch (error) {
+          if (args.archiveEvidence && !signal?.aborted) checkWriteRejection(error, false, body.code?.checksum);
           await reconcileTimedOutWrite(client, functionName, body, error, signal);
         }
         return args.verifyDeployment ? deploymentVerifier(client, functionName, body, response, signal) : undefined;
@@ -975,8 +994,8 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           functionName, new $fc.UpdateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
         ));
       } catch (error) {
-        if (args.expectedFunction?.id && !signal?.aborted && rejectedUpdate(error)) {
-          throw new FunctionUpdateRejectedError();
+        if (!signal?.aborted) {
+          checkWriteRejection(error, !!args.expectedFunction?.id, args.archiveEvidence && body.code?.checksum);
         }
         await reconcileTimedOutWrite(client, functionName, body, error, signal);
       }

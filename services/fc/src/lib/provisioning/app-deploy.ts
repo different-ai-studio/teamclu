@@ -1,3 +1,4 @@
+import { validArchiveSource, type ZipArtifact } from "../app-environments/archive-evidence.js";
 import { prepareScopedDeployment, ScopedWriteRejected, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
 import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
 import { parseEnvKey } from "../app-env.js";
@@ -449,6 +450,7 @@ export interface FinalizeDeps {
         expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
         ossBucketName?: string;
+        archiveEvidence?: ZipArtifact;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
@@ -502,6 +504,7 @@ export interface FinalizeInput {
   fcFunctionName: string;
   ossObjectName: string;
   ossBucketName?: string;
+  archiveEvidence?: ZipArtifact;
   /**
    * Injected by the repo when auth_mode=platform. Convenience for the app's own
    * code only — the login wall itself lives in the proxy. Never a service role.
@@ -636,14 +639,14 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   const scopedZip = input.deploymentEnvironmentId && input.declaration && !isContainerKind(input.declaration.build.kind);
   if (scopedZip) {
     const attempt = input.resources?.deploymentAttemptId;
-    const prefix = "app-releases/" + input.appId + "/" + attempt + "/";
     if (!input.requireConfirmedDeployment || !attempt || !input.ossBucketName ||
-        input.ossBucketName === input.resources?.artifactBucket || !input.ossObjectName.startsWith(prefix) ||
-        !/^[a-f0-9]{64}\/code\.zip$/.test(input.ossObjectName.slice(prefix.length))) {
+        input.ossBucketName !== input.resources?.artifactBucket ||
+        !validArchiveSource(input.ossBucketName, input.ossObjectName, input.archiveEvidence,
+          { appId: input.appId, attemptId: attempt })) {
       throw new ApiError(409, "artifact_conflict", "A sealed deployment archive is required");
     }
-  } else if (input.ossBucketName !== undefined) {
-    throw new ApiError(409, "artifact_conflict", "Unexpected release bucket");
+  } else if (input.ossBucketName !== undefined || input.archiveEvidence !== undefined) {
+    throw new ApiError(409, "artifact_conflict", "Unexpected release archive");
   }
   if (input.resources && input.declaration &&
       (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
@@ -815,7 +818,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
-      ...(scopedZip ? { ossBucketName: input.ossBucketName } : {}),
+      ...(scopedZip ? { ossBucketName: input.ossBucketName, archiveEvidence: input.archiveEvidence } : {}),
       env,
       declaration: input.declaration,
       image: input.image,
@@ -835,6 +838,8 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
+      if (scopedZip && (readyEvidence.artifactKind !== "fc-zip-checksum" ||
+          readyEvidence.artifactIdentity !== input.archiveEvidence?.crc64)) throw new Error("Archive checksum mismatch");
       if (scopedContainer && (readyEvidence.artifactKind !== "image-sha256" ||
           readyEvidence.artifactIdentity !== digest)) throw new Error("Container digest mismatch");
     } else {
