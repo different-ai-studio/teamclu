@@ -1365,6 +1365,7 @@ export interface AppEnvironmentRepository {
 export type AppEnvironmentMode = "legacy" | "pilot" | "multi";
 
 export type AppEnvironmentSummary = {
+  checkout?: { provisionStatus: string; gitRemoteUrl: string | null; gitAuthKind: string | null };
   environmentMode?: AppEnvironmentMode;
   environmentCapabilities?: { canManageEnvironments: boolean };
   appEnvironmentId?: string;

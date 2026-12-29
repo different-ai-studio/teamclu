@@ -12,10 +12,10 @@ const now = "2026-12-29T00:00:00Z";
 const item = { appEnvironmentId, code: "test", name: "Test", branch: null,
   bindingRevision: "9007199254740993", lifecycle: "active" };
 
-function fixture(enabled: boolean, level = "admin") {
+function fixture(enabled: boolean, level = "admin", remote = "https://git.example.com/team/project.git") {
   const db = appsSupabase({ calls: [], actorRow: { id: "actor-app-1" }, sharedState: {
     apps: [{ id: appId, team_id: "team-1", name: "Sample", slug: "sample", app_code: "a-k7m2q9vx4n8p",
-      type: "static", created_by_actor_id: "owner", created_at: now, updated_at: now,
+      type: "static", provision_status: "ready", git_remote_url: remote, git_auth_kind: "gitea_deploy_key", created_by_actor_id: "owner", created_at: now, updated_at: now,
       default_environment_id: enabled ? hidden : appEnvironmentId, default_work_environment_id: enabled ? hidden : appEnvironmentId,
       multi_environment_enabled_at: enabled ? now : null, fc_endpoint: "https://hidden.invalid" }],
     app_environments: [{ id: appEnvironmentId, app_id: appId }],
@@ -81,5 +81,18 @@ test("pilot summaries expose only app-level management to direct admins", async 
     const page = await (await fixture(true, level)("?teamId=team-1")).json() as { items: Record<string, unknown>[] };
     assert.deepEqual(page.items[0].environmentCapabilities, { canManageEnvironments: level === "admin" });
     assert.equal(page.items[0].canManageDeployment, undefined);
+  }
+});
+
+test("multi summaries expose app-scoped checkout information without credential material",async()=>{
+  for (const remote of ["https://git.example.com/team/project.git","ssh://git@git.example.com:2222/team/project.git"]) {
+    const page = await (await fixture(true,"write",remote)("?teamId=team-1")).json() as {items: any[]};
+    assert.deepEqual(page.items[0].checkout,{gitRemoteUrl:remote,gitAuthKind:"gitea_deploy_key",provisionStatus:"ready"});
+  }
+  const onlyEnvironment = await (await fixture(true, "none")("?teamId=team-1")).json() as {items: any[]};
+  assert.equal(onlyEnvironment.items[0]?.checkout, undefined);
+  for(const remote of ["https://user:token@git.example.com/team/project.git","https://git.example.com/team/project.git?token=hidden","ssh://token@git.example.com/team/project.git"]){
+    const page = await (await fixture(true,"write",remote)("?teamId=team-1")).json();
+    assert.doesNotMatch(JSON.stringify(page), /token|hidden/);
   }
 });

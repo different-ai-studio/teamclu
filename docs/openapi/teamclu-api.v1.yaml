@@ -15226,7 +15226,7 @@ components:
           description: Pilot enabled and caller has direct App Admin access for environment management. Target permissions and lifecycle are checked on each operation.
     MultiEnvironmentAppSummary:
       type: object
-      description: App identity only. Fetch an authorized environment before reading runtime information.
+      description: Application identity and authorized shared checkout metadata. Runtime details require an authorized environment.
       required: [id, name, slug, type, environmentMode, environmentCapabilities]
       properties:
         id: { type: string, format: uuid }
@@ -15236,6 +15236,15 @@ components:
         environmentCapabilities: { $ref: "#/components/schemas/AppEnvironmentCapabilities" }
         environmentMode: { type: string, enum: [multi] }
         multiEnvironmentEnabledAt: { type: string, format: date-time }
+        checkout:
+          type: object
+          description: App-level access only. No environment grants, secrets, or signed URLs. Credentials are authorized independently.
+          additionalProperties: false
+          required: [provisionStatus, gitRemoteUrl, gitAuthKind]
+          properties:
+            provisionStatus: { type: string }
+            gitRemoteUrl: { type: [string, "null"] }
+            gitAuthKind: { type: [string, "null"] }
     SourcePin:
       type: object
       additionalProperties: false

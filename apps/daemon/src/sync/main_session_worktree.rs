@@ -74,42 +74,157 @@ pub fn ensure(checkout: &Path, app_id: &str) -> Result<PathBuf, String> {
     ensure_branch(checkout, app_id, MAIN_SESSION_BRANCH)
 }
 
-pub fn ensure_environment(
+#[cfg(test)]
+fn ensure_environment(
     checkout: &Path,
     target: &teamclu_apps::EnvironmentTarget,
 ) -> Result<PathBuf, String> {
-    ensure_branch(
+    prepare_environment(checkout, target).map(|p| p.path)
+}
+
+pub struct Prepared {
+    pub path: PathBuf,
+    created: Option<(PathBuf, String, String, bool)>,
+}
+
+impl Prepared {
+    /// Only compensate a definite refusal. Git itself refuses a dirty or locked
+    /// worktree. Do not remove ignored files either, or delete an advanced ref.
+    pub fn rollback(self) -> Result<(), String> {
+        let Some((checkout, branch, sha, new_branch)) = self.created else {
+            return Ok(());
+        };
+        verify_slot(&checkout, &self.path, &branch)?;
+        if git(&self.path, &["rev-parse", "HEAD"])? != sha
+            || !git(
+                &self.path,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--ignored",
+                    "--untracked-files=all",
+                ],
+            )?
+            .is_empty()
+        {
+            return Err("Runtime checkout changed; preserving it".into());
+        }
+        git(
+            &checkout,
+            &[
+                "worktree",
+                "remove",
+                self.path.to_str().ok_or("Invalid worktree path")?,
+            ],
+        )?;
+        if new_branch {
+            git(
+                &checkout,
+                &["update-ref", "-d", &format!("refs/heads/{branch}"), &sha],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub fn prepare_environment(
+    checkout: &Path,
+    target: &teamclu_apps::EnvironmentTarget,
+) -> Result<Prepared, String> {
+    prepare(
         checkout,
         &format!("{}-{}", target.app_id, target.app_environment_id),
         &format!("{MAIN_SESSION_BRANCH}-{}", target.app_environment_id),
     )
 }
 
-fn ensure_branch(checkout: &Path, app_id: &str, branch: &str) -> Result<PathBuf, String> {
-    let path = worktree_path(checkout, app_id)
-        .ok_or_else(|| format!("no place for a worktree next to {}", checkout.display()))?;
-    if path.is_dir() {
-        return Ok(path);
-    }
-    if git(checkout, &["rev-parse", "--is-inside-work-tree"]).as_deref() != Ok("true") {
-        return Err(format!(
-            "the app's checkout {} is not a git repository; pass --worktree <dir> to choose the main session's folder",
-            checkout.display()
-        ));
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let target = path.to_string_lossy().into_owned();
-    let branch_ref = format!("refs/heads/{branch}");
-    let result = if git(checkout, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_ok() {
-        git(checkout, &["worktree", "add", &target, branch])
-    } else {
-        git(checkout, &["worktree", "add", "-b", branch, &target])
-    };
-    result.map(|_| path)
+fn absolute_git_path(dir: &Path, flag: &str) -> Result<PathBuf, String> {
+    PathBuf::from(git(dir, &["rev-parse", "--path-format=absolute", flag])?)
+        .canonicalize()
+        .map_err(|e| e.to_string())
 }
 
+fn verify_slot(checkout: &Path, path: &Path, branch: &str) -> Result<(), String> {
+    let real = path.canonicalize().map_err(|e| e.to_string())?;
+    let common = absolute_git_path(checkout, "--git-common-dir")?;
+    let gitdir = absolute_git_path(path, "--git-dir")?;
+    let backlink = std::fs::read_to_string(gitdir.join("gitdir")).map_err(|e| e.to_string())?;
+    let backlink = PathBuf::from(backlink.trim_end());
+    let backlink = if backlink.is_absolute() {
+        backlink
+    } else {
+        gitdir.join(backlink)
+    };
+    if path.is_symlink()
+        || path.parent().is_some_and(Path::is_symlink)
+        || path.join(".git").is_symlink()
+        || absolute_git_path(path, "--show-toplevel")? != real
+        || absolute_git_path(path, "--git-common-dir")? != common
+        || gitdir.parent() != Some(common.join("worktrees").as_path())
+        || backlink.canonicalize().ok() != Some(real.join(".git"))
+        || git(path, &["symbolic-ref", "HEAD"])? != format!("refs/heads/{branch}")
+    {
+        return Err("Runtime checkout does not match the registered worktree and branch".into());
+    }
+    Ok(())
+}
+
+fn ensure_branch(checkout: &Path, app_id: &str, branch: &str) -> Result<PathBuf, String> {
+    prepare(checkout, app_id, branch).map(|p| p.path)
+}
+
+fn prepare(checkout: &Path, app_id: &str, branch: &str) -> Result<Prepared, String> {
+    let path = worktree_path(checkout, app_id).ok_or("No room for a runtime worktree")?;
+    let parent = path.parent().ok_or("Missing worktree parent")?;
+    if parent.is_symlink() || path.is_symlink() {
+        return Err("Runtime worktree links are not allowed".into());
+    }
+    if absolute_git_path(checkout, "--show-toplevel").ok() != checkout.canonicalize().ok()
+        || !checkout.is_dir()
+    {
+        return Err(
+            "Expected an app repository root; pass --worktree <dir> for a legacy app".into(),
+        );
+    }
+    if path.try_exists().map_err(|e| e.to_string())? {
+        verify_slot(checkout, &path, branch)?;
+        return Ok(Prepared {
+            path,
+            created: None,
+        });
+    }
+    let target = path.to_str().ok_or("Invalid worktree path")?;
+    let existing = git(
+        checkout,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .ok();
+    let sha = match &existing {
+        Some(head) => head.clone(),
+        None => git(checkout, &["rev-parse", "--verify", "HEAD"])?,
+    };
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if existing.is_some() {
+        git(checkout, &["worktree", "add", target, branch])?;
+    } else {
+        git(checkout, &["worktree", "add", "-b", branch, target, &sha])?;
+    }
+    verify_slot(checkout, &path, branch)?;
+    Ok(Prepared {
+        path,
+        created: Some((
+            checkout.to_owned(),
+            branch.to_string(),
+            sha,
+            existing.is_none(),
+        )),
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +256,75 @@ mod tests {
             &p.to_string_lossy()
         ));
         assert_eq!(worktree_path(Path::new("/u/apps/x"), "账本"), None);
+    }
+
+    #[test]
+    fn b2_environment_rejects_foreign_or_unregistered_slots() {
+        let (_root, checkout) = repo();
+        let (_other, foreign) = repo();
+        let target = teamclu_apps::EnvironmentTarget {
+            app_id: uuid::Uuid::new_v4(),
+            app_environment_id: uuid::Uuid::new_v4(),
+        };
+        let path = worktree_path(
+            &checkout,
+            &format!("{}-{}", target.app_id, target.app_environment_id),
+        )
+        .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&foreign, &path).unwrap();
+            assert!(ensure_environment(&checkout, &target).is_err());
+            std::fs::remove_file(&path).unwrap();
+        }
+        let branch = format!("{MAIN_SESSION_BRANCH}-{}", target.app_environment_id);
+        git_ok(
+            &foreign,
+            &["worktree", "add", "-b", &branch, path.to_str().unwrap()],
+        );
+        assert!(ensure_environment(&checkout, &target).is_err());
+        git_ok(&foreign, &["worktree", "remove", path.to_str().unwrap()]);
+        let slot = ensure_environment(&checkout, &target).unwrap();
+        git_ok(&slot, &["checkout", "-b", "other"]);
+        assert!(ensure_environment(&checkout, &target).is_err());
+        git_ok(&slot, &["checkout", &branch]);
+        let moved = slot.with_extension("other");
+        git_ok(
+            &checkout,
+            &[
+                "worktree",
+                "move",
+                slot.to_str().unwrap(),
+                moved.to_str().unwrap(),
+            ],
+        );
+        std::fs::create_dir(&slot).unwrap();
+        std::fs::copy(moved.join(".git"), slot.join(".git")).unwrap();
+        assert!(ensure_environment(&checkout, &target).is_err());
+    }
+
+    #[test]
+    fn b2_environment_refusal_only_undoes_new_unchanged_worktrees() {
+        let (_tmp, checkout) = repo();
+        let target = teamclu_apps::EnvironmentTarget {
+            app_id: uuid::Uuid::new_v4(),
+            app_environment_id: uuid::Uuid::new_v4(),
+        };
+        let before = git(&checkout, &["branch", "--list"]).unwrap();
+        let prepared = prepare_environment(&checkout, &target).unwrap();
+        let path = prepared.path.clone();
+        prepared.rollback().unwrap();
+        assert!(!path.exists());
+        assert_eq!(git(&checkout, &["branch", "--list"]).unwrap(), before);
+        let prepared = prepare_environment(&checkout, &target).unwrap();
+        std::fs::write(path.join("user"), "keep").unwrap();
+        assert!(prepared.rollback().is_err());
+        prepare_environment(&checkout, &target)
+            .unwrap()
+            .rollback()
+            .unwrap();
+        assert!(path.join("user").is_file());
     }
 
     #[test]

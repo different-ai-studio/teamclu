@@ -472,6 +472,23 @@ async function readAppOrgCatalog(supabase: any, appId: string, orgId: string): P
   return { organization: org ? { id: org.id, name: org.name } : null, roles: catalog ?? [] };
 }
 
+// Allow only ordinary repository coordinates. Never return userinfo,
+// provider tokens, signed queries, fragments or remote-helper expressions.
+function checkoutRemote(raw: unknown): string | null {
+  if (typeof raw !== "string" || !raw || /[\s?#\\%]/.test(raw)) return null;
+  if (/(?:^|[:/])\.{1,2}(?:\/|$)/.test(raw)) return null;
+  if (/^git@[a-zA-Z0-9.-]+:[\w.-]+\/[\w.-]+(?:\/[\w.-]+)*$/.test(raw)) return raw;
+  try {
+    const url = new URL(raw);
+    if (!["https:", "ssh:"].includes(url.protocol) || url.password ||
+        (url.username && !(url.protocol === "ssh:" && url.username === "git")) ||
+        url.href !== raw || !/^\/[\w.-]+(?:\/[\w.-]+)+$/.test(url.pathname)) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 export function makeAppsRepo(host: any) {
   const {
     supabase, serviceRoleClient, getCurrentUser, forge, appView,
@@ -984,11 +1001,13 @@ export function makeAppsRepo(host: any) {
       const extra = await tenant.decorate(rows, fields);
       const summaries = await environmentSummaries(rows.map(row => row.id));
       await hydrateEntryCodes(rows.filter(row => !summaries.get(row.id)?.multiEnvironmentEnabledAt));
-      // Check only allowlisted apps. Never derive target permissions from app access.
+      // Checkout is app-scoped. Never derive Git rights from an environment role.
       const managers = new Set<string>();
-      await Promise.all(rows.filter(row => environmentPilotEnabled(row.id)).map(async row => {
+      const checkoutReaders = new Set<string>();
+      await Promise.all(rows.filter(row => environmentPilotEnabled(row.id) || summaries.get(row.id)?.multiEnvironmentEnabledAt).map(async row => {
         const access = await callerAccess(row.id);
-        if (access?.level === "admin" && !access.delegated) managers.add(row.id);
+        if (access) checkoutReaders.add(row.id);
+        if (environmentPilotEnabled(row.id) && access?.level === "admin" && !access.delegated) managers.add(row.id);
       }));
       const last = rows.length >= limit ? rows[rows.length - 1] : null;
       return {
@@ -1000,6 +1019,10 @@ export function makeAppsRepo(host: any) {
           if (summary?.multiEnvironmentEnabledAt) {
             return { id: r.id, name: r.name, slug: r.slug, type: r.type, ...fields[i],
               createdAt: r.created_at, updatedAt: r.updated_at,
+              ...(checkoutReaders.has(r.id) && typeof r.provision_status === "string" && { checkout: {
+                provisionStatus: r.provision_status, gitAuthKind: r.git_auth_kind ?? null,
+                gitRemoteUrl: checkoutRemote(r.git_remote_url),
+              } }),
               multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt, environmentMode: "multi" as const, environmentCapabilities };
           }
           return { ...appView(r), ...fields[i], ...extra[i], ...summary,

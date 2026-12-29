@@ -52,6 +52,32 @@ pub fn app_owning_path(workspace: &Path, apps: &[(String, PathBuf)]) -> Option<S
 }
 
 impl AppOps<'_> {
+    /// Checkout is shared across environments. Only the authenticated
+    /// team's app list may supply its identity and Git metadata.
+    pub async fn shared_checkout(&self, team: &str, id: &str) -> Result<Value, OpError> {
+        let mut row = self
+            .list_team_apps(team)
+            .await?
+            .into_iter()
+            .find(|r| r["id"] == id && row_str(r, "teamId").is_none_or(|t| t == team))
+            .ok_or_else(|| OpError::not_found("not_found", "App unavailable in this team"))?;
+        match row["environmentMode"].as_str() {
+            Some("multi") => {
+                let checkout = row["checkout"].take();
+                if !checkout.is_object() {
+                    return Err(OpError::forbidden("checkout_unavailable","App checkout access is required. Check the Cloud API version and app permissions"));
+                }
+                for key in ["gitAuthKind", "gitRemoteUrl", "provisionStatus"] {
+                    row[key] = checkout[key].clone();
+                }
+            }
+            Some("legacy" | "pilot") => {}
+            _ => return Err(crate::environment::upgrade_required()),
+        }
+        row["teamId"] = json!(team);
+        Ok(row)
+    }
+
     /// Every app in the team, following `nextCursor` to the last page.
     ///
     /// Not the first page: resolving a name or a directory to an app needs the
@@ -303,6 +329,69 @@ mod tests {
             app_owning_path(Path::new("/work/apps/site/public"), &apps).as_deref(),
             Some("inner")
         );
+    }
+
+    #[tokio::test]
+    async fn environment_shared_checkout_uses_only_app_list_and_git_permissions() {
+        let cloud = FakeCloud::default();
+        let daemon = FakeDaemon {
+            checkout_fixture: true,
+            ..Default::default()
+        };
+        let ops = AppOps::new(&cloud, &daemon, &TestHost);
+        let remote = "https://git.example.com/team/project.git";
+        let mut summary = json!({"id":"a1","teamId":"t1","environmentMode":"multi","name":"project","checkout":{"gitRemoteUrl":remote,"gitAuthKind":"gitea_deploy_key","provisionStatus":"ready"}});
+        cloud.reply(
+            Method::Get,
+            "/v1/apps?teamId=t1&limit=100",
+            json!({"items":[summary]}),
+        );
+        let row = ops.shared_checkout("t1", "a1").await.unwrap();
+        cloud.reply(
+            Method::Get,
+            "/v1/apps?teamId=t1&limit=100",
+            json!({"items":[{"id":"a1","environmentMode":"multi"}]}),
+        );
+        assert!(ops.shared_checkout("t1", "a1").await.is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        assert_eq!(ops.checkout_bind(&row, dir).await.unwrap()["workdir"], dir);
+        assert_eq!(
+            ops.checkout_move(&row, dir, None).await.unwrap()["workdir"],
+            dir
+        );
+        assert!(ops.download(&row).await.is_err());
+        assert!(daemon.seeds.lock().unwrap().is_empty());
+        cloud.reply(
+            Method::Get,
+            "/v1/apps/a1/git-credential",
+            json!({"remoteUrl":remote,"privateKeyPem":"fixture"}),
+        );
+        *daemon.seed.lock().unwrap() = Some(Ok(json!({"workdir":dir})));
+        ops.download(&row).await.unwrap();
+        assert_eq!(
+            ops.reseed(&row).await.unwrap_err().code,
+            "reseed_not_allowed"
+        );
+        summary["checkout"]["provisionStatus"] = json!("error");
+        cloud.reply(
+            Method::Get,
+            "/v1/apps?teamId=t1&limit=100",
+            json!({"items":[summary]}),
+        );
+        let row = ops.shared_checkout("t1", "a1").await.unwrap();
+        ops.reseed(&row).await.unwrap();
+        let seeds = daemon.seeds.lock().unwrap();
+        assert_eq!(seeds.len(), 2);
+        assert!(seeds.iter().all(|body| body["teamId"] == "t1"
+            && body["cloneOnly"] == true
+            && body["gitRemoteUrl"] == remote));
+        assert!(cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, p, _)| p != "/v1/apps/a1" && !p.contains("appEnvironmentId")));
     }
 
     #[tokio::test]

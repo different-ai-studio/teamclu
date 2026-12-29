@@ -1144,6 +1144,31 @@ async fn run(
                 .await?
                 .parse::<uuid::Uuid>()
                 .map_err(|_| OpError::invalid("invalid_app_id", "Expected an app UUID"))?;
+            if matches!(
+                action,
+                "checkout_bind" | "checkout_move" | "download" | "reseed"
+            ) {
+                let row = ops.shared_checkout(&team_id, &id.to_string()).await?;
+                return match action {
+                    "checkout_bind" => {
+                        ops.checkout_bind(
+                            &row,
+                            &need_str(&body.args, "dir", "the folder to use (absolute)")?,
+                        )
+                        .await
+                    }
+                    "checkout_move" => {
+                        ops.checkout_move(
+                            &row,
+                            &need_str(&body.args, "dir", "where to move the checkout (absolute)")?,
+                            present(&body.workspace_path).as_deref(),
+                        )
+                        .await
+                    }
+                    "download" => ops.download(&row).await,
+                    _ => ops.reseed(&row).await,
+                };
+            }
             if matches!(action, "environments" | "checkout_where" | "sessions") {
                 // App ownership is checked against the daemon's own team.
                 if !ops
@@ -1205,6 +1230,12 @@ async fn run(
                         "forbidden",
                         "Environment Admin required to enable the runtime session",
                     ));
+                }
+                if action == "agent_enable" {
+                    let session = need_str(&body.args, "session", "the session to enable")?
+                        .parse::<uuid::Uuid>()
+                        .map_err(|_| work_conflict())?;
+                    base_ops.check_runtime_candidate(&ops, id, session).await?;
                 }
                 if matches!(action, "deploy" | "status") {
                     match inspect_checkout(
@@ -1307,23 +1338,10 @@ async fn run(
                         .unwrap_or(rec);
                     Ok(rec.snapshot())
                 }
-                "reseed" => ops.reseed(&row).await,
                 "runtime" => {
                     ops.runtime_info(&row, arg_str(&body.args, "language").as_deref())
                         .await
                 }
-                "sessions" => ops.sessions(&row).await,
-                "checkout_where" => ops.checkout_where(&row).await,
-                "checkout_bind" => {
-                    let dir = need_str(&body.args, "dir", "the folder to use (absolute)")?;
-                    ops.checkout_bind(&row, &dir).await
-                }
-                "checkout_move" => {
-                    let dir = need_str(&body.args, "dir", "where to move the checkout (absolute)")?;
-                    ops.checkout_move(&row, &dir, present(&body.workspace_path).as_deref())
-                        .await
-                }
-                "download" => ops.download(&row).await,
                 "update" => ops.update(&row, &update).await,
                 "undeploy" => ops.undeploy(&row).await,
                 "delete" => ops.delete(&row).await,
@@ -1400,6 +1418,11 @@ async fn resource(
             } else {
                 None
             };
+            // Serialize preparation and compensation on this daemon so a
+            // rejected activation cannot clean up a concurrent activation.
+            static ACTIVATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+            let _guard = ACTIVATION.lock().await;
+            let mut prepared = None;
             let worktree = match arg_str(args, "worktree") {
                 Some(_) if scoped_target.is_some() => return Err(work_conflict()),
                 Some(dir) => dir,
@@ -1420,21 +1443,40 @@ async fn resource(
                         })?
                         .to_string();
                     let checkout = std::path::PathBuf::from(checkout);
-                    tokio::task::spawn_blocking(move || {
+                    let (path, slot) = tokio::task::spawn_blocking(move || {
                         if let Some(t) = scoped_target {
-                            crate::sync::main_session_worktree::ensure_environment(&checkout, &t)
+                            crate::sync::main_session_worktree::prepare_environment(&checkout, &t)
+                                .map(|p| (p.path.clone(), Some(p)))
                         } else {
                             crate::sync::main_session_worktree::ensure(&checkout, &app_id)
+                                .map(|path| (path, None))
                         }
                     })
                     .await
-                    .map_err(|e| OpError::upstream("worktree_failed", e.to_string()))?
-                    .map_err(|e| OpError::conflict("worktree_failed", e))?
-                    .to_string_lossy()
-                    .into_owned()
+                    .map_err(|_| work_conflict())?
+                    .map_err(|e| OpError::conflict("worktree_failed", e))?;
+                    prepared = slot;
+                    path.to_string_lossy().into_owned()
                 }
             };
-            ops.agent_enable(row, &session, Some(&worktree)).await
+            let result = ops.agent_enable(row, &session, Some(&worktree)).await;
+            if let (Some(slot), Err(err)) = (prepared, &result) {
+                use teamclu_apps::ErrorKind;
+                if matches!(
+                    err.kind,
+                    ErrorKind::Invalid
+                        | ErrorKind::Forbidden
+                        | ErrorKind::NotFound
+                        | ErrorKind::Conflict
+                        | ErrorKind::Unauthenticated
+                ) && !matches!(
+                    tokio::task::spawn_blocking(move || slot.rollback()).await,
+                    Ok(Ok(()))
+                ) {
+                    return Err(OpError::conflict("runtime_checkout_preserved","Activation refused. The local worktree changed or could not be safely removed."));
+                }
+            }
+            result
         }
         "agent_disable" => ops.agent_disable(row).await,
         "agent_server_actions" => {
