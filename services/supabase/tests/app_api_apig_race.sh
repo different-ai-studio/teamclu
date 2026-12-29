@@ -14,7 +14,7 @@ begin;
 select no_plan();
 \set b1_unprovisioned true
 \i fixtures/app_api_b1_inventory.sql
-insert into amux.app_api_apig_gateways values(:'env','gw-race');
+insert into amux.app_api_apig_gateways values(:'env','gw-race','123','cn-hangzhou','env','api');
 select * from finish();
 commit;
 select format('select amux.app_api_apig_grant(%L,%L,%L,%L,%L,%L,''GET'',%L,%L,%L,gen_random_uuid(),repeat(''Q'',95)||''='');',

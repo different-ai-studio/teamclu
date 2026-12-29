@@ -13,7 +13,7 @@ select count(*) old_jobs from amux.app_api_jobs \gset
 set local role service_role;
 select throws_ok(:'grant_sql','PT409','apig_gateway_unavailable','no implicit gateway switch');
 reset role;
-insert into amux.app_api_apig_gateways values(:'env','gw-test');
+insert into amux.app_api_apig_gateways values(:'env','gw-test','123','cn-hangzhou','env','api');
 select throws_ok($$update amux.app_api_apig_gateways set instance_id='other'$$,'23514','immutable_apig_instance','pin instance');
 savepoint cross_team;
 \set other_team '00000000-0000-0010-0000-000000000022'

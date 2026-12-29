@@ -40,7 +40,7 @@ begin
       on q.edge_id=r.edge_id and q.generation=r.revision where q.edge_id=p_edge;
     status:=case
       when j.withdrawal and j.state='succeeded' and not exists(
-        select from amux.app_api_apig_jobs prior where prior.edge_id=p_edge and prior.recheck_after is not null)
+        select from amux.app_api_apig_jobs prior where prior.edge_id=p_edge and not prior.withdrawal and prior.recheck_after is not null)
         then 'revocation_confirmed'
       when j.withdrawal then 'revoking'
       when j.context is null or j.context is distinct from amux.app_api_apig_context(e) then 'pending_deployment'
@@ -101,7 +101,7 @@ begin
            e.target_app_environment_id,e.method,e.path) and newer.revoked_at is null)
     then return false; end if;
   update amux.app_api_apig_jobs set state='queued',lease_token=null,lease_until=null,lease_owner=null,
-    acknowledged_at=null,publisher_snapshot_hash=null where edge_id=edge and withdrawal;
+    acknowledged_at=null,publisher_snapshot_hash=null where edge_id=edge and withdrawal and (state<>'running' or lease_until<=clock_timestamp());
   return found;
 end $$;
 revoke all on function amux.app_api_apig_material(uuid,bigint,uuid),amux.app_api_apig_repair(uuid)
@@ -113,29 +113,27 @@ grant execute on function amux.app_api_apig_material(uuid,bigint,uuid),amux.app_
 
 create index apig_interrupted on amux.app_api_apig_jobs(environment_id,recheck_after)
   where recheck_after is not null;
-create function amux.app_api_apig_interrupted() returns trigger
-language plpgsql set search_path=pg_catalog as $$
-begin
-  new.recheck_after:=greatest(clock_timestamp(),old.lease_until)+interval '10 seconds';
-  return new;
-end $$;
-create trigger remember_interrupted_grant before update of state on amux.app_api_apig_jobs
-  for each row when (not old.withdrawal and old.context is not null and new.state='superseded')
-  execute function amux.app_api_apig_interrupted();
-
 create function amux.app_api_apig_next(p_gateway uuid,p_owner text,p_seconds integer)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare prior record;
+declare prior record; grant_job uuid;
 begin
-  select id,edge_id into prior from amux.app_api_apig_jobs where environment_id=p_gateway
-    and recheck_after<=clock_timestamp() order by recheck_after,id limit 1;
+  select id,edge_id,recheck_after into prior from amux.app_api_apig_jobs where environment_id=p_gateway
+    and recheck_after<=clock_timestamp() and exists(select from amux.app_api_apig_jobs w
+      where w.edge_id=app_api_apig_jobs.edge_id and w.withdrawal and w.state='succeeded') order by recheck_after,id limit 1;
   if found then
     perform amux.app_api_lock_environment_edge(prior.edge_id);
-    update amux.app_api_apig_jobs set recheck_after=null where id=prior.id and recheck_after is not null;
-    if found then perform amux.app_api_apig_repair(prior.id); end if;
+    update amux.app_api_apig_jobs set recheck_after=null where id=prior.id and recheck_after=prior.recheck_after;
+    if found then
+      -- Only interrupted grants need drift checks. Stop on a newer intent.
+      select id into grant_job from amux.app_api_apig_jobs where edge_id=prior.edge_id and not withdrawal;
+      if amux.app_api_apig_repair(grant_job) then
+        update amux.app_api_apig_jobs set recheck_after=clock_timestamp()+interval '1 hour'
+          where edge_id=prior.edge_id and withdrawal;
+      end if;
+    end if;
   end if;
   return amux.app_api_apig_claim(p_gateway,p_owner,p_seconds);
 end $$;
-revoke all on function amux.app_api_apig_interrupted(),amux.app_api_apig_next(uuid,text,integer)
+revoke all on function amux.app_api_apig_next(uuid,text,integer)
   from public,anon,authenticated,service_role;
 grant execute on function amux.app_api_apig_next(uuid,text,integer) to service_role;

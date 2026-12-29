@@ -45,7 +45,7 @@ begin
      (p_binding,p_caller_attempt::text,p_target_attempt::text,p_caller_revision::text,p_target_revision::text,
       p_caller_epoch::text,p_target_epoch::text)
     then return false; end if;
-  update amux.app_api_apig_jobs set context=s,state='queued',lease_until=null,lease_token=null,lease_owner=null
+  update amux.app_api_apig_jobs set context=s,interrupted=interrupted or state='running',state='queued',lease_until=null,lease_token=null,lease_owner=null
     where edge_id=p_edge and generation=p_revision and not withdrawal
       and (state='queued' or (state='running' and lease_until<=clock_timestamp()));
   return found;
@@ -72,11 +72,13 @@ begin
       if not found or j.withdrawal<>(e.revoked_at is not null)
         or (not j.withdrawal and j.context is distinct from amux.app_api_apig_context(e))
         then raise no_data_found; end if;
-      update amux.app_api_apig_jobs set state='running',lease_owner=p_owner,lease_token=gen_random_uuid(),
+      update amux.app_api_apig_jobs set interrupted=interrupted or state='running',state='running',lease_owner=p_owner,lease_token=gen_random_uuid(),
         lease_until=clock_timestamp()+make_interval(secs=>p_seconds)
         where id=j.id returning * into j;
       return (select jsonb_build_object('jobId',j.id,'edgeId',j.edge_id,'revision',j.generation::text,
         'lease',j.lease_token,'withdrawal',j.withdrawal,'gatewayEnvironmentId',p_gateway,'instanceId',g.instance_id,
+        'namespace',jsonb_build_object('accountId',g.account_id,'region',g.region,
+          'environmentId',g.apig_environment_id,'httpApiId',g.http_api_id),
         'teamId',e.team_id,'callerAppId',e.caller_app_id,'callerAppEnvironmentId',r.caller_environment_id,
         'targetAppId',e.target_app_id,'targetAppEnvironmentId',r.target_environment_id,'operationId',e.operation_id,
         'method',r.method,'path',r.path,'routeKey',t.route_key,'context',j.context,

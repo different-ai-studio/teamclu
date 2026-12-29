@@ -19,7 +19,11 @@ revoke all on amux.app_api_apig_legacy from public,anon,authenticated,service_ro
 -- Only the platform can register an instance. Never infer it from a name.
 create table amux.app_api_apig_gateways (
   gateway_environment_id uuid primary key references amux.app_api_environments(id),
-  instance_id text not null unique check(instance_id ~ '^[A-Za-z0-9_-]{1,128}$')
+  instance_id text not null unique check(instance_id ~ '^[A-Za-z0-9_-]{1,128}$'),
+  account_id text not null check(account_id ~ '^[1-9][0-9]{0,19}$'),
+  region text not null check(region='cn-hangzhou'),
+  apig_environment_id text not null check(apig_environment_id ~ '^[A-Za-z0-9_-]{1,128}$'),
+  http_api_id text not null check(http_api_id ~ '^[A-Za-z0-9_-]{1,128}$')
 );
 create function amux.app_api_apig_pin_gateway() returns trigger
 language plpgsql set search_path=pg_catalog as $$
@@ -73,7 +77,7 @@ create table amux.app_api_apig_jobs (
   like amux.app_api_jobs including defaults including constraints,
   edge_id uuid not null references amux.app_api_apig_rules,
   withdrawal boolean not null, context jsonb,
-  acknowledged_at timestamptz, recheck_after timestamptz,
+  acknowledged_at timestamptz, recheck_after timestamptz, interrupted boolean not null default false,
   primary key(id),unique(edge_id,generation)
 );
 create index apig_pending on amux.app_api_apig_jobs(environment_id,withdrawal desc,created_at)
@@ -117,8 +121,10 @@ begin
     if old.revoked_at is not null or new.revoked_at is null then return new; end if;
     update amux.app_api_apig_rules set revision=revision+1 where edge_id=new.id returning revision into rev;
     if not found then return new; end if;
-    update amux.app_api_apig_jobs set state='superseded',lease_token=null,lease_until=null,lease_owner=null
-      where edge_id=new.id and state in ('queued','running');
+    update amux.app_api_apig_jobs set state='superseded',lease_token=null,lease_until=null,lease_owner=null,
+      recheck_after=case when interrupted or state='running'
+        then greatest(clock_timestamp(),lease_until)+interval '10 seconds' end
+      where edge_id=new.id and not withdrawal and (state in ('queued','running') or interrupted);
   else
     select revision into rev from amux.app_api_apig_rules where edge_id=new.id;
     if not found then return new; end if;
@@ -155,7 +161,7 @@ begin
       where (r.gateway_environment_id,r.caller_environment_id,r.target_environment_id,r.method,r.path)
         =(p_gateway,p_ce,p_te,p_method,p_path) and j.withdrawal
         and (j.state<>'succeeded' or exists(select from amux.app_api_apig_jobs prior
-          where prior.edge_id=j.edge_id and prior.recheck_after is not null)))
+          where prior.edge_id=j.edge_id and not prior.withdrawal and prior.recheck_after is not null)))
   then raise exception 'apig_withdrawal_pending' using errcode='PT409'; end if;
   -- Even an unprovisioned Kong edge could later pick up this identity.
   if exists(select from amux.app_api_environment_edges

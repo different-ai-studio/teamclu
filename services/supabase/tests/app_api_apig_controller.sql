@@ -2,7 +2,7 @@ begin;
 select no_plan();
 \set b1_unprovisioned true
 \i fixtures/app_api_b1_inventory.sql
-insert into amux.app_api_apig_gateways values(:'env','gw-private');
+insert into amux.app_api_apig_gateways values(:'env','gw-private','123','cn-hangzhou','env','api');
 select gen_random_uuid() req,gen_random_uuid() sid,
  jsonb_build_object('callerAppId',:'a','callerAppEnvironmentId',:'ea','operationId',:'op','method','GET','path',:'path') input \gset
 select format('select amux.app_api_apig_manage(''grant'',%L,%L,%L,%L,%L,%L,%L,repeat(''Q'',95)||''='')',
@@ -42,6 +42,16 @@ set local role service_role;
 select is(amux.app_api_apig_material(:'jid',1,gen_random_uuid()),null::jsonb,'no secret without a lease');
 select is(amux.app_api_apig_material(:'jid',1,:'lease')#>>'{secret,id}',:'sid','only bound secret');
 select is(amux.app_api_apig_material(:'jid',1,:'lease')#>>'{backend,qualifier}','4','only pinned FC version');
+savepoint reclaimed;
+reset role;
+update amux.app_api_apig_jobs set lease_until=now()-interval '1 second' where id=:'jid';
+set local role service_role;
+select amux.app_api_apig_claim(:'env','reclaimer',30) taken \gset
+select ok(amux.app_api_apig_finish(:'jid',1,(:'taken'::jsonb->>'lease')::uuid,repeat('a',64),'consumer','service','route','rule'),'replacement succeeded');
+select amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req',null,null,null,null);
+reset role;
+select ok((select recheck_after is not null from amux.app_api_apig_jobs where id=:'jid'),'lost lease remains uncertain across successful replacement');
+rollback to reclaimed;
 savepoint expired;
 reset role;
 update amux.app_api_apig_jobs set lease_until=now()-interval '1 second' where id=:'jid';
@@ -73,6 +83,12 @@ select ok(amux.app_api_apig_finish((:'retry'::jsonb->>'jobId')::uuid,2,(:'retry'
  repeat('b',64),null,null,null,null),'second absence after interrupted grant');
 select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
  'revocation_confirmed','second readback confirms withdrawal');
+reset role;
+select ok((select recheck_after>now() from amux.app_api_apig_jobs where edge_id=:'req' and withdrawal),
+ 'schedule a low-frequency readback for unbounded late writes');
+update amux.app_api_apig_jobs set recheck_after=now()-interval '1 second' where edge_id=:'req' and withdrawal;
+set local role service_role;
+select ok((amux.app_api_apig_next(:'env','drift',30)->>'withdrawal')::boolean,'recover drift after second ACK');
 rollback to lost_process;
 select ok(amux.app_api_apig_repair(:'jid'),'late grant requeues current withdrawal');
 select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
