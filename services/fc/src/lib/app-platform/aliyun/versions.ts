@@ -9,6 +9,7 @@ const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
 
 export interface FcVersions {
   /** Server-only readback for evidence. Never serialize the variable map. */
+  readServing?(ref: VersionRef): Promise<fc.Function>;
   readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
   publish(target: FcTarget, operationId: string, expectedChecksum: string): Promise<VersionRef>;
   readStable(target: FcTarget): Promise<{ primary: string; weighted: string[] } | null>;
@@ -149,6 +150,15 @@ export function makeFcVersions(
   }
 
   return {
+    readServing: ({ target, versionId }) => read(async () => {
+      const alias = await stable(target);
+      check(alias?.primary === numeric(versionId) && !alias.weighted.length);
+      const body = await identity(target, versionId);
+      const arn = "acs:fc:" + target.region + ":" + target.accountId + ":functions/" + target.functionName;
+      check(body.functionArn === arn || body.functionArn === arn + "/" + versionId);
+      // functionBinding checks the owner ARN without the numeric suffix.
+      return Object.assign(new fc.Function({}), body, { functionArn: arn });
+    }),
     readVersion: ({ target, versionId }) => read(async () => {
       const { functionId, functionName, codeChecksum, environmentVariables } = await identity(target, numeric(versionId));
       check(validArchiveChecksum(codeChecksum) && environmentVariables);

@@ -1,3 +1,4 @@
+import { isHostedRepositoryId } from "../app-platform/deps.js";
 import { ApiError } from "../http-utils.js";
 import type { EntryPlan, StableEntry } from "./fc-adopt.js";
 import type { FunctionDeployEvidence } from "../app-platform/provider.js";
@@ -81,7 +82,7 @@ export function candidateDeployment(s: DeploymentSources) {
   const { appId, environmentId, account: accountId, region, functionName } = r;
   const { artifact } = release.manifest;
   const first = plan?.from === null;
-  check(plan && artifact.kind === "zip" && release.manifest.source.repositoryId.startsWith("gitea:") &&
+  check(plan && artifact.kind === "zip" && isHostedRepositoryId(release.manifest.source.repositoryId) &&
     fence.attemptId && fence.token && String(r.generation) === fence.generation &&
     r.deploymentAttemptId === fence.attemptId && appId === fence.appId && environmentId === fence.environmentId &&
     (first ? !r.functionId && !r.currentDeploymentId && plan.servingDeploymentId === null &&

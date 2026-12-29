@@ -11,6 +11,10 @@ export function isEnvironmentRepositoryId(value: unknown): value is string {
   return typeof value === "string" && /^(github|gitea:[A-Za-z0-9.:-]+):[1-9][0-9]*$/.test(value);
 }
 
+export function isHostedRepositoryId(value: unknown): boolean {
+  return typeof value === "string" && isEnvironmentRepositoryId(value) && value.startsWith("gitea:");
+}
+
 export function environmentBranches(
   app: AppRepoRow, token?: string, env: NodeJS.ProcessEnv = process.env, request: typeof fetch = fetch,
 ): EnvironmentBranches {

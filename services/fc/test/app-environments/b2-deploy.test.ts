@@ -111,7 +111,8 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     default_environment_id: initial, default_work_environment_id: initial, multi_environment_enabled_at: "2026-01-01",
     fc_function_name: "a-k7m2q9vx4n8p", fc_region: region, oss_bucket: null, provision_status: "ready",
     git_remote_url: "https://github.com/example/demo.git", deploy_attempt_id: randomUUID() };
-  const db = appsSupabase({ sharedState: { apps: [app], app_secret_mode: [{ singleton: true, enabled: true }],
+  const secrets: any[] = [];
+  const db = appsSupabase({ sharedState: { apps: [app], app_secrets: secrets, app_secret_mode: [{ singleton: true, enabled: true }],
     app_environment_migrations: [{ app_id: appId, phase: "active", initial_environment_id: initial }],
     app_environments: [initial, appEnvironmentId].map(id => ({ id, app_id: appId, lifecycle: "active" })) } });
   const calls: string[] = [];
@@ -131,6 +132,9 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const sibling = () => sealed().replace("f".repeat(64), "a".repeat(64));
   const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
   const {platform} = createFakeAppPlatform({ region });
+  let c1 = false;
+  let alias: string | null = null;
+  let attached = false;
   setAppPlatformForTests(() => ({platform: { ...platform, objectStore: { ...platform.objectStore, releaseArchives: {
     bucket: "stage", region,
     async prepare(account, key) {
@@ -168,11 +172,32 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     const resources = { app: { id: appId, org_id: app.org_id, slug: app.slug, app_code: app.app_code, infra_profile: null,
       function_naming_mode: "environment_code", fc_function_name: code, fc_region: region, oss_bucket: null },
       code, environmentId: appEnvironmentId, initial: false, generation: "1", bindings, currentDeploymentId: live ? op.attemptId : null };
+    if (c1 && name === "fc_candidate") {
+      const { p_step: step, p_input: body } = args;
+      calls.push(step);
+      if (step === "claim") {
+        state = "deploying";
+        return { data: { variables: [], envDeployedAt: new Date().toISOString(), fcCandidate: {
+          ...body.policy, from: null, servingDeploymentId: null, endpoint: null, triggerId: null,
+        } } };
+      }
+      return { data: { state: step === "latest" ? "write" : step === "reserve" ? "reserved" : step, versionId: body.versionId } };
+    }
+    if (c1 && name === "fc_switch") {
+      calls.push(args.p_step);
+      if (args.p_step !== "finish") return { data: { phase: args.p_step } };
+      assert.equal(args.p_input.functionBinding.triggerId, "trigger");
+      assert.equal(args.p_input.deployment.fc_endpoint, "https://test");
+      state = "succeeded";
+      return { data: { operationId: op.operationId, generation: "1", from: null, to: "7",
+        observedAt: new Date().toISOString(), servingDeploymentId: op.attemptId } };
+    }
     if (name === "environment_operation") {
+      if (args.p_action === "replay" && live) return { data: { ...app, ...projection } };
       assert.equal(args.p_environment, appEnvironmentId);
       if (revoked) return { error: {code: "PT403"} };
       if (args.p_action === "read") return { data: { operation: op, projection, revision: "v", branch: "test", state,
-        snapshot: op && {sourcePin, configRevision: null, archiveAttemptId: op.attemptId} } };
+        snapshot: op && {sourcePin, fcRelease: c1, configRevision: null, archiveAttemptId: op.attemptId} } };
       if (args.p_action === "list") return { data: { items: [] } };
       assert.equal(args.p_input.attemptId, op.attemptId);
       switch (args.p_action) {
@@ -191,7 +216,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
           return { data: { ...app, ...projection, fc_status: "live" } };
       }
     }
-    if (name === "begin_environment_release") {
+    if (name === (c1 ? "begin_fc_release" : "begin_environment_release")) {
       assert.deepEqual(args.p_input.sourcePin, sourcePin);
       state = "reserved";
       op = { appId, environmentId: appEnvironmentId, generation: "1", operationId: randomUUID(),
@@ -237,7 +262,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       deploymentReceipt: live ? { ...receipt, attemptId: op.attemptId } : undefined } };
     assert.fail(name);
   };
-  t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: sourcePin.commitSha } }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: sourcePin.commitSha, id: sourcePin.commitSha } }));
   const repo = appsRepo(db, { appStorage: { verifyBucket: async () => {} }, startDeploy: () => assert.fail("legacy upload"),
     appFunctionExists: async () => false,
     readAppFunction: async () => functionBody ?? ({ functionName: code, functionId: "fixture", codeChecksum: "123",
@@ -248,10 +273,14 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       assert.equal(sent.ossBucketName, "stage");
       assert.equal(sent.ossObjectName, recover ? sibling() : sealed());
       assert.deepEqual(sent.archiveEvidence, original());
-      if (providerCase === "scoped") {
+      if (providerCase === "scoped" || c1) {
         const ops = makeFcOps({
           async getFunction() {
             if (!functionBody) throw { statusCode: 404 };
+            return { body: functionBody };
+          },
+          async getFunctionWithOptions() {
+            if (!functionBody) throw { statusCode: 404, code: "FunctionNotFound" };
             return { body: functionBody };
           },
           async createFunctionWithOptions(request: any) {
@@ -259,6 +288,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
             functionBody = { ...request.body, functionName: code, functionId: "fixture", codeChecksum: "123",
               functionArn: "acs:fc:cn-hangzhou:123:functions/" + code, state: "Active", lastUpdateStatus: "Successful",
               layers: request.body.layers.map((arn: string) => ({ arn })) };
+            return { body: functionBody };
           },
         }, { bucket: "stage", region, role: "role", readArchiveChecksum: async (key, _signal, _bucket, physical) => {
           assert.deepEqual(physical, { versionId: "v3", size: 10 });
@@ -424,6 +454,49 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     const next = await service.preflightAppDeploy(appId, draft);
     assert.notEqual(next.attemptId, previous);
   }
+  await t.test("C1 private ZIP switches once and exact replay never rewrites FC", async sub => {
+    for (const [key,value] of Object.entries({
+      GITEA_OWNER: "test", GITEA_TOKEN: "fixture", GITEA_URL: "https://git.example",
+      APPS_FC_EVIDENCE_KEY: Buffer.alloc(32, 9).toString("base64"), APPS_FC_EVIDENCE_KEY_VERSION: "v1",
+      APPS_FC_ORIGIN_MODE: "private-trigger-jwt", APPS_FC_ENVIRONMENTS: appId + "/" + appEnvironmentId,
+      APPS_FC_DEPLOY_ENABLED: "true",
+    })) {
+      const before = process.env[key];
+      sub.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
+      process.env[key] = value;
+    }
+    Object.assign(app, { git_auth_kind: "gitea_deploy_key", git_remote_url: "git@git.example:test/tc-app-" + appId + ".git" });
+    sub.after(() => { sourcePin.repositoryId = "github:13"; });
+    sourcePin.repositoryId = "gitea:git.example:13";
+    const originalOps = platform.compute.ops;
+    platform.compute.ops = options => ({
+      ...originalOps(options),
+      stableEntry: () => ({
+        inspect: async () => ({ latest: 0, stable: null, trigger: attached ? { triggerId: "trigger", endpoint: "https://test",
+          qualifier: "stable" as const, policyDigest: "1".repeat(64) } : null }),
+        scale: async () => assert.fail("unexpected scale"), attach: async () => { attached = true; },
+        verify: async () => {},
+      }),
+    });
+    platform.compute.fcVersions = () => ({
+      readVersion: async () => functionBody, readStable: async () => alias ? {primary: alias, weighted: []} : null,
+      publish: async target => { calls.push("publish"); return { target, versionId: "7" }; },
+      switchStable: async (_, intent) => { alias = intent.to; calls.push("switch"); },
+      remove: async () => assert.fail(), references: async () => new Set(),
+    });
+    expired = false;
+    c1 = true;
+    secrets.push(secret);
+    calls.length = 0;
+    const next = await nextAttempt();
+    const live = await service.finalizeDeploy(appId, next);
+    assert.deepEqual(live, { id: appId, ...receipt, attemptId: next.attemptId });
+    assert.deepEqual(calls, ["sign", "seal", "audit", "claim", "fc", "latest", "crc", "dispatch", "reserve",
+      "publish", "bound", "candidate", "alias", "switch", "create", "verified", "finish"]);
+    calls.length = 0;
+    assert.deepEqual(await service.finalizeDeploy(appId, next), live);
+    assert.deepEqual(calls, []);
+  });
 });
 
 test("pilot ZIP uses its explicit initial target through the routes and refuses drift to multi", async t => {

@@ -23,11 +23,11 @@ export interface StableEntry {
   scale(target: FcTarget, min: number): Promise<void>;
   attach(target: FcTarget, create: boolean): Promise<void>;
 }
-type Step = "publish" | "alias" | "scale" | "create" | "update" | "verified";
-type Evidence = Omit<EntryPlan, "config"> & { policyDigest: string | null };
+export type Step = "publish" | "alias" | "scale" | "create" | "update" | "verified";
+export type Evidence = Omit<EntryPlan, "config"> & { policyDigest: string | null };
 type Dependencies = {
   entry: StableEntry;
-  versions: FcVersions;
+  versions: Pick<FcVersions, "readStable" | "switchStable" | "publish">;
   /** Read under the original operation fence. Server-side admission only. */
   load(fence: OperationFence, target: FcTarget): Promise<EntryPlan>;
   /** M2 must reject duplicate write reservations, including after a crash.

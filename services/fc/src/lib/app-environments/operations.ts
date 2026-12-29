@@ -40,14 +40,15 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       const current = await rpc(runtime ? "runtime" : "read");
       if (!current.revision || !current.projection?.environment_code) environmentUnavailable();
       if (current.operation) validate(current.operation);
+      if (current.snapshot?.fcRelease) current.fcRequestHash = current.snapshot.fcRequestHash;
       Object.assign(row, current.projection);
       return current;
     },
     async beginEnvironmentOperation(kind: "deploy" | "undeploy", expectedRevision: string, idempotencyKey: string,
-      deploy?: { token: string; attemptId: string; revision: string; gitCommitSha?: string; sourcePin?: SourcePin }) {
+      deploy?: { token: string; attemptId: string; revision: string; gitCommitSha?: string; sourcePin?: SourcePin }, versioned = false) {
       const input = { kind, expectedRevision, idempotencyKey, ...deploy };
       if (deploy?.sourcePin !== undefined) validateSource(deploy.sourcePin, appId, environmentId);
-      const fence = deploy?.sourcePin ? await lifecycleRpc(db, "begin_environment_release", {
+      const fence = deploy?.sourcePin ? await lifecycleRpc(db, versioned ? "begin_fc_release" : "begin_environment_release", {
         p_user: user, p_app: appId, p_environment: environmentId, p_input: input,
       }) : await rpc("begin", input);
       validate(fence);
@@ -75,6 +76,28 @@ export function environmentOperations(db: Client, user: string, target: Target, 
         environmentUnavailable();
       }
       return { releaseId: data.releaseId };
+    },
+    async fcSwitch(fence: OperationFence, step: import("./fc-adopt.js").Step | "finish" | "not_written", input: object) {
+      validate(fence);
+      return lifecycleRpc(db, "fc_switch", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_input: input,
+      });
+    },
+    async readFcDeployment(deploymentId: string) {
+      const result = await lifecycleRpc(db, "read_fc_deployment", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_deployment: deploymentId,
+      });
+      if (!result || result.target?.appId !== appId || result.target.environmentId !== environmentId ||
+          result.targetDeploymentId !== deploymentId || !isBindingRevision(result.generation)) environmentUnavailable();
+      return result;
+    },
+    async claimFc(fence: OperationFence, input: object) {
+      validate(fence);
+      const result = await lifecycleRpc(db, "fc_candidate", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: "claim", p_input: input,
+      });
+      if (!result?.fcCandidate) environmentUnavailable();
+      return result;
     },
     async fcCandidate(fence: OperationFence, step: "latest" | "reserve" | "bound" | "candidate",
       input: { target: import("./fc-state.js").FcTarget; releaseId: string; requestHash: string;

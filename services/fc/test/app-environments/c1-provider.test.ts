@@ -156,3 +156,15 @@ test("direct routes, aliases, and recreated functions block deletion before any 
   await assert.rejects(ops.remove({ target: { ...target, functionId: "replacement" }, versionId: "77" }));
   assert.equal(writes, 0);
 });
+
+test("read serving config by numeric version after rollback, reject alias drift", async () => {
+  const arn = "acs:fc:cn-hangzhou:123:functions/demo";
+  const {ops} = fixture({
+    getFunctionWithOptions: async (_, req) => ({ body: { ...current,
+      functionArn: req.qualifier ? arn + "/" + req.qualifier : arn, runtime: req.qualifier ? "serving" : "draft" } }),
+  });
+  const serving = await ops.readServing!({ target, versionId: "3" });
+  assert.equal(serving.runtime, "serving");
+  assert.equal(serving.functionArn, arn);
+  await assert.rejects(ops.readServing!({ target, versionId: "77" }));
+});
