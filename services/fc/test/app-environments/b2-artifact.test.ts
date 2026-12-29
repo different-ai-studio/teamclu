@@ -206,7 +206,7 @@ async function fixture() {
       account: "1234567890123456",
       artifactBucket: oss.bucket,
       artifactKey,
-      functionNamingMode: "environment_code",
+      functionNamingMode: "environment_code" as const,
       region: oss.region,
     },
     assertFence: async (f) => assert.deepEqual(f, fence),
@@ -404,6 +404,7 @@ test("OSS SDK carries pinned version query and native forbid-overwrite through s
   const scoped = environmentArtifacts({ ...options, client });
   for (const action of [() => scoped.prepareArtifact(fence), () => scoped.verifyArtifact(fence, receipt)]) {
     await assert.rejects(action, (e) => {
+      assert.ok(e instanceof Error && "code" in e);
       assert.equal(e.code, "artifact_unverified");
       assert.doesNotMatch(JSON.stringify(e), /public-read-write|1234567890123456|PrincipalARN|fixture-publisher/);
       return true;
@@ -434,14 +435,20 @@ test("correct bucket owner alone cannot prove private access or exclusive writin
 
 test("same app environments cannot exchange short-lived tag grants or obtain the deployment login", async () => {
   const { options, environmentArtifacts } = await fixture();
-  const registry = { host: "registry.test", namespace: "apps", push: { username: "static", password: "secret" } };
+  const registry = {
+    host: "registry.test",
+    pullHost: "internal.test",
+    namespace: "apps",
+    push: { username: "static", password: "secret" },
+    pull: { username: "reader", password: "read-only" },
+  };
   const grants = new Map<string, string>();
   async function mintImageUpload(reference: string) {
     const password = "token-" + grants.size;
     grants.set(password, reference);
     return { reference, password, username: "temporary", expiresAt: Date.now() + 60_000 };
   }
-  async function start(id: string, attempt: string, issuer: unknown) {
+  async function start(id: string, attempt: string, issuer: typeof mintImageUpload | undefined) {
     const pin = { ...sourcePin, appEnvironmentId: id };
     const ctx = {
       ...options,
