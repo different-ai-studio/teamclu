@@ -1,6 +1,19 @@
 # 移除工具权限审批
 
-状态：内部已决定删除，本文是删除清单和评估，不是实现。
+状态：行为已移除，兼容窗口内的残留见下。
+
+## 当前实现
+
+- daemon 和 pi 扩展不再询问工具权限，残留的 `confirm` 直接放行。模式相关的内部代码暂时保留，但不再拦截工具。
+- 桌面端的审批界面、提醒、本地模式存储和批准发送已删除，只留下面这一处兼容。
+- iOS、Expo 隐藏审批界面，删掉模式选择和模式发送，不做兼容。
+- 协议字段暂时保留。
+
+### 桌面端唯一的兼容点
+
+`packages/app/src/lib/teamclu/legacy-permission-compat.ts`：桌面端只要收到旧 daemon 的审批请求，就用 `SessionPermissionMode`（`full_access`，`remember = true`）告诉那个 agent 这个会话不用再问。旧 daemon 会放行正在等待的请求，并记住这个选择。
+
+请求来自两处：实时 `permission_request`（会话没打开也处理），以及在线快照里的 `pending_permissions`（覆盖桌面端关闭期间产生的请求）。同一会话同一 agent 同时只发一次；失败只记日志，不重试。
 
 决定：不再有「询问 / 完全访问」。pi 要跑的工具直接跑。人不在工具执行前做批准。
 
@@ -63,6 +76,7 @@
 - `packages/app/src/components/chat/permission-presentation.ts`
 - `packages/app/src/components/chat/permission-queue.ts`
 - `packages/app/src/components/chat/use-pending-permissions-queue.ts`
+- `packages/app/src/lib/actor/permission-actor.ts`
 - `packages/app/src/lib/session/session-permission-mode.ts`
 - `packages/app/src/lib/session/session-permission-mode-wire.ts`
 - `packages/app/src/lib/teamclu/sync-session-permission-mode.ts`
@@ -74,7 +88,6 @@
 - `packages/app/src/lib/teamclu/reply-acp-permission.ts`
 - `packages/app/src/lib/teamclu/restore-pending-permissions.ts`
 - 以上文件对应的 `__tests__` / `*.test.ts(x)`
-- `packages/app/src/components/settings/__tests__/GeneralSectionDefaultPermission.test.tsx`
 
 `QuestionCard`、`pendingQuestions` 留下。
 
@@ -152,11 +165,11 @@
 | `GeneralSection.tsx` | 设备默认「完全访问」 |
 | `settings/cron/CronJobDialog.tsx`、`lib/cron/cron-utils.ts`、`stores/cron.ts` | 任务的权限选项 |
 | `MqttLiveWiring.tsx`、`mqtt-live-wiring/handle-acp-event.ts` | `permission_request`、`permission_resolved` |
-| `lib/daemon/teamclu-rpc.ts` | 模式下拉和本地存储。`sessionPermissionMode` 与启动参数在兼容窗口内写死为 `full_access`，窗口结束后再删 |
+| `lib/daemon/teamclu-rpc.ts` | 启动请求里的模式参数。`sessionPermissionMode` 只给兼容点用，窗口结束后再删 |
 | `lib/teamclu/runtime-command.ts` | grant / deny |
 | `stores/v2-streaming-store.ts` | `pendingPermissionsByRequestId` |
 | `stores/session-store.ts`、`stores/session-types.ts` | `pendingPermissions`、`ToolCallPermission` |
-| `stores/runtime-state-store.ts` | 从在线快照恢复审批 |
+| `stores/runtime-state-store.ts` | 在线快照里的审批交给兼容点，不再恢复成卡片 |
 | `hooks/use-session-list-activity-map.ts`、`lib/session/session-list-activity.ts` | 侧栏「等待批准」 |
 | `locales/zh-CN.json`、`locales/en.json` | `permissionCard`、`permissionNotify`、`permissionMode`、设置和定时任务里的完全访问文案 |
 | 会话创建、发消息 | `metadata.permission_mode`。旧消息里的字段忽略 |
@@ -192,7 +205,7 @@ OpenAPI 只改说明：`docs/openapi/teamclu-api.v1.yaml` 里 `InsertMessageRequ
 
 主要风险是版本错开，不是数据迁移：
 
-1. **新客户端配旧 daemon。** 不留审批界面。兼容只做一件事：打开会话或启动 agent 时，沿旧协议把该 agent 设成 `full_access`（`SessionPermissionMode`，`remember = true`；启动请求里的 `permission_mode` 同样写死）。旧 daemon 收到后自己放行，已经弹出的请求也会被它清掉。手机退到后台同样有效。不要自动点「允许」，那只在客户端还开着时有用，而且会多留一整条批准发送链路。不要发「始终允许」。旧客户端仍可能把同一会话改回询问，所以新客户端在自己打开会话时再声明一次。窗口结束后删掉这次发送。残留是每个客户端一个发送点，界面、本地存储、卡片、批准 RPC 都不留。
+1. **新客户端配旧 daemon。** 不留审批界面。移动端（iOS、Expo）不做兼容。桌面端只在收到审批请求时，把该 agent 的这个会话设成 `full_access`。打开会话、启动 agent、发消息都不再带模式。不自动点「允许」，不发「始终允许」。桌面端关着时，旧 daemon 上等待的 agent 要等桌面端打开后才放行。窗口结束后删掉这处兼容。
 2. **旧客户端配新 daemon。** 旧客户端还会发模式 RPC、还会在消息上带 `permission_mode`。新 daemon 要忽略这些字段，不能把启动或发消息判失败。协议字段先停止使用，过一个版本再 `reserved` 删掉。
 3. **提问被误删。** 批准和提问共用 manager、聊天审批台、超时扫描和 pi 的 UI 回调。先挪再删。
 4. **进行中的批准。** 升级时若正好有一张未批准的请求，新 daemon 不再认识它。pi 侧确认框会一直等到进程重开。升级窗口可以接受；不需要把这些请求写进数据库再迁移。
@@ -200,7 +213,7 @@ OpenAPI 只改说明：`docs/openapi/teamclu-api.v1.yaml` 里 `InsertMessageRequ
 建议按这个顺序拆 PR，每步都能单独回退：
 
 1. daemon 和 pi 扩展停止询问，并忽略客户端仍送来的模式。提问、知识库闸门保持原样。
-2. 三个客户端去掉入口、卡片和本地存储。打开会话时把旧 daemon 上的该 agent 设成 `full_access`。批准 RPC 和卡片删除。
+2. 三个客户端去掉入口、卡片和本地存储。桌面端收到审批请求时把旧 daemon 上的该会话设成 `full_access`。批准 RPC 和卡片删除。
 3. 确认在用的 daemon 都已更新后，删掉这次 `full_access` 发送。协议字段 `reserved` 并重新生成。删掉只为批准存在的文件。
 4. 改文档和文案。
 

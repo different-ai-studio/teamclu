@@ -388,7 +388,6 @@ describe('MessageList', () => {
       ],
       toolCalls: [],
       planEntries: [],
-      pendingPermissionsByRequestId: {},
       errorMessage: null,
       errorDetails: null,
       lastUpdate: 1,

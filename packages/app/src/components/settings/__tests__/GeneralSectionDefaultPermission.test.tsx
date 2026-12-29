@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 
 const mockInvoke = vi.fn()
-const mockReportDevicePermissionDefault = vi.fn()
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: mockInvoke,
@@ -102,10 +101,6 @@ vi.mock('../TeamDefaultAgentCard', () => ({
   TeamDefaultAgentCard: () => null,
 }))
 
-vi.mock('@/lib/teamclu/sync-session-permission-mode', () => ({
-  reportDevicePermissionDefault: mockReportDevicePermissionDefault,
-}))
-
 const findSelectByValue = (value: string) =>
   screen
     .getAllByTestId('app-select')
@@ -116,8 +111,6 @@ describe('GeneralSection default permission setting', () => {
     vi.resetModules()
     mockInvoke.mockReset()
     mockInvoke.mockResolvedValue(null)
-    mockReportDevicePermissionDefault.mockReset()
-    mockReportDevicePermissionDefault.mockResolvedValue(undefined)
     window.localStorage.clear()
 
     Object.defineProperty(window, 'matchMedia', {
@@ -137,6 +130,5 @@ describe('GeneralSection default permission setting', () => {
 
     expect(screen.queryByText('默认权限')).not.toBeInTheDocument()
     expect(findSelectByValue('default')).toBeUndefined()
-    expect(mockReportDevicePermissionDefault).not.toHaveBeenCalled()
   })
 })

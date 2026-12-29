@@ -217,8 +217,6 @@ export async function startSessionWithAgents(
           sessionId,
           agentType: plan.agentType,
           initialPrompt: "",
-          permissionMode: "full_access",
-          rememberPermission: true,
         })
         .catch((error: unknown) => deps.onRuntimeStartError(plan, error));
     }

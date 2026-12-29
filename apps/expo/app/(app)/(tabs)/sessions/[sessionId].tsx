@@ -818,29 +818,6 @@ export default function SessionDetailRoute() {
     );
   };
 
-  // An older daemon still asks until it is told this session is full access.
-  // Say it again whenever the seated agents are known: another client can
-  // switch the same session back.
-  useEffect(() => {
-    if (!sessionId || !teamMqtt || !currentTeam?.id || !state.currentMemberActorId) return;
-    if (agentParticipantIds.length === 0) return;
-    const rpc = createRuntimeRpcClient({
-      mqtt: teamMqtt,
-      teamId: currentTeam.id,
-      requesterActorId: state.currentMemberActorId,
-    });
-    for (const targetActorId of agentParticipantIds) {
-      void rpc
-        .sessionPermissionMode({
-          targetActorId,
-          sessionId,
-          permissionMode: "full_access",
-          remember: true,
-        })
-        .catch(() => {});
-    }
-  }, [agentParticipantIds, currentTeam?.id, sessionId, state.currentMemberActorId, teamMqtt]);
-
   // Questions that arrived live, plus the ones an agent is still waiting on
   // that this screen never saw fire (opened or reopened after the
   // `question_asked`): without the second half the agent waits on a card

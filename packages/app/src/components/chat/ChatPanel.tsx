@@ -57,8 +57,6 @@ import { voiceSegmentTextForSend } from "@/lib/voice/voice-segment-text";
 import { renderChatEmptyState } from "./chat-empty-state";
 import { SessionErrorAlert } from "./SessionErrorAlert";
 import { isPersistentSessionTurnError } from "@/lib/agent/agent-turn-error";
-import { hasVisiblePendingPermissions } from "./PermissionCard";
-import { collectAcpStreamingPermissions } from "@/lib/teamclu/acp-permission-entries";
 import { interruptAgentActor } from "@/lib/teamclu/interrupt-agent";
 import { toast } from "sonner";
 import { AcpStreamDebugPanel } from "./AcpStreamDebugPanel";
@@ -122,19 +120,10 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
     void ensureParticipants([activeSessionId]);
   }, [activeSessionId, ensureParticipants]);
 
-  React.useEffect(() => {
-    if (!activeSessionId) return;
-    // Older daemons still ask until told. A current daemon accepts and ignores it.
-    void import("@/lib/teamclu/sync-session-permission-mode").then(({ syncSessionPermissionModeToDaemon }) =>
-      syncSessionPermissionModeToDaemon(activeSessionId, "fullAccess", true),
-    );
-  }, [activeSessionId]);
-
   const error = useSessionStore(s => s.error);
   const errorSessionId = useSessionStore(s => s.errorSessionId);
   const messageQueue = useSessionStore(s => s.messageQueue);
   const sessionError = useSessionStore(s => s.sessionError);
-  const pendingPermissions = useSessionStore(s => s.pendingPermissions);
   const pendingQuestions = useSessionStore(s => s.pendingQuestions);
   // Only id/parentID — ignore unrelated session field writes (title, preview, …).
   const sessionParentLinksKey = useSessionStore((s) =>
@@ -194,36 +183,6 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
     }
     return [];
   }, [v2Streams, persistedSessionPlan]);
-
-  const acpPendingForTodo = React.useMemo(
-    () =>
-      collectAcpStreamingPermissions(
-        activeSessionId,
-        useV2StreamingStore.getState().byKey,
-      ),
-    // v2Streams changes whenever an entry's pending permissions do; byKey is
-    // read via getState() so a text delta does not recompute this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeSessionId, v2Streams],
-  );
-  const showInlineTodo = React.useMemo(() => {
-    if (messageQueue.length === 0 && planTodos.length === 0) return false;
-    return !hasVisiblePendingPermissions(
-      activeSessionId,
-      useSessionStore.getState().sessions,
-      pendingPermissions,
-      acpPendingForTodo,
-    );
-    // sessionParentLinks is the change signal for the getState() read above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    activeSessionId,
-    acpPendingForTodo,
-    messageQueue.length,
-    pendingPermissions,
-    sessionParentLinks,
-    planTodos.length,
-  ]);
 
   // The plan slot shows the live plan entries from the v2 stream (or the
   // persisted plan for the session).
@@ -1154,7 +1113,6 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
             onComposerFocus={handleComposerFocus}
             stackTodos={hasComposerPlanData ? (combinedTodos as Todo[]) : []}
             stackQueue={hasComposerPlanData ? messageQueue : []}
-            planSlotHidden={hasComposerPlanData && !showInlineTodo}
             pendingQuestion={activeInputQuestion}
           />
       ) : null}

@@ -5,7 +5,6 @@ import { Toaster, toast } from "sonner";
 import { PageAccessConsentDialog } from "@/components/extension/PageAccessConsentDialog";
 import { SsoNamePrompt } from "@/components/auth/SsoNamePrompt";
 import { StepUpDialog } from "@/components/auth/StepUpDialog";
-import { installPermissionAttention } from "@/lib/teamclu/permission-attention";
 import { cn, isTauri, removeStartupSkeleton } from "@/lib/utils";
 import { capabilities } from "@/lib/config/platform";
 import { isSoloBuild } from "@/lib/config/solo-build";
@@ -732,11 +731,6 @@ function AppContent() {
 }
 
 function App() {
-  React.useEffect(() => {
-    if (!isTauri()) return;
-    return installPermissionAttention();
-  }, []);
-
   React.useEffect(() => {
     // Test-only control surface. Behind a build-time constant and a dynamic
     // import so a normal build drops both this branch and the ~30KB module it

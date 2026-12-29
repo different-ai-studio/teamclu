@@ -27,10 +27,6 @@ struct AgentsSheet: View {
     let onApplyModel: (MemberSheetAgent, String) -> Void
     /// Called when the user confirms they want to interrupt an agent's reply.
     let onInterrupt: (MemberSheetAgent) -> Void
-    /// The session's permission mode, shown in the Permissions section.
-    let permissionMode: SessionPermissionMode
-    /// Called when the user picks a different permission mode.
-    let onSetPermissionMode: (SessionPermissionMode) -> Void
 
     @State private var pendingTerminate: MemberSheetAgent?
 
@@ -74,10 +70,6 @@ struct AgentsSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .onAppear {
-            // Kept on the initializer so existing call sites still compile.
-            _ = (permissionMode, onSetPermissionMode)
-        }
     }
 
     // MARK: - Subviews

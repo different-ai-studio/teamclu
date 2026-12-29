@@ -1184,41 +1184,11 @@
     "showLess": "收起",
     "streamingBar": {
       "streamingActive": "正在回复",
-      "waitingApproval": "等待你审批后继续…",
       "waitingQuestion": "等待你的回答",
       "expand": "展开",
       "collapse": "收起",
       "enlarge": "放大",
       "restore": "还原"
-    },
-    "permissionCard": {
-      "requestExecuteCommand": "请求执行命令",
-      "requestWriteFile": "请求写入文件",
-      "requestEditFile": "请求编辑文件",
-      "requestReadFile": "请求读取文件",
-      "requestAccessExternalPath": "请求访问外部路径",
-      "requestRunSkill": "请求运行技能",
-      "requestedSkill": "请求的技能",
-      "sourceToolInvocation": "来自 {{tool}} 工具调用",
-      "waitingExternalPathApproval": "读取工作区外路径前需要你的确认",
-      "childSessionWaitingApproval": "子智能体正在等待你的审批",
-      "subagentUnboundTaskWaitingApproval": "子智能体任务等待审批（未能定位具体任务）",
-      "toolInvocationWaitingApproval": "工具调用正在等待你的审批",
-      "waitingForApproval": "等待 {{name}} 批准",
-      "queuePosition": "第 {{current}} / {{total}} 条",
-      "approvalSectionAria": "权限审批",
-      "approve": "允许",
-      "outcomeColdAria": "审批不可用",
-      "outcomeColdTitle": "无法提交审批",
-      "outcomeColdBody": "智能体连接已结束，此请求不会执行。",
-      "outcomeDismiss": "知道了",
-      "outcomeContinue": "在会话中继续",
-      "sendFailed": "未能发送你的选择，请重试。",
-      "retry": "重试"
-    },
-    "permissionNotify": {
-      "waitingTitle": "本机智能体等你批准",
-      "fallbackTool": "一个工具调用"
     },
     "todo": {
       "stackSummary": "{{count}} 项任务 · {{completed}} 已完成"
@@ -1259,10 +1229,6 @@
         "title": "Bash",
         "defaultDescription": "执行命令",
         "noOutput": "无输出"
-      },
-      "permission": {
-        "bash": "Bash",
-        "tool": "工具"
       },
       "pageNav": {
         "title": "页面链接",
@@ -1307,7 +1273,6 @@
       "task": {
         "title": "子助手",
         "defaultDescription": "子助手任务",
-        "waitingPermission": "等待授权",
         "collapsePrompt": "收起"
       },
       "roleLoad": {
@@ -1373,10 +1338,6 @@
       "installed": "已安装",
       "modelSettings": "语音模型设置",
       "unsupported": "本机暂不支持本地语音输入"
-    },
-    "permissionMode": {
-      "default": "询问",
-      "fullAccess": "完全访问权限"
     },
     "knowledgeMode": {
       "title": "知识库",
@@ -1919,7 +1880,6 @@
     "unpin": "取消固定",
     "moreActions": "更多操作",
     "closeActions": "关闭操作",
-    "awaitingConfirmation": "等待确认",
     "sessionRunning": "运行中",
     "loadMore": "加载更多",
     "archive": "归档",
@@ -2026,12 +1986,7 @@
     "retry": "重试"
   },
   "permission": {
-    "request": "权限请求",
-    "deny": "拒绝",
-    "alwaysAllow": "始终允许",
-    "read": "读取",
-    "write": "写入",
-    "edit": "编辑"
+    "deny": "拒绝"
   },
   "app": {
     "fileUpdated": "文件已更新",
@@ -3113,10 +3068,6 @@
       "appearance": "外观",
       "language": "语言",
       "languageDesc": "选择应用界面语言",
-      "defaultPermission": "默认权限",
-      "defaultPermissionDesc": "之后新开的会话用这个权限。已经启动过的会话保持自己的权限，改这里不会动它们。",
-      "defaultPermissionAsk": "询问",
-      "defaultPermissionFullAccess": "完全访问",
       "closeWindow": "关闭窗口时",
       "closeWindowAsk": "每次询问",
       "closeWindowTray": "最小化到托盘（保持智能体）",
@@ -4271,9 +4222,6 @@
       "noJobs": "暂无定时作业",
       "noJobsDesc": "创建您的第一个自动化任务，让 AI 助手按计划执行操作。例如，每 30 分钟检查一次审批平台。",
       "createFirstJob": "创建您的第一个作业",
-      "fullAccess": "完全访问权限",
-      "fullAccessDesc": "自动批准工具调用。定时任务无人值守，弹出审批也没人处理。",
-      "fullAccessOffDesc": "需要人工审批。任务会一直等待，直到有人处理或超时。",
       "reuseSession": "复用同一会话",
       "reuseSessionOnDesc": "每次运行在同一条云端会话里继续对话，共享上下文。",
       "reuseSessionOffDesc": "每次运行新建一条会话（默认）。",

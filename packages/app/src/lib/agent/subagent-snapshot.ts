@@ -98,7 +98,6 @@ export function entryFromPersistedSubagentSnapshot(
     parts: snapshot as MessagePart[],
     toolCalls: [],
     planEntries: [],
-    pendingPermissionsByRequestId: {},
     errorMessage: null,
     errorDetails: null,
     lastUpdate: 0,

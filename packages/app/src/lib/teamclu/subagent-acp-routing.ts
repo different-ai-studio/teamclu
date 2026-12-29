@@ -75,7 +75,6 @@ export function shouldRouteOrphanSubagentEvent(
 ): boolean {
   const event = acpEvent?.event;
   if (!event) return false;
-  if (event.case === "permissionRequest") return false;
   if (event.case === "planUpdate" || event.case === "availableCommands") {
     return false;
   }

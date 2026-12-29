@@ -2,7 +2,6 @@ import * as React from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Loader2, Maximize2, Minimize2, Square } from "lucide-react";
 import { actorAvatarColor } from "@/lib/actor/actor-color";
-import { resolveApprovalAnchorActorId } from "@/lib/actor/permission-actor";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
 import { cn } from "@/lib/utils";
 import { NATIVE_SCROLLBAR_CLASS } from "@/lib/ui/native-scrollbar";
@@ -13,22 +12,17 @@ import {
   type AgentStreamEntry,
 } from "@/stores/v2-streaming-store";
 import { useLiveStreamEntry } from "@/lib/stream/session-streams";
-import { PermissionApprovalPanel } from "./PermissionApprovalPanel";
-import { PermissionWaitingBanner } from "./PermissionWaitingBanner";
 import { ComposerPlanSlot } from "./ComposerPlanSlot";
 import { QuestionInputDock } from "./QuestionInputDock";
 import { StreamingAgentBubble } from "./StreamingAgentBubble";
 import { type PendingQuestionState } from "@/stores/session-types";
 import {
   composerGlassChildClass,
-  composerGlassFillClass,
   composerGlassSurfaceClass,
   composerStackFormSlotClass,
   composerStackRowDividerClass,
   composerStackShellClass,
 } from "./composer-glass";
-import { useSessionSelectionStore } from "@/stores/session-selection-store";
-import { usePendingPermissionsQueue } from "./use-pending-permissions-queue";
 
 export type ActiveStreamingAgent = {
   actorId: string;
@@ -135,7 +129,6 @@ function useLiveScrollFollow(active: boolean, entry: AgentStreamEntry | undefine
 function ComposerAgentStrip({
   actorId,
   displayNameHint,
-  waitingForApproval,
   waitingForQuestion = false,
   showInterrupt,
   onInterrupt,
@@ -150,7 +143,6 @@ function ComposerAgentStrip({
 }: {
   actorId: string;
   displayNameHint?: string;
-  waitingForApproval: boolean;
   waitingForQuestion?: boolean;
   showInterrupt: boolean;
   onInterrupt: (agentId: string) => void;
@@ -190,9 +182,7 @@ function ComposerAgentStrip({
     showInlinePanel ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
   );
 
-  const statusLabel = waitingForApproval ? (
-    t("chat.streamingBar.waitingApproval", "Waiting for your approval…")
-  ) : waitingForQuestion ? (
+  const statusLabel = waitingForQuestion ? (
     <>
       {t("chat.streamingBar.waitingQuestion", "等待你的回答")}
       <span
@@ -265,12 +255,7 @@ function ComposerAgentStrip({
               <span className="text-[12.5px] font-semibold text-foreground">
                 {displayName}
               </span>
-              <span
-                className={cn(
-                  "text-[11px] text-faint",
-                  !waitingForApproval && "text-muted-foreground",
-                )}
-              >
+              <span className="text-[11px] text-muted-foreground">
                 {statusLabel}
               </span>
             </div>
@@ -291,12 +276,7 @@ function ComposerAgentStrip({
               <span className="text-[12.5px] font-semibold text-foreground">
                 {displayName}
               </span>
-              <span
-                className={cn(
-                  "text-[11px] text-faint",
-                  !waitingForApproval && "text-muted-foreground",
-                )}
-              >
+              <span className="text-[11px] text-muted-foreground">
                 {statusLabel}
               </span>
             </div>
@@ -536,8 +516,6 @@ export function ComposerStack({
   todos = [],
   queue = [],
   onRemoveFromQueue,
-  planSlotHidden = false,
-  permissionSessionId = null,
   pendingQuestion = null,
   children,
 }: {
@@ -546,29 +524,10 @@ export function ComposerStack({
   todos?: Todo[];
   queue?: QueuedMessage[];
   onRemoveFromQueue?: (id: string) => void;
-  /** Hide plan slot visually but keep state (e.g. while approval card is showing). */
-  planSlotHidden?: boolean;
-  /** Session whose pending ACP permissions render in this stack (defaults to main active). */
-  permissionSessionId?: string | null;
   /** Pending agent question — renders in-stack above input and keeps live context visible. */
   pendingQuestion?: PendingQuestionState | null;
   children?: React.ReactNode;
 }) {
-  const activeSessionId = useSessionSelectionStore((s) => s.activeSessionId);
-  const resolvedPermissionSessionId = permissionSessionId ?? activeSessionId;
-  const {
-    currentEntry,
-    queuedCount,
-    waitingRequesterActorId,
-    onReplyStart,
-    onReplyRollback,
-  } = usePendingPermissionsQueue(resolvedPermissionSessionId);
-
-  const streamingActorIds = React.useMemo(
-    () => agents.map((agent) => agent.actorId),
-    [agents],
-  );
-
   // Selectors that reduce to an actor id: a delta re-runs them but re-renders
   // the stack only when the answer changes.
   const newestActorId = useV2StreamingStore((s) => {
@@ -670,41 +629,11 @@ export function ComposerStack({
   const enlargedIsQuestionAnchor =
     Boolean(enlargedAgent) && hasPendingQuestion && questionActorId === enlargedAgent?.actorId;
 
-  const anchorActorId = React.useMemo(
-    () => resolveApprovalAnchorActorId(currentEntry, streamingActorIds),
-    [currentEntry, streamingActorIds],
-  );
-
-  const showApprovalOnly =
-    currentEntry !== null && agents.length === 0 && !hasPendingQuestion;
-
-  const showWaitingOnly =
-    currentEntry === null &&
-    waitingRequesterActorId !== null &&
-    agents.length === 0 &&
-    !hasPendingQuestion;
-
-  const hasApproval = currentEntry !== null;
-  const hasPermissionChrome =
-    hasApproval || waitingRequesterActorId !== null;
-  const showAgentSection =
-    agents.length > 0 || showApprovalOnly || showWaitingOnly || hasPendingQuestion;
+  const showAgentSection = agents.length > 0 || hasPendingQuestion;
   const showPlan = todos.length > 0 || queue.length > 0;
   const showTopChrome = showAgentSection || showPlan;
   const planRoundsTop = showPlan && !showAgentSection;
   const hideComposerInput = hasPendingQuestion;
-
-  const approvalExpandClasses = cn(
-    "grid transition-[grid-template-rows] duration-[400ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-    hasPermissionChrome ? "grid-rows-[1fr]" : "grid-rows-[0fr]",
-  );
-
-  const approvalPanelMotionClasses = cn(
-    "box-border w-full origin-bottom transition-[transform,opacity] duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-    hasPermissionChrome
-      ? "translate-y-0 opacity-100 delay-75"
-      : "translate-y-3 opacity-0 motion-safe:delay-0",
-  );
 
   return (
     <div
@@ -716,11 +645,7 @@ export function ComposerStack({
           agent={enlargedAgent}
           onRestore={restoreEnlarge}
           onInterrupt={onInterrupt}
-          showInterrupt={
-            Boolean(onInterrupt) &&
-            anchorActorId !== enlargedAgent.actorId &&
-            !enlargedIsQuestionAnchor
-          }
+          showInterrupt={Boolean(onInterrupt) && !enlargedIsQuestionAnchor}
           waitingForQuestion={enlargedIsQuestionAnchor}
           suppressQuestionToolCallId={
             enlargedIsQuestionAnchor ? pendingQuestion?.toolCallId : undefined
@@ -734,90 +659,36 @@ export function ComposerStack({
             <div data-testid="streaming-agents-dock" className="box-border w-full">
               <div
                 data-testid="streaming-agent-shell"
-                className={cn(
-                  "box-border w-full overflow-hidden",
-                  hasPermissionChrome && "rounded-t-[14px]",
-                  hasPermissionChrome && composerGlassFillClass,
-                )}
+                className="box-border w-full overflow-hidden"
               >
-                <div
-                  data-testid="composer-approval-chrome"
-                  className={cn(hasPermissionChrome && "rounded-t-[14px]")}
-                >
-                  <div
-                    className={approvalExpandClasses}
-                    data-testid="pending-permission-expand"
-                    data-open={hasPermissionChrome ? "true" : "false"}
-                  >
-                    <div className="min-h-0 overflow-hidden">
-                      {currentEntry ? (
-                        <PermissionApprovalPanel
-                          entry={currentEntry}
-                          queueIndex={0}
-                          queueTotal={queuedCount}
-                          onReplyStart={onReplyStart}
-                          onReplyRollback={onReplyRollback}
-                          onContinueConversation={() => {
-                            const editor = document.querySelector(
-                              '[data-testid="v2-composer-editor"]',
-                            ) as HTMLElement | null;
-                            editor?.focus();
-                          }}
-                          appearance="glass"
-                          className={cn(
-                            approvalPanelMotionClasses,
-                            composerStackRowDividerClass,
-                          )}
-                        />
-                      ) : waitingRequesterActorId ? (
-                        <PermissionWaitingBanner
-                          requesterActorId={waitingRequesterActorId}
-                          appearance="glass"
-                          className={cn(
-                            approvalPanelMotionClasses,
-                            composerStackRowDividerClass,
-                          )}
-                        />
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-
-                {!showApprovalOnly && !showWaitingOnly
-                  ? agents.map((agent, index) => {
-                      const isAnchor =
-                        anchorActorId === agent.actorId && currentEntry !== null;
-                      const isQuestionAnchor =
-                        hasPendingQuestion && questionActorId === agent.actorId;
-                      return (
-                        <ComposerAgentStrip
-                          key={agent.actorId}
-                          actorId={agent.actorId}
-                          displayNameHint={agent.displayName}
-                          waitingForApproval={isAnchor}
-                          waitingForQuestion={isQuestionAnchor}
-                          showInterrupt={
-                            Boolean(onInterrupt) && !isAnchor && !isQuestionAnchor
-                          }
-                          onInterrupt={onInterrupt ?? (() => {})}
-                          roundsTop={!hasPermissionChrome && index === 0 && !hasPendingQuestion}
-                          embeddedInGlass={hasPermissionChrome || hasPendingQuestion}
-                          expanded={
-                            hasPendingQuestion && isQuestionAnchor
-                              ? true
-                              : expandedActorId === agent.actorId
-                          }
-                          enlarged={enlargedActorId === agent.actorId}
-                          onToggleExpand={() => toggleExpand(agent.actorId)}
-                          onToggleEnlarge={() => toggleEnlarge(agent.actorId)}
-                          sessionId={agent.sessionId}
-                          suppressQuestionToolCallId={
-                            isQuestionAnchor ? pendingQuestion?.toolCallId : undefined
-                          }
-                        />
-                      );
-                    })
-                  : null}
+                {agents.map((agent, index) => {
+                  const isQuestionAnchor =
+                    hasPendingQuestion && questionActorId === agent.actorId;
+                  return (
+                    <ComposerAgentStrip
+                      key={agent.actorId}
+                      actorId={agent.actorId}
+                      displayNameHint={agent.displayName}
+                      waitingForQuestion={isQuestionAnchor}
+                      showInterrupt={Boolean(onInterrupt) && !isQuestionAnchor}
+                      onInterrupt={onInterrupt ?? (() => {})}
+                      roundsTop={index === 0 && !hasPendingQuestion}
+                      embeddedInGlass={hasPendingQuestion}
+                      expanded={
+                        hasPendingQuestion && isQuestionAnchor
+                          ? true
+                          : expandedActorId === agent.actorId
+                      }
+                      enlarged={enlargedActorId === agent.actorId}
+                      onToggleExpand={() => toggleExpand(agent.actorId)}
+                      onToggleEnlarge={() => toggleEnlarge(agent.actorId)}
+                      sessionId={agent.sessionId}
+                      suppressQuestionToolCallId={
+                        isQuestionAnchor ? pendingQuestion?.toolCallId : undefined
+                      }
+                    />
+                  );
+                })}
 
                 {hasPendingQuestion && pendingQuestion ? (
                   <QuestionInputDock
@@ -836,7 +707,6 @@ export function ComposerStack({
               queue={queue}
               onRemoveFromQueue={onRemoveFromQueue}
               roundsTop={planRoundsTop}
-              hidden={planSlotHidden}
             />
           ) : null}
         </div>

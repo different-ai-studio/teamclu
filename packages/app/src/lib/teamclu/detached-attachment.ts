@@ -1,4 +1,3 @@
-import { clearPendingPermissionsOnTurnIdle } from "@/lib/teamclu/handle-session-event-permission-resolved";
 import { sessionFlowLog } from "@/lib/session/session-flow-log";
 import { attachmentKey, useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -14,8 +13,7 @@ export function isSessionAttached(actorId: string, sessionId: string): boolean {
 
 /**
  * The daemon no longer holds the agent's attachment to this session, so the
- * turn it was running is gone: nothing will answer a question, an approval or
- * a cancel, and no Active→Idle will arrive to close the dock. Drop what this
+ * turn it was running is gone: nothing will answer a question or a cancel, and no Active→Idle will arrive to close the dock. Drop what this
  * client still shows for that turn.
  *
  * Callers must already know the attachment is gone — from the daemon's own
@@ -29,7 +27,6 @@ export function releaseDetachedTurn(sessionId: string, actorId: string, reason: 
   const streaming = useV2StreamingStore.getState();
   streaming.closeLiveDock(sid, aid, { reason });
   streaming.clearInterruptedFlushPending(sid, aid);
-  clearPendingPermissionsOnTurnIdle(sid, aid);
   useSessionStore.getState().dropQuestionsForAgent(sid, aid);
   sessionFlowLog("attachment.detached.release", { sessionId: sid, actorId: aid, reason });
 }

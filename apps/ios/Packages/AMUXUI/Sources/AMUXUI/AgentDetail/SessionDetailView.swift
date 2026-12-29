@@ -585,8 +585,6 @@ public struct SessionDetailView: View {
                     onApplyModelForAgent: { agent, modelID in
                         viewModel.setModel(forAgent: agent.id, model: modelID)
                     },
-                    permissionMode: viewModel.displayedPermissionMode,
-                    onSetPermissionMode: { viewModel.setPermissionMode($0) },
                     onSend: { attachmentURLs in
                         let text = promptText
                         let modelId = resolvedModelId
@@ -1211,8 +1209,7 @@ public struct SessionDetailView: View {
                     candidates: viewModel.candidatesForAddAgent(),
                     teamID: viewModel.teamIDRef,
                     workspacesRepository: workspacesRepository,
-                    agentPresenceStore: agentPresenceStore,
-                    permissionMode: viewModel.displayedPermissionMode
+                    agentPresenceStore: agentPresenceStore
                 ) { selection in
                     Task {
                         await viewModel.addAgent(
@@ -1220,8 +1217,7 @@ public struct SessionDetailView: View {
                             workspaceID: selection.workspaceID,
                             worktreePath: selection.workspacePath,
                             agentType: selection.agentType.asAmuxAgentType,
-                            modelID: selection.modelID,
-                            permissionMode: selection.permissionMode
+                            modelID: selection.modelID
                         )
                     }
                 }
@@ -1305,8 +1301,6 @@ public struct SessionDetailView: View {
             }
             await viewModel.outboxSender?.start()
             viewModel.start(modelContext: modelContext)
-            // Older daemons still ask until told. A current daemon accepts this and does not ask.
-            viewModel.setPermissionMode(.fullAccess)
             // The pending-approval hook below may have fired before the
             // session was set; apply what the attachments already carry.
             viewModel.restorePendingPermissions(from: sessionAttachments, modelContext: modelContext)

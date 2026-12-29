@@ -443,8 +443,6 @@ export default function SessionMembersRoute() {
             agentType: plan.agentType,
             initialPrompt: "",
             modelId: selection?.modelId ?? undefined,
-            permissionMode: "full_access",
-            rememberPermission: true,
           }).catch((err) => {
             showToast(
               "error",
@@ -591,8 +589,6 @@ export default function SessionMembersRoute() {
           agentType: plan.agentType,
           initialPrompt: "",
           resetBackendBinding: true,
-          permissionMode: "full_access",
-          rememberPermission: true,
         });
         showToast("success", t("Runtime restart requested"));
       } catch (err) {
@@ -635,7 +631,6 @@ export default function SessionMembersRoute() {
             models={catalogByAgentId.get(configuringAgent.actorId) ?? NO_MODELS}
             onCancel={() => setPendingAgentAdd(null)}
             onConfirm={handleAgentConfigured}
-            showPermission
             workspaces={configuringWorkspaceChoices}
           />
         ) : (

@@ -15,7 +15,6 @@ const baseEntry = (toolCalls: AgentStreamEntry["toolCalls"]): AgentStreamEntry =
   parts: [],
   toolCalls,
   planEntries: [],
-  pendingPermissionsByRequestId: {},
   errorMessage: null,
   errorDetails: null,
   lastUpdate: 0,

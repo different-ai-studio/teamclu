@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AcpEvent } from "@/lib/proto/amux_pb";
-import { bindTaskChild, tryBindChildFromPermission } from "@/lib/teamclu/subagent-acp-binding";
+import { bindTaskChild } from "@/lib/teamclu/subagent-acp-binding";
 import {
   resolveOrphanSubagentParentToolId,
   shouldRouteOrphanSubagentEvent,
@@ -172,64 +172,6 @@ describe("early bind from toolUse metadata", () => {
     expect(useV2StreamingStore.getState().childAcpSessionToToolId.ses_child).toBe(
       "task-1",
     );
-  });
-});
-
-describe("permission bind uses sourceToolCallId", () => {
-  beforeEach(() => {
-    useV2StreamingStore.setState({
-      byKey: {
-        [`${SID}::${ACTOR}`]: {
-          sessionId: SID,
-          actorId: ACTOR,
-          outputText: "",
-          thinkingText: "",
-          parts: [],
-          toolCalls: [
-            {
-              id: "task-a",
-              name: "task",
-              status: "calling",
-              arguments: { subagent_type: "general" },
-              startTime: new Date(),
-            },
-            {
-              id: "task-b",
-              name: "task",
-              status: "calling",
-              arguments: { subagent_type: "general" },
-              startTime: new Date(),
-            },
-          ],
-          planEntries: [],
-          pendingPermissionsByRequestId: {},
-          errorMessage: null,
-          errorDetails: null,
-          lastUpdate: 0,
-          active: true,
-          streamId: "s1",
-        },
-      },
-      revisionBySession: {},
-      archived: [],
-      persistedPlansBySession: {},
-      subagentByToolId: {},
-      archivedSubagentByToolId: {},
-      childAcpSessionToToolId: {},
-      pendingSubagentEvents: {},
-    });
-  });
-
-  it("binds to explicit parent tool id", () => {
-    tryBindChildFromPermission(SID, ACTOR, "ses_child_b", "task-b");
-    expect(useV2StreamingStore.getState().childAcpSessionToToolId.ses_child_b).toBe(
-      "task-b",
-    );
-  });
-
-  it("does not bind without sourceToolCallId", () => {
-    tryBindChildFromPermission(SID, ACTOR, "ses_child_b");
-    expect(useV2StreamingStore.getState().childAcpSessionToToolId.ses_child_b).toBeUndefined();
   });
 });
 

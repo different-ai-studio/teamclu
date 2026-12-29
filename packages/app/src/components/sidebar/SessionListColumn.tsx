@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Search, Loader2, MessageSquare, Pin, Archive, Pencil, Ellipsis, Info, SquarePen, SlidersHorizontal, X, ListChecks, Check, HelpCircle, Stamp, Clock, ChevronDown, Waypoints, LayoutGrid } from 'lucide-react'
+import { Search, Loader2, MessageSquare, Pin, Archive, Pencil, Ellipsis, Info, SquarePen, SlidersHorizontal, X, ListChecks, Check, HelpCircle, Clock, ChevronDown, Waypoints, LayoutGrid } from 'lucide-react'
 import { useSessionStore } from '@/stores/session-store'
 import { useUIStore } from '@/stores/ui'
 import { useSessionListStore, type SessionListEntry } from '@/stores/session-list-store'
@@ -152,7 +152,6 @@ function sessionActivityLabel(
 ): string {
   if (activity.state === 'running') return t('sidebar.sessionRunning', 'Running')
   if (activity.kind === 'question') return t('sessions.detail.awaitingQuestion', 'Awaiting answer')
-  if (activity.kind === 'permission') return t('sidebar.awaitingConfirmation', 'Awaiting confirmation')
   return t('sessions.detail.waiting', 'Waiting')
 }
 
@@ -178,16 +177,13 @@ function SessionActivityBadge({ activity }: { activity?: SessionListActivity }) 
   }
 
   const isQuestion = activity.kind === 'question'
-  const isPermission = activity.kind === 'permission'
   return (
     <span
       className={cn(
         'mr-1 inline-grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border',
         isQuestion
           ? 'border-indigo-500/20 bg-indigo-500/10 text-indigo-600'
-          : isPermission
-            ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-600'
-            : 'border-amber-500/20 bg-amber-500/10 text-amber-700',
+          : 'border-amber-500/20 bg-amber-500/10 text-amber-700',
       )}
       title={label}
       aria-label={label}
@@ -196,8 +192,6 @@ function SessionActivityBadge({ activity }: { activity?: SessionListActivity }) 
     >
       {isQuestion ? (
         <HelpCircle className="h-3 w-3" strokeWidth={2.5} aria-hidden />
-      ) : isPermission ? (
-        <Stamp className="h-3 w-3" strokeWidth={2.5} aria-hidden />
       ) : (
         <Clock className="h-3 w-3" strokeWidth={2.5} aria-hidden />
       )}

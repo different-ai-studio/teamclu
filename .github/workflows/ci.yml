@@ -74,7 +74,6 @@ jobs:
           node --test
           apps/daemon/assets/pi-extension/session-context.test.mjs
           apps/daemon/assets/pi-extension/cloud-token-redaction.test.mjs
-          apps/daemon/assets/pi-extension/readonly-allow.test.mjs
           apps/daemon/assets/pi-extension/shell-session.test.mjs
           apps/daemon/assets/pi-extension/knowledge-gate.test.mjs
 

@@ -72,7 +72,6 @@ const sessionStoreMocks = vi.hoisted(() => ({
   hasMoreSessions: false,
   visibleSessionCount: 50,
   highlightedSessionIds: [],
-  pendingPermissions: [],
   pendingQuestions: [],
   setActiveSession: vi.fn(),
   archiveSession: vi.fn(),
@@ -233,7 +232,6 @@ describe('AppSidebar', () => {
     sessionStoreMocks.isLoadingArchivedSessions = false
     sessionStoreMocks.archivedSessionError = null
     sessionStoreMocks.highlightedSessionIds = []
-    sessionStoreMocks.pendingPermissions = []
     sessionStoreMocks.pendingQuestions = []
     sessionStoreMocks.loadArchivedSessions = vi.fn(() => Promise.resolve())
     sessionStoreMocks.openArchivedSession = vi.fn(() => Promise.resolve())

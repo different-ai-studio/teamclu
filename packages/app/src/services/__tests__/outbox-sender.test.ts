@@ -213,11 +213,9 @@ describe('outbox sender', () => {
     expect(sent.b).not.toHaveProperty('knowledge')
   })
 
-  it('carries the session permission so a remote cold start can use it', async () => {
-    const { setSessionPermissionMode } = await import('@/lib/session/session-permission-mode')
+  it('sends no tool permission mode with a mention', async () => {
     const { useOutboxStore } = await import('@/stores/outbox-store')
     const { startOutboxSender } = await import('../outbox-sender')
-    setSessionPermissionMode('sess-full', 'fullAccess')
 
     await useOutboxStore.getState().enqueue({
       messageId: 'msg-full',
@@ -233,12 +231,10 @@ describe('outbox sender', () => {
 
     await vi.waitFor(() => {
       expect(mocks.insertOutgoingMessage).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'msg-full',
-          metadata: expect.objectContaining({ permission_mode: 'full_access' }),
-        }),
+        expect.objectContaining({ id: 'msg-full' }),
       )
     })
+    expect(mocks.insertOutgoingMessage.mock.calls[0][0].metadata).not.toHaveProperty('permission_mode')
   })
 
   it('re-reads the roster when a mentioned agent is missing from the shared one', async () => {

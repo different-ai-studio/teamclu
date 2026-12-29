@@ -22,14 +22,6 @@ function makeSender(overrides: {
 }
 
 const CANCEL = { targetActorId: "agent-a", runtimeId: "rt-abcd", sessionId: "session-1" };
-const PERMISSION = {
-  targetActorId: "agent-a",
-  runtimeId: "rt-abcd",
-  sessionId: "session-1",
-  requestId: "perm-1",
-  granted: true,
-  optionId: "once",
-};
 const ANSWER = {
   targetActorId: "agent-a",
   runtimeId: "rt-abcd",
@@ -87,24 +79,9 @@ describe("runtime command dispatch", () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
-  // Issue #783: permission / answer share dispatch with cancel. A transport
-  // blip must not leave the agent stuck waiting on an approval the user
-  // already clicked — deliver via spawn-keyed MQTT after one RPC retry.
-  it("delivers permission response via spawn topic when rpc transport fails", async () => {
-    const rpc = vi.fn(async () => {
-      throw new Error("teamclu-rpc not initialized");
-    });
-    const { sender, publish } = makeSender({ rpc });
-
-    await sender.sendPermissionResponse(PERMISSION);
-
-    expect(rpc.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(publish).toHaveBeenCalledTimes(1);
-    expect(publish.mock.calls[0]?.[0]).toBe(
-      runtimeCommandsTopic("team-1", "agent-a", "rt-abcd"),
-    );
-  });
-
+  // Issue #783: answer shares dispatch with cancel. A transport blip must not
+  // leave the agent stuck waiting on an answer the user already gave —
+  // deliver via spawn-keyed MQTT after one RPC retry.
   it("delivers answer-question via spawn topic when rpc transport fails", async () => {
     const rpc = vi.fn(async () => {
       throw new Error("broker disconnected");
@@ -118,15 +95,6 @@ describe("runtime command dispatch", () => {
     expect(publish.mock.calls[0]?.[0]).toBe(
       runtimeCommandsTopic("team-1", "agent-a", "rt-abcd"),
     );
-  });
-
-  it("does not mqtt-fallback permission when the session is cold", async () => {
-    const { sender, publish } = makeSender({ rpc: async () => false });
-
-    await expect(sender.sendPermissionResponse(PERMISSION)).rejects.toThrow(
-      /no live attachment/,
-    );
-    expect(publish).not.toHaveBeenCalled();
   });
 
   it("does not mqtt-fallback answer-question when the session is cold", async () => {

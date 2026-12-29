@@ -1184,41 +1184,11 @@
     "showLess": "Show less",
     "streamingBar": {
       "streamingActive": "Replying",
-      "waitingApproval": "Waiting for your approval…",
       "waitingQuestion": "Waiting for your answer",
       "expand": "Expand",
       "collapse": "Collapse",
       "enlarge": "Enlarge",
       "restore": "Restore"
-    },
-    "permissionCard": {
-      "requestExecuteCommand": "requests to execute a command",
-      "requestWriteFile": "requests to write a file",
-      "requestEditFile": "requests to edit a file",
-      "requestReadFile": "requests to read a file",
-      "requestAccessExternalPath": "requests to access an external path",
-      "requestRunSkill": "requests to run a skill",
-      "requestedSkill": "Requested skill",
-      "sourceToolInvocation": "From {{tool}} tool call",
-      "waitingExternalPathApproval": "Confirmation is required before accessing a path outside the workspace",
-      "childSessionWaitingApproval": "A subagent is waiting for your approval",
-      "subagentUnboundTaskWaitingApproval": "A subagent task is waiting for approval (specific task not yet identified)",
-      "toolInvocationWaitingApproval": "A tool call is waiting for your approval",
-      "waitingForApproval": "Waiting for {{name}} to approve",
-      "queuePosition": "{{current}} / {{total}}",
-      "approvalSectionAria": "Permission approval",
-      "approve": "Allow",
-      "outcomeColdAria": "Approval unavailable",
-      "outcomeColdTitle": "Approval could not be submitted",
-      "outcomeColdBody": "The agent connection has ended. This request will not run.",
-      "outcomeDismiss": "Got it",
-      "outcomeContinue": "Continue in chat",
-      "sendFailed": "Could not send your response. Try again.",
-      "retry": "Retry"
-    },
-    "permissionNotify": {
-      "waitingTitle": "The local agent is waiting for your approval",
-      "fallbackTool": "a tool call"
     },
     "todo": {
       "stackSummary": "{{count}} tasks · {{completed}} done"
@@ -1259,10 +1229,6 @@
         "title": "Bash",
         "defaultDescription": "Execute command",
         "noOutput": "No output"
-      },
-      "permission": {
-        "bash": "Bash",
-        "tool": "Tool"
       },
       "pageNav": {
         "title": "Page Links",
@@ -1307,7 +1273,6 @@
       "task": {
         "title": "Subagent",
         "defaultDescription": "Subagent task",
-        "waitingPermission": "Waiting for authorization",
         "collapsePrompt": "Show less"
       },
       "roleLoad": {
@@ -1373,10 +1338,6 @@
       "installed": "Installed",
       "modelSettings": "Voice model settings",
       "unsupported": "Local voice input is not supported on this device"
-    },
-    "permissionMode": {
-      "default": "Ask",
-      "fullAccess": "Full Access"
     },
     "knowledgeMode": {
       "title": "Knowledge",
@@ -1919,7 +1880,6 @@
     "unpin": "Unpin",
     "moreActions": "More actions",
     "closeActions": "Close actions",
-    "awaitingConfirmation": "Awaiting confirmation",
     "sessionRunning": "Running",
     "loadMore": "Load More",
     "archive": "Archive",
@@ -2026,12 +1986,7 @@
     "retry": "Retry"
   },
   "permission": {
-    "request": "Permission Request",
-    "deny": "Deny",
-    "alwaysAllow": "Always Allow",
-    "read": "Read",
-    "write": "Write",
-    "edit": "Edit"
+    "deny": "Deny"
   },
   "app": {
     "fileUpdated": "File updated",
@@ -3113,10 +3068,6 @@
       "appearance": "Appearance",
       "language": "Language",
       "languageDesc": "Choose the app display language",
-      "defaultPermission": "Default permission",
-      "defaultPermissionDesc": "Used by sessions that start after this change. Sessions that have already started keep their own mode.",
-      "defaultPermissionAsk": "Ask",
-      "defaultPermissionFullAccess": "Full access",
       "closeWindow": "When closing the window",
       "closeWindowAsk": "Ask every time",
       "closeWindowTray": "Minimize to tray (keep agent)",
@@ -4271,9 +4222,6 @@
       "noJobs": "No scheduled jobs yet",
       "noJobsDesc": "Create your first automated task to have your AI agent perform actions on a schedule. For example, check your approval platform every 30 minutes.",
       "createFirstJob": "Create Your First Job",
-      "fullAccess": "Full access",
-      "fullAccessDesc": "Approve tool use automatically. Scheduled runs have nobody to answer a prompt.",
-      "fullAccessOffDesc": "Ask for approval. The run waits until someone answers, or times out.",
       "reuseSession": "Reuse one session",
       "reuseSessionOnDesc": "Continue in the same cloud conversation on every run; the agent keeps context.",
       "reuseSessionOffDesc": "Start a new session on each run (default).",

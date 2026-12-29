@@ -53,7 +53,6 @@ export function resetClientChatState(): void {
   useSessionStore.setState({
     sessions: [],
     messageQueue: [],
-    pendingPermissions: [],
     pendingQuestions: [],
     pendingQuestionIdsBySession: {},
     answeredQuestionsByToolCallId: {},

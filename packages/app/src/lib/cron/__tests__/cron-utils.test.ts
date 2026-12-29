@@ -15,7 +15,7 @@ describe('cron-utils timeout compatibility', () => {
       message: 'run the report',
     })
 
-    expect(payload).toEqual({ message: 'run the report', permissionMode: 'full_access' })
+    expect(payload).toEqual({ message: 'run the report' })
     expect('timeoutSeconds' in payload).toBe(false)
   })
 
@@ -57,22 +57,10 @@ describe('cron-utils permission mode', () => {
     }
   }
 
-  it('defaults new jobs to full access', () => {
-    expect(defaultFormState.permissionMode).toBe('full_access')
-    expect(formStateToPayload(defaultFormState).permissionMode).toBe('full_access')
-  })
-
-  it('reads a job saved without the field as full access', () => {
-    // Those jobs already ran with approvals auto-granted, so this is a faithful
-    // reading of past behavior rather than a silent change to it.
-    const form = jobToFormState(legacyJob({ message: 'legacy' }))
-    expect(form.permissionMode).toBe('full_access')
-  })
-
-  it('round-trips an explicit opt-out back into the payload', () => {
+  it('drops a legacy permission mode when the job is saved again', () => {
     const form = jobToFormState(legacyJob({ message: 'ask me', permissionMode: 'default' }))
-    expect(form.permissionMode).toBe('default')
-    expect(formStateToPayload(form).permissionMode).toBe('full_access')
+    expect('permissionMode' in form).toBe(false)
+    expect('permissionMode' in formStateToPayload(form)).toBe(false)
   })
 
   it('treats a stringified at-schedule stuffed in cron expr as one-time', () => {
