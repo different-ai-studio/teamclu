@@ -612,6 +612,7 @@ pub fn run() {
             commands::agents_skills::check_agents_skills_access,
             commands::skillssh::import_skill_from_zip,
             commands::updater::check_update,
+            commands::updater::get_updater_device_id,
             commands::updater::download_and_install_update,
             commands::updater::restart_app,
             commands::webview2_runtime::webview2_runtime_status,

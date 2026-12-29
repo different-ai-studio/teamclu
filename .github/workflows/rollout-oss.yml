@@ -1,0 +1,223 @@
+name: Control TeamClu Beta Rollout (OSS)
+
+# Manual operator control plane for domestic TeamClu Beta staged rollouts:
+#   https://teamclaw.ucar.cc/beta/latest.json  (stable; untouched until promote)
+#   https://teamclaw.ucar.cc/beta/rollout.json (canary policy; read by rollout-aware clients)
+#
+# Runs in its own concurrency group (`rollout-oss-teamclu`) rather than
+# `release-oss-teamclu`, so an urgent `pause` or `abort` never waits behind a
+# 45-minute desktop build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Rollout action to execute"
+        required: true
+        type: choice
+        options:
+          - status
+          - start
+          - scale
+          - pause
+          - resume
+          - abort
+          - promote
+        default: status
+      tag:
+        description: "Candidate version tag for action=start (e.g. v0.4.1-beta.145)"
+        required: false
+        type: string
+        default: ""
+      percentage:
+        description: "Rollout percentage 0-100 (optional on scale/resume; blank keeps existing)"
+        required: false
+        type: string
+        default: ""
+      allow_device_ids:
+        description: "Comma-separated device IDs (blank keeps existing on scale; 'clear' empties the list)"
+        required: false
+        type: string
+        default: ""
+      allow_team_ids:
+        description: "Comma-separated team IDs (blank keeps existing on scale; 'clear' empties the list)"
+        required: false
+        type: string
+        default: ""
+      expected_rollout_id:
+        description: "Optional safety guard: refuse mutation unless active rollout_id matches"
+        required: false
+        type: string
+        default: ""
+      delete_on_abort:
+        description: "For action=abort: delete beta/rollout.json instead of marking status=aborted"
+        required: false
+        type: boolean
+        default: false
+      force_promote:
+        description: "For action=promote: allow promoting a paused rollout"
+        required: false
+        type: boolean
+        default: false
+      note:
+        description: "Audit note recorded in rollout.json history and job summary"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: rollout-oss-teamclu
+  cancel-in-progress: false
+
+env:
+  OSS_BUCKET_DEFAULT: ${{ secrets.OSS_BUCKET }}
+  OSS_ENDPOINT_DEFAULT: ${{ secrets.OSS_ENDPOINT }}
+  CDN_BASE_DEFAULT: ${{ vars.OSS_CDN_BASE || 'https://teamclaw.ucar.cc' }}
+  CDN_REFRESH_REGION_DEFAULT: ${{ vars.OSS_CDN_REFRESH_REGION || '' }}
+
+jobs:
+  rollout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve TeamClu domestic distribution
+        uses: ./.github/actions/brand-setup
+        with:
+          brand: teamclu
+          branding-repo: ""
+          branding-repo-pat: ""
+          oss-bucket-default: ${{ env.OSS_BUCKET_DEFAULT }}
+          oss-endpoint-default: ${{ env.OSS_ENDPOINT_DEFAULT }}
+          oss-upload-endpoint-default: ${{ vars.OSS_UPLOAD_ENDPOINT }}
+          cdn-base-default: ${{ env.CDN_BASE_DEFAULT }}
+          cdn-refresh-region-default: ${{ env.CDN_REFRESH_REGION_DEFAULT }}
+
+      - name: Install oss2
+        run: python3 -m pip install oss2 --quiet --break-system-packages 2>/dev/null || pip3 install oss2 --quiet --break-system-packages
+
+      - name: Check TeamClu CDN permissions before mutating
+        if: inputs.action != 'status'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          if [ -z "$CDN_REFRESH_REGION" ]; then
+            echo "::error::TeamClu domestic Beta requires OSS_CDN_REFRESH_REGION"
+            exit 1
+          fi
+          bash scripts/ci/oss-release-cdn.sh setup
+
+      - name: Execute rollout action
+        id: rollout
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          ACTION: ${{ inputs.action }}
+          TAG: ${{ inputs.tag }}
+          PERCENTAGE: ${{ inputs.percentage }}
+          ALLOW_DEVICE_IDS: ${{ inputs.allow_device_ids }}
+          ALLOW_TEAM_IDS: ${{ inputs.allow_team_ids }}
+          EXPECTED_ROLLOUT_ID: ${{ inputs.expected_rollout_id }}
+          DELETE_ON_ABORT: ${{ inputs.delete_on_abort }}
+          FORCE_PROMOTE: ${{ inputs.force_promote }}
+          NOTE: ${{ inputs.note }}
+        run: |
+          set -euo pipefail
+          if [ -z "$OSS_ACCESS_KEY_ID" ]; then
+            echo "::error::OSS secrets not configured"
+            exit 1
+          fi
+
+          ARGS=("$ACTION")
+          if [ "$ACTION" != "status" ]; then
+            ARGS+=(--state-dir rollout-state --actor "${{ github.actor }}" --note "$NOTE")
+          fi
+          if [ "$ACTION" = "start" ]; then
+            if [ -z "$TAG" ]; then
+              echo "::error::tag is required for action=start"
+              exit 1
+            fi
+            ARGS+=(--tag "$TAG" --percentage "${PERCENTAGE:-0}" --allow-device-ids "$ALLOW_DEVICE_IDS" --allow-team-ids "$ALLOW_TEAM_IDS")
+          fi
+          if [ "$ACTION" = "scale" ]; then
+            if [ -n "$PERCENTAGE" ]; then
+              ARGS+=(--percentage "$PERCENTAGE")
+            fi
+            if [ -n "$ALLOW_DEVICE_IDS" ]; then
+              ARGS+=(--allow-device-ids "$ALLOW_DEVICE_IDS")
+            fi
+            if [ -n "$ALLOW_TEAM_IDS" ]; then
+              ARGS+=(--allow-team-ids "$ALLOW_TEAM_IDS")
+            fi
+          fi
+          if [ "$ACTION" = "resume" ] && [ -n "$PERCENTAGE" ]; then
+            ARGS+=(--percentage "$PERCENTAGE")
+          fi
+          if [ "$ACTION" = "abort" ] && [ "$DELETE_ON_ABORT" = "true" ]; then
+            ARGS+=(--delete)
+          fi
+          if [ "$ACTION" = "promote" ] && [ "$FORCE_PROMOTE" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          if [ -n "$EXPECTED_ROLLOUT_ID" ] && [ "$ACTION" != "status" ] && [ "$ACTION" != "start" ]; then
+            ARGS+=(--expected-rollout-id "$EXPECTED_ROLLOUT_ID")
+          fi
+
+          python3 scripts/oss_rollout.py "${ARGS[@]}"
+
+      - name: Refresh CDN cache for rollout policy
+        if: inputs.action != 'status' && inputs.action != 'promote'
+        run: |
+          URL="${CDN_BASE%/}/${OSS_PREFIX}/rollout.json"
+          bash scripts/ci/oss-release-cdn.sh refresh "$URL" "$URL"
+
+      - name: Read back updated rollout policy from CDN
+        if: inputs.action != 'status' && inputs.action != 'promote'
+        run: python3 scripts/oss_rollout.py confirm-rollout --state-dir rollout-state
+
+      - name: Refresh CDN cache for promoted release
+        if: inputs.action == 'promote'
+        run: |
+          BASE="${CDN_BASE%/}/${OSS_PREFIX}"
+          if [ "${{ steps.rollout.outputs.promoted_site }}" = "true" ]; then
+            PATHS="$BASE/latest.json
+          $BASE/rollout.json
+          $BASE/latest.txt
+          $BASE/index.html
+          $BASE/install.sh
+          $BASE/install.ps1
+          $BASE/install-amuxd.sh
+          $BASE/install-amuxd.ps1
+          $BASE/amuxd/latest.json
+          $BASE/downloads.json
+          $BASE/privacy.html"
+          else
+            PATHS="$BASE/latest.json
+          $BASE/rollout.json
+          $BASE/latest.txt"
+          fi
+          echo "Refreshing CDN paths:"; echo "$PATHS"
+          bash scripts/ci/oss-release-cdn.sh refresh "$PATHS" "$BASE/latest.json"
+
+      - name: Read back promoted manifest and rollout policy from CDN
+        if: inputs.action == 'promote'
+        run: python3 scripts/oss_rollout.py confirm-promote --state-dir rollout-state
+
+      - name: Restore previous rollout policy after failure
+        id: restore-rollout
+        if: failure() && !cancelled() && inputs.action != 'status' && inputs.action != 'promote'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          if [ -f rollout-state/rollout-attempt ]; then
+            python3 scripts/oss_rollout.py restore-rollout --state-dir rollout-state
+          fi
+
+      - name: Refresh CDN after rollout restore
+        if: failure() && !cancelled() && steps.restore-rollout.outputs.restored == 'true'
+        run: |
+          URL="${CDN_BASE%/}/${OSS_PREFIX}/rollout.json"
+          bash scripts/ci/oss-release-cdn.sh refresh "$URL" "$URL"

@@ -44,7 +44,16 @@ name: Nightly TeamClu Beta / Copilot361 Release
 # post it here too, or open the pull request with a GitHub App token.
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      publish_mode:
+        description: "TeamClu Beta publish mode (direct: latest.json; rollout: beta/rollout.json at 0%)"
+        required: false
+        type: choice
+        options:
+          - direct
+          - rollout
+        default: direct
 
 # Never let two runs bump the version concurrently — the later push
 # would race the earlier one on main.
@@ -143,10 +152,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: v${{ steps.ver.outputs.next }}
+          TEAMCLU_PUBLISH_MODE: ${{ inputs.publish_mode || 'direct' }}
         run: |
           set -euo pipefail
 
-          for brand in teamclu copilot361; do
-            echo "Dispatching release-oss for $brand @ $TAG"
-            gh workflow run release-oss.yml --ref main -f brand="$brand" -f tag="$TAG"
-          done
+          echo "Dispatching release-oss for teamclu @ $TAG (publish_mode=$TEAMCLU_PUBLISH_MODE)"
+          gh workflow run release-oss.yml --ref main -f brand="teamclu" -f tag="$TAG" -f publish_mode="$TEAMCLU_PUBLISH_MODE"
+
+          echo "Dispatching release-oss for copilot361 @ $TAG (publish_mode=direct)"
+          gh workflow run release-oss.yml --ref main -f brand="copilot361" -f tag="$TAG" -f publish_mode="direct"
