@@ -1,5 +1,5 @@
 import { deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
-import type { BuildProof } from "../../app-environments/artifact-proof.js";
+import { checkBuildProof, type BuildProof } from "../../app-environments/artifact-proof.js";
 import { recycleBatch } from "../../app-environments/recycle.js";
 import { activateEnvironmentLogin } from "../../app-environments/uninstall.js";
 import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../../app-environments/service-scope.js";
@@ -860,6 +860,26 @@ export function makeAppsRepo(host: any) {
     return resources;
   }
 
+  // Explicit pilot builds retain A1's fixed initial target and app admin
+  // gate. Never infer this protocol from a missing release or failed call.
+  async function pilotDeployment(input: DeploySource, target: Target, ops: EnvironmentOperations | undefined,
+    requestedId: string | null, attempt?: string | null) {
+    if (input.deploymentKind === undefined && (ops || !input.sourcePin)) return false;
+    if (input.deploymentKind !== "pilot" || ops || !requestedId || target.environmentId !== requestedId ||
+        !environmentPilotEnabled(target.appId) || !input.sourcePin ||
+        (attempt !== undefined && (!attempt || input.attemptId !== attempt))) {
+      throw new ApiError(409, "preflight_mismatch", "Deployment mode, target or attempt changed");
+    }
+    const admin = await serviceRoleClient("verify pilot deployment policy");
+    const { data, error } = await admin.from("app_environments").select("protected,frozen,lifecycle")
+      .eq("id", requestedId).eq("app_id", target.appId).maybeSingle();
+    if (error || !data) environmentUnavailable();
+    if (data.protected !== false || data.frozen !== false || data.lifecycle !== "active") {
+      throw new ApiError(409, "app_environment_conflict", "Pilot environment does not permit deployment");
+    }
+    return true;
+  }
+
   async function releaseStatus(user: string, appId: string, environmentId: string) {
     return lifecycleRpc(await serviceRoleClient("verify deployment receipt"), "environment_release_status", {
       p_user: user, p_app: appId, p_environment: environmentId,
@@ -1109,7 +1129,7 @@ export function makeAppsRepo(host: any) {
             data.deploy_started_at = progress.startedAt;
             data.deploy_token = ["reserved", "uploading"].includes(progress.state) ? true : null;
             if (["awaiting_build", "building", "deploying"].includes(progress.state)) data.fc_status = progress.state;
-            if (progress.state === "failed") data.fc_status = "deploy_error";
+            if (progress.state === "failed" || progress.state === "expired") data.fc_status = "deploy_error";
             if (progress.deploymentReceipt && data.fc_status === "live" &&
                 scope.resources.currentDeploymentId === progress.attemptId) {
               deploymentReceipt = verifiedReceipt(progress, this.appEnvironmentId, progress.attemptId,
@@ -1728,11 +1748,30 @@ export function makeAppsRepo(host: any) {
       if (error) throw error;
       if (!found) return null;
       const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
+      const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId);
       const existing = await withRepo(found);
       const scoped = await ops?.read(existing);
+      // The B1 read projection still includes an expired reservation. Only
+      // ignore it for this exact attempt. Begin rechecks under the DB lock.
+      if (ops && ["reserved", "uploading", "awaiting_build", "building"].includes(scoped.state)) {
+        const status = await releaseStatus(callerUserId, appId, environment.environmentId!);
+        if (!status.attemptId || status.attemptId !== scoped.operation?.attemptId) {
+          throw new ApiError(409, "deploy_in_progress", "Deployment attempt changed");
+        }
+        if (status.state === "expired") {
+          existing.deploy_token = existing.deploy_started_at = null;
+          existing.fc_status = "deploy_error";
+        }
+      }
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
       }
+      const sourcePin = ops || pilot ? requireSource(input, appId, environment.environmentId!,
+        await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! })) : undefined;
+      if (pilot && isContainerKind(parseAppDeployDeclaration(input.declaration).build.kind)) {
+        throw new ApiError(409, "image_binding_conflict", "Pilot builds require a ZIP archive");
+      }
+      const pilotSource = pilot ? sourcePin : undefined;
       // Migrated null profiles belong to the original default account even
       // when no function has been deployed. Only new A1 apps use org placement.
       if (!ops && environment.mode === "active" && existing.function_naming_mode === "environment_code") {
@@ -1760,25 +1799,22 @@ export function makeAppsRepo(host: any) {
       }
       const revision = String(input?.revision ?? "");
       const hosted = forge.hostsRepo(existing);
-      if (!ops && !hosted && !revision.startsWith("sha256:")) {
+      if (!ops && !pilot && !hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires a content digest");
       }
-      const sourcePin = ops ? requireSource(input, appId, environment.environmentId!,
-        await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! })) : undefined;
-      if (!ops && input.sourcePin) environmentUnavailable();
-      if (hosted || ops) await forge.deployGuard(existing, "preflight", {
-        revision, gitCommitSha: input.gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+      if (hosted || ops || pilot) await forge.deployGuard(existing, "preflight", {
+        revision, gitCommitSha: input.gitCommitSha, boundBranch: pilot ? input.sourcePin!.branch : ops ? scoped.branch ?? null : undefined,
       });
       validateAppOrigin({ ...target, slug: existing.slug }, existing.infra_profile);
       const info = await this.getAppRuntimeInfo(appId);
       if (!info) return null;
       assertNoUnexpectedOriginEntries(info.originSecurity);
       const result = checkAppDeployPreflight(appId, revision, input.declaration, info.currentDeployment,
-        { region: info.deploymentContract.region, capabilities: info.capabilities,
+        { pilotSource, region: info.deploymentContract.region, capabilities: info.capabilities,
           originSecurity: info.originSecurity, catalogComplete: info.sourceStatus.officialLayers.complete, migrationIntent: input.migrationIntent === true });
       if (existing.deploy_token && !isAppDeployPreflightExpired(existing.deploy_token)) {
         try {
-          verifyAppDeployPreflight(existing.deploy_token, appId, revision, input.declaration, info.currentDeployment);
+          verifyAppDeployPreflight(existing.deploy_token, appId, revision, input.declaration, info.currentDeployment, pilotSource);
         } catch {
           throw new ApiError(409, "preflight_in_progress", "another approved preflight is still valid; retry after ten minutes");
         }
@@ -1791,7 +1827,7 @@ export function makeAppsRepo(host: any) {
           await reserveEnvironmentDeploy(await serviceRoleClient("verify preflight reservation"),
             environment.environmentId, existing, existing.deploy_token, existing.deploy_attempt_id, callerUserId);
         }
-        return { ...result, ...(ops ? { sourcePin } : {}), token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
+        return { ...result, ...(sourcePin && { sourcePin }), ...(pilot && { deploymentKind: "pilot" }), token: existing.deploy_token, attemptId: existing.deploy_attempt_id ?? null };
       }
       const attemptId = randomUUID();
       if (ops) {
@@ -1801,7 +1837,7 @@ export function makeAppsRepo(host: any) {
       if (environment.environmentId) {
         await reserveEnvironmentDeploy(await serviceRoleClient("reserve environment deployment"),
           environment.environmentId, existing, result.token, attemptId, callerUserId);
-        return { ...result, attemptId };
+        return { ...result, attemptId, ...(pilot && { deploymentKind: "pilot", sourcePin }) };
       }
       const writer = await this.appDeployWriter(existing);
       let update = writer.from("apps").update({ deploy_token: result.token, deploy_attempt_id: attemptId }).eq("id", appId);
@@ -1856,6 +1892,7 @@ export function makeAppsRepo(host: any) {
       if (selErr) throw selErr;
       if (!found) return null;
       const { target: environment, ops } = await this.deploymentTarget(appId);
+      const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId, found.deploy_attempt_id ?? null);
       const existing = await withRepo(found);
       const scoped = await ops?.read(existing);
       if (existing.copy_deployment_pending === true) {
@@ -1867,18 +1904,22 @@ export function makeAppsRepo(host: any) {
       if (isAppDeployPreflightExpired(input.preflightToken)) throw new ApiError(409, "preflight_expired", "preflight expired; retry");
       const revision = String(input.revision ?? "");
       const hosted = forge.hostsRepo(existing);
-      if (!ops && !hosted && !revision.startsWith("sha256:")) {
+      if (!ops && !pilot && !hosted && !revision.startsWith("sha256:")) {
         throw new ApiError(400, "validation_failed", "imported deploy requires its content digest");
       }
-      if (hosted || ops) await forge.deployGuard(existing, "deploy", {
-        revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+      if (pilot) {
+        requireSource(input, appId, environment.environmentId!,
+          await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
+      }
+      if (hosted || ops || pilot) await forge.deployGuard(existing, "deploy", {
+        revision, gitCommitSha, boundBranch: pilot ? input.sourcePin!.branch : ops ? scoped.branch ?? null : undefined,
       });
       if (ops) {
         if (!scoped.snapshot?.sourcePin || !input.attemptId || input.attemptId !== scoped.operation?.attemptId) {
           throw new ApiError(409, "preflight_mismatch", "Deployment attempt changed");
         }
         requireSource(input, appId, environment.environmentId!, scoped.snapshot.sourcePin);
-      } else if (input.sourcePin) environmentUnavailable();
+      }
       if (existing.provision_status !== "ready") {
         throw new ApiError(409, "app_not_ready", "app must be seeded (provision_status=ready) before deploy");
       }
@@ -1898,7 +1939,7 @@ export function makeAppsRepo(host: any) {
       const info = await this.getAppRuntimeInfo(appId);
       if (!info) return null;
       assertNoUnexpectedOriginEntries(info.originSecurity);
-      verifyAppDeployPreflight(input.preflightToken, appId, revision, declaration, info.currentDeployment);
+      verifyAppDeployPreflight(input.preflightToken, appId, revision, declaration, info.currentDeployment, pilot ? input.sourcePin : undefined);
       if (progress === "stale") throw new ApiError(409, "deploy_in_progress", "stale deployment must be reconciled before starting; request a new preflight");
       const cloud = platformFor(existing);
       if (!cloud.startDeploy) throw deployUnavailable(cloud.deployUnavailableReason);
@@ -1985,6 +2026,7 @@ export function makeAppsRepo(host: any) {
           ...(await this.presentApp({ ...row, environment_code: existing.environment_code })),
           // Exactly one of these is set — see startDeploy. The daemon branches
           // on which one it got.
+          ...(pilot && { deploymentKind: "pilot", attemptId: existing.deploy_attempt_id, sourcePin: input.sourcePin }),
           ossObjectName: r.ossObjectName,
           presignedPut: r.presignedPut,
           image: r.image,
@@ -2046,13 +2088,25 @@ export function makeAppsRepo(host: any) {
         if (selErr) throw selErr;
         if (!found) return null;
         const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
+        const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId, found.deploy_attempt_id ?? null);
         const existing = await withRepo(found);
         const scoped = await ops?.read(existing);
         if (ops && image && !immutableImageDigest(image)) {
           throw new ApiError(409, "image_binding_conflict", "This environment requires an immutable image digest");
         }
-        if (!ops && (input.sourcePin || input.buildProof)) environmentUnavailable();
+        if (pilot) {
+          const pin = requireSource(input, appId, environment.environmentId!,
+            await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
+          if (!input.buildProof) throw new ApiError(409, "artifact_conflict", "Missing pilot build evidence");
+          checkBuildProof({ ...input, declaration: input.declaration, buildProof: input.buildProof }, pin, true);
+        } else if (!ops && input.buildProof) environmentUnavailable();
         const requestHash = environment.environmentId ? finalizeRequestHash(input) : "";
+        const presentPilot = async (row: any) => {
+          if (row.id !== appId || row.deploy_attempt_id !== input.attemptId || row.fc_status !== "live") throw unknownRelease();
+          return { ...await this.presentApp({ ...row, environment_code: existing.environment_code }),
+            deploymentKind: "pilot", status: "live", appEnvironmentId: environment.environmentId,
+            attemptId: input.attemptId, sourcePin: input.sourcePin };
+        };
         const presentRelease = async (row: any, releaseId?: string) => {
           if (!input.attemptId || !input.buildProof || row.deploy_attempt_id !== input.attemptId ||
               row.fc_status !== "live") throw unknownRelease();
@@ -2067,6 +2121,7 @@ export function makeAppsRepo(host: any) {
               : await lifecycleRpc(await serviceRoleClient("verify completed deployment"), "replay_environment_deploy", {
               p_app: appId, p_environment: environment.environmentId, p_token: deployToken, p_request_hash: requestHash,
             });
+            if (committed && pilot) return presentPilot(committed);
             if (committed) return ops ? presentRelease(committed) : this.presentApp(committed);
           }
           throw new ApiError(409, "deploy_token_mismatch", "deployToken does not match the in-progress deploy");
@@ -2101,10 +2156,10 @@ export function makeAppsRepo(host: any) {
         const info = await this.getAppRuntimeInfo(appId);
         if (!info) return null;
         assertNoUnexpectedOriginEntries(info.originSecurity);
-        verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment);
+        verifyAppDeployPreflight(deployToken, appId, revision, declaration, info.currentDeployment, pilot ? input.sourcePin : undefined);
         const forgeHosted = forge.hostsRepo(existing);
-        if (forgeHosted || ops) await forge.deployGuard(existing, "finalize", {
-          revision, gitCommitSha, ...(ops && { boundBranch: scoped.branch ?? null }),
+        if (forgeHosted || ops || pilot) await forge.deployGuard(existing, "finalize", {
+          revision, gitCommitSha, boundBranch: pilot ? input.sourcePin!.branch : ops ? scoped.branch ?? null : undefined,
         });
         const writer = await this.appDeployWriter(existing);
         const lifecycleAdmin = await serviceRoleClient("app deployment lifecycle");
@@ -2150,7 +2205,7 @@ export function makeAppsRepo(host: any) {
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.
         verificationSignal?.throwIfAborted();
-        if (ops) requireSource(input, appId, environment.environmentId!,
+        if (ops || pilot) requireSource(input, appId, environment.environmentId!,
           await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
         const claimRelease = async () => {
           try {
@@ -2421,6 +2476,7 @@ export function makeAppsRepo(host: any) {
           // The proxy caches fc_endpoint/fc_status per host.
           invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
           if (release) return await presentRelease(row, release.releaseId);
+          if (pilot) return await presentPilot(row);
           return this.presentApp({ ...row, environment_code: existing.environment_code });
         } catch (e: any) {
           // This attempt can still commit. A deploy_error write would discard

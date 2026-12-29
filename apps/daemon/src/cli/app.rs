@@ -2425,8 +2425,11 @@ fn op_outcome(snap: &Value) -> Value {
                     || data["attemptId"] != snap["attemptId"]
                     || data["appEnvironmentId"] != snap["appEnvironmentId"]
                     || data["status"] != "live"
-                    || !data["artifactDigest"].is_string()
-                    || !data["releaseId"].is_string())
+                    || if data["deploymentKind"] == "pilot" {
+                        !data["artifactDigest"].is_null() || !data["releaseId"].is_null()
+                    } else {
+                        !data["artifactDigest"].is_string() || !data["releaseId"].is_string()
+                    })
             {
                 let mut out = error_envelope("deploy_outcome_unknown", "The deployment receipt does not match the operation. Check this environment before retrying.",None,8,false);
                 out["error"]["op"] = op;
@@ -3140,6 +3143,10 @@ mod tests {
             assert_eq!(out["error"]["attemptId"], "a");
             snap["result"][key] = prev;
         }
+        snap["result"] = json!({"deploymentKind":"pilot","appEnvironmentId":"e","attemptId":"a","status":"live"});
+        assert_eq!(op_outcome(&snap)["data"]["deploymentKind"], "pilot");
+        snap["result"]["attemptId"] = json!("foreign");
+        assert_eq!(exit_of(&op_outcome(&snap)), 8);
     }
 
     #[test]

@@ -85,6 +85,27 @@ function hash(value: unknown) {
   return "sha256:" + createHash("sha256").update(canonical(value)).digest("hex");
 }
 
+export function checkBuildProof(receipt: Pick<Receipt, "buildProof" | "declaration" | "image" | "migrations">,
+  sourcePin: SourcePin, zip: boolean) {
+  const proof = receipt.buildProof;
+  const fields = ["buildInputDigest", "artifactDigest", "declarationDigest", "migrationDigest"] as const;
+  requireEvidence(
+    proof &&
+      Object.keys(proof).length === 6 &&
+      proof.commitSha === sourcePin.commitSha &&
+      proof.treeSha === sourcePin.treeSha &&
+      fields.every((k) => typeof proof[k] === "string" && /^sha256:[a-f0-9]{64}$/.test(proof[k])),
+  );
+  const declaration = parseAppDeployDeclaration(receipt.declaration);
+  const image = parseDeployedImage(receipt.image, declaration);
+  requireEvidence(
+    zip !== isContainerKind(declaration.build.kind) &&
+      proof.declarationDigest === hash(receipt.declaration) &&
+      proof.migrationDigest === hash(parseAppMigrations(receipt.migrations)),
+  );
+  return { proof, image };
+}
+
 async function provider<T>(read: () => Promise<T>) {
   try {
     return await read();
@@ -167,22 +188,7 @@ export function environmentArtifacts(context: Context) {
 
     async verifyArtifact(fence: OperationFence, receipt: Receipt): Promise<ReleaseManifest["artifact"]> {
       requireEvidence(receipt?.attemptId === attemptId && isDeepStrictEqual(receipt.sourcePin, sourcePin));
-      const proof = receipt.buildProof;
-      const fields = ["buildInputDigest", "artifactDigest", "declarationDigest", "migrationDigest"] as const;
-      requireEvidence(
-        proof &&
-          Object.keys(proof).length === 6 &&
-          proof.commitSha === sourcePin.commitSha &&
-          proof.treeSha === sourcePin.treeSha &&
-          fields.every((k) => typeof proof[k] === "string" && /^sha256:[a-f0-9]{64}$/.test(proof[k])),
-      );
-      const declaration = parseAppDeployDeclaration(receipt.declaration);
-      const image = parseDeployedImage(receipt.image, declaration);
-      requireEvidence(
-        zip !== isContainerKind(declaration.build.kind) &&
-          proof.declarationDigest === hash(receipt.declaration) &&
-          proof.migrationDigest === hash(parseAppMigrations(receipt.migrations)),
-      );
+      const { proof, image } = checkBuildProof(receipt, sourcePin, zip);
       await check(fence);
       const artifact = zip
         ? await provider(() =>

@@ -7,7 +7,7 @@ import { parseAppDeployDeclaration, resolveLayers, type AppDeployDeclaration } f
 import type { RuntimeCandidate } from "./app-runtime-catalog.js";
 
 type Live = { runtime?: string | null; startSpec?: unknown; provider?: unknown; drift?: boolean; driftFields?: string[]; historical?: boolean; serving?: boolean; uninstallOperationId?: string | null } | null;
-type Options = { region: string; capabilities: RuntimeCandidate[]; catalogComplete?: boolean; migrationIntent?: boolean; originSecurity?: OriginSecuritySummary };
+type Options = { pilotSource?: unknown; region: string; capabilities: RuntimeCandidate[]; catalogComplete?: boolean; migrationIntent?: boolean; originSecurity?: OriginSecuritySummary };
 type Change = { field: string; from: unknown; to: unknown };
 
 const canonical = (value: unknown): string => JSON.stringify(value, (_key, item) =>
@@ -70,7 +70,7 @@ export function preflightAppDeploy(appId: string, revision: string, rawDeclarati
       throw new ApiError(409, "unsupported_layer", `layer ${layer} is not deployable with ${runtime} in ${options.region}`);
     }
   }
-  const payload = { appId, revision: revision.toLowerCase(), declarationDigest: digest(declaration), baselineDigest: baseline(live), migrationIntent: !!options.migrationIntent, issuedAt: Date.now(), nonce: randomUUID() };
+  const payload = { ...(options.pilotSource ? { pilotSourceDigest: digest(options.pilotSource) } : {}), appId, revision: revision.toLowerCase(), declarationDigest: digest(declaration), baselineDigest: baseline(live), migrationIntent: !!options.migrationIntent, issuedAt: Date.now(), nonce: randomUUID() };
   return {
     token: Buffer.from(JSON.stringify(payload)).toString("base64url"),
     preview: { originSecurity: projectOriginSecurity(options.originSecurity), firstDeploy: !live, changes, requiresMigrationApproval: migration },
@@ -85,10 +85,13 @@ export function isAppDeployPreflightExpired(token: string, now = Date.now()): bo
   } catch { return true; }
 }
 
-export function verifyAppDeployPreflight(token: string, appId: string, revision: string, rawDeclaration: unknown, live: Live): void {
+export function verifyAppDeployPreflight(token: string, appId: string, revision: string, rawDeclaration: unknown, live: Live, pilotSource?: unknown): void {
   let payload: Record<string, unknown>;
   try { payload = JSON.parse(Buffer.from(token, "base64url").toString("utf8")); }
   catch { throw new ApiError(409, "preflight_mismatch", "invalid preflight token"); }
+  if (payload.pilotSourceDigest !== (pilotSource ? digest(pilotSource) : undefined)) {
+    throw new ApiError(409, "preflight_mismatch", "Pilot source or deployment mode changed");
+  }
   if (payload.appId !== appId) throw new ApiError(409, "preflight_mismatch", "preflight app mismatch");
   if (payload.revision !== revision.toLowerCase()) throw new ApiError(409, "preflight_mismatch", "preflight revision mismatch");
   if (payload.declarationDigest !== digest(normalized(rawDeclaration))) throw new ApiError(409, "preflight_mismatch", "preflight declaration mismatch");

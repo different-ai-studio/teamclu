@@ -11615,6 +11615,9 @@ paths:
       summary: Validate a pinned app declaration before approval, upload, or build
       description: >-
         Scoped deployments require environment admin permission and the bound sourcePin.
+        Explicit pilot ZIP deployments require app admin and deploymentKind=pilot
+        at every phase, echoed by the server. Only the fixed initial environment of
+        a never-multi pilot qualifies. A mode change requires a fresh confirmation.
         Both revision and gitCommitSha must equal the bound HEAD for all hosts.
         For legacy apps, use app admin permission and the exact Gitea HEAD or an imported content
         digest. The returned token is stored on this app and must be passed to
@@ -11633,6 +11636,7 @@ paths:
               type: object
               required: [revision, declaration]
               properties:
+                deploymentKind: { type: string, const: pilot }
                 sourcePin: { $ref: "#/components/schemas/SourcePin" }
                 revision: { type: string }
                 gitCommitSha: { type: string, pattern: "^[0-9a-f]{40}$" }
@@ -11655,6 +11659,7 @@ paths:
                 required: [token, preview]
                 properties:
                   token: { type: string }
+                  deploymentKind: { type: string, const: pilot }
                   sourcePin: { $ref: "#/components/schemas/SourcePin" }
                   attemptId:
                     type: [string, "null"]
@@ -11741,6 +11746,7 @@ paths:
               type: object
               required: [revision, declaration, preflightToken]
               properties:
+                deploymentKind: { type: string, const: pilot }
                 sourcePin: { $ref: "#/components/schemas/SourcePin" }
                 attemptId: { type: string, format: uuid, description: Required for scoped deployments. }
                 useAppCodeDomain:
@@ -11776,6 +11782,7 @@ paths:
                       - required: [image]
                     properties:
                       attemptId: { type: string, format: uuid }
+                      deploymentKind: { type: string, const: pilot }
                       sourcePin: { $ref: "#/components/schemas/SourcePin" }
                       image:
                         type: object
@@ -11815,7 +11822,9 @@ paths:
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
         Scoped builds require environment admin permission, attemptId, sourcePin, buildProof,
-        revision and gitCommitSha. Only sealed archives or verified image digests are published.
+        revision and gitCommitSha. Multi requires a sealed archive or verified image digest.
+        A pilot uses the single-environment archive and returns the confirmed source and
+        attempt with deploymentKind=pilot, without a Release ID or sealed artifact digest.
         Legacy requests require app admin. Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
@@ -11848,6 +11857,7 @@ paths:
               required: [deployToken, revision, declaration]
               properties:
                 attemptId: { type: string, format: uuid }
+                deploymentKind: { type: string, const: pilot }
                 sourcePin: { $ref: "#/components/schemas/SourcePin" }
                 buildProof: { $ref: "#/components/schemas/BuildProof" }
                 revision: { type: string }
@@ -11902,6 +11912,16 @@ paths:
                   - allOf:
                       - $ref: "#/components/schemas/App"
                       - $ref: "#/components/schemas/AppDeploymentReceipt"
+                  - allOf:
+                      - $ref: "#/components/schemas/App"
+                      - type: object
+                        required: [deploymentKind, appEnvironmentId, attemptId, sourcePin, status]
+                        properties:
+                          deploymentKind: { type: string, const: pilot }
+                          appEnvironmentId: { type: string, format: uuid }
+                          attemptId: { type: string, format: uuid }
+                          sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                          status: { type: string, const: live }
         "403":
           $ref: "#/components/responses/AppAdminRequired"
         "404":

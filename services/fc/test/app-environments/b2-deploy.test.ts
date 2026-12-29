@@ -118,6 +118,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const { finalizeDeploy } = await import("../../src/lib/provisioning/app-deploy.js");
   t.after(installOriginEnv());
   let providerCase: "create" | "update" | "timeout" | undefined;
+  let expired = false;
   let op: any, secret: any, state = "", pinned = false, revoked = false, claimError = "";
   const stage = () => "env-deployments/" + appEnvironmentId + "/" + op.attemptId + "/code.zip";
   const sealed = () => "app-releases/" + appId + "/" + op.attemptId + "/" + "f".repeat(64) + "/code.zip";
@@ -196,7 +197,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
         kind: args.p_kind, credential_revision: 1, encryption_version: 2, revoked_at: null };
       return { data: secret ?? null };
     }
-    if (name === "environment_release_status") return { data: { state, attemptId: op.attemptId,
+    if (name === "environment_release_status") return { data: { state: expired ? "expired" : state, startedAt: null, attemptId: op.attemptId,
       deploymentReceipt: live ? { ...receipt, attemptId: op.attemptId } : undefined } };
     assert.fail(name);
   };
@@ -316,4 +317,145 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   assert.equal(detail.deployProgress.attemptId, upload.attemptId);
   assert.deepEqual(detail.deploymentReceipt, { ...receipt, attemptId: upload.attemptId });
   assert.equal(detail.canManageDeployment, true);
+  for (const phase of ["reserved","uploading","awaiting_build","building"]) {
+    state = phase;
+    expired = true;
+    const stale = await service.getApp(appId, { includeOriginSecurity: false });
+    assert.equal(stale.deployProgress.phase, "failed", phase);
+    assert.equal(stale.deployProgress.startedAt, null);
+    assert.equal(stale.deploymentReceipt, undefined);
+    const previous = op.attemptId;
+    const next = await service.preflightAppDeploy(appId, draft);
+    assert.notEqual(next.attemptId, previous);
+  }
+});
+
+test("pilot ZIP uses its explicit initial target through the routes and refuses drift to multi", async t => {
+  const { Hono } = await import("hono");
+  const { registerApps } = await import("../../src/lib/routes/apps.js");
+  const { createHonoRouterAdapter } = await import("../../src/lib/hono-adapter.js");
+  const { createHash } = await import("node:crypto");
+  const { installOriginEnv } = await import("../fixtures/apps-origin-auth/config.js");
+  t.after(installOriginEnv());
+  const region = "cn-hangzhou", code = "e-k7m2q9vx4n8p";
+  for (const [k,v] of Object.entries({ ALIYUN_ACCOUNT_ID: "123", APPS_REGION: region, APPS_OSS_BUCKET: "stage",
+    APPS_CLOUD_API_URL: "", AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test",
+    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId })) {
+    const saved = process.env[k];
+    t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });
+    process.env[k] = v;
+  }
+  t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: sourcePin.commitSha } }));
+  for (const mode of ["app_code","environment_code"]) {
+    const modern = mode === "environment_code";
+    const fn = modern ? code : "a-k7m2q9vx4n8p";
+    const app: any = { id: appId, org_id: randomUUID(), slug: "demo", name: "test", app_code: "a-k7m2q9vx4n8p", team_id: "team-1",
+      created_by_actor_id: "actor-app-1", infra_profile: null, type: "static_web", function_naming_mode: mode,
+      default_environment_id: appEnvironmentId, default_work_environment_id: appEnvironmentId, multi_environment_enabled_at: null,
+      fc_function_name: fn, fc_region: region, oss_bucket: null, provision_status: "ready", fc_status: "not_deployed",
+      git_remote_url: "https://github.com/example/demo.git", deploy_token: null };
+    const op: any = { id: randomUUID(), app_id: appId, environment_id: appEnvironmentId, generation: 1,
+      kind: "deploy", status: "pending", snapshot: {} };
+    const env = { id: appEnvironmentId, app_id: appId, code, lifecycle: "active", frozen: false, protected: false };
+    const apps = [app];
+    const db = appsSupabase({ sharedState: { apps, app_secret_mode: [{ singleton: true, enabled: false }],
+      app_lifecycle_operations: [op], app_env_vars: [], app_secrets: [],
+      app_environment_migrations: [{ app_id: appId, phase: "active", initial_environment_id: appEnvironmentId }],
+      app_environments: [env] } });
+    const prefix = modern ? "env-deployments/" + appEnvironmentId + "/" : "apps/" + appId + "/";
+    const writes: string[] = [];
+    db.rpc = async (name: string, args: any) => {
+      if (name === "read_app_environment_resources") return { data: { app: { id: appId, org_id: app.org_id, slug: app.slug,
+        app_code: app.app_code, infra_profile: null, function_naming_mode: mode, fc_function_name: fn, fc_region: region },
+        code, environmentId: appEnvironmentId, generation: 1, currentDeploymentId: null,
+        bindings: [{ purpose: "artifact", external_id: "stage", account_id: "123", region,
+          subpath: prefix, is_exclusive: true, resource_locator: "oss:stage", generation: 1, infra_profile: null }] } };
+      if (name === "reserve_environment_deploy") {
+        assert.equal(args.p_environment, appEnvironmentId);
+        writes.push("reserve");
+        app.deploy_attempt_id = args.p_attempt;
+        app.deploy_token = op.token = args.p_token;
+        return { data: op.id };
+      }
+      if (name === "begin_app_lifecycle") return { data: op };
+      if (["reserve_environment_storage","assert_environment_fence","reserve_environment_function"].includes(name)) return { data: null };
+      if (name === "finalize_environment_deploy") {
+        Object.assign(apps[0], args.p_result.deployment);
+        return { data: apps[0] };
+      }
+      if (name === "replay_environment_deploy") return { data: apps[0] };
+      assert.fail(name);
+    };
+    let current = sourcePin;
+    const repository = { ...appsRepo(db, { appStorage: { verifyBucket: async () => {} },
+      startDeploy: async ({resources}: any) => {
+        writes.push("prepare");
+        return { fcFunctionName: fn, fcRegion: region, ossObjectName: resources.artifactKey,
+          presignedPut: "https://stage.invalid/" + resources.artifactKey };
+      },
+      finalizeDeploy: async () => {
+        writes.push("fc");
+        return {providerOutcome: "confirmed", triggerId: "trigger", fcEndpoint: "https://example.invalid"};
+      },
+      readAppFunction: async () => ({ functionName: fn, functionId: "fixture", codeChecksum: "123",
+        functionArn: "acs:fc:cn-hangzhou:123:functions/" + fn }),
+    }), resolveBuildSource: async () => current, isAppCreator: async () => true,
+      resolveAppCallerPermissionForApp: async () => ({level: "admin", callerUserId: "user"}),
+      getAppRuntimeInfo: async () => ({ originSecurity: { driftFields: [] }, currentDeployment: null,
+        deploymentContract: { region }, sourceStatus: { officialLayers: { complete: true } }, capabilities: [] }),
+      presentApp: async (row: any) => ({ id: appId, fcStatus: row.fc_status }) };
+    const api = new Hono();
+    registerApps(createHonoRouterAdapter(api, { createRepository: () => repository, createAuthRepository: () => ({}) }));
+    async function post(suffix: string, body: object, status: number) {
+      const r = await api.request("/v1/apps/" + appId + "/deploy" + suffix + "?appEnvironmentId=" + appEnvironmentId, {
+        method: "POST", headers: { authorization: "Bearer fixture", "content-type": "application/json" }, body: JSON.stringify(body) });
+      const result = await r.json() as any;
+      assert.equal(r.status, status, result.error?.message ?? mode);
+      return result;
+    }
+    const declaration = { build: { kind: "node" }, start: { args: [], command: ["./run"], fcRuntime: "custom.debian10", layers: [], port: 8080 } };
+    const draft = { deploymentKind: "pilot", sourcePin, declaration, revision: sourcePin.commitSha, gitCommitSha: sourcePin.commitSha };
+    env.protected = true;
+    await post("/preflight", draft, 409);
+    env.protected = false;
+    await post("/preflight", { ...draft, deploymentKind: undefined }, 409);
+    assert.deepEqual(writes, []);
+    const first = await post("/preflight", draft, 200);
+    assert.deepEqual(first.sourcePin, sourcePin);
+    assert.equal(first.deploymentKind, "pilot");
+    const prepare = { ...draft, preflightToken: first.token, attemptId: first.attemptId };
+    current = { ...sourcePin, bindingRevision: "5" };
+    await post("", prepare, 409);
+    await post("", { ...prepare, sourcePin: current }, 409);
+    current = sourcePin;
+    await post("", { ...prepare, attemptId: randomUUID() }, 409);
+    assert.deepEqual(writes, ["reserve"]);
+    const started = await post("", prepare, 202);
+    assert.equal(started.ossObjectName, prefix + (modern ? "" : "deploys/") + first.attemptId + "/code.zip");
+    assert.equal(started.deploymentKind, "pilot");
+    assert.equal(started.attemptId, first.attemptId);
+    const hash = (s: string) => "sha256:" + createHash("sha256").update(s).digest("hex");
+    const finish = { ...draft, deployToken: started.deployToken, attemptId: started.attemptId,
+      buildProof: { ...buildProof, buildInputDigest: hash("inputs"), treeSha: sourcePin.treeSha,
+        commitSha: sourcePin.commitSha, declarationDigest: hash(JSON.stringify(declaration)), migrationDigest: hash("[]") } };
+    current = { ...sourcePin, commitSha: "c".repeat(40) };
+    await post("/finalize", finish, 409);
+    current = sourcePin;
+    await post("/finalize", { ...finish, buildProof: { ...finish.buildProof, treeSha: "d".repeat(40) } }, 409);
+    assert.deepEqual(writes, ["reserve","prepare"]);
+    const live = await post("/finalize", finish, 200);
+    assert.equal(live.deploymentKind, "pilot");
+    assert.equal(live.status, "live");
+    assert.equal(live.appEnvironmentId, appEnvironmentId);
+    assert.equal(live.attemptId, first.attemptId);
+    assert.deepEqual(live.sourcePin, sourcePin);
+    assert.equal(live.releaseId, undefined);
+    assert.equal(live.artifactDigest, undefined);
+    assert.deepEqual(await post("/finalize", finish, 200), live);
+    apps[0].multi_environment_enabled_at = "2026-01-01";
+    await post("/preflight", draft, 409);
+    await post("", prepare, 409);
+    await post("/finalize", finish, 409);
+    assert.deepEqual(writes, ["reserve","prepare","fc"]);
+  }
 });

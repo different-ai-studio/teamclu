@@ -33,6 +33,12 @@ begin
   select * into strict e from amux.app_environments where id=p_environment and app_id=p_app;
   select * into o from amux.app_environment_operations where environment_id=e.id
     and generation=e.generation and attempt_id=e.latest_attempt_id and kind='deploy';
+  -- B1 begin owns reclamation. A read may report eligibility but never
+  -- clears the fence, particularly after a provider write was claimed.
+  if o.finished_at is null and o.state in ('reserved','uploading','awaiting_build','building')
+     and o.lease_until<=clock_timestamp() then
+    return jsonb_build_object('attemptId',e.latest_attempt_id,'state','expired','startedAt',null);
+  end if;
   result:=jsonb_build_object('attemptId',e.latest_attempt_id,'state',o.state,
     'startedAt',case when o.finished_at is null then o.started_at end);
   if o.state='succeeded' and o.binding_revision=e.binding_revision and o.attempt_id=e.current_deployment_id then

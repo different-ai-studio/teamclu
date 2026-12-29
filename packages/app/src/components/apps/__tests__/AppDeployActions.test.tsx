@@ -320,6 +320,18 @@ describe('environment confirmation', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(requestAgentDeploy).not.toHaveBeenCalled()
   })
+  it('allows another confirmation after a scoped build expires but keeps an uncertain write blocked', async () => {
+    const stale = { ...row, fcStatus: 'deploy_error' as const, deployProgress: {
+      phase: 'failed' as const, attemptId: 'old', approval: 'unknown' as const, startedAt: null,
+      lastPublishedAt: null, lastPublishedRevision: null,
+    } }
+    deployment.getApp.mockResolvedValue(stale)
+    const { rerender } = render(<AppDeployActions app={{ ...row, fcStatus: 'deploying' }} />)
+    expect(screen.getByTestId('app-deploy-actions-deploy')).toBeDisabled()
+    rerender(<AppDeployActions app={stale} />)
+    fireEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    expect(await screen.findByTestId('environment-deploy-confirm')).toBeEnabled()
+  })
   it('only hands off the pin after confirmation', async () => {
     render(<AppDeployActions app={row} />)
     fireEvent.click(screen.getByTestId('app-deploy-actions-deploy'))

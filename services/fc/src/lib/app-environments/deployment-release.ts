@@ -10,7 +10,7 @@ import type { EnvironmentOperations, OperationFence } from "./operations.js";
 import { validateSource } from "./releases.js";
 import type { ResourceTarget } from "./resources.js";
 
-export type DeploySource = { revision?: string; gitCommitSha?: string; sourcePin?: SourcePin; attemptId?: string };
+export type DeploySource = { deploymentKind?: "pilot"; revision?: string; gitCommitSha?: string; sourcePin?: SourcePin; attemptId?: string };
 type Resolve = (target: AppTarget) => Promise<SourcePin>;
 
 export function unknownRelease() {

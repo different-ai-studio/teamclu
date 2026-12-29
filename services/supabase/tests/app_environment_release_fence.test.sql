@@ -42,6 +42,7 @@ select throws_ok(format('select pg_temp.op(%L,''claim'',%L)',:'et',:'claim'),'PT
 select pg_temp.seal(:'f2',:'m') rid \gset
 select amux.pin_environment_address(:'et','123','cn-hangzhou','fixture',null,(:'f2'::jsonb->>'generation')::bigint);
 select pg_temp.op(:'et','claim',:'claim');
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'state','deploying','unknown provider outcome stays protected');
 select ok(not (amux.environment_release_status(:'u',:'a',:'et') ? 'deploymentReceipt'),'no live receipt until finish');
 select throws_ok(format('select pg_temp.op(%L,''buildFailed'',%L)',:'et',:'f2'),'55000',null,'client cannot clear unknown claim');
 select pg_temp.op(:'et','finish',:'claim'::jsonb||jsonb_build_object('status','succeeded',
@@ -57,5 +58,20 @@ select pg_temp.start(:'et',:'pin','new',repeat('a',40)) f3 \gset
 select ok(not (amux.environment_release_status(:'u',:'a',:'et') ? 'deploymentReceipt'),'new reservation supersedes receipt');
 select throws_ok(format('select pg_temp.op(%L,''replay'',%L)',:'et',:'claim'),'55000',null,'old generation rejected');
 select ok(not has_function_privilege('authenticated','amux.environment_release_status(uuid,uuid,uuid)','execute'),'private status rpc');
+update amux.app_environment_operations set state='reserved',lease_until=clock_timestamp()-interval '1 second'
+ where environment_id=:'et' and finished_at is null;
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'state','expired','expired reserved permits retry');
+update amux.app_environment_operations set state='uploading',lease_until=clock_timestamp()-interval '1 second'
+ where environment_id=:'et' and finished_at is null;
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'state','expired','expired uploading permits retry');
+update amux.app_environment_operations set state='awaiting_build',lease_until=clock_timestamp()-interval '1 second'
+ where environment_id=:'et' and finished_at is null;
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'state','expired','expired awaiting_build permits retry');
+update amux.app_environment_operations set state='building',lease_until=clock_timestamp()-interval '1 second'
+ where environment_id=:'et' and finished_at is null;
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'state','expired','expired building permits retry');
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'startedAt',null,'expired build no longer running');
+select pg_temp.start(:'et',:'pin','retry',repeat('a',40)) retry \gset
+select is(amux.environment_release_status(:'u',:'a',:'et')->>'state','reserved','next begin reclaims the old attempt');
 select * from finish();
 rollback;

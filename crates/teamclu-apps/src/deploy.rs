@@ -252,6 +252,22 @@ fn unknown_deploy() -> OpError {
 }
 
 impl ScopedBuild<'_> {
+    fn pilot(&self) -> bool {
+        self.row["environmentMode"] == "pilot"
+    }
+
+    fn matches_pilot(&self, published: &Value) -> bool {
+        published["deploymentKind"] == "pilot"
+            && published["id"] == self.pin["appId"]
+            && published["appEnvironmentId"] == self.pin["appEnvironmentId"]
+            && published["sourcePin"] == *self.pin
+            && published["attemptId"] == self.attempt
+            && published["fcStatus"] == "live"
+            && published["status"] == "live"
+            && published["releaseId"].is_null()
+            && published["artifactDigest"].is_null()
+    }
+
     fn matches_publication(&self, receipt: &Value, digest: &Value) -> bool {
         receipt["appEnvironmentId"] == self.pin["appEnvironmentId"]
             && receipt["attemptId"] == self.attempt
@@ -270,7 +286,10 @@ impl ScopedBuild<'_> {
     fn check_handle(&self, started: &Value, handle: &DeployHandle) -> Result<(), OpError> {
         let env = row_str(self.pin, "appEnvironmentId").ok_or_else(source_conflict)?;
         let app = row_str(self.pin, "appId").ok_or_else(source_conflict)?;
-        if started["sourcePin"] != *self.pin || uuid::Uuid::parse_str(self.attempt).is_err() {
+        if started["sourcePin"] != *self.pin
+            || self.pilot() != (started["deploymentKind"] == "pilot")
+            || uuid::Uuid::parse_str(self.attempt).is_err()
+        {
             return Err(source_conflict());
         }
         let container = self.declaration["build"]["kind"] == "container";
@@ -457,6 +476,9 @@ impl AppOps<'_> {
         if let Some(scope) = &scoped {
             scope.check_receipt(&build)?;
             self.check_remote_pin(app_id, scope.pin).await?;
+            if scope.pilot() {
+                finalize_body["deploymentKind"] = json!("pilot");
+            }
             finalize_body["sourcePin"] = scope.pin.clone();
             finalize_body["attemptId"] = json!(scope.attempt);
             finalize_body["buildProof"] = build["buildProof"].clone();
@@ -513,6 +535,15 @@ impl AppOps<'_> {
         let Some(scope) = scoped else {
             return Ok(published);
         };
+        // A1 has no sealed receipt. Only its direct, matching response
+        // confirms success. Never infer it from a later live app row.
+        if scope.pilot() {
+            return if scope.matches_pilot(&published) {
+                Ok(published)
+            } else {
+                Err(unknown_deploy())
+            };
+        }
         let digest = &build["buildProof"]["artifactDigest"];
         if scope.matches_publication(&published, digest) {
             return Ok(published);
@@ -551,13 +582,16 @@ impl AppOps<'_> {
         let mut out = json!({ "ok": true, "action": "deploy", "app": app_brief(&published) });
         if !row["appEnvironmentId"].is_null() {
             for field in [
+                "deploymentKind",
                 "appEnvironmentId",
                 "attemptId",
                 "releaseId",
                 "artifactDigest",
                 "status",
             ] {
-                out[field] = published[field].clone();
+                if let Some(value) = published.get(field) {
+                    out[field] = value.clone();
+                }
             }
         }
         Ok(out)
@@ -647,6 +681,9 @@ impl AppOps<'_> {
             start_body["gitCommitSha"] = json!(sha);
         }
         if let Some(source) = pin {
+            if row["environmentMode"] == "pilot" {
+                start_body["deploymentKind"] = json!("pilot");
+            }
             start_body["sourcePin"] = source.clone();
         }
         let preflight = self
@@ -677,7 +714,10 @@ impl AppOps<'_> {
         let attempt_id = if let Some(source) = pin {
             let attempt = row_str(&preflight, "attemptId").ok_or_else(source_conflict)?;
             let id = uuid::Uuid::parse_str(attempt).map_err(|_| source_conflict())?;
-            if id.is_nil() || preflight["sourcePin"] != *source {
+            if id.is_nil()
+                || preflight["sourcePin"] != *source
+                || (row["environmentMode"] == "pilot") != (preflight["deploymentKind"] == "pilot")
+            {
                 return Err(source_conflict());
             }
             self.host.deployment_attempt(id);
@@ -1094,6 +1134,8 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         "workSource":{"clean":true,"branch":"test","commitSha":sha,"treeSha":tree,"bindingRevision":"7"}});
     let path = |suffix: &str| format!("/v1/apps/{app}{suffix}?appEnvironmentId={env}");
     for case in [
+        "pilot",
+        "final_pilot_downgrade",
         "recovered",
         "final_stale",
         "final_sibling",
@@ -1131,6 +1173,9 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         };
         let daemon = FakeDaemon::default();
         let ops = AppOps::new(&scoped, &daemon, &TestHost);
+        let mut row = row.clone();
+        let pilot = case == "pilot";
+        row["environmentMode"] = json!(if pilot { "pilot" } else { "multi" });
         let mut next = pin.clone();
         if case == "drift" {
             next["bindingRevision"] = json!("8");
@@ -1146,13 +1191,16 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         cloud.reply(
             Method::Post,
             &path("/deploy/preflight"),
-            json!({"token":"preflight","attemptId":attempt,"sourcePin":if case=="preflight_stale" { Value::Null } else {pin.clone()} }),
+            json!({"deploymentKind":if pilot {json!("pilot")} else {Value::Null},"token":"preflight","attemptId":attempt,"sourcePin":if case=="preflight_stale" { Value::Null } else {pin.clone()} }),
         );
         if case == "preflight_lost" {
             cloud.fail(Method::Post, &path("/deploy/preflight"), 504, "lost reply");
         }
         let key = format!("env-deployments/{env}/{attempt}/code.zip");
         let mut prepare = json!({"deployToken":"deploy","sourcePin":pin,"attemptId":attempt,"ossObjectName":key,"presignedPut":format!("https://example.org/{key}?signed")});
+        if pilot {
+            prepare["deploymentKind"] = json!("pilot");
+        }
         match case {
             "branch" => prepare["sourcePin"]["branch"] = json!("prod"),
             "environment" => {
@@ -1175,6 +1223,9 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         let digest = format!("sha256:{}", "e".repeat(64));
         let mut live = json!({"id":app,"fcStatus":"live","appEnvironmentId":env,"status":"live","attemptId":attempt,"artifactDigest":digest,"releaseId":uuid::Uuid::from_u128(4)});
         match case {
+            "pilot" | "final_pilot_downgrade" => {
+                live = json!({"id":app,"fcStatus":"live","appEnvironmentId":env,"status":"live","attemptId":attempt,"deploymentKind":"pilot","sourcePin":pin});
+            }
             "final_attempt" => live["attemptId"] = json!(app),
             "final_environment" => live["appEnvironmentId"] = json!(app),
             "final_digest" => live["artifactDigest"] = json!("bad"),
@@ -1292,7 +1343,7 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
             assert!(cloud.calls_to(Method::Patch, &path("")).is_empty());
             assert_eq!(calls.len(), 1);
             assert_eq!(cloud.calls_to(Method::Get, &path("")).len(), 1);
-        } else if matches!(case, "success" | "recovered") {
+        } else if matches!(case, "success" | "recovered" | "pilot") {
             assert_eq!(daemon.builds.lock().unwrap().len(), 1);
             assert_eq!(calls.len(), 1);
             assert_eq!(
@@ -1307,6 +1358,18 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
                 attempt.to_string()
             );
             let out = result.unwrap();
+            if pilot {
+                assert_eq!(out["deploymentKind"], "pilot");
+                assert!(out.get("releaseId").is_none());
+                for route in ["/deploy/preflight", "/deploy", "/deploy/finalize"] {
+                    assert_eq!(
+                        cloud.calls_to(Method::Post, &path(route))[0]
+                            .as_ref()
+                            .unwrap()["deploymentKind"],
+                        "pilot"
+                    );
+                }
+            }
             for key in [
                 "attemptId",
                 "releaseId",
