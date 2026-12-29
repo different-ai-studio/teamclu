@@ -190,13 +190,17 @@ pending ─┬→ rejected     已拒绝
 
 | 使用者 | 能力 |
 |---|---|
-| 管理员 | 管理业务连接和动作 |
-| 技能 | `amuxd approval request`、`amuxd approval show` |
+| 管理员 | 管理业务连接和动作；也可在会话里让 agent 用 `amuxd approval` 代配 |
+| 技能 | `amuxd approval call`、`amuxd approval request`、`amuxd approval show` |
 | 审批人 | 查看待我审批、拒绝、批准并执行 |
 
+配置命令：`connection ls/create/update`、`action ls/show/test-read/set`、`action roles set`、`role ls`。没有删除命令，停用走 `status`。新建动作在 CLI 省略 `status` 时默认 `inactive`。
+
 - 输出和退出码遵循 `2026-11-28-amuxd-cli-conventions.md`。
-- 审批和管理接口只接受真人登录身份，不接受 agent 账号；CLI 不提供批准命令。
-- 管理接口只对同时满足两个条件的人开放：是该团队成员，并且有组织的拥有者或管理员角色。
+- 审批决定只接受真人登录身份；CLI 不提供批准命令。
+- 管理写接口、列连接和 `test-read`：桌面真人登录路径不变。agent 调用时，daemon 附上会话和触发消息，云端确认触发人是该团队在职真人 owner 或 admin 后才允许。不能用 agent 自己复制的角色。
+- `GET /approval-actions` 与 `GET /teams/:id/roles` 仍对团队成员（含 agent）开放。
+- 组织角色的创建/修改/删除及成员赋权仍只接受真人（`human_member_required`）。
 - 共享租户中系统不会自动授予管理员角色，这类团队默认无法配置该功能，一期接受。
 - 先写 `docs/openapi/teamclu-api.v1.yaml`，再实现云端和各端调用。
 

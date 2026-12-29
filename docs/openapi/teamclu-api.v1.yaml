@@ -5337,9 +5337,17 @@ paths:
     get:
       operationId: listApprovalConnections
       summary: Business connections (credentials are never returned)
+      description: >
+        Team owner or admin. A human member signs in as themselves. An agent
+        names the session and the human message that asked it (`sessionId`,
+        `triggerMessageId`); the cloud resolves that person and allows the
+        call only when they are an active human owner or admin of this team.
+        The agent's own copied role is never enough. Secrets are never returned.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/ApprovalAdminSessionId"
+        - $ref: "#/components/parameters/ApprovalAdminTriggerMessageId"
       responses:
         "200":
           description: Connections.
@@ -5351,10 +5359,15 @@ paths:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/ApprovalConnection" }
+        "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
     post:
       operationId: createApprovalConnection
       summary: Create a connection
+      description: >
+        Team owner or admin. Desktop human login is unchanged. An agent
+        includes `sessionId` and `triggerMessageId` for the admin who asked;
+        see GET on this path.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5375,7 +5388,10 @@ paths:
     patch:
       operationId: updateApprovalConnection
       summary: Update a connection
-      description: Changing baseUrl or authHeader requires a new secret.
+      description: >
+        Changing baseUrl or authHeader requires a new secret. Team owner or
+        admin. Desktop human login is unchanged. An agent includes `sessionId`
+        and `triggerMessageId` for the admin who asked.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5418,12 +5434,15 @@ paths:
       operationId: testApprovalRead
       summary: Read the current value once, before saving an action
       description: >
-        Team owner or admin, human only. Sends the read request to the business
-        system and never writes. Name a saved connection, or pass one that is
-        not saved yet; its secret is used for this call and not stored. Only the
-        values of params used in the read path are needed. A field that is not
-        at its path but has exactly one match by name in the answer is reported
-        at the path where it was found.
+        Team owner or admin. Desktop human login is unchanged. An agent
+        includes `sessionId` and `triggerMessageId` for the admin who asked;
+        the cloud allows the call only when that person is an active human
+        owner or admin. Sends the read request to the business system and never
+        writes. Name a saved connection, or pass one that is not saved yet; its
+        secret is used for this call and not stored. Only the values of params
+        used in the read path are needed. A field that is not at its path but
+        has exactly one match by name in the answer is reported at the path
+        where it was found.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5440,6 +5459,8 @@ paths:
                 params: { type: array, items: { $ref: "#/components/schemas/ApprovalParamField" } }
                 readRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
                 values: { type: object }
+                sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
+                triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
       responses:
         "200":
           description: The declared fields only, never the whole answer.
@@ -5461,6 +5482,10 @@ paths:
     put:
       operationId: putApprovalAction
       summary: Create or replace an action
+      description: >
+        Team owner or admin. Desktop human login is unchanged. An agent
+        includes `sessionId` and `triggerMessageId` for the admin who asked.
+        Body is a field-level action or a `kind: api` rule.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5470,9 +5495,11 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-                - $ref: "#/components/schemas/ApprovalActionWrite"
-                - $ref: "#/components/schemas/ApprovalRuleWrite"
+              allOf:
+                - oneOf:
+                    - $ref: "#/components/schemas/ApprovalActionWrite"
+                    - $ref: "#/components/schemas/ApprovalRuleWrite"
+                - $ref: "#/components/schemas/ApprovalAdminTrigger"
       responses:
         "200":
           description: Stored.
@@ -5485,6 +5512,11 @@ paths:
     put:
       operationId: putApprovalActionRoles
       summary: Replace who may submit and who may approve
+      description: >
+        Team owner or admin. Desktop human login is unchanged. An agent
+        includes `sessionId` and `triggerMessageId` for the admin who asked.
+        This assigns existing org roles to the action; it does not create
+        roles or change who holds them.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5499,6 +5531,8 @@ paths:
               properties:
                 submit: { type: array, items: { type: string, format: uuid } }
                 approve: { type: array, items: { type: string, format: uuid } }
+                sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
+                triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
       responses:
         "200":
           description: Stored.
@@ -15057,6 +15091,18 @@ components:
       required: true
       schema:
         type: string
+    ApprovalAdminSessionId:
+      name: sessionId
+      in: query
+      required: false
+      schema: { type: string, format: uuid }
+      description: Required when the caller is an agent. The conversation the admin asked in.
+    ApprovalAdminTriggerMessageId:
+      name: triggerMessageId
+      in: query
+      required: false
+      schema: { type: string, format: uuid }
+      description: Required when the caller is an agent. The human message that started the turn.
     TeamSkillSlug:
       name: slug
       in: path
@@ -19713,6 +19759,11 @@ components:
         directCalls: { type: boolean }
         status: { type: string, enum: [active, inactive] }
         updatedAt: { type: [string, "null"], format: date-time }
+    ApprovalAdminTrigger:
+      type: object
+      properties:
+        sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
+        triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
     ApprovalConnectionWrite:
       type: object
       required: [name, baseUrl]
@@ -19723,6 +19774,8 @@ components:
         secret: { type: string, maxLength: 4096, writeOnly: true }
         directCalls: { type: boolean, description: "Allow write requests through approval-calls. Off when created; unchanged when omitted on update." }
         status: { type: string, enum: [active, inactive] }
+        sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
+        triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
     ApprovalParamField:
       type: object
       required: [name, label, type]

@@ -83,12 +83,14 @@ test("a read test reaches the repository", async () => {
 
 test("config routes reach the repository", async () => {
   const repo = fakeRepo();
+  assert.equal((await call(repo, "GET", "/v1/teams/t-1/approval-connections?sessionId=s-1&triggerMessageId=m-1")).statusCode, 200);
   assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-connections", {})).statusCode, 201);
   assert.equal((await call(repo, "PATCH", "/v1/teams/t-1/approval-connections/c-1", {})).statusCode, 200);
   assert.equal((await call(repo, "PUT", "/v1/teams/t-1/approval-actions/customer.update_phone", {})).statusCode, 200);
   assert.equal((await call(repo, "PUT", "/v1/teams/t-1/approval-actions/customer.update_phone/roles", {})).statusCode, 200);
   assert.deepEqual(
     repo.calls.map((c) => c.method),
-    ["createApprovalConnection", "updateApprovalConnection", "putApprovalAction", "putApprovalActionRoles"],
+    ["listApprovalConnections", "createApprovalConnection", "updateApprovalConnection", "putApprovalAction", "putApprovalActionRoles"],
   );
+  assert.deepEqual(repo.calls[0].args, ["t-1", { sessionId: "s-1", triggerMessageId: "m-1" }]);
 });

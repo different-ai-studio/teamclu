@@ -154,3 +154,18 @@ export function makeCallerCredentials(environmentId: string, host: CredentialHos
     },
   };
 }
+
+/** V2 never uses the legacy unscoped decryption path. */
+export function scopedCallerCredentials(
+  binding: import('./scoped-bindings.js').ScopedBinding, row: SecretRow, env: NodeJS.ProcessEnv,
+) {
+  assertUuid(binding.reservationId);
+  assertUuid(binding.secretId);
+  if (binding.role !== 'caller' || binding.revision !== 1 || row.id !== binding.secretId ||
+      row.credential_revision !== binding.revision || row.encryption_version !== 2) throw Error('credential unavailable');
+  const {appId,appEnvironmentId,gatewayEnvironmentId} = binding;
+  assertUuid(appEnvironmentId);
+  const password = openScoped({appId,appEnvironmentId,kind:callerCredentialKind(gatewayEnvironmentId,appId)},row,env);
+  if (!/^[\w-]{43}$/.test(password)) throw Error('credential unavailable');
+  return {username:binding.reservationId,password};
+}

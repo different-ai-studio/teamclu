@@ -73,3 +73,9 @@ test('over-budget publication emits a capacity alert but renewal can still read 
   assert.match(alerts[0], /refresh budget/);
   assert.equal((await read(null)).size, rows.length);
 });
+
+test('legacy registry cannot silently discard scoped identity', async () => {
+  for (const patch of [{version:2}, {targetAppEnvironmentId:randomUUID()}]) {
+    await assert.rejects(loadRegistry(config,12,async()=>[{...row,...patch}]));
+  }
+});

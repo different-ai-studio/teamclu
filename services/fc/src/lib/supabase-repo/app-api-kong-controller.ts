@@ -10,7 +10,11 @@ export function makeKongControllerRpc(): ServiceRpc {
   const deadline = AbortSignal.timeout(5_000);
   return async (name, args) => {
     const { data, error } = await client.rpc(name, args).abortSignal(deadline);
-    if (error) throw Error('Kong controller RPC failed');
+    if (error) {
+      const failure=Error('Kong controller RPC failed');
+      if(['40001','55P03','40P01'].includes(error.code))throw Object.assign(failure,{code:error.code});
+      throw failure;
+    }
     return data;
   };
 }
@@ -62,4 +66,30 @@ export async function readDirectKongDeployment(
       row.signing_key_id !== key.keyId || row.signing_key_revision !== key.revision ||
       row.public_key_thumbprint !== thumbprint) throw Error('Kong deployment receipt unavailable');
   return { key, target, attemptId: binding.deployed_attempt_id, endpoint: app.fc_endpoint, profile: app.infra_profile };
+}
+
+/** One transaction per RPC. Never hold an environment lock while contacting the gateway. */
+export function scopedControllerRepository(rpc: ServiceRpc, gateway: string, generation: string) {
+  const scope = {p_gateway:gateway,p_generation:generation};
+  return {
+    manifest: () => rpc('app_api_scoped_manifest',scope),
+    async record(a: import('../app-api/scoped-projection.js').ScopedAttempt) {
+      for (const side of ['caller','provider'] as const) {
+        const prefix = side==='caller' ? 'caller' : 'target';
+        const evidence = {deploymentId:a[`${prefix}DeploymentId`],artifact:a[`${prefix}Artifact`],
+          identity:a[`${side}Identity`],epoch:a[`${prefix}Epoch`]};
+        if (await rpc('app_api_observe_scoped_deployment',{
+          p_request:a.requestId,p_side:side,p_evidence:evidence,
+        })!==true) throw Error('Deployment observation rejected');
+      }
+    },
+    finish(job:string,lease:string,hash:string,routes:unknown[],confirmations:readonly {
+      requestId:string; observedAt:string; probe:boolean;
+    }[]) {
+      const args = {...scope,p_job:job,p_lease:lease,p_hash:hash,p_routes:routes,p_confirmations:confirmations};
+      const submit = () => rpc('app_api_finish_scoped_projection',args);
+      // A transport failure may hide a successful commit. Replay the exact receipt once.
+      return submit().catch(submit);
+    },
+  };
 }

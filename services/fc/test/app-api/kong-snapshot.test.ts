@@ -100,3 +100,15 @@ test('scoped caller opens only the joined ID and application environment, corrup
   for (const patch of [{ secretId: id }, { appEnvironmentId: environmentId }, { encryptionVersion: 3 },
     { ciphertext: callerRow.ciphertext }, { secretKind: 'storage_token' }]) assert.throws(() => publish(patch));
 });
+
+test('legacy source refuses mixed rows before filtering or opening credentials', () => {
+  for (const patch of [{version:2}, {targetAppEnvironmentId:uuid(44)}, {routeId:uuid(44)}, {callerAppEnvironmentId:uuid(44)}, {target_app_environment_id:uuid(44)}]) {
+    assert.throws(()=>buildKongSnapshot(environmentId,1,{routes:[{...routeRow,...patch}],callers:[callerRow]},inventory,env,allowlist));
+  }
+});
+
+test('legacy credentials cannot silently consume scoped aliases',()=>{
+  for (const patch of [{reservation_id:id},{callerAppEnvironmentId:uuid(8)},{gateway_environment_id:environmentId}]) {
+    assert.throws(()=>buildKongSnapshot(environmentId,1,{routes:[routeRow],callers:[{...callerRow,...patch}]},inventory,env,allowlist));
+  }
+});

@@ -6,7 +6,7 @@
 
 ## 1. 范围
 
-面向 agent 的命令树：`app`、`cron`、`skill`、`role`、`session`、`member`、`workspace`、`knowledge`、`channel`、`config`、`team`、`provider`、`tools`、`mcp`、`system-prompt`、`mqtt`。
+面向 agent 的命令树：`app`、`cron`、`skill`、`role`、`session`、`member`、`workspace`、`knowledge`、`channel`、`config`、`team`、`provider`、`tools`、`mcp`、`system-prompt`、`mqtt`、`approval`。
 
 生命周期和人工引导类命令（`start`、`stop`、`status`、`init`、`setup`、`manage`、`clear`、`doctor`、`install-*`、`update`）给人用，不在本约定内。
 
@@ -73,6 +73,7 @@
 | `workspace` | `ls` `show` `create` `ensure-default` `reload` `diagnose` `models` `mcp`（只读） | daemon `/v1/workspaces*` |
 | `knowledge` | `search` `read` `documents search/read` `inbox ls/show/propose/publish/rm` | vault：控制 socket `cmd: knowledge`；资料库：`cmd: documents`（和 MCP 工具共用同一个处理函数） |
 | `channel` | `send wecom\|seatalk` `chats wecom` `bots wecom\|seatalk`（另有既有的 `ls` `show` `set` `rm` `test` `reload`） | daemon 控制 socket `channel-send` / `wecom-chat-list` / `wecom-bots-status` / `seatalk-bots-status`。`send` 的 `data.delivery` 为 `sent` 才是长连接已确认；断线文本进内存 outbox 时退出码 8、`error.code` 为 `queued`，不是已送达 |
+| `approval` | `call` `request` `show`；`connection ls/create/update`；`action ls/show/test-read/set`；`action roles set`；`role ls` | daemon `/v1/team/approval-*` 与 `/v1/team/roles` → Cloud API。配置写、列连接和 `test-read` 由 daemon 附上会话与触发消息。密钥只从 `--secret-file` 或 stdin 读。没有 `approve`，也没有删除命令；停用走 `status`。`approval role ls` 是组织角色，不是 workspace 的 `amuxd role ls` |
 
 `/v1/team/sessions*` 和 `/v1/team/members*` 的每条路由只调用一个 Cloud API 接口，路径由路由自己拼，调用方传不进任意路径，所以这不是开放代理。拒绝时原样保留状态码（403 仍是 403，404 仍是 404），CLI 才能给出对应的退出码。
 

@@ -167,12 +167,97 @@ function repoFor(
   return { repo, db, sent };
 }
 
-test("an agent account with a copied admin role cannot manage connections", async () => {
+const SESSION = "22222222-2222-4222-8222-222222222222";
+const MESSAGE = "33333333-3333-4333-8333-333333333333";
+
+function agentAdminWorld(opts: {
+  triggerRole?: string;
+  triggerStatus?: string;
+  resolve?: { user_id?: string; actor_id?: string; reason?: string | null };
+} = {}) {
+  const triggerRole = opts.triggerRole ?? "admin";
+  const triggerStatus = opts.triggerStatus ?? "active";
+  return repoFor(
+    "agent",
+    "admin",
+    {
+      actors: [
+        { id: "a-1", team_id: "t-1", user_id: "u-1", actor_type: "agent" },
+        { id: "a-admin", team_id: "t-1", user_id: "u-admin", actor_type: "member" },
+      ],
+      members: [{ id: "a-admin", status: triggerStatus }],
+      team_members: [{ team_id: "t-1", member_id: "a-admin", role: triggerRole }],
+    },
+    {
+      approval_resolve_trigger: () => [
+        opts.resolve ?? { user_id: "u-admin", actor_id: "a-admin", reason: null },
+      ],
+    },
+  );
+}
+
+test("an agent account with a copied admin role cannot manage connections without an admin trigger", async () => {
   const { repo } = repoFor("agent", "admin");
   await assert.rejects(
     repo.createApprovalConnection("t-1", { name: "x", baseUrl: "https://a.example.com", secret: "s" }),
-    (e: any) => e.code === "human_member_required",
+    (e: any) => e.code === "validation_failed",
   );
+});
+
+test("an agent may manage connections when an active human admin asked", async () => {
+  const { repo, db } = agentAdminWorld();
+  const out: any = await repo.createApprovalConnection("t-1", {
+    name: "新系统",
+    baseUrl: "https://a.example.com",
+    secret: "plain-token",
+    sessionId: SESSION,
+    triggerMessageId: MESSAGE,
+  });
+  assert.equal(out.hasSecret, true);
+  assert.equal(JSON.stringify(out).includes("plain-token"), false);
+  const written = db.writes.find((w) => w.table === "approval_connections")!.row;
+  assert.equal(written.created_by, "a-admin");
+  assert.notEqual(written.secret_ciphertext, "plain-token");
+});
+
+test("an agent is refused when the trigger is not an admin, is inactive, or cannot be resolved", async () => {
+  const body = {
+    name: "x",
+    baseUrl: "https://a.example.com",
+    secret: "s",
+    sessionId: SESSION,
+    triggerMessageId: MESSAGE,
+  };
+  await assert.rejects(
+    agentAdminWorld({ triggerRole: "member" }).repo.createApprovalConnection("t-1", body),
+    (e: any) => e.code === "forbidden",
+  );
+  await assert.rejects(
+    agentAdminWorld({ triggerStatus: "disabled" }).repo.createApprovalConnection("t-1", body),
+    (e: any) => e.code === "forbidden",
+  );
+  await assert.rejects(
+    agentAdminWorld({ resolve: { reason: "sender_not_member" } }).repo.createApprovalConnection("t-1", body),
+    (e: any) => e.code === "requester_unresolved",
+  );
+});
+
+test("an agent with an admin trigger may list connections and write an api rule", async () => {
+  const { repo } = agentAdminWorld();
+  const listed: any = await repo.listApprovalConnections("t-1", { sessionId: SESSION, triggerMessageId: MESSAGE });
+  assert.equal(listed[0].hasSecret, true);
+  assert.equal("secret" in listed[0], false);
+  const saved: any = await repo.putApprovalAction("t-1", "api.rule_1", {
+    kind: "api",
+    name: "客户写接口",
+    connectionId: "11111111-1111-4111-8111-111111111111",
+    match: { method: "PATCH", path: "/customers/*" },
+    status: "inactive",
+    sessionId: SESSION,
+    triggerMessageId: MESSAGE,
+  });
+  assert.equal(saved.kind, "api");
+  assert.equal(saved.status, "inactive");
 });
 
 test("a plain member cannot manage connections", async () => {
@@ -551,8 +636,32 @@ test("a read test refuses other teams' connections, plain members and agents", a
   const member = repoFor("member", "member", savedConnections());
   await assert.rejects(member.repo.testApprovalRead("t-1", readTest({ connectionId: SAVED })), (e: any) => e.statusCode === 403);
   const agent = repoFor("agent", "admin", savedConnections());
-  await assert.rejects(agent.repo.testApprovalRead("t-1", readTest({ connectionId: SAVED })), (e: any) => e.code === "human_member_required");
+  await assert.rejects(agent.repo.testApprovalRead("t-1", readTest({ connectionId: SAVED })), (e: any) => e.code === "validation_failed");
   assert.equal(admin.sent.length + member.sent.length + agent.sent.length, 0);
+});
+
+test("an agent with an admin trigger may test-read a saved connection", async () => {
+  const { repo, sent } = repoFor(
+    "agent",
+    "admin",
+    {
+      ...savedConnections(),
+      actors: [
+        { id: "a-1", team_id: "t-1", user_id: "u-1", actor_type: "agent" },
+        { id: "a-admin", team_id: "t-1", user_id: "u-admin", actor_type: "member" },
+      ],
+      members: [{ id: "a-admin", status: "active" }],
+      team_members: [{ team_id: "t-1", member_id: "a-admin", role: "owner" }],
+    },
+    { approval_resolve_trigger: () => [{ user_id: "u-admin", actor_id: "a-admin", reason: null }] },
+  );
+  const out = await repo.testApprovalRead("t-1", readTest({
+    connectionId: SAVED,
+    sessionId: SESSION,
+    triggerMessageId: MESSAGE,
+  }));
+  assert.deepEqual(out.values, { phone: "13800000000" });
+  assert.equal(sent.length, 1);
 });
 
 test("a read test needs exactly one connection and the params its path uses", async () => {

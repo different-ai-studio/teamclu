@@ -1614,7 +1614,10 @@ mod tests {
         assert_eq!(path, &format!("/v1/teams/{team_id}/approval-requests"));
         let body = body.as_ref().unwrap();
         assert_eq!(body["sessionId"], "22222222-2222-4222-8222-222222222222");
-        assert_eq!(body["triggerMessageId"], "33333333-3333-4333-8333-333333333333");
+        assert_eq!(
+            body["triggerMessageId"],
+            "33333333-3333-4333-8333-333333333333"
+        );
         assert_eq!(body["action"], "customer.update_phone");
 
         let call = || {
@@ -1772,6 +1775,169 @@ mod tests {
         let unnamed = submit(None).await.unwrap();
         assert_eq!(unnamed.status(), 409);
         assert_eq!(backend.state().cloud_requests.len(), 2);
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn approval_config_forwards_the_asking_turn_and_strips_caller() {
+        const SESSION_A: &str = "22222222-2222-4222-8222-222222222222";
+        const SESSION_B: &str = "44444444-4444-4444-8444-444444444444";
+        const MESSAGE_A: &str = "33333333-3333-4333-8333-333333333333";
+        const MESSAGE_B: &str = "55555555-5555-4555-8555-555555555555";
+        let home = tempfile::tempdir().unwrap();
+        let team_id = "team-approval-config-test";
+        let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
+            team_id, "agent-me",
+        ));
+        backend.state().cloud_replies.insert(
+            format!("GET /v1/teams/{team_id}/approval-connections?sessionId={SESSION_A}&triggerMessageId={MESSAGE_A}"),
+            crate::backend::CloudReply {
+                status: 200,
+                body: serde_json::json!({ "items": [{ "id": "c-1", "hasSecret": true }] }),
+            },
+        );
+        backend.state().cloud_replies.insert(
+            format!("POST /v1/teams/{team_id}/approval-connections"),
+            crate::backend::CloudReply {
+                status: 201,
+                body: serde_json::json!({ "id": "c-1", "hasSecret": true }),
+            },
+        );
+        backend.state().cloud_replies.insert(
+            format!("GET /v1/teams/{team_id}/approval-actions"),
+            crate::backend::CloudReply {
+                status: 200,
+                body: serde_json::json!({ "items": [] }),
+            },
+        );
+        backend.state().cloud_replies.insert(
+            format!("GET /v1/teams/{team_id}/roles"),
+            crate::backend::CloudReply {
+                status: 200,
+                body: serde_json::json!({ "items": [{ "code": "admin" }] }),
+            },
+        );
+        let backend_dyn: Arc<dyn Backend> = backend.clone();
+        let context = Arc::new(crate::runtime::context_service::RuntimeContextService::new());
+        let pi = crate::proto::amux::AgentType::Pi;
+        let env = context.env_for_generation(pi, "gen-1");
+        let host_token = env["TEAMCLU_RUNTIME_CONTEXT_TOKEN"].clone();
+        context.register_attached_session(pi, "gen-1", "pi:/a.jsonl", SESSION_A, "rt-a");
+        context.register_attached_session(pi, "gen-1", "pi:/b.jsonl", SESSION_B, "rt-b");
+        let token_path = home.path().join("http-token");
+        let cfg = HttpConfig {
+            bind: "127.0.0.1:0".into(),
+            token_file: Some(token_path.clone()),
+            port_file: Some(home.path().join("http-port")),
+            cloud_token_socket: Some(home.path().join("rtctx.sock")),
+            ..HttpConfig::default()
+        };
+        let runtime = crate::http::runtime_adapter::StubRuntimeAdapter::new(32);
+        runtime.set_approval_triggers(vec![
+            (SESSION_A.into(), MESSAGE_A.into()),
+            (SESSION_B.into(), MESSAGE_B.into()),
+        ]);
+        let handle = spawn(
+            cfg,
+            metadata("agent-me".into(), "test"),
+            runtime,
+            None,
+            None,
+            test_dispatcher(),
+            None,
+            Some(backend_dyn),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(context),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let base = format!("http://{}", handle.local_addr);
+        let root = std::fs::read_to_string(&token_path).unwrap();
+        let client = reqwest::Client::new();
+        let exchanged: serde_json::Value = client
+            .post(format!("{base}/v1/auth/exchange"))
+            .bearer_auth(root.trim())
+            .json(&serde_json::json!({ "scopes": ["workspace:read", "workspace:write"] }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let token = exchanged["token"].as_str().unwrap().to_string();
+
+        let listed = client
+            .get(format!(
+                "{base}/v1/team/approval-connections?backendSessionId=pi:/a.jsonl&hostGenerationId=gen-1&backendKind=pi&token={host_token}"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), 200);
+        let listed_body: serde_json::Value = listed.json().await.unwrap();
+        assert_eq!(listed_body["items"][0]["hasSecret"], true);
+        assert!(listed_body["items"][0].get("secret").is_none());
+
+        let created = client
+            .post(format!("{base}/v1/team/approval-connections"))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({
+                "name": "crm",
+                "baseUrl": "https://crm.example.com",
+                "secret": "plain-token",
+                "sessionId": "should-not-be-trusted",
+                "caller": {
+                    "backendSessionId": "pi:/a.jsonl",
+                    "hostGenerationId": "gen-1",
+                    "backendKind": "pi",
+                    "token": host_token,
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created.status(), 201);
+        let sent = backend.state().cloud_requests.clone();
+        let create = sent
+            .iter()
+            .find(|(m, p, _)| m == "POST" && p.ends_with("/approval-connections"))
+            .unwrap();
+        let body = create.2.as_ref().unwrap();
+        assert_eq!(body["sessionId"], SESSION_A);
+        assert_eq!(body["triggerMessageId"], MESSAGE_A);
+        assert!(body.get("caller").is_none(), "the host token stays here");
+        assert_eq!(body["secret"], "plain-token");
+
+        let unnamed = client
+            .get(format!("{base}/v1/team/approval-connections"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unnamed.status(), 409);
+
+        let actions = client
+            .get(format!("{base}/v1/team/approval-actions"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(actions.status(), 200);
+        let roles = client
+            .get(format!("{base}/v1/team/roles"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(roles.status(), 200);
         handle.shutdown().await;
     }
 

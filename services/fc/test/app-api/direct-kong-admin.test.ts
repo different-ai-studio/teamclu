@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http, { type RequestListener } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import { createDirectKongAdmin, createDirectKongFetch, KongMutationUncertainError } from '../../src/lib/app-api/direct-kong-admin.js';
+import { createDirectKongAdmin, createDirectKongFetch, createDirectKongReader, KongMutationUncertainError } from '../../src/lib/app-api/direct-kong-admin.js';
 import { environmentOwnerTags } from '../../src/lib/app-api/runtime-types.js';
 
 const environmentId = '12345678-0000-4000-8000-000000000001';
@@ -119,3 +119,37 @@ for (const outcome of ['success', 'stale', '400', '202', '302', '408', '503', 't
     }
   });
 }
+
+test('scoped route names and version ownership tags must agree before withdrawal',async t=>{
+  const name='tc-app-api-v2-'+'b'.repeat(32);
+  let scoped=true;
+  await fixture(t,(req,res)=>{
+    assert.equal(req.method,'GET');
+    const row={name,id:'route',tags:scoped?[...tags,'teamclu-app-api-v2']:tags};
+    res.end(JSON.stringify(req.url?.includes('?')?{data:[row]}:row));
+  });
+  const admin=createDirectKongAdmin(environmentId,hooks,config());
+  assert.deepEqual(await admin.listManaged('routes'),[name]);
+  scoped=false;
+  await assert.rejects(admin.withdrawRoute(name),/ownership/);
+});
+
+test('incomplete page or ambiguous owner tags cannot be treated as complete inventory',async t=>{
+  const cases=[
+    {data:[],offset:'missing'},
+    {data:[{name:route,tags:[...tags,'teamclu-app-api-v3']}]},
+  ];
+  await fixture(t,(_,res)=>res.end(JSON.stringify(cases.shift())));
+  const admin=createDirectKongAdmin(environmentId,hooks,config());
+  await assert.rejects(admin.listManaged('routes'),/pagination/);
+  await assert.rejects(admin.listManaged('routes'),/ownership/);
+});
+
+test('fresh evidence reader cannot issue writes',async t=>{
+  await fixture(t,(req,res)=>{
+    assert.equal(req.method,'GET');
+    res.end(JSON.stringify({id:'route',name:route,tags,expression:'active'}));
+  });
+  const reader=createDirectKongReader(environmentId,config());
+  await assert.rejects(reader.withdrawRoute(route),/read-only/);
+});

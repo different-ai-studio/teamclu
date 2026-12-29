@@ -106,3 +106,12 @@ export function createDirectKongAdmin(
     }
   }, beforeMutation);
 }
+
+/** Start a fresh read-only exchange after a failed writer. This cannot clear
+ * a durable pending mutation or resume writes under the abandoned lease. */
+export function createDirectKongReader(environmentId: string, config: DirectKongAdminConfig): KongPublicationAdmin {
+  const send = createDirectKongFetch(config);
+  const deny = async (): Promise<never> => { throw Error('Kong reader is read-only'); };
+  return createKongAdminAdapter(environmentId, config.origin, (url, init) =>
+    !init.method || init.method === 'GET' ? send(url, init) : deny(), deny);
+}

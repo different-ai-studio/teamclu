@@ -37,9 +37,17 @@ export interface CallerRow {
   deployed_app_revision?: string | null;
 }
 export interface RuntimeJob {
+  scoped_required?: boolean; publisher_snapshot_hash?: string | null;
   id: string; environment_id: string; team_id: string; app_id: string; generation: number;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
   lease_token: string | null; lease_owner: string | null; lease_until: string | null;
   error_code: string | null; created_at: string;
 }
 export type ServiceRpc = (name: string, args: Record<string, unknown>) => Promise<unknown>;
+
+/** V2 names are opaque, immutable, and never derived from an App or a supplied path. */
+export function scopedSigningKey(keyId: string) {
+  if (typeof keyId !== 'string' || !keyId.startsWith('v2-')) throw Error('invalid scoped key');
+  assertUuid(keyId.slice(3));
+  return {keyId, filename: keyId, privateKeyPath: APP_JWT_SECRET_DIRECTORY + '/' + keyId};
+}
