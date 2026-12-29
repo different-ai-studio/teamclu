@@ -1,3 +1,4 @@
+import { registerEnvironmentApiGrants } from "./app-api-environment-grants.js";
 import { purgeHostedRepository } from "../forge/inventory.js";
 import { registerApiDiagnostics } from "./app-api-diagnostics.js";
 import { registerApiConfirmations } from "./app-api-confirmations.js";
@@ -49,6 +50,7 @@ import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
 
 export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
+  registerEnvironmentApiGrants(router);
   registerApiCatalog(router, stageOneManagement);
   registerApiDiagnostics(router, stageOneManagement);
   registerApiConfirmations(router, stageOneManagement);

@@ -1,187 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { makeFcOps } from '../../src/lib/app-platform/aliyun/fc.js';
-import { verifiedResources } from '../../src/lib/app-environments/resources.js';
-import { finalizeDeploy, type FinalizeDeps, type FinalizeInput } from '../../src/lib/provisioning/app-deploy.js';
 import { installOriginEnv } from '../fixtures/apps-origin-auth/config.js';
-import { scopedObserverFixture } from './scoped-observer-fixture.js';
+import { setup } from './scoped-fc-fixture.js';
 
-function setup(provider = false, update = false, revoke = false) {
-  const { attempt, env, callerLive, targetLive } = scopedObserverFixture();
-  const { teamId, caller: binding, gatewayHost } = attempt;
-  const attemptId = provider ? attempt.targetDeploymentId : attempt.callerDeploymentId;
-  const { appId, appEnvironmentId: environmentId } = provider ? attempt.target : binding;
-  const code = 'e-k7m2q9vx4n8p',
-    orgId = randomUUID();
-  const app = {
-    id: appId,
-    org_id: orgId,
-    slug: 'demo',
-    app_code: 'a-k7m2q9vx4n8p',
-    infra_profile: null,
-    function_naming_mode: 'environment_code' as const,
-    fc_function_name: code,
-    fc_region: 'cn-hangzhou',
-    oss_bucket: null,
-  };
-  const resources = verifiedResources(
-    { appId, environmentId, mode: 'active' },
-    attemptId,
-    {
-      app,
-      environmentId,
-      code,
-      initial: false,
-      generation: provider ? 7 : 8,
-      bindings: [],
-      currentDeploymentId: null,
-    },
-    { ALIYUN_ACCOUNT_ID: '123', APPS_REGION: app.fc_region, APPS_OSS_BUCKET: 'archive' },
-    undefined,
-    {
-      appId,
-      environmentId,
-      attemptId,
-      operationId: randomUUID(),
-      generation: provider ? '7' : '8',
-      token: 'test',
-    },
-  );
-  const bucket = resources.artifactBucket;
-  const fc = { checksum: '1234567890', error: undefined as Error | undefined };
-  const releaseKey = `app-releases/${appId}/${attemptId}/${'e'.repeat(64)}/code.zip`;
-  const digest = (provider ? attempt.targetArtifact : attempt.callerArtifact)[1]!;
-  const target = {
-    teamId,
-    appId,
-    appEnvironmentId: environmentId,
-    attemptId,
-    revision: digest,
-    sealedArchive: { locator: `oss://${bucket}/${releaseKey}`, digest },
-    generation: provider ? '7' : '8',
-    artifactKey: resources.artifactKey,
-    image: null,
-    gitCommitSha: null,
-  };
-  const material = {
-    target: structuredClone(target),
-    callers: provider ? [] : [{ binding, secret: attempt.callerSecret, targets: [gatewayHost] }],
-    providers: provider ? [{ binding: attempt.target, key: attempt.targetPublicKey }] : [],
-  };
-  const events: string[] = [];
-  const writes: Record<string, string>[] = [];
-  if (update) resources.functionId = 'fn';
-  let body: any = update ? { layers: [] } : undefined;
-  const ops = makeFcOps(
-    {
-      async getFunction() {
-        if (!body) throw { statusCode: 404 };
-        return {
-          body: {
-            ...body,
-            functionId: 'fn',
-            functionName: code,
-            functionArn: 'acs:fc:' + resources.region + ':' + resources.account + ':functions/' + code,
-            state: 'Active',
-            lastUpdateStatus: 'Successful',
-            codeChecksum: '1234567890',
-            layers: body.layers.map((arn: string) => ({ arn })),
-          },
-        };
-      },
-      async updateFunctionWithOptions(_: string, request: any) {
-        events.push('update');
-        assert.equal(request.body.code.ossBucketName, bucket);
-        assert.equal(request.body.code.ossObjectName, input.ossObjectName);
-        assert.equal(request.body.code.checksum, '1234567890');
-        if (fc.error) throw fc.error;
-        body = request.body;
-        writes.push(body.environmentVariables);
-      },
-      async createFunctionWithOptions(request: any) {
-        events.push('write');
-        assert.equal(request.body.code.ossBucketName, bucket);
-        assert.equal(request.body.code.ossObjectName, input.ossObjectName);
-        assert.equal(request.body.code.checksum, '1234567890');
-        if (fc.error) throw fc.error;
-        body = request.body;
-        writes.push(body.environmentVariables);
-      },
-    },
-    {
-      bucket: resources.artifactBucket,
-      role: 'fixture-role',
-      region: app.fc_region,
-      async readArchiveChecksum(key, _, actualBucket) {
-        assert.equal(actualBucket, bucket);
-        assert.equal(key, input.ossObjectName);
-        if (revoke) {
-          events.push('revoke');
-          material.callers[0].secret.revoked_at = 'now';
-        }
-        return fc.checksum;
-      },
-    },
-  );
-  const deps: FinalizeDeps = {
-    env,
-    scopedDeployment: {
-      target,
-      read: async () => {
-        events.push('read');
-        return material;
-      },
-    },
-    fcOps: {
-      ensureFunction: ops.ensureFunction.bind(ops),
-      ensureScopedFunction: ops.ensureScopedFunction,
-      ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
-      ensureCustomDomain: async (_, domain) => 'http://' + domain,
-      readHttpTriggerId: async () => 'trigger',
-    },
-  };
-  const input: FinalizeInput = {
-    appId,
-    orgId,
-    slug: app.slug,
-    appType: 'static_web',
-    functionNamingMode: 'environment_code',
-    environmentCode: code,
-    resources,
-    deploymentEnvironmentId: environmentId,
-    fcFunctionName: code,
-    ossObjectName: releaseKey,
-    ossBucketName: bucket,
-    archiveEvidence: { kind: 'zip', ...target.sealedArchive, versionId: 'v1', crc64: '1234567890', size: 1024 },
-    requireConfirmedDeployment: true,
-    declaration: {
-      build: { kind: 'node', output: 'dist' },
-      start: {
-        port: 8000,
-        fcRuntime: 'custom.debian10',
-        command: ['/opt/nodejs20/bin/node'],
-        args: ['server/index.mjs'],
-        layers: ['Nodejs20:3'],
-      },
-    },
-    verifyRuntimeSecrets: async () => {
-      events.push('verify');
-    },
-  };
-  return {
-    deps,
-    fc,
-    input,
-    events,
-    writes,
-    material,
-    target,
-    callerLive,
-    targetLive,
-    release: () => finalizeDeploy(deps, input),
-  };
-}
 
 test('B1 writes the scoped caller after a fresh server read, with no credential in the result', async (t) => {
   t.after(installOriginEnv());
@@ -257,7 +79,7 @@ test('restored ZIP keeps the original scoped identity and rejects a drifting phy
   t.after(installOriginEnv());
   for (const drift of [false, true]) {
     const f = setup();
-    f.input.ossObjectName = f.input.ossObjectName.replace('e'.repeat(64), 'd'.repeat(64));
+    f.input.ossObjectName = f.input.ossObjectName.replace(/[0-9a-f]{64}/, 'd'.repeat(64));
     if (drift) {
       f.fc.checksum = '456';
       await assert.rejects(f.release(), { providerOutcome: 'not_written', code: 'archive_unverified' });
@@ -302,14 +124,15 @@ test('scoped ZIP requires the claimed sealed locator and digest through dispatch
     (f) => { f.input.ossObjectName = f.input.ossObjectName.replace(f.input.appId, randomUUID()); },
     (f) => {
       const evidence = f.input.archiveEvidence!;
-      evidence.locator = evidence.locator.replace('e'.repeat(64), 'c'.repeat(64));
+      evidence.locator = evidence.locator.replace(/[0-9a-f]{64}/, 'c'.repeat(64));
     },
     (f) => {
       f.input.ossObjectName = f.input.ossObjectName.replace(f.target.attemptId, randomUUID());
     },
     (f) => { f.input.archiveEvidence!.versionId = 'null'; },
     (f) => { f.input.archiveEvidence!.size = 0; },
-    (f) => { f.input.ossObjectName = f.input.ossObjectName.replace('e'.repeat(64), 'A'.repeat(64)); },
+    (f) => { f.input.ossObjectName = f.input.ossObjectName.replace(/[0-9a-f]{64}/, 'A'.repeat(64)); },
+
     (f) => { f.input.ossBucketName = 'other-archive'; },
     (f) => {
       f.material.target.sealedArchive.digest = f.target.sealedArchive.digest = 'sha256:' + 'b'.repeat(64);

@@ -1,9 +1,9 @@
 import { callerCredentialKind } from '../../src/lib/app-api/caller-credentials.js';
 import { buildScopedDeployment } from '../../src/lib/app-api/deploy-receipt.js';
 import { sealV2 } from '../../src/lib/provisioning/environment-secrets.js';
-import { setAppPlatformForTests, type AppPlatformResolution } from '../../src/lib/app-platform/index.js';
+import { servingFixture } from './scoped-fc-fixture.js';
 import { startScopedEvidencePeer } from '../../src/lib/app-api/scoped-evidence-peer.js';
-import { createScopedFcReadback, type ServingBinding } from '../../src/lib/app-api/scoped-fc-readback.js';
+import { createScopedFcReadback } from '../../src/lib/app-api/scoped-fc-readback.js';
 
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,12 +16,12 @@ import { createScopedEvidence } from '../../src/lib/app-api/scoped-evidence.js';
 import { createScopedWithdrawalController } from '../../src/lib/app-api/scoped-withdrawal.js';
 import type { KongPublicationAdmin } from '../../src/lib/app-api/kong-publication.js';
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, claim?: (nonce: string) => Promise<boolean>) {
   const { attempt, deps, env, callerLive } = scopedObserverFixture();
   const gateway = attempt.gatewayEnvironmentId;
   const key = randomBytes(32);
   const shutdown = new AbortController();
-  const { scoped, probes } = createScopedEvidence(gateway, key.toString('base64url'), shutdown.signal);
+  const { scoped, probes } = createScopedEvidence(gateway, key.toString('base64url'), shutdown.signal, claim);
   const calls: string[] = [];
   let mode = '';
   const server = createServer(async (req, res) => {
@@ -222,84 +222,10 @@ test('controller cannot acknowledge unknown or mismatched per-replica observatio
 });
 
 async function realPeer(t: TestContext) {
-  const { attempt, env, deps, callerLive, targetLive } = scopedObserverFixture();
-  const gateway = attempt.gatewayEnvironmentId;
+  const { attempt, env, deps, callerLive, targetLive, gateway, scope, caller, target, fc, drift } = servingFixture(t);
   const key = randomBytes(32);
   const shutdown = new AbortController();
   const token = key.toString('base64url');
-  const scope = {
-    appId: callerLive.appId,
-    appEnvironmentId: callerLive.appEnvironmentId,
-    gatewayEnvironmentId: gateway,
-  };
-  const receipt = {
-    functionId: 'func-1',
-    deployMarker: 'a'.repeat(32),
-    artifactKind: 'fc-zip-checksum' as const,
-    artifactIdentity: '457',
-  };
-  const binding = (live: typeof callerLive | typeof targetLive): ServingBinding => ({
-    state: 'serving',
-    initial: live === callerLive,
-    teamId: live.teamId,
-    appId: live.appId,
-    appEnvironmentId: live.appEnvironmentId,
-    deploymentId: live.deploymentId,
-    snapshotRevision: live.snapshotRevision,
-    artifact: live.artifact,
-    target: {
-      appId: live.appId,
-      ...(live === targetLive && { originEnvironmentId: live.appEnvironmentId }),
-      slug: 'demo',
-      fcFunctionName: 'tc-' + live.appId,
-    },
-    upstreamOrigin: live === targetLive ? attempt.upstreamOrigin : 'https://caller.cn-hangzhou-vpc.fcapp.run',
-    receipt,
-    profile: null,
-    region: 'cn-hangzhou',
-    callers:
-      live === callerLive
-        ? [{ binding: attempt.caller, secret: attempt.callerSecret, targets: [attempt.gatewayHost] }]
-        : [],
-    providers: live === targetLive ? [{ binding: attempt.target, key: attempt.targetPublicKey }] : [],
-  });
-  const caller = binding(callerLive),
-    target = binding(targetLive);
-  const fc = { codeChecksum: '457', functionId: 'func-1', state: 'Active', lastUpdateStatus: 'Successful' };
-  let protectedTrigger = true;
-  setAppPlatformForTests(
-    () =>
-      ({
-        platform: {
-          region: 'cn-hangzhou',
-          compute: {
-            ops: () => ({
-              async readPrivateOriginSecurity() {
-                return {
-                  status: protectedTrigger ? 'protected' : 'drift',
-                  internetUrlDisabled: true,
-                  httpsOnly: true,
-                  driftFields: [],
-                };
-              },
-            }),
-            async getFunction(functionName: string) {
-              const live = functionName === caller.target.fcFunctionName ? callerLive : targetLive;
-              return {
-                ...fc,
-                functionName,
-                environmentVariables: {
-                  ...live.variables,
-                  TEAMCLU_DEPLOY_MARKER: 'a'.repeat(32),
-                  UNRELATED: 'redact-me',
-                },
-              };
-            },
-          },
-        },
-      }) as unknown as AppPlatformResolution,
-  );
-  t.after(() => setAppPlatformForTests(null));
   const readDeployment = createScopedFcReadback(
     async (s) => (s.appId === callerLive.appId ? caller : target),
     env,
@@ -353,11 +279,9 @@ async function realPeer(t: TestContext) {
     callerLive,
     targetLive,
     send,
-    signals,
+    signals, token, seen,
     observer: createScopedObserver(client.scoped, env),
-    drift() {
-      protectedTrigger = false;
-    },
+    drift,
   };
 }
 
@@ -522,4 +446,83 @@ test('peer verifies both gateway credentials but releases only the requested gat
   const response = await client.scoped.readDeployment(scope);
   assert.deepEqual(response.variables, expected);
   assert.equal(JSON.stringify(response).includes(password), false);
+});
+
+test('a signed peer reply is still rejected when the shared nonce is already consumed', async t => {
+  const seen = new Set<string>();
+  const { scoped, gateway, attempt } = await fixture(t, async nonce => {
+    if (seen.has(nonce)) return false;
+    seen.add(nonce);
+    return true;
+  });
+  const request = { appId: attempt.targetAppId, appEnvironmentId: attempt.targetAppEnvironmentId,
+    gatewayEnvironmentId: gateway, keyId: attempt.targetPublicKey.keyId, upstreamOrigin: attempt.upstreamOrigin,
+    nonce: randomUUID() };
+  await scoped.observeProvider(request);
+  await assert.rejects(scoped.observeProvider(request), /unavailable/);
+});
+
+
+test('grant admission requires live signed membership and separate request/reply replay keys', async t => {
+  const { scope, token, seen, signals } = await realPeer(t);
+  const { requireB1Evidence } = await import('../../src/lib/app-api/b1-gate.js');
+  const gateway = scope.gatewayEnvironmentId;
+  const signal = AbortSignal.timeout(2000);
+  const claim = (nonce: string) => signals.claimNonce(nonce, signal);
+  await requireB1Evidence(gateway, token, claim);
+  assert.equal(seen.size, 2, 'request and reply share one durable store without a collision');
+  await assert.rejects(requireB1Evidence(gateway, token, async () => false));
+  await assert.rejects(requireB1Evidence(gateway, randomBytes(32).toString('base64url'), claim));
+  await assert.rejects(requireB1Evidence(randomUUID(), token, claim));
+  for (const result of [{ revision: '', proxyIds: ['p'] }, { revision: '1', proxyIds: [] },
+    { revision: '1', proxyIds: ['p', 'p'] }]) {
+    signals.members = async () => result;
+    await assert.rejects(requireB1Evidence(gateway, token, claim));
+  }
+  signals.members = async () => { throw Error('not ready'); };
+  await assert.rejects(requireB1Evidence(gateway, token, claim));
+});
+
+test('grant transaction checks actual placement and signed evidence before bootstrap', async t => {
+  const { makeB1GrantRepo } = await import('../../src/lib/app-api/b1-runtime.js');
+  const { DEV_KONG_ADMIN_ORIGIN } = await import('../../src/lib/app-api/direct-kong-admin.js');
+  const { scope, token, seen, signals } = await realPeer(t);
+  const gateway = scope.gatewayEnvironmentId;
+  const env = {
+    APP_API_DIRECT_KONG_ADMIN_ORIGIN: DEV_KONG_ADMIN_ORIGIN, APP_API_DIRECT_KONG_ENABLED: 'true',
+    APP_API_SCOPED_KONG_ENABLED: 'true', APP_API_GATEWAY_ENVIRONMENT_ID: gateway,
+    APP_API_B1_ENABLED: 'true', APP_API_B1_DATABASE_URL: 'postgres://unused/test', APP_API_SCOPED_EVIDENCE_TOKEN: token,
+  };
+  const input = { callerAppId: randomUUID(), callerAppEnvironmentId: randomUUID(), targetAppId: scope.appId,
+    targetAppEnvironmentId: scope.appEnvironmentId, operationId: randomUUID(), path: '/internal/api/v1/items', method: 'GET' };
+  const placement = {
+    caller: { appId: input.callerAppId, appEnvironmentId: input.callerAppEnvironmentId, gatewayEnvironmentIds: [gateway] },
+    target: { appId: input.targetAppId, appEnvironmentId: input.targetAppEnvironmentId, gatewayEnvironmentIds: [gateway] },
+  };
+  const statements: string[] = [];
+  const repo = makeB1GrantRepo(async () => ({ data: { user: { id: randomUUID() } } }), async (_, run) =>
+    run(async (sql, args) => {
+      statements.push(sql);
+      if (sql.includes('as ready')) return { rows: [{ ready: true }] };
+      if (sql.includes('amux.actors')) return { rows: [{ actor_id: randomUUID(), team_id: randomUUID() }] };
+      if (sql.includes('scoped_placement')) return { rows: [{ placement }] };
+      if (sql.includes('claim_nonce')) {
+        const claimed = await signals.claimNonce(args[0] as string, AbortSignal.timeout(100));
+        return { rows: [{ claimed }] };
+      }
+      throw { code: 'PT409' }; // Stop at the first write.
+    }), env);
+  const submit = () => repo.prepareEnvironmentApiGrant(input, randomUUID());
+  env.APP_API_GATEWAY_ENVIRONMENT_ID = randomUUID();
+  await assert.rejects(submit(), { statusCode: 503 });
+  assert.equal(seen.size, 0);
+  env.APP_API_GATEWAY_ENVIRONMENT_ID = gateway;
+  const healthy = signals.members;
+  signals.members = async () => { throw Error('offline'); };
+  await assert.rejects(submit(), { statusCode: 503 });
+  assert.ok(statements.every(sql => !sql.includes('bootstrap') && !sql.includes('claim_nonce')));
+  signals.members = healthy;
+  await assert.rejects(submit(), { statusCode: 409 });
+  assert.equal(seen.size, 3);
+  assert.match(statements.at(-1)!, /bootstrap_environment_edge/);
 });

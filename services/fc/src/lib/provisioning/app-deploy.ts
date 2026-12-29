@@ -451,6 +451,8 @@ export interface FinalizeDeps {
         ossObjectName: string;
         ossBucketName?: string;
         archiveEvidence?: ZipArtifact;
+        physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
+        checkScopedArchive?: NonNullable<FinalizeInput["b1Deployment"]>["checkedArchiveChecksum"];
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
@@ -487,6 +489,8 @@ export interface FinalizeDeps {
   logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  /** Internal operation capability constructed after the service claims a sealed B2 deployment. */
+  b1Deployment?: Awaited<ReturnType<typeof import("../app-api/b1-evidence.js").deploymentSource>>;
   /** Active environments may release the fence only on a known outcome. */
   requireConfirmedDeployment?: boolean;
   appCode?: string | null;
@@ -676,11 +680,12 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
-  if (deps.scopedDeployment && !deps.fcOps.ensureScopedFunction) {
+  const scoped = input.b1Deployment ?? deps.scopedDeployment;
+  if (scoped && !deps.fcOps.ensureScopedFunction) {
     throw new ApiError(409, "app_runtime_identity_unverified", "Scoped deployment guard unavailable");
   }
-  const injectScoped = deps.scopedDeployment
-    ? await prepareScopedDeployment(deps.scopedDeployment, input, deps.env) : undefined;
+  const injectScoped = scoped
+    ? await prepareScopedDeployment(scoped, input, deps.env) : undefined;
 
   const target = { appId: input.appId, slug: input.slug,
     ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
@@ -818,6 +823,10 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
+      ...(scopedZip && input.b1Deployment && {
+        physicalArchive: input.b1Deployment.physicalArchive,
+        checkScopedArchive: input.b1Deployment.checkedArchiveChecksum,
+      }),
       ...(scopedZip ? { ossBucketName: input.ossBucketName, archiveEvidence: input.archiveEvidence } : {}),
       env,
       declaration: input.declaration,

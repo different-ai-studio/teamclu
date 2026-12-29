@@ -70,15 +70,17 @@ export function deploymentRelease(resources: ResourceTarget, ops: EnvironmentOpe
       const {releaseId} = await ops.sealRelease(fence, manifest, snapshot.configRevision);
       const archiveEvidence = artifact.kind === "zip" ? artifact : undefined;
       let ossObjectName: string | undefined;
+      let recovery: ZipArtifact | null = null;
       if (archiveEvidence) {
         const physical = await artifacts.resolveArchive(fence, archiveEvidence);
         ossObjectName = archiveKey(physical, archiveEvidence);
+        if (physical.locator !== archiveEvidence.locator) recovery = physical;
         if (physical.locator !== archiveEvidence.locator &&
             !isDeepStrictEqual(await ops.releaseArchiveBinding(fence, physical), archiveEvidence)) {
           throw new ApiError(409, "artifact_conflict", "Recovery did not match the sealed release");
         }
       }
-      return { releaseId, archiveEvidence, ossBucketName: archiveEvidence ? bucket : undefined, ossObjectName,
+      return { releaseId, manifest, configRef: snapshot.configRevision, recovery, archiveEvidence, ossBucketName: archiveEvidence ? bucket : undefined, ossObjectName,
         image: artifact.kind === "container" ? artifact.locator : undefined };
     },
   };

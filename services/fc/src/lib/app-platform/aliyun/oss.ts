@@ -17,17 +17,17 @@ import { appsRegion } from "../region.js";
 /** OSS's server-calculated object CRC64 is outside the S3 output model. */
 export async function readOssArchiveChecksum(
   client: S3Client, bucket: string, key: string, signal?: AbortSignal,
+  physical?: Pick<ZipArtifact, "versionId" | "size">,
 ): Promise<string | undefined> {
-  let checksum: string | undefined;
+  // HEAD the unversioned address FC will actually fetch. Comparing only the
+  // CRC cannot distinguish a superseding version with identical bytes.
   const command = new HeadObjectCommand({ Bucket: bucket, Key: key });
-  command.middlewareStack.add(next => async args => {
-    const result = await next(args);
-    const response = result.response as { headers?: Record<string, string> };
-    checksum = response.headers?.["x-oss-hash-crc64ecma"];
-    return result;
-  }, { step: "deserialize", priority: "high", name: "ossArchiveChecksum" });
-  await client.send(command, { abortSignal: signal });
-  return checksum;
+  const headers = nativeHeaders(command);
+  const reply = await client.send(command, { abortSignal: signal });
+  if (physical && (headers.version(reply.VersionId) !== physical.versionId || reply.ContentLength !== physical.size)) {
+    return undefined;
+  }
+  return headers.crc64();
 }
 
 /**

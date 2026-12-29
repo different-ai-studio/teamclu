@@ -1,3 +1,5 @@
+import { createB1DenialController } from './b1-denial.js';
+import { createB1Readback } from './b1-serving-runtime.js';
 import { resolveAppPlatform } from '../app-platform/index.js';
 import { createScopedOriginRefresh } from './scoped-origin-refresh.js';
 import { createScopedEvidence } from './scoped-evidence.js';
@@ -193,16 +195,34 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
   if (inventory && (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== legacyEndpoint)) {
     throw Error('Invalid direct Kong inventory configuration');
   }
+  // Once configured, disabling B1 must not fall back to the pre-B1 observer.
+  // Keep the direct worker and withdrawal discovery alive during a drain.
+  const b1Configured = env.APP_API_B1_ENABLED !== undefined || env.APP_API_B1_DATABASE_URL !== undefined;
   const shutdown = new AbortController();
+  const drain = createKongDrain();
+  const rpc: ServiceRpc = async (name, args) => {
+      // Preserve completion of an admitted write or an already prepared ACK.
+      if (name !== 'app_api_stage_one_publisher_end' &&
+          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish' && name !== 'app_api_finish_scoped_projection') {
+        drain.assertRunning();
+      }
+      return makeKongControllerRpc()(name, args);
+  };
+  let denials: ReturnType<typeof createB1DenialController> | undefined;
   if (env.APP_API_SCOPED_EVIDENCE_TOKEN !== undefined) {
     if (!management.defaultAccess) throw Error('Invalid scoped evidence configuration');
-    ({ scoped, probes } = createScopedEvidence(environmentId, env.APP_API_SCOPED_EVIDENCE_TOKEN, shutdown.signal));
+    const evidence = createScopedEvidence(environmentId, env.APP_API_SCOPED_EVIDENCE_TOKEN, shutdown.signal,
+      b1Configured ? async nonce => await rpc('app_api_b1_claim_nonce', { p_nonce: nonce }) === true : undefined);
+    probes = evidence.probes;
+    if (b1Configured) denials = createB1DenialController(rpc, environmentId, evidence.probes);
+    scoped = b1Configured
+      ? { ...evidence.scoped, readDeployment: createB1Readback(rpc, env, shutdown.signal) }
+      : evidence.scoped;
   }
   if (env.APP_API_SCOPED_KONG_ENABLED==='true' && (!scoped || !probes || !management.defaultAccess)) {
     throw Error('Scoped observer required');
   }
   const transport = { origin: DEV_KONG_ADMIN_ORIGIN };
-  const drain = createKongDrain();
   const send = createDirectKongFetch(transport);
   const shared: OriginDependencies = {
     send(input, init) {
@@ -220,14 +240,6 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
       return validateAppOrigin(target, profile).config;
     },
     verifyOrigin: verifyAppPrivateOrigin,
-  };
-  const rpc: ServiceRpc = async (name, args) => {
-      // Preserve completion of an admitted write or an already prepared ACK.
-      if (name !== 'app_api_stage_one_publisher_end' &&
-          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish' && name !== 'app_api_finish_scoped_projection') {
-        drain.assertRunning();
-      }
-      return makeKongControllerRpc()(name, args);
   };
   const refreshStatic = createOriginRefresh(shared);
   const refresh = async (keys?: PublicKeyMetadata[]) => { await refreshStatic(keys); };
@@ -281,11 +293,12 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
     drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
   }
   const withdrawals=createScopedWithdrawalController({
-    gatewayEnvironmentId:environmentId,rpc,probes,
+    gatewayEnvironmentId:environmentId,rpc,probes,b1Configured,
     reader:()=>createDirectKongReader(environmentId,transport),
     report:event=>console.info('[fc] scoped withdrawal',event),
   });
   if (management.defaultAccess || probes) drain.schedule(withdrawals.runOnce, 2000, '[fc] scoped withdrawal unavailable');
+  if (denials) drain.schedule(async () => { await denials.runOnce(); }, 2000, '[fc] denial evidence unavailable');
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
   if (!management.disabled) drain.schedule(dynamic ? refreshRegistry : refresh, dynamic ? 2000 : 25000, '[fc] private FC origin refresh unavailable');
   return () => {

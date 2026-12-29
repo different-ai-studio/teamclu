@@ -150,9 +150,19 @@ test("Alibaba S3-compatible HEAD middleware extracts only the raw OSS CRC64 resp
   });
   try {
     assert.equal(await readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal), checksum);
+    const physical = { versionId: "recovered-1", size: 1024 };
+    const scoped = () => readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal, physical);
+    headers["x-oss-version-id"] = "recovered-1";
+    headers["content-length"] = "1024";
+    assert.equal(await scoped(), checksum);
+    headers["x-oss-version-id"] = "recovered-2";
+    assert.equal(await scoped(), undefined);
+    headers["x-oss-version-id"] = "recovered-1";
+    headers["content-length"] = "2048";
+    assert.equal(await scoped(), undefined);
     delete headers["x-oss-hash-crc64ecma"];
     assert.equal(await readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal), undefined);
-    assert.equal(requests, 2);
+    assert.equal(requests, 5);
   } finally {
     s3.destroy();
   }

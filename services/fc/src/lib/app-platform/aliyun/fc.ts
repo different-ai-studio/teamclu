@@ -124,7 +124,8 @@ export function readAppsFcVpcConfig(env: NodeJS.ProcessEnv = process.env): AppsF
 }
 
 export interface FcOpsConfig {
-  readArchiveChecksum?: (key: string, signal?: AbortSignal, bucket?: string) => Promise<string | undefined>;
+  readArchiveChecksum?: (key: string, signal?: AbortSignal, bucket?: string,
+    physical?: Pick<ZipArtifact, "versionId" | "size">) => Promise<string | undefined>;
   /** Server-only origin credentials. Required only for entrypoint operations. */
   originAuth?: OriginAuthConfig;
   bucket: string;
@@ -167,6 +168,8 @@ export interface EnsureFunctionArgs {
   ossObjectName: string;
   ossBucketName?: string;
   archiveEvidence?: ZipArtifact;
+  physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
+  checkScopedArchive?: (bucket: string, key: string, checksum: string | undefined, artifact?: ZipArtifact) => string | undefined;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
   declaration?: AppDeployDeclaration;
@@ -795,10 +798,11 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     let checksum: string | undefined;
     if (args.verifyDeployment && args.declaration && !isContainerKind(args.declaration.build.kind)) {
       try {
-        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal, bucket));
+        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal, bucket, args.physicalArchive));
       } catch {
         if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       }
+      if (args.checkScopedArchive) checksum = args.checkScopedArchive(bucket, args.ossObjectName, checksum, args.archiveEvidence);
       if (!validArchiveChecksum(checksum) || (pinned !== undefined && checksum !== pinned)) {
         throw new FunctionArchiveRejectedError();
       }

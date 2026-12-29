@@ -46,8 +46,8 @@ export function environmentCommit(f: Fence | OperationFence, token: string, atte
   }
   return {
     bindFunction(proof: Proof) { functionBinding = proof; },
-    finish: (db: Client, deployment?: unknown) => "attemptId" in f
-      ? scoped!.transition("finish", f, args(deployment).p_result)
+    finish: (db: Client, deployment?: unknown, gateway?: unknown) => "attemptId" in f
+      ? scoped!.transition("finish", f, args(deployment, gateway).p_result)
       : lifecycleRpc(db, "finalize_environment_deploy", args(deployment)),
     // Preserve Stage 2A's receipt reconciliation and its separate gateway ID.
     receiptClient(db: Client) {

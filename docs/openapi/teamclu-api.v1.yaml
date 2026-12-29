@@ -10612,6 +10612,112 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants:
+    post:
+      operationId: prepareEnvironmentApiGrant
+      summary: Prepare one explicit caller grant as target environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [callerAppId, callerAppEnvironmentId, operationId, method, path, requestId]
+              properties:
+                callerAppId: { type: string, format: uuid }
+                callerAppEnvironmentId: { type: string, format: uuid }
+                operationId: { type: string, format: uuid }
+                method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS] }
+                path: { type: string, description: Exact internal API operation path }
+                requestId:
+                  type: string
+                  format: uuid
+                  description: Immutable edge ID. Retry only with identical input.
+      responses:
+        "202":
+          description: Target environment administrator receipt. Publication does not verify invocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants/{edgeId}:
+    get:
+      operationId: getEnvironmentApiGrant
+      summary: Read the status of a target environment grant
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: edgeId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Target environment administrator receipt. Publication does not verify invocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: revokeEnvironmentApiGrant
+      summary: Revoke a target environment grant and read propagation status
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: edgeId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Target environment administrator receipt. Publication does not verify invocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/entry-evidence:
     get:
       operationId: readInternalApiEntryEvidence
@@ -15329,6 +15435,16 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    EnvironmentApiGrantReceipt:
+      type: object
+      additionalProperties: false
+      required: [edgeId, status]
+      properties:
+        edgeId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [accepted, pending_deployment, publication_confirmed, revoking, denial_verified]
+          description: Only independent denial probes can establish denial_verified.
     AppRecycleReceipt:
       type: object
       required: [operationId, revision, lifecycle, deletedAt, purgeAfter]

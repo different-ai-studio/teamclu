@@ -31,6 +31,11 @@ case "$2" in
     chmod 644 keys/.next
     mv keys/.next "keys/$3"
     exit ;;
+  remove)
+    [[ $3 =~ ^v2-[a-f0-9-]{36}$ ]]
+    rm -f -- "keys/$3"
+    [[ ! -e keys/$3 ]]
+    exit ;;
   start|upgrade) ;;
   *) exit 2 ;;
 esac
@@ -69,7 +74,13 @@ options=(--pull=never --network host
   -e KONG_NGINX_PROXY_PROXY_SSL_VERIFY=on
   -v "$root/ca.pem:/fixture/ca.pem:ro" -v "$root/lua:/opt/teamclu/kong:ro"
   -v "$root/keys:/run/secrets/app-jwt:ro")
-for host in legacy prod test; do options+=(--add-host "$host.local-vpc.fcapp.run:127.0.0.1"); done
+case "$3" in
+  local) for host in legacy prod test; do options+=(--add-host "$host.local-vpc.fcapp.run:127.0.0.1"); done ;;
+  cn-hangzhou)
+    options+=(-e KONG_DNS_RESOLVER=127.0.0.1:1 -e KONG_DNS_HOSTSFILE=/etc/hosts)
+    for host in prod test; do options+=(--add-host "$host.cn-hangzhou-vpc.fcapp.run:127.0.0.1"); done ;;
+  *) exit 2 ;;
+esac
 if [[ $2 == start ]]; then
   image=sha256:2f2b8fc8707d9dcb774ef1b70dedc149909573b49d1dd8016e6c24f6bc5b151d
   options+=(-v "$root/v1:/usr/local/share/lua/5.1/kong/plugins/kong-upstream-jwt:ro")

@@ -118,7 +118,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const { installOriginEnv } = await import("../fixtures/apps-origin-auth/config.js");
   const { finalizeDeploy } = await import("../../src/lib/provisioning/app-deploy.js");
   t.after(installOriginEnv());
-  let providerCase: "create" | "update" | "timeout" | undefined;
+  let providerCase: "create" | "update" | "timeout" | "scoped" | undefined;
+  let manifest: unknown, gateway: unknown, functionBody: any;
+  const { attempt } = (await import("../app-api/scoped-observer-fixture.js")).scopedObserverFixture();
+  const identityDigest = "sha256:" + "7".repeat(64);
   let expired = false;
   let op: any, secret: any, state = "", pinned = false, revoked = false, claimError = "";
   const stage = () => "env-deployments/" + appEnvironmentId + "/" + op.attemptId + "/code.zip";
@@ -184,6 +187,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
           state = "deploying";
           return { data: { variables: [], envDeployedAt: new Date().toISOString() } };
         case "finish": calls.push(args.p_input.status); state = args.p_input.status;
+          gateway = args.p_input.gateway;
           return { data: { ...app, ...projection, fc_status: "live" } };
       }
     }
@@ -206,8 +210,21 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       }
       return {data: {artifact: recover ? original() : null}};
     }
+    if (name === "app_api_b1_deployment") {
+      calls.push("enrollment");
+      assert.deepEqual(args.p_fence, op);
+      assert.equal(args.p_release, receipt.releaseId);
+      assert.deepEqual(args.p_recovery, recovered());
+      if (providerCase === "scoped") {
+        return { data: { teamId: attempt.teamId, releaseId: receipt.releaseId, manifest, manifestDigest: "sha256:" + "2".repeat(64), configRef: null,
+          callers: [], providers: [{ binding: { ...attempt.target, appId, appEnvironmentId }, key: attempt.targetPublicKey }],
+          identityDigest } };
+      }
+      return { error: { code: "PT409" } };
+    }
     if (name === "seal_release") {
       calls.push("seal");
+      manifest = args.p_manifest;
       assert.equal(args.p_manifest.artifact.locator, "oss://stage/" + sealed());
       return { data: { releaseId: receipt.releaseId } };
     }
@@ -223,7 +240,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: sourcePin.commitSha } }));
   const repo = appsRepo(db, { appStorage: { verifyBucket: async () => {} }, startDeploy: () => assert.fail("legacy upload"),
     appFunctionExists: async () => false,
-    readAppFunction: async () => ({ functionName: code, functionId: "fixture", codeChecksum: "123",
+    readAppFunction: async () => functionBody ?? ({ functionName: code, functionId: "fixture", codeChecksum: "123",
       environmentVariables: { TEAMCLU_DEPLOY_MARKER: marker, TEAMCLU_APP_ENVIRONMENT_ID: appEnvironmentId, TEAMCLU_APP_ID: appId },
       functionArn: "acs:fc:cn-hangzhou:123:functions/" + code }),
     finalizeDeploy: async (sent: any) => {
@@ -231,6 +248,28 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       assert.equal(sent.ossBucketName, "stage");
       assert.equal(sent.ossObjectName, recover ? sibling() : sealed());
       assert.deepEqual(sent.archiveEvidence, original());
+      if (providerCase === "scoped") {
+        const ops = makeFcOps({
+          async getFunction() {
+            if (!functionBody) throw { statusCode: 404 };
+            return { body: functionBody };
+          },
+          async createFunctionWithOptions(request: any) {
+            calls.push("dispatch");
+            functionBody = { ...request.body, functionName: code, functionId: "fixture", codeChecksum: "123",
+              functionArn: "acs:fc:cn-hangzhou:123:functions/" + code, state: "Active", lastUpdateStatus: "Successful",
+              layers: request.body.layers.map((arn: string) => ({ arn })) };
+          },
+        }, { bucket: "stage", region, role: "role", readArchiveChecksum: async (key, _signal, _bucket, physical) => {
+          assert.deepEqual(physical, { versionId: "v3", size: 10 });
+          assert.equal(key, sibling());
+          calls.push("crc");
+          return "123";
+        } });
+        return finalizeDeploy({ fcOps: { ...ops, setMinInstances: undefined, readHttpTriggerId: async () => "trigger",
+          ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
+          ensureCustomDomain: async (_, domain) => "http://" + domain } }, sent);
+      }
       if (providerCase) {
         const existing = providerCase === "update";
         const write = async () => {
@@ -336,6 +375,34 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     await assert.rejects(service.preflightAppDeploy(appId, draft), { code: "deploy_in_progress" });
   });
   providerCase = undefined;
+  await t.test("B1 checks enrollment after claim and before FC, committing only a verified scoped receipt", async sub => {
+    const flags = { APP_API_B1_ENABLED: "true", APP_API_SCOPED_KONG_ENABLED: "true", APP_API_DIRECT_KONG_ENABLED: "true",
+      APP_API_B1_DATABASE_URL: "postgres://unused/local", APP_API_SCOPED_EVIDENCE_TOKEN: Buffer.alloc(32, 7).toString("base64url") };
+    for (const [key, value] of Object.entries(flags)) {
+      const previous = process.env[key];
+      sub.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+      process.env[key] = value;
+    }
+    calls.length = 0;
+    recover = true;
+    const candidate = await nextAttempt();
+    await assert.rejects(service.finalizeDeploy(appId, candidate), { code: "app_runtime_identity_unverified" });
+    assert.deepEqual(calls, ["sign", "seal", "audit", "claim", "enrollment", "failed"]);
+    assert.equal(state, "failed");
+    providerCase = "scoped";
+    calls.length = 0;
+    const approved = await nextAttempt();
+    await service.finalizeDeploy(appId, approved);
+    assert.deepEqual(calls, ["sign", "seal", "audit", "claim", "enrollment", "fc", "enrollment", "crc",
+      "enrollment", "dispatch", "succeeded"]);
+    const variables = functionBody.environmentVariables;
+    assert.equal(variables.TEAMCLU_INTERNAL_API_ATTEMPT_ID, approved.attemptId);
+    assert.deepEqual(gateway, { identityDigest, releaseId: receipt.releaseId, recovery: recovered(),
+      receipt: { functionId: "fixture", artifactKind: "fc-zip-checksum", artifactIdentity: "123",
+        deployMarker: variables.TEAMCLU_DEPLOY_MARKER } });
+    functionBody = undefined;
+    providerCase = undefined;
+  });
   calls.length = 0;
   upload = await nextAttempt();
   recover = true;

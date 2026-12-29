@@ -1,0 +1,129 @@
+-- Disposable PG17 only. Load in the fixture owner's session after T5.
+-- Mock the physical FC response and archive bytes (the attempt UUID in UTF-8).
+-- Only the B2 lifecycle may promote an attempt or record success.
+create function pg_temp.b1_joint_zip(app uuid,env uuid,attempt uuid) returns jsonb
+language plpgsql stable strict as $$
+declare
+ payload bytea:=convert_to(attempt::text,'UTF8');
+ crc bit(64):= ~(0::bit(64));
+ checksum numeric;
+ stage_key text; locator text;
+begin
+ -- OSS reflected CRC64. Use a logical shift and return unsigned decimal text.
+ for i in 0..octet_length(payload)-1 loop
+   crc:=crc # get_byte(payload,i)::bit(64);
+   for j in 1..8 loop
+     if get_bit(crc,63)=1 then
+       crc:=(crc >> 1) # x'c96c5795d7870f42';
+     else
+       crc:=crc >> 1;
+     end if;
+   end loop;
+ end loop;
+ checksum:=(~crc)::bigint::numeric;
+ if checksum<0 then checksum:=checksum+18446744073709551616; end if;
+ -- B2 hashes the stage object identity but pins the sealed object's own version.
+ stage_key:=case when env=amux.initial_app_environment(app) then 'apps/'||app||'/deploys/'
+                 else 'env-deployments/'||env||'/' end||attempt||'/code.zip';
+ locator:='oss://archive/app-releases/'||app||'/'||attempt||'/'||
+   encode(sha256(convert_to('["archive","'||stage_key||'","version-1"]','UTF8')),'hex')||'/code.zip';
+ return jsonb_build_object('kind','zip','locator',locator,'digest','sha256:'||encode(sha256(payload),'hex'),
+   'versionId','version-2','crc64',checksum::text,'size',octet_length(payload));
+end $$;
+
+create function pg_temp.b1_joint_deploy(edge_id uuid,label text) returns void language plpgsql as $$
+declare
+ admin_id constant uuid:='00000000-0000-0010-0000-000000000201';
+ actor constant uuid:='00000000-0000-0010-0000-000000000401';
+ git constant text:=repeat('a',40);
+ edge amux.app_api_environment_edges;
+ e amux.app_environments;
+ fname text; endpoint uuid; attempt uuid; origin text; artifact jsonb; hash text;
+ pin jsonb; manifest jsonb; fence jsonb; claim jsonb; material jsonb;
+begin
+ select * into strict edge from amux.app_api_environment_edges
+   where id=edge_id and scoped_projection and revoked_at is null;
+ if label is distinct from (case when edge.target_app_environment_id=amux.initial_app_environment(edge.target_app_id)
+    then 'prod' else 'test' end) then raise exception 'incorrect target label'; end if;
+ foreach endpoint in array array[edge.caller_app_environment_id,edge.target_app_environment_id] loop
+   select * into strict e from amux.app_environments where id=endpoint;
+   -- A new destination needs a fresh Caller deployment. Existing Providers
+   -- keep their current key and deployment while the gateway adds a Caller.
+   if e.current_deployment_id is not null and e.id=edge.target_app_environment_id then continue; end if;
+   select coalesce(projection->>'fc_function_name',e.code) into strict fname
+     from amux.app_environment_runtime where environment_id=e.id;
+   attempt:=gen_random_uuid();
+   artifact:=pg_temp.b1_joint_zip(e.app_id,e.id,attempt);
+   hash:=split_part(artifact->>'digest',':',2);
+   origin:='https://'||case when e.id=edge.target_app_environment_id then label else 'caller-'||e.id end||
+     '.cn-hangzhou-vpc.fcapp.run';
+   pin:=jsonb_build_object('appId',e.app_id,'appEnvironmentId',e.id,'branch',e.branch,
+     'bindingRevision',e.binding_revision::text,'repositoryId','github:12','commitSha',git,'treeSha',repeat('d',40));
+   manifest:=jsonb_build_object('source',pin,'buildInputDigest','sha256:'||hash,
+     'migrationDigest','sha256:'||hash,'declarationDigest','sha256:'||hash,'configKeys','[]'::jsonb,
+     'artifact',artifact);
+   fence:=amux.begin_environment_release(admin_id,e.app_id,e.id,jsonb_build_object('kind','deploy',
+     'expectedRevision',amux.read_environment_snapshot(actor,e.app_id,e.id)->>'revision',
+     'idempotencyKey',attempt,'attemptId',attempt,'token',gen_random_uuid(),'revision',git,
+     'gitCommitSha',git,'sourcePin',pin));
+   perform amux.environment_operation(admin_id,e.app_id,e.id,'upload',
+     fence||jsonb_build_object('gitCommitSha',git,'archiveAttemptId',attempt));
+   perform amux.environment_operation(admin_id,e.app_id,e.id,'uploaded',
+     fence||jsonb_build_object('fc_function_name',fname,'fc_region','cn-hangzhou'));
+   perform amux.seal_release(admin_id,e.app_id,e.id,fence,manifest,e.desired_config_ref);
+   perform amux.pin_environment_address(e.id,'123','cn-hangzhou',fname,null,(fence->>'generation')::bigint);
+   claim:=fence||jsonb_build_object('gitCommitSha',git,'revision',git,'requestHash',hash);
+   perform amux.environment_operation(admin_id,e.app_id,e.id,'claim',claim||'{"b1Enabled":true}'::jsonb);
+   material:=amux.app_api_b1_material((fence->>'operationId')::uuid);
+   if material is null then raise exception 'missing B1 deployment credentials'; end if;
+   perform amux.environment_operation(admin_id,e.app_id,e.id,'finish',claim||jsonb_build_object(
+     'gateway',jsonb_build_object('identityDigest',material->>'identityDigest','releaseId',material->>'releaseId',
+       'recovery',null,'receipt',jsonb_build_object('functionId','fc-'||e.code,'deployMarker',replace(attempt::text,'-',''),
+         'artifactKind','fc-zip-checksum','artifactIdentity',artifact->>'crc64')),
+     'status','succeeded','deployment',jsonb_build_object('runtime','zip','fc_endpoint',origin,
+       'fc_status','live','git_commit_sha',git),
+     'functionBinding',jsonb_build_object('name',fname,'id','fc-'||e.code,'triggerId','http-'||e.code,
+       'account','123','region','cn-hangzhou')));
+   if not exists(select from amux.app_environments where id=e.id and current_deployment_id=attempt)
+     then raise exception 'deployment did not become current'; end if;
+   if e.id=edge.target_app_environment_id then
+     if amux.app_api_scoped_origin(edge.gateway_environment_id,e.app_id,e.id)->>'upstreamOrigin' is distinct from origin
+       then raise exception 'private origin did not resolve'; end if;
+   end if;
+ end loop;
+end $$;
+
+create function pg_temp.b1_joint_start(env_id uuid) returns jsonb language plpgsql as $$
+declare
+ admin_id constant uuid:='00000000-0000-0010-0000-000000000201';
+ app uuid; fence jsonb;
+begin
+ if exists(select from amux.app_api_environment_edges where revoked_at is null
+   and env_id in (caller_app_environment_id,target_app_environment_id))
+   then raise exception 'revoke active edges first'; end if;
+ select app_id into strict app from amux.app_environments where id=env_id;
+ fence:=amux.environment_operation(admin_id,app,env_id,'begin',jsonb_build_object('kind','undeploy',
+   'idempotencyKey',gen_random_uuid(),'expectedRevision',
+   amux.environment_operation(admin_id,app,env_id,'read','{}')->>'revision'));
+ return (select jsonb_build_object('teamId',a.team_id,'appId',a.id,'appEnvironmentId',o.environment_id,
+   'operationId',o.id,'generation',o.generation::text,'bindingRevision',o.binding_revision::text,'attemptId',o.attempt_id)
+   from amux.app_environment_operations o join amux.apps a on a.id=o.app_id
+   where o.id=(fence->>'operationId')::uuid and o.kind='undeploy' and o.attempt_id is null);
+end $$;
+
+create function pg_temp.b1_joint_finish(key jsonb) returns void language plpgsql as $$
+declare fence jsonb; token jsonb; step text;
+begin
+ select amux.operation_fence(o) into strict fence
+   from amux.app_environment_operations o join amux.apps a on a.id=o.app_id
+   where o.id=(key->>'operationId')::uuid and o.kind='undeploy' and o.finished_at is null
+     and key=jsonb_build_object('teamId',a.team_id,'appId',a.id,'appEnvironmentId',o.environment_id,
+       'operationId',o.id,'generation',o.generation::text,'bindingRevision',o.binding_revision::text,'attemptId',null)
+   for update of o;
+ token:=amux.environment_uninstall('claim',fence)->'lease';
+ foreach step in array array['httpTrigger','originDomain','aliases','versions','function'] loop
+   perform amux.environment_uninstall('start',token||jsonb_build_object('step',step));
+   perform amux.environment_uninstall('complete',token||jsonb_build_object('step',step));
+ end loop;
+ perform amux.environment_uninstall('finish',token);
+end $$;

@@ -1,0 +1,7 @@
+-- Only for disposable databases. If DMS has not run, exercise the real
+-- owner script inside this test transaction, never a rewritten function.
+select position('app_api_b1_lock' in prosrc)=0 needs_install
+ from pg_proc where oid='amux.environment_operation(uuid,uuid,uuid,text,jsonb)'::regprocedure \gset
+\if :needs_install
+\i ../manual/hangzhou-dev/app-api-b1-entrypoints.sql
+\endif

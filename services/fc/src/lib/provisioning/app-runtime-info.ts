@@ -115,6 +115,7 @@ export async function verifyPrivateDeployment(
   expectedEnv: Record<string, string>,
   signal: AbortSignal,
   envCheck: "subset" | "exact-internal-api" = "subset",
+  expectedTriggerId?: string,
 ): Promise<void> {
   const name = resolveAppFunctionName(target);
   const { platform } = resolveAppPlatform(profile);
@@ -123,6 +124,10 @@ export async function verifyPrivateDeployment(
   const security = await ops.readPrivateOriginSecurity(name, target, endpoint, signal);
   if (security.status !== "protected" || !security.internetUrlDisabled || !security.httpsOnly || security.driftFields.length) {
     throw Error("Private trigger verification failed");
+  }
+  signal.throwIfAborted();
+  if (expectedTriggerId !== undefined && await ops.readHttpTriggerId?.(name, signal) !== expectedTriggerId) {
+    throw Error("Private trigger identity mismatch");
   }
   signal.throwIfAborted();
   const live: any = await platform.compute.getFunction(name, region, signal);

@@ -4,6 +4,10 @@
 select enabled as scoped_enabled from amux.app_secret_mode where singleton \gset
 \if :scoped_enabled
   select amux.initial_app_environment(:'a') ea, amux.initial_app_environment(:'b') eb \gset
+  -- Auto-created environments start unbound. Match the main branch used by
+  -- the fixture's SourcePin, without overwriting an existing binding.
+  update amux.app_environments set branch='main'
+    where id in (:'ea',:'eb') and branch is null;
   select is(pg_temp.cutover(true,pg_temp.secret_check_id()),'already_enabled','keep existing A2 cutover');
 \else
   insert into amux.app_environments(app_id,name,branch) values(:'a',:'name_a','main') returning id ea \gset
