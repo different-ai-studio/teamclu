@@ -56,6 +56,7 @@ grant execute on function amux.lock_environment_snapshots(uuid[],uuid[]),
   amux.app_api_scoped_binding(uuid,uuid,uuid,text),
   amux.app_api_scoped_placement(uuid,uuid,uuid,uuid,uuid,uuid,text,text),
   amux.app_api_bootstrap_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text,uuid[],uuid[]),
+  amux.app_api_revoke_environment_edge(uuid,uuid),
   amux.app_api_prepare_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text,jsonb,uuid),
   amux.app_api_issue_environment_caller(uuid,uuid,uuid,bigint,uuid,uuid,text)
   to teamclu_migration_owner;
