@@ -21,7 +21,8 @@ begin
   b:=amux.app_api_scoped_binding(e.gateway_environment_id,e.caller_app_id,e.caller_app_environment_id,'caller');
   if not exists(select from amux.app_api_apig_rules where edge_id=e.id
       and reservation_id=(b->>'reservationId')::uuid) then return null; end if;
-  return s||jsonb_build_object('callerIdentity',b,
+  -- APIG uses current placement and the caller binding, never a Kong provider enrollment.
+  return s||jsonb_build_object('apigReady',true,'callerIdentity',b,
     'callerEpoch',(select api_serving_epoch from amux.app_environments where id=e.caller_app_environment_id),
     'targetEpoch',(select api_serving_epoch from amux.app_environments where id=e.target_app_environment_id));
 exception when sqlstate 'PT403' or sqlstate 'PT404' or sqlstate 'PT409' then return null;

@@ -31,6 +31,7 @@ set local role service_role;
 select amux.app_api_scoped_binding(:'env',:'a',:'ea','caller') binding \gset
 select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce',:'te'),'observe delivery');
 select amux.app_api_apig_claim(:'env','worker',30) claim \gset
+select is(:'claim'::jsonb#>>'{context,apigReady}','true','APIG placement without legacy Kong enrollment');
 select (:'claim'::jsonb->>'jobId') jid,(:'claim'::jsonb->>'lease') lease \gset
 select is(amux.app_api_apig_material(:'jid',1,:'lease'),null::jsonb,'no unverified FC origin');
 reset role;
@@ -41,13 +42,23 @@ set local role service_role;
 select is(amux.app_api_apig_material(:'jid',1,gen_random_uuid()),null::jsonb,'no secret without a lease');
 select is(amux.app_api_apig_material(:'jid',1,:'lease')#>>'{secret,id}',:'sid','only bound secret');
 select is(amux.app_api_apig_material(:'jid',1,:'lease')#>>'{backend,qualifier}','4','only pinned FC version');
+savepoint expired;
+reset role;
+update amux.app_api_apig_jobs set lease_until=now()-interval '1 second' where id=:'jid';
+set local role service_role;
+select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce',:'te'),'expired claim queued again');
+select amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req',null,null,null,null);
+reset role;
+select ok((select recheck_after is not null from amux.app_api_apig_jobs where id=:'jid'),'expired worker remains uncertain after requeue');
+rollback to expired;
 select is(amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
  'revoking','queue withdrawal after gateway disabled');
 select amux.app_api_apig_claim(:'env','worker',30) job \gset
 select ok(amux.app_api_apig_finish((:'job'::jsonb->>'jobId')::uuid,2,(:'job'::jsonb->>'lease')::uuid,
  repeat('b',64),null,null,null,null),'acknowledge withdrawal');
 select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
- 'revocation_confirmed','configuration readback is not a denial probe');
+ 'revoking','first absence cannot discharge an interrupted grant');
+select throws_ok(replace(:'grant_sql',:'req',gen_random_uuid()::text),'PT409','apig_withdrawal_pending','block fresh edge until second readback');
 select throws_ok(:'grant_sql','PT409',null,'cannot resurrect revoked edge');
 select is(amux.app_api_apig_material(:'jid',1,:'lease'),null::jsonb,'withdrawal fences secret');
 savepoint lost_process;
@@ -55,8 +66,13 @@ reset role;
 select ok((select recheck_after is not null from amux.app_api_apig_jobs where id=:'jid'),'remember interrupted grant on disk');
 update amux.app_api_apig_jobs set recheck_after=now()-interval '1 second' where id=:'jid';
 set local role service_role;
-select ok((amux.app_api_apig_next(:'env','restart',30)->>'withdrawal')::boolean,'recheck after old worker disappears');
+select amux.app_api_apig_next(:'env','restart',30) retry \gset
+select ok((:'retry'::jsonb->>'withdrawal')::boolean,'recheck after old worker disappears');
 select is(amux.app_api_apig_next(:'env','second',30),null::jsonb,'do not repeatedly steal withdrawal');
+select ok(amux.app_api_apig_finish((:'retry'::jsonb->>'jobId')::uuid,2,(:'retry'::jsonb->>'lease')::uuid,
+ repeat('b',64),null,null,null,null),'second absence after interrupted grant');
+select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
+ 'revocation_confirmed','second readback confirms withdrawal');
 rollback to lost_process;
 select ok(amux.app_api_apig_repair(:'jid'),'late grant requeues current withdrawal');
 select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',

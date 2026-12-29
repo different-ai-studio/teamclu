@@ -73,7 +73,7 @@ create table amux.app_api_apig_jobs (
   like amux.app_api_jobs including defaults including constraints,
   edge_id uuid not null references amux.app_api_apig_rules,
   withdrawal boolean not null, context jsonb,
-  acknowledged_at timestamptz,
+  acknowledged_at timestamptz, recheck_after timestamptz,
   primary key(id),unique(edge_id,generation)
 );
 create index apig_pending on amux.app_api_apig_jobs(environment_id,withdrawal desc,created_at)
@@ -153,7 +153,9 @@ begin
   if exists(select from amux.app_api_apig_rules r join amux.app_api_apig_jobs j
       on j.edge_id=r.edge_id and j.generation=r.revision
       where (r.gateway_environment_id,r.caller_environment_id,r.target_environment_id,r.method,r.path)
-        =(p_gateway,p_ce,p_te,p_method,p_path) and j.withdrawal and j.state<>'succeeded')
+        =(p_gateway,p_ce,p_te,p_method,p_path) and j.withdrawal
+        and (j.state<>'succeeded' or exists(select from amux.app_api_apig_jobs prior
+          where prior.edge_id=j.edge_id and prior.recheck_after is not null)))
   then raise exception 'apig_withdrawal_pending' using errcode='PT409'; end if;
   -- Even an unprovisioned Kong edge could later pick up this identity.
   if exists(select from amux.app_api_environment_edges

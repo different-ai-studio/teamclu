@@ -39,7 +39,9 @@ begin
     select q.* into strict j from amux.app_api_apig_jobs q join amux.app_api_apig_rules r
       on q.edge_id=r.edge_id and q.generation=r.revision where q.edge_id=p_edge;
     status:=case
-      when j.withdrawal and j.state='succeeded' then 'revocation_confirmed'
+      when j.withdrawal and j.state='succeeded' and not exists(
+        select from amux.app_api_apig_jobs prior where prior.edge_id=p_edge and prior.recheck_after is not null)
+        then 'revocation_confirmed'
       when j.withdrawal then 'revoking'
       when j.context is null or j.context is distinct from amux.app_api_apig_context(e) then 'pending_deployment'
       when j.state='succeeded' then 'publication_confirmed'
@@ -108,7 +110,7 @@ grant execute on function amux.app_api_apig_material(uuid,bigint,uuid),amux.app_
 
 -- If a process dies between writing APIG and noticing a concurrent revoke,
 -- remove the grant immediately, then verify once more after its old lease.
-alter table amux.app_api_apig_jobs add column recheck_after timestamptz;
+
 create index apig_interrupted on amux.app_api_apig_jobs(environment_id,recheck_after)
   where recheck_after is not null;
 create function amux.app_api_apig_interrupted() returns trigger
@@ -118,7 +120,7 @@ begin
   return new;
 end $$;
 create trigger remember_interrupted_grant before update of state on amux.app_api_apig_jobs
-  for each row when (not old.withdrawal and old.state='running' and new.state='superseded')
+  for each row when (not old.withdrawal and old.context is not null and new.state='superseded')
   execute function amux.app_api_apig_interrupted();
 
 create function amux.app_api_apig_next(p_gateway uuid,p_owner text,p_seconds integer)
