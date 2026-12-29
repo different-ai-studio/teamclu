@@ -495,6 +495,7 @@ export interface FinalizeInput {
   /** Server-only C1 capability. No trigger or scaling writes during preparation. */
   fcCandidate?: {
     physicalArchive: Pick<ZipArtifact, "versionId" | "size">;
+    beginLatest(): Promise<VersionRef | null>;
     beforeWrite(config: VersionConfig): Promise<void>;
     complete(evidence: FunctionDeployEvidence, desired: Record<string, string>): Promise<VersionRef>;
   };
@@ -740,6 +741,10 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   if (scoped && !deps.fcOps.ensureScopedFunction) {
     throw new ApiError(409, "app_runtime_identity_unverified", "Scoped deployment guard unavailable");
   }
+  if (input.fcCandidate) {
+    const candidate = await input.fcCandidate.beginLatest();
+    if (candidate) return { candidate };
+  }
   const injectScoped = scoped
     ? await prepareScopedDeployment(scoped, input, deps.env) : undefined;
 
@@ -856,7 +861,17 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       ossObjectName: input.ossObjectName,
       ...(input.fcCandidate && {
         physicalArchive: input.fcCandidate.physicalArchive,
-        beforeCandidateWrite: input.fcCandidate.beforeWrite,
+        beforeCandidateWrite: async (config: VersionConfig) => {
+          try {
+            await input.fcCandidate.beforeWrite(config);
+          } catch {
+            // The guard performs reads only. Its timeout cannot represent
+            // a lost SDK write reply. Never expose SDK or credential details.
+            throw new Error("Candidate dispatch guard failed");
+          }
+          verificationSignal?.throwIfAborted();
+          beforeWrite?.();
+        },
       }),
       ...(scopedZip && input.b1Deployment && {
         physicalArchive: input.b1Deployment.physicalArchive,
@@ -875,7 +890,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         beforeWrite?.();
       });
     } else {
-      beforeWrite?.();
+      if (!input.fcCandidate) beforeWrite?.();
       verify = await deps.fcOps.ensureFunction(input.fcFunctionName, args);
     }
     verificationSignal?.throwIfAborted();

@@ -2157,7 +2157,11 @@ export function makeAppsRepo(host: any) {
           if (!input.attemptId || input.attemptId !== scoped.operation?.attemptId || !scoped.snapshot?.sourcePin) {
             throw new ApiError(409, "deploy_token_mismatch", "Deployment attempt changed");
           }
-          if (scoped.state === "deploying") throw unknownRelease();
+          if (scoped.state === "deploying") {
+            if (scoped.fcRequestHash && scoped.fcRequestHash !== requestHash)
+              throw new ApiError(409, "fc_candidate_conflict", "Deployment request changed or busy");
+            throw unknownRelease();
+          }
           if (["awaiting_build", "building"].includes(scoped.state)) {
             rejectBuild = () => ops.transition("buildFailed", scoped.operation);
           }
@@ -2540,6 +2544,8 @@ export function makeAppsRepo(host: any) {
           // This attempt can still commit. A deploy_error write would discard
           // the token needed to reconcile the surviving in-flight operation.
           verificationSignal?.throwIfAborted();
+          // A conflicting retry does not own the original attempt's cleanup.
+          if (ops && e instanceof ApiError && e.code === "fc_candidate_conflict") throw e;
           if (e?.providerOutcomeUnknown) throw ops ? unknownRelease() : e;
           if (commit) {
             // A successful provider write followed by a lost database response

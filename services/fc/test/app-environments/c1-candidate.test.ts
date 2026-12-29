@@ -5,7 +5,7 @@ import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { createFcCandidate } from "../../src/lib/app-environments/fc-candidate.js";
+import { candidateDeployment, createFcCandidate } from "../../src/lib/app-environments/fc-candidate.js";
 import { environmentOperations } from "../../src/lib/app-environments/operations.js";
 import { sealV2 } from "../../src/lib/provisioning/environment-secrets.js";
 
@@ -114,9 +114,15 @@ function fixture() {
       events.push(step);
       const existing = saved.get(f.operationId);
       if (existing && existing.requestHash !== data.requestHash) return { data: null, error: { code: "PT409" } };
-      if (step === "reserve" && existing) return { data: existing, error: null };
+      if (step === "latest") {
+        if (existing) return { data: existing, error: null };
+        saved.set(f.operationId, { state: "latest", requestHash: data.requestHash });
+        return { data: { state: "write" }, error: null };
+      }
+      if (step === "reserve" && existing && existing.state !== "latest") return { data: existing, error: null };
       const state = {
         requestHash: data.requestHash,
+        target: data.target,
         versionId: data.versionId,
         state: step === "reserve" ? "pending" : step,
       };
@@ -200,7 +206,7 @@ test("timeout with no known ID cannot publish again even with a fresh client", a
   assert.deepEqual(f.events, ["reserve", "timeout", "reserve"]);
 });
 
-function first(t, failed = false) {
+function first(t, failed = false, existing = false) {
   const mode = process.env.APPS_FC_ORIGIN_MODE;
   process.env.APPS_FC_ORIGIN_MODE = "private-trigger-jwt";
   t.after(() => {
@@ -212,7 +218,9 @@ function first(t, failed = false) {
   const name = "tc-app-" + appId;
   const key = artifact.locator.slice("oss://stage/".length).replace("a".repeat(64), "f".repeat(64));
   const events: string[] = [];
-  let body;
+  let body: any = existing
+    ? { functionName: name, functionId: "id", functionArn: "acs:fc:cn-hangzhou:123:functions/" + name }
+    : null;
   const read = async () => {
     if (!body) throw { statusCode: 404, code: "FunctionNotFound" };
     return { body };
@@ -221,6 +229,11 @@ function first(t, failed = false) {
     {
       getFunction: read,
       getFunctionWithOptions: read,
+      async updateFunctionWithOptions(_, req) {
+        events.push("update");
+        body = { ...body, ...req.body, codeChecksum: "123" };
+        return { body };
+      },
       async createFunctionWithOptions(req) {
         events.push("create");
         assert.equal(req.body.code.ossObjectName, key);
@@ -230,7 +243,7 @@ function first(t, failed = false) {
     },
     {
       bucket: "stage",
-      region: "east",
+      region: "cn-hangzhou",
       role: "role",
       readArchiveChecksum: async (name, s, b, p) => {
         assert.equal(name, key);
@@ -251,12 +264,12 @@ function first(t, failed = false) {
       environmentId,
       functionName: name,
       account: "123",
-      region: "east",
+      region: "cn-hangzhou",
       artifactBucket: "stage",
       artifactKey: "staging",
       bindings: [],
       deploymentAttemptId: attemptId,
-      functionId: null,
+      functionId: existing ? "id" : null,
     },
     fcFunctionName: name,
     ossBucketName: "stage",
@@ -277,6 +290,7 @@ function first(t, failed = false) {
       events.push("credentials");
     },
     fcCandidate: {
+      beginLatest: async () => null,
       physicalArchive: { versionId: "recovered", size: 4 },
       beforeWrite: async (config) => {
         assert.ok(config.environmentVariables.TEAMCLU_DEPLOY_MARKER);
@@ -289,7 +303,12 @@ function first(t, failed = false) {
       },
     },
   };
-  return { events, input, run: () => finalizeDeploy({ fcOps, readOriginAuth: () => ORIGIN_CONFIG }, input as any) };
+  return {
+    events,
+    input,
+    run: (fcCandidate: any = input.fcCandidate) =>
+      finalizeDeploy({ fcOps, readOriginAuth: () => ORIGIN_CONFIG }, { ...input, fcCandidate } as any),
+  };
 }
 test("first ZIP deployment checks the recovered version and returns the candidate without opening a trigger", async (t) => {
   const f = first(t);
@@ -347,6 +366,10 @@ test("existing site must have detached LATEST and the expected single stable ver
     versions: () => ({ ...f.options.versions, readStable: async () => alias }),
     checkFence: async () => {},
   });
+  trigger.qualifier = "stable";
+  await assert.rejects(deployment.beforeWrite(f.options.config));
+  assert.equal(await deployment.beginLatest(), null);
+  trigger.qualifier = "LATEST";
   await assert.rejects(deployment.beforeWrite(f.options.config));
   trigger.qualifier = "stable";
   alias.weighted.push("30");
@@ -405,4 +428,85 @@ test("a stale deployment generation cannot update LATEST", async () => {
       checkFence: async () => {},
     }),
   );
+});
+
+function throughFinalize(t, timeout = false) {
+  const f = fixture(),
+    site = first(t, false, true);
+  const servingDeploymentId = randomUUID();
+  const trigger = {
+    triggerId: "old",
+    endpoint: "https://old.cn-hangzhou-vpc.fcapp.run",
+    qualifier: "stable" as "LATEST" | "stable",
+    policyDigest: "a".repeat(64),
+  };
+  f.fence.attemptId = site.input.resources.deploymentAttemptId as typeof f.fence.attemptId;
+  f.options.release.manifest.artifact = site.input.archiveEvidence;
+  f.options.release.recovery = { ...site.input.archiveEvidence, versionId: "recovered" };
+  Object.assign(site.input, { cronSigningEnv: { TEAMCLU_CRON_SIGNING_KEY: "secret" } });
+  Object.assign(site.input.resources, {
+    generation: f.fence.generation,
+    currentDeploymentId: servingDeploymentId,
+    bindings: [
+      { purpose: "trigger", external_id: "old", is_exclusive: true },
+      { purpose: "function", external_id: "id", is_exclusive: true },
+    ],
+  });
+  const run = async (hash = requestHash) => {
+    const deployment = candidateDeployment({
+      ...f.options,
+      requestHash: hash,
+      fence: f.fence,
+      resources: site.input.resources as any,
+      plan: {
+        servingDeploymentId,
+        from: "41",
+        triggerId: "old",
+        endpoint: trigger.endpoint,
+        minInstances: 0,
+        login: "none",
+        routingDigest: "a".repeat(64),
+      },
+      entry: { inspect: async () => ({ trigger, stable: 0, latest: 0 }), verify: async () => {} },
+      versions: (config) => ({
+        ...f.options.versions,
+        readStable: async () => ({ primary: "41", weighted: [] }),
+        readVersion: async () => ({
+          ...target,
+          functionName: site.input.fcFunctionName,
+          codeChecksum: "123",
+          environmentVariables: config.environmentVariables,
+        }),
+      }),
+      checkFence: async () => {
+        site.events.push("fence");
+        if (timeout) throw Object.assign(Error(), { code: "ETIMEDOUT" });
+      },
+    });
+    return site.run(deployment);
+  };
+  return { run, trigger, site, events: f.events };
+}
+
+test("finalize detects LATEST drift before SDK dispatch and can close as not_written", async (t) => {
+  const f = throughFinalize(t);
+  f.trigger.qualifier = "LATEST";
+  await assert.rejects(f.run(), { providerOutcome: "not_written" });
+  assert.deepEqual(f.site.events, ["credentials", "head"]);
+});
+
+test("real finalize reserves LATEST once, replays the candidate and preserves conflicting hashes as 409", async (t) => {
+  const f = throughFinalize(t);
+  const results = await Promise.allSettled([f.run(), f.run()]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal((await f.run()).candidate.versionId, "1");
+  await assert.rejects(f.run("d".repeat(64)), { statusCode: 409, code: "fc_candidate_conflict" });
+  assert.deepEqual(f.site.events, ["credentials", "head", "fence", "update"]);
+  assert.deepEqual(f.events, ["latest", "latest", "reserve", "publish", "bound", "candidate", "latest", "latest"]);
+});
+
+test("a fence read timeout before the SDK write cannot imply an ambiguous function update", async t => {
+  const f = throughFinalize(t, true);
+  await assert.rejects(f.run(), { providerOutcome: "not_written" });
+  assert.deepEqual(f.site.events, ["credentials", "head", "fence"]);
 });

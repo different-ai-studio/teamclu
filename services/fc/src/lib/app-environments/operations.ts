@@ -76,7 +76,7 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       }
       return { releaseId: data.releaseId };
     },
-    async fcCandidate(fence: OperationFence, step: "reserve" | "bound" | "candidate",
+    async fcCandidate(fence: OperationFence, step: "latest" | "reserve" | "bound" | "candidate",
       input: { target: import("./fc-state.js").FcTarget; releaseId: string; requestHash: string;
         artifact: ZipArtifact; versionId?: string; evidence?: import("./fc-evidence.js").FcEvidence }) {
       validate(fence);
@@ -85,7 +85,7 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       const result = await lifecycleRpc(db, "fc_candidate", {
         p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_input: input,
       });
-      if (!result || (step !== "reserve" && (result.state !== step || result.versionId !== input.versionId)))
+      if (!result || (step !== "latest" && step !== "reserve" && (result.state !== step || result.versionId !== input.versionId)))
         environmentUnavailable();
       return result;
     },

@@ -1,3 +1,4 @@
+import { ApiError } from "../http-utils.js";
 import type { EntryPlan, StableEntry } from "./fc-adopt.js";
 import type { FunctionDeployEvidence } from "../app-platform/provider.js";
 import { existingFcEntry, type ResourceTarget } from "./resources.js";
@@ -88,6 +89,7 @@ export function candidateDeployment(s: DeploymentSources) {
       typeof plan.from === "string" && /^[1-9]\d*$/.test(plan.from) &&
       existingFcEntry(r, plan.servingDeploymentId, plan.endpoint).triggerId === plan.triggerId));
   const physical = release.recovery ?? artifact;
+  let ownsLatest = false;
   let expected: VersionConfig;
   let versions: ReturnType<DeploymentSources["versions"]>;
   function targetFor(functionId: string): FcTarget {
@@ -109,12 +111,40 @@ export function candidateDeployment(s: DeploymentSources) {
   return {
     entryPlan,
     physicalArchive: { versionId: physical.versionId, size: physical.size },
+    // Separate from publish reservation: first create has no function ID yet.
+    // A duplicate must never rerun migrations, rewrite LATEST, or release the
+    // original operation on conflict or when this transaction loses its reply.
+    async beginLatest(): Promise<VersionRef | null> {
+      check(artifact.kind === "zip" && /^[0-9a-f]{64}$/.test(s.requestHash));
+      const target = targetFor(r.functionId);
+      let result;
+      try {
+        result = await s.ops.fcCandidate(fence, "latest", {
+          target, releaseId: release.releaseId, requestHash: s.requestHash, artifact,
+        });
+      } catch (error) {
+        if (error instanceof ApiError && error.statusCode === 409)
+          throw new ApiError(409, "fc_candidate_conflict", "Deployment request changed or busy");
+        throw unknownRelease();
+      }
+      if (result.state === "write") {
+        ownsLatest = true;
+        return null;
+      }
+      check(result.state === "candidate" && typeof result.versionId === "string" &&
+        /^[1-9]\d*$/.test(result.versionId) && typeof result.target?.functionId === "string" &&
+        result.target.functionId && (first || result.target.functionId === r.functionId) &&
+        isDeepStrictEqual(result.target, targetFor(result.target.functionId)));
+      return { target: result.target, versionId: result.versionId };
+    },
     async beforeWrite(config: VersionConfig) {
-      check(!expected && config.environmentVariables?.TEAMCLU_DEPLOY_MARKER &&
+      check(ownsLatest && !expected && config.environmentVariables?.TEAMCLU_DEPLOY_MARKER &&
         !Object.keys(config.environmentVariables).some(k => k.startsWith("TEAMCLU_INTERNAL_API_")));
       const provider = s.versions(config);
       if (!first) await detached(targetFor(r.functionId), provider);
       await s.checkFence();
+      check(ownsLatest);
+      ownsLatest = false;
       expected = config;
       versions = provider;
     },
