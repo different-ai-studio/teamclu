@@ -10,7 +10,7 @@ import { environmentOperations } from '../../src/lib/app-environments/operations
 // Run after app_api_b1_compat.sh in the same isolated Lima PG17 fixture.
 // No PostgREST, gateway, deployment provider or external database credentials.
 const container = process.env.B1_COMPAT_CONTAINER;
-test('B2 operation survives the B1.API owner swap, new grants stay closed before it', { skip: !container }, async t => {
+test('B2 operation survives the B1.API owner swap, legacy admission stays closed across it', { skip: !container }, async t => {
   assert.equal(process.env.A1_DISPOSABLE_DATABASE, '1');
   const docker = 'sudo -n /var/tmp/stage1-docker/docker/docker --host unix:///var/tmp/teamclu-stage1-db-rehearsal/docker.sock';
   assert.match(container!, /^compat5-[a-z0-9]+$/);
@@ -48,21 +48,11 @@ select no_plan();
 insert into amux.app_environments(app_id,name,branch) values(:'a','Prod','main'),(:'b','Test','main');
 set local role service_role;`, "jsonb_build_array(:'admin',:'a',:'ea',:'b',:'eb')");
   const [user, appId, environmentId, targetAppId, targetAppEnvironmentId] = ids;
-  const checks: boolean[] = [];
-  let transactions = 0, otherQueries = 0;
+  let transactions = 0;
   const config: NodeJS.ProcessEnv = { APP_API_B1_DATABASE_URL: 'postgres://unused/local' };
-  const repo = makeB1GrantRepo(async () => ({ data: { user: { id: user } } }), async (_, run) => {
+  const repo = makeB1GrantRepo(async () => ({ data: { user: { id: user } } }), async () => {
     transactions++;
-    return run(async (statement, params) => {
-      // Stop before identity resolution. No credentials or probe are needed.
-      if (params.length > 0) {
-        otherQueries++;
-        throw new Error('stop after readiness checks');
-      }
-      const rows = await sql('', '(select jsonb_agg(r) from (' + statement + ') r)');
-      checks.push(rows[0].ready);
-      return { rows };
-    });
+    throw Error('legacy flags cannot enable APIG');
   }, config);
   const prepare = () => repo.prepareEnvironmentApiGrant({
     callerAppId: appId, callerAppEnvironmentId: environmentId, targetAppId, targetAppEnvironmentId,
@@ -73,8 +63,7 @@ set local role service_role;`, "jsonb_build_array(:'admin',:'a',:'ea',:'b',:'eb'
   Object.assign(config, { APP_API_B1_ENABLED: 'true', APP_API_SCOPED_KONG_ENABLED: 'true',
     APP_API_DIRECT_KONG_ENABLED: 'true', APP_API_SCOPED_EVIDENCE_TOKEN: randomBytes(32).toString('base64url') });
   await assert.rejects(prepare(), { statusCode: 503 });
-  assert.deepEqual(checks, [true, false]);
-  assert.equal(otherQueries, 0);
+  assert.equal(transactions, 0);
   // The B2 operations client is unchanged across the rollout. Exercise its
   // real argument serialization and validation with a local service-role RPC.
   const operations = (appId: string, environmentId: string) => environmentOperations({
@@ -97,8 +86,7 @@ set local role service_role;`, "jsonb_build_array(:'admin',:'a',:'ea',:'b',:'eb'
 \i ../manual/hangzhou-dev/app-api-b1-entrypoints.sql
 set local role service_role;`, 'current_user'), 'service_role');
   await assert.rejects(prepare(), { statusCode: 503 });
-  assert.deepEqual(checks, [true, false, true, true]);
-  assert.equal(otherQueries, 1);
+  assert.equal(transactions, 0);
   assert.deepEqual(await begin(), original);
   await client.transition('assert', original);
   const sibling = operations(targetAppId, targetAppEnvironmentId);

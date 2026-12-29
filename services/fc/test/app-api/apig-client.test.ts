@@ -1,3 +1,4 @@
+import { fixture as fakeGateway } from './apig-fixture.js';
 import OpenApi from '@alicloud/openapi-client';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,57 +21,8 @@ const input: ApigGrant = {
 const ids = { consumerId: 'cs', serviceId: 'svc', routeId: 'rt', ruleId: 'rule' };
 
 function fixture() {
-  const rows: Record<string, any[]> = { ListConsumers: [], ListServices: [], ListHttpApiRoutes: [],
-    ListPolicies: [], QueryConsumerAuthorizationRules: [] };
-  const writes: string[] = [];
-  const settings = { duplicate: '', timeout: '', deny: '', throttle: 0, mutate: () => {} };
-  const call: ApigCall = async ({ action, method, pathname, body: b, query }) => {
-    if (action === settings.deny) throw { statusCode: 403, message: input.apiKey };
-    if (settings.throttle-- > 0) throw { statusCode: 429 };
-    if (method === 'GET') {
-      if (action === 'GetConsumer') return { data: rows.ListConsumers[0] };
-      const all = rows[action];
-      const offset = Number(query.pageNumber) - 1;
-      return { code: 'Ok', data: { items: all.slice(offset, offset + 1), totalSize: all.length } };
-    }
-    writes.push(action);
-    let data: any;
-    if (action === 'CreateConsumer') {
-      rows.ListConsumers.push({ ...b, apiKeyIdentityConfig: b.apikeyIdentityConfig, consumerId: 'cs' });
-      data = { consumerId: 'cs' };
-    } else if (action === 'CreateService') {
-      rows.ListServices.push({ ...b.serviceConfigs[0], gatewayId: b.gatewayId, sourceType: b.sourceType, serviceId: 'svc' });
-      data = { serviceIds: ['svc'] };
-    } else if (action === 'CreateHttpApiRoute') {
-      rows.ListHttpApiRoutes.push({ name: b.name, description: b.description, match: b.match,
-        domainInfos: [{ domainId: b.domainIds[0], name: host }], backend: b.backendConfig,
-        routeId: 'rt', deployStatus: 'NotDeployed' });
-      data = { routeId: 'rt' };
-    } else if (action === 'CreateAndAttachPolicy') {
-      rows.ListPolicies.push({ name: b.name, policyId: b.className, className: b.className, config: b.config,
-        attachments: [{ policyAttachmentId: 'pa', attachResourceType: b.attachResourceType,
-          attachResourceId: b.attachResourceIds[0], gatewayId: b.gatewayId, environmentId: b.environmentId }] });
-      data = { policyId: b.className };
-    } else if (action === 'DeployHttpApi') {
-      rows.ListHttpApiRoutes[0].deployStatus = 'Deployed';
-      rows.ListHttpApiRoutes[0].environmentInfo = { environmentId: 'env', gatewayInfo: { gatewayId: 'gw' } };
-    } else if (action === 'CreateConsumerAuthorizationRules') {
-      const rule = b.authorizationRules[0];
-      rows.QueryConsumerAuthorizationRules.push({ ...rule, consumerAuthorizationRuleId: 'rule',
-        resourceId: rule.resourceIdentifier.resourceId, apiInfo: { httpApiId: rule.resourceIdentifier.parentResourceId },
-        environmentInfo: { environmentId: rule.resourceIdentifier.environmentId },
-        gatewayInfo: { gatewayId: rule.resourceIdentifier.gatewayId } });
-      data = { consumerAuthorizationRuleIds: ['rule'] };
-    } else if (action === 'RemoveConsumerAuthorizationRule') {
-      rows.QueryConsumerAuthorizationRules = rows.QueryConsumerAuthorizationRules.filter(
-        row => pathname !== '/v1/authorization-rules/' + row.consumerAuthorizationRuleId);
-    } else throw Error(action);
-    settings.mutate();
-    if (action === settings.duplicate) throw { statusCode: 409 };
-    if (action === settings.timeout) throw { code: 'ETIMEDOUT', message: input.apiKey };
-    return { code: 'Ok', data };
-  };
-  return { client: createApigClient(config, call), writes, rows, settings, call };
+  const gateway = fakeGateway(host, input.apiKey);
+  return { ...gateway, client: createApigClient(config, gateway.call) };
 }
 
 test('read back all pages and policies before deploy, then grant only once despite a lost reply', async () => {

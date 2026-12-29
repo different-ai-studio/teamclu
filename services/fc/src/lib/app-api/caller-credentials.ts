@@ -5,7 +5,7 @@ export function callerCredentialKind(environmentId: string, appId: string): stri
   assertUuid(environmentId); assertUuid(appId);
   return `app_api_caller:${environmentId}:${appId}:v1`;
 }
-function candidate(environmentId: string, appId: string, appEnvironmentId: string | null, env: NodeJS.ProcessEnv) {
+export function sealedCallerCandidate(environmentId: string, appId: string, appEnvironmentId: string | null, env: NodeJS.ProcessEnv) {
   const kind = callerCredentialKind(environmentId, appId);
   const password = randomBytes(32).toString('base64url');
   if (appEnvironmentId === null) return { ciphertext: seal(kind, password, env) };
@@ -40,7 +40,7 @@ export async function sealedCallerCandidates(
   const eligible = enabled ? appIds.filter(appId => fixed.has(appId)) : appIds;
   return Object.fromEntries(eligible.map(appId => {
     const id = fixed.get(appId);
-    const value = candidate(environmentId, appId, id ?? null, env);
+    const value = sealedCallerCandidate(environmentId, appId, id ?? null, env);
     return [appId, enabled ? 'v2:' + JSON.stringify(value) : value.ciphertext];
   }));
 }
@@ -106,7 +106,7 @@ export function makeCallerCredentials(environmentId: string, host: CredentialHos
       if (!idempotencyKey || idempotencyKey.length > 200) throw Error('invalid idempotency key');
       await host.assertAppAdmin(appId);
       const { enabled, initialEnvironmentId } = await binding(appId);
-      const value = candidate(environmentId, appId, enabled ? initialEnvironmentId : null, env);
+      const value = sealedCallerCandidate(environmentId, appId, enabled ? initialEnvironmentId : null, env);
       // SQL writes once; randomized candidates on retries never replace persisted ciphertext.
       const row = await rpc(value.secretId ? 'app_api_ensure_caller_v2' : 'app_api_ensure_caller', {
         p_environment_id: environmentId, p_app_id: appId, p_idempotency_key: idempotencyKey,

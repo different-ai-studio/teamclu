@@ -1,7 +1,7 @@
 import { ApiError } from '../http-utils.js';
 import { resolveApiEdge, type ApiEdgeInput, type ApiEdgeInventory } from './environment-scope.js';
 import { operationView } from './operation-routes.js';
-import { stageOneUuid } from './stage-one.js';
+import { stageOneUuid, isInternalApiRoute } from './stage-one.js';
 
 type FcLocation = { accountId: string; region: string };
 
@@ -31,8 +31,7 @@ const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export function compileApigRoute(input: ApiEdgeInput, context: ApigRouteContext) {
   const { inventory, grant, gateway, serving } = context;
   const edge = resolveApiEdge(input, inventory);
-  const { gatewayEnvironmentId, targetAppEnvironmentId, method, path } = edge;
-  if (path === '/internal/api/v1/teamclu-readiness' || !grant || !gateway || !serving) throw conflict();
+  if (!grant || !gateway || !serving) throw conflict();
 
   for (const key of ['teamId', 'gatewayEnvironmentId', 'callerAppId', 'callerAppEnvironmentId',
     'targetAppId', 'targetAppEnvironmentId', 'operationId', 'method', 'path'] as const) {
@@ -41,6 +40,19 @@ export function compileApigRoute(input: ApiEdgeInput, context: ApigRouteContext)
   const operation = operationView('own', grant, edge.operationId);
   if (operation.state !== 'active' || grant.granted !== true) throw conflict();
 
+  if (serving.state !== 'serving') throw conflict();
+  return compileBoundApigRoute(edge, gateway, serving, serving.currentDeploymentId);
+}
+
+/** Use only after membership, deployment and grant checks in the same snapshot or RPC lease. */
+export function compileBoundApigRoute(
+  edge: ApiEdgeInput & { teamId: string; gatewayEnvironmentId: string },
+  gateway: NonNullable<ApigRouteContext['gateway']>,
+  serving: Omit<NonNullable<ApigRouteContext['serving']>, 'currentDeploymentId' | 'state'>,
+  currentDeploymentId: string,
+) {
+  const { gatewayEnvironmentId, targetAppEnvironmentId, method, path } = edge;
+  if (!isInternalApiRoute(method, path) || path === '/internal/api/v1/teamclu-readiness') throw conflict();
   const { privateSuffix } = gateway;
   if (gateway.gatewayEnvironmentId !== gatewayEnvironmentId || gateway.quotaVerified !== true ||
       gateway.privateDnsVerified !== true || typeof privateSuffix !== 'string' ||
@@ -49,9 +61,9 @@ export function compileApigRoute(input: ApiEdgeInput, context: ApigRouteContext)
   if (host.length > 253) throw conflict();
 
   const { accountId, region, functionName, qualifier } = serving;
-  if (serving.state !== 'serving' || serving.teamId !== edge.teamId || serving.appId !== edge.targetAppId ||
+  if (serving.teamId !== edge.teamId || serving.appId !== edge.targetAppId ||
       serving.appEnvironmentId !== targetAppEnvironmentId ||
-      serving.currentDeploymentId !== stageOneUuid(serving.deploymentId) ||
+      currentDeploymentId !== stageOneUuid(serving.deploymentId) ||
       accountId !== gateway.accountId || typeof accountId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(accountId) ||
       region !== gateway.region || region !== 'cn-hangzhou' ||
       typeof functionName !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(functionName) ||

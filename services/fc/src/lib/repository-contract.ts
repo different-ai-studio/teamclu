@@ -6,7 +6,7 @@ import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "
 export type EnvironmentApiGrantKey = Pick<ApiEdgeInput, "targetAppId" | "targetAppEnvironmentId"> & { edgeId: string };
 export type EnvironmentApiGrantReceipt = {
   edgeId: string;
-  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified";
+  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified" | "revocation_confirmed";
 };
 export interface EnvironmentApiGrantRepository {
   prepareEnvironmentApiGrant(input: ApiEdgeInput, requestId: string): Promise<EnvironmentApiGrantReceipt>;

@@ -1,0 +1,115 @@
+import { createHash } from 'node:crypto';
+import { resolveApigTransport } from '../app-platform/index.js';
+import type { SecretRow } from '../provisioning/environment-secrets.js';
+import { createApigClient, type ApigCall, type ApigConfig, type ApigIds, type ApigWithdrawal } from './apig-client.js';
+import { check, id } from './apig-client-transport.js';
+import { compileBoundApigRoute, type ApigRouteContext } from './apig-routes.js';
+import type { ScopedBinding } from './scoped-bindings.js';
+import { scopedCallerCredentials } from './caller-credentials.js';
+import { assertUuid, type ServiceRpc } from './runtime-types.js';
+import { isInternalApiRoute } from './stage-one.js';
+
+type Config = ApigConfig & NonNullable<ApigRouteContext['gateway']>;
+type Edge = Parameters<typeof compileBoundApigRoute>[0];
+type Claim = Edge & Omit<ApigWithdrawal, 'current'> & {
+  jobId: string; edgeId: string; lease: string; revision: string; withdrawal: boolean;
+  context: Edge & {
+    callerDeploymentId: string; targetDeploymentId: string; apigReady: boolean;
+    callerIdentity: ScopedBinding;
+  };
+};
+type Material = { secret: SecretRow; backend: Parameters<typeof compileBoundApigRoute>[2] };
+
+export function readApigConfig(env: NodeJS.ProcessEnv): Config | null {
+  if (env.APP_API_APIG_CONFIG === undefined && env.APP_API_APIG_ADMISSION_ENABLED !== 'true') return null;
+  try {
+    const cfg: Config = JSON.parse(env.APP_API_APIG_CONFIG);
+    assertUuid(cfg.gatewayEnvironmentId);
+    id(cfg.instanceId);
+    id(cfg.httpApiId);
+    id(cfg.environmentId);
+    check(cfg.region === 'cn-hangzhou' && typeof cfg.accountId === 'string' && /^[1-9][0-9]{0,19}$/.test(cfg.accountId));
+    check(cfg.quotaVerified === true && cfg.privateDnsVerified === true && typeof cfg.privateSuffix === 'string' &&
+      cfg.privateSuffix.split('.').every(s => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s)));
+    check(cfg.domainIds && typeof cfg.domainIds === 'object' && !Array.isArray(cfg.domainIds));
+    for (const [host, domain] of Object.entries(cfg.domainIds)) {
+      assertUuid(host.slice(0, 36));
+      check(host.slice(36) === '.' + cfg.privateSuffix && host.length <= 253);
+      id(domain);
+    }
+    check(env.APP_API_DIRECT_KONG_ENABLED !== 'true' || env.APP_API_GATEWAY_ENVIRONMENT_ID !== cfg.gatewayEnvironmentId);
+    return cfg;
+  } catch {
+    throw Error('Invalid APIG controller configuration');
+  }
+}
+
+function verifyClaim(job: Claim, config: Config) {
+  for (const key of ['jobId','edgeId','lease','teamId','callerAppId','callerAppEnvironmentId',
+    'targetAppId','targetAppEnvironmentId','operationId'] as const) assertUuid(job[key]);
+  check(typeof job.revision === 'string' && /^[1-9][0-9]{0,18}$/.test(job.revision) &&
+    typeof job.withdrawal === 'boolean' && job.gatewayEnvironmentId === config.gatewayEnvironmentId &&
+    job.instanceId === config.instanceId && isInternalApiRoute(job.method, job.path) &&
+    job.routeKey === [job.gatewayEnvironmentId, job.targetAppEnvironmentId, job.method, job.path].join(':'));
+}
+
+function grantMaterial(job: Claim, config: Config, { secret, backend }: Material, env: NodeJS.ProcessEnv) {
+  const { context } = job;
+  for (const key of ['teamId','gatewayEnvironmentId','callerAppId','callerAppEnvironmentId',
+    'targetAppId','targetAppEnvironmentId','operationId','method','path'] as const) check(context[key] === job[key]);
+  assertUuid(context.callerDeploymentId);
+  const binding = context.callerIdentity;
+  check(context.apigReady === true && binding.role === 'caller' && binding.teamId === job.teamId &&
+    binding.appId === job.callerAppId && binding.appEnvironmentId === job.callerAppEnvironmentId &&
+    binding.gatewayEnvironmentId === job.gatewayEnvironmentId);
+  const route = compileBoundApigRoute(job, config, backend, context.targetDeploymentId);
+  const { password: apiKey } = scopedCallerCredentials(binding, secret, env);
+  return { route, apiKey };
+}
+
+/** One lease only. Unconfirmed work remains durable and retryable after expiry. */
+export async function runApigOnce({ config, rpc, owner, call, env = process.env, signal }: {
+  config: Config; rpc: ServiceRpc; owner: string; call?: ApigCall; env?: NodeJS.ProcessEnv; signal?: AbortSignal;
+}): Promise<boolean> {
+  let repairJob: string | undefined;
+  try {
+    const deadline = AbortSignal.timeout(45_000);
+    const running = () => !signal?.aborted && !deadline.aborted;
+    check(running());
+    const job = await rpc('app_api_apig_next', {
+      p_gateway: config.gatewayEnvironmentId, p_owner: owner, p_seconds: 60,
+    }) as Claim | null;
+    if (job === null) return false;
+    verifyClaim(job, config);
+    const lease = { p_job: job.jobId, p_revision: job.revision, p_lease: job.lease };
+    const current = async () => running() && await rpc('app_api_apig_current', lease) === true && running();
+    const send = call ?? resolveApigTransport(config.region, config.accountId);
+    const client = createApigClient(config, request => {
+      check(running());
+      if (!job.withdrawal && request.method !== 'GET') repairJob = job.jobId;
+      return send(request);
+    });
+    const input = { ...job, current };
+    let ids: ApigIds | null = null;
+    if (job.withdrawal) {
+      await client.revoke(input);
+    } else {
+      const material = await rpc('app_api_apig_material', lease) as Material;
+      ids = await client.grant({ ...input, ...grantMaterial(job, config, material, env) });
+    }
+    const hash = createHash('sha256').update(JSON.stringify([
+      job.gatewayEnvironmentId, job.instanceId, job.routeKey, job.callerAppEnvironmentId,
+      config.httpApiId, config.environmentId, job.edgeId, job.revision, job.withdrawal, ids,
+    ])).digest('hex');
+    check(await current() && await rpc('app_api_apig_finish', {
+      ...lease, p_hash: hash, p_consumer: ids?.consumerId ?? null, p_service: ids?.serviceId ?? null,
+      p_route: ids?.routeId ?? null, p_rule: ids?.ruleId ?? null,
+    }) === true);
+    return true;
+  } catch {
+    // A late write can race even a completed withdrawal. SQL checks supersession
+    // and newer intents. Its interrupted-lease sweep also covers process death.
+    if (repairJob) await rpc('app_api_apig_repair', { p_job: repairJob }).catch(() => {});
+    throw Error('apig_unconfirmed');
+  }
+}
