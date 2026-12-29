@@ -1,5 +1,7 @@
 import { create, type StoreApi } from "zustand";
 import { environmentKey, useAppEnvironmentStore } from "./app-environment-store";
+import type { AppTarget } from "@/lib/apps/environment-target";
+import { CloudApiError } from "@/lib/backend/cloud-api/http";
 import { isAppSummary } from "@/lib/apps/app-summary";
 import { useAppTouchStore } from "@/lib/apps/app-recency";
 import { getBackend } from "@/lib/backend";
@@ -20,6 +22,8 @@ import { keepRelationship } from "@/lib/apps/app-relationship";
 import type { AppTypeId } from "@/lib/apps/app-types";
 import { reportAppProvisionFailure, type AppProvisionStage } from "@/lib/telemetry/app-provision-report";
 import type {
+  EnvironmentDeploymentAttempt,
+  EnvironmentRollbackConfirmation,
   AppRow,
   AppSummary,
   AppsBackend,
@@ -31,7 +35,23 @@ import type {
   VerifyAppDomainResult,
 } from "@/lib/backend/types";
 
+// Window-local only. Preserve an uncertain write across observer refreshes
+// without ever recreating its request ID, reason, or original preview.
+type RollbackVersion = Pick<EnvironmentDeploymentAttempt, "attemptId" | "generation" | "gitCommitSha">;
+export type RollbackRequest = {
+  confirmation: EnvironmentRollbackConfirmation;
+  from: RollbackVersion;
+  to: RollbackVersion;
+};
+
+export function rollbackKey(accountKey: string, target: AppTarget) {
+  return JSON.stringify([accountKey, target.appId, target.appEnvironmentId]);
+}
+
 interface AppsState {
+  rollbacks: Record<string, { request: RollbackRequest; sending: boolean }>;
+  submitRollback: (teamId: string, accountKey: string, target: AppTarget, request: RollbackRequest) =>
+    Promise<"success" | "conflict" | "denied" | "unknown" | "ignored">;
   listAppCopyTargets: AppsBackend["listAppCopyTargets"];
   startAppCopy: AppsBackend["startAppCopy"];
   getAppCopy: AppsBackend["getAppCopy"];
@@ -853,6 +873,40 @@ let listSequence = 0;
 
 export const useAppsStore = create<AppsState>((set, get) => ({
   items: [],
+  rollbacks: {},
+  submitRollback: async (teamId, accountKey, target, request) => {
+    const key = rollbackKey(accountKey, target);
+    const pending = get().rollbacks[key];
+    const scope = { accountKey, teamId, appId: target.appId };
+    const selection = () => useAppEnvironmentStore.getState().entries[environmentKey(scope)];
+    const current = selection();
+    if (appsCacheKey(teamId) !== accountKey || current?.status !== "ready" ||
+        current.selectedId !== target.appEnvironmentId || current.detail?.appEnvironmentId !== target.appEnvironmentId ||
+        current.detail.canManageDeployment !== true ||
+        (pending && (pending.sending || pending.request !== request))) return "ignored";
+    const entry = { request, sending: true };
+    set(state => ({ rollbacks: { ...state.rollbacks, [key]: entry } }));
+    let outcome: "success" | "conflict" | "denied" | "unknown";
+    try {
+      await getBackend().apps.rollbackEnvironmentDeployment(target, request.confirmation);
+      outcome = "success";
+    } catch (error) {
+      outcome = "unknown";
+      if (error instanceof CloudApiError && error.code !== "provider_outcome_unknown") {
+        if (error.status === 409) outcome = "conflict";
+        else if ([400, 401, 403, 404, 422].includes(error.status)) outcome = "denied";
+      }
+    }
+    if (get().rollbacks[key] !== entry) return "ignored";
+    const rollbacks = { ...get().rollbacks };
+    if (outcome === "unknown") rollbacks[key] = { request, sending: false };
+    else delete rollbacks[key];
+    set({ rollbacks });
+    if (outcome === "success" && appsCacheKey(teamId) === accountKey && selection()?.selectedId === target.appEnvironmentId) {
+      useAppEnvironmentStore.getState().refreshObserved(scope);
+    }
+    return outcome;
+  },
   listAppCopyTargets: (...args) => getBackend().apps.listAppCopyTargets(...args),
   startAppCopy: (...args) => getBackend().apps.startAppCopy(...args),
   getAppCopy: (...args) => getBackend().apps.getAppCopy(...args),
@@ -940,7 +994,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     const changedTeam = s.teamId ? s.teamId !== teamId : s.items.some(item => item.teamId !== teamId);
     if (changedTeam || (s.loadedKey && s.loadedKey !== key)) {
       useAppEnvironmentStore.getState().clear();
-      set({ items: [], loadedKey: null, loaded: false, selectedAppId: null });
+      set({ items: [], loadedKey: null, loaded: false, selectedAppId: null, rollbacks: {} });
     }
     set({ loading: true, error: null, teamId });
     try {

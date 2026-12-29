@@ -68,7 +68,9 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
   const history = app.appEnvironmentId && !readError && !busy ? (
     <EnvironmentDeploymentHistory
       key={JSON.stringify([app.id, app.appEnvironmentId, current.fcStatus, current.gitCommitSha, app.updatedAt])}
-      appId={app.id} appEnvironmentId={app.appEnvironmentId}
+      appId={app.id} appEnvironmentId={app.appEnvironmentId} teamId={app.teamId} appName={app.name}
+      canRollback={!pending && !deploying && current.canManageDeployment === true &&
+        current.id === app.id && current.appEnvironmentId === app.appEnvironmentId}
       onRefresh={compact ? () => useAppEnvironmentStore.getState().refreshObserved({
         accountKey: appsCacheKey(app.teamId), teamId: app.teamId, appId: app.id,
       }) : undefined}
