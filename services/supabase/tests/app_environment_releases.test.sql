@@ -33,7 +33,8 @@ select '00000000-0000-0010-0000-000000000201' u, 'sha256:'||repeat('b',64) diges
 select jsonb_build_object('appId',app_id,'appEnvironmentId',id,'branch',branch,'bindingRevision',binding_revision::text,
  'repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40)) pin from amux.app_environments where id=:'et' \gset
 select jsonb_build_object('source',:'pin'::jsonb,'buildInputDigest',:'digest','migrationDigest',:'digest',
- 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','locator','sealed/a.zip','digest',:'digest')) m \gset
+ 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','digest',:'digest',
+   'versionId','v1+/=','crc64','18446744073709551615','size',42)) m \gset
 create function pg_temp.start(e uuid,pin jsonb,k text,revision text default 'abc') returns jsonb language sql as $$
  select amux.begin_environment_release('00000000-0000-0010-0000-000000000201',(pin->>'appId')::uuid,e,
    jsonb_build_object('kind','deploy','expectedRevision',pg_temp.op(e,'read')->>'revision','idempotencyKey',k,
@@ -49,6 +50,8 @@ create function pg_temp.seal(f jsonb,m jsonb,c text default null) returns jsonb 
 $$;
 select pg_temp.start(:'et',:'pin','a') f \gset
 select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',:'m'),'PT409',null,'reserved is too early');
+select jsonb_set(:'m','{artifact,locator}',to_jsonb('oss://sealed/app-releases/'||:'a'||'/'||
+ (:'f'::jsonb->>'attemptId')||'/'||repeat('9',64)||'/code.zip')) m \gset
 select pg_temp.upload(:'et',:'f');
 select is(pg_temp.op(:'et','read')->'snapshot'->'sourcePin',:'pin'::jsonb,'upload preserves pin');
 select throws_ok(format('select pg_temp.seal(%L,%L)',:'f'::jsonb||'{"generation":"999"}',:'m'),'55000',null,'stale generation');
@@ -57,10 +60,62 @@ select throws_ok(format('select pg_temp.seal(%L,%L,%L)',:'f',:'m','fake'),'PT409
 select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',:'m'::jsonb||'{"password":"example"}'),'PT400',null,'no extra fields');
 select throws_ok(format('select amux.seal_release(%L,%L,%L,%L,%L,null)',
  '00000000-0000-0010-0000-000000000202',:'a',:'et',:'f',:'m'),null,null,'foreign actor cannot seal');
+select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',jsonb_set(:'m','{artifact}',(:'m'::jsonb->'artifact')||patch)),
+ 'PT400',null,'invalid ZIP metadata '||patch::text)
+ from jsonb_array_elements('[{"locator":"sealed/a.zip"},{"versionId":null},{"versionId":"null"},{"versionId":""},
+  {"versionId":"a b"},{"versionId":"非"},{"versionId":4},{"size":0},{"size":1.5},{"size":9007199254740992},{"size":"1"},{"crc64":1},
+  {"crc64":"18446744073709551616"},{"crc64":"-1"},{"extra":true}]') patch;
+create function pg_temp.binding(f jsonb,recovery jsonb default null) returns jsonb language sql as $$
+ select amux.release_archive_binding('00000000-0000-0010-0000-000000000201',(f->>'appId')::uuid,(f->>'environmentId')::uuid,f,recovery)
+$$;
+select is(pg_temp.binding(:'f'),'{"artifact":null}'::jsonb,'unsealed attempt');
+select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',jsonb_set(:'m','{artifact,versionId}',to_jsonb(repeat('a',1025)))),
+ 'PT400',null,'oversize version');
+select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',jsonb_set(:'m','{artifact,locator}',
+ to_jsonb(replace(:'m'::jsonb#>>'{artifact,locator}',:'f'::jsonb->>'attemptId',gen_random_uuid()::text)))),
+ 'PT409',null,'new manifest cannot use another attempt');
+savepoint container;
+select pg_temp.seal(:'f',jsonb_set(:'m','{artifact}',jsonb_build_object('kind','container','digest',:'digest',
+ 'locator','registry.invalid/test@'||:'digest')));
+select is(pg_temp.binding(:'f'),'{"artifact":null}'::jsonb,'containers have no ZIP');
+rollback to container;
 select pg_temp.seal(:'f',:'m') rid \gset
+select jsonb_build_object('artifact',:'m'::jsonb->'artifact') original,
+ jsonb_set(:'m'::jsonb->'artifact','{locator}',to_jsonb(replace(:'m'::jsonb#>>'{artifact,locator}',repeat('9',64),repeat('8',64))))
+ || '{"versionId":"v2"}' recovery \gset
+select is(pg_temp.binding(:'f'),:'original'::jsonb,'sealed original');
+select throws_ok(format('select pg_temp.binding(%L)',:'f'::jsonb||'{"generation":"999"}'),'55000',null,'stale read');
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',:'recovery'::jsonb||patch),
+ 'PT409',null,'invalid recovery '||patch::text)
+ from jsonb_array_elements('[{"size":43},{"crc64":"0"},{"versionId":"v1+/="},{"digest":"other"}]') patch;
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',(:'m'::jsonb->'artifact')||'{"versionId":"v2"}'),'PT409',null,'same key');
+select throws_ok(format('select amux.release_archive_binding(%L,%L,%L,%L,%L)',
+ '00000000-0000-0010-0000-000000000202',:'a',:'et',:'f',:'recovery'),null,null,'foreign actor cannot recover');
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',replace(:'recovery','oss://sealed/','oss://different/')),
+ 'PT409',null,'different bucket');
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',replace(:'recovery',:'f'::jsonb->>'attemptId',gen_random_uuid()::text)),
+ 'PT409',null,'different attempt');
+savepoint claimed;
+insert into amux.app_release_reclaim_claims(release_id,app_id,locator,version_id,artifact_digest)
+ values(gen_random_uuid(),:'a',:'recovery'::jsonb->>'locator','previous',:'digest');
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',:'recovery'),'PT409',null,'claimed sibling blocked');
+rollback to claimed;
+insert into amux.app_releases(app_id,manifest_digest,manifest)
+ values(:'a','legacy',jsonb_set(:'m','{artifact}',:'recovery'));
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',:'recovery'),'PT409',null,'existing release alias blocked');
+rollback to claimed;
+select is(pg_temp.binding(:'f',:'recovery'),:'original'::jsonb,'recovery keeps original');
+select throws_ok(format('insert into amux.app_releases(app_id,manifest_digest,manifest) values(%L,''legacy'',%L)',
+ :'a',jsonb_set(:'m','{artifact}',:'recovery')),'PT409',null,'recovery cannot be reused as a primary');
+select throws_ok('update amux.app_release_archive_recoveries set artifact=''{}''','PT409',null,'immutable recovery');
+select is(pg_temp.binding(:'f',:'recovery'),:'original'::jsonb,'idempotent recovery');
+select throws_ok(format('select pg_temp.binding(%L,%L)',:'f',:'recovery'::jsonb||'{"versionId":"v3"}'),'PT409',null,'no version replacement');
+select is((select count(*) from amux.app_release_archive_recoveries),1::bigint,'one recovery');
+select ok(not has_table_privilege('service_role','amux.app_release_archive_recoveries','SELECT,INSERT,UPDATE,DELETE')
+ and not has_function_privilege('authenticated','amux.release_archive_binding(uuid,uuid,uuid,jsonb,jsonb)','execute'),'private audit');
 select is(pg_temp.seal(:'f',:'m'),:'rid'::jsonb,'retry same attempt');
 select is((select current_deployment_id from amux.app_environments where id=:'et'),null,'no publication');
-select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',jsonb_set(:'m','{artifact,locator}','"sealed/b.zip"')),'PT409',null,'no replacement');
+select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',jsonb_set(:'m','{artifact,locator}',to_jsonb(replace(:'m'::jsonb#>>'{artifact,locator}',repeat('9',64),repeat('8',64))))),'PT409',null,'no replacement');
 select throws_ok(format('select pg_temp.seal(%L,%L)',:'f',jsonb_set(:'m','{buildInputDigest}',to_jsonb('sha256:'||repeat('e',64)))),'PT409',null,'no changed build');
 select throws_ok(format('update amux.app_environment_deployments set environment_id=%L where release_id is not null',:'eb'),'PT409',null,'no cross app move');
 select throws_ok(format('update amux.app_environment_deployments set release_id=%L,git_sha=%L,artifact_digest=%L where environment_id=%L',
@@ -70,6 +125,11 @@ select throws_ok(format('update amux.app_environment_deployments set release_id=
  :'rid'::jsonb->>'releaseId',repeat('a',40),:'digest',:'ea'),'PT409',null,'cannot backfill legacy history even within same app');
 select throws_ok('update amux.app_releases set manifest=''{}''','PT409',null,'immutable');
 select pg_temp.op(:'et','buildFailed',:'f');
+select throws_ok(format('select pg_temp.binding(%L)',:'f'),'55000',null,'closed attempt cannot read');
+savepoint recovered;
+update amux.app_release_references set retain_until=now();
+select is(amux.claim_release_reclaim(:'a',(:'rid'::jsonb->>'releaseId')::uuid),false,'recovery prevents original-only cleanup');
+rollback to recovered;
 select is((select artifact_digest from amux.app_environment_deployments where environment_id=:'et'),:'digest','failure keeps proof');
 select pg_temp.start(:'et',:'pin','b',:'digest') f2 \gset
 select pg_temp.upload(:'et',:'f2');

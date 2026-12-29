@@ -20,7 +20,8 @@ select '00000000-0000-0010-0000-000000000201' u, 'sha256:'||repeat('b',64) diges
 select jsonb_build_object('appId',app_id,'appEnvironmentId',id,'branch',branch,'bindingRevision',binding_revision::text,
  'repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40)) pin from amux.app_environments where id=:'et' \gset
 select jsonb_build_object('source',:'pin'::jsonb,'buildInputDigest',:'digest','migrationDigest',:'digest',
- 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','locator','sealed/a.zip','digest',:'digest')) m \gset
+ 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','digest',:'digest',
+   'versionId','v1+/=','crc64','18446744073709551615','size',42)) m \gset
 create function pg_temp.start(e uuid,pin jsonb,k text,revision text default 'abc') returns jsonb language sql as $$
  select amux.begin_environment_release('00000000-0000-0010-0000-000000000201',(pin->>'appId')::uuid,e,
    jsonb_build_object('kind','deploy','expectedRevision',pg_temp.op(e,'read')->>'revision','idempotencyKey',k,
@@ -36,6 +37,8 @@ create function pg_temp.seal(f jsonb,m jsonb,c text default null) returns jsonb 
 $$;
 
 select pg_temp.start(:'et',:'pin','live',repeat('a',40)) f2 \gset
+select jsonb_set(:'m','{artifact,locator}',to_jsonb('oss://sealed/app-releases/'||:'a'||'/'||
+ (:'f2'::jsonb->>'attemptId')||'/'||repeat('9',64)||'/code.zip')) m \gset
 select pg_temp.upload(:'et',:'f2');
 select :'f2'::jsonb||jsonb_build_object('gitCommitSha',repeat('a',40),'revision',repeat('a',40),'requestHash',repeat('b',64)) claim \gset
 select throws_ok(format('select pg_temp.op(%L,''claim'',%L)',:'et',:'claim'),'PT409','release_required','cannot claim an unsealed pinned build');

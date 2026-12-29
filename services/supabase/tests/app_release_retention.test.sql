@@ -20,7 +20,8 @@ select '00000000-0000-0010-0000-000000000201' u, 'sha256:'||repeat('b',64) diges
 select jsonb_build_object('appId',app_id,'appEnvironmentId',id,'branch',branch,'bindingRevision',binding_revision::text,
  'repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40)) pin from amux.app_environments where id=:'et' \gset
 select jsonb_build_object('source',:'pin'::jsonb,'buildInputDigest',:'digest','migrationDigest',:'digest',
- 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','locator','sealed/a.zip','digest',:'digest')) m \gset
+ 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','digest',:'digest',
+   'versionId','v1+/=','crc64','18446744073709551615','size',42)) m \gset
 create function pg_temp.start(e uuid,pin jsonb,k text,revision text default 'abc') returns jsonb language sql as $$
  select amux.begin_environment_release('00000000-0000-0010-0000-000000000201',(pin->>'appId')::uuid,e,
    jsonb_build_object('kind','deploy','expectedRevision',pg_temp.op(e,'read')->>'revision','idempotencyKey',k,
@@ -117,7 +118,9 @@ rollback to held;
 select pg_temp.start(:'et',:'pin','reservation') f3 \gset
 select is(amux.claim_release_reclaim(:'a',:'r'),false,'reserved operation');
 rollback to held;
+select ok(not amux.valid_release_zip((:'m'::jsonb->'artifact')-'versionId',:'a'),'unknown version cannot qualify');
 select is(amux.claim_release_reclaim(:'a',:'r'),true,'last reference expired');
+select is((select version_id from amux.app_release_reclaim_claims where release_id=:'r'),'v1+/=','claim names exact version');
 select is(amux.claim_release_reclaim(:'a',:'r'),false,'only one cleanup owner');
 select throws_ok(format('insert into amux.app_release_references(release_id,kind,reference_id) values(%L,''rollback'',gen_random_uuid())',:'r'),
  'PT409',null,'late reference');

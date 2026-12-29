@@ -40,3 +40,26 @@ wait "$waiter"
 [[ $(head -1 "$scratch/first") == "$(cat "$scratch/second")" ]]
 [[ $(db -c 'select count(*) from amux.app_releases') == 1 ]]
 echo 'ok - concurrent seal returns one immutable release'
+
+# A concurrent retry and cleanup must see the committed recovery.
+recover="select amux.release_archive_binding(u,a,e,f,jsonb_set(m->'artifact','{locator}',
+  to_jsonb(replace(m#>>'{artifact,locator}',repeat('9',64),repeat('8',64)))) || '{\"versionId\":\"v2\"}') from public.release_fixture;"
+PGAPPNAME=b2_release_owner db < "$scratch/owner" > "$scratch/first" &
+owner=$!
+exec 3>"$scratch/owner"
+echo "begin; $recover select pg_advisory_xact_lock(16731);" >&3
+await_condition "select exists(select from pg_locks where locktype='advisory' and objid=16731 and granted)"
+PGAPPNAME=b2_release_waiter db -c "$recover" 3>&- > "$scratch/second" &
+waiter=$!
+PGAPPNAME=b2_release_reclaim db -c 'select amux.claim_release_reclaim(app_id,id) from amux.app_releases' 3>&- > "$scratch/claim" &
+claimant=$!
+await_condition "select count(*)=2 from pg_stat_activity where application_name in ('b2_release_waiter','b2_release_reclaim')
+  and cardinality(pg_blocking_pids(pid))>0"
+echo 'commit;' >&3
+exec 3>&-
+wait "$owner"
+wait "$waiter"
+wait "$claimant"
+[[ $(head -1 "$scratch/first") == "$(cat "$scratch/second")" && $(cat "$scratch/claim") == f ]]
+[[ $(db -c 'select count(*) from amux.app_release_archive_recoveries') == 1 ]]
+echo 'ok - recovery retry is idempotent and cleanup refused after lock wait'

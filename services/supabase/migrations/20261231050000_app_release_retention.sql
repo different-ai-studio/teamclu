@@ -14,13 +14,14 @@ create table amux.app_release_reclaim_claims (
   release_id uuid primary key,
   app_id uuid not null,
   locator text not null unique,
+  version_id text not null,
   artifact_digest text not null,
   claimed_at timestamptz not null default clock_timestamp()
 );
 alter table amux.app_release_references enable row level security;
 alter table amux.app_release_reclaim_claims enable row level security;
 revoke all on amux.app_release_references,amux.app_release_reclaim_claims from public,anon,authenticated,service_role;
--- T9 also accepts bucketless object keys. When the same key appears with
+-- Legacy imports may include bucketless keys. When the same key appears with
 -- ambiguous bucket evidence, reserve all aliases conservatively.
 create function amux.release_object_key(location text) returns text
 language sql immutable strict set search_path=pg_catalog as $$
@@ -42,6 +43,75 @@ begin
   return not exists(select from amux.app_release_reclaim_claims where amux.release_object_key(locator)=amux.release_object_key(p_locator));
 end $$;
 
+-- Recovery records survive deployment purge. A recovered object is never
+-- eligible for the original-only cleanup policy. No direct service writes.
+create table amux.app_release_archive_recoveries (
+  release_id uuid not null references amux.app_releases(id) on delete cascade,
+  environment_id uuid not null,
+  attempt_id uuid not null,
+  actor_id uuid not null,
+  artifact jsonb not null,
+  recorded_at timestamptz not null default clock_timestamp()
+);
+alter table amux.app_release_archive_recoveries enable row level security;
+revoke all on amux.app_release_archive_recoveries from public,anon,authenticated,service_role;
+create trigger immutable_recovery before update on amux.app_release_archive_recoveries
+  for each row execute function amux.guard_release_evidence();
+create unique index recovered_release_object_key on amux.app_release_archive_recoveries
+  (amux.release_object_key(artifact->>'locator'));
+create index recovered_release on amux.app_release_archive_recoveries(release_id);
+
+create function amux.release_archive_binding(p_user uuid,p_app uuid,p_environment uuid,p_fence jsonb,p_recovery jsonb default null)
+returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
+declare
+  o amux.app_environment_operations; d amux.app_environment_deployments;
+  original jsonb; location text:=p_recovery->>'locator'; object_key text:=amux.release_object_key(location);
+begin
+  perform amux.environment_operation(p_user,p_app,p_environment,'assert',p_fence);
+  select * into strict o from amux.app_environment_operations where id=(p_fence->>'operationId')::uuid;
+  select * into d from amux.app_environment_deployments where environment_id=p_environment and id=o.attempt_id
+    and generation=o.generation and actor_id=o.actor_id and status='running' for update;
+  if not found or o.state not in ('awaiting_build','building','deploying') or not (o.snapshot ? 'sourcePin') then
+    raise exception 'release_conflict' using errcode='PT409';
+  end if;
+  if d.release_id is not null then
+    select manifest->'artifact' into original from amux.app_releases where id=d.release_id and app_id=p_app
+      and manifest->'source'=o.snapshot->'sourcePin' and manifest#>>'{artifact,digest}'=d.artifact_digest;
+    if not found then raise exception 'release_conflict' using errcode='PT409'; end if;
+    if original->>'kind'='container' then
+      original:=null;
+    elsif not amux.valid_release_zip(original,p_app) or not amux.lock_release_object(original->>'locator') then
+      raise exception 'release_unavailable' using errcode='PT409';
+    end if;
+  end if;
+  if p_recovery is not null then
+    if original is null or not amux.valid_release_zip(p_recovery,p_app) then
+      raise exception 'release_recovery_conflict' using errcode='PT409';
+    end if;
+    if split_part(location,'/',3)<>split_part(original->>'locator','/',3)
+      or split_part(location,'/',6)<>d.id::text
+      or split_part(original->>'locator','/',6)<>d.id::text
+      or location=original->>'locator' or p_recovery->>'versionId'=original->>'versionId'
+      or p_recovery-array['locator','versionId']<>original-array['locator','versionId'] then
+      raise exception 'release_recovery_conflict' using errcode='PT409';
+    end if;
+    if not amux.lock_release_object(location) then raise exception 'release_unavailable' using errcode='PT409'; end if;
+    if exists(select from amux.app_releases where amux.release_object_key(manifest#>>'{artifact,locator}')=object_key) then
+      raise exception 'release_recovery_conflict' using errcode='PT409';
+    end if;
+    insert into amux.app_release_archive_recoveries(release_id,environment_id,attempt_id,actor_id,artifact)
+      values(d.release_id,p_environment,d.id,d.actor_id,p_recovery) on conflict do nothing;
+    if not found and not exists(select from amux.app_release_archive_recoveries
+        where release_id=d.release_id and environment_id=p_environment and attempt_id=d.id
+          and actor_id=d.actor_id and artifact=p_recovery) then
+      raise exception 'release_recovery_conflict' using errcode='PT409';
+    end if;
+  end if;
+  return jsonb_build_object('artifact',original);
+end $$;
+revoke all on function amux.release_archive_binding(uuid,uuid,uuid,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function amux.release_archive_binding(uuid,uuid,uuid,jsonb,jsonb) to service_role;
+
 create function amux.guard_release_retention() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 declare location text; rid uuid;
@@ -58,6 +128,10 @@ begin
     select manifest#>>'{artifact,locator}' into location from amux.app_releases where id=rid;
   end if;
   if not amux.lock_release_object(location) then
+    raise exception 'release_unavailable' using errcode='PT409';
+  end if;
+  if exists(select from amux.app_release_archive_recoveries
+      where amux.release_object_key(artifact->>'locator')=amux.release_object_key(location)) then
     raise exception 'release_unavailable' using errcode='PT409';
   end if;
   return new;
@@ -98,13 +172,13 @@ begin
   digest:=r.manifest#>>'{artifact,digest}';
   -- T10 seals a unique immutable key per source object version. Bare keys,
   -- legacy archives and container registry sharing have no deletion policy.
-  if not coalesce(r.manifest#>>'{artifact,kind}'='zip' and r.manifest#>>'{source,appId}'=p_app::text
-      and digest ~ '^sha256:[a-f0-9]{64}$'
-      and location ~ ('^oss://[a-z0-9][a-z0-9-]{1,61}[a-z0-9]/app-releases/'||p_app::text||'/[0-9a-f-]{36}/[0-9a-f]{64}/code[.]zip$')
+  if not coalesce(amux.valid_release_zip(r.manifest->'artifact',p_app) and r.manifest#>>'{source,appId}'=p_app::text
       and r.manifest_digest='sha256:'||encode(sha256(convert_to(r.manifest::text,'UTF8')),'hex'),false)
     then return false; end if;
   if not amux.lock_release_object(location) then return false; end if;
   if exists(select from amux.app_releases where amux.release_object_key(manifest#>>'{artifact,locator}')=amux.release_object_key(location) and id<>p_release)
+    or exists(select from amux.app_release_archive_recoveries where release_id=p_release
+      or amux.release_object_key(artifact->>'locator')=amux.release_object_key(location))
     or exists(select from amux.app_environment_operations where app_id=p_app and finished_at is null)
     or not exists(select from amux.app_release_references where release_id=p_release and kind='deployment'
       and reference_id::text=split_part(location,'/',6))
@@ -118,8 +192,8 @@ begin
         or d.status not in ('succeeded','failed','cancelled') or d.finished_at is null
         or d.artifact_digest is distinct from digest))
     then return false; end if;
-  insert into amux.app_release_reclaim_claims(release_id,app_id,locator,artifact_digest)
-    values(p_release,p_app,location,digest) on conflict do nothing;
+  insert into amux.app_release_reclaim_claims(release_id,app_id,locator,artifact_digest,version_id)
+    values(p_release,p_app,location,digest,r.manifest#>>'{artifact,versionId}') on conflict do nothing;
   return found;
 end $$;
 

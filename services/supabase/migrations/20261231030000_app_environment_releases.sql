@@ -75,7 +75,7 @@ $$;
 create function amux.guard_release_evidence() returns trigger
 language plpgsql security definer set search_path=pg_catalog as $$
 begin
-  if tg_table_name='app_releases' then
+  if tg_table_name in ('app_releases','app_release_archive_recoveries') then
     raise exception 'immutable_release' using errcode='PT409';
   end if;
   if tg_op='UPDATE' and old.release_id is not null then
@@ -136,6 +136,27 @@ begin
   return f;
 end $$;
 
+-- The trusted storage adapter verifies the physical OSS version. Validate its
+-- complete identity at every persistence boundary, including reclamation.
+create function amux.valid_release_zip(a jsonb,app uuid) returns boolean
+language sql immutable set search_path=pg_catalog as $$
+ select case when jsonb_typeof(a)='object' then coalesce(
+   a-array['kind','locator','digest','versionId','crc64','size']='{}' and a->>'kind'='zip'
+   and a->>'locator' ~ ('^oss://[a-z0-9][a-z0-9-]{1,61}[a-z0-9]/app-releases/'||app::text||
+     '/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/[0-9a-f]{64}/code[.]zip$')
+   and a->>'digest' ~ '^sha256:[0-9a-f]{64}$'
+   and jsonb_typeof(a->'versionId')='string' and length(a->>'versionId') between 1 and 1024
+   and a->>'versionId'<>'null' and (a->>'versionId') collate "C" ~ '^[!-~]+$'
+   and jsonb_typeof(a->'crc64')='string'
+   and case when a->>'crc64' ~ '^(0|[1-9][0-9]{0,19})$'
+       then (a->>'crc64')::numeric<=18446744073709551615 else false end
+   and jsonb_typeof(a->'size')='number'
+   and case when a->>'size' ~ '^[1-9][0-9]{0,15}$'
+       then (a->>'size')::numeric<=9007199254740991 else false end,false)
+ else false end
+$$;
+revoke all on function amux.valid_release_zip(jsonb,uuid) from public,anon,authenticated,service_role;
+
 create function amux.seal_release(p_user uuid,p_app uuid,p_environment uuid,p_fence jsonb,p_manifest jsonb,p_config_revision text)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
 declare
@@ -162,9 +183,10 @@ begin
 
   if not coalesce(p_manifest-array['source','buildInputDigest','declarationDigest','migrationDigest','artifact','configKeys']='{}'
     and p_manifest->>'buildInputDigest' ~ sha and p_manifest->>'declarationDigest' ~ sha and p_manifest->>'migrationDigest' ~ sha
-    and jsonb_typeof(artifact)='object' and artifact-array['kind','locator','digest']='{}' and artifact->>'digest' ~ sha
-    and (artifact->>'kind'='zip' and locator ~ '^(oss://[a-z0-9.-]+/)?[A-Za-z0-9_-][A-Za-z0-9._/-]*$'
-      or artifact->>'kind'='container' and locator ~ '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'
+    and jsonb_typeof(artifact)='object' and artifact->>'digest' ~ sha
+    and (amux.valid_release_zip(artifact,p_app)
+      or artifact->>'kind'='container' and artifact-array['kind','locator','digest']='{}'
+        and locator ~ '^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$'
         and split_part(locator,'@',2)=artifact->>'digest')
     and locator !~ '(^|/)[.]{1,2}(/|$)' and jsonb_typeof(p_manifest->'configKeys')='array',false) then
     raise exception 'invalid_release' using errcode='PT400';
@@ -174,7 +196,7 @@ begin
     raise exception 'invalid_release_keys' using errcode='PT400';
   end if;
   -- Fixed JSONB object ordering, ASCII key list sorted in C order. Only
-  -- strings and arrays enter the digest. No client-supplied manifest hash.
+  -- canonical integers, strings and arrays enter the digest.
   if p_manifest->'configKeys' <> (select coalesce(jsonb_agg(distinct k collate "C" order by k collate "C"),'[]')
       from jsonb_array_elements_text(p_manifest->'configKeys') k) then
     raise exception 'invalid_release_keys' using errcode='PT400';
@@ -184,6 +206,13 @@ begin
     if not exists(select from amux.app_releases where id=d.release_id and app_id=p_app
       and manifest_digest=digest and manifest=p_manifest) then raise exception 'release_conflict' using errcode='PT409'; end if;
     return jsonb_build_object('releaseId',d.release_id);
+  end if;
+  -- A new attempt can reuse an existing release verbatim. It cannot
+  -- mint another manifest for an object belonging to an earlier attempt.
+  if artifact->>'kind'='zip' and split_part(locator,'/',6)<>d.id::text
+    and not exists(select from amux.app_releases where app_id=p_app
+      and manifest_digest=digest and manifest=p_manifest) then
+    raise exception 'release_conflict' using errcode='PT409';
   end if;
   insert into amux.app_releases(app_id,manifest_digest,manifest) values(p_app,digest,p_manifest)
     on conflict(app_id,manifest_digest) do nothing;
