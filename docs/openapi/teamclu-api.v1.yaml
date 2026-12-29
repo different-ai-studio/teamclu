@@ -10181,7 +10181,10 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { $ref: "#/components/schemas/App" }
+                    items:
+                      anyOf:
+                        - $ref: "#/components/schemas/App"
+                        - $ref: "#/components/schemas/MultiEnvironmentAppSummary"
                   nextCursor:
                     type: [string, "null"]
                     description: Pass as `cursor` for the next page; null on the last page.
@@ -14999,6 +15002,17 @@ components:
         lifecycle: { type: string, enum: [active, recycled, purging] }
         deletedAt: { type: [string, "null"], format: date-time }
         purgeAfter: { type: [string, "null"], format: date-time }
+    MultiEnvironmentAppSummary:
+      type: object
+      description: App identity only. Fetch an authorized environment before reading runtime information.
+      required: [id, name, slug, type, environmentMode]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        type: { type: string }
+        environmentMode: { type: string, enum: [multi] }
+        multiEnvironmentEnabledAt: { type: string, format: date-time }
     AppEnvironmentRecord:
       type: object
       required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]
@@ -15011,8 +15025,9 @@ components:
         lifecycle: { type: string }
     AppEnvironmentList:
       type: object
-      required: [items, defaultEnvironmentId, defaultWorkEnvironmentId]
+      required: [appId, items, defaultEnvironmentId, defaultWorkEnvironmentId]
       properties:
+        appId: { type: string, format: uuid }
         items:
           type: array
           items: { $ref: "#/components/schemas/AppEnvironmentRecord" }
@@ -16445,6 +16460,14 @@ components:
         defaultEnvironmentId: { type: [string, "null"], format: uuid }
         defaultWorkEnvironmentId: { type: [string, "null"], format: uuid }
         multiEnvironmentEnabledAt: { type: [string, "null"], format: date-time }
+        environmentMode:
+          type: string
+          enum: [legacy, pilot, multi]
+          description: Server capability on app summaries and details. Multi is sticky even after pilot removal. Treat missing or unfamiliar values as unknown.
+        appEnvironmentId:
+          type: string
+          format: uuid
+          description: Verified target on explicitly scoped detail reads.
         canManageDeployment:
           type: boolean
           description: Whether the current caller has app administrator permission.

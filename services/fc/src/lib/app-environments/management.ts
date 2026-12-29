@@ -1,8 +1,14 @@
 import { ApiError } from "../http-utils.js";
-import type { EnvironmentManagementRepository } from "../repository-contract.js";
+import type { AppEnvironmentMode, EnvironmentManagementRepository } from "../repository-contract.js";
 import type { TeamCluForge } from "../teamclu-apps/forge.js";
 import { environmentPilotEnabled } from "./access.js";
 import { environmentUnavailable } from "./resolve.js";
+
+// A removed pilot flag must never restore implicit targeting.
+export function appEnvironmentMode(appId: string, enabledAt: string | null | undefined): AppEnvironmentMode {
+  if (enabledAt != null) return "multi";
+  return environmentPilotEnabled(appId) ? "pilot" : "legacy";
+}
 
 export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }: {
   getCurrentUser: () => Promise<any>;

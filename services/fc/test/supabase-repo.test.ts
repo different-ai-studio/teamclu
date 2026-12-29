@@ -2854,7 +2854,7 @@ test("apps: mapApp exposes exactly the canonical keys", async () => {
   assert.deepEqual(Object.keys(items[0]).sort(), [
     "appCode", "appCodeUrl", "usesAppCodeDomain",
     "authMode", "authAudience", "authScope", "authRules", "authModePendingRedeploy",
-    "envPendingRedeploy", "typePendingRedeploy", "artifactVerification", "deployProgress",
+    "environmentMode", "envPendingRedeploy", "typePendingRedeploy", "artifactVerification", "deployProgress",
     "createdAt", "createdByActorId",
     "fcStatus", "fcEndpoint", "fcFunctionName", "fcRegion",
     "gitAccountAuth", "gitAuthKind", "gitCommitSha", "gitHttpUrl", "gitRemoteUrl", "id", "invitedByActorId", "name", "oauthClientId",

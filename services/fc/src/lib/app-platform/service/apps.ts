@@ -4,6 +4,7 @@ import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../..
 import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
 import { immutableImageDigest } from "../../provisioning/apps-registry.js";
 import { resolveRuntimeTarget } from "../../app-environments/runtime.js";
+import { appEnvironmentMode } from "../../app-environments/management.js";
 import { environmentPilotEnabled, isBindingRevision } from "../../app-environments/access.js";
 import { environmentOperations, type EnvironmentOperations, type OperationFence } from "../../app-environments/operations.js";
 import { assertFence, environmentCommit, finalizeRequestHash, operationFence } from "../../app-environments/fence.js";
@@ -992,9 +993,10 @@ export function makeAppsRepo(host: any) {
           if (summary?.multiEnvironmentEnabledAt) {
             return { id: r.id, name: r.name, slug: r.slug, type: r.type, ...fields[i],
               createdAt: r.created_at, updatedAt: r.updated_at,
-              multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt };
+              multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt, environmentMode: "multi" as const };
           }
-          return { ...appView(r), ...fields[i], ...extra[i], ...summary };
+          return { ...appView(r), ...fields[i], ...extra[i], ...summary,
+            environmentMode: appEnvironmentMode(r.id, summary?.multiEnvironmentEnabledAt) };
         }),
         nextCursor: last ? encodeCursor({ createdAt: String(last.created_at), id: last.id }) : null,
       };
@@ -1061,7 +1063,8 @@ export function makeAppsRepo(host: any) {
           const scope = await serviceAccess(data, this.appEnvironmentId, permission, "read");
           if (scope.resources && !Array.isArray(data.auth_rules)) environmentUnavailable();
           permission.level = scope.level;
-          if (!scope.resources) ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
+          if (scope.resources) summary = { environmentMode: "multi" };
+          else ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
         } else {
           ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
         }
@@ -1086,6 +1089,8 @@ export function makeAppsRepo(host: any) {
         }
       }
       return { ...appView(data), ...fields[0], ...summary, canManageDeployment: permission?.level === "admin", ...extra,
+        environmentMode: summary?.environmentMode ?? appEnvironmentMode(data.id, summary?.multiEnvironmentEnabledAt),
+        ...(this.appEnvironmentId ? { appEnvironmentId: this.appEnvironmentId } : {}),
         ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
         ...(options?.includeOriginSecurity === false ? {} :
           { originSecurity: projectOriginSecurity(await readAppOriginSecurity(data)) }) };

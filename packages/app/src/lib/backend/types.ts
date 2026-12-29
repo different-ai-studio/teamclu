@@ -1,3 +1,4 @@
+import type { EnvironmentMode, EnvironmentPage } from "@/lib/apps/environment-target";
 import type { TeamSkillsBackend } from "@/lib/backend/cloud-api/team-skills";
 import type { MarketplaceBackend } from "@/lib/backend/cloud-api/marketplace";
 import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
@@ -1381,6 +1382,8 @@ export interface AppUndeployOperation {
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
 export interface AppRow {
+  environmentMode?: EnvironmentMode;
+  appEnvironmentId?: string;
   multiEnvironmentEnabledAt?: string | null;
   copyDeploymentPending?: true;
   /** Direct target admins only, from the pinned snapshot while setup is pending. */
@@ -1903,6 +1906,7 @@ export interface AppsBackend {
   confirmAppCopyDeployment(appId: string): Promise<AppRow>;
   getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
   listApps(teamId: string): Promise<AppRow[]>;
+  listAppEnvironments(appId: string): Promise<EnvironmentPage>;
   createApp(input: {
     teamId: string;
     name: string;
@@ -1914,7 +1918,7 @@ export interface AppsBackend {
     /** Agents to grant `write` on the new app (they get nothing by default). */
     grantActorIds?: string[];
   }): Promise<AppRow>;
-  getApp(appId: string, options?: { includeOriginSecurity?: boolean }): Promise<AppRow | null>;
+  getApp(appId: string, options?: { includeOriginSecurity?: boolean; appEnvironmentId?: string }): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
   /** The app's main session, or null when it has none. */
   getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;

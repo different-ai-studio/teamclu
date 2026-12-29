@@ -1362,7 +1362,11 @@ export interface AppEnvironmentRepository {
   withAppEnvironment(appEnvironmentId: string): this;
 }
 
+export type AppEnvironmentMode = "legacy" | "pilot" | "multi";
+
 export type AppEnvironmentSummary = {
+  environmentMode?: AppEnvironmentMode;
+  appEnvironmentId?: string;
   defaultEnvironmentId?: string | null;
   defaultWorkEnvironmentId?: string | null;
   multiEnvironmentEnabledAt?: string | null;

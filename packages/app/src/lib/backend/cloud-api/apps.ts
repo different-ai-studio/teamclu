@@ -1,3 +1,4 @@
+import { appEnvironmentQuery, environmentMode, readEnvironmentPage, type EnvironmentPage } from "@/lib/apps/environment-target";
 import { createInternalApi } from "./internal-api";
 import type {
   AppsBackend,
@@ -76,20 +77,36 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         const params = new URLSearchParams({ teamId, limit: String(APP_PAGE_SIZE) });
         if (cursor) params.set("cursor", cursor);
         const res: Page<AppRow> = await client.get<Page<AppRow>>(`/v1/apps?${params}`);
-        out.push(...res.items);
+        out.push(...res.items.map(row => ({ ...row, environmentMode: environmentMode(row.environmentMode) })));
         cursor = res.nextCursor ?? null;
         if (!cursor) return out;
       }
       console.warn(`[cloud-api] apps: stopped after ${MAX_APP_PAGES} pages`);
       return out;
     },
+    async listAppEnvironments(appId) {
+      const page = await client.get<EnvironmentPage & { appId: string }>(
+        `/v1/apps/${encodeURIComponent(appId)}/environments`,
+      );
+      return readEnvironmentPage(appId, page);
+    },
     async createApp(input) {
       return client.post<AppRow>("/v1/apps", input);
     },
     async getApp(appId, options) {
-      const query = options?.includeOriginSecurity === false ? "?includeOriginSecurity=false" : "";
+      const params = new URLSearchParams();
+      if (options?.includeOriginSecurity === false) params.set("includeOriginSecurity", "false");
+      const appEnvironmentId = options?.appEnvironmentId;
+      const query = appEnvironmentId !== undefined
+        ? appEnvironmentQuery({ appId, appEnvironmentId }, params)
+        : params.size ? `?${params}` : "";
       try {
-        return await client.get<AppRow>(`/v1/apps/${encodeURIComponent(appId)}${query}`);
+        const row = await client.get<AppRow>(`/v1/apps/${encodeURIComponent(appId)}${query}`);
+        if (appEnvironmentId !== undefined &&
+            (row?.id !== appId || row.appEnvironmentId !== appEnvironmentId || environmentMode(row.environmentMode) === "unknown")) {
+          throw new CloudApiError(409, "app_environment_unverified", "Cannot verify app environment target", null);
+        }
+        return row;
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;

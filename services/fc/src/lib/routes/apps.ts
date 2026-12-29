@@ -610,7 +610,8 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       if (operation === "patch") input.appEnvironmentId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
       if (operation === "defaults") for (const k of keys) input[k] = appUuid(input[k], k);
       const appId = appUuid(ctx.params.appId, "appId");
-      return { body: await ctx.repository.manageAppEnvironment({ appId, operation, input }) };
+      const result = await ctx.repository.manageAppEnvironment({ appId, operation, input });
+      return { body: operation === "list" || operation === "defaults" ? { ...result, appId } : result };
     };
   }
   router.get("/v1/apps/:appId/environments", { noStore: true }, management("list"));
