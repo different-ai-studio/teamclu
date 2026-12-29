@@ -1,3 +1,4 @@
+import { isZipArtifact, type ZipArtifact } from "./archive-evidence.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { ApiError } from "../http-utils.js";
 import type { ReleaseManifest, SourcePin } from "../repository-contract.js";
@@ -50,6 +51,16 @@ export function environmentOperations(db: Client, user: string, target: Target) 
       validate(fence);
       if (deploy && (fence.token !== deploy.token || fence.attemptId !== deploy.attemptId)) environmentUnavailable();
       return fence;
+    },
+    async releaseArchiveBinding(fence: OperationFence, recovery: ZipArtifact | null = null) {
+      validate(fence);
+      if (!fence.attemptId || !fence.token) environmentUnavailable();
+      const data = await lifecycleRpc(db, "release_archive_binding", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_recovery: recovery,
+      });
+      if (data?.artifact === null && recovery === null) return null;
+      if (!isZipArtifact(data?.artifact)) environmentUnavailable();
+      return data.artifact as ZipArtifact;
     },
     async sealRelease(fence: OperationFence, manifest: ReleaseManifest, configRevision: string | null): Promise<{ releaseId: string }> {
       validate(fence);

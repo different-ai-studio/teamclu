@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { infraEnv } from "../app-platform/infra.js";
+import { validArchiveSource, type ZipArtifact } from "./archive-evidence.js";
 import { resolveAppPlatform } from "../app-platform/index.js";
 import { ApiError } from "../http-utils.js";
 import { resolveAppsRegistry } from "../provisioning/apps-registry.js";
@@ -50,23 +50,35 @@ export function deploymentRelease(resources: ResourceTarget, ops: EnvironmentOpe
       const artifact = await artifacts.verifyArtifact(fence, {
         attemptId: input.attemptId, sourcePin: input.sourcePin, buildProof: input.buildProof,
         declaration: input.declaration, migrations: input.migrations, image: input.image,
-      });
-      let archive: { ossBucketName: string; ossObjectName: string } | undefined;
-      if (artifact.kind === "zip") {
-        const location = /^oss:\/\/([a-z0-9.-]+)\/(app-releases\/[^/]+\/[^/]+\/[a-f0-9]{64}\/code\.zip)$/.exec(artifact.locator);
-        if (!location || location[1] === resources.artifactBucket ||
-            location[1] !== infraEnv(infraProfile).APPS_RELEASE_OSS_BUCKET?.trim() ||
-            !location[2].startsWith("app-releases/" + appId + "/" + input.attemptId + "/")) {
-          throw new ApiError(409, "artifact_conflict", "Invalid sealed archive location");
+      }, resources.artifactKey === null ? null : await ops.releaseArchiveBinding(fence));
+      const bucket = resources.artifactBucket;
+      const target = { appId, attemptId: input.attemptId };
+      function archiveKey(value: ZipArtifact, original: ZipArtifact) {
+        const key = value.locator.slice(("oss://" + bucket + "/").length);
+        if (!validArchiveSource(bucket, key, value, target) || value.digest !== original.digest ||
+            value.crc64 !== original.crc64 || value.size !== original.size ||
+            (value.locator === original.locator) !== (value.versionId === original.versionId)) {
+          throw new ApiError(409, "artifact_conflict", "Invalid sealed archive evidence");
         }
-        archive = { ossBucketName: location[1], ossObjectName: location[2] };
+        return key;
       }
+      if (artifact.kind === "zip") archiveKey(artifact, artifact);
       const {buildInputDigest, declarationDigest, migrationDigest} = input.buildProof;
       const {items} = await ops.rpc("list");
       const manifest = { source: snapshot.sourcePin, artifact, buildInputDigest, declarationDigest,
         migrationDigest, configKeys: items.map(({key}: {key: string}) => key) };
       const {releaseId} = await ops.sealRelease(fence, manifest, snapshot.configRevision);
-      return { releaseId, ossBucketName: archive?.ossBucketName, ossObjectName: archive?.ossObjectName,
+      const archiveEvidence = artifact.kind === "zip" ? artifact : undefined;
+      let ossObjectName: string | undefined;
+      if (archiveEvidence) {
+        const physical = await artifacts.resolveArchive(fence, archiveEvidence);
+        ossObjectName = archiveKey(physical, archiveEvidence);
+        if (physical.locator !== archiveEvidence.locator &&
+            !isDeepStrictEqual(await ops.releaseArchiveBinding(fence, physical), archiveEvidence)) {
+          throw new ApiError(409, "artifact_conflict", "Recovery did not match the sealed release");
+        }
+      }
+      return { releaseId, archiveEvidence, ossBucketName: archiveEvidence ? bucket : undefined, ossObjectName,
         image: artifact.kind === "container" ? artifact.locator : undefined };
     },
   };

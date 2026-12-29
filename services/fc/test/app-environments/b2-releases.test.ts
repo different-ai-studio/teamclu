@@ -11,7 +11,7 @@ const source = { appId, appEnvironmentId: environmentId, branch: "main", binding
   repositoryId: "gitea:git.example.org:11", commitSha: "a".repeat(40), treeSha: "b".repeat(40) };
 const digest = "sha256:" + "d".repeat(64);
 const manifest: ReleaseManifest = { source, buildInputDigest: digest, declarationDigest: digest, migrationDigest: digest,
-  artifact: { kind: "zip", locator: "sealed/release.zip", digest }, configKeys: ["Z", "A"] };
+  artifact: { kind: "zip", locator: `oss://stage/app-releases/${appId}/${releaseId}/${"a".repeat(64)}/code.zip`, digest, versionId: "v1", crc64: "18446744073709551615", size: 100 }, configKeys: ["Z", "A"] };
 
 function setup() {
   const calls: any[] = [];
@@ -40,6 +40,8 @@ test("rejects foreign fences, unsigned inputs, secrets, mutable references and u
   const { calls, ops } = setup();
   await assert.rejects(ops.sealRelease({ ...fence, environmentId: appId }, manifest, null), { statusCode: 409 });
   for (const patch of [
+    ...[{versionId: "null"}, {versionId: ""}, {crc64: "18446744073709551616"}, {crc64: 123},
+      {size: 0}, {size: 1.1}, {extra: "unsafe"}].map(fields => ({artifact: {...manifest.artifact, ...fields}})),
     { source: { ...source, appId: environmentId } }, { migrationDigest: "" }, { buildInputDigest: "latest" },
     { configKeys: ["A=value"] }, { configKeys: ["A", "A"] }, { config: { A: "value" } },
     { artifact: { ...manifest.artifact, locator: "sealed/key?signature=secret" } },

@@ -1,3 +1,4 @@
+import type { ZipArtifact } from "./archive-evidence.js";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { ReleaseArchiveDriver } from "../app-platform/provider.js";
@@ -186,12 +187,21 @@ export function environmentArtifacts(context: Context) {
       return { attemptId, sourcePin, ossObjectName: artifactKey, presignedPut };
     },
 
-    async verifyArtifact(fence: OperationFence, receipt: Receipt): Promise<ReleaseManifest["artifact"]> {
+    async resolveArchive(fence: OperationFence, artifact: ZipArtifact) {
+      await check(fence);
+      const physical = await provider(() => storage().resolve({
+        account: r.account, appId, attemptId, artifact, beforeWrite: () => check(fence),
+      }));
+      await check(fence);
+      return physical;
+    },
+
+    async verifyArtifact(fence: OperationFence, receipt: Receipt, pinned?: ZipArtifact | null): Promise<ReleaseManifest["artifact"]> {
       requireEvidence(receipt?.attemptId === attemptId && isDeepStrictEqual(receipt.sourcePin, sourcePin));
       const { proof, image } = checkBuildProof(receipt, sourcePin, zip);
       await check(fence);
       const artifact = zip
-        ? await provider(() =>
+        ? pinned ?? await provider(() =>
             storage().seal({
               account: r.account, key: artifactKey, appId, attemptId,
               expectedDigest: proof.artifactDigest, beforeWrite: () => check(fence),

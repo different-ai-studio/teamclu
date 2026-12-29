@@ -67,7 +67,7 @@ test("a token alone cannot move a different attempt through failure or cancellat
   assert.deepEqual(calls, []);
 });
 
-test("FC checksum and code location use the same sealed object, never the staging bucket", async () => {
+test("FC checksum and code location use the same sealed object, never the staging key", async () => {
   const key = 'app-releases/' + appId + '/' + attemptId + '/' + 'f'.repeat(64) + '/code.zip';
   let written: any;
   const calls: unknown[] = [];
@@ -78,14 +78,15 @@ test("FC checksum and code location use the same sealed object, never the stagin
       written = request.body.code;
       return { body: { functionName: "demo", functionId: "fixture", codeChecksum: "123" } };
     },
-  }, { bucket: "stage", releaseBucket: "sealed", role: "role", region: "cn-hangzhou",
+  }, { bucket: "stage", role: "role", region: "cn-hangzhou",
     readArchiveChecksum: async (name, _signal, bucket) => { calls.push([bucket, name]); return "123"; } });
-  const args = { ossObjectName: key, ossBucketName: "sealed", env: {}, verifyDeployment: true,
+  const args = { ossObjectName: key, ossBucketName: "stage", archiveEvidence: {
+    kind: "zip" as const, locator: "oss://stage/" + key, versionId:"v1", size: 10, crc64:"123", digest:"sha256:" + "a".repeat(64) }, env: {}, verifyDeployment: true,
     declaration: { build: { kind: "node" as const, output: "." },
       start: { fcRuntime: "custom.debian10", command: ["node"], args: ["index.js"], layers: [], port: 8080 } } };
   await ops.ensureFunction("demo", args);
-  assert.deepEqual(calls, [["sealed", key]]);
-  assert.equal(written.ossBucketName, "sealed");
+  assert.deepEqual(calls, [["stage", key]]);
+  assert.equal(written.ossBucketName, "stage");
   assert.equal(written.ossObjectName, key);
   assert.equal(written.checksum, "123");
   await assert.rejects(ops.ensureFunction("demo", { ...args, ossBucketName: "wrong" }));
@@ -97,7 +98,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const { createFakeAppPlatform } = await import("../fixtures/app-platform/fake.js");
   const initial = randomUUID(), region = "cn-hangzhou", code = "e-k7m2q9vx4n8p", marker = "a".repeat(32);
   const config = { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: region, APPS_OSS_BUCKET: "stage",
-    APPS_RELEASE_OSS_BUCKET: "sealed", APPS_CLOUD_API_URL: "", AUTH_BASE_URL: "https://api.test",
+    APPS_CLOUD_API_URL: "", AUTH_BASE_URL: "https://api.test",
     APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
     APPS_PUBLIC_DOMAIN: "apps.test", TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId };
   for (const [k,v] of Object.entries(config)) {
@@ -122,6 +123,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   let op: any, secret: any, state = "", pinned = false, revoked = false, claimError = "";
   const stage = () => "env-deployments/" + appEnvironmentId + "/" + op.attemptId + "/code.zip";
   const sealed = () => "app-releases/" + appId + "/" + op.attemptId + "/" + "f".repeat(64) + "/code.zip";
+  let recover = false, mismatchedAudit = false;
+  const original = () => ({kind: "zip" as const, locator: "oss://stage/" + sealed(), versionId: "v1", crc64: "123", size: 10, digest: buildProof.artifactDigest});
+  const sibling = () => sealed().replace("f".repeat(64), "a".repeat(64));
+  const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
   const {platform} = createFakeAppPlatform({ region });
   setAppPlatformForTests(() => ({platform: { ...platform, objectStore: { ...platform.objectStore, releaseArchives: {
     bucket: "stage", region,
@@ -135,7 +140,13 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       assert.equal(args.key, stage());
       await args.beforeWrite();
       calls.push("copy");
-      return { kind: "zip", locator: "oss://sealed/" + sealed(), digest: buildProof.artifactDigest };
+      return original();
+    },
+    async resolve(args) {
+      assert.deepEqual(args.artifact, original());
+      if (!recover) return original();
+      await args.beforeWrite();
+      return recovered();
     },
   } } }}));
   t.after(() => setAppPlatformForTests(null));
@@ -187,9 +198,17 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     if (name === "read_environment_deploy_target" || name === "read_app_environment_resources") return { data: resources };
     if (name === "reserve_environment_storage") { pinned = true; return { data: null }; }
     if (name === "assert_environment_fence" || name === "reserve_environment_function") return { data: null };
+    if (name === "release_archive_binding") {
+      if (args.p_recovery !== null) {
+        assert.deepEqual(args.p_recovery, recovered());
+        calls.push("audit");
+        if (mismatchedAudit) return {data: {artifact: {...original(), versionId: "unexpected"}}};
+      }
+      return {data: {artifact: recover ? original() : null}};
+    }
     if (name === "seal_release") {
       calls.push("seal");
-      assert.equal(args.p_manifest.artifact.locator, "oss://sealed/" + sealed());
+      assert.equal(args.p_manifest.artifact.locator, "oss://stage/" + sealed());
       return { data: { releaseId: receipt.releaseId } };
     }
     if (name === "environment_runtime_secret") {
@@ -209,8 +228,9 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       functionArn: "acs:fc:cn-hangzhou:123:functions/" + code }),
     finalizeDeploy: async (sent: any) => {
       calls.push("fc");
-      assert.equal(sent.ossBucketName, "sealed");
-      assert.equal(sent.ossObjectName, sealed());
+      assert.equal(sent.ossBucketName, "stage");
+      assert.equal(sent.ossObjectName, recover ? sibling() : sealed());
+      assert.deepEqual(sent.archiveEvidence, original());
       if (providerCase) {
         const existing = providerCase === "update";
         const write = async () => {
@@ -224,7 +244,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
               functionArn: "acs:fc:cn-hangzhou:123:functions/" + code } };
           },
           createFunctionWithOptions: write, updateFunctionWithOptions: write,
-        }, { bucket: "stage", releaseBucket: "sealed", region, role: "role",
+        }, { bucket: "stage", region, role: "role",
           readArchiveChecksum: async () => {
             calls.push("crc");
             if (existing) throw Error("missing object");
@@ -273,6 +293,14 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     const upload = await service.deployApp(appId, { ...draft, preflightToken: next.token, attemptId: next.attemptId });
     return { ...finish, deployToken: upload.deployToken, attemptId: upload.attemptId };
   }
+  await t.test("mismatched recovery acknowledgement stops before claim and FC", async () => {
+    calls.length = 0;
+    recover = mismatchedAudit = true;
+    const upload = await nextAttempt();
+    await assert.rejects(service.finalizeDeploy(appId, upload), { code: "artifact_conflict" });
+    assert.deepEqual(calls, ["sign", "seal", "audit", "buildFailed"]);
+    recover = mismatchedAudit = false;
+  });
   let upload = await nextAttempt();
   claimError = "rejected";
   await assert.rejects(service.finalizeDeploy(appId, upload),
@@ -310,9 +338,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   providerCase = undefined;
   calls.length = 0;
   upload = await nextAttempt();
+  recover = true;
   const published = await service.finalizeDeploy(appId, upload);
   assert.deepEqual(published, { id: appId, ...receipt, attemptId: upload.attemptId });
-  assert.deepEqual(calls, ["sign", "copy", "seal", "claim", "fc", "succeeded"]);
+  assert.deepEqual(calls, ["sign", "seal", "audit", "claim", "fc", "succeeded"]);
   const detail = await service.getApp(appId, { includeOriginSecurity: false });
   assert.equal(detail.deployProgress.attemptId, upload.attemptId);
   assert.deepEqual(detail.deploymentReceipt, { ...receipt, attemptId: upload.attemptId });

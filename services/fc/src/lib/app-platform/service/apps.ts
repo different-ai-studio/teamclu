@@ -2358,7 +2358,7 @@ export function makeAppsRepo(host: any) {
             ...(databasePassword !== undefined ? { databasePassword } : {}),
             fcFunctionName: existing.fc_function_name,
             ossObjectName: release ? release.ossObjectName ?? "" : resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
-            ...(release?.ossBucketName ? { ossBucketName: release.ossBucketName } : {}),
+            ...(release?.ossBucketName ? { ossBucketName: release.ossBucketName, archiveEvidence: release.archiveEvidence } : {}),
             platformAuthEnv,
             ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
             // Both are platform-injected env; finalizeDeploy merges this map

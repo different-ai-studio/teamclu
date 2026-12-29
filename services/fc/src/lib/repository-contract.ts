@@ -1436,7 +1436,9 @@ export type ReleaseManifest = {
   buildInputDigest: string;
   declarationDigest: string;
   migrationDigest: string;
-  artifact: { kind: "zip" | "container"; locator: string; digest: string };
+  artifact:
+    | { kind: "zip"; locator: string; digest: string; versionId: string; crc64: string; size: number }
+    | { kind: "container"; locator: string; digest: string };
   configKeys: string[];
 };
 

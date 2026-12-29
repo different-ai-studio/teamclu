@@ -1,3 +1,4 @@
+import { isZipArtifact } from "./archive-evidence.js";
 import { isEnvironmentRepositoryId } from "../app-platform/deps.js";
 import { ApiError } from "../http-utils.js";
 import { uuid } from "./inventory.js";
@@ -8,7 +9,6 @@ import { validEnvironmentBranch } from "./create.js";
 
 const sha = /^sha256:[0-9a-f]{64}$/;
 const git = /^[0-9a-f]{40}$/;
-const zip = /^(oss:\/\/[a-z0-9.-]+\/)?[A-Za-z0-9_-][A-Za-z0-9._/-]*$/;
 const image = /^[a-z0-9.-]+(:[0-9]+)?\/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$/;
 const matches = (value: unknown, pattern: RegExp) => typeof value === "string" && pattern.test(value);
 
@@ -33,10 +33,10 @@ export function validateSource(pin: SourcePin, appId: string, environmentId: str
 export function normalizeRelease(m: ReleaseManifest, appId: string, environmentId: string): ReleaseManifest {
   exact(m, ["source", "buildInputDigest", "declarationDigest", "migrationDigest", "artifact", "configKeys"]);
   validateSource(m.source, appId, environmentId);
-  exact(m.artifact, ["kind", "locator", "digest"]);
+  if (m.artifact?.kind !== "zip") exact(m.artifact, ["kind", "locator", "digest"]);
   const { kind, locator, digest } = m.artifact;
   if (![m.buildInputDigest, m.declarationDigest, m.migrationDigest, digest].every(d => matches(d, sha))
-    || !(kind === "zip" && matches(locator, zip)
+    || !(kind === "zip" && isZipArtifact(m.artifact) && locator.includes("/app-releases/" + appId + "/")
       || kind === "container" && matches(locator, image) && locator.endsWith("@" + digest))
     || /(^|\/)\.{1,2}(\/|$)/.test(locator)
     || !Array.isArray(m.configKeys) || new Set(m.configKeys).size !== m.configKeys.length
