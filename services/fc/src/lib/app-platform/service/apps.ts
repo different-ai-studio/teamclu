@@ -1037,6 +1037,8 @@ export function makeAppsRepo(host: any) {
           minInstances: (app.start_spec.alwaysOn ? 1 : 0) as 0 | 1,
           config: await versions.readVersionConfig({ target: bound.target, versionId: selected.versionId }) };
 
+        const liveConfig = await versions.readVersionConfig({ target: bound.target, versionId: live.versionId });
+
         // Rebuild desired variables from current drafts and A2. No create,
         // rotation or fallback to the historical function's variable map.
         const value = async (kind: string) => (await readEvidenceCredential(admin, { appId, appEnvironmentId: environmentId, kind }, env)).value;
@@ -1066,12 +1068,12 @@ export function makeAppsRepo(host: any) {
             ? buildPlatformAuthEnv({ ...origin, usesAppCodeDomain: row.uses_app_code_domain }) : undefined,
           storageEnv: { ...storage, ...action }, cronSigningEnv: { [APP_CRON_SIGNING_KEY_ENV]: await value(APP_CRON_SIGNING_KEY_KIND) },
         }, databaseUrl);
-        return { versions, entry, plan, async capture(d) {
+        return { versions, entry, plan, liveConfig, async capture(d) {
           const manifest = manifests[d.targetDeploymentId];
           if (!isHostedRepositoryId(manifest?.source?.repositoryId) || manifest.artifact.kind !== "zip" ||
               manifest.artifact.digest !== d.artifactDigest || manifest.artifact.crc64 !== d.entry.checksum) environmentUnavailable();
           const ref = { target: bound.target, versionId: d.versionId };
-          const config = d === selected ? plan.config : await versions.readVersionConfig!(ref);
+          const config = d === selected ? plan.config : liveConfig;
           assertFcVersionConfig(config, bound.target);
           await entry.verify({ ...plan, config, versionId: d.versionId, checksum: d.entry.checksum }, d.versionId);
           return createFcEvidenceReader({

@@ -8,7 +8,7 @@ import type { FcVersions } from "../app-platform/aliyun/versions.js";
 import { environmentPilotEnabled, isBindingRevision } from "./access.js";
 import { compareEvidence, type FcEvidence } from "./fc-evidence.js";
 import { finalizeRequestHash } from "./fence.js";
-import type { EntryPlan, Evidence, StableEntry } from "./fc-adopt.js";
+import { sameExecutionConfig, type EntryPlan, type Evidence, type StableEntry } from "./fc-adopt.js";
 import { aliasCheckpoints, createFcSwitch, fcEnabled, type SwitchReceipt } from "./fc-switch.js";
 import { createFcReconciler } from "./fc-reconcile.js";
 import { uuid } from "./inventory.js";
@@ -26,7 +26,7 @@ type Snapshot = {
   variables: unknown[]; app: Record<string, any>;
 };
 type Resolved = {
-  entry: StableEntry; versions: FcVersions; plan: EntryPlan;
+  entry: StableEntry; versions: FcVersions; plan: EntryPlan; liveConfig: EntryPlan["config"];
   capture(row: Deployment): Promise<FcEvidence>;
 };
 type Service = {
@@ -104,6 +104,7 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
         }
         resolved = await service.resolve(s, admin, scope);
         const { plan, versions, entry, capture } = resolved;
+        if (!sameExecutionConfig(plan.config, resolved.liveConfig)) reasons.add("config_changed");
         const observed = await entry.inspect(plan.target);
         check(isDeepStrictEqual(plan.target, selected.target) && plan.versionId === selected.versionId && plan.mode === "stable" &&
           observed.trigger?.qualifier === "stable" && observed.trigger.triggerId === plan.triggerId &&

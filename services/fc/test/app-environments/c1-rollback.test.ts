@@ -156,7 +156,7 @@ function fixture() {
           state.writes++;
           state.alias = intent.to;
         } },
-      plan: { ...selected.entry, config },
+      plan: { ...selected.entry, config }, liveConfig: config,
       capture: async row => {
         if (state.revoked) throw Error("sensitive");
         return row.versionId === "42" ? state.current : live.evidence;
@@ -252,7 +252,16 @@ test("production adapter reconstructs the desired static ZIP environment and fen
     commitSha: "a".repeat(40), treeSha: "b".repeat(40) }, buildInputDigest: digest, declarationDigest: digest, migrationDigest: digest,
     configKeys: ["COLOR"], artifact: { kind: "zip", locator: "oss://stage/app-releases/" + appId + "/" + deploymentId + "/" + "f".repeat(64) + "/code.zip",
       versionId: "v1", crc64: "123", digest, size: 10 } };
-  const readVersion = async () => ({ ...config, functionName, functionId: "fixture", codeChecksum: "123" });
+  const { VPCConfig } = await import("@alicloud/fc20230330");
+  const vpcConfig = new VPCConfig({ vpcId: "vpc-current", vSwitchIds: ["vsw-current"], securityGroupId: "sg-current" });
+  const role = "acs:ram::123:role/current";
+  let drift: Record<string, unknown> = {};
+  const readVersionConfig = async ({ versionId }: { versionId: string }) => versionId === "42"
+    ? { ...config, role, vpcConfig, ...drift }
+    : { ...config, role, vpcConfig: structuredClone(vpcConfig), layers: [],
+        environmentVariables: { ...desired, TEAMCLU_DEPLOY_MARKER: "b".repeat(32) } };
+  const readVersion = async (ref: { versionId: string }) =>
+    ({ ...await readVersionConfig(ref), functionName, functionId: "fixture", codeChecksum: "123" });
   let alias = "43", writes = 0, triggerQualifier = "stable";
   const { platform } = createFakeAppPlatform({ region });
   const original = platform.compute.ops;
@@ -260,7 +269,7 @@ test("production adapter reconstructs the desired static ZIP environment and fen
     inspect: async () => ({ latest: 0, stable: 0, trigger }), verify: async () => { }, scale: async () => assert.fail(), attach: async () => assert.fail(),
   }) });
   platform.compute.fcVersions = () => ({
-    readVersion, readVersionConfig: async () => config, readStable: async () => ({ primary: alias, weighted: [] }),
+    readVersion, readVersionConfig, readStable: async () => ({ primary: alias, weighted: [] }),
     async switchStable(_, intent, checkpoint) { await checkpoint!("prepare", "a".repeat(64)); alias = intent.to; writes++; },
     publish: async () => assert.fail(), references: async () => new Set(), remove: async () => assert.fail(),
   });
@@ -301,6 +310,19 @@ test("production adapter reconstructs the desired static ZIP environment and fen
   const request = server(makeAppsRepo({ getCurrentUser: async () => ({ data: { user: { id: userId } } }),
     serviceRoleClient: async () => admin, forge: { hostsRepo: () => true } }));
   const input = await confirm(request);
+  for (const change of [{ cpu: 2 }, { memorySize: 256 }, { role: "acs:ram::123:role/previous" },
+    { internetAccess: false }, { vpcConfig: { ...vpcConfig, vpcId: "vpc-previous" } },
+    { vpcConfig: { ...vpcConfig, securityGroupId: "sg-previous" } }, { layers: ["other-layer"] }]) {
+    drift = change;
+    const blocked = await (await request({}, "-preview")).json() as any;
+    assert.equal(blocked.allowed, false, Object.keys(change)[0]);
+    assert.deepEqual(blocked.reasonCodes, ["config_changed"]);
+    assert.equal((await request(input)).status, 409);
+    assert.equal(claimed, false);
+    assert.equal(writes, 0);
+  }
+  // Different deploy markers and absent versus empty layers are equivalent.
+  drift = {};
   triggerQualifier = "LATEST";
   assert.equal((await request(input)).status, 409);
   assert.equal(writes, 0);

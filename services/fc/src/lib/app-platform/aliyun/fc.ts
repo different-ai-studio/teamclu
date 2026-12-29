@@ -7,7 +7,7 @@ import { Config } from "@alicloud/openapi-client";
 import { isDeepStrictEqual } from "node:util";
 import { RuntimeOptions } from "@alicloud/tea-util";
 import type { VersionConfig } from "./versions.js";
-import type { StableEntry } from "../../app-environments/fc-adopt.js";
+import { normalizedVersionConfig, type StableEntry } from "../../app-environments/fc-adopt.js";
 import type { FcTarget, VersionRef } from "../../app-environments/fc-state.js";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -814,14 +814,8 @@ declare module "../provider.js" {
 function matchesEntryConfig(fn: $fc.Function, expected: VersionConfig): boolean {
   if (fn.customContainerConfig || fn.customDNS || fn.instanceLifecycleConfig || fn.gpuConfig ||
       fn.nasConfig || fn.ossMountConfig || fn.juiceFsConfig || fn.polarFsConfig || fn.microSandboxConfig) return false;
-  const normalize = (v: VersionConfig): Required<VersionConfig> => ({
-    runtime: v.runtime, handler: v.handler, environmentVariables: v.environmentVariables,
-    internetAccess: v.internetAccess, role: v.role ?? "", layers: v.layers ?? [],
-    cpu: v.cpu, memorySize: v.memorySize, timeout: v.timeout, diskSize: v.diskSize,
-    vpcConfig: v.vpcConfig ?? null, logConfig: v.logConfig ?? null, customRuntimeConfig: v.customRuntimeConfig ?? null,
-  });
-  const observed = normalize({ ...fn, layers: fn.layers?.map(layer => layer.arn) });
-  return isDeepStrictEqual(structuredClone(observed), structuredClone(normalize(expected)));
+  const observed = normalizedVersionConfig({ ...fn, layers: fn.layers?.map(layer => layer.arn) });
+  return isDeepStrictEqual(observed, normalizedVersionConfig(expected));
 }
 
 function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginTarget): StableEntry {

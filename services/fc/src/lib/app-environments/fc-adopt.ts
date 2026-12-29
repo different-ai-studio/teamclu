@@ -39,6 +39,24 @@ function check(value: unknown): asserts value {
   if (!value) throw Error("fc_entry_unverified");
 }
 
+// Normalize SDK model prototypes and equivalent optional fields identically
+// for individual version verification and cross-version rollback checks.
+export function normalizedVersionConfig(v: VersionConfig): Required<VersionConfig> {
+  return structuredClone({
+    runtime: v.runtime, handler: v.handler, environmentVariables: v.environmentVariables,
+    internetAccess: v.internetAccess, role: v.role ?? "", layers: v.layers ?? [],
+    cpu: v.cpu, memorySize: v.memorySize, timeout: v.timeout, diskSize: v.diskSize,
+    vpcConfig: v.vpcConfig ?? null, logConfig: v.logConfig ?? null, customRuntimeConfig: v.customRuntimeConfig ?? null,
+  });
+}
+
+export function sameExecutionConfig(selected: VersionConfig, live: VersionConfig) {
+  // T3 independently authenticates every variable except TEAMCLU_DEPLOY_MARKER
+  // against the stored MAC and the fresh desired environment for each version.
+  const execution = (v: VersionConfig) => normalizedVersionConfig({ ...v, environmentVariables: undefined });
+  return isDeepStrictEqual(execution(selected), execution(live));
+}
+
 /** Rollback must validate the numeric version before any Alias write. */
 export function assertFcVersionConfig(config: VersionConfig, target: FcTarget) {
   check(config?.runtime && config.handler &&
