@@ -28,17 +28,21 @@ exception when sqlstate 'PT403' or sqlstate 'PT404' or sqlstate 'PT409' then ret
 end $$;
 
 -- Only a trusted observer after caller approval and deployment verification.
+-- Pass epochs from that observation, never freshly read values on retry:
+-- A -> NULL -> A leaves attempt and binding revision unchanged.
 -- Do not expose this RPC or accept client-provided proof via the grants API.
 create function amux.app_api_apig_deployed(p_edge uuid,p_revision bigint,p_binding jsonb,
-  p_caller_attempt uuid,p_target_attempt uuid,p_caller_revision bigint,p_target_revision bigint)
+  p_caller_attempt uuid,p_target_attempt uuid,p_caller_revision bigint,p_target_revision bigint,
+  p_caller_epoch bigint,p_target_epoch bigint)
 returns boolean language plpgsql security definer set search_path=pg_catalog as $$
 declare e amux.app_api_environment_edges; s jsonb;
 begin
   e:=amux.app_api_lock_environment_edge(p_edge);
   s:=amux.app_api_apig_context(e);
   if s is null or (s->'callerIdentity',s->>'callerDeploymentId',s->>'targetDeploymentId',
-       s->>'callerBindingRevision',s->>'targetBindingRevision') is distinct from
-     (p_binding,p_caller_attempt::text,p_target_attempt::text,p_caller_revision::text,p_target_revision::text)
+       s->>'callerBindingRevision',s->>'targetBindingRevision',s->>'callerEpoch',s->>'targetEpoch') is distinct from
+     (p_binding,p_caller_attempt::text,p_target_attempt::text,p_caller_revision::text,p_target_revision::text,
+      p_caller_epoch::text,p_target_epoch::text)
     then return false; end if;
   update amux.app_api_apig_jobs set context=s,state='queued',lease_until=null,lease_token=null,lease_owner=null
     where edge_id=p_edge and generation=p_revision and not withdrawal
@@ -141,10 +145,10 @@ exception when no_data_found or unique_violation or check_violation then return 
 end $$;
 
 revoke all on function amux.app_api_apig_context(amux.app_api_environment_edges),
-  amux.app_api_apig_deployed(uuid,bigint,jsonb,uuid,uuid,bigint,bigint),
+  amux.app_api_apig_deployed(uuid,bigint,jsonb,uuid,uuid,bigint,bigint,bigint,bigint),
   amux.app_api_apig_claim(uuid,text,integer),amux.app_api_apig_current(uuid,bigint,uuid),
   amux.app_api_apig_finish(uuid,bigint,uuid,text,text,text,text,text)
   from public,anon,authenticated,service_role;
-grant execute on function amux.app_api_apig_deployed(uuid,bigint,jsonb,uuid,uuid,bigint,bigint),
+grant execute on function amux.app_api_apig_deployed(uuid,bigint,jsonb,uuid,uuid,bigint,bigint,bigint,bigint),
   amux.app_api_apig_claim(uuid,text,integer),amux.app_api_apig_current(uuid,bigint,uuid),
   amux.app_api_apig_finish(uuid,bigint,uuid,text,text,text,text,text) to service_role;

@@ -97,13 +97,31 @@ insert into amux.app_environment_deployments(environment_id,status,generation,so
  select id,'succeeded',generation,'fixture',now(),now() from amux.app_environments where id in (:'ea',:'eb');
 update amux.app_environments e set current_deployment_id=d.id,latest_attempt_id=d.id
  from amux.app_environment_deployments d where d.environment_id=e.id and e.id in (:'ea',:'eb');
-select current_deployment_id ca,binding_revision cr from amux.app_environments where id=:'ea' \gset
-select current_deployment_id ta,binding_revision tr from amux.app_environments where id=:'eb' \gset
+select current_deployment_id ca,binding_revision cr,api_serving_epoch ce from amux.app_environments where id=:'ea' \gset
+select current_deployment_id ta,binding_revision tr,api_serving_epoch te from amux.app_environments where id=:'eb' \gset
 set local role service_role;
 select is(amux.app_api_apig_claim(:'env','worker',30),null::jsonb,'serving alone cannot prove delivery');
 select amux.app_api_scoped_binding(:'env',:'a',:'ea','caller') binding \gset
-select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr'::bigint+1),'stale delivery denied');
-select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr'),'exact delivery pinned');
+select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr'::bigint+1,:'ce',:'te'),'stale delivery denied');
+select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce',:'te'),'exact delivery pinned');
+reset role;
+update amux.app_environments set current_deployment_id=null where id=:'ea';
+update amux.app_environments set current_deployment_id=:'ca' where id=:'ea'
+ returning api_serving_epoch ce_restored \gset
+set local role service_role;
+select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce',:'te'),
+ 'caller pointer restored, reject old delivery');
+select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce_restored',:'te'),
+ 'caller pointer restored, accept freshly verified delivery');
+reset role;
+update amux.app_environments set current_deployment_id=null where id=:'eb';
+update amux.app_environments set current_deployment_id=:'ta' where id=:'eb'
+ returning api_serving_epoch te_restored \gset
+set local role service_role;
+select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce_restored',:'te'),
+ 'target pointer restored, reject old delivery');
+select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce_restored',:'te_restored'),
+ 'target pointer restored, accept freshly verified delivery');
 select amux.app_api_apig_claim(:'env','worker',30) claim \gset
 select is(:'claim'::jsonb->>'edgeId',:'req','service leases verified grant');
 select is(amux.app_api_apig_claim(:'env','second',30),null::jsonb,'no duplicate claims');
@@ -113,14 +131,14 @@ insert into amux.app_environment_deployments(environment_id,status,generation,so
  select id,'succeeded',generation,'replacement',now(),now() from amux.app_environments where id=:'eb'
  returning id replacement \gset
 update amux.app_environments set current_deployment_id=:'replacement',latest_attempt_id=:'replacement'
- where id=:'eb' returning binding_revision tr2 \gset
+ where id=:'eb' returning binding_revision tr2,api_serving_epoch te2 \gset
 set local role service_role;
-select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'replacement',:'cr',:'tr2'),'cannot steal live lease');
+select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'replacement',:'cr',:'tr2',:'ce_restored',:'te2'),'cannot steal live lease');
 reset role;
 update amux.app_api_apig_jobs set lease_until=clock_timestamp()-interval '1 second';
 set local role service_role;
 select is(amux.app_api_apig_claim(:'env','stale',30),null::jsonb,'expired claim cannot reuse old serving context');
-select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'replacement',:'cr',:'tr2'),'fresh delivery can replace expired work');
+select ok(amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'replacement',:'cr',:'tr2',:'ce_restored',:'te2'),'fresh delivery can replace expired work');
 select amux.app_api_apig_claim(:'env','retry',30) retry \gset
 select (:'retry'::jsonb->>'jobId') job,(:'retry'::jsonb->>'lease') lease \gset
 select ok(not amux.app_api_apig_current(:'job',1,(:'claim'::jsonb->>'lease')::uuid),'old worker fenced');
