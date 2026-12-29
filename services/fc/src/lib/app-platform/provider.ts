@@ -19,6 +19,7 @@
  * line, it does not redesign what crosses it. See
  * docs/specs/2026-11-24-app-platform-infra-decoupling-design.md §4 / §8 (P0).
  */
+import type { ZipArtifact } from "../app-environments/archive-evidence.js";
 import type { Source, Receipt } from "../app-environments/evidence.js";
 import type { Resource, Snapshot } from "../app-environments/classify.js";
 import type { OriginSecuritySummary, OriginTarget } from "../apps-origin-auth.js";
@@ -140,7 +141,11 @@ export interface ReleaseArchiveDriver {
   seal(input: {
     account: string; key: string; appId: string; attemptId: string;
     expectedDigest: string; beforeWrite: () => Promise<void>;
-  }): Promise<{ kind: "zip"; locator: string; digest: string }>;
+  }): Promise<ZipArtifact>;
+  resolve(input: {
+    account: string; appId: string; attemptId: string;
+    artifact: ZipArtifact; beforeWrite: () => Promise<void>;
+  }): Promise<ZipArtifact>;
 }
 
 export interface ObjectStoreDriver {

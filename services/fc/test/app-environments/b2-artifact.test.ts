@@ -7,8 +7,8 @@ import { registerAppGitRoutes } from "../../src/lib/forge/git-routes.js";
 import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { environmentImageTag } from "../../src/lib/provisioning/apps-registry.js";
-import { aliyunReleaseArchives } from "../../src/lib/app-platform/aliyun/index.js";
-import { getAppsS3Client, sealOssArchive } from "../../src/lib/app-platform/aliyun/oss.js";
+import { aliyunReleaseArchives, resolveAliyunAppPlatform } from "../../src/lib/app-platform/aliyun/index.js";
+import { getAppsS3Client } from "../../src/lib/app-platform/aliyun/oss.js";
 
 const appId = "10000000-0000-4000-8000-000000000001";
 const environmentId = "20000000-0000-4000-8000-000000000002";
@@ -94,23 +94,10 @@ test("git-head never falls back to default after multi-environment activation", 
   await assert.rejects(repo.getAppGitHead(appId), { code: "app_environment_required" });
 });
 
-const policy = JSON.stringify({
-  Version: "1",
-  Statement: [
-    {
-      Effect: "Deny",
-      Principal: ["*"],
-      Action: ["oss:PutObject", "oss:DeleteObject"],
-      Resource: ["acs:oss:*:*:releases/*"],
-      Condition: { StringNotEquals: { "acs:PrincipalARN": "fixture-publisher" } },
-    },
-  ],
-});
-
 async function fixture() {
   const { environmentArtifacts } = await import("../../src/lib/app-environments/artifact-proof.js");
   const oss = {
-    env: { APPS_RELEASE_OSS_BUCKET: "releases", APPS_RELEASE_OSS_POLICY_SHA256: digest(policy) },
+
     bucket: "artifacts",
     accessKeyId: "fixture",
     accessKeySecret: "fixture",
@@ -125,75 +112,78 @@ async function fixture() {
     writes: 0,
     reads: 0,
     versioning: "Enabled",
-    sealed: "",
+    objects: new Map<string, Map<string, string>>(),
     version: "stage-1",
     staged: "bytes",
     afterRead: () => {},
+    afterWrite: () => {},
     corrupt: false,
-    releaseStatus: undefined,
-    policy,
     acl: "private",
-    releaseOwner: "1234567890123456",
-    httpStatus: 200,
+    owner: "1234567890123456",
+    versionHeader: "x-oss-version-id",
+    crc64: "18223344556677889900",
+    conflict: false,
+    putVersion: "",
+    deleted: false,
   };
-  client.send = async (cmd: any) => {
-    const { Key, Prefix, VersionId, Body, IfNoneMatch, Bucket } = cmd.input;
-    assert.ok(Bucket === "releases" || Bucket === oss.bucket);
-    switch (cmd.constructor.name) {
-      case "GetBucketAclCommand":
-        return {
-          Owner: { ID: state.releaseOwner },
-          Grants:
-            state.acl === "private"
-              ? [{ Grantee: { ID: state.releaseOwner, Type: "CanonicalUser" }, Permission: "FULL_CONTROL" }]
-              : state.acl
-                ? [{ Grantee: { Type: "Group", URI: "AllUsers" }, Permission: "WRITE" }]
-                : undefined,
-        };
-      case "GetBucketPolicyCommand":
-        return { Policy: state.policy };
-      case "GetBucketLocationCommand":
-        return { LocationConstraint: "oss-cn-hangzhou" };
-      case "GetBucketVersioningCommand":
-        return {
-          Status: Bucket === oss.bucket ? state.versioning : state.releaseStatus,
-          $metadata: { httpStatusCode: state.httpStatus },
-        };
-      case "HeadObjectCommand":
-        assert.equal(Bucket, "releases");
-        if (!state.sealed) throw Object.assign(Error(), { $metadata: { httpStatusCode: 404 } });
-        return { ContentLength: 5 };
-      case "ListObjectVersionsCommand": {
-        assert.equal(Bucket, oss.bucket);
-        assert.equal(Prefix, artifactKey);
-        const ids = state.versions;
-        return {
-          IsTruncated: false,
-          Versions: ids.map((VersionId) => ({ Key: Prefix, VersionId, IsLatest: true, Size: 5 })),
-        };
-      }
-      case "GetObjectCommand": {
-        state.reads++;
-        assert.equal(VersionId, Key === artifactKey ? "stage-1" : undefined);
-        assert.equal(Bucket, Key === artifactKey ? oss.bucket : "releases");
-        const data = Key === artifactKey ? state.staged : state.corrupt ? "wrong" : state.sealed;
-        state.afterRead();
-        return {
-          VersionId: Key === artifactKey ? state.version : undefined,
-          ContentLength: data.length,
-          Body: Readable.from(Buffer.from(data)),
-        };
-      }
-      case "PutObjectCommand":
-        assert.equal(Bucket, "releases");
-        assert.match(Key, new RegExp("^app-releases/" + appId + "/" + attemptId + "/[a-f0-9]{64}/code.zip$"));
-        assert.equal(IfNoneMatch, "*");
-        state.writes++;
-        for await (const part of Body) state.sealed += part.toString();
-        return {};
-      default:
-        throw Error(cmd.constructor.name);
+  // Exercise the real SDK's XML decoding, version query and native OSS headers.
+  client.config.requestHandler.handle = async (req) => {
+    assert.equal(req.hostname, "artifacts.oss-cn-hangzhou.aliyuncs.com");
+    const key = req.path.slice(1);
+    const reply = (data: string, statusCode = 200, headers = {}) => ({
+      response: {
+        statusCode,
+        headers: { "content-length": String(Buffer.byteLength(data)), ...headers },
+        body: Readable.from(Buffer.from(data)),
+      },
+    });
+    if ("acl" in req.query)
+      return reply(
+        "<AccessControlPolicy><Owner><ID>" + state.owner + "</ID></Owner><AccessControlList><Grant>" +
+          state.acl + "</Grant></AccessControlList></AccessControlPolicy>",
+      );
+    if ("location" in req.query) return reply('<LocationConstraint xmlns="http://oss.aliyuncs.com/doc/2006-03-01/">oss-cn-hangzhou</LocationConstraint>');
+    if ("versioning" in req.query)
+      return reply("<VersioningConfiguration><Status>" + state.versioning + "</Status></VersioningConfiguration>");
+    if ("versions" in req.query) {
+      const prefix = String(req.query.prefix);
+      const ids = prefix === artifactKey ? state.versions : [...(state.objects.get(prefix)?.keys() ?? [])];
+      return reply("<ListVersionsResult><IsTruncated>false</IsTruncated>" +
+        ids.map(id => `<Version><Key>${prefix}</Key><VersionId>${id}</VersionId><IsLatest>true</IsLatest><Size>5</Size></Version>`).join("") +
+        "</ListVersionsResult>");
     }
+    const versions = state.objects.get(key);
+    if (req.method === "HEAD") {
+      const latest = [...(versions?.keys() ?? [])].at(-1);
+      if (!latest || state.deleted) return reply("", 404);
+      return reply("", 200, { [state.versionHeader]: latest, "content-length": "5" });
+    }
+    if (req.method === "PUT") {
+      assert.match(key, new RegExp("^app-releases/" + appId + "/" + attemptId + "/[a-f0-9]{64}/code.zip$"));
+      assert.equal(req.headers["if-none-match"], undefined);
+      assert.equal(req.headers["x-oss-forbid-overwrite"], undefined);
+      assert.equal(versions, undefined);
+      let bytes = "";
+      for await (const part of req.body) bytes += part.toString();
+      const id = "release+/=" + ++state.writes;
+      state.objects.set(key, new Map([[id, bytes]]));
+      state.afterWrite();
+      return reply("", 200, { [state.versionHeader]: state.putVersion || id });
+    }
+    assert.equal(req.method, "GET");
+    const id = req.query.versionId;
+    assert.equal(typeof id, "string", "every body read must be pinned");
+    state.reads++;
+    const stage = key === artifactKey;
+    if (stage) assert.equal(id, "stage-1");
+    const data = stage ? state.staged : versions?.get(String(id));
+    if (data === undefined) return reply("", 404);
+    state.afterRead();
+    return reply(!stage && state.corrupt ? "wrong" : data, 200, {
+      [state.versionHeader]: stage ? state.version : id,
+      ...(state.conflict ? { "x-amz-version-id": "different" } : {}),
+      ...(!stage && state.crc64 ? { "x-oss-hash-crc64ecma": state.crc64 } : {}),
+    });
   };
   const options = {
     releaseArchives: aliyunReleaseArchives(oss, () => client),
@@ -224,10 +214,34 @@ test("scoped PUT, immutable version read and independent sealed readback, retrie
   const artifact = await verifyArtifact(fence, receipt);
   assert.equal(artifact.kind, "zip");
   assert.equal(artifact.digest, digest("bytes"));
-  assert.ok(artifact.locator.startsWith("oss://releases/app-releases/"));
+  assert.ok(artifact.locator.startsWith("oss://artifacts/app-releases/"));
+  assert.equal(artifact.versionId, "release+/=1");
+  assert.equal(artifact.crc64, state.crc64);
+  assert.equal(artifact.size, 5);
   assert.deepEqual(await verifyArtifact(fence, receipt), artifact);
   assert.equal(state.writes, 1);
   assert.ok(state.reads >= 3);
+});
+
+test("staging, legacy upload and teardown cannot write the release prefix", async () => {
+  const { options, oss } = await fixture();
+  const key = `app-releases/${appId}/${attemptId}/${"a".repeat(64)}/code.zip`;
+  await assert.rejects(options.releaseArchives.prepare(options.resources.account, key));
+  const { platform } = resolveAliyunAppPlatform({
+    APPS_ACCESS_KEY_ID: oss.accessKeyId, APPS_ACCESS_KEY_SECRET: oss.accessKeySecret,
+    APPS_OSS_BUCKET: oss.bucket, APPS_REGION: oss.region,
+  });
+  platform.objectStore.client.send = async () => { throw Error("unexpected storage request"); };
+  await assert.rejects(platform.objectStore.presignPut(key, 60), /Protected release/);
+  await assert.rejects(platform.objectStore.deleteArchives([artifactKey, key]), /Protected release/);
+});
+
+test("retries refuse ambiguous seal history even when bytes match", async () => {
+  const { state, verifyArtifact } = await fixture();
+  await verifyArtifact(fence, receipt);
+  state.objects.values().next().value.set("second", "bytes");
+  await assert.rejects(verifyArtifact(fence, receipt), { code: "artifact_unverified" });
+  assert.equal(state.writes, 1);
 });
 
 test("reject cross-target, branch at same SHA, wrong revision, migration, declaration and empty digests", async () => {
@@ -316,121 +330,92 @@ test("registry resolves attempt tag and reads the digest manifest, rejects tag m
   await assert.rejects(verifyArtifact(fence, input));
 });
 
-test("require dedicated unversioned release bucket in the same account before signing, without probe writes", async () => {
+test("bucket must be private, owned and versioning Enabled before signing or sealing", async () => {
   for (const change of [
-    (s, o) => (o.env.APPS_RELEASE_OSS_BUCKET = ""),
-    (s, o) => (o.env.APPS_RELEASE_OSS_BUCKET = o.bucket),
-    (s) => (s.releaseOwner = "another"),
-    (s) => (s.releaseStatus = "Enabled"),
-    (s) => (s.releaseStatus = "Suspended"),
-    (s) => (s.httpStatus = 403),
-  ]) {
-    const { state, oss, prepareArtifact, verifyArtifact } = await fixture();
-    change(state, oss);
-    await assert.rejects(prepareArtifact(fence));
-    await assert.rejects(verifyArtifact(fence, receipt));
-    assert.equal(state.writes, 0);
-  }
-});
-
-test("OSS SDK carries pinned version query and native forbid-overwrite through signing", async () => {
-  const { options, oss, environmentArtifacts } = await fixture();
-  const client = getAppsS3Client(oss);
-  let grant = "private";
-  let uploaded = "",
-    forbidden = false,
-    versionedReads = 0;
-  client.config.requestHandler.handle = async (req) => {
-    const stage = req.hostname.startsWith("artifacts.");
-    const reply = (data: string, statusCode = 200, headers = {}) => ({
-      response: {
-        statusCode,
-        headers: { "content-length": String(Buffer.byteLength(data)), ...headers },
-        body: Readable.from(Buffer.from(data)),
-      },
-    });
-    if ("acl" in req.query)
-      return reply(
-        "<AccessControlPolicy><Owner><ID>1234567890123456</ID></Owner><AccessControlList><Grant>" +
-          grant +
-          "</Grant></AccessControlList></AccessControlPolicy>",
-      );
-    if ("policy" in req.query) return reply(policy);
-    if ("location" in req.query)
-      return reply(
-        '<LocationConstraint xmlns="http://oss.aliyuncs.com/doc/2006-03-01/">oss-cn-hangzhou</LocationConstraint>',
-      );
-    if ("versioning" in req.query)
-      return reply(
-        stage
-          ? "<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>"
-          : "<VersioningConfiguration/>",
-      );
-    if ("versions" in req.query)
-      return reply(
-        `<ListVersionsResult><IsTruncated>false</IsTruncated><Version><Key>${artifactKey}</Key><VersionId>stage-1</VersionId><IsLatest>true</IsLatest><Size>5</Size></Version></ListVersionsResult>`,
-      );
-    if (req.method === "HEAD") return reply("", 404);
-    if (req.method === "PUT" && !stage) {
-      forbidden =
-        req.headers["x-oss-forbid-overwrite"] === "true" &&
-        req.headers["if-none-match"] === "*" &&
-        req.headers.authorization.includes("x-oss-forbid-overwrite");
-      for await (const part of req.body) uploaded += part.toString();
-      return reply("");
-    }
-    if (stage && req.query.versionId === "stage-1") {
-      versionedReads++;
-      return reply("bytes", 200, { "x-oss-version-id": "stage-1" });
-    }
-    if (!stage && req.method === "GET") return reply(uploaded);
-    throw Error("unrecognized storage call");
-  };
-  const result = await sealOssArchive(
-    client,
-    oss,
-    options.resources.account,
-    artifactKey,
-    appId,
-    attemptId,
-    buildProof.artifactDigest,
-    async () => {},
-  );
-  assert.equal(result.digest, digest("bytes"));
-  assert.equal(versionedReads, 2);
-  assert.equal(forbidden, true);
-  assert.equal(uploaded, "bytes");
-  grant = "public-read-write";
-  const scoped = environmentArtifacts({ ...options, releaseArchives: aliyunReleaseArchives(oss, () => client) });
-  for (const action of [() => scoped.prepareArtifact(fence), () => scoped.verifyArtifact(fence, receipt)]) {
-    await assert.rejects(action, (e) => {
-      assert.ok(e instanceof Error && "code" in e);
-      assert.equal(e.code, "artifact_unverified");
-      assert.doesNotMatch(JSON.stringify(e), /public-read-write|1234567890123456|PrincipalARN|fixture-publisher/);
-      return true;
-    });
-  }
-  assert.equal(versionedReads, 2);
-});
-
-test("correct bucket owner alone cannot prove private access or exclusive writing", async () => {
-  for (const change of [
+    (s) => (s.owner = "another"),
+    (s) => (s.versioning = "Suspended"),
+    (s) => (s.versioning = ""),
     (s) => (s.acl = "public-read-write"),
     (s) => (s.acl = undefined),
-    (s) => (s.policy = undefined),
-    (s) => (s.policy = "{}"),
-    (s, o) => delete o.env.APPS_RELEASE_OSS_POLICY_SHA256,
-    (s, o) => {
-      s.policy = policy.replace("Deny", "Allow");
-      o.env.APPS_RELEASE_OSS_POLICY_SHA256 = digest(s.policy);
-    },
   ]) {
-    const { state, oss, prepareArtifact, verifyArtifact } = await fixture();
-    change(state, oss);
-    await assert.rejects(prepareArtifact(fence));
-    await assert.rejects(verifyArtifact(fence, receipt));
+    const { state, prepareArtifact, verifyArtifact } = await fixture();
+    change(state);
+    await assert.rejects(prepareArtifact(fence), { code: "artifact_unverified" });
+    await assert.rejects(verifyArtifact(fence, receipt), { code: "artifact_unverified" });
     assert.equal(state.writes, 0);
   }
+});
+
+test("reject ambiguous release versions, mismatched PUT, conflicting headers and invalid CRC", async () => {
+  for (const change of [
+    (s) => (s.afterWrite = () => s.objects.values().next().value.set("another", "bytes")),
+    (s) => (s.afterWrite = () => s.versions.push("another")),
+    (s) => (s.putVersion = "another"),
+    (s) => (s.conflict = true),
+    (s) => (s.crc64 = ""),
+    (s) => (s.crc64 = "18446744073709551616"),
+    (s) => (s.crc64 = "1.2"),
+  ]) {
+    const { state, verifyArtifact } = await fixture();
+    change(state);
+    await assert.rejects(verifyArtifact(fence, receipt), { code: "artifact_unverified" }, String(change));
+  }
+});
+
+async function sealedFixture(versionHeader = "x-oss-version-id") {
+  const { state, options, verifyArtifact } = await fixture();
+  state.versionHeader = versionHeader;
+  const artifact = await verifyArtifact(fence, receipt);
+  assert.equal(artifact.kind, "zip");
+  const original = state.objects.values().next().value;
+  const resolve = (patch = {}) => options.releaseArchives.resolve({
+    account: options.resources.account, appId, attemptId, artifact, beforeWrite: async () => {}, ...patch,
+  });
+  return { state, artifact, resolve, original };
+}
+
+test("resolve uses the pinned version, restores overwritten or deleted latest into a fresh sibling", async () => {
+  for (const deleted of [false, true]) {
+    const { state, artifact, resolve, original } = await sealedFixture(deleted ? "x-amz-version-id" : "x-oss-version-id");
+    assert.deepEqual(await resolve(), artifact);
+    assert.equal(state.writes, 1);
+    if (deleted) state.deleted = true;
+    else original.set("changed", "wrong");
+    let fences = 0;
+    for (const count of [2, 3]) {
+      const restored = await resolve({ beforeWrite: async () => { fences++; } });
+      assert.notEqual(restored.locator, artifact.locator);
+      assert.deepEqual(restored, { ...artifact, locator: restored.locator, versionId: "release+/=" + count });
+      assert.equal(state.objects.size, count);
+    }
+    assert.equal(fences, 2);
+    assert.equal(original.get(artifact.versionId), "bytes");
+    assert.equal(original.get("changed"), deleted ? undefined : "wrong");
+  }
+});
+
+test("resolve rejects missing or corrupt originals, metadata drift, crossed scopes and lost fence", async () => {
+  const { state, artifact, resolve, original } = await sealedFixture();
+  for (const patch of [
+    { appId: environmentId }, { attemptId: environmentId },
+    ...[{ size: 6 }, { crc64: "123" }, { digest: digest("wrong") }, { versionId: "null" },
+      { locator: artifact.locator.replace("artifacts", "foreign") }].map(p => ({ artifact: { ...artifact, ...p } })),
+  ]) await assert.rejects(resolve(patch));
+  original.set("changed", "wrong");
+  await assert.rejects(resolve({ beforeWrite: async () => { throw Error("stale"); } }), /stale/);
+  original.set(artifact.versionId, "wrong");
+  await assert.rejects(resolve());
+  original.delete(artifact.versionId);
+  await assert.rejects(resolve());
+  assert.equal(state.writes, 1);
+});
+
+test("restored sibling is verified again after writing", async () => {
+  const { state, resolve, original } = await sealedFixture();
+  original.set("changed", "wrong");
+  state.afterWrite = () => (state.crc64 = "100");
+  await assert.rejects(resolve());
+  assert.equal(state.writes, 2);
 });
 
 test("same app environments cannot exchange short-lived tag grants or obtain the deployment login", async () => {

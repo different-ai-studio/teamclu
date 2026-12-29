@@ -18,7 +18,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { assertReleaseBuckets, sealOssArchive, getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
+import { assertReleaseBucket, assertStagingKey, resolveOssArchive, sealOssArchive, getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunInventory, verifyRemoval, deleteChildren } from "./inventory.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
@@ -51,7 +51,6 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
       return makeFcOps(getFcClient(inRegion(profile, region)), {
         ...options,
         bucket: profile.bucket,
-        releaseBucket: profile.env?.APPS_RELEASE_OSS_BUCKET?.trim(),
         readArchiveChecksum: (key, signal, bucket = profile.bucket) =>
           readOssArchiveChecksum(archiveClient ??= getAppsS3Client(profile), bucket, key, signal),
         role: env.ROLE_ARN,
@@ -87,10 +86,14 @@ export function aliyunReleaseArchives(profile: AppsOssProfile, client: () => S3C
     region: profile.region,
     async prepare(account, key) {
       const storage = client();
-      await assertReleaseBuckets(storage, profile, account);
+      assertStagingKey(key);
+      await assertReleaseBucket(storage, profile, account);
       return getSignedUrl(storage as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
         expiresIn: 900,
       });
+    },
+    resolve(input) {
+      return resolveOssArchive(client(), profile, input);
     },
     seal({ account, key, appId, attemptId, expectedDigest, beforeWrite }) {
       return sealOssArchive(client(), profile, account, key, appId, attemptId, expectedDigest, beforeWrite);
@@ -103,11 +106,14 @@ function aliyunObjectStore(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Obj
   const client = () => (s3 ??= getAppsS3Client(profile));
   return {
     releaseArchives: aliyunReleaseArchives(profile, client),
-    presignPut: (key, expiresInSeconds) =>
-      getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
+    async presignPut(key, expiresInSeconds) {
+      if (key.startsWith("app-releases/")) throw Error("Protected release prefix");
+      return getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
         expiresIn: expiresInSeconds,
-      }),
+      });
+    },
     async deleteArchives(keys) {
+      if (keys.some(key => key.startsWith("app-releases/"))) throw Error("Protected release prefix");
       const result = await client().send(withContentMd5(new DeleteObjectsCommand({
         Bucket: profile.bucket,
         Delete: { Objects: keys.map(Key => ({ Key })), Quiet: true },
