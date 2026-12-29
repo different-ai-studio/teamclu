@@ -1,4 +1,5 @@
-import { fcOperations, type FcAdmission } from "./fc-state.js";
+import { usesPrivateFcOrigin } from "../apps-origin-auth.js";
+import { fcEnabled, fcOperations, type FcAdmission } from "./fc-state.js";
 import { isZipArtifact, type ZipArtifact } from "./archive-evidence.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { ApiError } from "../http-utils.js";
@@ -48,7 +49,11 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       deploy?: { token: string; attemptId: string; revision: string; gitCommitSha?: string; sourcePin?: SourcePin }, versioned = false) {
       const input = { kind, expectedRevision, idempotencyKey, ...deploy };
       if (deploy?.sourcePin !== undefined) validateSource(deploy.sourcePin, appId, environmentId);
-      const fence = deploy?.sourcePin ? await lifecycleRpc(db, versioned ? "begin_fc_release" : "begin_environment_release", {
+      if (kind === "undeploy" && versioned && (!fcEnabled({appId,environmentId},"uninstall") ||
+          process.env.APPS_FC_SINGLE_WRITER !== "true" || !usesPrivateFcOrigin())) environmentUnavailable();
+      const fence = kind === "undeploy" && versioned ? await lifecycleRpc(db, "begin_fc_uninstall", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_input: input,
+      }) : deploy?.sourcePin ? await lifecycleRpc(db, versioned ? "begin_fc_release" : "begin_environment_release", {
         p_user: user, p_app: appId, p_environment: environmentId, p_input: input,
       }) : await rpc("begin", input);
       validate(fence);

@@ -21,7 +21,7 @@ function fixture(overrides = {}, expected = config) {
     listTriggersWithOptions: async () => ({ body: { triggers: [] } }),
     listCustomDomainsWithOptions: async () => ({ body: { customDomains: [] } }),
     listFunctionVersionsWithOptions: async (_, req) => ({ body: req.nextToken === "v"
-      ? { versions: [{ versionId: "77" }, { versionId: "90" }] }
+      ? { versions: [{ versionId: "77" }, { versionId: "90" }, { versionId: "42" }] }
       : { versions: [{ versionId: "3" }], nextToken: "v" } }),
     listAliasesWithOptions: async (_, req) => ({ body: req.nextToken === "a"
       ? { aliases: [{ aliasName: "beta", versionId: "77" }] }
@@ -67,12 +67,14 @@ test("recover the operation on page two without another write", async () => {
 
 test("stable weights and all aliases/scaling pages protect referenced versions", async () => {
   const weighted = { ...stable, additionalVersionWeight: { "42": 0.05 } };
-  const { ops } = fixture({ listAliasesWithOptions: async (_, req) => ({ body: req.nextToken
+  let deletes = 0;
+  const { ops } = fixture({ deleteFunctionVersionWithOptions: async () => { deletes++; }, listAliasesWithOptions: async (_, req) => ({ body: req.nextToken
     ? { aliases: [weighted] } : { aliases: [{ aliasName: "test", versionId: "77" }], nextToken: "next" } }) });
   assert.deepEqual(await ops.readStable(target), { primary: "3", weighted: ["42"] });
   assert.deepEqual(await ops.references(target), new Set(["3", "42", "77", "90"]));
   await assert.rejects(ops.switchStable(target, intent));
   await assert.rejects(ops.remove({ target, versionId: "42" }));
+  assert.equal(deletes, 0);
 });
 
 test("incomplete lists and ambiguous writes fail closed without leaking SDK details", async () => {

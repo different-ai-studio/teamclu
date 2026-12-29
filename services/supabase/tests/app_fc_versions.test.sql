@@ -86,6 +86,15 @@ update amux.app_environment_fc_state set mode='stable' where environment_id=:'ea
 update amux.app_environment_operations set state='succeeded',finished_at=clock_timestamp() where environment_id=:'ea';
 select is(amux.read_fc_mode(:'a',:'ea'),'stable','stable persists after operation');
 select throws_ok(format('select pg_temp.old_writer(%L,''deploy'')',:'ea'),'PT409',null,'old image fails closed without pending lock');
+savepoint idle_uninstall;
+insert into amux.app_environment_deployments(environment_id,status,verified_at,finished_at)
+ values(:'ea','succeeded',now(),now()) returning id live_deployment \gset
+update amux.app_environments set current_deployment_id=:'live_deployment' where id=:'ea';
+insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,manager,external_id,generation)
+ values(:'ea','trigger','123','cn-hangzhou','trigger:http-fixture','legacy','http-fixture',0);
+select throws_ok(format('select pg_temp.old_writer(%L,''undeploy'')',:'ea'),'PT409','versioned_entry_required',
+ 'idle legacy uninstall cannot claim managed resources');
+rollback to idle_uninstall;
 select lives_ok(format('select pg_temp.old_writer(%L,''deploy'')',:'et'),'legacy sibling deploy');
 savepoint rollback_test;
 select pg_temp.fc(:'target','rollback',(:'f'::jsonb->>'generation')) rb \gset

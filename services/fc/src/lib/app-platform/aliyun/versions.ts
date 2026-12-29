@@ -13,7 +13,16 @@ type AliasProof = { operationId: string; digest: string };
 type DispatchProof = (step: "prepare" | "rejected", digest: string) => Promise<void>;
 const markerHash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+export type FcInventory = {
+  target: FcTarget; serving: string; aliasOwner: string; aliasDigest?: string | null;
+  triggerId: string; versions: Record<string, string>;
+};
+
 export interface FcVersions {
+  checkGc?(plan: FcInventory, id: string): Promise<boolean>;
+  absent?(ref: VersionRef): Promise<boolean>;
+  cleanupManaged?(plan: FcInventory, stage: "before" | "aliases" | "versions" | "function",
+    signal: AbortSignal, beforeDelete: () => void): Promise<void>;
   /** Server-only readback for evidence. Never serialize the variable map. */
   verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string, markerDigest?: string | null): Promise<void>;
   readVersionConfig?(ref: VersionRef): Promise<VersionConfig>;
@@ -23,7 +32,7 @@ export interface FcVersions {
   readStable(target: FcTarget, proof?: AliasProof): Promise<{ primary: string; weighted: string[] } | null>;
   switchStable(target: FcTarget, intent: SwitchIntent, proof?: DispatchProof): Promise<void>;
   references(target: FcTarget): Promise<Set<string>>;
-  remove(ref: VersionRef): Promise<void>;
+  remove(ref: VersionRef, authorize?: () => Promise<void>): Promise<void>;
 }
 
 /** Server-side expected ZIP write, never returned to the caller. */
@@ -172,7 +181,98 @@ export function makeFcVersions(
     return refs;
   }
 
+  // Managed FC functions have one private trigger, one alias, no direct
+  // domain routes, and no externally provisioned scale or numeric versions.
+  async function inspect(plan: FcInventory, stage: "gc" | "aliases" | "versions" | "function" | "before") {
+    const t = plan.target;
+    await identity(t);
+    const rows = await versions(t);
+    const ids = new Set(rows.map(row => numeric(row.versionId)));
+    for (const row of rows) check(row.description === description(plan.versions[numeric(row.versionId)]));
+    const live = stage === "gc" || stage === "before";
+    const names = await aliases(t, description(plan.aliasOwner), plan.aliasDigest);
+    const alias = names.get("stable");
+    check(names.size === (alias ? 1 : 0));
+    if (alias) check((live || stage === "aliases") && alias.primary === plan.serving && !alias.weighted.length && ids.has(plan.serving));
+    if (live) check(alias);
+    if (stage === "before" || stage === "aliases") check(ids.size === Object.keys(plan.versions).length);
+    if (stage === "function") check(ids.size === 0);
+    const triggers = await pages(token => client.listTriggersWithOptions(t.functionName,
+      new fc.ListTriggersRequest({ limit: 1, nextToken: token }), {}, READ), b => b.triggers);
+    check(triggers.length === (live ? 1 : 0));
+    for (const row of triggers) check(row.triggerType === "http" && row.triggerName === "http" &&
+      row.qualifier === "stable" && !!plan.triggerId && row.triggerId === plan.triggerId);
+    const domains = await pages(token => client.listCustomDomainsWithOptions(
+      new fc.ListCustomDomainsRequest({ limit: 1, nextToken: token }), {}, READ), b => b.customDomains);
+    for (const domain of domains) {
+      const routes = domain.routeConfig?.routes;
+      check(Array.isArray(routes) && routes.every(r => r.functionName && r.functionName !== t.functionName));
+    }
+    const scale = await pages(token => client.listScalingConfigsWithOptions(
+      new fc.ListScalingConfigsRequest({ functionName: t.functionName, nextToken: token }), {}, READ), b => b.scalingConfigs);
+    const prefix = `acs:fc:${t.region}:${t.accountId}:functions/${t.functionName}/`;
+    const qualifiers = new Set<string>();
+    for (const c of scale) {
+      check(c.functionArn?.startsWith(prefix));
+      const q = c.functionArn.slice(prefix.length);
+      check((q === "stable" || q === "LATEST") && !qualifiers.has(q) &&
+        (c.minInstances === 0 || c.minInstances === 1) && !c.currentError && !c.enableMixMode &&
+        c.enableOnDemandScaling !== false && !c.residentPoolId && !c.requestDispatchPolicy &&
+        !c.scheduledPolicies?.length && !c.horizontalScalingPolicies?.length);
+      qualifiers.add(q);
+    }
+    if (!live && stage !== "aliases") check(!qualifiers.size);
+    await identity(t);
+    return { ids, alias, qualifiers };
+  }
+
+  async function absent({ target, versionId }: VersionRef) {
+    await identity(target);
+    if ((await versions(target)).some(row => row.versionId === numeric(versionId))) return false;
+    try { await identity(target, numeric(versionId)); return false; }
+    catch (error: any) {
+      check(error?.statusCode === 404 && ["VersionNotFound","FunctionVersionNotFound"].includes(error.code));
+    }
+    await identity(target);
+    return true;
+  }
+
   return {
+    checkGc: (plan, id) => read(async () => {
+      check(id !== plan.serving && plan.versions[numeric(id)]);
+      return (await inspect(plan, "gc")).ids.has(id);
+    }),
+    absent: ref => read(() => absent(ref)),
+    cleanupManaged: (plan, stage, signal, beforeDelete) => read(async () => {
+      const name = plan.target.functionName;
+      let inventory = await inspect(plan, stage);
+      if (stage === "aliases") {
+        for (const qualifier of inventory.qualifiers) {
+          signal.throwIfAborted();
+          beforeDelete();
+          await client.deleteScalingConfigWithOptions(name, new fc.DeleteScalingConfigRequest({ qualifier }), {}, WRITE);
+          inventory = await inspect(plan, stage);
+          check(!inventory.qualifiers.has(qualifier));
+        }
+        check(!inventory.qualifiers.size);
+        if (inventory.alias) {
+          signal.throwIfAborted();
+          beforeDelete();
+          await client.deleteAliasWithOptions(name, "stable", {}, WRITE);
+          check(!(await inspect(plan, stage)).alias);
+        }
+      }
+      if (stage === "versions") {
+        for (const id of inventory.ids) {
+          await inspect(plan, stage);
+          signal.throwIfAborted();
+          beforeDelete();
+          await client.deleteFunctionVersionWithOptions(name, id, {}, WRITE);
+          check(!(await versions(plan.target)).some(row => row.versionId === id));
+        }
+        await inspect(plan, "function");
+      }
+    }),
     verifySwitchOwner: ({ target, versionId }, operationId, versionOperationId, markerDigest) => read(async () => {
       await identity(target);
       const publisher = description(versionOperationId);
@@ -250,12 +350,13 @@ export function makeFcVersions(
       }
     },
     references: target => read(() => references(target)),
-    async remove({ target, versionId }) {
+    async remove({ target, versionId }, authorize) {
       await read(async () => {
         await identity(target);
         check((await versions(target)).some(row => row.versionId === numeric(versionId)));
         check(!(await references(target)).has(versionId));
       });
+      await authorize?.();
       await write(async () => {
         await client.deleteFunctionVersionWithOptions(target.functionName, versionId, {}, WRITE);
       });

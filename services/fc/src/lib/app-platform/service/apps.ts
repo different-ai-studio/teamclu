@@ -4053,13 +4053,15 @@ export function makeAppsRepo(host: any) {
         if (!["uninstalling", "uninstall_failed", "uninstalled"].includes(app.fc_status) || current.operation?.attemptId) {
           // A stale pre-FC attempt can be reclaimed during admission. Check
           // any still-serving deployment even if its projection says building.
+          let managed = false;
           if (app.fc_status !== "not_deployed") {
             const resources = await hydrateResources(app, target);
+            managed = !!resources?.bindings.some(b => b.purpose === "trigger" && b.evidence?.version === "stable");
             if (resources?.databasePin && resources.currentDeploymentId) await checkEnvironmentSuspension({
               appId: resources.appId, orgId: resources.orgId, resources, slug: app.slug,
             }, envFor(app));
           }
-          const fence = await ops.beginEnvironmentOperation("undeploy", current.revision, randomUUID());
+          const fence = await ops.beginEnvironmentOperation("undeploy", current.revision, randomUUID(), undefined, managed);
           await ops.read(app);
           if (app.undeploy_operation?.id !== fence.operationId) environmentUnavailable();
         }

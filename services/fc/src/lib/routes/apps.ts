@@ -1,3 +1,4 @@
+import { fcRetention } from "../app-environments/fc-retention.js";
 import type { AppRuntimeRepository } from "../repository-contract.js";
 import { parseEnvironmentOverride } from "../app-permission.js";
 import { validEnvironmentBranch } from "../app-environments/create.js";
@@ -994,6 +995,9 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       ? await forgeHeartbeat.after(client, started, tickDeps.now?.() ?? new Date())
       : {};
     await copy;
+    await fcRetention(client).runFcGcTick(started + 54_500).catch(() => {
+      console.warn("FC version retention scan incomplete.");
+    });
     return { body: { ...out, cleanup, ...forgeBefore, ...forgeAfter } };
   });
 
