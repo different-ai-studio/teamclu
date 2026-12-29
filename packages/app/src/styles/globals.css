@@ -345,18 +345,13 @@ html[data-content-column-resizing] * {
     }
 }
 
-/* Tauri window drag region support */
-[data-tauri-drag-region] {
-    -webkit-app-region: drag;
-}
-
-/* Prevent buttons and interactive elements from blocking drag */
-[data-tauri-drag-region] button,
-[data-tauri-drag-region] a,
-[data-tauri-drag-region] input,
-[data-tauri-drag-region] [role="button"] {
-    -webkit-app-region: no-drag;
-}
+/* Window dragging on `[data-tauri-drag-region]` is handled by Tauri's built-in
+   JS listener (`drag.js`), which respects DOM stacking, modals, and `"deep"` vs
+   self-only semantics across macOS, Windows, and Linux. Do NOT attach
+   `-webkit-app-region: drag` here: wry enables WebView2 non-client region
+   support on Windows, causing Chromium to punch background drag regions (such
+   as empty states) right through `z-50` modals and hijack scrollbar/content
+   drags as native window moves (`HTCAPTION`). */
 
 /* Composer input chips — remove button expands in on hover */
 .composer-chip,
