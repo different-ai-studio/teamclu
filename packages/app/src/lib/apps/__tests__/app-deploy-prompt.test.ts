@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   ensureAppSession: vi.fn(),
   createAppSessionShell: vi.fn(),
   send: vi.fn(),
+  mentions: vi.fn(),
   refreshApp: vi.fn(),
   toastError: vi.fn(),
 }))
@@ -46,8 +47,8 @@ const apps = createStore(() => ({
   recordAppSession: mocks.recordAppSession,
   refreshApp: mocks.refreshApp,
 }))
-const outbox = createStore(() => ({ byId: {} as Record<string, Partial<OutboxEntry>> }))
-const messages = createStore(() => ({ messages: {} as Record<string, Partial<Message>[]> }))
+const outbox = createStore(() => ({ enqueue: vi.fn(), byId: {} as Record<string, Partial<OutboxEntry>> }))
+const messages = createStore(() => ({ appendMessage: vi.fn(), messages: {} as Record<string, Partial<Message>[]> }))
 
 vi.mock('@/stores/apps-store', () => ({ useAppsStore: apps }))
 vi.mock('@/stores/outbox-store', () => ({ useOutboxStore: outbox }))
@@ -61,6 +62,15 @@ vi.mock('@/lib/apps/app-session', () => ({
   ensureAppSession: (...a: unknown[]) => mocks.ensureAppSession(...a),
   createAppSessionShell: (...a: unknown[]) => mocks.createAppSessionShell(...a),
 }))
+vi.mock('@/stores/auth-store', () => ({ useAuthStore: { getState: () => ({ session: { user: { id: 'user' } } }) } }))
+vi.mock('@/stores/current-team', () => ({ useCurrentTeamStore: { getState: () => ({ team: { id: 't' } }) } }))
+vi.mock('@/stores/session-list-store', () => ({ useSessionListStore: { getState: () => ({ rows: [] }) } }))
+vi.mock('@/stores/engaged-agent-store', () => ({ useEngagedAgentStore: { getState: () => ({ get: () => null }) } }))
+vi.mock('@/stores/session-store', () => ({ useSessionStore: { getState: () => ({}) } }))
+vi.mock('@/lib/actor/current-actor', () => ({ resolveCurrentMemberActorId: async () => 'actor' }))
+vi.mock('@/lib/actor/resolve-session-mention-ids', () => ({ resolveSessionMentionActorIds: mocks.mentions }))
+vi.mock('@/lib/messages/send-path-resolve', () => ({ resolveAgentRuntimeIdsForSend: () => [] }))
+vi.mock('@/lib/session/session-list-preview', () => ({ bumpSessionListLastMessage: vi.fn() }))
 vi.mock('@/lib/session/session-send-agent', () => ({
   sendAgentPromptInActiveSession: (...a: unknown[]) => mocks.send(...a),
 }))
@@ -119,7 +129,7 @@ describe('requestAgentDeploy', () => {
     await userEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
 
     await waitFor(() => expect(mocks.send).toHaveBeenCalledWith(
-      expect.stringContaining('若工作区干净且分支仅落后，建议运行 git pull --ff-only'),
+      expect.stringContaining('若工作区干净且分支仅落后，建议运行 git pull --ff-only'), expect.any(Function),
     ))
   })
 
@@ -373,6 +383,30 @@ describe('requestAgentDeploy', () => {
     })
   })
 
+  it.each(['pilot', 'multi', 'removed', 'other team', 'other session', 'legacy'])(
+    'checks the latest legacy destination after delayed mention resolution (%s)', async change => {
+      const sender = await vi.importActual<typeof import('@/lib/session/session-send-agent')>('@/lib/session/session-send-agent')
+      mocks.send.mockImplementationOnce(sender.sendAgentPromptInActiveSession)
+      mocks.activeSessionId = 's-open'
+      apps.setState({ appIdBySessionId: { 's-open': app.id } })
+      let resume!: () => void
+      mocks.mentions.mockReturnValueOnce(new Promise<string[]>(resolve => { resume = () => resolve([]) }))
+      const pending = requestAgentDeploy(app)
+      await waitFor(() => expect(mocks.mentions).toHaveBeenCalledOnce())
+      if (change === 'pilot' || change === 'multi') apps.setState({ items: [{ ...app, environmentMode: change }] })
+      if (change === 'removed') apps.setState({ items: [] })
+      if (change === 'other team') apps.setState({ items: [{ ...app, teamId: 'other' }] })
+      if (change === 'other session') mocks.activeSessionId = 's-other'
+      resume()
+      const result = await pending
+      apps.setState({ items: [app] })
+      const count = change === 'legacy' ? 1 : 0
+      expect(messages.getState().appendMessage).toHaveBeenCalledTimes(count)
+      expect(outbox.getState().enqueue).toHaveBeenCalledTimes(count)
+      expect(result).toBe(count ? 's-open' : null)
+    },
+  )
+
   it('does not send an unscoped legacy prompt after pilot activation', async () => {
     mocks.activeSessionId = 's-open'
     mocks.ensureAppSession.mockImplementationOnce(async () => {
@@ -389,7 +423,7 @@ describe('requestAgentDeploy', () => {
     await expect(requestAgentDeploy(app)).resolves.toBe('s-open')
     expect(mocks.ensureAppSession).toHaveBeenCalledWith(app, 's-open')
     expect(mocks.switchToSession).not.toHaveBeenCalled()
-    expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'))
+    expect(mocks.send).toHaveBeenCalledWith(expect.stringContaining('amuxd app deploy'), expect.any(Function))
   })
 
   it("switches to the app's latest session when another one is open", async () => {

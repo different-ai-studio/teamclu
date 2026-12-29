@@ -39,12 +39,13 @@ async function resolveDeploySession(app: AppRow): Promise<string | null> {
 let selectDeploySession: Promise<void> = Promise.resolve()
 
 async function enqueueDeployPrompt(app: AppRow, sessionId: string) {
-  const [{ useAppsStore }, { useUIStore }, { useSessionSelectionStore }, { sendAgentPromptInActiveSession }] =
+  const [{ useAppsStore }, { useUIStore }, { useSessionSelectionStore }, { sendAgentPromptInActiveSession }, { useCurrentTeamStore }] =
     await Promise.all([
       import('@/stores/apps-store'),
       import('@/stores/ui'),
       import('@/stores/session-selection-store'),
       import('@/lib/session/session-send-agent'),
+      import('@/stores/current-team'),
     ])
 
   const selection = selectDeploySession.then(async () => {
@@ -58,7 +59,16 @@ async function enqueueDeployPrompt(app: AppRow, sessionId: string) {
     if (isDeployInFlight(baseline)) return { baseline, delivery: undefined }
     if (useSessionSelectionStore.getState().activeSessionId !== sessionId) return { baseline, delivery: null }
 
-    return { baseline, delivery: sendAgentPromptInActiveSession(deployPromptForApp(app)) }
+    // Actor and mention resolution can outlive a pilot activation or removal.
+    // Re-read the list without falling back to the row from the original click.
+    const stillCurrent = () => {
+      const latest = useAppsStore.getState().items.find(row => row.id === app.id)
+      return useSessionSelectionStore.getState().activeSessionId === sessionId &&
+        useCurrentTeamStore.getState().team?.id === app.teamId &&
+        latest?.teamId === app.teamId && latest.environmentMode === 'legacy' &&
+        !isAppSummary(latest) && !isDeployInFlight(latest)
+    }
+    return { baseline, delivery: sendAgentPromptInActiveSession(deployPromptForApp(app), stillCurrent) }
   })
   selectDeploySession = selection.then(() => undefined, () => undefined)
   return selection
