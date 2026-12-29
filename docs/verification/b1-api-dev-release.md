@@ -1,8 +1,14 @@
 # B1.API Task 5 杭州 dev 发布准备
 
-**暂缓发布。** 本文记录本地候选和复核步骤。没有授权发布、数据库开窗、启用流量、平台 invoke 或部署香蕉。
+**本次为杭州 dev 兼容发布。** 保持 B1 新增和平台 invoke 关闭，不部署香蕉或生产。以下发布前证据不代表本次上线已完成。
 
-## 基线与依赖
+## 发布前复核
+
+- 已同步 [B2 #2799](https://github.com/different-ai-studio/teamclu/pull/2799) 的 `4bb48e671`，保留已发布审计函数修复。[GitOps #727](https://github.com/different-ai-studio/teamclu-k8s/pull/727) 与 DBA 的独立账本回读一致，326 条，摘要 `3df2d0fb125c8d500dd394d7568120ab`。目标只追加下列五份，预计 331 条，摘要 `ffe6c8e1a00a3612d02e9443b427f75d`。
+- 双 owner 切换后，Dev Ops 非账本预检 84/84 通过。七项执行权均已生效，无转授。账本来自 DBA 独立连接。原管理员的单向 SET-only 保留。切换入口前仍须核对当时的函数摘要、实际角色和账本。
+- 隔离 PG17.6 以 Dev 结构及权限快照重建，按合并后的 B2 文件和角色变更重放，五份迁移使用本机 socket 和模拟登录的发布 runner。预检、执行、重复跳过、原 owner 安装、关窗、恢复、重装和再次复核均通过。自动创建的合成环境仅在未绑定时设置样例分支 main。五组断言 31 + 21 + 17 + 97 + 48，全部通过。
+
+## 早期基线与依赖（已由上述复核更新）
 
 - 2026-12-29 本地候选以 dev `b53a3386c8cd2d3947aa437148cbe87facc6270e` 为基线，移植 `2da2125a5..c97359fe6` 中的 B1.API 增量。保留 dev 的两份 SSO 迁移及其余变更。合并前重新读取 dev，按路径和文件哈希重新核对。
 - [B2 #2785](https://github.com/different-ai-studio/teamclu/pull/2785) 已合并为 24cdb8af2。[预检 #721](https://github.com/different-ai-studio/teamclu-k8s/pull/721) 基线为 318 条，摘要 e46b7fcdf3524aef0c377f88c791def5。[首次 apply 失败](https://github.com/different-ai-studio/teamclu/actions/runs/52475097259/job/162341368188)。多环境侧报告首份 20261231010000 因 environment_access_revision() 缺少 EXECUTE 回滚，第五份还涉及原 owner 的 app_environment_audit(uuid)。由多环境和 DBA 先完成 B2 修复、迁移与验收。326 只是当时目标数，不能填作下一批实测基线。
@@ -36,7 +42,7 @@ aee32dcedebf5a08ad5a963eba85cf099044d1d8ddaa6cc8429729cd991e8bb0  20261231060400
 - [Cloud API 兼容测试](../../services/fc/test/app-api/b1-compat.test.ts) 在前一套 compat 容器上单独执行通过。实际 B2 操作客户端与 PG RPC 在切换前开始、切换后重放并复核，新操作也成功。新授权默认关闭时无数据库事务，模拟误开且旧定义仍在时返回 503。切换后摘要检查通过，测试在身份查询前主动截停。未运行整版旧镜像、真实 PostgREST 或线上发布任务。
 - services/fc 执行 pnpm typecheck、B1 专项和 pnpm test。专项 104 通过、2 跳过，全量 3964 通过、60 跳过，均无失败。另验签名探测与准入 18 项通过。真实 Kong 历史结果见 [Task 4](b1-api-runtime-local.md)，本轮没有重跑真实 Kong。
 
-## teamclu-db 联合复核
+## teamclu-db 联合复核（318 条历史基线）
 
 DBA 只读回读仍为 318 条，B2 修复仅在断网副本完成 8/8、重跑全部跳过、原版 221 项和按 Dev 开关调整后的 220 项断言及两个并发脚本。线上未重试。当前 318 份文件名加原 B2 八份可推算 326，另加本批五份可推算 331。该推算不替代发布前清单。B2 若调整未入账文件，必须重核最终 SQL 和摘要。
 
