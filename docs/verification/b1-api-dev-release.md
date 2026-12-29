@@ -1,6 +1,36 @@
-# B1.API Task 5 杭州 dev 发布准备
+# B1.API Task 5 杭州 dev 兼容发布记录
 
-**本次为杭州 dev 兼容发布。** 保持 B1 新增和平台 invoke 关闭，不部署香蕉或生产。以下发布前证据不代表本次上线已完成。
+**范围仅限杭州 dev。** 保持 B1 新增和平台 invoke 关闭，不部署香蕉或生产。自动迁移与原 owner 入口替换分开验收。
+
+## 2026-12-29 发布批次（北京时间）
+
+- [#2803](https://github.com/different-ai-studio/teamclu/pull/2803) 于 17:26:48 合入 dev，提交 `078cf7f4975fc5ed895dbc774342d97b131117c9`。与候选 `b5cba50a1` 的 Git 树同为 `5814666242a94a4d1c3c02b278c05a8625a1f77f`。[CI](https://github.com/different-ai-studio/teamclu/actions/runs/52488608387) 11 项通过，iOS 跳过。另在本地空库回放后运行 204 组 SQL 测试，失败与隔离均为零。空库包含 7 份 dev 排除项，不能用本地总数代替 dev 账本。
+- [发布任务](https://github.com/different-ai-studio/teamclu/actions/runs/52491033516/job/162390378438) 同提交产物为 db-migrate `sha256:6d1e345a5386d096071fd976578f34da8fb181f730530065d0b95198210a2579` 和 Cloud API `sha256:303538b5c72a2f554433b2a8d4bcbeb0512f08019d9954ffec94abd79bf02968`。[预检 #729](https://github.com/different-ai-studio/teamclu-k8s/pull/729) 的五份文件逐一匹配，计划 SHA-256 为 `3c20c255bab091c74638a462ba4cf4d7c59ed59b37a4287394f9f89e05460b42`。
+- [#728](https://github.com/different-ai-studio/teamclu-k8s/pull/728) 已启用 B2 单应用试点。17:26:49 Dev Ops 基线包含 E3 的三次尝试、两次封存和一次成功在服。19 App、19 仓库、19 活跃环境（13 在服）、2 回收环境、165 绑定、23 部署、51 Secret、17 授权、3 Caller、4 条禁用路由。无在途或在服指针异常。环境、绑定、部署映射摘要依次为 `d39c5fdbb53e5c88505bffc49a02c721`、`2d87e2bb6b72949518a15c24622ea1ca`、`2aa2620868d1ae337c31a0a10bd518f4`。
+
+### 自动发布与独立回读
+
+- 17:34:38 预检通过，17:38:07 [执行 #730](https://github.com/different-ai-studio/teamclu-k8s/pull/730) 通过。两次计划相同。账本只增下列五份，331 条，摘要 `ffe6c8e1a00a3612d02e9443b427f75d`。teamclu-db 经 Dev DMS 独立回读一致。管理员无 amux CREATE，迁移 owner 无 app_api_writer CREATE。DMS 对原管理员有 SET 路径，本轮未使用。
+- 17:38:31–40 Dev Ops 只读复核 84 项非账本条件通过。四张新表均为空，归迁移 owner，启用 RLS，无 FORCE，双 reader 策略匹配。管理员、service_role、anon、authenticated 无直接表列权限。三个触发器已启用。19 个新函数和两个旧入口符合切换前权限。七组存量映射与基线一致，零在途，无在服错配。
+- 17:43:06 [镜像 #731](https://github.com/different-ai-studio/teamclu-k8s/pull/731) 的 `3763f2c07` 通过 Argo Synced/Healthy 检查。Cloud API 1 Ready，实际 imageID 与 `cloud-api-app-heartbeat-29975623` 均匹配本批 Cloud API 摘要。发布烟测通过。另测 GET /healthz 200、匿名 GET /v1/teams 401。B2 侧确认单应用试点保留，9 个对照仍为 legacy，default 在服 v1。
+- amuxd 沿用 [#724](https://github.com/different-ai-studio/teamclu-k8s/pull/724)，上次运行回执为 `b81a0ca61c49…`。writer 由 [#619](https://github.com/different-ai-studio/teamclu-k8s/pull/619) 追溯到 `e18703d57`，沿用 `7c72e3c31544…`。本批未重新读取二者的 Pod。B1 新增与平台 invoke 关闭依据为清单及源码，未读 Pod 环境变量，未调用 invoke。
+
+### 入口切换与关窗
+
+B2 侧确认 ZIP 封存、覆盖后恢复和登录访问通过，两个试点环境已回收。[#732](https://github.com/different-ai-studio/teamclu-k8s/pull/732) 已撤回名单，保留 #731 镜像。17:51:46–17:52:15 Dev Ops 复查 84/84 通过，17 个活跃环境、12 个在服、4 个回收、166 个绑定、24 次部署、3 次封存和 1 次恢复，零在途或入口锁。切换前环境、绑定、部署映射为 `b9fd367bc0636617bccee5f72d88890a`、`014576ef54e297f44fd04d629ff0dae4`、`ecea3c0ab40ca68ea7079ec6de5245c3`。
+
+Dev DMS PID 2274922 在一个事务内临时授权 amux CREATE、以原 owner 替换两入口、撤权并复核，用时 22 ms。执行包装脚本 SHA-256 为 `3637d2910909aeb893827b3ac11d838cc0f71ea94dac0a860e671c9f49b8e493`。两入口仍归 teamclu_platform_admin，ACL 摘要均保持 `a204c85197329c1598c146b5815eea0f`。
+
+| 入口 | 切换前定义 MD5 | 切换后定义 MD5 |
+| --- | --- | --- |
+| environment_operation | `e88ed524b7bf721ea459e4f45e333985` | `7880aecd7635176b8381a60c68bcab7c` |
+| assert_environment_fence | `9ff80fe3ef3b218ad37970f03cd8aeab` | `a32635ab00efbddaaa4e963d57137681` |
+
+17:59:48 独立 PID 2275778 回读 331 条、摘要未变、管理员无 amux CREATE。独立复跑 [postcheck](../../services/supabase/manual/hangzhou-dev/app-api-b1-postcheck.sql) 全部断言通过。18:00:13 Dev Ops 按切换后摘要复核 84/84 通过。21 项函数权限、4 表 RLS、3 个触发器符合预期。七组映射及统计对比 17:51 基线不变，无在途、入口锁或在服异常。切换后健康与匿名访问复测为 200 和 401。
+
+### 验证边界
+
+18:00:37 目录权限复核显示 service_role 有 amux USAGE 和 21 项中的 10 项 EXECUTE，无 writer schema 访问。受限 writer 无 amux 访问，拥有 writer schema USAGE 和 3 项 EXECUTE，三个 RPC 均为 VOLATILE。[自动冒烟范围](https://github.com/different-ai-studio/teamclu-k8s/blob/3763f2c071360e3ee72e1a3a007ac8888a353be5/ci/run_hangzhou_dev_release.py#L230-L235) 仅包括健康和匿名访问。本次未使用真实服务和 writer 身份发起业务 RPC，未做切换后授权、撤权或兄弟环境连续性验证。这些验证需在隔离范围内另行执行，兼容发布不放行流量。
 
 ## 发布前复核
 
