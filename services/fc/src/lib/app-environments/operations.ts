@@ -1,3 +1,4 @@
+import { fcOperations, type FcAdmission } from "./fc-state.js";
 import { isZipArtifact, type ZipArtifact } from "./archive-evidence.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { ApiError } from "../http-utils.js";
@@ -13,7 +14,7 @@ export type OperationFence = {
 type Client = { rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }> };
 type Transition = "assert" | "cancel" | "upload" | "uploaded" | "rejectUpload" | "building" | "buildFailed" | "claim" | "finish";
 
-export function environmentOperations(db: Client, user: string, target: Target) {
+export function environmentOperations(db: Client, user: string, target: Target, admission?: FcAdmission) {
   const { appId, environmentId } = target;
   if (!user || target.mode !== "active" || !environmentId) environmentUnavailable();
 
@@ -33,6 +34,7 @@ export function environmentOperations(db: Client, user: string, target: Target) 
   }
 
   return {
+    ...fcOperations(db, user, appId, environmentId, admission),
     rpc,
     async read(row: any, runtime = false) {
       const current = await rpc(runtime ? "runtime" : "read");
