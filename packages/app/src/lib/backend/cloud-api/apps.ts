@@ -10,6 +10,7 @@ import type {
   AppFilesQuery,
   AppStorageUsage,
   AppRow,
+  AppListItem,
   AppDataRowsPage,
   AppDataRowsQuery,
   AppDataTable,
@@ -71,13 +72,24 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       // 受邀 and every "is this app here" check treat this as the whole team.
       // 100 is the server's page cap, not a bound on a team. A server from
       // before paging sends no `nextCursor`, which ends the loop after one.
-      const out: AppRow[] = [];
+      const out: AppListItem[] = [];
       let cursor: string | null = null;
       for (let page = 0; page < MAX_APP_PAGES; page += 1) {
         const params = new URLSearchParams({ teamId, limit: String(APP_PAGE_SIZE) });
         if (cursor) params.set("cursor", cursor);
-        const res: Page<AppRow> = await client.get<Page<AppRow>>(`/v1/apps?${params}`);
-        out.push(...res.items.map(row => ({ ...row, environmentMode: environmentMode(row.environmentMode) })));
+        const res: Page<AppListItem> = await client.get<Page<AppListItem>>(`/v1/apps?${params}`);
+        for (const row of res.items) {
+          if (row.environmentMode === "legacy" || row.environmentMode === "pilot") {
+            out.push(row);
+          } else {
+            const { id, teamId, name, slug, type, createdAt, updatedAt, multiEnvironmentEnabledAt,
+              workspaceId, visibility, createdByActorId,
+              relationship, invitedByActorId, environmentCapabilities } = row;
+            out.push({ id, teamId, name, slug, type, createdAt, updatedAt, multiEnvironmentEnabledAt,
+              workspaceId, visibility, createdByActorId,
+              relationship, invitedByActorId, environmentCapabilities, environmentMode: row.environmentMode === "multi" ? "multi" : "unknown" });
+          }
+        }
         cursor = res.nextCursor ?? null;
         if (!cursor) return out;
       }

@@ -12,14 +12,15 @@ const now = "2026-12-29T00:00:00Z";
 const item = { appEnvironmentId, code: "test", name: "Test", branch: null,
   bindingRevision: "9007199254740993", lifecycle: "active" };
 
-function fixture(enabled: boolean) {
+function fixture(enabled: boolean, level = "admin") {
   const db = appsSupabase({ calls: [], actorRow: { id: "actor-app-1" }, sharedState: {
     apps: [{ id: appId, team_id: "team-1", name: "Sample", slug: "sample", app_code: "a-k7m2q9vx4n8p",
-      type: "static", created_by_actor_id: "actor-app-1", created_at: now, updated_at: now,
+      type: "static", created_by_actor_id: "owner", created_at: now, updated_at: now,
       default_environment_id: enabled ? hidden : appEnvironmentId, default_work_environment_id: enabled ? hidden : appEnvironmentId,
       multi_environment_enabled_at: enabled ? now : null, fc_endpoint: "https://hidden.invalid" }],
     app_environments: [{ id: appEnvironmentId, app_id: appId }],
     app_environment_migrations: [{ app_id: appId, initial_environment_id: appEnvironmentId, phase: "active" }],
+    app_member_access: [{ app_id: appId, member_id: "actor-app-1", permission_level: level }],
     app_environment_permissions: [],
   } });
   const repository = appsRepo(db);
@@ -67,4 +68,18 @@ test("environment list binds the authorized page to the path and preserves the e
   registerApps(createHonoRouterAdapter(api, { createRepository: () => repository, createAuthRepository: () => ({}) }));
   const res = await api.request("/v1/apps/" + appId + "/environments", { headers: { authorization: "Bearer fixture" } });
   assert.deepEqual(await res.json(), { appId, ...page });
+});
+
+test("pilot summaries expose only app-level management to direct admins", async t => {
+  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+  t.after(() => {
+    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
+  });
+  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
+  for (const level of ["read", "write", "admin"]) {
+    const page = await (await fixture(true, level)("?teamId=team-1")).json() as { items: Record<string, unknown>[] };
+    assert.deepEqual(page.items[0].environmentCapabilities, { canManageEnvironments: level === "admin" });
+    assert.equal(page.items[0].canManageDeployment, undefined);
+  }
 });

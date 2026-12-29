@@ -1,6 +1,7 @@
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { hasConfirmedAppDeployCancellation } from '@/lib/apps/app-deploy-cancellation'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 import { MessageKind } from '@/lib/proto/teamclu_pb'
 import { useAppsStore } from '@/stores/apps-store'
 import { useOutboxStore } from '@/stores/outbox-store'
@@ -35,8 +36,8 @@ export function trackAppDeployRequest(
   }
 
   let latestUpdatedAt = baseline.updatedAt
-  const checkApp = (app: AppRow | undefined | null) => {
-    if (stopped || !app || app.updatedAt < latestUpdatedAt) return
+  const checkApp = (app: AppRow | AppSummary | undefined | null) => {
+    if (stopped || !app || isAppSummary(app) || app.updatedAt < latestUpdatedAt) return
     latestUpdatedAt = app.updatedAt
     if (isDeployInFlight(app)) {
       observedDeploy = true

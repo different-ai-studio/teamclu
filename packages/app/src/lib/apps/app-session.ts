@@ -21,9 +21,19 @@ import { useAuthStore } from '@/stores/auth-store'
 import { isTauri } from '@/lib/utils'
 import { resolveAppType } from '@/lib/apps/app-types'
 import { recordAppSessionSetup, runAppSessionSetupOnce } from '@/lib/apps/app-session-setup'
-import type { AppRow, AppSessionRow } from '@/lib/backend/types'
+import type { AppRow, AppSessionRow, AppSummary } from '@/lib/backend/types'
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
 import { useSessionListStore } from '@/stores/session-list-store'
+
+export type SessionApp = AppRow | AppSummary
+
+/** Reuse the local workdir for summaries. Automatic cloning requires verified Git metadata. */
+async function prepareCheckout(app: SessionApp) {
+  if (isAppSummary(app)) return null
+  const { ensureAppCheckout } = await import('@/stores/apps-store')
+  return ensureAppCheckout(app)
+}
 
 /**
  * The local daemon's per-app workdir.
@@ -96,7 +106,7 @@ interface AppSessionContext {
   viewerMemberId: string | null
 }
 
-async function loadContext(app: AppRow): Promise<AppSessionContext> {
+async function loadContext(app: SessionApp): Promise<AppSessionContext> {
   const team = useCurrentTeamStore.getState()
   const teamId = team.team?.id ?? app.teamId
   const authUserId = useAuthStore.getState().session?.user?.id ?? null
@@ -172,7 +182,7 @@ interface AppWorkspaceRow {
  * the workspaces update policy refuses when someone else created it.
  */
 async function ensureAppWorkspaceRow(
-  app: AppRow,
+  app: SessionApp,
   appWorkdir: string,
   ctx: AppSessionContext,
 ): Promise<AppWorkspaceRow | null> {
@@ -277,7 +287,7 @@ interface AppCheckout {
 
 /** Find the app's checkout on this machine and the workspace row that stands for it. */
 async function resolveAppCheckout(
-  app: AppRow,
+  app: SessionApp,
   ctx: AppSessionContext,
   /** The checkout directory when the caller already has it, so the daemon is not asked twice. */
   knownWorkdir?: string | null,
@@ -420,7 +430,7 @@ async function seatDaemonAndBind(
  * session: a runtime start for it waits on the setup in flight (see
  * `app-session-setup`).
  */
-export function openAppSession(app: AppRow, sessionId: string): Promise<void> {
+export function openAppSession(app: SessionApp, sessionId: string): Promise<void> {
   return runAppSessionSetupOnce(app.id, sessionId, async () => {
     // The app's main session keeps its agent on its own worktree
     // (spec 2026-11-29 §4.1, §4.7): moving the seat back to the checkout
@@ -429,7 +439,7 @@ export function openAppSession(app: AppRow, sessionId: string): Promise<void> {
     // Independent: one asks who we are, the other makes sure the code is here.
     const [ctx, workdir] = await Promise.all([
       loadContext(app),
-      import('@/stores/apps-store').then(({ ensureAppCheckout }) => ensureAppCheckout(app)),
+      prepareCheckout(app),
     ])
     return seatDaemonAndBind(sessionId, ctx, await resolveAppCheckout(app, ctx, workdir))
   })
@@ -482,7 +492,7 @@ export async function ensureAppSession(app: AppRow, activeSessionId?: string | n
 }
 
 /** A session just created for `app`, into the session-list cache before anything opens it. */
-function rememberNewAppSession(app: AppRow, teamId: string, sessionId: string): void {
+function rememberNewAppSession(app: SessionApp, teamId: string, sessionId: string): void {
   const now = new Date().toISOString()
   upsertAppSessionsIntoList(app.id, [
     { id: sessionId, teamId, title: app.name, mode: 'collab', lastMessageAt: null, createdAt: now, updatedAt: now },
@@ -493,7 +503,7 @@ function rememberNewAppSession(app: AppRow, teamId: string, sessionId: string): 
  * Create an empty session linked to the app (no opening message).
  */
 export async function createAppSessionShell(
-  app: AppRow,
+  app: SessionApp,
   opts: { title?: string } = {},
 ): Promise<string | null> {
   const ctx = await loadContext(app)
@@ -502,10 +512,9 @@ export async function createAppSessionShell(
     return null
   }
 
-  const { ensureAppCheckout } = await import('@/stores/apps-store')
   // Before the session exists, so its daemon seat is created on the checkout
   // instead of on the agent's default folder and then moved.
-  const checkout = await resolveAppCheckout(app, ctx, await ensureAppCheckout(app))
+  const checkout = await resolveAppCheckout(app, ctx, await prepareCheckout(app))
   const localWorkspace = seatBindingFor(checkout, ctx)
 
   const { sessionId } = await createSessionShell({
@@ -597,7 +606,7 @@ export async function isAppMainSession(appId: string, sessionId: string): Promis
  * main session's worktree and seats its agent there.
  */
 export async function enableAppMainSession(
-  app: AppRow,
+  app: SessionApp,
   title: string,
   existingSessionId?: string,
 ): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }> {

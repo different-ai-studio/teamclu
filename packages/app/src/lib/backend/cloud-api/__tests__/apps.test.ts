@@ -110,7 +110,7 @@ it("a1_entry keeps legacy list, detail and session requests app-scoped despite c
   const get = vi.fn().mockResolvedValueOnce({ items: [row] }).mockResolvedValueOnce(row)
     .mockResolvedValueOnce({ items: [{ id: "session-1", appId: id }] });
   const api = createAppsModule({ get } as unknown as CloudApiClient);
-  expect(await api.listApps("team")).toEqual([{ ...row, environmentMode: "unknown" }]);
+  expect(await api.listApps("team")).toEqual([{ id, environmentMode: "unknown" }]);
   expect(await api.getApp(id)).toEqual(row);
   expect(await api.listAppSessions(id)).toEqual([{ id: "session-1", appId: id }]);
   expect(get.mock.calls).toEqual([["/v1/apps?teamId=team&limit=100"], [`/v1/apps/${id}`], [`/v1/apps/${id}/sessions`]]);
@@ -190,4 +190,15 @@ describe("explicit app environment targets", () => {
       expect(() => appEnvironmentQuery({ appId, appEnvironmentId }, new URLSearchParams({ [key]: appId }))).toThrow();
     }
   });
+});
+
+it("retains multi app capabilities without exposing a runtime before selection", async () => {
+  const row = { id: "a", environmentMode: "multi", environmentCapabilities: { canManageEnvironments: true } };
+  const get = vi.fn().mockResolvedValue({ items: [{ ...row, fcEndpoint: "hidden" }] });
+  const [item] = await createAppsModule({ get } as unknown as CloudApiClient).listApps("team");
+  expect(item).toMatchObject(row);
+  if (item.environmentMode === "multi") {
+    // @ts-expect-error a summary has no verified runtime endpoint
+    expect(item.fcEndpoint).toBeUndefined();
+  }
 });

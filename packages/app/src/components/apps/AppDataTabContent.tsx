@@ -1,3 +1,4 @@
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
@@ -24,6 +25,11 @@ export function AppDataTabContent({ target }: AppDataTabContentProps) {
         {t('apps.data.invalidTarget', '无效的数据表地址')}
       </p>
     )
+  }
+  if (app && isAppSummary(app)) {
+    return <p className="p-6 text-[13px] text-muted-foreground">
+      {app.environmentMode === 'unknown' ? t('apps.environmentPicker.upgrade') : t('apps.environmentPicker.unsupported')}
+    </p>
   }
   if (!app) {
     return (

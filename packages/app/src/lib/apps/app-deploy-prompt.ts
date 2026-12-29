@@ -1,3 +1,4 @@
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { toast } from 'sonner'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
 import { useAppDeployRequestStore } from '@/lib/apps/app-deploy-request-state'
@@ -51,6 +52,7 @@ async function enqueueDeployPrompt(app: AppRow, sessionId: string) {
     }
     // Navigation outside this flow can still overtake the switch.
     const baseline = useAppsStore.getState().items.find(row => row.id === app.id) ?? app
+    if (isAppSummary(baseline)) return { baseline: app, delivery: undefined }
     if (isDeployInFlight(baseline)) return { baseline, delivery: undefined }
     if (useSessionSelectionStore.getState().activeSessionId !== sessionId) return { baseline, delivery: null }
 
@@ -78,7 +80,7 @@ export async function requestAgentDeploy(app: AppRow): Promise<string | null> {
       import('@/lib/apps/app-deploy-request-tracking'),
     ])
     const baseline = useAppsStore.getState().items.find(row => row.id === app.id) ?? app
-    if (isDeployInFlight(baseline)) {
+    if (isAppSummary(baseline) || isDeployInFlight(baseline)) {
       finish(app.id)
       return null
     }

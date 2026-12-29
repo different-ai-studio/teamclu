@@ -1381,7 +1381,14 @@ export interface AppUndeployOperation {
 }
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
+export type AppSummary = Pick<AppRow, "id" | "teamId" | "name" | "slug" | "type" | "createdAt" | "updatedAt" |
+  "workspaceId" | "visibility" | "createdByActorId" | "multiEnvironmentEnabledAt" | "relationship" | "invitedByActorId" | "environmentCapabilities"> & {
+  environmentMode: "multi" | "unknown";
+};
+export type AppListItem = AppSummary | (AppRow & { environmentMode: "legacy" | "pilot" });
+
 export interface AppRow {
+  environmentCapabilities?: { canManageEnvironments: boolean };
   environmentMode?: EnvironmentMode;
   appEnvironmentId?: string;
   multiEnvironmentEnabledAt?: string | null;
@@ -1905,7 +1912,7 @@ export interface AppsBackend {
   getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
   confirmAppCopyDeployment(appId: string): Promise<AppRow>;
   getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
-  listApps(teamId: string): Promise<AppRow[]>;
+  listApps(teamId: string): Promise<AppListItem[]>;
   listAppEnvironments(appId: string): Promise<EnvironmentPage>;
   createApp(input: {
     teamId: string;

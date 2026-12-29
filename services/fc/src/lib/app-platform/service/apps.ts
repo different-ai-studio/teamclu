@@ -984,19 +984,26 @@ export function makeAppsRepo(host: any) {
       const extra = await tenant.decorate(rows, fields);
       const summaries = await environmentSummaries(rows.map(row => row.id));
       await hydrateEntryCodes(rows.filter(row => !summaries.get(row.id)?.multiEnvironmentEnabledAt));
+      // Check only allowlisted apps. Never derive target permissions from app access.
+      const managers = new Set<string>();
+      await Promise.all(rows.filter(row => environmentPilotEnabled(row.id)).map(async row => {
+        const access = await callerAccess(row.id);
+        if (access?.level === "admin" && !access.delegated) managers.add(row.id);
+      }));
       const last = rows.length >= limit ? rows[rows.length - 1] : null;
       return {
         items: rows.map((r: any, i: number) => {
           const summary = summaries.get(r.id);
+          const environmentCapabilities = { canManageEnvironments: managers.has(r.id) };
           // The legacy list has no selected environment. Do not copy the
           // initial environment's address, defaults, deployment or auth rules.
           if (summary?.multiEnvironmentEnabledAt) {
             return { id: r.id, name: r.name, slug: r.slug, type: r.type, ...fields[i],
               createdAt: r.created_at, updatedAt: r.updated_at,
-              multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt, environmentMode: "multi" as const };
+              multiEnvironmentEnabledAt: summary.multiEnvironmentEnabledAt, environmentMode: "multi" as const, environmentCapabilities };
           }
           return { ...appView(r), ...fields[i], ...extra[i], ...summary,
-            environmentMode: appEnvironmentMode(r.id, summary?.multiEnvironmentEnabledAt) };
+            environmentMode: appEnvironmentMode(r.id, summary?.multiEnvironmentEnabledAt), environmentCapabilities };
         }),
         nextCursor: last ? encodeCursor({ createdAt: String(last.created_at), id: last.id }) : null,
       };

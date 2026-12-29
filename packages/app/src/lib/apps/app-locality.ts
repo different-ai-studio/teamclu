@@ -10,7 +10,7 @@ import * as React from 'react'
 import { useAppsStore } from '@/stores/apps-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useSessionListStore } from '@/stores/session-list-store'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 
 /**
  * Three answers, not two.
@@ -39,7 +39,7 @@ export function resolveAppLocality(
  * is never shut down by a column that has merely not arrived yet.
  */
 export function useSessionApp(sessionId: string | null | undefined): {
-  app: AppRow | null
+  app: AppRow | AppSummary | null
   local: boolean | null
 } {
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? '')

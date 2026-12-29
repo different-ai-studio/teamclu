@@ -1366,6 +1366,7 @@ export type AppEnvironmentMode = "legacy" | "pilot" | "multi";
 
 export type AppEnvironmentSummary = {
   environmentMode?: AppEnvironmentMode;
+  environmentCapabilities?: { canManageEnvironments: boolean };
   appEnvironmentId?: string;
   defaultEnvironmentId?: string | null;
   defaultWorkEnvironmentId?: string | null;
