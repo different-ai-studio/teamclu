@@ -1,0 +1,42 @@
+# C1 同环境版本发布与手动回滚验收
+
+**本地专项通过，杭州 Dev 尚未预检，不能放行试点。** 基线 `f170d7b03`，本地候选 `e17b6ff60d22b73bc8b0f750cdeef3f83421216e`。本轮没有读写云资源、发布镜像、开启开关或执行原生 Desktop 验收。[B2 记录](application-environments-b2.md)中的同桶恢复和双环境发布不能证明 stable 切流可用。先关闭 B2 剩余门槛或明确批准缩小范围。
+
+## 本地证据
+
+专项包含在回归范围内，计数不相加。数据库运行于断网的本机 Lima PG 17 隔离容器。FC 的云端响应使用替身。
+
+| 范围 | 结果与边界 |
+| --- | --- |
+| pgTAP | `app_fc_versions.test.sql`、`app_fc_switch.test.sql`、`app_fc_retention.test.sql` 三份通过。全量 209 文件，0 失败，0 隔离。含操作互斥、撤白后旧写拒绝、回执提交、恢复、清理引用与卸载。分离 owner 演练中的临时授权不可视作 Dev 权限。 |
+| FC | 类型检查通过。B2/C1 专项 173 通过，0 跳过。含封存恢复、跨环境拒绝、旧路径、重放、凭据与迁移漂移、保留集及原 Cron tick 只读扫描。全量 4,084 通过，60 跳过，0 失败。跳过项包括外部数据库和本机 Supabase 集成。 |
+| Desktop | 类型检查通过，Vitest 46 文件 764 通过。含预览晚到、切换 Tab、分页在服标记、重复确认、断线后原请求重试。未安装旧客户端联测。 |
+| API 契约 | OpenAPI lint 通过，17 条警告。内部 API 选择校验仅本地测试，见 [API3 交接](app-api-stage-4b3.md)。 |
+
+重跑前核实 PGHOST、PGDATABASE 和 current_user 指向已按序加载迁移的隔离实例。以下命令在仓库根用 Bash 分别运行。
+
+```bash
+(cd services/supabase/tests && bash run.sh app_fc_versions.test.sql app_fc_switch.test.sql app_fc_retention.test.sql)
+(cd services/supabase/tests && bash run.sh)
+(cd services/fc && npm run typecheck && node --import tsx --test test/app-environments/{b2,c1}-*.test.ts)
+(cd services/fc && npm test)
+(cd packages/app && pnpm exec vitest run src/components/apps src/lib/apps src/lib/backend/cloud-api/__tests__/apps.test.ts src/stores/apps-store.test.ts src/stores/app-environment-store.test.ts && pnpm run typecheck)
+(cd services/fc && npm run openapi:lint)
+```
+
+## Dev 核心验收清单（全部待执行）
+
+每步记录时间、提交、镜像 digest、迁移差集、脱敏账号与区域、App/环境、Function ID、操作与请求 ID、generation、Deployment、Release、FC 数字版本、配置指纹版本、入口回读、结果和清理责任人。缺项注明原因。禁止记录原始变量、密钥、令牌和签名地址。按[杭州 Dev 发布门槛](../release/hangzhou-dev.md#c1-fc-version-pilot)分阶段申请授权，旧 PoC 授权不沿用。
+
+1. **兼容与样本**。空名单证明旧入口与原账本兼容后，登记一个私有合成 Data App，内置 Gitea、ZIP、非空 `--serve`、带主键的可删除标记表。先用原路径建立 default 的 LATEST 基线，留存可信历史期望配置、仓库及原部署 checksum。无可信来源即停止接管。
+2. **同包门槛**。接管前在同一 Function 上以完全相同的代码字节和有效配置主动发布两次，取得两个不同的云端数字编号。独立追踪两个从未接流的样本，按授权清除并回读，核对原入口未变。若云端去重或拒绝，记录原始错误码并暂停该路径，禁止改代码、变量或部署标记绕过。此探针不能替代产品发布。
+3. **接管与空环境首发**。仅放行该 App 的明确环境。default 原位接管，核对原网址、Trigger ID、私网 JWT、登录策略、禁公网、容量和 stable 唯一指向。接管沿用原部署，不生成虚构 Release，缺部署期证据的接管版本不可作快退目标。Test 无历史版本时通过 Cloud API 首发，确认独立 Function、入口和数据。实测旧客户端歧义写、跨环境请求被拒，Desktop 发布中切换 Tab 后状态归属正确。
+4. **发布与回滚**。经产品入口依次发布标记 A、B，重复提交原请求，主动重发同包，再从 Desktop 回到同环境的 A。重试只产生一份结果，主动发布每次新增部署和 FC Version。Release 按完整 manifest 去重，Desktop #N 取部署 generation。回滚复用目标版本和部署，保留最近尝试。禁止手动改 Alias 代替验证。
+5. **成功判据**。逐次独立回读本函数私网入口指向 stable、stable 精确指向目标且无分流，原操作仍有效，事务提交后在服指针与回执一致。无请求也能完成。用请求 ID 和运行标记抽样核对两环境及兄弟入口，记录短暂故障、新旧实例交叠和恢复时间。SLS 仅供诊断，持续错版或最终不可访问须定位，不能结项。
+6. **拒绝路径**。先验证配置不变时回滚成功，再分别建立独立基线，改变一个普通变量、提交一条向后兼容的 Migration，各验证快退被拒且在服不动。凭据撤销、迁移部分提交、回执事务失败、结果未知和并发清理留在隔离测试。快退不恢复数据库、文件、Git 或外部系统。交由 Agent 检查 SQL 兼容、修复数据并按权限重新发布，禁止绕过审批或自动逆向 DDL。
+7. **退出**。按发布指南先预演清理、核对保护集和积压，再验证撤白、受控下线、最终空名单及资源核销。未决操作、未确认删除和平台保留项分列，逐项记录期限和负责人。
+
+## 独立门槛
+
+- **API3 未接线**。内部 API 侧仍需锁内读取最新选择、授权和凭据，固定双方选择并在确认时复核，验证 Kong、撤权和逐网关 ACK。多环境侧交付真实切换、回滚、同名重建和入口证据。联合验证旧回执、在途写与兄弟链路连续性前，关联环境和平台 invoke 继续关闭。
+- **范围未覆盖**。Static 仅本地回归。外部 Git、镜像、非标准直连域名、额外容量档、实际配额压力、受保护环境、旧客户端版本矩阵均未验收。C2 可并行做非切流开发，存量开放留给 C3。本记录不授权 Prod 或批量接管。
