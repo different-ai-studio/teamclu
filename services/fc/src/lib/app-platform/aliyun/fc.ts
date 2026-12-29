@@ -341,8 +341,8 @@ function isNotFound(e: any): boolean {
 // Only function writes get longer SDK timeouts. The HTTP transport can still
 // report ConnectTimeout before readTimeout elapses, so reconcile ambiguous
 // writes with up to four reads at the defaults and 3.5 s of backoff.
-const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
-const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
+export const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
+export const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
 const MAX_ARCHIVE_CHECKSUM = (1n << 64n) - 1n;
 type ArchiveWriteEvidence = { functionId: string; checksum: string; allowNullStatus: boolean };
@@ -351,7 +351,7 @@ function validFunctionId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 
-function validArchiveChecksum(value: unknown): value is string {
+export function validArchiveChecksum(value: unknown): value is string {
   return typeof value === "string" && /^[0-9]{1,20}$/.test(value) && BigInt(value) <= MAX_ARCHIVE_CHECKSUM;
 }
 
@@ -547,7 +547,7 @@ function deploymentStatusMatches(observed: any, allowNullStatus: boolean): boole
     (observed.lastUpdateStatus === "Successful" || (allowNullStatus && observed.lastUpdateStatus == null));
 }
 
-function functionMatchesWrite(observed: any, expected: any, functionName: string, allowNullStatus = false): boolean {
+export function functionMatchesWrite(observed: any, expected: any, functionName: string, allowNullStatus = false): boolean {
   if (!observed || observed.functionName !== functionName || !deploymentStatusMatches(observed, allowNullStatus)) return false;
   if (!containsExpected(observed.environmentVariables, expected.environmentVariables)
     || observed.environmentVariables?.[DEPLOY_MARKER] !== expected.environmentVariables?.[DEPLOY_MARKER]) return false;

@@ -200,6 +200,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
     // The caller's `region` is ignored: `fc_region` must record where the
     // function actually went, which is the apps region, not the deployment's
     // default REGION.
+    fcVersions: platform.compute.fcVersions,
     readAppOriginSecurity,
     startDeploy: (a: {
       appId: string;
