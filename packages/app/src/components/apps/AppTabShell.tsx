@@ -1,3 +1,4 @@
+import { PanelTarget } from './use-panel-target'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppsStore } from '@/stores/apps-store'
@@ -7,6 +8,7 @@ import { type EnvironmentOverview, AppEnvironmentBoundary, useConfirmedApp } fro
 
 type AppTabShellProps = {
   appId: string
+  fullHeight?: boolean
   title: string
   /** One line under the title saying what this surface decides. */
   description?: string
@@ -25,6 +27,7 @@ export function AppTabShell({
   environmentAware,
   environmentOverview,
   applicationScoped,
+  fullHeight,
   title,
   description,
   actions,
@@ -41,7 +44,7 @@ export function AppTabShell({
     )
   }
 
-  const content = (app: AppRow | AppSummary, body: React.ReactNode) => (
+  const content = (app: AppRow | AppSummary, body: React.ReactNode) => fullHeight ? <div key={app.id} className="min-h-0 flex-1 h-full">{body}</div> : (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <header className="shrink-0 border-b border-border-soft px-6 py-4">
         <div className="mx-auto flex w-full max-w-[880px] items-start justify-between gap-4">
@@ -74,7 +77,11 @@ export function AppTabShell({
       <AppEnvironmentBoundary app={app} overview={environmentAware && environmentOverview
         ? context => content(app, environmentOverview(app, context))
         : undefined}>
-        {detail => environmentAware ? content(detail, children(detail)) : (
+        {detail => environmentAware && detail.appEnvironmentId ? content(detail, (
+          <PanelTarget.Provider value={{ appId, appEnvironmentId: detail.appEnvironmentId }}>
+            {children(detail)}
+          </PanelTarget.Provider>
+        )) : (
           <p className="px-6 py-4 text-[13px] text-muted-foreground">{t('apps.environmentPicker.unsupported')}</p>
         )}
       </AppEnvironmentBoundary>

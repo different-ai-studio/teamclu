@@ -1,3 +1,4 @@
+import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
 import { CheckCircle2, Loader2, CircleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +14,7 @@ import type { AppRow } from '@/lib/backend/types'
 /** Only server-resolved management permission exposes the destructive action. */
 export function AppDeploymentControl({ app, compact = false, disabled = false }: { app: AppRow; compact?: boolean; disabled?: boolean }) {
   const { t } = useTranslation()
+  const active = usePanelActive()
   const undeploy = useAppsStore(s => s.undeployApp)
   const syncApp = useAppsStore(s => s.syncApp)
   const refresh = useAppsStore(s => s.refreshApp)
@@ -26,21 +28,34 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     let timer: ReturnType<typeof setTimeout> | undefined
     const read = async () => {
       try {
-        const row = await getBackend().apps.getApp(app.id)
+        const row = app.appEnvironmentId
+          ? await getBackend().apps.getApp(app.id, { appEnvironmentId: app.appEnvironmentId })
+          : await getBackend().apps.getApp(app.id)
         if (stopped) return
-        if (row) { setCurrent(row); syncApp(row); setReadError(false) }
+        if (row) {
+          setCurrent(row)
+          if (!app.appEnvironmentId) syncApp(row)
+          setReadError(false)
+        } else if (app.appEnvironmentId) setReadError(true)
         if (row?.fcStatus === 'uninstalling') timer = setTimeout(read, 2000)
       } catch { if (!stopped) setReadError(true) }
     }
     void read()
     return () => { stopped = true; clearTimeout(timer) }
-  }, [app.id, app.fcStatus, busy, syncApp])
+  }, [app.id, app.appEnvironmentId, app.fcStatus, busy, syncApp])
   const pending = disabled || busy || current.fcStatus === 'uninstalling'
-  const deploying = useAppDeployRequestPending(app.id) || isDeployInFlight(current)
+  const deploying = useAppDeployRequestPending(app.id, app.appEnvironmentId) || isDeployInFlight(current)
   const deployed = !!current.fcStatus && !['not_deployed', 'uninstalled'].includes(current.fcStatus)
   const approve = async () => {
     setBusy(true)
-    try { if (await undeploy(app.id)) { setOpen(false); await refresh(app.id) } }
+    try {
+      if (app.appEnvironmentId) {
+        await getBackend().apps.undeployEnvironment({ appId: app.id, appEnvironmentId: app.appEnvironmentId })
+        if (!active.current) return
+      } else if (!await undeploy(app.id)) return
+      setOpen(false)
+      await refresh(app.id)
+    } catch { setReadError(true) }
     finally { setBusy(false) }
   }
   if (compact && current.canManageDeployment !== true) return null
@@ -68,7 +83,7 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
       <Loader2 className="h-3.5 w-3.5 animate-spin" />
       {t('apps.deploying', '部署中…')}
     </p>}
-    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={pending || deploying || readError} onClick={() => void requestAgentDeploy(current)}>
+    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !app.appEnvironmentId && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={pending || deploying || readError} onClick={() => void requestAgentDeploy(current)}>
       {deploying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
       {deploying ? t('apps.deploying', '部署中…') : t('apps.undeploy.redeploy', '重新部署')}</Button>}
     {current.canManageDeployment === true && current.fcStatus !== 'uninstalled' && !(compact && current.fcStatus === 'uninstalling') && <Button variant={compact ? "ghost" : "outline"} size="sm" className={compact ? "h-auto p-0 text-[12px] font-normal text-muted-foreground hover:bg-transparent hover:text-destructive" : "mt-1 h-8 rounded-[7px] text-[12px]"} disabled={pending || deploying || !deployed || readError} onClick={() => setOpen(true)}>

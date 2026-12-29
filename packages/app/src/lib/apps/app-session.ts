@@ -20,7 +20,7 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { useAuthStore } from '@/stores/auth-store'
 import { isTauri } from '@/lib/utils'
 import { resolveAppType } from '@/lib/apps/app-types'
-import { resolveSelection } from './environment-selection'
+import { isSelectable, resolveSelection } from './environment-selection'
 import { registerWorkCheck, recordAppSessionSetup, runAppSessionSetupOnce } from '@/lib/apps/app-session-setup'
 import type { AppRow, AppSessionRow, AppSummary, WorkBinding } from '@/lib/backend/types'
 import { isAppSummary } from '@/lib/apps/app-summary'
@@ -495,7 +495,24 @@ export async function openAppSession(app: SessionApp, sessionId: string, require
     ])
     return seatDaemonAndBind(sessionId, ctx, await resolveAppCheckout(app, ctx, workdir))
   })
-  const [verified] = await Promise.all([allowed, setup])
+  const [verified] = await Promise.all([allowed, setup]).catch(async error => {
+    // The work RPC rejects runtime sessions with a binding conflict. Never
+    // infer runtime authority from that conflict alone. On cold start there
+    // is no picker, so check exact membership in each visible active scope.
+    if (!scoped || error?.code !== 'app_work_binding_conflict') throw error
+    const apps = getBackend().apps
+    const id = 'appEnvironmentId' in app && app.appEnvironmentId
+    const candidates = id ? [id] : (await apps.listAppEnvironments(app.id)).items
+      .filter(isSelectable).map(item => item.appEnvironmentId)
+    for (const appEnvironmentId of candidates) {
+      const main = await apps.getAppMainSession({ appId: app.id, appEnvironmentId })
+      if (main?.appId === app.id && main.sessionId === sessionId && main.enabled && main.worktreePath) {
+        recordAppSessionSetup(app.id, sessionId)
+        return [true]
+      }
+    }
+    throw new Error('Runtime session unavailable')
+  })
   if (requireWork && (!scoped || !verified)) throw new Error('Work session unavailable')
 }
 
@@ -687,12 +704,34 @@ export async function enableAppMainSession(
   title: string,
   existingSessionId?: string,
 ): Promise<{ ok: true; sessionId: string } | { ok: false; message: string }> {
-  if (app.environmentMode !== 'legacy') return { ok: false, message: 'Explicit runtime environment required' }
-  // Turning it back on keeps the session it had, and its history.
-  const sessionId = existingSessionId ?? (await createAppSessionShell(app, { title }))
+  const scoped = app.environmentMode !== 'legacy'
+  const appEnvironmentId = 'appEnvironmentId' in app ? app.appEnvironmentId : undefined
+  if (scoped && (!appEnvironmentId || !['multi', 'pilot'].includes(app.environmentMode ?? '') ||
+      !('canManageDeployment' in app && app.canManageDeployment === true))) {
+    return { ok: false, message: 'Explicit runtime environment and admin access required' }
+  }
+  let sessionId = existingSessionId
+  if (!sessionId && scoped) {
+    // No work binding and no default checkout: agent_enable seats this
+    // participant in the runtime's own worktree before enabling actions.
+    const ctx = await loadContext(app)
+    if (!ctx.creatorActorId || !ctx.localDaemonActorId || ctx.teamId !== app.teamId) {
+      return { ok: false, message: 'Runtime session unavailable' }
+    }
+    const session = await createSessionShell({
+      teamId: ctx.teamId, appId: app.id, creatorActorId: ctx.creatorActorId, title,
+      additionalActorIds: [ctx.localDaemonActorId], localWorkspace: null,
+    })
+    sessionId = session.sessionId
+    rememberNewAppSession(app, ctx.teamId, sessionId)
+  } else if (!sessionId) {
+    sessionId = await createAppSessionShell(app, { title }) ?? undefined
+  }
   if (!sessionId) return { ok: false, message: 'could not create the session' }
   const { daemonAppOps } = await import('@/lib/daemon/daemon-local-client')
-  const out = await daemonAppOps({ action: 'agent_enable', appId: app.id, args: { session: sessionId } })
+  const out = await daemonAppOps({
+    action: 'agent_enable', appId: app.id, ...(scoped && { appEnvironmentId }), args: { session: sessionId },
+  })
   if (!out.ok) return { ok: false, message: out.message }
   return { ok: true, sessionId }
 }

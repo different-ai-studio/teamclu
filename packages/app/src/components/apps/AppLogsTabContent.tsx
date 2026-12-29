@@ -1,3 +1,5 @@
+import { AppTabShell } from './AppTabShell'
+import { usePanelTarget } from './use-panel-target'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, RotateCcw, ScrollText, X } from 'lucide-react'
@@ -49,8 +51,17 @@ const LEVEL_CLASS: Record<AppLogEntry['level'], string> = {
  * reconstructs it from Function Compute's framing, and this is what makes that
  * reachable: click it and the view narrows to that one request.
  */
-export function AppLogsTabContent({ appId, appOutputOnly, initialRequestId, initialSinceMinutes = 60 }: AppLogsTabContentProps) {
+export function AppLogsTabContent(props: AppLogsTabContentProps) {
   const { t } = useTranslation()
+  if (props.appOutputOnly) return <Logs {...props} />
+  return <AppTabShell appId={props.appId} title={t('apps.logs.title', '运行日志')} environmentAware fullHeight>
+    {() => <Logs {...props} />}
+  </AppTabShell>
+}
+
+function Logs({ appId, appOutputOnly, initialRequestId, initialSinceMinutes = 60 }: AppLogsTabContentProps) {
+  const { t } = useTranslation()
+  const target = usePanelTarget(appId)
   const app = useAppsStore((s) => s.items.find((a) => a.id === appId) ?? null)
 
   const [kind, setKind] = React.useState<Kind>('app')
@@ -68,7 +79,7 @@ export function AppLogsTabContent({ appId, appOutputOnly, initialRequestId, init
     setError(null)
     try {
       setResult(
-        await getBackend().apps.readAppLogs(appId, {
+        await getBackend().apps.readAppLogs(target, {
           kind,
           sinceMinutes,
           limit: 200,
@@ -80,7 +91,7 @@ export function AppLogsTabContent({ appId, appOutputOnly, initialRequestId, init
       setResult(null)
       setError(e instanceof Error ? e.message : String(e))
     }
-  }, [appId, kind, sinceMinutes, contains, requestId])
+  }, [target, kind, sinceMinutes, contains, requestId])
 
   React.useEffect(() => {
     void load()

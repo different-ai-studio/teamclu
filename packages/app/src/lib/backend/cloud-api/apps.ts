@@ -1,3 +1,4 @@
+import { requestForTarget } from "@/lib/apps/environment-request";
 import { appEnvironmentQuery, environmentMode, readEnvironmentPage, type AppTarget, type EnvironmentPage } from "@/lib/apps/environment-target";
 import { createInternalApi } from "./internal-api";
 import type {
@@ -71,6 +72,13 @@ function verifiedBinding(appId: string, sessionId: string, row: WorkBinding) {
   return row;
 }
 
+function verifiedCopy(target: string | AppTarget, job: AppCopyJob) {
+  if (typeof target !== "string" && job?.source?.appEnvironmentId !== target.appEnvironmentId) {
+    throw new CloudApiError(409, "app_environment_unverified", "Cannot verify copy source", null);
+  }
+  return job;
+}
+
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
     internalApi: createInternalApi(client),
@@ -78,17 +86,21 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
       return client.get<AppCopyTargetsPage>(`/v1/apps/${encodeURIComponent(appId)}/copy-targets${suffix}`);
     },
-    async startAppCopy(appId, input, idempotencyKey) {
-      return client.post<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies`, input, { idempotencyKey });
+    async startAppCopy(target, input, idempotencyKey) {
+      return verifiedCopy(target, await client.post<AppCopyJob>(requestForTarget(target, "/copies"), input, { idempotencyKey }));
     },
-    async getAppCopy(appId, jobId) {
-      return client.get<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies/${encodeURIComponent(jobId)}`);
+    async getAppCopy(target, jobId) {
+      // The job ID already pins the source. Check the returned proof on every poll.
+      const appId = typeof target === "string" ? target : target.appId;
+      const job = await client.get<AppCopyJob>(`/v1/apps/${encodeURIComponent(appId)}/copies/${encodeURIComponent(jobId)}`);
+      if (job?.id !== jobId) throw new Error("Unverified copy job");
+      return verifiedCopy(target, job);
     },
-    async confirmAppCopyDeployment(appId) {
-      return client.patch<AppRow>(`/v1/apps/${encodeURIComponent(appId)}`, { copyDeploymentConfirmed: true });
+    async confirmAppCopyDeployment(target) {
+      return client.patch<AppRow>(requestForTarget(target, ""), { copyDeploymentConfirmed: true });
     },
-    async getAppAuthInfo(appId) {
-      return client.get<AppAuthInfo>(`/v1/apps/${encodeURIComponent(appId)}/auth-info`);
+    async getAppAuthInfo(target) {
+      return client.get<AppAuthInfo>(requestForTarget(target, "/auth-info"));
     },
 
     async listApps(teamId) {
@@ -148,7 +160,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       return { items, atCapacity: result.atCapacity };
     },
     async createEnvironment(appId, input) {
-      await client.post(`/v1/apps/${encodeURIComponent(appId)}/environments`, input);
+      const row = await client.post<{ appEnvironmentId: string }>(`/v1/apps/${encodeURIComponent(appId)}/environments`, input);
+      const target = { appId, appEnvironmentId: row.appEnvironmentId };
+      appEnvironmentQuery(target);
+      return target;
     },
     async patchEnvironment(target, patch) {
       await client.patch(environmentPath(target), patch);
@@ -163,7 +178,7 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       await client.post(environmentPath(target) + "/restore", {});
     },
     async undeployEnvironment(target) {
-      await client.post(`/v1/apps/${encodeURIComponent(target.appId)}/undeploy${appEnvironmentQuery(target)}`, {});
+      await client.post(requestForTarget(target, "/undeploy"), {});
     },
     async createApp(input) {
       return client.post<AppRow>("/v1/apps", input);
@@ -203,20 +218,20 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
       return verifiedBinding(appId, sessionId, row);
     },
-    async getAppMainSession(appId) {
+    async getAppMainSession(target) {
       try {
-        return await client.get<AppMainSessionRow>(`/v1/apps/${encodeURIComponent(appId)}/agent`);
+        return await client.get<AppMainSessionRow>(requestForTarget(target, "/agent"));
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
       }
     },
-    async disableAppMainSession(appId) {
-      return client.delete<AppMainSessionRow>(`/v1/apps/${encodeURIComponent(appId)}/agent`);
+    async disableAppMainSession(target) {
+      return client.delete<AppMainSessionRow>(requestForTarget(target, "/agent"));
     },
-    async setAppServerActions(appId, enabled) {
+    async setAppServerActions(target, enabled) {
       return client.put<AppMainSessionRow>(
-        `/v1/apps/${encodeURIComponent(appId)}/agent/server-actions`,
+        requestForTarget(target, "/agent/server-actions"),
         { enabled },
       );
     },
@@ -359,8 +374,8 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         throw e;
       }
     },
-    async undeployApp(appId) {
-      return client.post<AppUndeployResult>(`/v1/apps/${encodeURIComponent(appId)}/undeploy`, {});
+    async undeployApp(target) {
+      return client.post<AppUndeployResult>(requestForTarget(target, "/undeploy"), {});
     },
     async deleteApp(appId) {
       try {
@@ -371,9 +386,9 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         throw e;
       }
     },
-    async updateAppAuth(appId, patch) {
+    async updateAppAuth(target, patch) {
       try {
-        return await client.patch<AppRow>(`/v1/apps/${encodeURIComponent(appId)}`, patch);
+        return await client.patch<AppRow>(requestForTarget(target, ""), patch);
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
@@ -430,10 +445,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async listAppDataTables(appId) {
+    async listAppDataTables(target) {
       try {
         const page = await client.get<Page<AppDataTable>>(
-          `/v1/apps/${encodeURIComponent(appId)}/data/tables`,
+          requestForTarget(target, "/data/tables"),
         );
         return { status: "ok", tables: page.items };
       } catch (e) {
@@ -451,23 +466,23 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async getAppDataTableDetails(appId, table) {
+    async getAppDataTableDetails(target, table) {
       return client.get<AppDataTableDetails>(
-        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/details`,
+        requestForTarget(target, `/data/tables/${encodeURIComponent(table)}/details`),
       );
     },
 
-    async runAppDataSql(appId, input) {
-      return client.post<AppDataSqlResult>(`/v1/apps/${encodeURIComponent(appId)}/data/sql`, input);
+    async runAppDataSql(target, input) {
+      return client.post<AppDataSqlResult>(requestForTarget(target, "/data/sql"), input);
     },
 
-    async cancelAppDataSql(appId, operationId) {
+    async cancelAppDataSql(target, operationId) {
       return client.post<{ accepted: true }>(
-        `/v1/apps/${encodeURIComponent(appId)}/data/sql/${encodeURIComponent(operationId)}/cancel`, {},
+        requestForTarget(target, `/data/sql/${encodeURIComponent(operationId)}/cancel`), {},
       );
     },
 
-    async readAppDataRows(appId, table, query: AppDataRowsQuery = {}) {
+    async readAppDataRows(target, table, query: AppDataRowsQuery = {}) {
       const params = new URLSearchParams();
       if (query.after) params.set("after", query.after);
       if (query.direction) params.set("direction", query.direction);
@@ -479,29 +494,29 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
       const qs = params.toString();
       return client.get<AppDataRowsPage>(
-        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/rows${qs ? `?${qs}` : ""}`,
+        requestForTarget(target, `/data/tables/${encodeURIComponent(table)}/rows${qs ? `?${qs}` : ""}`),
       );
     },
 
-    async updateAppDataRow(appId, table, rowKey, patch) {
+    async updateAppDataRow(target, table, rowKey, patch) {
       const out = await client.patch<{ row: Record<string, unknown> }>(
-        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowKey)}`,
+        requestForTarget(target, `/data/tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowKey)}`),
         { patch },
       );
       return out.row;
     },
 
-    async insertAppDataRow(appId, table, values) {
+    async insertAppDataRow(target, table, values) {
       const out = await client.post<{ row: Record<string, unknown> }>(
-        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/rows`,
+        requestForTarget(target, `/data/tables/${encodeURIComponent(table)}/rows`),
         { values },
       );
       return out.row;
     },
 
-    async deleteAppDataRow(appId, table, rowKey) {
+    async deleteAppDataRow(target, table, rowKey) {
       await client.delete<{ ok: true }>(
-        `/v1/apps/${encodeURIComponent(appId)}/data/tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowKey)}`,
+        requestForTarget(target, `/data/tables/${encodeURIComponent(table)}/rows/${encodeURIComponent(rowKey)}`),
       );
     },
 
@@ -510,7 +525,7 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     // Paths travel base64url-encoded in the URL, matching the server: a file
     // path has slashes in it and a slash cannot survive one path segment.
 
-    async listAppFiles(appId, query: AppFilesQuery = {}) {
+    async listAppFiles(target, query: AppFilesQuery = {}) {
       const params = new URLSearchParams();
       if (query.prefix) params.set("prefix", query.prefix);
       if (query.after) params.set("after", query.after);
@@ -519,7 +534,7 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       const qs = params.toString();
       try {
         return await client.get<AppFilesPage>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/objects${qs ? `?${qs}` : ""}`,
+          requestForTarget(target, `/storage/objects${qs ? `?${qs}` : ""}`),
         );
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
@@ -527,10 +542,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async getAppStorageUsage(appId) {
+    async getAppStorageUsage(target) {
       try {
         return await client.get<AppStorageUsage>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/usage`,
+          requestForTarget(target, "/storage/usage"),
         );
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
@@ -538,10 +553,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async refreshAppStorageUsage(appId) {
+    async refreshAppStorageUsage(target) {
       try {
         return await client.post<AppStorageUsage>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/usage/refresh`,
+          requestForTarget(target, "/storage/usage/refresh"),
           {},
         );
       } catch (e) {
@@ -550,10 +565,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async createAppFileUploadUrl(appId, input) {
+    async createAppFileUploadUrl(target, input) {
       try {
         return await client.post<{ url: string; path: string; expiresIn: number }>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/sign-upload`,
+          requestForTarget(target, "/storage/sign-upload"),
           { path: input.path, contentType: input.contentType ?? null },
         );
       } catch (e) {
@@ -562,10 +577,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async createAppFileDownloadUrl(appId, path) {
+    async createAppFileDownloadUrl(target, path) {
       try {
         return await client.get<{ url: string; size?: number; contentType?: string | null }>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/objects/${encodeFilePath(path)}/url`,
+          requestForTarget(target, `/storage/objects/${encodeFilePath(path)}/url`),
         );
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
@@ -573,16 +588,16 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async deleteAppFile(appId, path) {
+    async deleteAppFile(target, path) {
       await client.delete<{ ok: true }>(
-        `/v1/apps/${encodeURIComponent(appId)}/storage/objects/${encodeFilePath(path)}`,
+        requestForTarget(target, `/storage/objects/${encodeFilePath(path)}`),
       );
     },
 
-    async deleteAppFolder(appId, prefix) {
+    async deleteAppFolder(target, prefix) {
       try {
         return await client.delete<{ deleted: number }>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/folder?prefix=${encodeURIComponent(prefix)}`,
+          requestForTarget(target, `/storage/folder?prefix=${encodeURIComponent(prefix)}`),
         );
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
@@ -590,10 +605,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async purgeAppFiles(appId) {
+    async purgeAppFiles(target) {
       try {
         return await client.post<{ deleted: number }>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/purge`,
+          requestForTarget(target, "/storage/purge"),
           {},
         );
       } catch (e) {
@@ -602,10 +617,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async setAppStorageQuota(appId, quotaBytes) {
+    async setAppStorageQuota(target, quotaBytes) {
       try {
         return await client.put<{ quotaBytes: number | null }>(
-          `/v1/apps/${encodeURIComponent(appId)}/storage/quota`,
+          requestForTarget(target, "/storage/quota"),
           { quotaBytes },
         );
       } catch (e) {
@@ -616,19 +631,19 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
 
     // --- Environment (design 2026-09-10-app-control-panel §9) ---
 
-    async listAppEnv(appId) {
+    async listAppEnv(target) {
       try {
-        return await client.get<AppEnvList>(`/v1/apps/${encodeURIComponent(appId)}/env`);
+        return await client.get<AppEnvList>(requestForTarget(target, "/env"));
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
       }
     },
 
-    async putAppEnv(appId, key, input) {
+    async putAppEnv(target, key, input) {
       try {
         return await client.put<AppEnvVar>(
-          `/v1/apps/${encodeURIComponent(appId)}/env/${encodeURIComponent(key)}`,
+          requestForTarget(target, `/env/${encodeURIComponent(key)}`),
           { value: input.value, isSecret: input.isSecret ?? false },
         );
       } catch (e) {
@@ -637,10 +652,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async deleteAppEnv(appId, key) {
+    async deleteAppEnv(target, key) {
       try {
         await client.delete<{ ok: true }>(
-          `/v1/apps/${encodeURIComponent(appId)}/env/${encodeURIComponent(key)}`,
+          requestForTarget(target, `/env/${encodeURIComponent(key)}`),
         );
         return true;
       } catch (e) {
@@ -655,10 +670,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     // the server answers 404 for "no such app" and for "not yours to see" alike,
     // so the client cannot tell them apart and must not pretend to.
 
-    async listAppCronJobs(appId) {
+    async listAppCronJobs(target) {
       try {
         const page = await client.get<Page<AppCronJob>>(
-          `/v1/apps/${encodeURIComponent(appId)}/cron-jobs`,
+          requestForTarget(target, "/cron-jobs"),
         );
         return page.items ?? [];
       } catch (e) {
@@ -667,10 +682,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async createAppCronJob(appId, input: AppCronJobInput) {
+    async createAppCronJob(target, input: AppCronJobInput) {
       try {
         return await client.post<AppCronJob>(
-          `/v1/apps/${encodeURIComponent(appId)}/cron-jobs`,
+          requestForTarget(target, "/cron-jobs"),
           input,
         );
       } catch (e) {
@@ -679,10 +694,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async updateAppCronJob(appId, jobId, input: AppCronJobInput) {
+    async updateAppCronJob(target, jobId, input: AppCronJobInput) {
       try {
         return await client.patch<AppCronJob>(
-          `/v1/apps/${encodeURIComponent(appId)}/cron-jobs/${encodeURIComponent(jobId)}`,
+          requestForTarget(target, `/cron-jobs/${encodeURIComponent(jobId)}`),
           input,
         );
       } catch (e) {
@@ -691,10 +706,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async deleteAppCronJob(appId, jobId) {
+    async deleteAppCronJob(target, jobId) {
       try {
         await client.delete<{ ok: true }>(
-          `/v1/apps/${encodeURIComponent(appId)}/cron-jobs/${encodeURIComponent(jobId)}`,
+          requestForTarget(target, `/cron-jobs/${encodeURIComponent(jobId)}`),
         );
         return true;
       } catch (e) {
@@ -703,10 +718,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async runAppCronJobNow(appId, jobId) {
+    async runAppCronJobNow(target, jobId) {
       try {
         return await client.post<AppCronRunOutcome>(
-          `/v1/apps/${encodeURIComponent(appId)}/cron-jobs/${encodeURIComponent(jobId)}/run`,
+          requestForTarget(target, `/cron-jobs/${encodeURIComponent(jobId)}/run`),
           {},
         );
       } catch (e) {
@@ -715,11 +730,11 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async listAppCronRuns(appId, jobId, limit) {
+    async listAppCronRuns(target, jobId, limit) {
       const qs = limit ? `?limit=${limit}` : "";
       try {
         const page = await client.get<Page<AppCronRun>>(
-          `/v1/apps/${encodeURIComponent(appId)}/cron-jobs/${encodeURIComponent(jobId)}/runs${qs}`,
+          requestForTarget(target, `/cron-jobs/${encodeURIComponent(jobId)}/runs${qs}`),
         );
         return page.items ?? [];
       } catch (e) {
@@ -728,20 +743,20 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
     },
 
-    async readAppFcObservability(appId, query) {
+    async readAppFcObservability(target, query) {
       const params = new URLSearchParams();
       for (const [field, value] of Object.entries(query)) {
         if (value !== undefined) params.set(field, String(value));
       }
-      return client.get<AppFcPage>(`/v1/apps/${encodeURIComponent(appId)}/fc-observability?${params}`);
+      return client.get<AppFcPage>(requestForTarget(target, `/fc-observability?${params}`));
     },
 
-    async readAppRdsObservability(appId, { from, to }) {
+    async readAppRdsObservability(target, { from, to }) {
       const params = new URLSearchParams({ from, to });
-      return client.get<AppRdsObservability>(`/v1/apps/${encodeURIComponent(appId)}/diagnostics/rds?${params}`);
+      return client.get<AppRdsObservability>(requestForTarget(target, `/diagnostics/rds?${params}`));
     },
 
-    async readAppLogs(appId, query: AppLogsQuery = {}): Promise<AppLogsResult | null> {
+    async readAppLogs(target, query: AppLogsQuery = {}): Promise<AppLogsResult | null> {
       const params = new URLSearchParams();
       if (query.sinceMinutes) params.set("sinceMinutes", String(query.sinceMinutes));
       if (query.limit) params.set("limit", String(query.limit));
@@ -755,7 +770,7 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
           truncated: boolean;
           from?: string | null;
           to?: string | null;
-        }>(`/v1/apps/${encodeURIComponent(appId)}/logs${qs ? `?${qs}` : ""}`);
+        }>(requestForTarget(target, `/logs${qs ? `?${qs}` : ""}`));
         return {
           status: "ok",
           entries: page.items ?? [],

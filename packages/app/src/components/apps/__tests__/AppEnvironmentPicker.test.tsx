@@ -30,7 +30,9 @@ it('requires a choice when only Test is visible and neither default is visible',
   expect(select).not.toHaveBeenCalled()
 })
 
-const apps = vi.hoisted(() => ({ listAppEnvironments: vi.fn(), getApp: vi.fn(), listAppAccess: vi.fn() }))
+const apps = vi.hoisted(() => ({ listAppEnvironments: vi.fn(), getApp: vi.fn(), listAppAccess: vi.fn(),
+  getAppMainSession: vi.fn().mockResolvedValue(null), listAppDataTables: vi.fn(), listAppEnv: vi.fn(),
+  listAppFiles: vi.fn(), getAppStorageUsage: vi.fn(), listAppCronJobs: vi.fn() }))
 vi.mock('@/lib/backend', () => ({ getBackend: () => ({ apps }) }))
 
 it('loads only scoped details, hides stale children during switching and blocks old servers', async () => {
@@ -71,7 +73,8 @@ it('shares scoped details across the panel and tabs without starting legacy summ
   expect(await screen.findByText('apps.live')).toBeTruthy()
   expect(screen.getByText('prod')).toBeTruthy()
   expect(screen.queryByText(/unsafe/)).toBeNull()
-  expect(apps.listAppAccess).not.toHaveBeenCalled()
+  expect(apps.listAppAccess).toHaveBeenCalledWith(app.id)
+  expect(apps.listAppEnv).toHaveBeenCalledWith({ appId: app.id, appEnvironmentId: 'prod' })
 })
 
 it('filters an active frozen choice after parsing the actual environment response', async () => {

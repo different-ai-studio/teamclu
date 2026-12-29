@@ -1,3 +1,4 @@
+import { usePanelActive } from './use-panel-target'
 import { useTranslation } from 'react-i18next'
 import { Eye, Globe, Loader2, Rocket, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -23,7 +24,8 @@ import type { AppRow } from '@/lib/backend/types'
  */
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
-  const requesting = useAppDeployRequestPending(app.id)
+  const active = usePanelActive()
+  const requesting = useAppDeployRequestPending(app.id, app.appEnvironmentId)
   const [confirmingSetup, setConfirmingSetup] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
   const [reviewed, setReviewed] = useState(false)
@@ -37,7 +39,9 @@ export function AppDeployActions({ app }: { app: AppRow }) {
     if (!setupOpen || !showMigrations) return
     let cancelled = false
     // Recheck target access on each open, even when the list cached a prior detail.
-    void getBackend().apps.getApp(app.id).then(
+    const apps = getBackend().apps
+    const read = app.appEnvironmentId ? apps.getApp(app.id, { appEnvironmentId: app.appEnvironmentId }) : apps.getApp(app.id)
+    void read.then(
       (detail) => {
         if (cancelled) return
         // A static copy can become a data app before its first deployment.
@@ -48,16 +52,16 @@ export function AppDeployActions({ app }: { app: AppRow }) {
       () => { if (!cancelled) setPreview(null) },
     )
     return () => { cancelled = true }
-  }, [app.id, setupOpen, showMigrations, previewAttempt])
+  }, [app.id, app.appEnvironmentId, setupOpen, showMigrations, previewAttempt])
 
   const confirmSetup = async () => {
     if (!reviewed || !canReview || confirmingSetup || requesting) return
     setConfirmingSetup(true)
     try {
-      await useAppsStore.getState().confirmAppCopyDeployment(app.id)
+      await useAppsStore.getState().confirmAppCopyDeployment(app.appEnvironmentId ? { appId: app.id, appEnvironmentId: app.appEnvironmentId } : app.id)
       setSetupOpen(false)
     } catch {
-      toast.error(t('apps.copy.confirmSetupFailed'))
+      if (active.current) toast.error(t('apps.copy.confirmSetupFailed'))
     } finally {
       setConfirmingSetup(false)
     }
@@ -65,7 +69,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
   const blocked = deployDisabledReason(app)
   const inFlight = isDeployInFlight(app)
-  const deployDisabled = requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
+  const deployDisabled = !!app.appEnvironmentId || requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
   const previewUrl = app.publicUrl ?? app.fcEndpoint
   const previewDisabled = !previewUrl || app.fcStatus !== 'live'
 
@@ -202,7 +206,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
               </span>
             </a>
           )}
-          <AppDeploymentControl app={app} compact disabled={requesting || inFlight} />
+          <AppDeploymentControl key={app.appEnvironmentId ?? app.id} app={app} compact disabled={requesting || inFlight} />
         </div>
       )}
     </div>

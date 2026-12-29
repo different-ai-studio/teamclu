@@ -35,7 +35,7 @@ interface AppsState {
   listAppCopyTargets: AppsBackend["listAppCopyTargets"];
   startAppCopy: AppsBackend["startAppCopy"];
   getAppCopy: AppsBackend["getAppCopy"];
-  confirmAppCopyDeployment: (appId: string) => Promise<void>;
+  confirmAppCopyDeployment: (target: Parameters<AppsBackend["confirmAppCopyDeployment"]>[0]) => Promise<void>;
   openAppCopy: (teamId: string, appId: string) => Promise<void>;
   items: (AppRow | AppSummary)[];
   syncApp: (app: AppRow) => void;
@@ -136,7 +136,7 @@ interface AppsState {
   /** Forget that token. Admin only. True when it stuck. */
   clearGitCredential: (appId: string) => Promise<boolean>;
   /** Change any part of the login wall in one request. True when it stuck. */
-  updateAuthPolicy: (appId: string, patch: AppAuthPatch) => Promise<boolean>;
+  updateAuthPolicy: (target: Parameters<AppsBackend["updateAppAuth"]>[0], patch: AppAuthPatch) => Promise<boolean>;
   /** Bind a domain and get back the DNS records the owner must publish. */
   bindCustomDomain: (appId: string, domain: string) => Promise<AppCustomDomain | null>;
   verifyCustomDomain: (appId: string) => Promise<VerifyAppDomainResult>;
@@ -856,8 +856,19 @@ export const useAppsStore = create<AppsState>((set, get) => ({
   listAppCopyTargets: (...args) => getBackend().apps.listAppCopyTargets(...args),
   startAppCopy: (...args) => getBackend().apps.startAppCopy(...args),
   getAppCopy: (...args) => getBackend().apps.getAppCopy(...args),
-  confirmAppCopyDeployment: async (appId) => {
-    mergeRow(set, await getBackend().apps.confirmAppCopyDeployment(appId));
+  confirmAppCopyDeployment: async (target) => {
+    const row = await getBackend().apps.confirmAppCopyDeployment(target);
+    if (typeof target === "string") mergeRow(set, row);
+    else if (row.id !== target.appId || row.appEnvironmentId !== target.appEnvironmentId) {
+      throw new Error("Unverified copy confirmation");
+    } else {
+      const current = get().items.find(item => item.id === row.id && item.teamId === row.teamId);
+      const scope = { accountKey: appsCacheKey(row.teamId), teamId: row.teamId, appId: row.id };
+      const navigation = useAppEnvironmentStore.getState();
+      if (current && navigation.entries[environmentKey(scope)]?.selectedId === target.appEnvironmentId) {
+        navigation.refreshObserved(scope);
+      }
+    }
   },
   openAppCopy: async (teamId, appId) => {
     const { useCurrentTeamStore } = await import("@/stores/current-team");
@@ -1216,9 +1227,10 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       return false;
     }
   },
-  updateAuthPolicy: async (appId, patch) => {
+  updateAuthPolicy: async (target, patch) => {
     try {
-      const updated = await getBackend().apps.updateAppAuth(appId, patch);
+      const updated = await getBackend().apps.updateAppAuth(target, patch);
+      if (typeof target !== "string") return !!updated;
       if (!updated) {
         await toastError(
           i18n.t("apps.authModeUpdateFailed", "Could not change the sign-in settings"),
@@ -1233,6 +1245,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
       mergeRow(set, updated);
       return true;
     } catch (e) {
+      if (typeof target !== "string") return false;
       // The server validates scope and rules as a pair, so its message names
       // the actual problem ("paths needs at least one required rule", "* is not
       // supported"). Passing it through beats a generic failure.

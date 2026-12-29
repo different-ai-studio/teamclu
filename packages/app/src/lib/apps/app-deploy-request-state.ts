@@ -21,6 +21,11 @@ export const useAppDeployRequestStore = create<AppDeployRequestState>((set, get)
   }),
 }))
 
-export function useAppDeployRequestPending(appId: string): boolean {
-  return useAppDeployRequestStore(state => state.pendingByAppId[appId] === true)
+export function deployRequestKey(appId: string, appEnvironmentId?: string) {
+  return appEnvironmentId ? JSON.stringify([appId, appEnvironmentId]) : appId
+}
+
+export function useAppDeployRequestPending(appId: string, appEnvironmentId?: string): boolean {
+  const key = deployRequestKey(appId, appEnvironmentId)
+  return useAppDeployRequestStore(state => state.pendingByAppId[key] === true)
 }

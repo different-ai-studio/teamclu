@@ -1,3 +1,5 @@
+import { usePanelActive } from './use-panel-target'
+import { canManagePanel, panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { History, Loader2, Pencil, Play, Plus, Trash2 } from 'lucide-react'
@@ -92,7 +94,7 @@ function formatWhen(iso: string | null): string | null {
 export function AppCronTabContent({ appId }: { appId: string }) {
   const { t } = useTranslation()
   return (
-    <AppTabShell
+    <AppTabShell environmentAware
       appId={appId}
       title={t('apps.cron.tabTitle', '定时任务')}
       description={t(
@@ -107,6 +109,7 @@ export function AppCronTabContent({ appId }: { appId: string }) {
 
 function CronBody({ app }: { app: AppRow }) {
   const { t } = useTranslation()
+  const active = usePanelActive()
   const [jobs, setJobs] = React.useState<AppCronJob[] | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [canManage, setCanManage] = React.useState(false)
@@ -119,14 +122,12 @@ function CronBody({ app }: { app: AppRow }) {
   const load = React.useCallback(async () => {
     setLoading(true)
     try {
-      const [list, grants] = await Promise.all([
-        getBackend().apps.listAppCronJobs(app.id),
-        getBackend().apps.listAppAccess(app.id),
+      const [list, admin] = await Promise.all([
+        getBackend().apps.listAppCronJobs(panelTarget(app)),
+        canManagePanel(getBackend().apps, app),
       ])
       setJobs(list ?? [])
-      // Reading the grant list is `admin`-only, which is the same tier that may
-      // change a schedule — so its success is the answer, with no second call.
-      setCanManage(grants !== null)
+      setCanManage(admin)
     } catch (e) {
       console.error('[AppCronTab] failed to load', e)
       setJobs([])
@@ -134,14 +135,14 @@ function CronBody({ app }: { app: AppRow }) {
     } finally {
       setLoading(false)
     }
-  }, [app.id])
+  }, [app])
 
   React.useEffect(() => {
     void load()
   }, [load])
 
   const failed = (e: unknown) =>
-    toast.error(t('apps.cron.error', '定时任务操作失败'), {
+    active.current && toast.error(t('apps.cron.error', '定时任务操作失败'), {
       description: e instanceof Error ? e.message : String(e),
     })
 
@@ -149,8 +150,8 @@ function CronBody({ app }: { app: AppRow }) {
     try {
       const saved =
         job === 'new'
-          ? await getBackend().apps.createAppCronJob(app.id, input)
-          : await getBackend().apps.updateAppCronJob(app.id, job.id, input)
+          ? await getBackend().apps.createAppCronJob(panelTarget(app), input)
+          : await getBackend().apps.updateAppCronJob(panelTarget(app), job.id, input)
       if (!saved) throw new Error(t('apps.cron.notAllowed', '没有权限修改这个应用的定时任务'))
       setJobs((prev) => {
         const list = prev ?? []
@@ -162,7 +163,7 @@ function CronBody({ app }: { app: AppRow }) {
       })
       setEditing(null)
       // The panel counts these; it loads them once per app selection.
-      invalidateAppSummary()
+      if (active.current) invalidateAppSummary()
     } catch (e) {
       failed(e)
     }
@@ -171,7 +172,7 @@ function CronBody({ app }: { app: AppRow }) {
   const toggle = async (job: AppCronJob, enabled: boolean) => {
     setBusyId(job.id)
     try {
-      const saved = await getBackend().apps.updateAppCronJob(app.id, job.id, { enabled })
+      const saved = await getBackend().apps.updateAppCronJob(panelTarget(app), job.id, { enabled })
       if (!saved) {
         // 404 is "gone, or no longer yours". Dropping it left the switch
         // snapped back with nothing said.
@@ -189,16 +190,16 @@ function CronBody({ app }: { app: AppRow }) {
   const runNow = async (job: AppCronJob) => {
     setBusyId(job.id)
     try {
-      const out = await getBackend().apps.runAppCronJobNow(app.id, job.id)
+      const out = await getBackend().apps.runAppCronJobNow(panelTarget(app), job.id)
       if (!out) throw new Error(t('apps.cron.notAllowed', '没有权限修改这个应用的定时任务'))
       if (out.status === 'success') {
-        toast.success(t('apps.cron.ranOk', '跑完了 —— 应用返回 {{status}}', {
+        if (active.current) toast.success(t('apps.cron.ranOk', '跑完了 —— 应用返回 {{status}}', {
           status: out.responseStatus ?? 200,
         }))
       } else {
         // The failure text is the useful part (it names the login wall by the
         // tab that fixes it), so it goes in the description, not truncated.
-        toast.error(t('apps.cron.ranFailed', '这一次没跑成功'), {
+        if (active.current) toast.error(t('apps.cron.ranFailed', '这一次没跑成功'), {
           description: out.error ?? undefined,
         })
       }
@@ -212,14 +213,14 @@ function CronBody({ app }: { app: AppRow }) {
   const remove = async (job: AppCronJob) => {
     setBusyId(job.id)
     try {
-      const ok = await getBackend().apps.deleteAppCronJob(app.id, job.id)
+      const ok = await getBackend().apps.deleteAppCronJob(panelTarget(app), job.id)
       if (!ok) {
         failed(new Error(t('apps.cron.deleteFailed', '删不掉 —— 它可能已经被删了，或者你已经没有权限。')))
         return
       }
       setJobs((prev) => (prev ?? []).filter((j) => j.id !== job.id))
       setConfirmDelete(null)
-      invalidateAppSummary()
+      if (active.current) invalidateAppSummary()
     } catch (e) {
       failed(e)
     } finally {
@@ -639,7 +640,7 @@ function HistoryDialog({
     let cancelled = false
     void (async () => {
       try {
-        const list = await getBackend().apps.listAppCronRuns(app.id, job.id)
+        const list = await getBackend().apps.listAppCronRuns(panelTarget(app), job.id)
         if (!cancelled) setRuns(list ?? [])
       } catch {
         if (!cancelled) setRuns([])
@@ -648,7 +649,7 @@ function HistoryDialog({
     return () => {
       cancelled = true
     }
-  }, [app.id, job.id])
+  }, [app, job.id])
 
   return (
     <AlertDialog open onOpenChange={(open) => !open && onClose()}>

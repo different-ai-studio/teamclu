@@ -1,3 +1,5 @@
+import { copyVariables, isOrdinaryVariable, type VariableCopy } from '@/lib/apps/copy-environment-variables'
+import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -16,7 +18,7 @@ import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
 import type { EnvironmentOverview } from './AppEnvironmentPicker'
 
 type Props = EnvironmentOverview & { app: AppRow | AppSummary }
-type Action = { recycle?: boolean; title: string; subject: string; hint: string; run: () => Promise<void> }
+type Action = { recycle?: boolean; title: string; subject: string; hint: string; run: () => Promise<void | VariableCopy> }
 const selectStyle = 'min-w-0 rounded-[7px] border border-border bg-paper px-2 py-1.5 text-[13px] text-foreground'
 const group = 'space-y-3 rounded-[14px] border border-border-soft bg-paper p-4'
 const controls = 'flex flex-wrap items-center gap-2'
@@ -44,15 +46,39 @@ type EditorState = {
 /** Scope, selected ID and management capability key this component. Only the
  * local draft and write lock survive a refresh, never a confirmation or grant. */
 export function ApplicationEnvironments(props: Props) {
+  const { t } = useTranslation()
+  const active = usePanelActive()
+  const [pending, setPending] = React.useState<VariableCopy | null>(null)
   const [draft, setDraft] = React.useState<Draft | null>(null)
   const writing = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
+  const { scope } = props
+  async function copy(plan: VariableCopy) {
+    const current = () => active.current && scope.accountKey === appsCacheKey(scope.teamId)
+    setBusy(true)
+    try {
+      const keys = await copyVariables(getBackend().apps, plan, current)
+      if (current()) setPending(previous => {
+        const rest = previous?.keys.filter(key => !plan.keys.includes(key)) ?? []
+        return keys.length || rest.length ? { ...plan, keys: [...rest, ...keys] } : null
+      })
+    } finally { setBusy(false) }
+  }
   if (props.refreshing) return null
-  return <VerifiedSettings key={props.request} {...props} draft={draft} setDraft={setDraft}
-    writing={writing} busy={busy} setBusy={setBusy} />
+  return <>
+    {pending && <div className={controls}>
+      {pending.keys.map(key => <Button key={key} size="sm" variant="outline" disabled={busy}
+        onClick={() => void copy({ ...pending, keys: [key] })}>{t('apps.environmentPicker.retry')} · {key}</Button>)}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPending(null)}>{t('common.close')}</Button>
+    </div>}
+    <VerifiedSettings pendingCopy={!!pending} copy={copy} key={props.request} {...props} draft={draft} setDraft={setDraft}
+      writing={writing} busy={busy} setBusy={setBusy} />
+  </>
 }
 
-function VerifiedSettings({ app, scope, page, detail, draft, setDraft, writing, busy, setBusy }: Props & EditorState & {
+function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, setDraft, writing, busy, setBusy }: Props & EditorState & {
+  pendingCopy: boolean
+  copy: (plan: VariableCopy) => Promise<void>
   writing: React.RefObject<boolean>
   busy: boolean
   setBusy: (value: boolean) => void
@@ -104,8 +130,9 @@ function VerifiedSettings({ app, scope, page, detail, draft, setDraft, writing, 
     writing.current = true
     setBusy(true)
     try {
-      await action.run()
+      const plan = await action.run()
       setDraft(null)
+      if (plan) await copy(plan)
       // The first registration makes multi-environment mode sticky.
       if (scope.accountKey !== appsCacheKey(scope.teamId)) return
       reload()
@@ -136,7 +163,7 @@ function VerifiedSettings({ app, scope, page, detail, draft, setDraft, writing, 
           <Button size="sm" variant="ghost" onClick={reload}>{t('apps.environments.refresh')}</Button>
           {managed && <Button size="sm" variant="outline"
             onClick={() => openAppAccess(app, t('apps.environments.permissions'))}>{t('apps.environments.permissions')}</Button>}
-          {managed && page && <Button size="sm" disabled={bin.atCapacity || !branches || !!draft || busy}
+          {managed && page && <Button size="sm" disabled={pendingCopy || bin.atCapacity || !branches || !!draft || busy}
             onClick={() => setDraft(startDraft(null))}>{t('apps.environments.add')}</Button>}
         </div>
         {binError && <p role="alert">{t('apps.environments.binError')}</p>}
@@ -165,7 +192,7 @@ function VerifiedSettings({ app, scope, page, detail, draft, setDraft, writing, 
           {targetAdmin && offline && defaultTarget && <p>{t('apps.environments.last')}</p>}
         </>}
         {managed && page && draft && validDraft && (branches || remoteError) && !busy &&
-          <EnvironmentEditor appId={appId} draft={draft} update={patch => setDraft({ ...draft, ...patch })}
+          <EnvironmentEditor sourceId={current?.appEnvironmentId} appId={appId} draft={draft} update={patch => setDraft({ ...draft, ...patch })}
             items={page.items} bin={bin} branches={branches}
             onCancel={() => { setDraft(null); setError('') }} ask={ask} />}
         {error && <p role="alert" className="text-destructive">{error}</p>}
@@ -225,7 +252,8 @@ function VerifiedSettings({ app, scope, page, detail, draft, setDraft, writing, 
   )
 }
 
-function EnvironmentEditor({ appId, draft, update, items, bin, branches, onCancel, ask }: {
+function EnvironmentEditor({ sourceId, appId, draft, update, items, bin, branches, onCancel, ask }: {
+  sourceId?: string
   appId: string
   draft: Draft
   update: (patch: Partial<Draft>) => void
@@ -237,6 +265,21 @@ function EnvironmentEditor({ appId, draft, update, items, bin, branches, onCance
 }) {
   const { t } = useTranslation()
   const { name, existing, create, newBranch, sha, editing, keys } = draft
+  const [optIn, setOptIn] = React.useState(false)
+  const [available, setAvailable] = React.useState<string[]>([])
+  const [selected, setSelected] = React.useState<string[]>([])
+  const [readError, setReadError] = React.useState(false)
+  React.useEffect(() => {
+    if (!optIn || !sourceId) return
+    let stale = false
+    setReadError(false)
+    void getBackend().apps.listAppEnv({ appId, appEnvironmentId: sourceId }).then(list => {
+      if (stale) return
+      if (!list) setReadError(true)
+      else setAvailable(list.items.filter(isOrdinaryVariable).map(item => item.key))
+    }, () => { if (!stale) setReadError(true) })
+    return () => { stale = true }
+  }, [appId, sourceId, optIn])
   const [refs, setRefs] = React.useState(branches)
   const [loading, setLoading] = React.useState(false)
   const [failed, setFailed] = React.useState(false)
@@ -271,14 +314,17 @@ function EnvironmentEditor({ appId, draft, update, items, bin, branches, onCance
     const rename = displayName === editing?.name ? {} : { name: displayName }
     ask({
       title: t(editing ? 'apps.environments.edit' : 'apps.environments.add'),
-      subject: [displayName, branch, create && sha].filter(Boolean).join(' · '),
+      subject: [displayName, branch, create && sha, ...selected].filter(Boolean).join(' · '),
       hint: [t('apps.environments.saveHint'), shared && t('apps.environments.shared')].filter(Boolean).join(' '),
-      run: () => {
+      run: async () => {
         if (editing) return apps.patchEnvironment({ appId, appEnvironmentId: editing.appEnvironmentId }, changedBranch
           ? { ...rename, branch, expectedBindingRevision: editing.bindingRevision } : { name: displayName })
         // Reconcile a lost response only for an actually submitted request.
         update({ keys: new Map(keys).set(fingerprint, idempotencyKey) })
-        return apps.createEnvironment(appId, { ...input, idempotencyKey })
+        const destination = await apps.createEnvironment(appId, { ...input, idempotencyKey })
+        if (sourceId && optIn && selected.length) {
+          return { source: { appId, appEnvironmentId: sourceId }, destination, keys: selected }
+        }
       },
     })
   }
@@ -315,9 +361,20 @@ function EnvironmentEditor({ appId, draft, update, items, bin, branches, onCance
       {failed && <span role="alert">{t('apps.environments.failed')}</span>}
     </div>}
     {shared && <p>{t('apps.environments.shared')}</p>}
-    {!editing && <label className={controls + ' text-muted-foreground'}>
-      <input type="checkbox" disabled />{t('apps.environments.copy')}
-    </label>}
+    {!editing && sourceId && <fieldset className="space-y-2">
+      <label className={controls}>
+        <input type="checkbox" checked={optIn} onChange={event => {
+          setOptIn(event.target.checked)
+          setSelected([])
+          setAvailable([])
+        }} />{t('apps.environments.copy')}
+      </label>
+      {optIn && readError && <p role="alert">{t('apps.environments.failed')}</p>}
+      {optIn && available.map(key => <label key={key} className={controls + ' font-mono'}>
+        <input type="checkbox" checked={selected.includes(key)} onChange={event =>
+          setSelected(event.target.checked ? [...selected, key] : selected.filter(item => item !== key))} />{key}
+      </label>)}
+    </fieldset>}
     <div className={controls}>
       <Button size="sm" disabled={invalid} onClick={save}>{t('apps.environments.save')}</Button>
       <Button size="sm" variant="ghost" onClick={onCancel}>{t('common.cancel')}</Button>

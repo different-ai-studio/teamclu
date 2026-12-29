@@ -15,7 +15,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
 
-const app = { id: 'source', name: 'Source' } as AppRow
+const app = { environmentMode: 'legacy', id: 'source', name: 'Source' } as AppRow
 describe('AppCopyDialog', () => {
   it('paginates targets, requires disclosure, and retries the same request without switching teams', async () => {
     api.listAppCopyTargets.mockReset()
@@ -129,4 +129,18 @@ describe('AppCopyDialog', () => {
     } finally { vi.useRealTimers() }
   })
 
+})
+
+it('copies a scoped source and shows its pinned branch and serving commits separately', async () => {
+  api.listAppCopyTargets.mockReset().mockResolvedValue({ items: [{ id: 'a', name: 'Team A' }], nextCursor: null })
+  api.startAppCopy.mockReset().mockResolvedValue({ id: 'job', status: 'succeeded', stage: 'complete',
+    source: { appEnvironmentId: 'test', branch: 'qa', sha: '12345678', servingSha: '87654321' } })
+  render(<AppCopyDialog app={{ ...app, environmentMode: 'multi', appEnvironmentId: 'test' }} open onOpenChange={vi.fn()} />)
+  await screen.findByRole('option', { name: 'Team A' })
+  fireEvent.change(screen.getByLabelText('apps.copy.team'), { target: { value: 'a' } })
+  fireEvent.click(screen.getByRole('checkbox'))
+  fireEvent.click(screen.getByRole('button', { name: 'apps.copy.submit' }))
+  expect(await screen.findByText(/qa.*12345678/)).toBeTruthy()
+  expect(screen.getByText(/87654321/)).toBeTruthy()
+  expect(api.startAppCopy.mock.calls[0][0]).toEqual({ appId: app.id, appEnvironmentId: 'test' })
 })

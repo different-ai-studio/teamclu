@@ -602,3 +602,29 @@ describe('cold runtime start', () => {
     expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
   })
 })
+
+it('enables a scoped runtime session independently of development bindings', async () => {
+  const { enableAppMainSession } = await import('../app-session')
+  mocks.daemonAppOps.mockResolvedValue({ ok: true, data: {} })
+  mocks.createSessionShell.mockResolvedValue({ sessionId: 'runtime' })
+  const scoped = { ...app, environmentMode: 'multi', appEnvironmentId: 'test', canManageDeployment: true }
+  await expect(enableAppMainSession(scoped as never, 'Main')).resolves.toEqual({ ok: true, sessionId: 'runtime' })
+  expect(mocks.daemonAppOps).toHaveBeenCalledWith({
+    action: 'agent_enable', appId: app.id, appEnvironmentId: 'test', args: { session: 'runtime' },
+  })
+  expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
+  expect(mocks.getAppWorkBinding).not.toHaveBeenCalled()
+})
+
+it('accepts a work conflict for runtime only on fresh proof of the exact active main session', async () => {
+  const { prepareRuntimeSession } = await import('../app-session-setup')
+  mocks.getSession.mockResolvedValue({ id: 'runtime', team_id: app.teamId, app_id: app.id })
+  mocks.listApps.mockResolvedValue([{ ...app, environmentMode: 'multi' }])
+  mocks.getAppWorkBinding.mockRejectedValue({ code: 'app_work_binding_conflict' })
+  mocks.listAppEnvironments.mockResolvedValue({ items: [{ appEnvironmentId: 'test', lifecycle: 'active' }] })
+  mocks.getAppMainSession.mockResolvedValueOnce({ appId: app.id, sessionId: 'runtime', enabled: true, worktreePath: '/worktree' })
+  await prepareRuntimeSession('runtime', app.teamId)
+  expect(mocks.getAppMainSession).toHaveBeenCalledWith({ appId: app.id, appEnvironmentId: 'test' })
+  expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
+  await expect(prepareRuntimeSession('runtime', app.teamId)).rejects.toThrow()
+})

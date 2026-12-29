@@ -8,6 +8,7 @@ import { AppSettingsTabContent } from '../AppSettingsTabContent'
 import { AppControlPanel } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
+  listAppEnv: vi.fn(), putAppEnv: vi.fn(),
   listAppEnvironments: vi.fn(), getApp: vi.fn(), listEnvironmentRecycleBin: vi.fn(),
   listEnvironmentBranches: vi.fn(), createEnvironment: vi.fn(), patchEnvironment: vi.fn(),
   setEnvironmentDefaults: vi.fn(), recycleEnvironment: vi.fn(), restoreEnvironment: vi.fn(),
@@ -254,4 +255,34 @@ it.each([false, true])('lets the server decide if a sole visible non-default tar
   expect(apps.recycleEnvironment).toHaveBeenCalledWith({ appId: 'a', appEnvironmentId: 'test' })
   if (last) expect(await screen.findByRole('alert')).toHaveTextContent(label('last'))
   else await waitFor(() => expect(apps.listAppEnvironments).toHaveBeenCalledTimes(2))
+})
+
+it('copies selected ordinary keys only and retries just the failed key against the created ID', async () => {
+  const variable = (key: string, value: string | null = 'blue', isSecret = false) => ({ key, value, isSecret, updatedAt: '1' })
+  apps.listAppEnv.mockImplementation(async ({ appEnvironmentId }) => ({
+    canWrite: appEnvironmentId === 'new',
+    items: appEnvironmentId === 'prod' ? [variable('COLOR'), variable('SIZE'), variable('OTHER'),
+      variable('PORT'), variable('TEAMCLU_DB'), variable('MASKED', null), variable('PRIVATE', 'secret', true),
+      variable('AUTH_TOKEN'), variable('CONFIG', 'Bearer abcdef1234')] : [],
+  }))
+  const destination = { appId: app.id, appEnvironmentId: 'new' }
+  apps.createEnvironment.mockResolvedValue(destination)
+  apps.putAppEnv.mockResolvedValueOnce(variable('COLOR')).mockRejectedValueOnce(new Error('sensitive')).mockResolvedValue(variable('SIZE'))
+  show()
+  await click('add')
+  change('name', 'Stage')
+  change('branch', 'dev')
+  fireEvent.click(screen.getByLabelText(label('copy')))
+  fireEvent.click(await screen.findByLabelText('COLOR'))
+  fireEvent.click(screen.getByLabelText('SIZE'))
+  expect(screen.queryByText(/PORT|TEAMCLU_DB|MASKED|PRIVATE|AUTH_TOKEN|CONFIG|blue/)).toBeNull()
+  await click('save')
+  await click('confirm')
+  const retry = await screen.findByRole('button', { name: /retry.*SIZE/ })
+  expect(screen.queryByText(/sensitive/)).toBeNull()
+  fireEvent.click(retry)
+  await waitFor(() => expect(apps.putAppEnv).toHaveBeenCalledTimes(3))
+  expect(apps.putAppEnv.mock.calls.map(([target, key]) => [target, key])).toEqual(
+    ['COLOR', 'SIZE', 'SIZE'].map(key => [destination, key]))
+  expect(apps.createEnvironment).toHaveBeenCalledOnce()
 })

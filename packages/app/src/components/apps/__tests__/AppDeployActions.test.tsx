@@ -265,3 +265,28 @@ it('shows retry and one cleanup failure state', async () => {
   expect(screen.getByRole('status')).toHaveTextContent('清理未完成')
   expect(screen.getByTestId('app-deploy-actions')).not.toHaveTextContent('第三方登录尚未支持部署')
 })
+
+it('closes the old confirmation and previews only the selected server URL', async () => {
+  const prod = app({ environmentMode: 'multi', appEnvironmentId: 'prod', canManageDeployment: true, fcStatus: 'live', publicUrl: 'https://prod.invalid' })
+  const test = { ...prod, appEnvironmentId: 'test', publicUrl: 'https://test.invalid' }
+  deployment.getApp.mockResolvedValue(prod)
+  const { rerender } = render(<AppDeployActions app={prod} />)
+  fireEvent.click(await screen.findByRole('button', { name: '卸载部署' }))
+  expect(screen.getByText('确认卸载')).toBeTruthy()
+  deployment.getApp.mockResolvedValue(test)
+  rerender(<AppDeployActions app={test} />)
+  expect(screen.queryByText('确认卸载')).toBeNull()
+  fireEvent.click(screen.getByTestId('app-deploy-actions-preview'))
+  expect(openAppPreview).toHaveBeenCalledWith(test)
+  expect(deployment.syncApp).not.toHaveBeenCalled()
+  expect(deployment.getApp).toHaveBeenLastCalledWith(test.id, { appEnvironmentId: 'test' })
+})
+
+it('never shows another environment’s pending request', () => {
+  const { begin, finish } = useAppDeployRequestStore.getState()
+  const scoped = app({ environmentMode: 'multi', appEnvironmentId: 'test' })
+  render(<AppDeployActions app={scoped} />)
+  act(() => { begin(scoped.id) })
+  expect(screen.getByTestId('app-deploy-actions-deploy')).not.toHaveTextContent('部署中…')
+  act(() => finish(scoped.id))
+})

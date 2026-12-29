@@ -1,3 +1,4 @@
+import { panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, Loader2, Plus, RefreshCw, X } from 'lucide-react'
@@ -174,7 +175,7 @@ function RolesMultiSelect({
 export function AppAuthTabContent({ appId }: { appId: string }) {
   const { t } = useTranslation()
   return (
-    <AppTabShell
+    <AppTabShell environmentAware
       appId={appId}
       title={t('apps.auth.tabTitle', '应用权限')}
       description={t(
@@ -190,7 +191,7 @@ export function AppAuthTabContent({ appId }: { appId: string }) {
 function AuthBody({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const updateAuthPolicy = useAppsStore((s) => s.updateAuthPolicy)
-  const requestingDeploy = useAppDeployRequestPending(app.id)
+  const requestingDeploy = useAppDeployRequestPending(app.id, app.appEnvironmentId)
   const deploying = requestingDeploy || isDeployInFlight(app)
 
   const [mode, setMode] = React.useState<AppAuthMode>(app.authMode)
@@ -216,7 +217,7 @@ function AuthBody({ app }: { app: AppRow }) {
   React.useEffect(() => {
     active.current = true
     let cancelled = false
-    void getBackend().apps.getAppAuthInfo(app.id).then(info => {
+    void getBackend().apps.getAppAuthInfo(panelTarget(app)).then(info => {
       if (cancelled) return
       setOrgRoles(info.roles)
       setOrganization(info.organizationStatus === 'configured' ? info.organization : null)
@@ -228,6 +229,7 @@ function AuthBody({ app }: { app: AppRow }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.id])
 
+  const pendingRedeploy = (app.appEnvironmentId ? policy : app).authModePendingRedeploy
   const walled = mode === 'platform'
   const nothingProtected = walled && !baseline.requiresLogin && !rules.some(r => r.requiresLogin)
   const blankPath = rules.some(r => !r.path.trim())
@@ -241,12 +243,13 @@ function AuthBody({ app }: { app: AppRow }) {
     setSaving(true)
     setSaveError(null)
     try {
-      const succeeded = await updateAuthPolicy(app.id, { authMode: mode,
+      const succeeded = await updateAuthPolicy(panelTarget(app), { authMode: mode,
         ...(walled ? buildAuthPolicyPatch(baseline, rules, policy) : {}) })
       if (!active.current) return
       if (!succeeded) { setSaveError('write'); return }
       try {
-        const [info, serverApp] = await Promise.all([getBackend().apps.getAppAuthInfo(app.id), getBackend().apps.getApp(app.id)])
+        const [info, serverApp] = await Promise.all([getBackend().apps.getAppAuthInfo(panelTarget(app)), app.appEnvironmentId
+          ? getBackend().apps.getApp(app.id, { appEnvironmentId: app.appEnvironmentId }) : getBackend().apps.getApp(app.id)])
         if (!active.current) return
         if (!serverApp) throw new Error('App unavailable')
         setOrgRoles(info.roles)
@@ -508,12 +511,12 @@ function AuthBody({ app }: { app: AppRow }) {
         )}
       </div>
 
-      {(app.authModePendingRedeploy || deploying) && (
+      {(pendingRedeploy || deploying) && (
         <section
           className="rounded-lg border border-border-soft bg-surface-2/40 p-3"
           data-testid="app-auth-pending-redeploy"
         >
-          {app.authModePendingRedeploy && (
+          {pendingRedeploy && (
             <p className="mb-2 text-[12.5px] text-muted-foreground">
               {t(
                 'apps.controlPanel.authEnvPending',
@@ -526,7 +529,7 @@ function AuthBody({ app }: { app: AppRow }) {
             variant="outline"
             size="sm"
             className="h-9 gap-1.5 rounded-[7px] text-[13px]"
-            disabled={deploying || app.provisionStatus !== 'ready'}
+            disabled={!!app.appEnvironmentId || deploying || app.provisionStatus !== 'ready'}
             onClick={() => void requestAgentDeploy(app)}
             data-testid="app-auth-redeploy-now"
           >

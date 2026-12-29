@@ -1,3 +1,4 @@
+import { panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -102,13 +103,13 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
     if (!open || !job || error || job.status === 'failed' || job.status === 'succeeded') return
     let cancelled = false
     const timer = window.setTimeout(() => {
-      void useAppsStore.getState().getAppCopy(app.id, job.id).then(
+      void useAppsStore.getState().getAppCopy(panelTarget(app), job.id).then(
         (next) => { if (!cancelled) setJob(next) },
         (failure: unknown) => { if (!cancelled) setError(errorKey(failure)) },
       )
     }, 2000)
     return () => { cancelled = true; window.clearTimeout(timer) }
-  }, [app.id, error, job, open])
+  }, [app, error, job, open])
 
   const startAnother = () => {
     request.current = null
@@ -124,13 +125,13 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
   const start = async () => {
     if (action.current || busy || !teams.some((team) => team.id === teamId) || !name.trim() || !confirmed) return
     const input = { targetTeamId: teamId, name: name.trim(), sharedContentConfirmed: true as const }
-    const fingerprint = JSON.stringify(input)
+    const fingerprint = JSON.stringify([panelTarget(app), input])
     if (request.current?.fingerprint !== fingerprint) request.current = { fingerprint, key: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('') }
     action.current = true
     setBusy(true)
     setError(null)
     try {
-      setJob(await useAppsStore.getState().startAppCopy(app.id, input, request.current.key))
+      setJob(await useAppsStore.getState().startAppCopy(panelTarget(app), input, request.current.key))
     } catch (failure) {
       setError(errorKey(failure))
     } finally {
@@ -213,6 +214,12 @@ export function AppCopyDialog({ app, open, onOpenChange }: {
         {job && (
           <div className="space-y-2 text-[13px]">
             <p role="status">{t(copyStatus[job.status])}</p>
+            {job.source && job.source.appEnvironmentId === app.appEnvironmentId && (
+              <div className="space-y-1 break-all font-mono text-[11px] text-muted-foreground">
+                <p>{t('apps.environments.branchCommit')} · {job.source.branch} · {job.source.sha}</p>
+                <p>{t('apps.environments.servingCommit')} · {job.source.servingSha ?? t('apps.environments.notServing')}</p>
+              </div>
+            )}
             {job.status === 'running' && <p className="text-muted-foreground">{t(copyStage[job.stage])}</p>}
             {job.status === 'succeeded' && <p>{t('apps.copy.setup')}</p>}
             {job.status === 'failed' && job.errorCode && (

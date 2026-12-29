@@ -1,3 +1,4 @@
+import { usePanelTarget } from './use-panel-target'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RotateCcw } from 'lucide-react'
@@ -99,6 +100,7 @@ function RdsMetrics({ observation }: { observation: AppRdsObservability }) {
 type RdsRequestState = { key: number } & ({ observation: AppRdsObservability } | { error: 'unavailable' | 'forbidden' | 'error' })
 
 export function AppRdsObservabilityTabContent({ appId }: { appId: string }) {
+  const target = usePanelTarget(appId)
   const { t } = useTranslation()
   const [preset, setPreset] = useState('60')
   const [request, setRequest] = useState(() => ({ key: 0, window: recentWindow(60) }))
@@ -107,7 +109,7 @@ export function AppRdsObservabilityTabContent({ appId }: { appId: string }) {
 
   useEffect(() => {
     let current = true
-    void getBackend().apps.readAppRdsObservability(appId, request.window).then(
+    void getBackend().apps.readAppRdsObservability(target, request.window).then(
       (observation) => { if (current) setResult({ key: request.key, observation }) },
       (error: unknown) => {
         if (!current) return
@@ -117,7 +119,7 @@ export function AppRdsObservabilityTabContent({ appId }: { appId: string }) {
       },
     )
     return () => { current = false }
-  }, [appId, request])
+  }, [target, request])
 
   function updateWindow(window: AppRdsWindow) {
     setInvalid(false)

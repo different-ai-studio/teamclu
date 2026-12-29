@@ -1906,6 +1906,7 @@ export interface AppCopyInput {
   sharedContentConfirmed: true;
 }
 export interface AppCopyJob {
+  source?: { appEnvironmentId: string; branch: string; sha: string; tree: string; servingSha: string | null };
   id: string;
   status: "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
   stage: "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
@@ -1928,16 +1929,16 @@ export type EnvironmentDefaults = { defaultEnvironmentId: string } | { defaultWo
 export interface AppsBackend {
   internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
-  startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
-  getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
-  confirmAppCopyDeployment(appId: string): Promise<AppRow>;
-  getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
+  startAppCopy(target: string | AppTarget, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
+  getAppCopy(target: string | AppTarget, jobId: string): Promise<AppCopyJob>;
+  confirmAppCopyDeployment(target: string | AppTarget): Promise<AppRow>;
+  getAppAuthInfo(target: string | AppTarget): Promise<AppAuthInfo>;
   listApps(teamId: string): Promise<AppListItem[]>;
   listEnvironmentBranches(appId: string, cursor?: string): Promise<EnvironmentBranchPage>;
   listEnvironmentRecycleBin(appId: string): Promise<EnvironmentRecycleBin>;
   createEnvironment(appId: string, input: {
     name: string; branch: string; createFromSha?: string; idempotencyKey: string;
-  }): Promise<void>;
+  }): Promise<AppTarget>;
   patchEnvironment(target: AppTarget, patch: EnvironmentPatch): Promise<void>;
   setEnvironmentDefaults(appId: string, patch: EnvironmentDefaults): Promise<void>;
   recycleEnvironment(target: AppTarget): Promise<void>;
@@ -1961,11 +1962,11 @@ export interface AppsBackend {
   getAppWorkBinding(appId: string, sessionId: string): Promise<WorkBinding | null>;
   putAppWorkBinding(appId: string, sessionId: string,
     target: { appEnvironmentId: string; expectedBindingRevision: string }): Promise<WorkBinding>;
-  getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
+  getAppMainSession(target: string | AppTarget): Promise<AppMainSessionRow | null>;
   /** Stop taking visitor actions. Needs admin; the session stays. */
-  disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
+  disableAppMainSession(target: string | AppTarget): Promise<AppMainSessionRow>;
   /** Let the app's backend post actions, or stop it. Needs admin. */
-  setAppServerActions(appId: string, enabled: boolean): Promise<AppMainSessionRow>;
+  setAppServerActions(target: string | AppTarget, enabled: boolean): Promise<AppMainSessionRow>;
   /**
    * Report the seed lifecycle the desktop drives. `provisionError` is why an
    * `error` happened; the server stores it so the row says what went wrong.
@@ -2040,7 +2041,7 @@ export interface AppsBackend {
   /** Revoke a member grant (creator or app admin only). False on 404. */
   removeAppAccess(appId: string, memberId: string): Promise<boolean>;
   /** Delete an app (admin required). False on 404. */
-  undeployApp(appId: string): Promise<AppUndeployResult>;
+  undeployApp(target: string | AppTarget): Promise<AppUndeployResult>;
   deleteApp(appId: string): Promise<boolean>;
   /** Change auth mode (creator only). Returns null on 404. */
   /**
@@ -2050,7 +2051,7 @@ export interface AppsBackend {
    * pair — `paths` with nothing `required` is refused — so splitting them
    * across two PATCHes would be rejected on the intermediate state.
    */
-  updateAppAuth(appId: string, patch: AppAuthPatch): Promise<AppRow | null>;
+  updateAppAuth(target: string | AppTarget, patch: AppAuthPatch): Promise<AppRow | null>;
   /**
    * The bound domain with the DNS records to publish. Admin only: null (404)
    * for anyone who may not change it, who reads the domain off the app row.
@@ -2067,16 +2068,16 @@ export interface AppsBackend {
   // non-member, so the tier never learns the feature exists.
 
   /** Tables in the app's own database, or why there are none. Null on 404. */
-  listAppDataTables(appId: string): Promise<AppDataTablesResult | null>;
-  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails>;
-  runAppDataSql(appId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
-  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true }>;
+  listAppDataTables(target: string | AppTarget): Promise<AppDataTablesResult | null>;
+  getAppDataTableDetails(target: string | AppTarget, table: string): Promise<AppDataTableDetails>;
+  runAppDataSql(target: string | AppTarget, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelAppDataSql(target: string | AppTarget, operationId: string): Promise<{ accepted: true }>;
   /** One page of rows, keyset-paged over the primary key. */
-  readAppDataRows(appId: string, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
+  readAppDataRows(target: string | AppTarget, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
   /** Update one row by key; returns the row **re-read after the write**, so
    *  triggers and defaults that rewrote the submitted value are visible. */
   updateAppDataRow(
-    appId: string,
+    target: string | AppTarget,
     table: string,
     rowKey: string,
     patch: Record<string, unknown>,
@@ -2084,12 +2085,12 @@ export interface AppsBackend {
   /** Insert one row; columns left out take their default. Returns the row
    *  **re-read after the write**, generated key included. */
   insertAppDataRow(
-    appId: string,
+    target: string | AppTarget,
     table: string,
     values: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
   /** Delete one row by key. */
-  deleteAppDataRow(appId: string, table: string, rowKey: string): Promise<void>;
+  deleteAppDataRow(target: string | AppTarget, table: string, rowKey: string): Promise<void>;
 
   // --- File storage (design 2026-09-09-app-storage-design) ---
   // `read` may browse and download, `write` may also upload and delete,
@@ -2097,61 +2098,61 @@ export interface AppsBackend {
   // prefix of a shared bucket; there is no bucket per app.
 
   /** One page of the app's files. Null on 404. */
-  listAppFiles(appId: string, query?: AppFilesQuery): Promise<AppFilesPage | null>;
+  listAppFiles(target: string | AppTarget, query?: AppFilesQuery): Promise<AppFilesPage | null>;
   /** Bytes used and the quota in force. `bytes` is deliberately stale. */
-  getAppStorageUsage(appId: string): Promise<AppStorageUsage | null>;
+  getAppStorageUsage(target: string | AppTarget): Promise<AppStorageUsage | null>;
   /** Re-measure now, rather than waiting for the periodic sweep. */
-  refreshAppStorageUsage(appId: string): Promise<AppStorageUsage | null>;
+  refreshAppStorageUsage(target: string | AppTarget): Promise<AppStorageUsage | null>;
   /** Signed PUT; the browser sends the bytes straight to storage. */
   createAppFileUploadUrl(
-    appId: string,
+    target: string | AppTarget,
     input: { path: string; contentType?: string | null },
   ): Promise<{ url: string; path: string; expiresIn: number } | null>;
   /** Signed GET, forced to download rather than render. */
   createAppFileDownloadUrl(
-    appId: string,
+    target: string | AppTarget,
     path: string,
   ): Promise<{ url: string; size?: number; contentType?: string | null } | null>;
   /** Delete one file. */
-  deleteAppFile(appId: string, path: string): Promise<void>;
+  deleteAppFile(target: string | AppTarget, path: string): Promise<void>;
   /** Delete every key under one folder. `prompt`+, like deleting each file. */
-  deleteAppFolder(appId: string, prefix: string): Promise<{ deleted: number } | null>;
+  deleteAppFolder(target: string | AppTarget, prefix: string): Promise<{ deleted: number } | null>;
   /** Delete every file. Irreversible, `admin` only. */
-  purgeAppFiles(appId: string): Promise<{ deleted: number } | null>;
+  purgeAppFiles(target: string | AppTarget): Promise<{ deleted: number } | null>;
   /** Set or clear (null) this app's ceiling. */
-  setAppStorageQuota(appId: string, quotaBytes: number | null): Promise<{ quotaBytes: number | null } | null>;
+  setAppStorageQuota(target: string | AppTarget, quotaBytes: number | null): Promise<{ quotaBytes: number | null } | null>;
 
   // --- Environment (design 2026-09-10-app-control-panel §9) ---
   // `prompt` may read (the tier that writes the app's code), `admin` may write.
   // A secret's value is never returned, so there is no "reveal".
 
   /** The app's variables, plus whether this caller may change them. Null on 404. */
-  listAppEnv(appId: string): Promise<AppEnvList | null>;
+  listAppEnv(target: string | AppTarget): Promise<AppEnvList | null>;
   /** Set or replace one variable. `admin` only. Null on 404. */
   putAppEnv(
-    appId: string,
+    target: string | AppTarget,
     key: string,
     input: { value: string; isSecret?: boolean },
   ): Promise<AppEnvVar | null>;
   /** Remove one variable. `admin` only. False on 404. */
-  deleteAppEnv(appId: string, key: string): Promise<boolean>;
+  deleteAppEnv(target: string | AppTarget, key: string): Promise<boolean>;
 
   // --- Scheduled tasks (design 2026-09-10-app-control-panel §5) ---
   // Any tier may read the schedule; only `admin` may change it. Null is 404,
   // which is also what "not yours" answers.
 
   /** This app's scheduled tasks, oldest first. Null on 404. */
-  listAppCronJobs(appId: string): Promise<AppCronJob[] | null>;
+  listAppCronJobs(target: string | AppTarget): Promise<AppCronJob[] | null>;
   /** Create one. `admin` only; at most 20 per app. Null on 404. */
-  createAppCronJob(appId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
+  createAppCronJob(target: string | AppTarget, input: AppCronJobInput): Promise<AppCronJob | null>;
   /** Patch one; absent fields are left alone. `admin` only. Null on 404. */
-  updateAppCronJob(appId: string, jobId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
+  updateAppCronJob(target: string | AppTarget, jobId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
   /** Delete one. `admin` only. False on 404. */
-  deleteAppCronJob(appId: string, jobId: string): Promise<boolean>;
+  deleteAppCronJob(target: string | AppTarget, jobId: string): Promise<boolean>;
   /** Send the request now without advancing the schedule. `admin` only. */
-  runAppCronJobNow(appId: string, jobId: string): Promise<AppCronRunOutcome | null>;
+  runAppCronJobNow(target: string | AppTarget, jobId: string): Promise<AppCronRunOutcome | null>;
   /** Execution history, newest first. Only the last 20 are kept. */
-  listAppCronRuns(appId: string, jobId: string, limit?: number): Promise<AppCronRun[] | null>;
+  listAppCronRuns(target: string | AppTarget, jobId: string, limit?: number): Promise<AppCronRun[] | null>;
 
   /**
    * What the deployed function printed, newest first. Null on 404.
@@ -2159,9 +2160,9 @@ export interface AppsBackend {
    * Same tier as the data browser: a log line carries whatever the app decided
    * to print, which is its users' data.
    */
-  readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
-  readAppRdsObservability(appId: string, query: AppRdsWindow): Promise<AppRdsObservability>;
-  readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
+  readAppFcObservability(target: string | AppTarget, query: AppFcQuery): Promise<AppFcPage>;
+  readAppRdsObservability(target: string | AppTarget, query: AppRdsWindow): Promise<AppRdsObservability>;
+  readAppLogs(target: string | AppTarget, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 
 export interface AppFile {
