@@ -34,10 +34,10 @@ select jsonb_build_object('appId',app_id,'appEnvironmentId',id,'branch',branch,'
  'repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40)) pin from amux.app_environments where id=:'et' \gset
 select jsonb_build_object('source',:'pin'::jsonb,'buildInputDigest',:'digest','migrationDigest',:'digest',
  'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','locator','sealed/a.zip','digest',:'digest')) m \gset
-create function pg_temp.start(e uuid,pin jsonb,k text) returns jsonb language sql as $$
+create function pg_temp.start(e uuid,pin jsonb,k text,revision text default 'abc') returns jsonb language sql as $$
  select amux.begin_environment_release('00000000-0000-0010-0000-000000000201',(pin->>'appId')::uuid,e,
    jsonb_build_object('kind','deploy','expectedRevision',pg_temp.op(e,'read')->>'revision','idempotencyKey',k,
-   'token',k,'attemptId',gen_random_uuid(),'revision','abc','gitCommitSha',pin->>'commitSha','sourcePin',pin))
+   'token',k,'attemptId',gen_random_uuid(),'revision',revision,'gitCommitSha',pin->>'commitSha','sourcePin',pin))
 $$;
 create function pg_temp.upload(e uuid,f jsonb) returns void language plpgsql as $$
 begin
@@ -71,13 +71,13 @@ select throws_ok(format('update amux.app_environment_deployments set release_id=
 select throws_ok('update amux.app_releases set manifest=''{}''','PT409',null,'immutable');
 select pg_temp.op(:'et','buildFailed',:'f');
 select is((select artifact_digest from amux.app_environment_deployments where environment_id=:'et'),:'digest','failure keeps proof');
-select pg_temp.start(:'et',:'pin','b') f2 \gset
+select pg_temp.start(:'et',:'pin','b',:'digest') f2 \gset
 select pg_temp.upload(:'et',:'f2');
 select is(pg_temp.seal(:'f2',:'m'),:'rid'::jsonb,'new attempt same object');
 select is((select count(*) from amux.app_releases),1::bigint,'one release');
 savepoint success;
 select amux.pin_environment_address(:'et','123','cn-hangzhou','fixture',null,(:'f2'::jsonb->>'generation')::bigint);
-select :'f2'::jsonb||jsonb_build_object('gitCommitSha',repeat('a',40),'revision','abc','requestHash',repeat('b',64)) claim \gset
+select :'f2'::jsonb||jsonb_build_object('gitCommitSha',repeat('a',40),'revision',:'digest','requestHash',repeat('b',64)) claim \gset
 select pg_temp.op(:'et','claim',:'claim');
 select pg_temp.op(:'et','finish',:'claim'::jsonb||jsonb_build_object('status','succeeded',
  'deployment',jsonb_build_object('runtime','zip','fc_endpoint','https://fixture.invalid','fc_status','live','git_commit_sha',repeat('a',40)),
@@ -85,15 +85,25 @@ select pg_temp.op(:'et','finish',:'claim'::jsonb||jsonb_build_object('status','s
 select exists(select from amux.app_environments e join amux.app_environment_deployments d on d.id=e.current_deployment_id
  where e.id=:'et' and d.artifact_digest=:'digest' and d.release_id=(:'rid'::jsonb->>'releaseId')::uuid) success \gset
 rollback to success;
-select ok(:'success'::boolean,'B1 finish publishes sealed evidence');
+select ok(:'success'::boolean,'matching digest revision completes B1 finish');
 select pg_temp.op(:'et','put','{"key":"COLOR","value":"red","is_secret":false}');
 select throws_ok(format('select pg_temp.op(%L,''claim'',%L)',:'et',:'f2'::jsonb||jsonb_build_object('gitCommitSha',repeat('a',40),
- 'revision','abc','requestHash',repeat('b',64))),'PT409',null,'config changed after seal');
+ 'revision',:'digest','requestHash',repeat('b',64))),'PT409',null,'config changed after seal');
 select pg_temp.op(:'et','buildFailed',:'f2');
 select pg_temp.start(:'et',:'pin','c') f3 \gset
 select pg_temp.upload(:'et',:'f3');
 select pg_temp.op(:'et','read')->'snapshot'->>'configRevision' cfg \gset
 select is(pg_temp.seal(:'f3',:'m',:'cfg'),:'rid'::jsonb,'configuration does not change artifact identity');
 select is((select config_ref from amux.app_environment_deployments where id=(:'f3'::jsonb->>'attemptId')::uuid),:'cfg','trusted config revision on deployment');
+select pg_temp.op(:'et','buildFailed',:'f3');
+select pg_temp.start(:'et',:'pin','mismatch',:'digest') bad \gset
+select pg_temp.upload(:'et',:'bad');
+select jsonb_set(:'m','{artifact,digest}',to_jsonb('sha256:'||repeat('c',64))) changed \gset
+select throws_ok(format('select pg_temp.seal(%L,%L,%L)',:'bad',:'changed',:'cfg'),'PT409','release_conflict','reject conflicting digest before sealing');
+select is((select count(*) from amux.app_releases),1::bigint,'digest conflict creates no release');
+select lives_ok(format('select pg_temp.op(%L,''buildFailed'',%L)',:'et',:'bad'),'digest conflict permits buildFailed');
+select ok(exists(select from amux.app_environment_deployments d join amux.app_environment_operations o on o.attempt_id=d.id
+ where d.id=(:'bad'::jsonb->>'attemptId')::uuid and d.release_id is null and d.status='failed'
+ and o.state='failed' and o.finished_at is not null),'rejected attempt ends without a release or outstanding operation');
 select * from finish();
 rollback;

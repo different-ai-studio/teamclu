@@ -151,6 +151,9 @@ begin
     and generation=o.generation and actor_id=o.actor_id and status='running' for update;
   if not found or o.state not in ('awaiting_build','building','deploying')
     or (o.state='deploying' and d.release_id is null)
+    -- B1 writes this digest on both success and failure. Reject a mismatch
+    -- before binding immutable evidence so terminal transitions stay valid.
+    or (o.source_ref like 'sha256:%' and o.source_ref is distinct from artifact->>'digest')
     or not (o.snapshot ? 'sourcePin') or o.snapshot->'sourcePin' is distinct from p_manifest->'source'
     or o.snapshot->>'configRevision' is distinct from p_config_revision
     or not exists(select from amux.app_environments where id=p_environment and app_id=p_app
