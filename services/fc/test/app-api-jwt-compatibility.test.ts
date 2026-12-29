@@ -29,6 +29,12 @@ test('App guard returns only verified caller and target, never a user-login iden
   assert.deepEqual(await guard(headers(await internalToken({ sub: 'not-a-user', email: 'not-a-user@example.test' })), now), { callerAppId: caller, targetAppId: target.appId });
 });
 
+test('internal RS256 tolerates one iat tick without extending expiry', async () => {
+  const token = await internalToken({ iat: seconds + 1, exp: seconds + 61 });
+  assert.deepEqual(await guard(headers(token), now), { callerAppId: caller, targetAppId: target.appId });
+  await assert.rejects(guard(headers(token), new Date((seconds + 61) * 1000)), /Unauthorized/);
+});
+
 test('copied valid HS256 source credential does not authorize an internal handler', async () => {
   const token = await signOriginToken(origin, target, 'app-b.origins.test', now);
   await assert.rejects(guard(new Headers({ 'X-Teamclu-Origin-Authorization': `Bearer ${token}` }), now));
@@ -39,7 +45,9 @@ for (const [name, claims] of [
   ['wrong issuer', { iss: 'other-issuer' }], ['wrong target', { aud: caller }],
   ['multiple audiences', { aud: [target.appId, caller] }], ['malformed caller', { consumername: 'other-caller' }],
   ['missing caller', { consumername: undefined }], ['expired', { exp: seconds }],
-  ['future issued-at', { iat: seconds + 1 }], ['future not-before', { nbf: seconds + 1 }],
+  ['future issued-at beyond one tick', { iat: seconds + 2, exp: seconds + 62 }],
+  ['zero lifetime ahead', { iat: seconds + 1, exp: seconds + 1 }],
+  ['future issued-at with active nbf fence', { iat: seconds + 1, nbf: seconds + 1 }], ['future not-before', { nbf: seconds + 1 }],
   ['lifetime over 60 seconds', { exp: seconds + 61 }], ['missing expiry', { exp: undefined }],
   ['missing issued-at', { iat: undefined }], ['missing request id', { jti: undefined }],
   ['empty request id', { jti: '' }], ['zero lifetime', { exp: seconds, iat: seconds }],

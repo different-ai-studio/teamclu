@@ -160,6 +160,8 @@ export interface FcOpsConfig {
   logs?: () => { project: string; logstore: string } | undefined;
 }
 export interface EnsureFunctionArgs {
+  /** Run after provider and OSS reads, outside write reconciliation. */
+  prepareWrite?: (variables: Record<string, string>) => Promise<void>;
   expectedFunction?: { id: string | null; account: string; region: string; log?: string };
   ossObjectName: string;
   env: Record<string, string>;
@@ -892,7 +894,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     if (!drift && fields.length) throw driftError(fields);
   }
 
-  return {
+  const ops = {
     functionExists,
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
       const tagEnvironment = cfg.tagEnvironment;
@@ -925,6 +927,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
+        if (args.prepareWrite) await args.prepareWrite(body.environmentVariables!);
         let response;
         try {
           response = await verificationCall(signal, () => client.createFunctionWithOptions(
@@ -958,6 +961,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         ...functionNetworkInput(cfg.vpc),
         ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
       });
+      if (args.prepareWrite) await args.prepareWrite(body.environmentVariables!);
       let response;
       try {
         response = await verificationCall(signal, () => client.updateFunctionWithOptions(
@@ -1176,6 +1180,12 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       } catch (e) {
         if (!isNotFound(e)) throw e;
       }
+    },
+  };
+  return {
+    ...ops,
+    ensureScopedFunction(name: string, args: EnsureFunctionArgs, prepareWrite: NonNullable<EnsureFunctionArgs["prepareWrite"]>) {
+      return ops.ensureFunction(name, { ...args, prepareWrite });
     },
   };
 }

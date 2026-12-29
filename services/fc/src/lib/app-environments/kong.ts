@@ -2,7 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { DEV_KONG_ADMIN_ORIGIN as origin } from "../app-api/direct-kong-admin.js";
 import { createKongAdminAdapter } from "../app-api/kong-admin.js";
 import type { RegistryTarget } from "../app-api/kong-registry.js";
-import { compileKongRoute } from "../app-api/kong-route-spec.js";
+import { verifyKongSnapshot, type ApprovedKongSnapshot, type KongPublicationAdmin } from "../app-api/kong-publication.js";
+import { assertLegacyRoute, compileKongRoute, type ScopedRoute } from "../app-api/kong-route-spec.js";
 import { appJwtSigningKey, environmentOwnerTags } from "../app-api/runtime-types.js";
 import type { ApiEvidence } from "./api.js";
 
@@ -17,6 +18,7 @@ function expectedRoutes(environmentId: string, evidence: ApiEvidence[], registry
   const edges = new Map<string, Edge>();
   for (const row of evidence) {
     for (const edge of row.edges) {
+      assertLegacyRoute(edge,true);
       if (
         edge.gatewayId !== environmentId ||
         (edges.has(edge.routeId) && !isDeepStrictEqual(edges.get(edge.routeId), edge))
@@ -157,4 +159,66 @@ export async function verifyKongConfig(
     path = "/acls?offset=" + encodeURIComponent(result.offset);
   }
   throw Error();
+}
+
+export type ScopedGatewayEvidence = {
+  gatewayEnvironmentId: string;
+  generation: string;
+  snapshotHash: string;
+  routes: ScopedRoute[];
+};
+
+/** A trusted full-generation observation, never an App-keyed subset or caller-supplied route. */
+export async function verifyScopedGateway(
+  evidence: ScopedGatewayEvidence,
+  snapshot: ApprovedKongSnapshot,
+  admin: KongPublicationAdmin,
+  current: () => Promise<void>,
+): Promise<string> {
+  const scoped = snapshot.scoped;
+  if (!scoped || evidence.gatewayEnvironmentId !== scoped.gatewayEnvironmentId ||
+      evidence.generation !== scoped.generation || evidence.snapshotHash !== snapshot.snapshotHash ||
+      evidence.routes.length !== scoped.routes.length) throw Error("gateway_probe_failed");
+  const byReservation = (a: ScopedRoute["target"], b: ScopedRoute["target"]) =>
+    a.reservationId < b.reservationId ? -1 : a.reservationId > b.reservationId ? 1 : 0;
+  const normalize = (r: ScopedRoute) => ({ ...r, callers: [...r.callers].sort(byReservation) });
+  const expected = new Map(scoped.routes.map((route) => [route.routeId, normalize(route)]));
+  for (const route of evidence.routes) {
+    if (!isDeepStrictEqual(expected.get(route.routeId), normalize(route))) throw Error("gateway_probe_failed");
+    expected.delete(route.routeId);
+  }
+  if (expected.size) throw Error("gateway_probe_failed");
+  return verifyKongSnapshot(snapshot, admin, current);
+}
+
+
+/** Compare the independent v1 edge view before reading the entire mixed gateway.
+ * The snapshot comes from the same fenced controller as the v2 manifest. */
+export async function verifyMixedGateway(
+  legacy: ApiEvidence[], evidence: ScopedGatewayEvidence, snapshot: ApprovedKongSnapshot,
+  admin: KongPublicationAdmin, current: () => Promise<void>,
+) {
+  const routes = new Map<string, string[]>();
+  const edges = new Map<string, Edge>();
+  for (const row of legacy) {
+    for (const edge of row.edges) {
+      assertLegacyRoute(edge, true);
+      if (edge.gatewayId !== snapshot.environmentId ||
+          (edges.has(edge.routeId) && !isDeepStrictEqual(edges.get(edge.routeId), edge))) throw Error("gateway_probe_failed");
+      edges.set(edge.routeId, edge);
+    }
+  }
+  for (const edge of edges.values()) {
+    if (!edge.actual.length) continue;
+    const key = JSON.stringify([edge.providerAppId, edge.method, edge.path]);
+    if (routes.has(key)) throw Error("gateway_probe_failed");
+    routes.set(key, edge.actual);
+  }
+  for (const route of snapshot.routes) {
+    const key = JSON.stringify([route.targetAppId, route.method, route.path]);
+    if (!isDeepStrictEqual(routes.get(key), [...route.callerAppIds].sort())) throw Error("gateway_probe_failed");
+    routes.delete(key);
+  }
+  if (routes.size) throw Error("gateway_probe_failed");
+  return verifyScopedGateway(evidence, snapshot, admin, current);
 }

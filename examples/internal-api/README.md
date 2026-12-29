@@ -71,6 +71,8 @@ if (result.status) {
 return serveItems(result.callerAppId, res)
 ```
 
+v1 和 v2 的内部 RS256 令牌都按整秒校验。Kong 与 App 的时钟即使只差几毫秒，也可能落在相邻两秒。仅允许签发时间 `iat` 比 App 当前整秒最多领先 1 秒。有效期须满足 `0 < exp - iat <= 60` 秒。到期时间和生效时间没有宽限，`exp <= now` 或提供了 `nbf` 且 `nbf > now` 时立即拒绝。
+
 4. 等待角色 `ready`，检查 provider 的 `guardStatus`、指纹、部署 attempt 和受信 `gatewayHost`。负探针通过只证明缺失和错误 JWT 被拒绝。还要用真实 Kong 请求证明验签成功。不要自动接受风险。
 5. 无需重复 PUT。GET /routes 核对 preparationState、effectiveCallerAppIds、applied 和代数。调用方部署代码中用 `await callProvider(gatewayHost,'GET','/internal/api/v1/items')`。示例只返回状态和请求 ID。目标 Host 取受信配置，禁止用户输入、任意 URL 或跟随重定向。私网 HTTP 传输 Basic，禁止外网使用。用户登录 JWT 无法替代内部 JWT。
 6. 选择性撤权时从列表移除一个调用方。彻底禁用时传 `enabled:false,callerAppIds:[]`。核对 GET 后继续实测直到连续拒绝，代理收敛有延迟。停用角色用 POST `/enrollment/actions`，传 environmentId、role、当前角色 expectedVersion、action=suspend。失败后排除原因再用 retry。需要先撤后开时，先禁用原方法和路径，确认真实拒绝后再新增授权。输入输出变化需评估兼容性。

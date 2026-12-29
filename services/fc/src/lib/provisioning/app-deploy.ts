@@ -1,3 +1,4 @@
+import { prepareScopedDeployment, ScopedWriteRejected, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
 import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
 import { parseEnvKey } from "../app-env.js";
 import { checkedPgNames, pgEndpoints } from "./pg-name.js";
@@ -400,6 +401,8 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
 }
 
 export interface FinalizeDeps {
+  /** Trusted B1 operation only. Never populated from the finalize request. */
+  scopedDeployment?: ScopedDeploymentSource;
   /** Read fresh origin configuration for every finalize attempt. */
   readOriginAuth?: () => OriginAuthConfig;
   /**
@@ -439,6 +442,11 @@ export interface FinalizeDeps {
    */
   joinsPrivateNetwork?: () => boolean;
   fcOps: {
+    /** Only adapters that can recheck credentials immediately before dispatch. */
+    ensureScopedFunction?: (
+      name: string, args: Parameters<FinalizeDeps["fcOps"]["ensureFunction"]>[1],
+      prepareWrite: (variables: Record<string, string>) => Promise<void>,
+    ) => Promise<void | FunctionDeployVerifier>;
     ensureFunction: (
       name: string,
       a: {
@@ -651,6 +659,12 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
+  if (deps.scopedDeployment && !deps.fcOps.ensureScopedFunction) {
+    throw new ApiError(409, "app_runtime_identity_unverified", "Scoped deployment guard unavailable");
+  }
+  const injectScoped = deps.scopedDeployment
+    ? await prepareScopedDeployment(deps.scopedDeployment, input, deps.env) : undefined;
+
   const target = { appId: input.appId, slug: input.slug,
     ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
@@ -781,8 +795,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   try {
     verificationSignal?.throwIfAborted();
     if (log) checkedLogDestination(log, deps.logDestination?.());
-    beforeWrite?.();
-    verify = await deps.fcOps.ensureFunction(input.fcFunctionName, {
+    const args = {
       ...(input.resources ? { expectedFunction: {
         id: input.resources.functionId, account: input.resources.account, region: input.resources.region,
         ...(log ? { log } : {}),
@@ -793,7 +806,16 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       image: input.image,
       ...(verifyDeployment ? { verifyDeployment } : {}),
       ...(verificationSignal ? { verificationSignal } : {}),
-    });
+    };
+    if (injectScoped) {
+      verify = await deps.fcOps.ensureScopedFunction!(input.fcFunctionName, args, async variables => {
+        await injectScoped(variables);
+        beforeWrite?.();
+      });
+    } else {
+      beforeWrite?.();
+      verify = await deps.fcOps.ensureFunction(input.fcFunctionName, args);
+    }
     verificationSignal?.throwIfAborted();
     if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
@@ -805,6 +827,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     }
   } catch (error) {
     verificationSignal?.throwIfAborted();
+    if (error instanceof ScopedWriteRejected) throw error;
     if (error instanceof FunctionUpdateRejectedError && input.requireConfirmedDeployment) throw error;
     if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);

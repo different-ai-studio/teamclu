@@ -1,3 +1,8 @@
+import { resolveAppPlatform } from '../app-platform/index.js';
+import { createScopedOriginRefresh } from './scoped-origin-refresh.js';
+import { createScopedEvidence } from './scoped-evidence.js';
+import {createScopedWithdrawalController,type WithdrawalProbes} from './scoped-withdrawal.js';
+import { createScopedObserver, type ScopedObserverDependencies } from './scoped-observer.js';
 import { createProviderReadiness } from './provider-readiness.js';
 import { loadRegistry, refreshTargets, type RegistryTarget } from './kong-registry.js';
 import type { ServiceRpc } from './runtime-types.js';
@@ -5,10 +10,10 @@ import { randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { infraEnv } from '../app-platform/infra.js';
-import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig } from '../apps-origin-auth.js';
+import { signOriginToken, usesPrivateFcOrigin, type OriginAuthConfig, type OriginTarget } from '../apps-origin-auth.js';
 import { validateAppOrigin, verifyAppPrivateOrigin } from '../provisioning/app-runtime-info.js';
 import { makeKongControllerRpc, readDirectKongDeployment } from '../supabase-repo/app-api-kong-controller.js';
-import { createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
+import { createDirectKongReader, createDirectKongAdmin, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN, type KongMutationHooks } from './direct-kong-admin.js';
 import { createDirectController } from './direct-kong-controller.js';
 import { validatePublicKeyMetadata, type PublicKeyMetadata } from './public-keys.js';
 import { readKongInventory } from './kong-snapshot.js';
@@ -25,7 +30,7 @@ type Deployment = NonNullable<Awaited<ReturnType<typeof readDirectKongDeployment
 interface OriginDependencies {
   canRefresh(): Promise<boolean>;
   readDeployment(signal: AbortSignal): Promise<Deployment | null>;
-  originConfig(deployment: Deployment): OriginAuthConfig;
+  originConfig(deployment: Pick<Deployment,'profile'> & {target:OriginTarget}): OriginAuthConfig;
   verifyOrigin: typeof verifyAppPrivateOrigin;
   send: typeof fetch;
 }
@@ -173,7 +178,7 @@ export function createKongShutdown(
   };
 }
 
-export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
+export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, scoped?: ScopedObserverDependencies, probes?: WithdrawalProbes) {
   if ((env.APP_API_STAGE_ONE_PUBLISHER_ENABLED ?? 'false') !== 'false') throw Error('Invalid direct Kong configuration');
   if (env.APP_API_DIRECT_KONG_ENABLED === undefined || env.APP_API_DIRECT_KONG_ENABLED === 'false') return null;
   const management = readStageOneManagementConfig(env);
@@ -187,6 +192,14 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   const inventory = dynamic ? null : readKongInventory(env, environmentId);
   if (inventory && (inventory.size !== 1 || inventory.get(targetAppId)?.upstreamOrigin !== legacyEndpoint)) {
     throw Error('Invalid direct Kong inventory configuration');
+  }
+  const shutdown = new AbortController();
+  if (env.APP_API_SCOPED_EVIDENCE_TOKEN !== undefined) {
+    if (!management.defaultAccess) throw Error('Invalid scoped evidence configuration');
+    ({ scoped, probes } = createScopedEvidence(environmentId, env.APP_API_SCOPED_EVIDENCE_TOKEN, shutdown.signal));
+  }
+  if (env.APP_API_SCOPED_KONG_ENABLED==='true' && (!scoped || !probes || !management.defaultAccess)) {
+    throw Error('Scoped observer required');
   }
   const transport = { origin: DEV_KONG_ADMIN_ORIGIN };
   const drain = createKongDrain();
@@ -211,7 +224,7 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
   const rpc: ServiceRpc = async (name, args) => {
       // Preserve completion of an admitted write or an already prepared ACK.
       if (name !== 'app_api_stage_one_publisher_end' &&
-          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish') {
+          name !== 'app_api_stage_one_publisher_finish' && name !== 'app_api_stage_one_publisher_direct_finish' && name !== 'app_api_finish_scoped_projection') {
         drain.assertRunning();
       }
       return makeKongControllerRpc()(name, args);
@@ -240,16 +253,43 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env) {
     if (prepared) await refreshTargets(cohort, async target => { await refreshTarget(target); });
     else await renew(cohort, refreshTarget);
   }
+  const scopedOrigins = env.APP_API_SCOPED_KONG_ENABLED==='true' && !management.disabled
+    ? createScopedOriginRefresh(environmentId,{
+      rpc, send:shared.send,
+      originConfig:shared.originConfig,
+      async verifyOrigin(endpoint,target,config,profile,signal) {
+        const {platform}=resolveAppPlatform(profile);
+        if (!platform || platform.region!=='cn-hangzhou') throw Error('Private FC unavailable');
+        // A deployment may replace the function without changing its name.
+        // Perform a fresh GetTrigger, bypassing the proxy's positive cache.
+        const ops=platform.compute.ops({region:platform.region,originAuth:config});
+        if (await ops.readPrivateOrigin(target.fcFunctionName,target,signal)!==endpoint)
+          throw Error('Private FC mismatch');
+      },
+    }) : null;
+  const controller = createDirectController(env, {
+    prepareOrigins: scopedOrigins?.prepare,
+    rpc,
+    reader: () => createDirectKongReader(environmentId,transport),
+    scoped: scoped && createScopedObserver(scoped,env),
+    admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
+    checkKeys: dynamic ? refreshRegistry : refresh,
+  })!;
+  if (scopedOrigins) drain.schedule(scopedOrigins.renew,2000,'[fc] scoped FC origin refresh unavailable');
   if (dynamic && !management.disabled) {
     const readiness = createProviderReadiness(management,rpc,shared.send);
     drain.schedule(readiness, 2000, '[fc] provider readiness unavailable');
   }
-  const controller = createDirectController(env, {
-    rpc,
-    admin: hooks => createDirectKongAdmin(environmentId, drain.guard(hooks), transport),
-    checkKeys: dynamic ? refreshRegistry : refresh,
-  })!;
+  const withdrawals=createScopedWithdrawalController({
+    gatewayEnvironmentId:environmentId,rpc,probes,
+    reader:()=>createDirectKongReader(environmentId,transport),
+    report:event=>console.info('[fc] scoped withdrawal',event),
+  });
+  if (management.defaultAccess || probes) drain.schedule(withdrawals.runOnce, 2000, '[fc] scoped withdrawal unavailable');
   drain.schedule(controller.runOnce, 2000, '[fc] direct Kong publication unavailable');
   if (!management.disabled) drain.schedule(dynamic ? refreshRegistry : refresh, dynamic ? 2000 : 25000, '[fc] private FC origin refresh unavailable');
-  return drain.stop;
+  return () => {
+    shutdown.abort();
+    return drain.stop();
+  };
 }

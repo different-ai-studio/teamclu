@@ -114,6 +114,7 @@ export async function verifyPrivateDeployment(
   receipt: FunctionDeployEvidence,
   expectedEnv: Record<string, string>,
   signal: AbortSignal,
+  envCheck: "subset" | "exact-internal-api" = "subset",
 ): Promise<void> {
   const name = resolveAppFunctionName(target);
   const { platform } = resolveAppPlatform(profile);
@@ -138,6 +139,8 @@ export async function verifyPrivateDeployment(
       (live.state !== "Active" && !(archive && live.state == null)) ||
       (live.lastUpdateStatus !== "Successful" && !(archive && live.lastUpdateStatus == null)) ||
       !/^[0-9a-f]{32}$/.test(deployMarker) || env?.TEAMCLU_DEPLOY_MARKER !== deployMarker ||
+      (envCheck === "exact-internal-api" && Object.keys(env).some(key =>
+        key.startsWith("TEAMCLU_INTERNAL_API_") && !Object.hasOwn(expectedEnv, key))) ||
       Object.entries(expectedEnv).some(([key, value]) => env[key] !== value)) {
     throw Error("Private deployment receipt mismatch");
   }

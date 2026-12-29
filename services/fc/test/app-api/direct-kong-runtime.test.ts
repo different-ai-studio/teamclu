@@ -202,7 +202,7 @@ test('startup without certificates schedules non-overlapping claims and 25s refr
     APP_API_DIRECT_KONG_INVENTORY: JSON.stringify({ [targetAppId]: { upstreamOrigin: endpoint, gatewayHost: 'dev.test' } }),
   });
   assert.ok(stop);
-  t.after(stop);
+  t.after(async()=>{release();await stop();});
   await scheduled.get(2000)!();
   await scheduled.get(25000)!();
   await new Promise(resolve => setImmediate(resolve));
@@ -255,6 +255,7 @@ test('list-free dev runtime schedules registry renewals and no readiness or refr
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     const name = new URL(input).pathname.split('/').at(-1)!;
     calls.push(name);
+    if(name==='app_api_withdrawal_metrics')return Response.json({pendingCount:0,oldestPendingAt:null});
     return Response.json(name === 'app_api_default_shutdown' ? true : []);
   });
   for (const disabled of [false, true]) {
@@ -266,8 +267,8 @@ test('list-free dev runtime schedules registry renewals and no readiness or refr
     await new Promise(resolve => setImmediate(resolve));
     await stop();
     assert.deepEqual(calls.splice(0).sort(), (disabled
-      ? ['app_api_default_shutdown', 'app_api_stage_one_publisher_direct_claim']
-      : ['app_api_default_readiness_candidates', 'app_api_registry', 'app_api_stage_one_publisher_direct_claim']).sort());
+      ? ['app_api_default_shutdown', 'app_api_stage_one_publisher_direct_claim', 'app_api_withdrawal_metrics']
+      : ['app_api_default_readiness_candidates', 'app_api_registry', 'app_api_stage_one_publisher_direct_claim', 'app_api_withdrawal_metrics']).sort());
   }
 });
 
@@ -297,4 +298,60 @@ test('renewal uses earliest deadlines and completes two full batches within a 60
   await cycle([...targets].reverse());
   assert.deepEqual(order.slice(8, 12).sort(), ['0','1','2','3']);
   assert.equal(order.length, 16);
+});
+
+test('server runtime requires authenticated evidence for admission and keeps withdrawal discovery independent', async t => {
+  mockDatabase(t);
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string) => {
+    const name = new URL(input).pathname.split('/').at(-1)!;
+    calls.push(name);
+    if (name === 'app_api_withdrawal_metrics')
+      return Response.json({pendingCount:1, oldestPendingAt:'2026-12-28T01:00:00Z'});
+    return Response.json([]);
+  });
+  const env = {
+    APP_API_DIRECT_KONG_ENABLED: 'true', APP_API_GATEWAY_ENVIRONMENT_ID: environmentId,
+    APP_API_DIRECT_KONG_ADMIN_ORIGIN: admin, APP_API_SCOPED_KONG_ENABLED:'true',
+  };
+  assert.throws(() => startDirectKongRuntime(env));
+  assert.throws(() => startDirectKongRuntime({...env, APP_API_SCOPED_EVIDENCE_TOKEN:'bad'}));
+  assert.deepEqual(calls, []);
+  for (const enabled of ['true','false']) {
+    const stop = startDirectKongRuntime({...env, APP_API_SCOPED_KONG_ENABLED: enabled,
+      APP_API_SCOPED_EVIDENCE_TOKEN: randomBytes(32).toString('base64url')});
+    assert.ok(stop);
+    await new Promise(resolve => setImmediate(resolve));
+    await stop();
+    assert.ok(calls.splice(0).includes('app_api_pending_withdrawals'));
+  }
+});
+
+test('invalid scoped mode fails before starting any background work', t => {
+  const timers: number[] = [];
+  t.mock.method(globalThis,'setInterval',(_task: unknown, delay: number) => {
+    timers.push(delay);
+    return {unref() {return this;}};
+  });
+  assert.throws(() => startDirectKongRuntime({
+    APP_API_DIRECT_KONG_ENABLED:'true',APP_API_GATEWAY_ENVIRONMENT_ID:environmentId,
+    APP_API_DIRECT_KONG_ADMIN_ORIGIN:admin,APP_API_SCOPED_KONG_ENABLED:'typo',
+  }),/Invalid scoped mode/);
+  assert.deepEqual(timers,[]);
+});
+
+test('actual Cloud API entry point rejects invalid evidence configuration before listening', async () => {
+  const {spawnSync} = await import('node:child_process');
+  const {fileURLToPath} = await import('node:url');
+  const result = spawnSync(process.execPath, ['--import','tsx',fileURLToPath(new URL('../../src/server.ts', import.meta.url))], {
+    timeout: 20000, encoding:'utf8',
+    env:{
+      HOST:'127.0.0.1',APP_API_DIRECT_KONG_ENABLED:'true',APP_API_GATEWAY_ENVIRONMENT_ID:environmentId,
+      APP_API_DIRECT_KONG_ADMIN_ORIGIN:admin,APP_API_SCOPED_KONG_ENABLED:'true',
+      APP_API_SCOPED_EVIDENCE_TOKEN:'malformed-secret',
+    },
+  });
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/Invalid scoped evidence configuration/);
+  assert.doesNotMatch(result.stdout+result.stderr,/malformed-secret|\[fc\] listening/);
 });

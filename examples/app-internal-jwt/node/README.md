@@ -17,7 +17,7 @@ const { callerAppId } = await verifyInternal(request.headers);
 // Kong 已按 method + 精确 path + caller ACL 授权；App 此时可运行内部 handler。
 ```
 
-只读 `X-TeamClu-Origin-Token: <RS256 compact JWT>`，不带 Bearer。固定 issuer、单个精确 audience、可信 Consumer username (`consumername`) 必须是小写 canonical UUID，作为 caller，必需 iat/exp/jti，寿命不超过 60 秒，无时钟宽限。只返回 caller/target，不返回用户身份。
+只读 `X-TeamClu-Origin-Token: <RS256 compact JWT>`，不带 Bearer。固定 issuer、单个精确 audience、可信 Consumer username (`consumername`) 必须是小写 canonical UUID，作为 caller，必需 iat/exp/jti，寿命必须大于 0 且不超过 60 秒。仅允许 iat 比本机整秒时间领先 1 秒，exp 和 nbf 仍按原时间严格校验。只返回 caller/target，不返回用户身份。
 
 JWKS 拒绝 oct/私钥；不要传入现有源站 HS256 JWKS，它是秘密。有效源站令牌只能通过源站门禁，不能授权内部接口。此例不实现逐接口清单、重放存储、密钥轮换或用户登录；jti 的存在不等于防重放。公钥变更需要部署刷新；逐接口调用方允许名单及撤权由 Kong 发布闭环负责，不要求 B 镜像维护第二份 ACL。
 

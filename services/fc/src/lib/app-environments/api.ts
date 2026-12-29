@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
-import { verifyKongConfig } from "./kong.js";
-import { createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN } from "../app-api/direct-kong-admin.js";
+import { assertLegacyRoute } from "../app-api/kong-route-spec.js";
+import type { ApprovedKongSnapshot, KongPublicationAdmin } from "../app-api/kong-publication.js";
+import { verifyMixedGateway, verifyKongConfig, type ScopedGatewayEvidence } from "./kong.js";
+import { createDirectKongReader, createDirectKongFetch, DEV_KONG_ADMIN_ORIGIN } from "../app-api/direct-kong-admin.js";
 import { readStageOneManagementConfig } from "../app-api/stage-one.js";
 import { loadRegistry } from "../app-api/kong-registry.js";
 import { uuid } from "./inventory.js";
@@ -57,6 +59,7 @@ function ids(xs: string[]) {
 }
 
 function valid(e: ApiEvidence, appId: string) {
+  if (Array.isArray(e?.edges)) e.edges.forEach(edge=>assertLegacyRoute(edge,true));
   return (
     e?.appId === appId &&
     ids(e.appIds) &&
@@ -103,10 +106,15 @@ export function buildApiReader(deployment: Deployment, adapter?: Source) {
 
 // A single registry-backed controller owns the trusted dev Admin endpoint.
 // Never infer an endpoint from a gateway UUID or use dev as a prod fallback.
-export async function verifyGateways(deployment: Deployment, evidence: ApiEvidence[]): Promise<void> {
+export async function verifyGateways(
+  deployment: Deployment, evidence: ApiEvidence[],
+  mixed?: {snapshot: ApprovedKongSnapshot; evidence: ScopedGatewayEvidence; current: () => Promise<void>},
+  reader?: KongPublicationAdmin,
+): Promise<void> {
   try {
     if (evidence.some((e) => e.state !== "ready" || !valid(e, e.appId))) throw Error();
     const ids = new Set(evidence.flatMap((e) => e.gateways));
+    if (mixed) ids.add(mixed.evidence.gatewayEnvironmentId);
     if (!ids.size) return;
     const config = readStageOneManagementConfig();
     if (
@@ -119,6 +127,12 @@ export async function verifyGateways(deployment: Deployment, evidence: ApiEviden
       process.env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN
     )
       throw Error();
+    if (mixed) {
+      if (!config.defaultAccess || config.disabled || process.env.APP_API_SCOPED_KONG_ENABLED !== "true") throw Error();
+      const admin = reader ?? createDirectKongReader(config.environmentId, { origin: DEV_KONG_ADMIN_ORIGIN });
+      await verifyMixedGateway(evidence, mixed.evidence, mixed.snapshot, admin, mixed.current);
+      return;
+    }
     const client = clientFor(deployment);
     const registry = await loadRegistry(config, null, async (name, args) => {
       const { data, error } = await client.rpc(name, args).abortSignal(AbortSignal.timeout(10000));
@@ -156,3 +170,7 @@ export function apiEnvironmentFacts(snapshot: import("./snapshot.js").Environmen
     deleted: lifecycle === "recycled" || lifecycle === "purging" || lifecycle === "purged",
   };
 }
+
+
+// Service-only evidence. The legacy inventory RPC never selects a default environment for v2.
+export { verifyScopedGateway, type ScopedGatewayEvidence } from "./kong.js";
