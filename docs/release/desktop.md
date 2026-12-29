@@ -7,7 +7,9 @@ TeamClu 桌面端有两条独立发布渠道，不要混用：
 | 每日 Beta | 手动 dispatch `nightly-release-oss.yml`（无定时） | `release-oss.yml`（brand=`teamclu`） | CDN `https://teamclaw.ucar.cc/beta/`，并创建同版本 GitHub Release |
 | 官方 GitHub Release | 非 nightly bump 提交上的 `v*` tag push | `release.yml` | GitHub Releases（含 `latest.json`） |
 
-每日 Beta 由 `release-oss.yml` 发布：安装包和 `latest.json` 写到 OSS，teamclu 品牌再把同一套安装包挂到 GitHub Release。nightly 的 bump 提交说明是 `chore(release): nightly beta v…`。`main` 受仓库 ruleset「main」保护，只能经 PR 合入，所以 workflow 先把 bump 推到 `release/nightly-v<版本>` 分支、开 PR 并立即 squash 合并，确认 `main` 上已是新版本后才触发构建；`release.yml` 见到这个提交上的 tag 会跳过，避免同一版本再打一遍官方包。Copilot361 只写自己的 OSS 前缀。
+每日 Beta 由 `release-oss.yml` 发布：安装包和 `latest.json` 写到 OSS，teamclu 品牌再把同一套安装包挂到 GitHub Release。nightly 的 bump 提交说明是 `chore(release): nightly beta v…`。`main` 受仓库 ruleset「main」保护，只能经 PR 合入，所以 workflow 先把 bump 推到 `release/nightly-v<版本>` 分支、开 PR 并立即 squash 合并，确认 `main` 上已是新版本后才触发构建；`release.yml` 见到这个提交上的 tag 会跳过，避免同一版本再打一遍官方包。
+
+Copilot361 已从本仓库的发版路径移除，改由客户内部系统发版。品牌与构建配置仍保留，交接清单见 [copilot361-customer-handoff.md](copilot361-customer-handoff.md)。
 
 ## 版本号来源
 
@@ -148,7 +150,7 @@ curl -fsSL https://teamclaw.ucar.cc/beta/install.sh | bash
 | `TAURI_SIGNING_PRIVATE_KEY` + `PASSWORD` | Updater 签名（缺失则构建失败） |
 | `DEVICE_JWT_SECRET` | 设备 JWT |
 | `APPLE_CERTIFICATE` + 相关 | macOS 代码签名（缺失则 ad-hoc，用户需 `xattr`） |
-| `OSS_*` | 给 `release-oss.yml` / brand-setup 用（每日 Beta 与白标）；**不是** `release.yml` 写官方 GitHub 包清单所需） |
+| `OSS_*` | 给 `release-oss.yml` / brand-setup 用（TeamClu 每日 Beta）；**不是** `release.yml` 写官方 GitHub 包清单所需） |
 | `UPDATER_GITHUB_TOKEN` | macOS / Windows `release.yml` job bake 进自定义 updater（GitHub API 兜底） |
 
 生产配置结构参考 `build.config.example.json`。
