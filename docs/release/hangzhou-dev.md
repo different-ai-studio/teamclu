@@ -280,13 +280,41 @@ infra and ACK/GitOps with the k8s owner.
    Record only the version and Secret reference. Changing the key or version
    can invalidate old evidence and block recovery. Rehearse rotation separately.
 5. Agree on the recovery owner, read-only evidence sources and an authorized
-   exit path before adoption. The internal [adoptFcEntry](../../services/fc/src/lib/app-environments/fc-switch.ts)
-   service requires an authenticated operator and an implementation of
-   `expected(scope, deploymentId)`. A trusted historical source must supply
-   the serving deployment ID, hosted repository ID, ZIP CRC64 and complete
-   effective config. No production caller or historical config loader ships
-   with this candidate. Stop until that integration is reviewed. Never use
-   current LATEST as its own expected value or accept a client-supplied plan.
+   exit path before adoption. Use the [operator entry](../../services/fc/src/ops/fc-adopt.ts)
+   below only for a newly authorized synthetic B2 baseline. It cannot import
+   an older deployment or accept expected configuration from a client.
+
+### One-shot baseline and adoption
+
+1. Use an isolated operator process from the reviewed Cloud API image with
+   the same trusted server configuration and no request tracing or stdin
+   logging. Require a normal platform operator session with Admin on this
+   application environment. Support sessions are rejected. Restrict the
+   operator process to the authorized app and pair below, private JWT and
+   `APPS_FC_ADOPT_ENABLED=true`. Keep versioned deploy off throughout this
+   procedure. Do not enable adoption on request-serving workers.
+2. Prepare a fresh active B2 multi-environment ZIP deployment from hosted
+   Gitea using ordinary preflight, upload and build. Reserve its finalize for
+   the operator. Run `node dist/ops/fc-adopt.js --finalize-baseline <appId> <environmentId> <attemptId>`
+   in that process. Use a private bidirectional pipe. Send one JSON line
+   with `accessToken` and `finalize` (the original B2 finalize payload after
+   removing top-level selectors, keeping the full source pin). Never place
+   secrets or request bodies on the command line, in logs or on disk.
+3. Wait for `baseline_live`. Verify the IDs and independent B2 live receipt.
+   The process holds the effective FC write configuration in memory with
+   the provider identity, sealed CRC64, hosted repository and binding revision.
+   Keep it running during the separately authorized same-bytes probe and
+   cleanup. Do not confirm until the probe passes and the original entry
+   remains intact. EOF or invalid confirmation stops before adoption.
+4. On explicit approval send a second line `ADOPT <challenge>` using the
+   challenge from that process. The process reauthenticates the same operator,
+   rechecks Admin and source binding, then starts an independent adoption
+   operation against the exact serving generation. It never redeploys.
+   Verify the `adopted` receipt, stable and private Trigger independently.
+   Close the admission flag. A lost process or replay of finalize cannot
+   reconstruct the evidence. Preserve the baseline, check for an unresolved
+   operation and follow the unknown-result rules below. Never substitute
+   current LATEST, retry the cloud write or synthesize expected values.
 
 ### Rollout and admission
 

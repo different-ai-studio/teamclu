@@ -492,6 +492,7 @@ export interface FinalizeDeps {
   logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  captureBaseline?: (config: VersionConfig) => Promise<void>;
   /** Server-only C1 capability. No trigger or scaling writes during preparation. */
   fcCandidate?: {
     physicalArchive: Pick<ZipArtifact, "versionId" | "size">;
@@ -859,6 +860,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
+      ...(input.captureBaseline && { beforeCandidateWrite: input.captureBaseline }),
       ...(input.fcCandidate && {
         physicalArchive: input.fcCandidate.physicalArchive,
         beforeCandidateWrite: async (config: VersionConfig) => {

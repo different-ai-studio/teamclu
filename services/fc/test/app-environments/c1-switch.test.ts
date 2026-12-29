@@ -181,7 +181,9 @@ test("internal adoption service verifies the serving deployment before acquiring
       }
       assert.fail(name);
     }},
-    expected: async () => ({ deploymentId, repositoryId:"gitea:test:1", checksum:"123", config: { ...plan.config,
+    expected: async () => ({ deploymentId, repositoryId:"gitea:test:1", checksum:"123", triggerId, endpoint,
+      generation:"1", bindingRevision:"1", releaseId:randomUUID(),
+      target:{appId, environmentId, accountId:"123", region, functionName:code, functionId:"fn"}, config: { ...plan.config,
       environmentVariables:{ TEAMCLU_APP_ID:appId, TEAMCLU_APP_ENVIRONMENT_ID:environmentId,TEAMCLU_DEPLOY_MARKER:"secret" } } }),
   };
   const receipt = await adoptFcEntry(service, {appId,environmentId}, "key", env);

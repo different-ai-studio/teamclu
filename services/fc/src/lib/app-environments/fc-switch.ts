@@ -114,13 +114,17 @@ export function createFcSwitch({ versions, entry, load, step, dispatched, aliasD
   };
 }
 
+export type FcBaseline = {
+  target: FcTarget; generation: string; triggerId: string; endpoint: string;
+  bindingRevision: string;
+  deploymentId: string; releaseId: string; repositoryId: string; checksum: string; config: EntryPlan["config"];
+};
+
 type AdoptionService = {
   admin: Parameters<typeof environmentOperations>[0];
   userId: string;
   /** Trusted deployment evidence only. Never infer this config from LATEST. */
-  expected(scope: Scope, deploymentId: string): Promise<{
-    deploymentId: string; repositoryId: string; checksum: string; config: EntryPlan["config"];
-  }>;
+  expected(scope: Scope, deploymentId: string): Promise<FcBaseline>;
 };
 
 /** Internal operator service. No public request can supply the target, plan,
@@ -131,21 +135,25 @@ export async function adoptFcEntry(service: AdoptionService, scope: Scope, key: 
       !env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS?.split(",").some(id => id.trim() === appId)) environmentUnavailable();
   const site = { appId, environmentId, mode: "active" as const };
   const ops = environmentOperations(service.admin, service.userId, site, { enabledKinds: ["adopt"] });
-  async function snapshot() {
+  async function snapshot(originalGeneration?: string) {
     const { projection } = await ops.read({});
     const r = await resourceTarget(site, null, service.admin, env);
     const row = await runtimeEntry(service.admin, appId, environmentId);
     if (!row?.multi || !r.currentDeploymentId || projection.fc_status !== "live" ||
         projection.fc_endpoint !== row.fc_endpoint || projection.runtime === "container" ||
         !["data_app", "static_web"].includes(projection.deployed_type)) environmentUnavailable();
+    const bound = existingFcEntry(r, r.currentDeploymentId, row.fc_endpoint);
     const evidence = await service.expected(site, r.currentDeploymentId);
     if (evidence.deploymentId !== r.currentDeploymentId || !isHostedRepositoryId(evidence.repositoryId) ||
+        evidence.generation !== (originalGeneration ?? String(r.generation)) ||
+        !isDeepStrictEqual(evidence.target, bound.target) || evidence.triggerId !== bound.triggerId ||
+        evidence.endpoint !== bound.endpoint ||
         !/^[0-9]{1,20}$/.test(evidence.checksum)) environmentUnavailable();
     const infra = infraEnv(r.infraProfile, env);
     const origin = { appId, slug: row.slug, appCode: row.app_code, functionNamingMode: r.functionNamingMode,
       environmentCode: r.environmentCode, ...(r.initial === false && { originEnvironmentId: environmentId }) };
     const plan: EntryPlan = {
-      ...existingFcEntry(r, r.currentDeploymentId, row.fc_endpoint),
+      ...bound,
       ...fcGatewayPolicy({ ...origin, id: appId, environmentId, initialEnvironmentId: row.initial_environment_id,
         usesAppCodeDomain: row.uses_app_code_domain, orgId: row.org_id, authMode: row.auth_mode, authScope: row.auth_scope,
         authAudience: row.auth_audience, authRules: row.auth_rules, customDomain: row.custom_domain,
@@ -161,7 +169,7 @@ export async function adoptFcEntry(service: AdoptionService, scope: Scope, key: 
   const versions = compute?.fcVersions?.(plan.config);
   if (!entry || !versions) environmentUnavailable();
   const adapter = { entry, versions, async load(f: OperationFence) {
-    const fresh = await snapshot();
+    const fresh = await snapshot(String(r.generation));
     check(fresh.r.currentDeploymentId === r.currentDeploymentId && String(fresh.r.generation) === f.generation &&
       isDeepStrictEqual(plan, fresh.plan) && fcEnabled(site, "adopt", env));
     return fresh.plan;

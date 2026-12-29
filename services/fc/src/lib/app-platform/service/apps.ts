@@ -4,7 +4,7 @@ import { createFcEvidenceReader } from "../../app-environments/fc-evidence.js";
 import { createFcReconciler } from "../../app-environments/fc-reconcile.js";
 import { candidateDeployment, verifyRecoveredCandidate } from "../../app-environments/fc-candidate.js";
 import { resolveAppPlatform } from "../index.js";
-import { aliasCheckpoints, createFcSwitch, fcEnabled } from "../../app-environments/fc-switch.js";
+import { aliasCheckpoints, createFcSwitch, fcEnabled, type FcBaseline } from "../../app-environments/fc-switch.js";
 import { fcGatewayPolicy } from "../../apps-vanity.js";
 import { readAppsOriginAuthConfig, usesPrivateFcOrigin } from "../../apps-origin-auth.js";
 import { b1Enabled } from "../../app-api/b1-gate.js";
@@ -2202,6 +2202,8 @@ export function makeAppsRepo(host: any) {
     async finalizeDeploy(
       appId: string,
       input: DeploySource & { buildProof?: BuildProof; deployToken: string; declaration?: unknown; image?: unknown; artifactVerification?: unknown; migrations?: unknown },
+      // In-process only. The HTTP route passes exactly two arguments.
+      capture?: (baseline: FcBaseline) => void,
     ) {
       const stageOneConfig = readStageOneManagementConfig();
       const stageOne = stageOneConfig && stageOneAppAllowed(stageOneConfig, appId) ? stageOneConfig : null;
@@ -2229,6 +2231,10 @@ export function makeAppsRepo(host: any) {
         const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId, found.deploy_attempt_id ?? null);
         const existing = await withRepo(found);
         const scoped = await ops?.read(existing);
+        if (capture && (!ops || stageOne || image || scoped.snapshot?.fcRelease || !forge.hostsRepo(existing) ||
+            !isHostedRepositoryId(scoped.snapshot?.sourcePin?.repositoryId) ||
+            !["static_web","data_app"].includes(existing.type) || !usesPrivateFcOrigin() ||
+            !fcEnabled(environment, "adopt") || fcEnabled(environment, "deploy"))) environmentUnavailable();
         if (ops && image && !immutableImageDigest(image)) {
           throw new ApiError(409, "image_binding_conflict", "This environment requires an immutable image digest");
         }
@@ -2465,6 +2471,7 @@ export function makeAppsRepo(host: any) {
           const b1 = scopedApi
             ? await prepareB1Deployment(lifecycleAdmin, callerUserId, scoped.operation, requestHash, release!, resources!)
             : undefined;
+          if (capture && b1) environmentUnavailable();
           const readEnrollment = async () => stageOne && !ops
             ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne, appId,
               forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
@@ -2598,7 +2605,12 @@ export function makeAppsRepo(host: any) {
               }, ref.target);
             };
           }
+          let expected: FcBaseline["config"] | undefined;
           const providerInput = {
+            ...(capture && { captureBaseline: async (config: FcBaseline["config"]) => {
+              if (expected) environmentUnavailable();
+              expected = structuredClone(config);
+            } }),
             ...(fcCandidate && { fcCandidate }),
             ...(fence ? { requireConfirmedDeployment: true } : {}),
             ...appFunctionTargetFromRow(existing),
@@ -2758,7 +2770,22 @@ export function makeAppsRepo(host: any) {
           }
           // The proxy caches fc_endpoint/fc_status per host.
           invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
-          if (release) return await presentRelease(row, release.releaseId);
+          if (release) {
+            const result = await presentRelease(row, release.releaseId);
+            // The write body is useful only with a confirmed provider readback
+            // AND the original attempt's committed release. Replay never gets it.
+            if (capture && expected && owner && resources && release.archiveEvidence &&
+                r.deploymentEvidence?.artifactIdentity === release.archiveEvidence.crc64 &&
+                expected.environmentVariables?.TEAMCLU_DEPLOY_MARKER === r.deploymentEvidence.deployMarker) {
+              capture({ config: expected, checksum: release.archiveEvidence.crc64,
+                repositoryId: release.manifest.source.repositoryId, bindingRevision: release.manifest.source.bindingRevision,
+                deploymentId: owner.attemptId!,
+                generation: owner.generation, releaseId: release.releaseId, triggerId: r.triggerId, endpoint: r.fcEndpoint,
+                target: { appId, environmentId: owner.environmentId, accountId: resources.account, region: resources.region,
+                  functionId: r.deploymentEvidence.functionId, functionName: resources.functionName } });
+            }
+            return result;
+          }
           if (pilot) return await presentPilot(row);
           return this.presentApp({ ...row, environment_code: existing.environment_code });
         } catch (e: any) {
