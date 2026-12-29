@@ -507,6 +507,7 @@ fn model_from_state(state: &serde_json::Value) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 struct AttachArgs {
+    teamclu_session_id: String,
     worktree: String,
     resume_acp_session_id: Option<String>,
     initial_model_override: Option<String>,
@@ -600,10 +601,12 @@ fn auth_command_refresh_fanout(request: &serde_json::Value) -> Option<Option<Str
 async fn attach(shared: &Arc<Shared>, args: AttachArgs) -> Result<AcpStartupMetadata, String> {
     let worktree = canonical_dir(&args.worktree);
     let key = PoolKey {
+        app_session: None,
         domain: args.isolation_domain,
         env_revision: args.process_env_revision,
         worktree: worktree.clone(),
-    };
+    }
+    .for_attachment(&args.teamclu_session_id);
     let env = SpawnEnv {
         extra_env: args.extra_env,
         force_env_override: args.force_env_override,
@@ -846,6 +849,7 @@ pub(crate) async fn fork_branched_session(
 ) -> Result<String, String> {
     let worktree = canonical_dir(worktree);
     let key = PoolKey {
+        app_session: None,
         domain: isolation_domain,
         env_revision: process_env_revision,
         worktree: worktree.clone(),
@@ -1710,7 +1714,7 @@ impl AgentBackend for PiRpcBackend {
         event_tx: mpsc::Sender<AcpEventFrame>,
         permission: PermissionPolicy,
         forbid_new_session_fallback: bool,
-        _teamclu_session_id: String,
+        teamclu_session_id: String,
     ) -> crate::error::Result<(mpsc::Sender<AcpCommand>, AcpStartupMetadata)> {
         // NOTE: `launch` is `launch_config_for(agent_type)` for whatever agent
         // type the session carries (possibly a stored claude/codex/opencode
@@ -1723,6 +1727,7 @@ impl AgentBackend for PiRpcBackend {
         let startup = attach(
             &self.shared,
             AttachArgs {
+                teamclu_session_id,
                 worktree,
                 resume_acp_session_id,
                 initial_model_override,
@@ -1776,6 +1781,7 @@ impl AgentBackend for PiRpcBackend {
         let _ = launch_configs;
         let worktree = canonical_dir(worktree);
         let key = PoolKey {
+            app_session: None,
             domain: isolation_domain,
             env_revision: process_env_revision,
             worktree: worktree.clone(),
@@ -1859,6 +1865,7 @@ impl AgentBackend for PiRpcBackend {
             Some(proc) => proc,
             None => {
                 let key = PoolKey {
+                    app_session: None,
                     domain: IsolationDomainKey::Workspace(format!(
                         "pi-catalog:{}",
                         process::worktree_hash(&worktree)
@@ -1912,6 +1919,7 @@ impl AgentBackend for PiRpcBackend {
     ) -> crate::error::Result<serde_json::Value> {
         let worktree = canonical_dir(&workspace_path.to_string_lossy());
         let key = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace(format!(
                 "pi-auth:{}",
                 process::worktree_hash(&worktree)
@@ -1967,6 +1975,7 @@ impl AgentBackend for PiRpcBackend {
     ) -> crate::error::Result<Vec<amux::ModelInfo>> {
         let worktree = canonical_dir(&workspace_path.to_string_lossy());
         let key = PoolKey {
+            app_session: None,
             domain: isolation_domain,
             env_revision: process_env_revision,
             worktree: worktree.clone(),

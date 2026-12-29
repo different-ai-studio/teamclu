@@ -46,10 +46,24 @@ pub(crate) const MAX_OPEN_SESSIONS_PER_HOST: usize = 8;
 /// change a *different process* instead of a silent leak.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct PoolKey {
+    /// Only app attachments need a unique caller for PID-based app operations.
+    pub(super) app_session: Option<String>,
     pub(crate) domain: IsolationDomainKey,
     pub(crate) env_revision: ProcessEnvRevision,
     /// Canonical worktree path.
     pub(crate) worktree: String,
+}
+
+impl PoolKey {
+    pub(super) fn for_attachment(mut self, session: &str) -> Self {
+        // One checkout can have multiple independent work bindings. A shared
+        // host cannot prove which session ran a shell command. Keep the real
+        // workspace domain for invalidation and never use this as authority.
+        if crate::team_link::is_app_attachment(&self.worktree) {
+            self.app_session = Some(session.to_owned());
+        }
+        self
+    }
 }
 
 /// Spawn-affecting environment for one pool key. Carried by the caller on
@@ -1309,6 +1323,7 @@ pub(crate) fn append_always_pattern(path: &Path, pattern: &str) -> std::io::Resu
 #[cfg(test)]
 pub(crate) fn test_pool_key(worktree: &str) -> PoolKey {
     PoolKey {
+        app_session: None,
         domain: IsolationDomainKey::Workspace("test-ws".into()),
         env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
         worktree: worktree.to_string(),
@@ -1353,6 +1368,7 @@ mod tests {
     fn pool_keys_separate_domains_and_revisions() {
         let base = test_pool_key("/w");
         let other_domain = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace("other-ws".into()),
             ..base.clone()
         };
@@ -1530,6 +1546,7 @@ mod tests {
         let worktree = tempfile::tempdir().unwrap();
         let shared = super::Shared::new();
         let key = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace("ws-1".into()),
             env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
             worktree: worktree.path().to_string_lossy().into_owned(),
@@ -1679,6 +1696,7 @@ mod tests {
         let worktree = tempfile::tempdir().unwrap();
         let shared = super::Shared::new();
         let key = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace("ws-1".into()),
             env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
             worktree: worktree.path().to_string_lossy().into_owned(),
@@ -1772,11 +1790,13 @@ mod tests {
         let prewarm_dir = tempfile::tempdir().unwrap();
         let shared = super::Shared::new();
         let attached_key = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace("ws-attached".into()),
             env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
             worktree: attached_dir.path().to_string_lossy().into_owned(),
         };
         let prewarm_key = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace("ws-prewarm".into()),
             env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
             worktree: prewarm_dir.path().to_string_lossy().into_owned(),
@@ -1889,6 +1909,7 @@ mod tests {
     #[cfg(unix)]
     fn test_key(workspace: &str, dir: &tempfile::TempDir) -> PoolKey {
         PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace(workspace.into()),
             env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
             worktree: dir.path().to_string_lossy().into_owned(),
@@ -1919,6 +1940,61 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         !proc.is_alive()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_work_sessions_are_isolated_before_seeding() {
+        let home = tempfile::tempdir().unwrap();
+        let _env = crate::test_brand_env::BrandEnvGuard::set_amuxd_home(home.path());
+        let root = crate::config::layout::team_apps_dir("other-team").join("app");
+        std::fs::create_dir_all(&root).unwrap();
+        let moved = tempfile::tempdir().unwrap();
+        crate::sync::app_workdir::set_override("other-team", "another", moved.path()).unwrap();
+        for dir in [root.as_path(), moved.path()] {
+            let key = test_pool_key(dir.to_str().unwrap());
+            assert_ne!(key.clone().for_attachment("a"), key.for_attachment("b"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn app_work_sessions_keep_unambiguous_hosts_on_return() {
+        use crate::runtime::context_registry::{HostCaller, RuntimeContextRegistry};
+        let _home = fake_pi_home("#!/bin/sh\ncat > /dev/null\n");
+        let dir = tempfile::tempdir().unwrap();
+        let shared = super::Shared::new();
+        let base = test_key("workspace", &dir);
+        let key = |session| base.clone().for_attachment(session);
+        assert_eq!(
+            key("default"),
+            key("test"),
+            "ordinary workspace still pools"
+        );
+        std::fs::write(dir.path().join("teamclu.app.json"), "{}").unwrap();
+        let attach = |session| {
+            shared
+                .pool
+                .ensure_with_env(&shared, &key(session), SpawnEnv::default())
+                .unwrap()
+        };
+        let a = attach("default");
+        let b = attach("test");
+        let mut registry = RuntimeContextRegistry::default();
+        for (child, id) in [(&a, "default"), (&b, "test")] {
+            registry.register_parent("pi", &child.generation_id, id, id, id);
+        }
+        let returned = attach("default");
+        assert!(Arc::ptr_eq(&returned, &a));
+        for (child, id) in [(&a, "default"), (&b, "test"), (&returned, "default")] {
+            let caller = HostCaller {
+                backend_kind: "pi".into(),
+                host_generation_id: child.generation_id.clone(),
+                host_pid: 1,
+            };
+            assert_eq!(registry.unique_host_session(&caller).as_deref(), Some(id));
+        }
+        assert_eq!(shared.pool.kill_except(&HashSet::new()), 2);
     }
 
     /// Saving a provider credential used to `kill_all()`: a reply running in
@@ -2221,6 +2297,7 @@ cat > /dev/null
         let worktree = tempfile::tempdir().unwrap();
         let shared = super::Shared::new();
         let key = PoolKey {
+            app_session: None,
             domain: IsolationDomainKey::Workspace("ws-stall".into()),
             env_revision: ProcessEnvRevision::from_bindings(&HashMap::new()),
             worktree: worktree.path().to_string_lossy().into_owned(),
