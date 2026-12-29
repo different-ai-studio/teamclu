@@ -639,6 +639,12 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
     ) };
   });
+  router.get("/v1/apps/:appId/environment-recycle-bin", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected recycle selector");
+    const appId = appUuid(ctx.params.appId, "appId");
+    const { items, atCapacity } = await ctx.repository.listEnvironmentRecycleBin(appId);
+    return { body: { appId, items, atCapacity } };
+  });
   router.get("/v1/apps/:appId/environment-branches", { noStore: true }, async (ctx) => {
     const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
     const cursors = query.getAll("cursor");

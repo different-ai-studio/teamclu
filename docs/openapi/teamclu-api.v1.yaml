@@ -13655,6 +13655,39 @@ paths:
         "403": { description: Insufficient development access. }
         "404": { description: Session or environment unavailable. }
         "409": { description: Missing environment, stale binding, or session already in use. }
+  /v1/apps/{appId}/environment-recycle-bin:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      operationId: listEnvironmentRecycleBin
+      tags: [Apps]
+      summary: Read recycled environments and original deadlines for a direct pilot application admin.
+      description: Requires current target admin access for each returned batch. Capacity includes hidden and recycled slots. Restore rechecks all lifecycle guards.
+      responses:
+        "200":
+          description: Authorized batches only.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [appId, items, atCapacity]
+                properties:
+                  appId: { type: string, format: uuid }
+                  atCapacity: { type: boolean }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [appEnvironmentId, name, purgeAfter, restorable]
+                      properties:
+                        appEnvironmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        purgeAfter: { type: string, format: date-time }
+                        restorable: { type: boolean }
+        "400": { description: Invalid app or unexpected selector. }
+        "403": { description: Direct application administrator required. }
+        "404": { description: Application unavailable. }
+        "503": { description: Recycle list unavailable. }
   /v1/apps/{appId}/environment-branches:
     parameters:
       - $ref: "#/components/parameters/AppId"

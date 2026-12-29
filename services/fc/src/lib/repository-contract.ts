@@ -1433,6 +1433,10 @@ export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId
 export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
 
 export interface EnvironmentManagementRepository {
+  listEnvironmentRecycleBin(appId: string): Promise<{
+    items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+    atCapacity: boolean;
+  }>;
   appWorkBinding(appId: string, sessionId: string, target?: WorkTarget): Promise<WorkBinding | null>;
   listEnvironmentBranches(appId: string, cursor?: string): Promise<import("./teamclu-apps/forge-repos.js").EnvironmentBranchPage>;
   resolveBuildSource(target: AppTarget): Promise<SourcePin>;

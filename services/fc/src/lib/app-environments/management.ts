@@ -24,6 +24,14 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
     return {userId, service:await serviceRoleClient("manage app environments"), forge};
   }
   return {
+    async listEnvironmentRecycleBin(appId) {
+      const {userId, service} = await actor(appId);
+      const {data, error} = await service.rpc("environment_recycle_bin", {p_user:userId, p_app:appId});
+      if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Direct application admin required");
+      if (error?.code === "PT404") throw new ApiError(404, "not_found", "App environment not found");
+      if (error || !Array.isArray(data?.items) || typeof data.atCapacity !== "boolean") environmentUnavailable();
+      return data;
+    },
     async listEnvironmentBranches(appId, cursor) {
       return listEnvironmentBranches(appId, await actor(appId), cursor);
     },
