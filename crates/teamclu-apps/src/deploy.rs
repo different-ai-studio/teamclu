@@ -182,6 +182,119 @@ fn explain_deploy_head_conflict(mut error: OpError) -> OpError {
     error
 }
 
+fn source_conflict() -> OpError {
+    OpError::conflict(
+        "app_source_conflict",
+        "Deployment evidence differs from the confirmed environment and source",
+    )
+}
+
+fn is_lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn confirmed_source(row: &Value) -> Result<Option<&Value>, OpError> {
+    let pin = &row["sourcePin"];
+    if row["appEnvironmentId"].is_null() && pin.is_null() && row["environmentMode"] != "multi" {
+        return Ok(None);
+    }
+    let local = &row["workSource"];
+    if pin["appId"] != row["id"]
+        || pin["appEnvironmentId"] != row["appEnvironmentId"]
+        || !pin["appEnvironmentId"]
+            .as_str()
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+        || row_str(pin, "repositoryId").is_none()
+        || ["commitSha", "treeSha"]
+            .iter()
+            .any(|&k| !pin[k].as_str().is_some_and(|s| is_lower_hex(s, 40)))
+        || local["clean"] != true
+        || (!local["repositoryId"].is_null() && local["repositoryId"] != pin["repositoryId"])
+        || ["branch", "bindingRevision", "commitSha", "treeSha"]
+            .iter()
+            .any(|&k| row_str(pin, k).is_none() || pin[k] != local[k])
+    {
+        return Err(source_conflict());
+    }
+    Ok(Some(pin))
+}
+
+struct ScopedBuild<'a> {
+    pin: &'a Value,
+    attempt: &'a str,
+    declaration: &'a Value,
+    row: &'a Value,
+}
+
+impl ScopedBuild<'_> {
+    fn check_handle(&self, started: &Value, handle: &DeployHandle) -> Result<(), OpError> {
+        let env = row_str(self.pin, "appEnvironmentId").ok_or_else(source_conflict)?;
+        let app = row_str(self.pin, "appId").ok_or_else(source_conflict)?;
+        if started["sourcePin"] != *self.pin || uuid::Uuid::parse_str(self.attempt).is_err() {
+            return Err(source_conflict());
+        }
+        let container = self.declaration["build"]["kind"] == "container";
+        match handle {
+            DeployHandle::Upload(url) if !container => {
+                let key = row_str(started, "ossObjectName").ok_or_else(source_conflict)?;
+                let attempt = self.attempt;
+                if (key == format!("env-deployments/{env}/{attempt}/code.zip")
+                    || key == format!("apps/{app}/deploys/{attempt}/code.zip"))
+                    && url.starts_with("https://")
+                    && url
+                        .split('?')
+                        .next()
+                        .is_some_and(|s| s.ends_with(&format!("/{key}")))
+                {
+                    return Ok(());
+                }
+            }
+            DeployHandle::Push(image) if container && started["presignedPut"].is_null() => {
+                let tag = format!(
+                    ":e{}-d{}",
+                    env.replace('-', ""),
+                    self.attempt.replace('-', "")
+                );
+                if row_str(image, "reference").is_some_and(|s| s.ends_with(&tag)) {
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        Err(source_conflict())
+    }
+
+    fn check_receipt(&self, build: &Value) -> Result<(), OpError> {
+        let proof = &build["buildProof"];
+        if build["sourcePin"] != *self.pin
+            || build["attemptId"] != self.attempt
+            || build["declaration"] != *self.declaration
+            || !proof.as_object().is_some_and(|p| p.len() == 6)
+            || proof["treeSha"] != self.pin["treeSha"]
+            || proof["commitSha"] != self.pin["commitSha"]
+            || [
+                "artifactDigest",
+                "migrationDigest",
+                "declarationDigest",
+                "buildInputDigest",
+            ]
+            .iter()
+            .any(|&k| {
+                !proof[k]
+                    .as_str()
+                    .and_then(|s| s.strip_prefix("sha256:"))
+                    .is_some_and(|s| is_lower_hex(s, 64))
+            })
+        {
+            return Err(source_conflict());
+        }
+        Ok(())
+    }
+}
+
 impl AppOps<'_> {
     /// The checkout's required build-and-start declaration.
     async fn app_manifest(&self, app_id: &str, team_id: &str) -> Result<Value, OpError> {
@@ -216,6 +329,7 @@ impl AppOps<'_> {
         revision: &str,
         deploy_token: &str,
         handle: &DeployHandle,
+        scoped: Option<ScopedBuild<'_>>,
     ) -> Result<Value, OpError> {
         let credential = if via_gitea {
             Some(mint_git_credential(self, app_id).await?)
@@ -228,6 +342,13 @@ impl AppOps<'_> {
             "teamId": team_id,
             "revision": revision,
         });
+        if let Some(scope) = &scoped {
+            build_body["sourcePin"] = scope.pin.clone();
+            build_body["attemptId"] = json!(scope.attempt);
+            build_body["expectedDeclaration"] = scope.declaration.clone();
+            build_body["gitCommitSha"] = json!(revision);
+            build_body["gitRemoteUrl"] = scope.row["gitRemoteUrl"].clone();
+        }
         match handle {
             DeployHandle::Upload(url) => build_body["presignedPut"] = json!(url),
             DeployHandle::Push(image) => build_body["image"] = image.clone(),
@@ -278,7 +399,8 @@ impl AppOps<'_> {
             .get("declaration")
             .ok_or("The daemon build response did not include the build + start declaration.")?;
         if row_str(&build, "revision") != Some(revision)
-            || (via_gitea && row_str(&build, "gitCommitSha") != Some(revision))
+            || ((via_gitea || scoped.is_some())
+                && row_str(&build, "gitCommitSha") != Some(revision))
         {
             return Err(OpError::conflict(
                 "revision_drift",
@@ -293,6 +415,13 @@ impl AppOps<'_> {
             .or(git_commit_sha);
 
         let mut finalize_body = json!({ "deployToken": deploy_token, "revision": revision });
+        if let Some(scope) = &scoped {
+            scope.check_receipt(&build)?;
+            self.check_remote_pin(app_id, scope.pin).await?;
+            finalize_body["sourcePin"] = scope.pin.clone();
+            finalize_body["attemptId"] = json!(scope.attempt);
+            finalize_body["buildProof"] = build["buildProof"].clone();
+        }
         if let Some(sha) = built_sha {
             finalize_body["gitCommitSha"] = json!(sha);
         }
@@ -319,27 +448,64 @@ impl AppOps<'_> {
         // No answer at all is not a failure: the server may have finished.
         // Nor is a gateway timeout (504): the proxy gave up, finalize did not.
         // Those are the outcomes the caller must not retry blindly.
-        self.call(
-            Method::Post,
-            &app_path(app_id, "/deploy/finalize"),
-            Some(&finalize_body),
-            Some(Duration::from_secs(5 * 60)),
-            "Publishing the build (deploy finalize)",
-        )
-        .await
-        .map_err(|e| {
-            if e.code == "cloud_unreachable" || e.code == "http_504" {
-                OpError {
-                    kind: crate::ErrorKind::Unknown,
-                    code: "deploy_outcome_unknown".to_string(),
-                    message: format!("{} — the deploy may or may not have gone live", e.message),
-                    next: Some(crate::next_cmd("show")),
-                    retryable: false,
+        let published = self
+            .call(
+                Method::Post,
+                &app_path(app_id, "/deploy/finalize"),
+                Some(&finalize_body),
+                Some(Duration::from_secs(5 * 60)),
+                "Publishing the build (deploy finalize)",
+            )
+            .await
+            .map_err(|e| {
+                if e.code == "cloud_unreachable"
+                    || e.code == "http_504"
+                    || (scoped.is_some()
+                        && matches!(
+                            e.code.as_str(),
+                            "unreadable_response"
+                                | "deploy_outcome_unknown"
+                                | "http_502"
+                                | "http_503"
+                        ))
+                {
+                    OpError {
+                        kind: crate::ErrorKind::Unknown,
+                        code: "deploy_outcome_unknown".to_string(),
+                        message: format!(
+                            "{} — the deploy may or may not have gone live",
+                            e.message
+                        ),
+                        next: Some(crate::next_cmd("show")),
+                        retryable: false,
+                    }
+                } else {
+                    e
                 }
-            } else {
-                e
+            })?;
+        // A missing or stale success receipt cannot authorize a failure
+        // write either. Keep the operation available for reconciliation.
+        if let Some(scope) = scoped {
+            if published["appEnvironmentId"] != scope.pin["appEnvironmentId"]
+                || published["attemptId"] != scope.attempt
+                || published["artifactDigest"] != build["buildProof"]["artifactDigest"]
+                || published["status"] != "live"
+                || (!published["id"].is_null() && published["id"] != app_id)
+                || !published["releaseId"]
+                    .as_str()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                    .is_some_and(|id| !id.is_nil())
+            {
+                return Err(OpError {
+                    kind:crate::ErrorKind::Unknown,
+                    code:"deploy_outcome_unknown".into(),
+                    message:format!("Unconfirmed deployment receipt for attempt {}. Check this environment before retrying.",scope.attempt),
+                    next:Some(crate::next_cmd("show")),
+                    retryable:false,
+                });
             }
-        })
+        }
+        Ok(published)
     }
 
     /// Publish the app's checkout. Replies `{ ok, action: "deploy", app }`.
@@ -351,7 +517,33 @@ impl AppOps<'_> {
         let deployed = self.run_deploy(row, args).await;
         // Refresh after success or a rejected attempt alike.
         self.host.app_changed(row);
-        Ok(json!({ "ok": true, "action": "deploy", "app": app_brief(&deployed?) }))
+        let published = deployed?;
+        let mut out = json!({ "ok": true, "action": "deploy", "app": app_brief(&published) });
+        if !row["appEnvironmentId"].is_null() {
+            for field in [
+                "appEnvironmentId",
+                "attemptId",
+                "releaseId",
+                "artifactDigest",
+                "status",
+            ] {
+                out[field] = published[field].clone();
+            }
+        }
+        Ok(out)
+    }
+
+    async fn check_remote_pin(&self, app_id: &str, pin: &Value) -> Result<(), OpError> {
+        let head = self
+            .get(
+                &app_path(app_id, "/git-head"),
+                "Checking the bound repository branch",
+            )
+            .await?;
+        if head["sourcePin"] != *pin || head["sha"] != pin["commitSha"] {
+            return Err(source_conflict());
+        }
+        Ok(())
     }
 
     async fn run_deploy(&self, row: &Value, args: DeployArgs) -> Result<Value, OpError> {
@@ -366,12 +558,14 @@ impl AppOps<'_> {
         }
         let via_gitea = is_gitea_managed(row);
 
-        // Only a Gitea-managed app deploys a commit off the forge. An app
-        // imported from someone else's repo has no repo of ours and no
-        // credential for the one it came from, so it deploys its checkout as
-        // it sits.
+        // Scoped builds pin both GitHub and Gitea. Only an unscoped import
+        // still identifies the checkout by its local content digest.
         let mut git_commit_sha: Option<String> = None;
-        if via_gitea {
+        let pin = confirmed_source(row)?;
+        if let Some(source) = pin {
+            self.check_remote_pin(&app_id, source).await?;
+            git_commit_sha = row_str(source, "commitSha").map(String::from);
+        } else if via_gitea {
             let head = self
                 .get(
                     &app_path(&app_id, "/git-head"),
@@ -394,7 +588,7 @@ impl AppOps<'_> {
         let declaration = &manifest["declaration"];
         row_str(&declaration["build"], "kind")
             .ok_or("The daemon's app declaration has no build.kind.")?;
-        if via_gitea
+        if git_commit_sha.is_some()
             && (manifest["clean"] != true
                 || row_str(&manifest, "gitCommitSha") != git_commit_sha.as_deref())
         {
@@ -411,7 +605,7 @@ impl AppOps<'_> {
                 format!("{reason} {DEPLOY_GIT_SYNC_HINT}"),
             ));
         }
-        let revision = if via_gitea {
+        let revision = if git_commit_sha.is_some() {
             git_commit_sha.as_deref()
         } else {
             row_str(&manifest, "contentDigest")
@@ -421,6 +615,9 @@ impl AppOps<'_> {
         let mut start_body = json!({ "revision": revision, "declaration": declaration, "migrationIntent": args.migration_intent });
         if let Some(sha) = &git_commit_sha {
             start_body["gitCommitSha"] = json!(sha);
+        }
+        if let Some(source) = pin {
+            start_body["sourcePin"] = source.clone();
         }
         let preflight = self
             .call(
@@ -434,6 +631,8 @@ impl AppOps<'_> {
             .map_err(explain_deploy_head_conflict)?;
         let preflight_token = row_str(&preflight, "token").ok_or("preflight returned no token")?;
         let mut build_started = false;
+        let mut failure_token = preflight_token.to_string();
+        let mut attempt_id = None;
         let result = async {
             // Absent keeps whatever domain the app is on; only a yes is sent.
             if args.use_app_code_domain {
@@ -454,6 +653,10 @@ impl AppOps<'_> {
             let deploy_token = row_str(&started, "deployToken")
                 .unwrap_or_default()
                 .to_string();
+            if pin.is_some() && !deploy_token.is_empty() {
+                failure_token = deploy_token.clone();
+                attempt_id = row_str(&started, "attemptId").map(String::from);
+            }
             let handle = match started.get("image").filter(|v| v.is_object()) {
                 Some(image) => DeployHandle::Push(image.clone()),
                 None => {
@@ -468,6 +671,18 @@ impl AppOps<'_> {
                 return Err(OpError::from("deploy start returned no deploy token"));
             }
 
+            let scoped = if let Some(pin) = pin {
+                let scope = ScopedBuild {
+                    pin,
+                    attempt: attempt_id.as_deref().ok_or_else(source_conflict)?,
+                    declaration,
+                    row,
+                };
+                scope.check_handle(&started, &handle)?;
+                Some(scope)
+            } else {
+                None
+            };
             self.finish_deploy(
                 &app_id,
                 &team_id,
@@ -476,6 +691,7 @@ impl AppOps<'_> {
                 &revision,
                 &deploy_token,
                 &handle,
+                scoped,
             )
             .await
         }
@@ -488,8 +704,11 @@ impl AppOps<'_> {
             .filter(|e| e.kind != crate::ErrorKind::Unknown)
         {
             let reason = redact_deploy_secrets(&reason.message);
-            let (method, path, body) =
-                deploy_failure_request(preflight_token, build_started, &reason);
+            let (method, path, mut body) =
+                deploy_failure_request(&failure_token, build_started, &reason);
+            if let Some(attempt) = attempt_id {
+                body["attemptId"] = json!(attempt);
+            }
             let _ = self
                 .cloud
                 .send(
@@ -743,5 +962,164 @@ mod tests {
         let row = json!({ "id": "a1", "provisionStatus": "pending" });
         let err = ops.deploy(&row, DeployArgs::default()).await.unwrap_err();
         assert!(err.contains("`amuxd app checkout reseed`"), "{err}");
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn b2_artifact_never_deploys_unconfirmed_multi_environment_source() {
+    use crate::test_support::{FakeCloud, FakeDaemon, TestHost};
+    let cloud = FakeCloud::default();
+    let daemon = FakeDaemon::default();
+    let ops = AppOps::new(&cloud, &daemon, &TestHost);
+    let row = json!({"id":"a1","teamId":"t1","provisionStatus":"ready","appEnvironmentId":"e1","gitAuthKind":"gitea_deploy_key"});
+    assert_eq!(
+        ops.deploy(&row, DeployArgs::default())
+            .await
+            .unwrap_err()
+            .code,
+        "app_source_conflict"
+    );
+    assert!(cloud.calls.lock().unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
+    use crate::test_support::{FakeCloud, FakeDaemon, TestHost};
+    use crate::{EnvironmentCloud, EnvironmentTarget};
+    let app = uuid::Uuid::from_u128(1);
+    let env = uuid::Uuid::from_u128(2);
+    let target = EnvironmentTarget {
+        app_id: app,
+        app_environment_id: env,
+    };
+    let attempt = uuid::Uuid::from_u128(3);
+    let sha = "a".repeat(40);
+    let tree = "b".repeat(40);
+    let pin = json!({"appId":app,"appEnvironmentId":env,"branch":"test","repositoryId":"github:123","commitSha":sha,"treeSha":tree,"bindingRevision":"7"});
+    let row = json!({"id":app,"teamId":"t","appEnvironmentId":env,"gitRemoteUrl":"https://github.com/example/app","provisionStatus":"ready","sourcePin":pin,
+        "workSource":{"clean":true,"branch":"test","commitSha":sha,"treeSha":tree,"bindingRevision":"7"}});
+    let path = |suffix: &str| format!("/v1/apps/{app}{suffix}?appEnvironmentId={env}");
+    for case in [
+        "final_attempt",
+        "final_environment",
+        "final_digest",
+        "final_release",
+        "final_status",
+        "final_missing",
+        "success",
+        "branch",
+        "environment",
+        "attempt",
+        "artifact",
+        "drift",
+        "legacy",
+    ] {
+        let cloud = FakeCloud::default();
+        let scoped = EnvironmentCloud {
+            inner: &cloud,
+            target: Some(&target),
+        };
+        let daemon = FakeDaemon::default();
+        let ops = AppOps::new(&scoped, &daemon, &TestHost);
+        let mut next = pin.clone();
+        if case == "drift" {
+            next["bindingRevision"] = json!("8");
+        }
+        cloud.reply_in_turn(
+            Method::Get,
+            &path("/git-head"),
+            vec![
+                json!({"sourcePin":pin,"sha":sha}),
+                json!({"sourcePin":next,"sha":sha}),
+            ],
+        );
+        cloud.reply(
+            Method::Post,
+            &path("/deploy/preflight"),
+            json!({"token":"preflight"}),
+        );
+        let key = format!("env-deployments/{env}/{attempt}/code.zip");
+        let mut prepare = json!({"deployToken":"deploy","sourcePin":pin,"attemptId":attempt,"ossObjectName":key,"presignedPut":format!("https://example.org/{key}?signed")});
+        match case {
+            "branch" => prepare["sourcePin"]["branch"] = json!("prod"),
+            "environment" => {
+                prepare["ossObjectName"] =
+                    json!(format!("env-deployments/{app}/{attempt}/code.zip"))
+            }
+            "legacy" => prepare["attemptId"] = Value::Null,
+            _ => {}
+        }
+        cloud.reply(Method::Post, &path("/deploy"), prepare);
+        let digest = format!("sha256:{}", "e".repeat(64));
+        let mut live = json!({"id":app,"fcStatus":"live","appEnvironmentId":env,"status":"live","attemptId":attempt,"artifactDigest":digest,"releaseId":uuid::Uuid::from_u128(4)});
+        match case {
+            "final_attempt" => live["attemptId"] = json!(app),
+            "final_environment" => live["appEnvironmentId"] = json!(app),
+            "final_digest" => live["artifactDigest"] = json!("bad"),
+            "final_release" => live["releaseId"] = json!("invalid"),
+            "final_status" => live["status"] = json!("deploying"),
+            "final_missing" => live = Value::Null,
+            _ => {}
+        }
+        cloud.reply(Method::Post, &path("/deploy/finalize"), live.clone());
+        let decl = json!({"build":{"kind":"node"}});
+        *daemon.manifest.lock().unwrap() =
+            Some(json!({"declaration":decl,"clean":true,"gitCommitSha":sha}));
+        let proof = json!({"commitSha":sha,"treeSha":tree,"buildInputDigest":digest,"declarationDigest":digest,"migrationDigest":digest,"artifactDigest":digest});
+        let mut receipt = json!({"sourcePin":pin,"attemptId":attempt,"revision":sha,"gitCommitSha":sha,"declaration":decl,"buildProof":proof,
+            "artifactVerification":{"status":"checked","revision":sha,"unknownFiles":[]}});
+        if case == "artifact" {
+            receipt["buildProof"]["artifactDigest"] = json!("");
+        }
+        if case == "attempt" {
+            receipt["attemptId"] = json!(env);
+        }
+        *daemon.build.lock().unwrap() = Some(Ok(receipt));
+        let result = ops.deploy(&row, DeployArgs::default()).await;
+        let calls = cloud.calls_to(Method::Post, &path("/deploy/finalize"));
+        if case.starts_with("final_") {
+            assert_eq!(result.unwrap_err().code, "deploy_outcome_unknown", "{case}");
+            assert!(cloud.calls_to(Method::Patch, &path("")).is_empty());
+            assert_eq!(calls.len(), 1);
+        } else if case == "success" {
+            let out = result.unwrap();
+            for key in [
+                "attemptId",
+                "releaseId",
+                "appEnvironmentId",
+                "artifactDigest",
+                "status",
+            ] {
+                assert_eq!(out[key], live[key]);
+            }
+            let body = calls[0].as_ref().unwrap();
+            assert_eq!(body["buildProof"], proof);
+            assert_eq!(body["sourcePin"], pin);
+            assert_eq!(body["attemptId"], attempt.to_string());
+            assert!(body.get("appEnvironmentId").is_none());
+            assert_eq!(daemon.builds.lock().unwrap()[0]["sourcePin"], pin);
+            for route in ["/deploy/preflight", "/deploy"] {
+                assert_eq!(
+                    cloud.calls_to(Method::Post, &path(route))[0]
+                        .as_ref()
+                        .unwrap()["sourcePin"],
+                    pin
+                );
+            }
+        } else {
+            assert_eq!(result.unwrap_err().code, "app_source_conflict", "{case}");
+            assert!(calls.is_empty());
+            assert_eq!(
+                cloud.calls_to(Method::Patch, &path(""))[0]
+                    .as_ref()
+                    .unwrap()["deployToken"],
+                "deploy"
+            );
+            if matches!(case, "environment" | "branch" | "legacy") {
+                assert!(daemon.builds.lock().unwrap().is_empty());
+            }
+        }
     }
 }

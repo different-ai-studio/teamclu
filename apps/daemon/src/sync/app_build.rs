@@ -6,6 +6,8 @@
 use crate::process_util::CommandNoWindow;
 use crate::sync::app_git::{self, SshEnv};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -93,6 +95,8 @@ pub struct BuildGitContext<'a> {
     pub commit_sha: &'a str,
     pub remote_url: &'a str,
     pub deploy_key_pem: &'a str,
+    pub http_url: Option<&'a str>,
+    pub pin: Option<&'a SourcePin>,
 }
 
 /// Recursively zip `dir` into in-memory deflate bytes, with paths relative to `dir`.
@@ -704,6 +708,14 @@ pub fn prepare_git_build(
     workdir: &Path,
     git: &BuildGitContext<'_>,
 ) -> anyhow::Result<Option<String>> {
+    if git.pin.is_some() {
+        verify_git_build_revision(workdir, git)?;
+        return Ok(Some(git.commit_sha.to_string()));
+    }
+    app_git::check_build_origin(
+        workdir,
+        &[git.remote_url, git.http_url.unwrap_or(git.remote_url)],
+    )?;
     app_git::init_if_needed(workdir)?;
     // Re-stamped on every deploy so the shim path survives an amuxd upgrade
     // that moves the binary. Cheap, idempotent, and the only self-healing this
@@ -722,15 +734,42 @@ pub fn prepare_git_build(
 
     // Preflight was bound to a clean checkout at the exact remote HEAD.
     // Publishing pending edits here would change the revision after approval.
-    app_git::ensure_exact_remote_head(workdir, git.commit_sha, Some(&ssh))?;
+    app_git::ensure_exact_remote_head(workdir, None, git.commit_sha, Some(&ssh))?;
     app_git::checkout_fetched_sha(workdir, git.commit_sha)?;
     Ok(Some(git.commit_sha.to_string()))
 }
 
 /// Recheck after build commands: they may edit source or the remote may advance.
 pub fn verify_git_build_revision(workdir: &Path, git: &BuildGitContext<'_>) -> anyhow::Result<()> {
+    if let Some(pin) = git.pin {
+        anyhow::ensure!(
+            pin.app_id.to_string() == git.app_id
+                && pin.commit_sha == git.commit_sha
+                && pin.commit_sha.len() == 40,
+            "Build pin does not match app revision"
+        );
+        let local = app_git::environment_checkout(
+            workdir,
+            &[git.remote_url, git.http_url.unwrap_or(git.remote_url)],
+            &pin.branch,
+            true,
+        )?;
+        anyhow::ensure!(
+            local["treeSha"] == pin.tree_sha && local["commitSha"] == pin.commit_sha,
+            "Checkout differs from confirmed source"
+        );
+        let ssh = (!git.deploy_key_pem.is_empty())
+            .then(|| SshEnv::from_deploy_key_pem(git.deploy_key_pem))
+            .transpose()?;
+        return app_git::ensure_exact_remote_head(
+            workdir,
+            Some(&pin.branch),
+            git.commit_sha,
+            ssh.as_ref(),
+        );
+    }
     let ssh = SshEnv::from_deploy_key_pem(git.deploy_key_pem)?;
-    app_git::ensure_exact_remote_head(workdir, git.commit_sha, Some(&ssh))
+    app_git::ensure_exact_remote_head(workdir, None, git.commit_sha, Some(&ssh))
 }
 
 const DEFAULT_OUTPUT: &str = ".output";
@@ -2838,4 +2877,293 @@ mod tests {
             "{err}"
         );
     }
+}
+
+#[test]
+fn b2_artifact_snapshot_uses_only_git_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-b", "test"]);
+    std::fs::write(dir.path().join("input"), "confirmed").unwrap();
+    git(&["add", "input"]);
+    git(&[
+        "-c",
+        "user.name=A",
+        "-c",
+        "user.email=a@example.org",
+        "commit",
+        "-m",
+        "input",
+    ]);
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(dir.path().join("input"), "changed").unwrap();
+    std::fs::write(dir.path().join(".env"), "ignored").unwrap();
+    let snapshot = app_git::build_snapshot(dir.path(), &tree).unwrap();
+    assert_eq!(
+        std::fs::read(snapshot.path().join("input")).unwrap(),
+        b"confirmed"
+    );
+    assert!(!snapshot.path().join(".env").exists());
+    assert!(!snapshot.path().join(".git").exists());
+    snapshot.verify().unwrap();
+    assert!(snapshot
+        .path()
+        .join("input")
+        .metadata()
+        .unwrap()
+        .permissions()
+        .readonly());
+    std::fs::remove_file(snapshot.path().join("input")).unwrap();
+    std::fs::write(snapshot.path().join("input"), "replaced").unwrap();
+    assert!(snapshot.verify().is_err());
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SourcePin {
+    app_id: uuid::Uuid,
+    app_environment_id: uuid::Uuid,
+    repository_id: String,
+    branch: String,
+    binding_revision: String,
+    commit_sha: String,
+    tree_sha: String,
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+// AppDeclaration and migrations use ASCII field names, strings, booleans
+// and integer ports. Sort explicitly even when serde_json preserves order.
+fn canonical_digest(value: impl Serialize) -> anyhow::Result<String> {
+    let mut value = serde_json::to_value(value)?;
+    value.sort_all_objects();
+    Ok(sha256(&serde_json::to_vec(&value)?))
+}
+
+fn build_toolchain(workdir: &Path, spec: &AppBuildSpec) -> anyhow::Result<Value> {
+    let tools: &[&str] = if spec
+        .command
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        if spec.kind == "container" {
+            &["sh", "docker"]
+        } else {
+            &["sh"]
+        }
+    } else {
+        match spec.kind.as_str() {
+            "node" => &["node", "pnpm"],
+            "go" => &["go"],
+            "container" => &["docker"],
+            "php" if workdir.join("composer.json").is_file() => &["composer", "php"],
+            "python" if workdir.join("requirements.txt").is_file() => &["pip"],
+            "java" if workdir.join("pom.xml").is_file() && !workdir.join("mvnw").is_file() => {
+                &["java", "mvn"]
+            }
+            "java" if !workdir.join("pom.xml").is_file() && !workdir.join("gradlew").is_file() => {
+                &["java", "gradle"]
+            }
+            "java" => &["java"],
+            _ => &[],
+        }
+    };
+    let mut programs = json!({});
+    for tool in tools {
+        let mut file = std::fs::File::open(build_tool_program(tool))
+            .map_err(|_| anyhow::anyhow!("Cannot identify {tool} for build"))?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        programs[*tool] = json!(format!("sha256:{:x}", hash.finalize()));
+    }
+    Ok(programs)
+}
+
+/// Keep the caller's checkout out of the build. No key, login, config,
+/// attempt-specific registry tag or staging URL is part of the input hash.
+pub fn build_scoped(
+    workdir: &Path,
+    git: &BuildGitContext<'_>,
+    push: Option<&ImagePushTarget<'_>>,
+    expected: &AppDeclaration,
+) -> anyhow::Result<(BuildOutput, Value)> {
+    let pin = git
+        .pin
+        .ok_or_else(|| anyhow::anyhow!("Missing source pin"))?;
+    let commit = prepare_git_build(workdir, git)?;
+    let snapshot = app_git::build_snapshot(workdir, &pin.tree_sha)?;
+    let dir = snapshot.path();
+    let declaration = read_app_declaration(dir)?;
+    anyhow::ensure!(
+        &declaration == expected && (declaration.build.kind == "container") == push.is_some(),
+        "Deployment declaration changed"
+    );
+    let migrations = super::app_migrations::read_app_migrations(dir)?;
+    let declaration_digest = canonical_digest(&declaration)?;
+    let migration_digest = canonical_digest(&migrations)?;
+    let toolchain = build_toolchain(dir, &declaration.build)?;
+    let inputs = canonical_digest(json!({
+        "treeSha": pin.tree_sha, "declarationDigest":declaration_digest, "migrationDigest":migration_digest,
+        "lockfiles":snapshot.lockfiles(),"toolchain":toolchain, "daemon":env!("CARGO_PKG_VERSION"),
+        "platform":FC_PLATFORM,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
+        "build":declaration.build, "defaultPlan":default_build_plan(&declaration.build.kind)
+    }))?;
+    let verify = |_: &Path| -> anyhow::Result<()> {
+        snapshot.verify()?;
+        if push.is_none() {
+            let output = dir.join(&declaration.build.output);
+            anyhow::ensure!(
+                output.canonicalize()?.starts_with(dir.canonicalize()?),
+                "Build output escaped snapshot"
+            );
+            for file in walkdir::WalkDir::new(output).follow_links(false) {
+                anyhow::ensure!(
+                    !file?.path_is_symlink(),
+                    "Build output cannot contain symbolic links"
+                );
+            }
+        }
+        verify_git_build_revision(workdir, git)
+    };
+    // Omitting the legacy Git context here preserves the exact attempt tag.
+    let mut built = build_artifact_with_push(
+        dir,
+        None,
+        push,
+        &push_image,
+        &verify,
+        &verify_image_platform,
+    )?;
+    verify(dir)?;
+    anyhow::ensure!(
+        built.declaration == declaration && built.migrations == migrations,
+        "Build inputs changed"
+    );
+    let artifact_digest = match &built.product {
+        BuildProduct::Archive(bytes) => sha256(bytes),
+        BuildProduct::Image(image) => image
+            .split_once('@')
+            .ok_or_else(|| anyhow::anyhow!("Missing pushed manifest digest"))?
+            .1
+            .to_owned(),
+    };
+    built.git_commit_sha = commit;
+    Ok((
+        built,
+        json!({"commitSha":pin.commit_sha,"treeSha":pin.tree_sha,
+        "declarationDigest":declaration_digest,"migrationDigest":migration_digest,
+        "artifactDigest":artifact_digest,"buildInputDigest":inputs}),
+    ))
+}
+
+#[test]
+#[cfg(unix)]
+fn b2_artifact_real_scoped_zip_and_source_drift() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("checkout");
+    std::fs::create_dir(&dir).unwrap();
+    let remote = root.path().join("remote.git");
+    let url = remote.to_str().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "--bare", "-b", "main", url]);
+    git(&["init", "-b", "test"]);
+    git(&["remote", "add", "origin", url]);
+    git(&["config", "user.name", "A"]);
+    git(&["config", "user.email", "a@example.org"]);
+    std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(dir.join(".env"), "ignored").unwrap();
+    std::fs::write(dir.join("input"), "console.log(1)").unwrap();
+    std::fs::write(dir.join("pnpm-lock.yaml"), "fixture").unwrap();
+    std::fs::create_dir(dir.join("migrations")).unwrap();
+    std::fs::write(dir.join("migrations/1_test.sql"), "SELECT 1;\n").unwrap();
+    std::fs::write(dir.join(MANIFEST_FILE),json!({
+        "build":{"kind":"node","command":"mkdir out && cp input out/server.js","output":"out"},
+        "start":{"command":["node"],"args":["server.js"],"fcRuntime":"custom.debian12","layers":[],"port":9000}
+    }).to_string()).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "fixture"]);
+    git(&["push", "origin", "test"]);
+    git(&["branch", "prod"]);
+    git(&["push", "origin", "prod"]);
+    let pin = SourcePin {
+        app_id: uuid::Uuid::nil(),
+        app_environment_id: uuid::Uuid::from_u128(1),
+        branch: "test".into(),
+        repository_id: "github:123".into(),
+        binding_revision: "3".into(),
+        commit_sha: git(&["rev-parse", "HEAD"]),
+        tree_sha: git(&["rev-parse", "HEAD^{tree}"]),
+    };
+    let ctx = BuildGitContext {
+        app_id: &pin.app_id.to_string(),
+        commit_sha: &pin.commit_sha,
+        remote_url: url,
+        http_url: None,
+        deploy_key_pem: "",
+        pin: Some(&pin),
+    };
+    let declaration = read_app_declaration(&dir).unwrap();
+    let (built, proof) = build_scoped(&dir, &ctx, None, &declaration).unwrap();
+    let bytes = built.product.archive().unwrap();
+    assert_eq!(proof["artifactDigest"], sha256(&bytes));
+    assert_eq!(
+        proof["declarationDigest"],
+        "sha256:52e40a6b453a92c18e7203cf8efeb6e3f90f32b447603f1020f7dbe39141d883"
+    );
+    assert_eq!(
+        proof["migrationDigest"],
+        "sha256:e945c0d2413701ae3329776b0415eb7d78408249fa12a18117501b6ffbd70758"
+    );
+    assert_eq!(
+        canonical_digest(json!([])).unwrap(),
+        "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    );
+    assert_eq!(proof["buildInputDigest"].as_str().unwrap().len(), 71);
+    assert!(!dir.join("out").exists());
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut text = String::new();
+    archive
+        .by_name("server.js")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    assert_eq!(text, "console.log(1)");
+    git(&["switch", "prod"]);
+    assert!(verify_git_build_revision(&dir, &ctx).is_err());
+    git(&["commit", "--allow-empty", "-m", "moved"]);
+    git(&["push", "origin", "HEAD:refs/heads/test"]);
+    git(&["switch", "test"]);
+    assert!(verify_git_build_revision(&dir, &ctx)
+        .unwrap_err()
+        .to_string()
+        .contains(app_git::ERR_DEPLOY_REMOTE_MOVED));
+    let wrong = BuildGitContext {
+        remote_url: "git@example.org:wrong.git",
+        pin: None,
+        ..ctx
+    };
+    assert!(prepare_git_build(&dir, &wrong).is_err());
+    assert_eq!(git(&["remote", "get-url", "origin"]), url);
+    assert!(git(&["config", "--local", "--list"])
+        .find("core.sshcommand=")
+        .is_none());
 }

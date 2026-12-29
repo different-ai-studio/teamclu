@@ -1225,10 +1225,11 @@ async fn run(
                 {
                     return Err(work_conflict());
                 }
-                if action == "agent_enable" && row["canManageDeployment"] != true {
+                if matches!(action, "agent_enable" | "deploy") && row["canManageDeployment"] != true
+                {
                     return Err(OpError::forbidden(
                         "forbidden",
-                        "Environment Admin required to enable the runtime session",
+                        "Environment Admin required for this operation",
                     ));
                 }
                 if action == "agent_enable" {
@@ -1287,13 +1288,6 @@ async fn run(
                 }
                 row["environment"] = record;
                 proof = serde_json::json!({"target":t,"branch":row["environment"]["branch"],"revision":row["environment"]["bindingRevision"],"source":row["workSource"],"pin":row["sourcePin"]});
-                // A scoped release requires Task 10's immutable build path.
-                if action == "deploy" {
-                    return Err(OpError::upstream(
-                        "app_environment_upgrade_required",
-                        "Scoped builds require immutable source verification",
-                    ));
-                }
             }
             if body.background && body.confirmed_target.as_ref() != Some(&proof) {
                 return Err(work_conflict());

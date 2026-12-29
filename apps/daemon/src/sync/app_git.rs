@@ -976,6 +976,7 @@ pub fn remote_head_sha(dir: &Path, ssh: Option<&SshEnv>) -> anyhow::Result<Strin
 /// preflight described one clean remote revision; this gate holds that promise.
 pub fn ensure_exact_remote_head(
     dir: &Path,
+    branch: Option<&str>,
     expected: &str,
     ssh: Option<&SshEnv>,
 ) -> anyhow::Result<()> {
@@ -986,7 +987,24 @@ pub fn ensure_exact_remote_head(
     if head_sha(dir)? != expected {
         anyhow::bail!("{ERR_DEPLOY_CHECKOUT_MOVED}");
     }
-    if remote_head_sha(dir, ssh)? != expected {
+    let actual = if let Some(branch) = branch {
+        let reference = format!("refs/heads/{branch}");
+        let out = run_git(dir, ssh, &["ls-remote", "--refs", "origin", &reference])?;
+        anyhow::ensure!(
+            out.status.success(),
+            "Cannot verify the bound remote branch"
+        );
+        let text = String::from_utf8(out.stdout)?;
+        let (sha, name) = text
+            .trim_end()
+            .split_once('\t')
+            .ok_or_else(|| anyhow::anyhow!(ERR_DEPLOY_REMOTE_MOVED))?;
+        anyhow::ensure!(name == reference, "{ERR_DEPLOY_REMOTE_MOVED}");
+        sha.to_string()
+    } else {
+        remote_head_sha(dir, ssh)?
+    };
+    if actual != expected {
         anyhow::bail!("{ERR_DEPLOY_REMOTE_MOVED}");
     }
     Ok(())
@@ -2063,11 +2081,11 @@ mod tests {
         commit_if_needed(&work, "seed").unwrap();
         push_origin_head(&work, None).unwrap();
         let sha = head_sha(&work).unwrap();
-        assert!(ensure_exact_remote_head(&work, &sha, None).is_ok());
+        assert!(ensure_exact_remote_head(&work, None, &sha, None).is_ok());
         std::fs::write(work.join("README.md"), b"dirty").unwrap();
-        assert!(ensure_exact_remote_head(&work, &sha, None).is_err());
+        assert!(ensure_exact_remote_head(&work, None, &sha, None).is_err());
         std::fs::write(work.join("README.md"), b"seed").unwrap();
-        assert!(ensure_exact_remote_head(&work, &"b".repeat(40), None).is_err());
+        assert!(ensure_exact_remote_head(&work, None, &"b".repeat(40), None).is_err());
 
         // A second checkout can advance origin while the first builds.
         let other = tmp.path().join("other");
@@ -2083,7 +2101,7 @@ mod tests {
         add_all(&other).unwrap();
         commit_if_needed(&other, "advance").unwrap();
         push_origin_head(&other, None).unwrap();
-        assert!(ensure_exact_remote_head(&work, &sha, None).is_err());
+        assert!(ensure_exact_remote_head(&work, None, &sha, None).is_err());
     }
 
     #[test]
@@ -2597,4 +2615,176 @@ fn b2_environment_read_only_git_checks() {
     git(&["checkout", "--detach"]);
     assert!(check("test", true).is_err());
     assert!(head_is_detached(dir));
+}
+
+/// Reject a different or ambiguous origin before any init / config mutation.
+pub fn check_build_origin(dir: &Path, remotes: &[&str]) -> anyhow::Result<()> {
+    if !is_git_repo(dir) {
+        anyhow::ensure!(
+            !dir.join(".git").exists(),
+            "Cannot verify existing Git checkout"
+        );
+        return Ok(());
+    }
+    let origins = run_git(dir, None, &["remote"])?;
+    ensure_success(&origins, "Cannot inspect Git remotes")?;
+    if String::from_utf8(origins.stdout)?
+        .lines()
+        .any(|r| r == "origin")
+    {
+        for args in [
+            &["config", "--local", "--get-all", "remote.origin.url"][..],
+            &["remote", "get-url", "--all", "origin"][..],
+        ] {
+            let out = run_git(dir, None, args)?;
+            anyhow::ensure!(
+                out.status.success() && remotes.contains(&String::from_utf8(out.stdout)?.trim()),
+                "Checkout origin differs from the app repository"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub struct BuildSnapshot {
+    dir: tempfile::TempDir,
+    inputs: std::collections::BTreeMap<PathBuf, [u8; 32]>,
+}
+
+impl BuildSnapshot {
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn verify(&self) -> anyhow::Result<()> {
+        let root = self.path().canonicalize()?;
+        for (relative, hash) in &self.inputs {
+            let file = self.path().join(relative);
+            let meta = file.symlink_metadata()?;
+            anyhow::ensure!(
+                meta.is_file()
+                    && meta.permissions().readonly()
+                    && file.canonicalize()?.starts_with(&root),
+                "Build modified a committed file"
+            );
+            let mut actual = Sha256::new();
+            std::io::copy(&mut std::fs::File::open(file)?, &mut actual)?;
+            anyhow::ensure!(
+                actual.finalize().as_slice() == hash,
+                "Build modified a committed file"
+            );
+        }
+        Ok(())
+    }
+
+    pub fn lockfiles(&self) -> std::collections::BTreeMap<&PathBuf, &[u8; 32]> {
+        self.inputs
+            .iter()
+            .filter(|(p, _)| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.ends_with(".lock")
+                        || matches!(
+                            n,
+                            "pnpm-lock.yaml"
+                                | "package-lock.json"
+                                | "go.sum"
+                                | "requirements.txt"
+                                | "gradle.lockfile"
+                                | "bun.lockb"
+                        )
+                })
+            })
+            .collect()
+    }
+}
+
+/// Read the exact Git tree, bypassing checkout filters, export-ignore, replace
+/// refs and the working directory. Never materialize symlinks or submodules.
+pub fn build_snapshot(dir: &Path, tree: &str) -> anyhow::Result<BuildSnapshot> {
+    use std::io::{BufRead, Read};
+    anyhow::ensure!(
+        tree.len() == 40 && validate_commit_sha(tree)? == tree,
+        "Invalid source tree"
+    );
+    let source = || -> anyhow::Result<Command> {
+        let mut cmd = base_command(dir, None)?;
+        cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_NO_LAZY_FETCH", "1");
+        Ok(cmd)
+    };
+    let files = output_of(source()?, &["ls-tree", "-rz", tree])?;
+    ensure_success(&files, "Cannot read source tree")?;
+    let mut snapshot = BuildSnapshot {
+        dir: tempfile::tempdir()?,
+        inputs: Default::default(),
+    };
+    let mut child = source()?
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let result = (|| -> anyhow::Result<()> {
+        let mut request = child.stdin.take().unwrap();
+        let mut response = std::io::BufReader::new(child.stdout.take().unwrap());
+        for entry in files.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            let (meta, name) = std::str::from_utf8(entry)?
+                .split_once('\t')
+                .ok_or_else(|| anyhow::anyhow!("Invalid source entry"))?;
+            let fields: Vec<_> = meta.split_whitespace().collect();
+            anyhow::ensure!(
+                fields.len() == 3
+                    && matches!(fields[0], "100644" | "100755")
+                    && fields[1] == "blob",
+                "Unsupported Git entry"
+            );
+            anyhow::ensure!(
+                !name.contains('\\')
+                    && name.split('/').all(|c| !matches!(c, "" | "." | "..")
+                        && !c.eq_ignore_ascii_case(".git")
+                        && !c.contains(':')),
+                "Unsafe source path"
+            );
+            let file = snapshot.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            let mut out = std::fs::File::create_new(&file)?;
+            writeln!(request, "{}", fields[2])?;
+            let mut header = String::new();
+            response.read_line(&mut header)?;
+            let prefix = format!("{} blob ", fields[2]);
+            let size: u64 = header
+                .trim_end()
+                .strip_prefix(&prefix)
+                .ok_or_else(|| anyhow::anyhow!("Missing Git blob"))?
+                .parse()?;
+            let mut hash = Sha256::new();
+            let mut input = (&mut response).take(size);
+            let mut buf = [0; 65536];
+            loop {
+                let read = input.read(&mut buf)?;
+                if read == 0 {
+                    break;
+                }
+                hash.update(&buf[..read]);
+                out.write_all(&buf[..read])?;
+            }
+            anyhow::ensure!(input.limit() == 0, "Incomplete Git blob");
+            response.read_exact(&mut buf[..1])?;
+            anyhow::ensure!(buf[0] == b'\n', "Invalid Git blob");
+            let mut permissions = out.metadata()?.permissions();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                permissions.set_mode(if fields[0] == "100755" { 0o500 } else { 0o400 });
+            }
+            permissions.set_readonly(true);
+            out.set_permissions(permissions)?;
+            snapshot.inputs.insert(name.into(), hash.finalize().into());
+        }
+        Ok(())
+    })();
+    let status = child.wait()?;
+    result?;
+    anyhow::ensure!(status.success(), "Could not materialize Git tree");
+    Ok(snapshot)
 }
