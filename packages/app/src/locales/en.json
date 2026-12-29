@@ -2121,7 +2121,7 @@
       "enableFailed": "Could not turn on the main session: {{message}}",
       "serverActions": "Let the app's backend post actions",
       "serverActionsHint": "Visitors need no platform sign-in, e.g. the backend starts an evaluation when an applicant uploads a resume",
-      "serverActionsConfirm": "Once on, anyone who can make this app's backend send a request (anyone at all, for a public app) can indirectly wake your agent, and what it reads may come from strangers. The main session has full access; run it on a dedicated machine. Turn it on?"
+      "serverActionsConfirm": "Once on, anyone who can make this app's backend send a request (anyone at all, for a public app) can indirectly wake your agent, and what it reads may come from strangers. The agent runs tools without asking you first; run it on a dedicated machine. Turn it on?"
     },
     "emptyHero": {
       "title": "Describe it in a sentence, get an app your team can use",

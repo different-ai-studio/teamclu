@@ -74,7 +74,7 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
       !window.confirm(
         t(
           'apps.mainSession.serverActionsConfirm',
-          '打开后，任何能让这个 App 的后端发请求的人（公开 App 就是任何人）都可以间接唤醒你的 agent，它要读的内容可能来自陌生人。主会话是完全访问，建议放在一台专用机器上。确定打开吗？',
+          '打开后，任何能让这个 App 的后端发请求的人（公开 App 就是任何人）都可以间接唤醒你的 agent，它要读的内容可能来自陌生人。agent 执行工具前不会再询问你，建议放在一台专用机器上。确定打开吗？',
         ),
       )
     ) {
