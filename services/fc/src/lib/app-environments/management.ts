@@ -1,3 +1,4 @@
+import { appWorkBinding } from "./work-session.js";
 import { ApiError } from "../http-utils.js";
 import type { AppEnvironmentMode, EnvironmentManagementRepository } from "../repository-contract.js";
 import type { TeamCluForge } from "../teamclu-apps/forge.js";
@@ -24,6 +25,9 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
     return {userId, service:await serviceRoleClient("manage app environments"), forge};
   }
   return {
+    async appWorkBinding(appId, sessionId, target) {
+      return appWorkBinding(await actor(appId), appId, sessionId, target);
+    },
     async listEnvironmentRecycleBin(appId) {
       const {userId, service} = await actor(appId);
       const {data, error} = await service.rpc("environment_recycle_bin", {p_user:userId, p_app:appId});

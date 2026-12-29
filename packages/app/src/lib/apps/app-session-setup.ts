@@ -27,6 +27,14 @@ interface SetupEntry {
 
 const entries = new Map<string, SetupEntry>()
 
+// Workspace setup can be cached. Permission to start an agent cannot.
+// Keep this gate even when setup fails or the local checkout is forgotten.
+const workChecks = new Map<string, () => Promise<boolean>>()
+
+export function registerWorkCheck(sessionId: string, verify: () => Promise<boolean>) {
+  workChecks.set(sessionId, verify)
+}
+
 /**
  * How long a runtime start waits on a setup before going ahead anyway. Past
  * this the setup is stuck on the network, and blocking the agent forever would
@@ -73,23 +81,27 @@ export function recordAppSessionSetup(appId: string, sessionId: string): void {
 
 /**
  * Resolves once any setup started for this session has settled, or after
- * `timeoutMs`. Never rejects: a failed setup is the setup's to report, and the
- * caller only needs to know it may proceed.
+ * `timeoutMs`. Legacy sessions remain best-effort. Work sessions require
+ * both completed workspace setup and fresh authorization.
  */
 export async function waitForAppSessionSetup(
   sessionId: string,
   timeoutMs: number = APP_SESSION_SETUP_WAIT_MS,
 ): Promise<void> {
   const entry = entries.get(sessionId)
-  if (!entry) return
+  const verify = workChecks.get(sessionId)
+  if (!entry && !verify) return
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      entry.promise.catch(() => false),
+    const ready = await Promise.race([
+      entry?.promise.catch(() => false) ?? Promise.resolve(false),
       new Promise((resolve) => {
         timer = setTimeout(resolve, timeoutMs)
       }),
     ])
+    if (verify && (!(await verify()) || !ready || workChecks.get(sessionId) !== verify)) {
+      throw new Error('Work session unavailable')
+    }
   } finally {
     clearTimeout(timer)
   }

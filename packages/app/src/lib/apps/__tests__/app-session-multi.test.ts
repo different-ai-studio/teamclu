@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   listAppSessions: vi.fn(),
+  getApp: vi.fn(),
+  listApps: vi.fn(),
+  getAppWorkBinding: vi.fn(),
+  putAppWorkBinding: vi.fn(),
+  listAppEnvironments: vi.fn(),
   getSession: vi.fn(),
   sessionIdByAppId: {} as Record<string, string>,
   appIdBySessionId: {} as Record<string, string>,
@@ -22,7 +27,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
-    apps: { listAppSessions: mocks.listAppSessions, getAppMainSession: mocks.getAppMainSession },
+    apps: mocks,
     sessionMembers: {
       addParticipant: mocks.addParticipant,
       setParticipantWorkspace: mocks.setParticipantWorkspace,
@@ -39,6 +44,7 @@ vi.mock('@/lib/session/session-create', () => ({
 }))
 
 vi.mock('@/stores/apps-store', () => ({
+  appsCacheKey: () => "account",
   ensureAppCheckout: mocks.ensureAppCheckout,
   useAppsStore: { getState: () => mocks },
 }))
@@ -79,6 +85,7 @@ vi.mock('@/lib/cache/local-cache', () => ({
 
 const app = {
   id: 'app-1',
+  environmentMode: 'legacy',
   teamId: 'team-1',
   name: 'Demo',
   type: 'static_web',
@@ -418,4 +425,124 @@ describe("the app's main session (spec 2026-11-29)", () => {
       message: 'no checkout here',
     })
   })
+})
+
+describe('immutable development session', () => {
+  const multi = { ...app, environmentMode: 'multi' } as const
+  const target = { appEnvironmentId: 'test', branch: 'main', bindingRevision: '17' }
+  const pin = { ...target, appId: app.id, sessionId: 'work', repositoryId: 'github:42' }
+  beforeEach(() => {
+    mocks.getAppWorkBinding.mockResolvedValue(pin)
+    mocks.putAppWorkBinding.mockResolvedValue(pin)
+    mocks.createSessionShell.mockResolvedValue({ sessionId: 'work' })
+    mocks.listAppEnvironments.mockResolvedValue({
+      defaultEnvironmentId: 'prod', defaultWorkEnvironmentId: 'test',
+      items: [{ ...target, lifecycle: 'active' }, { ...target, appEnvironmentId: 'prod', lifecycle: 'active' }],
+    })
+  })
+
+  it('creates on work default, never calls legacy checkout or runtime main endpoint', async () => {
+    const { createAppSessionShell } = await import('../app-session')
+    await expect(createAppSessionShell(multi as never)).resolves.toBe('work')
+    expect(mocks.putAppWorkBinding).toHaveBeenCalledWith(app.id, 'work', {
+      appEnvironmentId: 'test', expectedBindingRevision: '17',
+    })
+    expect(mocks.ensureAppCheckout).not.toHaveBeenCalled()
+    expect(mocks.getAppMainSession).not.toHaveBeenCalled()
+  })
+
+  it('never sends an opening message when the server has not confirmed legacy mode', async () => {
+    const { startAppFirstSession } = await import('../app-session')
+    mocks.listApps.mockResolvedValueOnce([{ ...multi, environmentMode: 'unknown' }])
+    await expect(startAppFirstSession({ ...app, environmentMode: undefined } as never)).rejects.toThrow()
+    expect(mocks.createSessionWithFirstMessage).not.toHaveBeenCalled()
+  })
+
+  it('refuses missing work choice even with one visible item', async () => {
+    const { createAppSessionShell } = await import('../app-session')
+    mocks.listAppEnvironments.mockResolvedValueOnce({ defaultWorkEnvironmentId: null, items: [{ ...target, lifecycle: 'active' }] })
+    await expect(createAppSessionShell(multi as never)).rejects.toThrow()
+    expect(mocks.createSessionShell).not.toHaveBeenCalled()
+  })
+
+  it('history stays readable without binding but cannot start the agent before explicit confirmation', async () => {
+    const { openAppSession, ensureAppWorkBinding } = await import('../app-session')
+    const { waitForAppSessionSetup } = await import('../app-session-setup')
+    mocks.getAppWorkBinding.mockResolvedValue(null)
+    await openAppSession(multi as never, 'work')
+    await expect(waitForAppSessionSetup('work')).rejects.toThrow()
+    expect(mocks.addParticipant).not.toHaveBeenCalled()
+    expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
+    await expect(ensureAppWorkBinding(app.id, 'work', target)).resolves.toEqual(pin)
+  })
+
+  it('rejects conflicting environment and ABA without mutating the old workspace', async () => {
+    const { ensureAppWorkBinding } = await import('../app-session')
+    for (const change of [{ appEnvironmentId: 'prod' }, { bindingRevision: '19' }, { branch: 'feature' }]) {
+      await expect(ensureAppWorkBinding(app.id, 'work', { ...target, ...change })).rejects.toThrow()
+    }
+    expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
+    expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('revalidates cached setup on reopen and runtime start without consulting new defaults', async () => {
+    const { openAppSession } = await import('../app-session')
+    const { waitForAppSessionSetup } = await import('../app-session-setup')
+    await openAppSession(multi as never, 'work')
+    mocks.getAppWorkBinding.mockRejectedValue(new Error('revoked'))
+    await expect(openAppSession(multi as never, 'work')).rejects.toThrow('revoked')
+    await expect(waitForAppSessionSetup('work')).rejects.toThrow('revoked')
+    expect(mocks.listAppEnvironments).not.toHaveBeenCalled()
+    expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
+  })
+})
+
+it('separates automatic detail navigation from explicit work selection and never falls back on revocation', async () => {
+  const { createAppSessionShell } = await import('../app-session')
+  const { useAppEnvironmentStore } = await import('@/stores/app-environment-store')
+  const scope = { accountKey: 'account', teamId: app.teamId, appId: app.id }
+  const detail = { ...app, environmentMode: 'multi', appEnvironmentId: 'prod' }
+  const items = ['prod', 'test'].map(appEnvironmentId => ({
+    appEnvironmentId, branch: 'main', bindingRevision: '17', lifecycle: 'active',
+  }))
+  const page = { items, defaultEnvironmentId: 'prod', defaultWorkEnvironmentId: 'test' }
+  mocks.listAppEnvironments.mockResolvedValue(page)
+  mocks.getApp.mockResolvedValue(detail)
+  mocks.createSessionShell.mockResolvedValue({ sessionId: 'selected' })
+  mocks.putAppWorkBinding.mockImplementation(async (appId, sessionId, { appEnvironmentId }) => ({
+    ...items[0], appId, sessionId, appEnvironmentId, repositoryId: 'github:42',
+  }))
+  const store = useAppEnvironmentStore.getState()
+  await store.reload(scope)
+  await createAppSessionShell(detail as never)
+  expect(mocks.putAppWorkBinding.mock.calls[0][2].appEnvironmentId).toBe('test')
+  await store.select(scope, 'prod')
+  await createAppSessionShell(detail as never)
+  expect(mocks.putAppWorkBinding.mock.calls[1][2].appEnvironmentId).toBe('prod')
+  mocks.listAppEnvironments.mockResolvedValueOnce({
+    ...page, items: [{ ...items[0], bindingRevision: '19' }, items[1]],
+  })
+  await expect(createAppSessionShell(detail as never)).rejects.toThrow()
+  mocks.listAppEnvironments.mockResolvedValue({ ...page, items: items.slice(1) })
+  await store.reload(scope)
+  await expect(createAppSessionShell(detail as never)).rejects.toThrow()
+  expect(mocks.putAppWorkBinding).toHaveBeenCalledTimes(2)
+  store.clear()
+})
+
+it('rejects a mismatched response instead of restoring another session', async () => {
+  const { createAppsModule } = await import('@/lib/backend/cloud-api/apps')
+  const appId = '00000000-0000-0000-0000-000000000001'
+  const sessionId = '00000000-0000-0000-0000-000000000002'
+  const appEnvironmentId = '00000000-0000-0000-0000-000000000003'
+  const path = '/v1/apps/' + appId + '/sessions/' + sessionId + '/work-binding'
+  const target = { appEnvironmentId, expectedBindingRevision: '9007199254740993' }
+  const row = { appId, sessionId, appEnvironmentId, repositoryId: 'github:42', branch: 'main', bindingRevision: target.expectedBindingRevision }
+  const get = vi.fn().mockResolvedValue({ ...row, sessionId: appId })
+  const put = vi.fn().mockResolvedValue(row)
+  const apps = createAppsModule({ get, put } as never)
+  await expect(apps.getAppWorkBinding(appId, sessionId)).rejects.toThrow()
+  await expect(apps.putAppWorkBinding(appId, sessionId, target)).resolves.toEqual(row)
+  expect(get).toHaveBeenCalledWith(path)
+  expect(put).toHaveBeenCalledWith(path, target)
 })

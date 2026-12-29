@@ -8,7 +8,7 @@ import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
 import { MAX_APP_SQL_BODY_BYTES } from "../provisioning/app-data-sql-contract.js";
 import { makeUndeployStore, runAppUndeployTick } from "../app-undeploy-runner.js";
 import { makeAppUndeployDeps } from "../provisioning/app-undeploy-config.js";
-import { ApiError } from "../http-utils.js";
+import { ApiError, decodeBody } from "../http-utils.js";
 import { parseLimit, requireString } from "../routing-utils.js";
 import { runDueAppCronJobs } from "../app-cron-runner.js";
 import { createServiceRoleClient } from "../supabase.js";
@@ -625,7 +625,12 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   });
   router.put(workPath, async (ctx) => {
     const body = ctx.json ?? {};
-    if (ctx.query.toString() || Object.keys(body).some(k => k !== "appEnvironmentId" && k !== "expectedBindingRevision")) {
+    // Only UUID and decimal string values are legal, so a colon can only
+    // separate a key from a value. JSON.parse alone collapses duplicate keys.
+    const keys = Object.keys(body);
+    const raw = decodeBody(ctx.event);
+    if (ctx.query.toString() || (raw && (raw.match(/:/g)?.length ?? 0) !== keys.length)
+        || keys.some(k => k !== "appEnvironmentId" && k !== "expectedBindingRevision")) {
       throw new ApiError(400, "validation_failed", "Unexpected work selector");
     }
     if (!Object.hasOwn(body, "appEnvironmentId")) {

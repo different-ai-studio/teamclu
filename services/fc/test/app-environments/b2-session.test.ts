@@ -23,6 +23,11 @@ test("only explicit PUT can pin, GET never takes a target", async () => {
     method:body ? "PUT" : "GET", headers:{authorization:"Bearer fixture","content-type":"application/json"},
     body:JSON.stringify(body),
   });
+  const duplicate = await api.request("/v1/apps/"+appId+"/sessions/"+sessionId+"/work-binding", {
+    method:"PUT", headers:{authorization:"Bearer fixture","content-type":"application/json"},
+    body:'{"appEnvironmentId":"'+appId+'",'+JSON.stringify(request).slice(1),
+  });
+  assert.equal(duplicate.status,400);
   assert.equal((await call({})).status,409);
   for (const invalid of [{appEnvironmentId},{...request,branch:"main"},{...request,expectedBindingRevision:1}])
     assert.equal((await call(invalid)).status,400);
@@ -30,4 +35,41 @@ test("only explicit PUT can pin, GET never takes a target", async () => {
   assert.deepEqual(await (await call(request)).json(),binding);
   assert.equal(await (await call()).json(),null);
   assert.deepEqual(calls,[[appId,sessionId,request],[appId,sessionId]]);
+});
+
+test("only verified source reaches the write, restore revalidates without pinning HEAD", async () => {
+  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
+  let stored = null;
+  let head = "a".repeat(40);
+  let repositoryId = binding.repositoryId;
+  let denied = false;
+  const repo = makeEnvironmentManagementRepo({
+    getCurrentUser:async()=>({data:{user:{id:"caller"}}}),
+    serviceRoleClient:async()=>({ async rpc(name,args) {
+      if (name === "read_app_environment_source")
+        return {data:{...binding,remote:{remoteUrl:"https://github.com/test/repo.git"}}};
+      assert.equal(name,"app_work_binding");
+      assert.equal(args.p_user,"caller");
+      assert.equal(args.p_session,sessionId);
+      if (denied) return {error:{code:"PT403"}};
+      if (args.p_source) {
+        assert.deepEqual(args.p_source,{branch:"main",bindingRevision,repositoryId:binding.repositoryId});
+        stored = binding;
+      }
+      return {data:stored};
+    }}),
+    forge:{environmentBranches:async()=>({
+      repositoryId:async()=>repositoryId, head:async()=>head, tree:async()=>"b".repeat(40), create:async()=>{},
+    })},
+  });
+  assert.equal(await repo.appWorkBinding(appId,sessionId),null);
+  await assert.rejects(repo.appWorkBinding(appId,sessionId,{...request,expectedBindingRevision:"0"}),{statusCode:409});
+  assert.equal(stored,null);
+  assert.deepEqual(await repo.appWorkBinding(appId,sessionId,request),binding);
+  head = "c".repeat(40);
+  assert.deepEqual(await repo.appWorkBinding(appId,sessionId),binding);
+  repositoryId = "github:32";
+  await assert.rejects(repo.appWorkBinding(appId,sessionId),{statusCode:409});
+  denied = true;
+  await assert.rejects(repo.appWorkBinding(appId,sessionId),{statusCode:403});
 });

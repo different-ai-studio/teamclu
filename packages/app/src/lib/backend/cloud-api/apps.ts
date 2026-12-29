@@ -2,6 +2,7 @@ import { appEnvironmentQuery, environmentMode, readEnvironmentPage, type AppTarg
 import { createInternalApi } from "./internal-api";
 import type {
   AppsBackend,
+  WorkBinding,
   EnvironmentBranchPage,
   EnvironmentRecycleBin,
   AppCopyTargetsPage,
@@ -53,6 +54,21 @@ function environmentPath(target: AppTarget) {
   // Validate both UUIDs before constructing a destructive path.
   appEnvironmentQuery(target);
   return `/v1/apps/${target.appId}/environments/${target.appEnvironmentId}`;
+}
+
+function workPath(appId: string, sessionId: string) {
+  return `/v1/apps/${encodeURIComponent(appId)}/sessions/${encodeURIComponent(sessionId)}/work-binding`;
+}
+
+function verifiedBinding(appId: string, sessionId: string, row: WorkBinding) {
+  if (row?.appId !== appId || row.sessionId !== sessionId ||
+      typeof row.repositoryId !== "string" || !row.repositoryId || typeof row.branch !== "string" || !row.branch ||
+      typeof row.bindingRevision !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(row.bindingRevision) ||
+      BigInt(row.bindingRevision) > 9223372036854775807n) {
+    throw new Error("Unverified work binding");
+  }
+  appEnvironmentQuery(row);
+  return row;
 }
 
 export function createAppsModule(client: CloudApiClient): AppsBackend {
@@ -174,6 +190,18 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     async listAppSessions(appId) {
       const page = await client.get<Page<AppSessionRow>>(`/v1/apps/${encodeURIComponent(appId)}/sessions`);
       return page.items;
+    },
+    async getAppWorkBinding(appId, sessionId) {
+      const row = await client.get<WorkBinding | null>(workPath(appId, sessionId));
+      return row === null ? null : verifiedBinding(appId, sessionId, row);
+    },
+    async putAppWorkBinding(appId, sessionId, { appEnvironmentId, expectedBindingRevision }) {
+      appEnvironmentQuery({ appId, appEnvironmentId });
+      const row = await client.put<WorkBinding>(workPath(appId, sessionId), { appEnvironmentId, expectedBindingRevision });
+      if (row?.appEnvironmentId !== appEnvironmentId || row.bindingRevision !== expectedBindingRevision) {
+        throw new Error("Conflicting work binding");
+      }
+      return verifiedBinding(appId, sessionId, row);
     },
     async getAppMainSession(appId) {
       try {

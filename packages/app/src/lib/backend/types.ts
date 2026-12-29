@@ -1605,6 +1605,13 @@ export interface AppAccessCandidate {
 }
 
 /** `GET /v1/apps/:id/agent` — the app's main session (spec 2026-11-29 §4.1). */
+export type WorkBinding = AppTarget & {
+  sessionId: string;
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+};
+
 export interface AppMainSessionRow {
   appId: string;
   sessionId: string;
@@ -1950,6 +1957,9 @@ export interface AppsBackend {
   getApp(appId: string, options?: { includeOriginSecurity?: boolean; appEnvironmentId?: string }): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
   /** The app's main session, or null when it has none. */
+  getAppWorkBinding(appId: string, sessionId: string): Promise<WorkBinding | null>;
+  putAppWorkBinding(appId: string, sessionId: string,
+    target: { appEnvironmentId: string; expectedBindingRevision: string }): Promise<WorkBinding>;
   getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
   /** Stop taking visitor actions. Needs admin; the session stays. */
   disableAppMainSession(appId: string): Promise<AppMainSessionRow>;

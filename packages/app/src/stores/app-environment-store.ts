@@ -19,6 +19,8 @@ interface Entry {
   request: number
   page: EnvironmentPage | null
   selectedId: string | null
+  /** Only deliberate picker selections override the work default. */
+  explicitId: string | null
   detail: AppRow | null
   status: 'loading' | 'ready' | 'unavailable'
   requireChoice: boolean
@@ -58,6 +60,7 @@ export function createAppEnvironmentStore(reader: () => EnvironmentReader = () =
       const requireChoice = !explicitId && !!previous?.requireChoice
       const pending: Entry = {
         request, selectedId, requireChoice, status: 'loading', detail: null,
+        explicitId: explicitId ?? previous?.explicitId ?? null,
         page: explicitId ? cached : null,
       }
       put(key, pending)
@@ -81,7 +84,7 @@ export function createAppEnvironmentStore(reader: () => EnvironmentReader = () =
         put(key, { ...pending, page, selectedId: id, detail, status: 'ready' })
       } catch {
         if (current()) put(key, {
-          request, page: null, detail: null, selectedId: null, requireChoice: true, status: 'unavailable',
+          request, page: null, detail: null, selectedId: null, explicitId: pending.explicitId, requireChoice: true, status: 'unavailable',
         })
       }
     }
