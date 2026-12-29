@@ -1443,7 +1443,32 @@ export type ReleaseManifest = {
 export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId: string };
 export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
 
+export type EnvironmentDeploymentAttempt = {
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
 export interface EnvironmentManagementRepository {
+  listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;
   environmentVariableCopy(appId: string, sourceId: string, write?: {
     destinationId: string; key: string; version: string;
   }): Promise<{items: {key: string; version: string}[]} | {copied: true}>;

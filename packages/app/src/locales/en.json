@@ -2939,6 +2939,26 @@
       "buildOutputMissing": "The build produced no .output/ directory. Check the build script.",
       "daemonNotConnected": "The local service is not connected, so nothing can build. Make sure it is running, then retry."
     },
+    "deploymentHistory": {
+      "title": "Deployment history",
+      "head": "Branch HEAD",
+      "live": "Serving commit",
+      "different": "Different commits",
+      "same": "Same commit",
+      "incomplete": "Incomplete comparison",
+      "none": "No serving deployment",
+      "more": "Load more",
+      "error": "Cannot load deployment history. Refresh or upgrade the service.",
+      "refresh": "Refresh",
+      "pending": "Pending",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "artifact": "Artifact",
+      "manifest": "Manifest",
+      "loading": "Loading deployment history…"
+    },
     "undeploy": {
       "details": "View cleanup details",
       "redeploy": "Redeploy",

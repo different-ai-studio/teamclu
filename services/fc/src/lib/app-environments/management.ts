@@ -1,3 +1,4 @@
+import { deploymentHistory } from "./releases.js";
 import { appWorkBinding } from "./work-session.js";
 import { ApiError } from "../http-utils.js";
 import type { AppEnvironmentMode, EnvironmentManagementRepository } from "../repository-contract.js";
@@ -42,6 +43,10 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
     },
     async appWorkBinding(appId, sessionId, target) {
       return appWorkBinding(await actor(appId), appId, sessionId, target);
+    },
+    async listEnvironmentDeployments(target, limit, cursor) {
+      const {userId, service} = await actor(target.appId);
+      return deploymentHistory(service, userId, target, limit, cursor);
     },
     async listEnvironmentRecycleBin(appId) {
       const {userId, service} = await actor(appId);

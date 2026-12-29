@@ -2939,6 +2939,26 @@
       "buildOutputMissing": "构建未产出 .output/ 目录，请检查构建脚本。",
       "daemonNotConnected": "本机服务未连接，无法构建。请确认本机服务在运行后重试。"
     },
+    "deploymentHistory": {
+      "title": "部署历史",
+      "head": "分支 HEAD",
+      "live": "在服提交",
+      "different": "提交不同",
+      "same": "提交相同",
+      "incomplete": "无法完整比较",
+      "none": "暂无在服部署",
+      "more": "加载更多",
+      "error": "无法读取部署历史，请刷新或升级服务。",
+      "refresh": "刷新",
+      "pending": "等待中",
+      "running": "执行中",
+      "succeeded": "成功",
+      "failed": "失败",
+      "cancelled": "已取消",
+      "artifact": "制品",
+      "manifest": "清单",
+      "loading": "正在读取部署历史…"
+    },
     "undeploy": {
       "details": "查看清理详情",
       "redeploy": "重新部署",

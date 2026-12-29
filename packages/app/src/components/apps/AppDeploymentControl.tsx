@@ -1,3 +1,4 @@
+import { EnvironmentDeploymentHistory } from './EnvironmentDeploymentHistory'
 import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
 import { CheckCircle2, Loader2, CircleAlert } from 'lucide-react'
@@ -63,8 +64,14 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     } catch { setUndeployFailed(true) }
     finally { setBusy(false) }
   }
-  if (compact && current.canManageDeployment !== true) return null
-  return <div className={compact ? "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground" : "space-y-3 text-[12.5px] text-muted-foreground"} data-testid="app-undeploy-control">
+  const history = app.appEnvironmentId && !readError && !busy ? (
+    <EnvironmentDeploymentHistory
+      key={JSON.stringify([app.id, app.appEnvironmentId, current.fcStatus, current.gitCommitSha, app.updatedAt])}
+      appId={app.id} appEnvironmentId={app.appEnvironmentId}
+    />
+  ) : null
+  if (compact && current.canManageDeployment !== true) return history
+  return <><div className={compact ? "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground" : "space-y-3 text-[12.5px] text-muted-foreground"} data-testid="app-undeploy-control">
     {!compact && <p className="leading-relaxed">{t('apps.undeploy.hint', '线上应用将停止服务。代码、会话、数据库和上传文件会保留，之后可重新部署。')}</p>}
     {['uninstalling', 'uninstalled', 'uninstall_failed'].includes(current.fcStatus ?? '') && <p role="status" className="flex min-w-0 items-center gap-1.5 break-words font-medium text-foreground">
       {current.fcStatus === 'uninstalling' ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" /> : current.fcStatus === 'uninstalled' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <CircleAlert className="h-3.5 w-3.5 text-destructive" />}
@@ -107,5 +114,5 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
         <AlertDialogAction disabled={busy} onClick={event => { event.preventDefault(); void approve() }}>{t('apps.undeploy.accept', '确认卸载')}</AlertDialogAction>
       </AlertDialogFooter></AlertDialogContent>
     </AlertDialog>
-  </div>
+  </div>{history}</>
 }

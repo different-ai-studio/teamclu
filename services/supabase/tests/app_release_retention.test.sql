@@ -63,9 +63,37 @@ select pg_temp.op(:'et','finish',:'claim'::jsonb||jsonb_build_object('status','s
 select is(amux.claim_release_reclaim(:'a',:'r'),false,'serving deployment');
 select ok(exists(select from jsonb_array_elements(amux.environment_deployment_history(:'u',:'a',:'et',10,null)->'items') x
   where x->>'attemptId'=(:'f2'::jsonb->>'attemptId') and (x->>'serving')::boolean),'serving marker');
+insert into amux.app_environment_deployments(environment_id,status,created_at)
+ values(:'et','failed',now()+interval '1 minute');
+select amux.environment_deployment_history(:'u',:'a',:'et',1,null) first_page \gset
+select ok(:'first_page'::jsonb#>>'{servingAttempt,attemptId}'=(:'f2'::jsonb->>'attemptId')
+ and :'first_page'::jsonb#>>'{items,0,status}'='failed' and :'first_page'::jsonb->>'name'='test'
+ and :'first_page'::jsonb->>'branch'='main' and :'first_page'::jsonb->>'bindingRevision'=(:'pin'::jsonb->>'bindingRevision')
+ and :'first_page' not like '%oss://%', 'current summary outside the first page');
 rollback to success;
 select pg_temp.op(:'et','buildFailed',:'f2');
 select is(amux.claim_release_reclaim(:'b',:'r'),false,'foreign app');
+savepoint retained;
+update amux.app_release_references set retain_until=now()+interval '1 day' where reference_id=(:'f2'::jsonb->>'attemptId')::uuid;
+select is(amux.claim_release_reclaim(:'a',:'r'),false,'both attempts finished but only one reference expired');
+update amux.app_environment_runtime set projection=projection||'{"fc_status":"not_deployed","fc_endpoint":null,"fc_function_name":null}' where environment_id=:'et';
+select amux.environment_recycle(:'u',:'a',:'et','delete','{}');
+update amux.app_recycle_batches set deleted_at=now()-interval '720 hours',purge_after=now();
+select amux.environment_purge('claim',jsonb_build_object('appId',:'a')) j \gset
+create function pg_temp.finish_purge(job jsonb) returns void language plpgsql as $$
+declare step text;
+begin
+ foreach step in array array['identity','database','objects','repository','verify'] loop
+   perform amux.environment_purge('start',job||jsonb_build_object('step',step));
+   perform amux.environment_purge('complete',job||jsonb_build_object('step',step));
+ end loop;
+ perform amux.environment_purge('finish',job);
+end $$;
+select pg_temp.finish_purge(:'j');
+select ok(not exists(select from amux.app_environment_deployments where environment_id=:'et')
+ and exists(select from amux.app_release_references where release_id=:'r' and retain_until>now())
+ and not amux.claim_release_reclaim(:'a',:'r'),'environment purge preserves release holds');
+rollback to retained;
 savepoint held;
 insert into amux.app_release_references(release_id,kind,reference_id) values(:'r','rollback',gen_random_uuid());
 select is(amux.claim_release_reclaim(:'a',:'r'),false,'rollback');

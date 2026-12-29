@@ -213,3 +213,16 @@ it("reads the exact environment Git head once and never falls back to legacy", a
   await expect(apps.getGitHead(appId, { appEnvironmentId: "" })).rejects.toThrow();
   expect(get).toHaveBeenCalledTimes(1);
 });
+
+it("requires a matching target on the deployment page and every attempt, including the serving row",async()=>{
+  const target={appId:"10000000-0000-4000-8000-000000000001",appEnvironmentId:"20000000-0000-4000-8000-000000000002"};
+  const cursor="30000000-0000-4000-8000-000000000003";
+  const page={...target,items:[],servingAttempt:null,name:"Test",branch:null,bindingRevision:"1",nextCursor:null};
+  const get=vi.fn().mockResolvedValueOnce(page).mockResolvedValueOnce({...page,appId:cursor})
+    .mockResolvedValueOnce({...page,items:[{appEnvironmentId:cursor}]})
+    .mockResolvedValueOnce({...page,servingAttempt:{appEnvironmentId:cursor}});
+  const api=createAppsModule({get} as unknown as CloudApiClient);
+  expect(await api.listEnvironmentDeployments(target,cursor)).toEqual(page);
+  expect(get).toHaveBeenCalledWith(`/v1/apps/${target.appId}/environments/${target.appEnvironmentId}/deployments?cursor=${cursor}`);
+  for(let i=0;i<3;i++) await expect(api.listEnvironmentDeployments(target)).rejects.toThrow();
+});

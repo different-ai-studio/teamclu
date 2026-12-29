@@ -13551,6 +13551,27 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/deployments:
+    get:
+      operationId: listEnvironmentDeployments
+      tags: [Apps]
+      summary: Read authorized deployment attempts, newest first, and the current serving attempt independently of pagination.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, format: uuid }, description: Previous page's nextCursor. }
+      responses:
+        "200":
+          description: Safe summaries only. Null evidence on older attempts is inconclusive. Never cached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentDeploymentPage" }
+        "400": { description: Invalid or duplicate query parameter or cursor. }
+        "401": { description: Verified user required. }
+        "403": { description: Access denied. }
+        "404": { description: App or environment unavailable. }
+        "503": { description: Unable to verify history. }
   /v1/apps/{appId}/environments/{appEnvironmentId}:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -16752,6 +16773,42 @@ components:
         hostOs: { type: string }
         hostArch: { type: string }
         unknownFiles: { type: array, items: { type: string }, maxItems: 0 }
+    EnvironmentDeploymentPage:
+      type: object
+      additionalProperties: false
+      required: [appId, appEnvironmentId, name, branch, bindingRevision, servingAttempt, items, nextCursor]
+      properties:
+        appId: { type: string, format: uuid }
+        appEnvironmentId: { type: string, format: uuid }
+        name: { type: string }
+        branch: { type: [string, "null"] }
+        bindingRevision: { type: string, pattern: '^[0-9]+$' }
+        servingAttempt:
+          oneOf:
+            - { $ref: "#/components/schemas/EnvironmentDeploymentAttempt" }
+            - { type: "null" }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/EnvironmentDeploymentAttempt" }
+        nextCursor: { type: [string, "null"], format: uuid }
+    EnvironmentDeploymentAttempt:
+      type: object
+      additionalProperties: false
+      required: [appEnvironmentId, attemptId, generation, status, serving, createdAt, finishedAt, releaseId, manifestDigest, branch, gitCommitSha, artifactDigest]
+      properties:
+        appEnvironmentId: { type: string, format: uuid }
+        attemptId: { type: string, format: uuid }
+        generation: { type: string, pattern: '^[0-9]+$' }
+        status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        serving: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+        releaseId: { type: [string, "null"], format: uuid }
+        manifestDigest: { type: [string, "null"], pattern: '^sha256:[0-9a-f]{64}$' }
+        branch: { type: [string, "null"] }
+        gitCommitSha: { type: [string, "null"], pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+        artifactDigest: { type: [string, "null"], pattern: '^sha256:[0-9a-f]{64}$' }
     AppDeploymentReceipt:
       type: object
       required: [status, appEnvironmentId, attemptId, releaseId, artifactDigest]

@@ -1,6 +1,8 @@
 import { isEnvironmentRepositoryId } from "../app-platform/deps.js";
 import { ApiError } from "../http-utils.js";
-import type { ReleaseManifest, SourcePin } from "../repository-contract.js";
+import { uuid } from "./inventory.js";
+import { environmentUnavailable } from "./resolve.js";
+import type { AppTarget, EnvironmentDeploymentAttempt, EnvironmentDeploymentPage, ReleaseManifest, SourcePin } from "../repository-contract.js";
 import { isBindingRevision } from "./access.js";
 import { validEnvironmentBranch } from "./create.js";
 
@@ -40,4 +42,56 @@ export function normalizeRelease(m: ReleaseManifest, appId: string, environmentI
     || !Array.isArray(m.configKeys) || new Set(m.configKeys).size !== m.configKeys.length
     || m.configKeys.some(k => !matches(k, /^[A-Za-z_][A-Za-z0-9_]*$/))) invalid();
   return { ...m, configKeys: [...m.configKeys].sort() };
+}
+
+type ReleaseStore = {rpc(name: string, args: object): Promise<{data?: unknown; error?: {code?: string} | null} | undefined>};
+
+// This is a consuming claim, never a dry run. B1 stale operation recovery
+// and environment purges must not claim or delete a sealed object.
+export async function canReclaimRelease(store: ReleaseStore, appId: string, releaseId: string) {
+  const result = await store.rpc("claim_release_reclaim", {p_app: appId, p_release: releaseId});
+  return !result?.error && result?.data === true;
+}
+
+function safeBranch(value: unknown) {
+  return value === null || (typeof value === "string" && validEnvironmentBranch(value));
+}
+
+function summary(row: EnvironmentDeploymentAttempt, target: AppTarget): EnvironmentDeploymentAttempt {
+  if (row?.appEnvironmentId !== target.appEnvironmentId) environmentUnavailable();
+  const {appEnvironmentId, attemptId, generation, status, serving, createdAt, finishedAt,
+    releaseId, manifestDigest, branch, gitCommitSha, artifactDigest} = row;
+  const timestamp = (value: string) => typeof value === "string" && Number.isFinite(Date.parse(value));
+  if (!matches(attemptId, uuid) || !isBindingRevision(generation) || typeof serving !== "boolean" ||
+      !["pending", "running", "succeeded", "failed", "cancelled"].includes(status) ||
+      !timestamp(createdAt) || (finishedAt !== null && !timestamp(finishedAt)) ||
+      (releaseId !== null && !matches(releaseId, uuid)) || !safeBranch(branch) ||
+      (gitCommitSha !== null && !matches(gitCommitSha, /^[0-9a-f]{40}([0-9a-f]{24})?$/)) ||
+      [manifestDigest, artifactDigest].some(value => value !== null && !matches(value, sha))) environmentUnavailable();
+  return {appEnvironmentId, attemptId, generation, status, serving, createdAt, finishedAt,
+    releaseId, manifestDigest, branch, gitCommitSha, artifactDigest};
+}
+
+export async function deploymentHistory(store: ReleaseStore, userId: string, target: AppTarget,
+  limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage> {
+  const result = await store.rpc("environment_deployment_history", {
+    p_user:userId, p_app:target.appId, p_environment:target.appEnvironmentId, p_limit:limit, p_cursor:cursor,
+  });
+  const code = result?.error?.code;
+  if (code === "PT400") throw new ApiError(400, "validation_failed", "Invalid deployment page");
+  if (code === "PT403") throw new ApiError(403, "forbidden", "Deployment history denied");
+  if (code === "PT404") throw new ApiError(404, "not_found", "App environment not found");
+  if (result?.error || !result?.data) environmentUnavailable();
+  const page = result.data as EnvironmentDeploymentPage;
+  const {name, branch, bindingRevision, nextCursor} = page;
+  if (typeof name !== "string" || !safeBranch(branch) || !isBindingRevision(bindingRevision) ||
+      !Array.isArray(page.items) || page.items.length > limit) environmentUnavailable();
+  const items = page.items.map(row => summary(row, target));
+  const servingAttempt = page.servingAttempt === null ? null : summary(page.servingAttempt, target);
+  if ((servingAttempt && (!servingAttempt.serving || servingAttempt.status !== "succeeded")) ||
+      items.some(row => row.serving !== (row.attemptId === servingAttempt?.attemptId)) ||
+      (nextCursor !== null && (items.length !== limit || nextCursor !== items.at(-1)?.attemptId ||
+        nextCursor === cursor))) environmentUnavailable();
+  return {appId: target.appId, appEnvironmentId: target.appEnvironmentId, name, branch, bindingRevision,
+    items, servingAttempt, nextCursor};
 }

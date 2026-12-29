@@ -5,6 +5,7 @@ import type {
   AppsBackend,
   WorkBinding,
   EnvironmentBranchPage,
+  EnvironmentDeploymentPage,
   EnvironmentRecycleBin,
   AppCopyTargetsPage,
   AppCopyJob,
@@ -137,6 +138,24 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         `/v1/apps/${encodeURIComponent(appId)}/environments`,
       );
       return readEnvironmentPage(appId, page);
+    },
+    async listEnvironmentDeployments(target, cursor) {
+      const suffix = cursor === undefined ? "" : "?cursor=" + encodeURIComponent(cursor);
+      const page = await client.get<EnvironmentDeploymentPage>(environmentPath(target) + "/deployments" + suffix);
+      const {appEnvironmentId} = target;
+      if (page?.appId !== target.appId || page.appEnvironmentId !== appEnvironmentId ||
+          typeof page.name !== "string" || typeof page.bindingRevision !== "string" ||
+          !(page.branch === null || typeof page.branch === "string") ||
+          !Array.isArray(page.items) || page.items.length > 100 ||
+          (page.servingAttempt !== null && (page.servingAttempt?.appEnvironmentId !== appEnvironmentId ||
+            page.servingAttempt.serving !== true || page.servingAttempt.status !== "succeeded")) ||
+          page.items.some(item => item?.appEnvironmentId !== appEnvironmentId ||
+            item.serving !== (item.attemptId === page.servingAttempt?.attemptId)) ||
+          (page.nextCursor !== null && (!page.nextCursor || page.nextCursor === cursor ||
+            page.nextCursor !== page.items[page.items.length - 1]?.attemptId))) {
+        throw new Error("Unverified deployment history");
+      }
+      return page;
     },
     async listEnvironmentBranches(appId, cursor) {
       const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";

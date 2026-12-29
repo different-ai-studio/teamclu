@@ -125,10 +125,11 @@ end $$;
 
 create function amux.environment_deployment_history(p_user uuid,p_app uuid,p_environment uuid,p_limit int,p_cursor uuid)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare visible jsonb; anchor timestamptz; serving uuid;
+declare visible jsonb; target jsonb; anchor timestamptz; serving uuid;
 begin
   visible:=amux.manage_app_environment(p_user,p_app,'list','{}');
-  if not exists(select from jsonb_array_elements(visible->'items') x where x->>'appEnvironmentId'=p_environment::text)
+  select x into target from jsonb_array_elements(visible->'items') x where x->>'appEnvironmentId'=p_environment::text;
+  if not found
     then raise exception 'not_found' using errcode='PT404'; end if;
   select current_deployment_id into serving from amux.app_environments where id=p_environment;
   if p_limit is null or p_limit not between 1 and 100 then raise exception 'invalid_limit' using errcode='PT400'; end if;
@@ -141,17 +142,27 @@ begin
     from amux.app_environment_deployments d where d.environment_id=p_environment
       and (p_cursor is null or (d.created_at,d.id)<(anchor,p_cursor))
     order by d.created_at desc,d.id desc limit p_limit+1
-  ) select jsonb_build_object(
-    'items',coalesce(jsonb_agg(jsonb_build_object(
+  ), attempts as (
+    -- Include the current row even when newer failed attempts fill the page.
+    select * from page
+    union all
+    select d.*,null::bigint from amux.app_environment_deployments d
+    where d.id=serving and d.environment_id=p_environment
+  ), summaries as (
+    select d.id,d.n,jsonb_build_object(
       'appEnvironmentId',p_environment,'attemptId',d.id,'generation',d.generation::text,
-      'releaseId',r.id,'manifestDigest',r.manifest_digest,
+      'releaseId',r.id,'manifestDigest',case when r.manifest_digest ~ '^sha256:[0-9a-f]{64}$' then r.manifest_digest end,
       'branch',case when r.manifest#>>'{source,appEnvironmentId}'=p_environment::text then r.manifest#>>'{source,branch}' end,
       'gitCommitSha',case when d.git_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$' then d.git_sha end,
       'artifactDigest',case when d.artifact_digest ~ '^sha256:[0-9a-f]{64}$' then d.artifact_digest end,
       'status',d.status,'serving',d.id is not distinct from serving,'createdAt',d.created_at,'finishedAt',d.finished_at
-    ) order by d.n) filter(where d.n<=p_limit),'[]'),
-    'nextCursor',case when count(*)>p_limit then max(d.id::text) filter(where d.n=p_limit) end
-  ) from page d left join amux.app_releases r on r.id=d.release_id and r.app_id=p_app);
+    ) item from attempts d left join amux.app_releases r on r.id=d.release_id and r.app_id=p_app
+  ) select jsonb_build_object(
+    'name',target->>'name','branch',target->>'branch','bindingRevision',target->>'bindingRevision',
+    'servingAttempt',(select item from summaries where n is null),
+    'items',coalesce(jsonb_agg(item order by n) filter(where n<=p_limit),'[]'),
+    'nextCursor',case when count(n)>p_limit then max(id::text) filter(where n=p_limit) end
+  ) from summaries);
 end $$;
 
 revoke all on function amux.guard_release_retention(),amux.track_release_deployment(),amux.lock_release_object(text),

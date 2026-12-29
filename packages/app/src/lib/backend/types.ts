@@ -1929,7 +1929,32 @@ export type EnvironmentPatch = { name: string; branch?: never; expectedBindingRe
   | { name?: string; branch: string; expectedBindingRevision: string };
 export type EnvironmentDefaults = { defaultEnvironmentId: string } | { defaultWorkEnvironmentId: string };
 
+export type EnvironmentDeploymentAttempt = {
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
 export interface AppsBackend {
+  listEnvironmentDeployments(target: AppTarget, cursor?: string): Promise<EnvironmentDeploymentPage>;
   internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
   startAppCopy(target: string | AppTarget, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;

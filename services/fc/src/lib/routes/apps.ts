@@ -644,6 +644,21 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
     ) };
   });
+  router.get("/v1/apps/:appId/environments/:appEnvironmentId/deployments", { noStore: true }, async (ctx) => {
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const limit = query.get("limit") ?? "20";
+    const cursor = query.get("cursor");
+    if (query.getAll("limit").length > 1 || query.getAll("cursor").length > 1 ||
+        [...query.keys()].some(key => key !== "limit" && key !== "cursor") ||
+        !/^([1-9][0-9]?|100)$/.test(limit) || decodeBody(ctx.event)) {
+      throw new ApiError(400, "validation_failed", "Invalid deployment history query");
+    }
+    const target = { appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") };
+    return { body: await ctx.repository.listEnvironmentDeployments(
+      target, Number(limit), cursor === null ? null : appUuid(cursor, "cursor"),
+    ) };
+  });
   router.get("/v1/apps/:appId/environment-recycle-bin", { noStore: true }, async (ctx) => {
     if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected recycle selector");
     const appId = appUuid(ctx.params.appId, "appId");

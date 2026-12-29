@@ -186,9 +186,8 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         </p>
       )}
 
-      {/* The uninstall control reads its own permission from the server and
-          renders nothing for a visitor; this row only needs a deployment. */}
-      {app.fcStatus && app.fcStatus !== 'not_deployed' && (
+      {/* Scoped history is readable even before the first successful deployment. */}
+      {(app.appEnvironmentId || (app.fcStatus && app.fcStatus !== 'not_deployed')) && (
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border-soft pt-2.5">
           {liveUrl && (
             <a
