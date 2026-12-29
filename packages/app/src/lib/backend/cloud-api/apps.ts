@@ -1,3 +1,4 @@
+import { createInternalApi } from "./internal-api";
 import type {
   AppsBackend,
   AppCopyTargetsPage,
@@ -23,6 +24,7 @@ import type {
   AppGitCredential,
   AppGitHead,
   AppMembership,
+  AppEnvironmentPermission,
   AppMemberAccessRow,
   AppPermissionLevel,
   AppCustomDomain,
@@ -45,6 +47,7 @@ const MAX_APP_PAGES = 50;
 
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
+    internalApi: createInternalApi(client),
     async listAppCopyTargets(appId, cursor) {
       const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
       return client.get<AppCopyTargetsPage>(`/v1/apps/${encodeURIComponent(appId)}/copy-targets${suffix}`);
@@ -83,9 +86,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     async createApp(input) {
       return client.post<AppRow>("/v1/apps", input);
     },
-    async getApp(appId) {
+    async getApp(appId, options) {
+      const query = options?.includeOriginSecurity === false ? "?includeOriginSecurity=false" : "";
       try {
-        return await client.get<AppRow>(`/v1/apps/${encodeURIComponent(appId)}`);
+        return await client.get<AppRow>(`/v1/apps/${encodeURIComponent(appId)}${query}`);
       } catch (e) {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
@@ -216,6 +220,18 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         if (e instanceof CloudApiError && e.status === 404) return null;
         throw e;
       }
+    },
+    async listAppEnvironmentPermissions(appId) {
+      const page = await client.get<Page<AppEnvironmentPermission>>(
+        `/v1/apps/${encodeURIComponent(appId)}/environment-permissions`,
+      );
+      return page.items;
+    },
+    async setAppEnvironmentPermission(appId, appEnvironmentId, memberId, level, expectedRevision) {
+      return client.put<{ bindingRevision: string }>(
+        `/v1/apps/${encodeURIComponent(appId)}/environments/${encodeURIComponent(appEnvironmentId)}/permissions/${encodeURIComponent(memberId)}`,
+        { level, expectedRevision },
+      );
     },
     async setAppAccess(appId, memberId, permissionLevel: AppPermissionLevel) {
       try {

@@ -52,6 +52,7 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { automationDefaultForBackends } from '@/stores/automation-default-model'
 import { loadCronDialogModels, type CronModelGroup } from '@/lib/cron/cron-workspace-models'
+import { formatModelIdForDisplay } from '@/lib/agent/team-model-label'
 import {
   Popover,
   PopoverContent,
@@ -243,6 +244,13 @@ export function CronJobDialog({
       })),
     [modelOptions],
   )
+
+  // Stored value stays `form.model` (the ACP id). The closed trigger only
+  // swaps in the same scene label the picker list already shows.
+  const selectedModelLabel = form.model
+    ? pickerModels.find((m) => m.id === form.model)?.displayName ||
+      formatModelIdForDisplay(form.model)
+    : ''
 
   React.useEffect(() => {
     if (!open) return
@@ -527,7 +535,7 @@ export function CronJobDialog({
                           type="button"
                           title={
                             form.model
-                              ? t('settings.cron.modelSelected', 'Using: {{model}}', { model: form.model })
+                              ? t('settings.cron.modelSelected', 'Using: {{model}}', { model: selectedModelLabel })
                               : t('settings.cron.modelRequiredHint', 'Pick the model this job runs on.')
                           }
                           className={cn(
@@ -537,7 +545,7 @@ export function CronJobDialog({
                           )}
                         >
                           <span className="truncate">
-                            {form.model || t('settings.cron.selectModel', 'Select a model')}
+                            {selectedModelLabel || t('settings.cron.selectModel', 'Select a model')}
                           </span>
                           <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
                         </button>
@@ -546,7 +554,7 @@ export function CronJobDialog({
                         align="start"
                         sideOffset={6}
                         container={dialogContentRef.current ?? undefined}
-                        className="w-[18rem] p-0"
+                        className="w-[18rem] overflow-visible p-0"
                         // This popover is nested inside a Radix Dialog. The
                         // command input's default autofocus moves focus into
                         // content portaled to `document.body`, outside the

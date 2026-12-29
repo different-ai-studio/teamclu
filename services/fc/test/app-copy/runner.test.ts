@@ -34,7 +34,9 @@ function fixture() {
   };
   const expected: SchemaSnapshot = { objects: [], migrations: [] };
   const deps: CopyRunnerDeps = {
-    store, targetProfile: () => "target-profile", adminUrl: () => "pg",
+    store, targetProfile: () => "target-profile", adminUrl: () => "postgres://admin-a/postgres",
+    databaseEnv: () => ({ APPS_RDS_INSTANCE_ID: "db-a", APPS_DB_ADMIN_URL: "postgres://admin-a/postgres",
+      APPS_REGION: "cn-hangzhou", ALIYUN_ACCOUNT_ID: "123" }),
     git: {
       sourceOwner: () => "source-owner",
       targetOwner: () => "target-owner",
@@ -169,4 +171,60 @@ test("data app preview freezes only locked filenames absent from the snapshot le
       initialized ? ["002_more.sql"] : ["001_init.sql", "002_more.sql"]);
     assert.doesNotMatch(JSON.stringify(f.job().resources), /select /);
   }
+});
+
+test("pre-publication database restore, verify and compensation share the admission pin", async () => {
+  const f = fixture();
+  const environmentId = "badcafe0-2222-3333-4444-555555555555";
+  Object.assign(f.job(), { targetNamingMode: "environment_code", targetEnvironmentId: environmentId });
+  const targets: any[] = [];
+  f.deps.db.restoreSchemaSnapshot = async (_url, target) => { targets.push(target); };
+  f.deps.db.verifySchemaSnapshot = async (_url, target) => {
+    targets.push(target);
+    throw new ApiError(409, "app_copy_schema_changed", "conflict");
+  };
+  f.deps.db.cleanupSchemaSnapshot = async (_url, target) => { targets.push(target); };
+  await f.tick();
+  await f.tick();
+  assert.equal(targets.length, 3);
+  for (const target of targets) {
+    assert.equal(target.appId, "target");
+    assert.equal(target.resources?.environmentId, environmentId);
+    assert.equal(target.resources?.schema, "env_" + environmentId.replaceAll("-", ""));
+  }
+});
+
+test("Copy blocks instance and endpoint drift on retry, verification and compensation", async () => {
+  const f = fixture();
+  const env = { APPS_RDS_INSTANCE_ID: "db-a", APPS_DB_ADMIN_URL: "postgres://admin-a/postgres",
+    APPS_REGION: "cn-hangzhou", ALIYUN_ACCOUNT_ID: "123" };
+  Object.assign(f.job(), { targetNamingMode: "environment_code", targetEnvironmentId: "badcafe0-2222-3333-4444-555555555555" });
+  f.deps.databaseEnv = () => env;
+  f.deps.adminUrl = () => env.APPS_DB_ADMIN_URL;
+  let writes = 0;
+  f.deps.db.restoreSchemaSnapshot = async () => { if (++writes === 1) throw Error("ack lost"); };
+  await f.tick();
+  assert.equal(f.job().stage, "git_ready");
+  assert.equal(f.job().resources.targetDatabase?.instance, "db-a");
+  env.APPS_RDS_INSTANCE_ID = "db-b";
+  await f.tick();
+  assert.equal(writes, 1);
+  env.APPS_RDS_INSTANCE_ID = "db-a";
+  env.APPS_DB_ADMIN_URL = "postgres://admin-b/postgres";
+  await f.tick();
+  assert.equal(writes, 1);
+  env.APPS_DB_ADMIN_URL = "postgres://admin-a/postgres";
+  f.deps.db.verifySchemaSnapshot = async () => { throw Error("verify again"); };
+  await f.tick();
+  assert.equal(f.job().stage, "schema_ready");
+  env.APPS_RDS_INSTANCE_ID = "db-b";
+  f.deps.db.verifySchemaSnapshot = async () => { f.calls.push("wrong verify"); };
+  await f.tick();
+  assert.ok(!f.calls.includes("wrong verify"));
+  Object.assign(f.job(), { status: "cleanup_pending", stage: "cleanup" });
+  await f.tick();
+  assert.ok(!f.calls.includes("schema cleanup"));
+  env.APPS_RDS_INSTANCE_ID = "db-a";
+  await f.tick();
+  assert.ok(f.calls.includes("schema cleanup"));
 });

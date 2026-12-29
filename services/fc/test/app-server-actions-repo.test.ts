@@ -13,6 +13,10 @@ function fakeSupabase(opts: { sealed?: string | null; outcome?: string; message?
   const calls: Array<{ fn: string; args: any }> = [];
   const client = {
     from(table: string) {
+      if (table === "app_secret_mode") return {
+        select() { return this; }, eq() { return this; },
+        async maybeSingle() { return { data: { enabled: false }, error: null }; },
+      };
       assert.equal(table, "app_secrets");
       const q: any = {
         filters: {} as Record<string, string>,
@@ -20,7 +24,10 @@ function fakeSupabase(opts: { sealed?: string | null; outcome?: string; message?
         eq(col: string, val: string) { q.filters[col] = val; return q; },
         async maybeSingle() {
           assert.equal(q.filters.kind, APP_ACTION_TOKEN_KIND, "reads the action token, never the storage token");
-          return { data: opts.sealed ? { ciphertext: opts.sealed } : null, error: null };
+          return { data: opts.sealed ? {
+            ...q.filters, id: "s", app_environment_id: null, encryption_version: 1,
+            credential_revision: 1, revoked_at: null, ciphertext: opts.sealed,
+          } : null, error: null };
         },
       };
       return q;

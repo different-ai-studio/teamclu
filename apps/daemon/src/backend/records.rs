@@ -42,6 +42,8 @@ pub struct StoredMessage {
     pub metadata_json: String,
     /// Unix epoch seconds derived from the `created_at` timestamp.
     pub created_at: i64,
+    /// Model the sender stamped on this message. Empty when the row has none.
+    pub model: String,
 }
 
 /// One row of `GET /v1/sessions/gateway` — a session belonging to a single
@@ -257,15 +259,19 @@ pub struct SessionRoster {
     pub self_agent: Option<SessionRosterSelfAgent>,
     #[serde(default)]
     pub app_context: Option<SessionAppContext>,
+    /// `auto` / `off`. Absent from a Cloud API older than the setting.
+    #[serde(default)]
+    pub knowledge_mode: Option<String>,
     pub items: Vec<SessionRosterEntry>,
 }
 
 /// A directory entry for one actor, as `POST /v1/actors/by-ids` returns it.
 ///
-/// Only the two fields a roster needs: `session_participants` stores actor ids
+/// A roster needs the name and kind: `session_participants` stores actor ids
 /// and nothing else, so naming a participant means asking the directory who
-/// that id is.
-#[derive(Debug, Clone, serde::Deserialize)]
+/// that id is. `visibility` is the agent's `personal` / `team` scope, and is
+/// null for members and external actors.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct ActorDirectoryRow {
     pub id: String,
     #[serde(default)]
@@ -273,6 +279,9 @@ pub struct ActorDirectoryRow {
     /// `actors.actor_type`: `member`, `agent`, `external`.
     #[serde(default)]
     pub kind: Option<String>,
+    /// `agents.visibility` for an agent actor: `personal` or `team`.
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 #[cfg(test)]

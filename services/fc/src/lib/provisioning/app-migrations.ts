@@ -2,14 +2,14 @@ import postgres from "postgres";
 import { createHash, randomBytes } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { provisionAppPostgres, withDatabaseName } from "./app-postgres.js";
-import { APP_MIGRATION_ADVISORY_NAMESPACE } from "./pg-name.js";
+import { APP_MIGRATION_ADVISORY_NAMESPACE, type PgResources } from "./pg-name.js";
 
 /**
  * Deploy-time database migrations for a data app.
  *
  * An app's own database is reachable from exactly two places: the deployed
- * function (whose DATABASE_URL carries a password minted per deploy and never
- * stored) and this service (APPS_DB_ADMIN_URL). No agent, daemon or person
+ * function (via DATABASE_URL) and this service (APPS_DB_ADMIN_URL).
+ * No agent, daemon or person
  * can open it, so a migration script checked into the app repo is something
  * nobody could run. The daemon reads the repo's `migrations/*.sql` at the
  * revision it built and sends them with finalize; this runs them before the
@@ -26,7 +26,7 @@ import { APP_MIGRATION_ADVISORY_NAMESPACE } from "./pg-name.js";
  *     as that. `RESET ROLE` there falls to a role that can do less than the
  *     app, not more.
  *  2. **A failed migration leaves the live version serving.** Everything runs
- *     before the app role's password is rotated and before the function is
+ *     before any legacy password rotation and before the function is
  *     touched, and each file is one transaction. Rotating first would cut the
  *     old function off the database whether or not the migration then
  *     succeeded.
@@ -395,10 +395,12 @@ export async function applyMigrations(
 }
 
 export interface RunAppMigrationsParams {
+  resources?: PgResources;
   orgId: string;
   appId: string;
   slug: string;
   migrations: AppMigration[];
+  databasePassword?: string;
   gitCommitSha?: string | null;
   workbenchReaderPassword?: string;
 }
@@ -451,7 +453,7 @@ export function sessionOn(sql: SessionSql, deadlineMs = MIGRATION_TRANSACTION_DE
 /**
  * Run a data app's migrations against its database, as described at the top
  * of this file. Ensures the org database, schema and role exist (creating the
- * role with a throwaway password on a first deploy, keeping the live one
+ * role with the durable password when enabled, keeping the live one
  * otherwise), mints the migrator role, applies, and removes the migrator.
  */
 export async function runAppMigrations(
@@ -463,11 +465,13 @@ export async function runAppMigrations(
   const connect = deps.connect ?? defaultConnect;
   const provision = deps.provision ?? provisionAppPostgres;
   const conn = await provision(adminUrl, {
+    ...(params.resources ? { resources: params.resources } : {}),
     orgId: params.orgId,
     appId: params.appId,
     slug: params.slug,
-    password: randomBytes(18).toString("base64url"),
+    password: params.databasePassword ?? randomBytes(18).toString("base64url"),
     preserveExistingPassword: true,
+    ...(params.databasePassword !== undefined ? { verifyLogin: true } : {}),
     workbenchReaderPassword: params.workbenchReaderPassword,
   }, connect);
   assertSafe(conn.role);
@@ -508,6 +512,15 @@ async function dropMigrator(admin: ReturnType<typeof postgres>, migrator: string
   try {
     await admin.unsafe(`alter role ${migrator} nologin`);
     await admin.unsafe(`select pg_terminate_backend(pid) from pg_stat_activity where usename = '${migrator}'`);
+    // Normally the App owns everything. PG16+ gives the creator ADMIN
+    // without the membership needed for REASSIGN OWNED, even for zero objects.
+    try {
+      await admin.unsafe(`drop role ${migrator}`);
+      return;
+    } catch (error) {
+      // Only real dependencies warrant the privileged cleanup path.
+      if ((error as { code?: string }).code !== "2BP01") throw error;
+    }
     await admin.unsafe(`reassign owned by ${migrator} to ${appRole}`);
     await admin.unsafe(`drop owned by ${migrator}`);
     await admin.unsafe(`drop role ${migrator}`);

@@ -6,6 +6,7 @@ mod config;
 mod cron;
 mod daemon;
 mod device_id;
+mod documents_search;
 mod download_progress;
 mod error;
 mod history;
@@ -13,6 +14,8 @@ mod http;
 // Knowledge vault handlers live at crate root so `http::knowledge_inbox` (and
 // integration-test crate roots that paste `crate_modules`) can reach them
 // without pulling the full `daemon::server` tree.
+#[path = "daemon/server/documents.rs"]
+mod documents;
 mod git_install;
 #[path = "daemon/server/knowledge.rs"]
 mod knowledge;
@@ -315,6 +318,12 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::Skill(args) => {
             let code = cli::skill::run(args)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Approval(args) => {
+            let code = cli::approval::run(args)?;
             if code != 0 {
                 std::process::exit(code);
             }

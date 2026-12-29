@@ -1,6 +1,7 @@
 import { projectOriginSecurity } from "./app-runtime-info.js";
 import type { OriginSecuritySummary } from "../apps-origin-auth.js";
 import { createHash, randomUUID } from "node:crypto";
+import { lifecycleRpc } from "../app-lifecycle.js";
 import { ApiError } from "../http-utils.js";
 import { parseAppDeployDeclaration, resolveLayers, type AppDeployDeclaration } from "./app-runtime-spec.js";
 import type { RuntimeCandidate } from "./app-runtime-catalog.js";
@@ -93,4 +94,15 @@ export function verifyAppDeployPreflight(token: string, appId: string, revision:
   if (payload.declarationDigest !== digest(normalized(rawDeclaration))) throw new ApiError(409, "preflight_mismatch", "preflight declaration mismatch");
   if (payload.baselineDigest !== baseline(live)) throw new ApiError(409, "preflight_mismatch", "preflight live baseline changed");
   if (live?.drift || (live && !live.provider && !removedByUninstall(live))) throw new ApiError(409, "live_state_drift", "provider drift after preflight");
+}
+
+/** Revalidate a reused handle under the same lock as a new reservation.
+ * Neither generation nor environment is read from the client token. */
+export async function reserveEnvironmentDeploy(admin: any, environmentId: string, app: {
+  id: string; deploy_token?: string | null; fc_status?: string | null;
+}, token: string, attempt: string, userId: string | null): Promise<void> {
+  await lifecycleRpc(admin, "reserve_environment_deploy", {
+    p_app: app.id, p_environment: environmentId, p_previous: app.deploy_token ?? null,
+    p_token: token, p_attempt: attempt, p_status: app.fc_status ?? null, p_user_id: userId,
+  });
 }

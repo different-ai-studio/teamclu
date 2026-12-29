@@ -1,7 +1,8 @@
+import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
 import { createHash, randomBytes } from "node:crypto";
 
 import { WECOM_APP_COMPLETE, WECOM_APP_FLOW_TTL_SECONDS, type WecomAppFlow, type WecomAppMode } from "./sso/wecom-app-flow.js";
-import { appOrigins } from "./apps-public-host.js";
+import { appOrigins, parseAppPublicHost } from "./apps-public-host.js";
 import { esc, mark, page, redirect, safeNext, statusIcon, type PageApp } from "./apps-auth-page.js";
 import {
   APP_AUTH_CALLBACK_PATH,
@@ -12,6 +13,10 @@ import {
   clearSessionCookie,
   isWecomPlaceholderEmail,
   mintLoginState,
+  mintWecomNonce,
+  matchesWecomNonce,
+  ticketScope,
+  matchesEntry,
   mintAuthCode,
   mintSsoSession,
   readCookie,
@@ -50,11 +55,12 @@ import { resolveFeatures } from "./routes/config.js";
  * Every step is a plain `<form>` POST or a redirect.
  */
 
-export type LoginApp = {
+export type LoginApp = EntryBinding & {
   id: string;
   slug: string;
   appCode?: string | null;
   usesAppCodeDomain?: boolean;
+  functionNamingMode?: string;
   /**
    * `apps.name`. Every page names the app so the visitor can tell what is
    * asking them to sign in; the slug stands in when it is blank.
@@ -94,7 +100,7 @@ export type LoginApp = {
   customDomainVerifiedAt?: string | null;
 };
 
-export type LookupLoginApp = (appId: string) => Promise<LoginApp | null>;
+export type LookupLoginApp = (appId: string, code?: string) => Promise<LoginApp | null>;
 
 /**
  * Columns the login service reads from `amux.apps`.
@@ -106,7 +112,7 @@ export type LookupLoginApp = (appId: string) => Promise<LoginApp | null>;
  * custom domain was refused as "返回地址与该应用不符".
  */
 const LOGIN_APP_COLUMNS =
-  "id, slug, app_code, uses_app_code_domain, name, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
+  "id, slug, app_code, function_naming_mode, uses_app_code_domain, name, org_id, auth_mode, auth_audience, auth_scope, auth_rules, custom_domain, custom_domain_verified_at";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -122,17 +128,26 @@ export function makeSupabaseLoginAppLookup(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getClient: () => any,
 ): LookupLoginApp {
-  return async (appId: string) => {
+  return async (appId: string, code?: string) => {
     if (!UUID_RE.test(appId)) return null;
     const client = getClient();
-    const { data, error } = await client
-      .from("apps")
-      .select(LOGIN_APP_COLUMNS)
-      .eq("id", appId)
-      .maybeSingle();
+    const { data: row, error } = await readEntryRows(client, LOGIN_APP_COLUMNS,
+      q => q.eq("id", appId).maybeSingle());
     if (error) throw new Error(`login app lookup failed: ${error.message}`);
-    if (!data) return null;
+    if (!row) return null;
+    let requestedId: string | undefined;
+    if (code) {
+      const match = await client.from("app_environments").select("id")
+        .eq("app_id", appId).eq("code", code).maybeSingle();
+      if (match.error || !match.data?.id) return null;
+      requestedId = match.data.id;
+    }
+    const resolved = await servingEntry(client, row, requestedId);
+    if (!resolved || (code && resolved.binding.environmentCode !== code)) return null;
+    const {row: data, binding} = resolved;
     return {
+      ...binding,
+      ...(data.function_naming_mode ? { functionNamingMode: data.function_naming_mode } : {}),
       id: data.id,
       slug: data.slug,
       appCode: data.app_code ?? null,
@@ -290,7 +305,13 @@ async function loadContext(
   const appId = params.get("app")?.trim() ?? "";
   if (!appId) return { error: "缺少应用参数。", status: 400 };
 
-  const app = await deps.lookupApp(appId);
+  const redirect = params.get("r");
+  let code: string | undefined;
+  if (redirect) {
+    try { code = parseAppPublicHost(new URL(redirect).host, env)?.environmentCode; }
+    catch { return {error:"登录请求的返回地址与该应用不符。",status:400}; }
+  }
+  const app = await deps.lookupApp(appId, code);
   // Same answer for "no such app" and "this app has no login": the login
   // service is unauthenticated, and telling them apart would turn it into an
   // app-existence oracle for anyone who can guess ids.
@@ -921,11 +942,13 @@ async function contextFromLoginState(
   env: NodeJS.ProcessEnv,
 ): Promise<LoginContext | { error: string; status: number }> {
   if (!state) return { error: "登录状态已失效，请重新开始。", status: 400 };
-  return loadContext(
+  const ctx = await loadContext(
     new URLSearchParams({ app: state.appId, r: state.redirect, next: state.next }),
     deps,
     env,
   );
+  if (!("error" in ctx) && !matchesEntry(state, ctx.app)) return {error:"登录状态已失效，请重新开始。",status:400};
+  return ctx;
 }
 
 async function authRepository(deps: LoginServiceDeps): Promise<PhoneAuthRepository | null> {
@@ -1102,6 +1125,7 @@ async function handleOAuthStart(
   const verifier = pkceVerifier();
   const state = randomBytes(24).toString("base64url");
   const loginState = await mintLoginState({
+    ...ticketScope(ctx.app),
     appId: ctx.app.id,
     redirect: ctx.origin,
     next: ctx.next,
@@ -1181,6 +1205,7 @@ async function bounceWithCode(
   const { token } = await mintAuthCode({
     sub: user.sub,
     email: user.email,
+    ...ticketScope(ctx.app),
     appId: ctx.app.id,
     redirect: ctx.origin,
     wecom: user.wecom,
@@ -1195,8 +1220,8 @@ async function startWecom(ctx: LoginContext, deps: LoginServiceDeps, mode: Wecom
   if (!ctx.app.orgId || !ctx.wecomTenantId || !deps.wecomApps) {
     return noticePage("该应用未配置企业微信登录。", 404);
   }
-  const nonce = randomBytes(32).toString("hex");
   try {
+    const nonce = await mintWecomNonce(ctx.app, WECOM_APP_FLOW_TTL_SECONDS);
     const location = await deps.wecomApps.start({
       appId: ctx.app.id, orgId: ctx.app.orgId, origin: ctx.origin, next: ctx.next,
       mode, browserNonce: nonce,
@@ -1217,7 +1242,8 @@ async function completeWecom(url: URL, req: Request, deps: LoginServiceDeps, env
   const ctx = await loadContext(new URLSearchParams({ app: flow.appId, r: flow.origin, next: flow.next }), deps, env);
   if ("error" in ctx) return noticePage(ctx.error, ctx.status);
   if (ctx.app.authMode !== "platform" || ctx.app.orgId !== flow.orgId || ctx.wecomTenantId !== flow.tenantId ||
-      ctx.origin !== flow.origin || ctx.next !== flow.next || !(await deps.wecomApps.consume(handoff, nonce))) {
+      ctx.origin !== flow.origin || ctx.next !== flow.next || !await matchesWecomNonce(nonce, ctx.app) ||
+      !await deps.wecomApps.consume(handoff, nonce)) {
     return noticePage("企业微信登录已失效，请从应用重新发起。", 400);
   }
   const clear = clearSessionCookie(WECOM_APP_NONCE_COOKIE, secure);

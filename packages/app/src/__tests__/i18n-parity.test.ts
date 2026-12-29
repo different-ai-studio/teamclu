@@ -77,8 +77,13 @@ for (const m of sourceBlob.matchAll(/i18nKey=['"]([\w]+(?:\.[\w]+)+)['"]/g)) ref
 // Require a dotted value so unrelated *Key props (queryKey, storageKey) are skipped.
 for (const m of sourceBlob.matchAll(/\b(?:title|desc|label)Key:\s*['"]([\w]+(?:\.[\w]+)+)['"]/g)) referencedStrict.add(m[1])
 
+// AppInternalApiTab uses l('title') for static labels and l(state) for API enums.
+const internalApiTab = fs.readFileSync(path.join(srcDir, 'components/apps/AppInternalApiTab.tsx'), 'utf8')
+for (const m of internalApiTab.matchAll(/\bl\(\s*['"]([\w]+)['"]\s*\)/g)) referencedStrict.add('internalApi.' + m[1])
+
 // Keys built dynamically as t(`prefix.${x}`) — list the static prefixes here.
 const DYNAMIC_PREFIXES = [
+  'internalApi.', // useLabel also translates server states and action names.
   "apps.undeploy.", // Resource keys and step statuses are rendered dynamically.
   'actors.role.',
   // Keyed by the gateway an external actor came in through (externalSourceLabel).
@@ -107,6 +112,13 @@ const DYNAMIC_PREFIXES = [
   // Keyed by the reason a provider key is benched (exhausted | rate_limited |
   // invalid) in ProviderKeysSection.
   'settings.providerKeys.class.',
+  // Team gateway tier detail in the shared model picker, keyed by default|pro|max.
+  'chat.agentSelector.teamTier.',
+  // Keyed by CurlImportErrorCode, and by the body key / path resource of a pasted
+  // request (ApprovalActionWizard.tsx).
+  'settings.approvalActions.import.',
+  'settings.approvalActions.fieldNames.',
+  'settings.approvalActions.resourceNames.',
 ]
 // i18next plural/context suffixes resolve from the base key at runtime.
 const PLURAL_SUFFIX = /_(plural|one|two|few|many|other|zero|\d+)$/

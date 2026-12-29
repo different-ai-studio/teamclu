@@ -50,7 +50,10 @@ export function parseAuthAudience(raw: unknown): AuthAudience | undefined {
  * against. Without an apps domain there is nowhere to come back to, so the mode
  * is refused up front rather than at the visitor's first page load.
  */
-function requireAppPublicUrl(input: { appId: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean }, env: NodeJS.ProcessEnv): string {
+type AuthAddress = { appId: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean;
+  functionNamingMode?: string; environmentCode?: string | null };
+
+function requireAppPublicUrl(input: AuthAddress, env: NodeJS.ProcessEnv): string {
   const publicUrl = appCurrentPublicUrl({ ...input, id: input.appId }, env);
   if (!publicUrl) {
     throw new ApiError(409, "vanity_required", "platform auth requires APPS_PUBLIC_DOMAIN");
@@ -71,12 +74,8 @@ export type AuthModeChangeDeps = {
   env?: NodeJS.ProcessEnv;
 };
 
-export type AuthModeChangeInput = {
-  appCode?: string | null;
-  usesAppCodeDomain?: boolean;
-  appId: string;
+export type AuthModeChangeInput = AuthAddress & {
   name: string;
-  slug: string;
   from: AuthMode;
   to: AuthMode;
   oauthClientId: string | null;
@@ -158,7 +157,7 @@ export async function applyAuthModeChange(
  * instead lets the app detect that the feature is unavailable.
  */
 export function buildPlatformAuthEnv(
-  input: { appId: string; slug: string; appCode?: string | null; usesAppCodeDomain?: boolean },
+  input: AuthAddress,
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
   const out: Record<string, string> = {

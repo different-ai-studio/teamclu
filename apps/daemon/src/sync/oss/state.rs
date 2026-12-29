@@ -5,7 +5,7 @@
 #![allow(dead_code, clippy::too_many_arguments)]
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -273,6 +273,15 @@ pub struct QuotaBlock {
     pub retry_at: u64,
 }
 
+/// See [`LocalSyncState::peek_documents`].
+#[derive(Debug, Default)]
+pub struct DocumentsView {
+    /// Listed for the team, but not downloaded to this device.
+    pub cloud_only: HashSet<String>,
+    /// Prefixes this member may read but not change.
+    pub write_denied: Vec<String>,
+}
+
 impl QuotaBlock {
     pub fn snapshot(&self) -> crate::sync::oss::error::QuotaExceeded {
         crate::sync::oss::error::QuotaExceeded {
@@ -462,6 +471,26 @@ impl LocalSyncState {
             .ok()
             .and_then(|body| serde_json::from_str::<Self>(&body).ok())
             .and_then(|s| s.quota_block)
+    }
+
+    /// What a write into `documents/` has to know about the sync state, read
+    /// WITHOUT [`Self::load_at`]'s recovery for the reason
+    /// [`Self::peek_forbidden`] gives.
+    pub fn peek_documents(team_id: &str) -> DocumentsView {
+        let path = crate::config::global_team_store::global_sync_state_path(team_id);
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|body| serde_json::from_str::<Self>(&body).ok())
+            .map(|state| DocumentsView {
+                cloud_only: state
+                    .known
+                    .keys()
+                    .filter(|path| state.is_known_only(path))
+                    .cloned()
+                    .collect(),
+                write_denied: state.write_denied_prefixes,
+            })
+            .unwrap_or_default()
     }
 
     /// Record a team ceiling and hold uploads until [`QUOTA_RETRY_SECS`] elapses.

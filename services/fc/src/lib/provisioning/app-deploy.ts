@@ -1,3 +1,9 @@
+import { prepareScopedDeployment, ScopedWriteRejected, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
+import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
+import { parseEnvKey } from "../app-env.js";
+import { checkedPgNames, pgEndpoints } from "./pg-name.js";
+import { checkedLogDestination } from "./app-logs.js";
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { appSqlWorkbenchConfig, automaticWorkbenchPassword } from "./app-sql-reader-config.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
 import { appCurrentPublicUrl } from "../apps-public-host.js";
@@ -11,7 +17,7 @@ import {
   resolveAppConnectionString,
 } from "./app-postgres.js";
 import { runAppMigrations, type AppMigration } from "./app-migrations.js";
-import { FunctionNotReadyError } from "../app-platform/provider.js";
+import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -25,6 +31,31 @@ export const GIT_COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 const DEPLOY_IN_PROGRESS = new Set(["awaiting_build", "building", "deploying"]);
 export const STALE_DEPLOY_MS = 30 * 60 * 1000;
+const STAGE_ONE_FINALIZE_BUDGET_MS = 45_000;
+
+/** Bound the response independently of an SDK call that cannot be cancelled. */
+export async function withStageOneFinalizeDeadline<T>(
+  finalize: (signal: AbortSignal, clearDeadline: () => void) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const uncertain = Object.assign(
+        new ApiError(503, "stage_one_deploy_outcome_unknown", "The deployment could not be confirmed before the request deadline"),
+        { providerOutcomeUnknown: true },
+      );
+      reject(uncertain);
+      controller.abort(uncertain);
+    }, STAGE_ONE_FINALIZE_BUDGET_MS);
+  });
+  const clearDeadline = () => clearTimeout(timer);
+  try {
+    return await Promise.race([finalize(controller.signal, clearDeadline), deadline]);
+  } finally {
+    clearDeadline();
+  }
+}
 
 export function parseGitCommitSha(raw: unknown): string {
   if (typeof raw !== "string") {
@@ -99,6 +130,8 @@ export function parseArtifactVerification(raw: unknown, revision: string) {
 }
 
 type DeployGateRow = {
+  functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
   appCode?: string | null;
   usesAppCodeDomain?: boolean;
   id: string;
@@ -226,7 +259,9 @@ export function checkDeployInProgress(row: DeployProgressRow): "ok" | "stale" | 
 export function appFunctionName(appId: string, slug?: string | null): string {
   return resolveAppFunctionName({ appId, slug: slug ?? null });
 }
-export function appOssObjectName(appId: string): string { return `apps/${appId}/code.zip`; }
+export function appOssObjectName(appId: string, archiveAttemptId?: string): string {
+  return archiveAttemptId ? `apps/${appId}/deploys/${archiveAttemptId}/code.zip` : `apps/${appId}/code.zip`;
+}
 
 /**
  * 503 for a deploy attempt on a deployment that cannot provision.
@@ -256,7 +291,7 @@ export function deployUnavailable(reason?: string): ApiError {
 // and it also forced finalize into a code-only update that had to assume FC
 // preserved the environment it could no longer see. Doing both in one step at
 // finalize means the code object always exists and the env is always written
-// alongside the password that was just set.
+// with the database password used by this release.
 
 export interface StartDeployDeps {
   mintUploadUrl: (ossObjectName: string) => Promise<string>;
@@ -268,6 +303,7 @@ export interface StartDeployDeps {
   mintImagePush?: (
     appId: string,
     gitCommitSha: string | null | undefined,
+    tag?: string,
   ) => Promise<ImagePushHandle>;
   /** Why `mintImagePush` is absent, for the error a container app gets. */
   imagePushUnavailable?: string;
@@ -286,6 +322,8 @@ export interface ImagePushHandle {
 export interface StartDeployInput {
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
+  resources?: ResourceTarget;
   appId: string;
   region: string;
   /** Reuse the function already serving a successful deployment. */
@@ -299,6 +337,7 @@ export interface StartDeployInput {
    */
   buildKind?: string;
   gitCommitSha?: string | null;
+  archiveAttemptId?: string;
 }
 export interface StartDeployResult {
   fcFunctionName: string;
@@ -325,6 +364,12 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     fcFunctionName: resolveAppFunctionName({ ...input, slug: input.slug ?? null }),
     fcRegion: input.region,
   };
+  if ((input.functionNamingMode === "environment_code" && !input.resources) ||
+      (input.resources && (input.resources.appId !== input.appId.toLowerCase() ||
+        input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
+        input.resources.functionName !== base.fcFunctionName))) {
+    throw new ApiError(409, "function_binding_conflict", "Deployment identity mismatch");
+  }
   if (isContainerKind(input.buildKind ?? "")) {
     if (!deps.mintImagePush) {
       throw new ApiError(
@@ -335,14 +380,29 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
           : "container deploys are not configured on this deployment",
       );
     }
+    const r = input.resources;
+    if (r?.deploymentAttemptId || r?.initial === false) {
+      if (!r.deploymentAttemptId) throw new ApiError(409, "image_binding_conflict", "Missing deployment attempt");
+      const tag = environmentImageTag(r.environmentId, r.deploymentAttemptId);
+      const image = await deps.mintImagePush(input.appId, input.gitCommitSha, tag);
+      if (!image.reference.endsWith(":" + tag)) throw new ApiError(409, "image_binding_conflict", "Incorrect deployment tag");
+      return { ...base, image };
+    }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
-  const ossObjectName = appOssObjectName(input.appId);
+  const ossObjectName = input.resources ? input.resources.artifactKey : appOssObjectName(input.appId, input.archiveAttemptId);
+  if (!ossObjectName || (input.resources && (!input.archiveAttemptId ||
+      ossObjectName !== input.resources.artifactPrefix + (input.resources.functionNamingMode === "environment_code" ? "" : "deploys/") +
+        input.archiveAttemptId + "/code.zip"))) {
+    throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation required");
+  }
   const presignedPut = await deps.mintUploadUrl(ossObjectName);
   return { ...base, ossObjectName, presignedPut };
 }
 
 export interface FinalizeDeps {
+  /** Trusted B1 operation only. Never populated from the finalize request. */
+  scopedDeployment?: ScopedDeploymentSource;
   /** Read fresh origin configuration for every finalize attempt. */
   readOriginAuth?: () => OriginAuthConfig;
   /**
@@ -371,6 +431,8 @@ export interface FinalizeDeps {
    * either: `startDeploy` refuses one before a build ever runs.
    */
   ownsImage?: (appId: string, image: string) => boolean;
+  /** B1 only. Confirm that this attempt pushed the specified immutable manifest. */
+  verifyImagePush?: (appId: string, image: string, tag: string) => Promise<boolean>;
   /**
    * Whether the app function joins the private network the apps database is
    * on (`ComputeDriver.joinsPrivateNetwork`). Checked only when APPS_DB_APP_URL
@@ -380,30 +442,39 @@ export interface FinalizeDeps {
    */
   joinsPrivateNetwork?: () => boolean;
   fcOps: {
+    /** Only adapters that can recheck credentials immediately before dispatch. */
+    ensureScopedFunction?: (
+      name: string, args: Parameters<FinalizeDeps["fcOps"]["ensureFunction"]>[1],
+      prepareWrite: (variables: Record<string, string>) => Promise<void>,
+    ) => Promise<void | FunctionDeployVerifier>;
     ensureFunction: (
       name: string,
       a: {
+        expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
+        verifyDeployment?: boolean;
+        verificationSignal?: AbortSignal;
       },
-    ) => Promise<void>;
+    ) => Promise<void | FunctionDeployVerifier>;
     /**
      * Resolve once FC can serve the function `ensureFunction` just wrote, or
      * report `timeout`; throw when FC says it failed. Absent on a target that
      * serves a function the moment it is written.
      */
-    waitUntilReady?: (name: string) => Promise<{ status: string; reason?: string }>;
-    ensurePrivateOrigin?: (name: string, target: OriginTarget) => Promise<string>;
-    ensureHttpTrigger: (name: string) => Promise<{ internetUrlDisabled: true }>;
+    waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
+    ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
+    readHttpTriggerId?: (name: string, signal?: AbortSignal) => Promise<string>;
+    ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
-    ensureCustomDomain?: (functionName: string, domainName: string, target: OriginTarget) => Promise<string>;
+    ensureCustomDomain?: (functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
     /**
      * Apply `start.alwaysOn` as the function's minimum instance count. Absent
      * on a target without scaling control (self-host never scales to zero).
      */
-    setMinInstances?: (functionName: string, minInstances: number) => Promise<{ changed: boolean }>;
+    setMinInstances?: (functionName: string, minInstances: number, signal?: AbortSignal) => Promise<{ changed: boolean }>;
   };
   genPassword?: () => string;
   extraEnv?: (input: FinalizeInput) => Record<string, string>;
@@ -411,16 +482,21 @@ export interface FinalizeDeps {
    * Create the SLS project and logstore the function's `logConfig` points at.
    *
    * Called before the function is created, because Function Compute rejects a
-   * `logConfig` naming a project that does not exist. Best-effort by contract:
-   * see the call site.
+   * `logConfig` naming a project that does not exist. Required for bound logs.
    */
   ensureLogStore?: () => Promise<void>;
+  logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  /** Active environments may release the fence only on a known outcome. */
+  requireConfirmedDeployment?: boolean;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
+  resources?: ResourceTarget;
   appId: string;
   slug: string;
+  databasePassword?: string;
   /** `public.orgs.id` — required when the app needs a database. */
   orgId?: string | null;
   /** `static_web` / `slides` / `data_app`. Unknown values mean `data_app` —
@@ -433,6 +509,9 @@ export interface FinalizeInput {
    * code only — the login wall itself lives in the proxy. Never a service role.
    */
   platformAuthEnv?: Record<string, string>;
+  /** Server-only values for an enrolled Stage 1 deployment requiring provider readback. */
+  stageOneEnv?: Record<string, string>;
+  verificationSignal?: AbortSignal;
   /**
    * File-storage wiring for the app, built by the repo because minting the
    * token needs the service role (app_secrets). Same division of labour as
@@ -446,6 +525,9 @@ export interface FinalizeInput {
    * secrets key; the app then gets no signatures to verify.
    */
   cronSigningEnv?: Record<string, string>;
+  /** Server-side fence and credential recheck after migrations, before dispatch. */
+  deploymentEnvironmentId?: string;
+  verifyRuntimeSecrets?: (env: Record<string, string>) => Promise<void>;
   /**
    * The operator's own variables (amux.app_env_vars), secrets already opened.
    * Applied UNDER everything the platform sets, never over it — see the merge
@@ -494,13 +576,67 @@ export {
   type AppStartSpec,
 } from "./app-runtime-spec.js";
 
-export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{ fcEndpoint: string }> {
+export function unknownDeploymentOutcome() {
+  return Object.assign(new ApiError(503, "provider_outcome_unknown",
+    "Deployment could not be verified. Reconcile the provider state before retrying."),
+    { providerOutcomeUnknown: true, providerOutcome: "unknown" as const });
+}
+
+export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
+  fcEndpoint: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+}> {
+  if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
+  let dispatched = false;
+  try {
+    const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    if (input.deploymentEnvironmentId) {
+      const triggerId = await deps.fcOps.readHttpTriggerId?.(input.fcFunctionName, input.verificationSignal);
+      const old = input.resources?.bindings.find(b => b.purpose === "trigger");
+      if (!triggerId || !/^[A-Za-z0-9_-]{1,128}$/.test(triggerId) || (old && old.external_id !== triggerId))
+        throw unknownDeploymentOutcome();
+      return { ...result, triggerId, providerOutcome: "confirmed" };
+    }
+    return { ...result, providerOutcome: "confirmed" };
+  } catch (error) {
+    if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {
+      throw Object.assign(new ApiError(502, "function_update_rejected", error.message),
+        { providerOutcome: "not_written" as const });
+    }
+    // Once the write was submitted, later failures (including origin
+    // reconciliation and readback) cannot establish that the old code serves.
+    if (dispatched || input.verificationSignal?.aborted || (error as any)?.providerOutcomeUnknown) {
+      throw unknownDeploymentOutcome();
+    }
+    const safe = error instanceof ApiError ? error :
+      new ApiError(502, "finalize_failed", "Deployment preparation failed");
+    throw Object.assign(safe, { providerOutcome: "not_written" as const });
+  }
+}
+
+async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeWrite?: () => void) {
+  const { verificationSignal } = input;
+  verificationSignal?.throwIfAborted();
+  if (input.deploymentEnvironmentId !== undefined || input.resources?.deploymentAttemptId || input.resources?.initial === false) {
+    if (!input.deploymentEnvironmentId || input.resources?.environmentId !== input.deploymentEnvironmentId ||
+        input.resources.functionName !== input.fcFunctionName || !input.verifyRuntimeSecrets || input.stageOneEnv) {
+      throw new ApiError(409, "app_runtime_identity_unverified", "Invalid deployment target");
+    }
+    for (const key of Object.keys(input.userEnv ?? {})) parseEnvKey(key);
+  }
+  const log = input.resources?.bindings.find(b => b.purpose === "log")?.external_id;
+  if (log) checkedLogDestination(log, deps.logDestination?.());
   // First, before anything is provisioned. `parseDeployedImage` has already
   // checked that an image is present iff the runtime is `container`, but not
   // *which* image — and this value is what the function is pointed at. An
   // image the app's own build could not have pushed makes this a rejected
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
+  if (input.resources && input.declaration &&
+      (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
+        ? input.resources.artifactKey !== null
+        : !input.resources.artifactKey || input.ossObjectName !== input.resources.artifactKey))) {
+    throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation mismatch");
+  }
   if (input.image && deps.ownsImage && !deps.ownsImage(input.appId, input.image)) {
     throw new ApiError(
       400,
@@ -509,8 +645,30 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     );
   }
 
+  const scopedContainer = input.deploymentEnvironmentId && input.declaration && isContainerKind(input.declaration.build.kind);
+  const digest = scopedContainer && input.image ? immutableImageDigest(input.image) : undefined;
+  if (scopedContainer) {
+    const attempt = input.resources?.deploymentAttemptId;
+    if (!input.image || !digest || !attempt || !input.requireConfirmedDeployment || !deps.ownsImage ||
+        !await deps.verifyImagePush?.(input.appId, input.image, environmentImageTag(input.deploymentEnvironmentId!, attempt))) {
+      throw new ApiError(409, "image_binding_conflict", "Cannot verify the immutable image for this deployment attempt");
+    }
+  }
+
+  if (input.stageOneEnv && input.image && !/@sha256:[a-f0-9]{64}$/i.test(input.image)) {
+    throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
+  }
+
+  if (deps.scopedDeployment && !deps.fcOps.ensureScopedFunction) {
+    throw new ApiError(409, "app_runtime_identity_unverified", "Scoped deployment guard unavailable");
+  }
+  const injectScoped = deps.scopedDeployment
+    ? await prepareScopedDeployment(deps.scopedDeployment, input, deps.env) : undefined;
+
   const target = { appId: input.appId, slug: input.slug,
+    ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
     ...(input.appCode !== undefined ? { appCode: input.appCode } : {}),
+    ...(input.environmentCode !== undefined ? { environmentCode: input.environmentCode } : {}),
     ...(input.functionNamingMode !== undefined ? { functionNamingMode: input.functionNamingMode } : {}),
   };
   resolveAppFunctionName({ ...target, fcFunctionName: input.fcFunctionName });
@@ -544,30 +702,43 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     if (!orgId) {
       throw new Error("data_app deploy requires the app's org (apps.org_id)");
     }
-    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), { orgId, appId: input.appId });
+    if ((input.functionNamingMode === "environment_code" && !input.resources) ||
+        (input.resources && (input.resources.functionNamingMode !== (input.functionNamingMode ?? "legacy") ||
+          (input.functionNamingMode === "environment_code" && input.resources.environmentCode !== input.environmentCode)))) {
+      throw new Error("missing database environment");
+    }
+    if (input.resources) {
+      const pin = input.resources.databasePin;
+      if (!pin || pin.endpoints !== pgEndpoints(appsAdminUrl, appsAppUrl) ||
+          pin.instance !== (deps.env ?? process.env).APPS_RDS_INSTANCE_ID ||
+          pin.account !== input.resources.account || pin.region !== input.resources.region ||
+          pin.profile !== input.resources.infraProfile) throw new Error("database reservation conflict");
+    }
+    const databaseTarget = { orgId, appId: input.appId, slug: input.slug,
+      ...(input.resources ? { resources: input.resources } : {}) };
+    checkedPgNames(databaseTarget);
+    const workbenchReaderPassword = automaticWorkbenchPassword(appSqlWorkbenchConfig(deps.env ?? process.env), databaseTarget);
     // Migrations first, while the live function's password still works: a
     // file that fails here leaves the previous version serving untouched.
-    // Provisioning below rotates that password, so it must come after.
+    // The compatibility path still rotates only after migrations.
     if (migrations.length > 0) {
       await (deps.runMigrations ?? runAppMigrations)(appsAdminUrl, {
-        orgId,
-        appId: input.appId,
-        slug: input.slug,
+        ...databaseTarget,
         migrations,
+        databasePassword: input.databasePassword,
         gitCommitSha: input.gitCommitSha ?? null,
         workbenchReaderPassword,
       });
+      verificationSignal?.throwIfAborted();
     }
     // provisionAppPostgres creates tc_org_<orgId> if needed, then a schema +
-    // login role inside it. The password is only valid if we write it into the
-    // function env in the same breath — which is what ensureFunction does.
-    const password = (deps.genPassword ?? (() => randomBytes(18).toString("base64url")))();
+    // login role inside it. Durable deployments authenticate again after migrations.
+    const password = input.databasePassword ?? (deps.genPassword ?? (() => randomBytes(18).toString("base64url")))();
     const provision = deps.provisionDb ?? provisionAppPostgres;
     const conn = await provision(appsAdminUrl, {
-      orgId,
-      appId: input.appId,
-      slug: input.slug,
+      ...databaseTarget,
       password,
+      ...(input.databasePassword !== undefined ? { preserveExistingPassword: true, verifyLogin: true } : {}),
       workbenchReaderPassword,
     });
     env.DATABASE_URL = resolveAppConnectionString(
@@ -587,7 +758,12 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   if (input.storageEnv) Object.assign(platform, input.storageEnv);
   if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
   if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
+  if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
 
+  if (input.deploymentEnvironmentId) {
+    platform.TEAMCLU_APP_ID = input.appId;
+    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
+  }
   if (input.userEnv) {
     for (const [k, v] of Object.entries(input.userEnv)) {
       if (k in env || k in platform) continue; // platform wins, silently and always
@@ -596,45 +772,103 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
   }
   Object.assign(env, platform);
 
-  // Best-effort, and deliberately not fatal. An app deployed without logs is
-  // worse off than one with them; an app that cannot deploy at all because the
-  // deployment's key lacks an SLS permission is worse off than both. The
-  // provisioner remembers the failure and stops offering the log config, so the
-  // function is created without one rather than with a dangling project.
-  if (deps.ensureLogStore) {
+  // Unbound apps may still deploy without logging. A bound app must keep
+  // its confirmed destination even if this profile had a transient outage.
+  if (log || deps.ensureLogStore) {
     try {
+      if (!deps.ensureLogStore) throw new Error("Missing log store provisioner");
       await deps.ensureLogStore();
-    } catch (e) {
-      console.warn(`[apps] deploying without logs — log store not ready: ${e}`);
+    } catch {
+      if (log) throw new ApiError(503, "log_store_unavailable", "The bound log store could not be confirmed");
+      console.warn("[apps] deploying without logs — log store not ready");
     }
   }
 
-  await deps.fcOps.ensureFunction(input.fcFunctionName, {
-    ossObjectName: input.ossObjectName,
-    env,
-    declaration: input.declaration,
-    image: input.image,
-  });
-  await waitForFunction(deps, input.fcFunctionName);
+  // Ordinary A1 ZIPs need the same acknowledged archive and paired readbacks
+  // as enrolled apps. FC may omit both status fields for an archive write.
+  const verifyDeployment = !!scopedContainer || !!input.stageOneEnv || (
+    !!input.requireConfirmedDeployment && !!input.declaration && !isContainerKind(input.declaration.build.kind)
+  );
+  if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
+  let verify: void | FunctionDeployVerifier;
+  let readyEvidence: FunctionDeployEvidence | undefined;
   try {
-    if (privateOrigin) {
-      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target);
-      await applyAlwaysOn(deps, input);
-      return { fcEndpoint: endpoint };
+    verificationSignal?.throwIfAborted();
+    if (log) checkedLogDestination(log, deps.logDestination?.());
+    const args = {
+      ...(input.resources ? { expectedFunction: {
+        id: input.resources.functionId, account: input.resources.account, region: input.resources.region,
+        ...(log ? { log } : {}),
+      } } : {}),
+      ossObjectName: input.ossObjectName,
+      env,
+      declaration: input.declaration,
+      image: input.image,
+      ...(verifyDeployment ? { verifyDeployment } : {}),
+      ...(verificationSignal ? { verificationSignal } : {}),
+    };
+    if (injectScoped) {
+      verify = await deps.fcOps.ensureScopedFunction!(input.fcFunctionName, args, async variables => {
+        await injectScoped(variables);
+        beforeWrite?.();
+      });
+    } else {
+      beforeWrite?.();
+      verify = await deps.fcOps.ensureFunction(input.fcFunctionName, args);
     }
-    const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName);
+    verificationSignal?.throwIfAborted();
+    if (verifyDeployment) {
+      if (!verify) throw new Error("Provider deployment verification unavailable");
+      readyEvidence = await verify(true);
+      if (scopedContainer && (readyEvidence.artifactKind !== "image-sha256" ||
+          readyEvidence.artifactIdentity !== digest)) throw new Error("Container digest mismatch");
+    } else {
+      await waitForFunction(deps, input.fcFunctionName, input.requireConfirmedDeployment);
+    }
+  } catch (error) {
+    verificationSignal?.throwIfAborted();
+    if (error instanceof ScopedWriteRejected) throw error;
+    if (error instanceof FunctionUpdateRejectedError && input.requireConfirmedDeployment) throw error;
+    if (!verifyDeployment) throw error;
+    throw unverifiedFunctionDeployment(error);
+  }
+  const complete = async (endpoint: string) => {
+    verificationSignal?.throwIfAborted();
+    await applyAlwaysOn(deps, input);
+    verificationSignal?.throwIfAborted();
+    if (!verifyDeployment || !verify) return { fcEndpoint: endpoint };
+    try {
+      const deploymentEvidence = await verify(false);
+      if (!readyEvidence || deploymentEvidence.functionId !== readyEvidence.functionId ||
+          deploymentEvidence.deployMarker !== readyEvidence.deployMarker ||
+          deploymentEvidence.artifactKind !== readyEvidence.artifactKind ||
+          deploymentEvidence.artifactIdentity !== readyEvidence.artifactIdentity) throw Error();
+      return { fcEndpoint: endpoint, deploymentEvidence };
+    } catch (error) {
+      verificationSignal?.throwIfAborted();
+      throw unverifiedFunctionDeployment(error);
+    }
+  };
+  try {
+    verificationSignal?.throwIfAborted();
+    if (privateOrigin) {
+      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target, verificationSignal);
+      return await complete(endpoint);
+    }
+    const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName, verificationSignal);
+    verificationSignal?.throwIfAborted();
     if (trigger?.internetUrlDisabled !== true) {
       throw new ApiError(409, "origin_security_drift", "origin security drift: disableURLInternet");
     }
     // Provider verifies trigger, HTTP domain, JWT and extra entrypoints
     // before this URL can reach the Live-state commit in the repository.
-    const endpoint = await deps.fcOps.ensureCustomDomain!(input.fcFunctionName, routeHost, target);
+    const endpoint = await deps.fcOps.ensureCustomDomain!(input.fcFunctionName, routeHost, target, verificationSignal);
     if (endpoint !== `http://${routeHost}`) {
       throw new ApiError(409, "origin_security_drift", "origin security drift: originEndpoint");
     }
-    await applyAlwaysOn(deps, input);
-    return { fcEndpoint: endpoint };
+    return await complete(endpoint);
   } catch (error) {
+    verificationSignal?.throwIfAborted();
     if (error instanceof ApiError) throw error;
     const prefix = "FC origin security drift:";
     if ((error as Error)?.message?.startsWith(prefix)) {
@@ -645,6 +879,14 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     }
     throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: routeConfig");
   }
+}
+
+function unverifiedFunctionDeployment(error: unknown) {
+  // SDK errors can retain request bodies containing the entire App env.
+  const code = String((error as { code?: string })?.code ?? "");
+  const ambiguous = code === "FunctionReadbackUnavailable" || /timeout|timedout|econnreset|econnaborted/i.test(code);
+  return Object.assign(new ApiError(502, "stage_one_deploy_unverified", "Function deployment could not be verified"),
+    { providerOutcomeUnknown: ambiguous });
 }
 
 /**
@@ -661,8 +903,14 @@ export function readAppsCloudApiUrl(env: NodeJS.ProcessEnv = process.env): strin
   return (env.APPS_CLOUD_API_URL ?? "").trim().replace(/\/+$/, "");
 }
 
+function runtimeBase(input: {cloudApiUrl:string; appId:string; appEnvironmentId?:string}) {
+  const base = input.cloudApiUrl + "/v1/apps/" + input.appId;
+  return input.appEnvironmentId ? base + "/environments/" + input.appEnvironmentId : base;
+}
+
 /** The env an app needs to fetch and use its own STS credentials. */
 export function buildAppStorageEnv(input: {
+  appEnvironmentId?: string;
   appId: string;
   token: string;
   bucket: string;
@@ -674,7 +922,7 @@ export function buildAppStorageEnv(input: {
   return {
     TEAMCLU_APP_ID: input.appId,
     TEAMCLU_STORAGE_TOKEN: input.token,
-    TEAMCLU_STORAGE_STS_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/storage/sts`,
+    TEAMCLU_STORAGE_STS_URL: `${runtimeBase(input)}/storage/sts`,
     TEAMCLU_STORAGE_BUCKET: input.bucket,
     TEAMCLU_STORAGE_PREFIX: input.prefix,
     TEAMCLU_STORAGE_REGION: input.region,
@@ -689,6 +937,7 @@ export function buildAppStorageEnv(input: {
  * turning it on needs no redeploy.
  */
 export function buildAppActionEnv(input: {
+  appEnvironmentId?: string;
   appId: string;
   token: string;
   cloudApiUrl: string;
@@ -696,7 +945,7 @@ export function buildAppActionEnv(input: {
   return {
     TEAMCLU_APP_ID: input.appId,
     TEAMCLU_ACTION_TOKEN: input.token,
-    TEAMCLU_ACTION_URL: `${input.cloudApiUrl}/v1/apps/${input.appId}/server-actions`,
+    TEAMCLU_ACTION_URL: `${runtimeBase(input)}/server-actions`,
   };
 }
 
@@ -708,7 +957,12 @@ export function buildAppActionEnv(input: {
  * and the row is not marked live. Running out of time only logs: FC is still
  * working, and that is how every deploy behaved before this wait.
  */
-async function waitForFunction(deps: FinalizeDeps, functionName: string): Promise<void> {
+async function waitForFunction(deps: FinalizeDeps, functionName: string, required = false): Promise<void> {
+  if (required) {
+    const result = await deps.fcOps.waitUntilReady?.(functionName, { requireReportedState: true });
+    if (result?.status !== "ready") throw unknownDeploymentOutcome();
+    return;
+  }
   if (!deps.fcOps.waitUntilReady) return;
   let result: { status: string; reason?: string };
   try {
@@ -739,9 +993,11 @@ async function applyAlwaysOn(deps: FinalizeDeps, input: FinalizeInput): Promise<
   if (!deps.fcOps.setMinInstances) return;
   const minInstances = input.declaration?.start.alwaysOn === true ? 1 : 0;
   try {
-    const { changed } = await deps.fcOps.setMinInstances(input.fcFunctionName, minInstances);
+    const { changed } = await deps.fcOps.setMinInstances(input.fcFunctionName, minInstances, input.verificationSignal);
     if (changed) console.info(`[apps] ${input.fcFunctionName}: minimum instances set to ${minInstances}`);
   } catch (e) {
-    console.warn(`[apps] ${input.fcFunctionName}: could not set minimum instances to ${minInstances}: ${e}`);
+    input.verificationSignal?.throwIfAborted();
+    const detail = input.stageOneEnv ? "" : `: ${e}`;
+    console.warn(`[apps] ${input.fcFunctionName}: could not set minimum instances to ${minInstances}${detail}`);
   }
 }

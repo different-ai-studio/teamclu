@@ -60,6 +60,7 @@ A rejected call throws an `Error` with `status` and `code`:
 | 409 `no_main_session` / `agent_disabled` | the app has no agent answering | show the feature as unavailable |
 | 429 `rate_limited` | more than 20 actions a minute from this visitor | wait and let the visitor retry |
 | 429 `daily_cap` | the app used today's action allowance | show it as unavailable today |
+| 503 `app_environment_unavailable` | the gateway cannot resolve the current environment | show the feature as unavailable and contact the app owner. Never redirect the action to another environment |
 | 503 `login_unavailable` | this deployment cannot sign visitors in | report it to the app owner |
 | 400 `invalid_*` | bad name, client id or body | a bug in the page |
 
@@ -76,10 +77,11 @@ Every action needs a signed-in visitor, even on an app with no login wall: the p
 `teamclu.action` needs a visitor signed in to the platform. When the people using the app are not platform users (applicants with the app's own SMS login, a webhook, a scheduled job), the app's **backend** posts the action instead. Example: an applicant uploads a resume, the backend stores it and posts `resume.evaluate`, and the main session starts evaluating.
 
 - The app admin turns it on in the TeamClu app panel ("Agent" group) or with `amuxd app agent server-actions enable`. It is off by default and cannot be turned on from the main session (exit 4, `main_session_cannot_deploy`): opening the agent to anyone who can reach the backend is the owner's decision. While off, every post answers `403 server_actions_off`.
-- The platform injects `TEAMCLU_ACTION_URL` and `TEAMCLU_ACTION_TOKEN` into the deployed function. They are absent locally and on deployments without server actions; treat absent as "feature off". The token changes on every deploy and the old one stops working at once: retry once after a `401`. Never log or return the token.
+- The platform injects `TEAMCLU_ACTION_URL` and `TEAMCLU_ACTION_TOKEN` into the deployed function. They are absent locally and on deployments without server actions; treat absent as "feature off". Use the injected URL and token together. Deployments can reuse credentials within one environment. Reload the pair and retry once after a `401`. Never log or return the token.
 - `POST $TEAMCLU_ACTION_URL` with `Authorization: Bearer $TEAMCLU_ACTION_TOKEN` and `{ name, clientId, data, subject }` answers `202 { id, status }`. `GET $TEAMCLU_ACTION_URL/<id>` reads it back. The data template has both in `src/lib/server-action.ts` (`postServerAction`, `getServerAction`).
 - `clientId` is required and is the idempotency key, matching `^[A-Za-z0-9_.:-]{1,128}$`. Use a business key (`application-<id>`) so a retry is the same action and never a second evaluation.
 - `subject: { ref, label }` is what the app says the action is about (`a-123`, `张三 · 申请 #123`), at most 200 characters each. Nothing verifies it; the owner and the agent see it marked as declared by the app.
+- A status lookup can return 404 `not_found` if the action is missing or inaccessible in this environment. Stop polling. Do not query another environment or submit a duplicate.
 - Same rules as a page action: the `name` rule, `data` at most 60 KB of JSON, no files. Store the file in the app's own storage first and send its key in `data`.
 - Limits: 60 server actions a minute per app (`429 rate_limited`) and the daily cap shared with page actions (`429 daily_cap`). Other answers: `409 no_main_session` / `agent_disabled`, `400 invalid_*`.
 - **Post only after your own checks** (verified SMS, captcha, one per application). Every post can cost a model turn, and a public form can be flooded.

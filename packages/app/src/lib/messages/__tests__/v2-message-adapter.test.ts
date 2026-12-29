@@ -1111,6 +1111,36 @@ describe("adaptTeamcluMessages", () => {
   });
 });
 
+describe("adaptTeamcluMessages — knowledge sources", () => {
+  const source = {
+    sourceRef: "kb:v1:a",
+    path: "wiki/pages/leave.md",
+    title: "Leave",
+    heading: null,
+    contentHash: "h",
+  };
+  const metadataJson = JSON.stringify({ knowledge: { sources: [source] } });
+
+  it("carries them on a reply with and without a turn", () => {
+    const alone = adaptTeamcluMessages([tmsg({ content: "answer", metadataJson })])!;
+    expect(alone[0].knowledgeSources).toEqual([source]);
+
+    const turn = adaptTeamcluMessages([
+      tmsg({ kind: MessageKind.AGENT_THINKING, content: "hm", turnId: "t1", t: 1 }),
+      tmsg({ content: "answer", metadataJson, turnId: "t1", t: 2 }),
+    ])!;
+    expect(turn).toHaveLength(1);
+    expect(turn[0].knowledgeSources).toEqual([source]);
+  });
+
+  it("does not read them from a message a person wrote", () => {
+    const [message] = adaptTeamcluMessages([
+      tmsg({ kind: MessageKind.TEXT, content: "hi", metadataJson }),
+    ])!;
+    expect(message.knowledgeSources).toBeUndefined();
+  });
+});
+
 describe("adaptTeamcluMessages — human message attachments", () => {
   it("carries metadata files on a text message with empty content", () => {
     const out = adaptTeamcluMessages([

@@ -9,6 +9,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const TARGET_BRANCH = "main";
 
 type Repo = {
+  id?: number;
   name?: string;
   description?: string;
   private?: boolean;
@@ -113,6 +114,9 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
     }
     const repo = await readRepo(owner, source.appId, signal, "source");
     if (repo?.private !== true || repo.name !== appRepoName(source.appId)) sourceUnavailable();
+    if (source.repositoryId && (!Number.isSafeInteger(repo.id) || String(repo.id) !== source.repositoryId)) {
+      sourceUnavailable();
+    }
     // Gitea's Git endpoints authorize the account's repository role, even for
     // a token with read-only REST scopes. Reject inherited write/admin too.
     if (repo.permissions?.pull !== true || repo.permissions.push !== false || repo.permissions.admin !== false) {
@@ -162,9 +166,9 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
       return accountAuth ? giteaOrgName(orgId) : config.owner;
     },
 
-    async pinSource(source: GitCopySource, signal?: AbortSignal): Promise<{ defaultBranch: string; commitSha: string }> {
+    async pinSource(source: GitCopySource, signal?: AbortSignal): Promise<{ defaultBranch: string; commitSha: string; repositoryId?: string }> {
       const { owner, repo } = await readSource(source, signal);
-      const branch = repo.default_branch?.trim();
+      const branch = source.branch ?? repo.default_branch?.trim();
       if (!branch) sourceUnavailable();
       const response = await api(`${apiRepo(owner, source.appId)}/branches/${encodeURIComponent(branch)}`, signal, undefined, "source");
       if (response.status === 404) sourceUnavailable();
@@ -172,6 +176,10 @@ export function makeGitCopyForge(config: GiteaConfig, options: {
       const data = await response.json().catch(() => unavailable()) as { commit?: { id?: string } };
       const sha = data.commit?.id;
       if (!sha || !COPY_GIT_OBJECT_ID.test(sha)) sourceUnavailable();
+      if (source.branch) {
+        if (!repo.id || !Number.isSafeInteger(repo.id)) sourceUnavailable();
+        return { defaultBranch: branch, commitSha: sha, repositoryId: String(repo.id) };
+      }
       return { defaultBranch: branch, commitSha: sha };
     },
 

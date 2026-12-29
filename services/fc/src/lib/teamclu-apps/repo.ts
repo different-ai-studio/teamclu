@@ -14,6 +14,7 @@
  * Spread into the business repository like the other modules, so `this` is
  * the whole repository and the platform's methods are reached through it.
  */
+import { environmentPilotEnabled } from "../app-environments/access.js";
 import { AppCopyService } from "../app-copy/service.js";
 import { CopyStore } from "../app-copy/store.js";
 import type { AppCopyRepository } from "../repository-contract.js";
@@ -66,7 +67,9 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     },
     async startAppCopy(appId, input) {
       const userId = await currentUserId();
-      const store = new CopyStore(await serviceRoleClient("enqueue app copy"));
+      const pilot = environmentPilotEnabled(appId);
+      if (input.appEnvironmentId && !pilot) throw new ApiError(404, "not_found", "App environment not found");
+      const store = new CopyStore(await serviceRoleClient("enqueue app copy"), process.env, pilot ? forge.copyGit : undefined);
       return new AppCopyService(store).start({ ...input, sourceAppId: appId, userId });
     },
     async getAppCopy(appId, copyId) {
@@ -130,11 +133,11 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     const admin = await serviceRoleClient("read app for agent git credential");
     const { data, error } = await admin
       .from("apps")
-      .select("id")
+      .select("id, recycle_batch_id, git_credential_epoch")
       .eq("id", appId)
       .maybeSingle();
     if (error) throw error;
-    if (!data) return null;
+    if (!data || data.recycle_batch_id) return null;
     const teamId = await appTeamId(admin, appId);
     return teamId ? { app: await withForgeRepo(admin, data), teamId } : null;
   }
@@ -392,10 +395,11 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     ): Promise<{ actorId: string; app: Record<string, any>; readOnly: boolean } | null> {
       const { data: found, error: selErr } = await supabase
         .from("apps")
-        .select("id")
+        .select("id, recycle_batch_id, git_credential_epoch")
         .eq("id", appId)
         .maybeSingle();
       if (selErr) throw selErr;
+      if (found?.recycle_batch_id) return null;
       const visible = found ? await withForgeRepo(supabase, found) : null;
       // Team and visibility as TeamClu reads them: the app's link, and whether
       // it carries an org grant (`visibility: team`), both with the caller's token.
@@ -473,9 +477,20 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     async getAppGitCredential(appId: string): Promise<Record<string, any> | null> {
       const resolved = await this.resolveAppGitCredentialActor(appId);
       if (!resolved) return null;
-      return forge.issueCredential(resolved.app as { id: string }, resolved.actorId, {
-        readOnly: resolved.readOnly,
-      });
+      const app = resolved.app as { id: string; git_credential_epoch?: string | null };
+      const credential = await forge.issueCredential(app, resolved.actorId, { readOnly: resolved.readOnly });
+      if (!credential) return null;
+      let valid = false;
+      try {
+        const admin = await serviceRoleClient("verify repository issuance epoch");
+        const { data, error } = await admin.from("apps").select("recycle_batch_id, git_credential_epoch")
+          .eq("id", appId).maybeSingle();
+        if (error) throw error;
+        valid = !!data && !data.recycle_batch_id && data.git_credential_epoch === app.git_credential_epoch;
+        return valid ? credential : null;
+      } finally {
+        if (!valid) await forge.discardIssuedCredential(app, credential);
+      }
     },
 
     /**

@@ -4,15 +4,18 @@ import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
 import type { CapabilityPacksBackend } from "@/lib/backend/cloud-api/capability-packs";
 import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl";
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
+import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-trash";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+import type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
 import type { OrgSsoBackend } from "@/lib/backend/cloud-api/org-sso";
 import type { AdminBackend } from "@/lib/backend/cloud-api/admin";
 import type { OAuthProvider } from "@/lib/auth";
 import type { AppTypeId } from "@/lib/apps/app-types";
 
 export type { MemberRoleRef, OrgRole, OrgRoleCreate, OrgRolePatch, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
+export type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
 export type {
   AdminBackend,
   AdminMemberQuota,
@@ -155,6 +158,8 @@ export interface AuthBackend {
   /** A one-time sign-in URL for `url` when it is on a partner web console this
    *  deployment hands sessions to (POST /v1/auth/web-handoff); null otherwise. */
   webHandoffUrl(url: string): Promise<string | null>;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  redeemLoginHandoff?(code: string): Promise<AuthSession | null>;
   /** Device login (#2322): open a QR code another device of this account can
    *  scan (POST /v1/auth/device-login). */
   startDeviceLogin(): Promise<DeviceLoginTicket>;
@@ -281,6 +286,8 @@ export interface SessionDetailRow {
   updated_at: string | null;
   /** Set when archived; absent on older FC responses (treat as live). */
   archived_at?: string | null;
+  /** Team library lookup; absent on servers without the setting. */
+  knowledge_mode?: "auto" | "off";
 }
 
 export interface SessionsBackend {
@@ -331,6 +338,8 @@ export interface SessionsBackend {
    * chat list filters on (`archived_at is null`).
    */
   archiveSession(sessionId: string, archivedAt: string | null): Promise<void>;
+  /** Whether agents in this session look things up in the team library. */
+  setSessionKnowledgeMode(sessionId: string, mode: "auto" | "off"): Promise<void>;
   /**
    * Link an existing session to an app (`POST /v1/sessions/:id/app`). Linking
    * to the app it already has is a no-op; another app is a 409. It only links:
@@ -628,6 +637,9 @@ export interface TeamCredits {
   balanceCredits: number;
   usedCredits: number;
   period: { range: string; startUtc: string; endUtc: string };
+  /** True when the wallet is below the low-balance threshold. */
+  lowBalance?: boolean;
+  lowBalanceThresholdCredits?: number | null;
 }
 
 export interface CreditLedgerEntry {
@@ -868,17 +880,28 @@ export interface ConnectedAgentRow extends ActorDirectoryEntry {
   permission_level?: string | null;
   visibility?: string | null;
   is_owner?: boolean | null;
+  /** The caller may edit who can use this agent (owner, its managers, team owner/admin). */
+  can_manage?: boolean | null;
 }
 
-export interface AgentAccessBackendRow {
-  id: string;
+export type AgentAccessLevel = "prompt" | "admin";
+
+/** `GET /v1/agents/:id/access-policy` — readable by the agent's managers only. */
+export interface AgentAccessPolicy {
   agentId: string;
-  memberId: string;
-  memberName: string;
-  permissionLevel: "view" | "prompt" | "admin";
-  grantedByMemberId: string | null;
-  createdAt: string;
-  updatedAt: string;
+  visibility: "personal" | "team";
+  mode: "everyone" | "restricted";
+  owner: { actorId: string; displayName: string | null };
+  members: Array<{ actorId: string; displayName: string | null; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; code: string; name: string; status: string; level: AgentAccessLevel }>;
+  canEdit: boolean;
+}
+
+/** `PUT /v1/agents/:id/access-policy` — replaces the whole grant set. */
+export interface AgentAccessPolicyUpdate {
+  mode: "everyone" | "restricted";
+  members: Array<{ actorId: string; level: AgentAccessLevel }>;
+  roles: Array<{ roleId: string; level: AgentAccessLevel }>;
 }
 
 export interface TeamMemberOptionBackendRow {
@@ -973,17 +996,11 @@ export interface ActorsBackend {
     defaultAgentType?: string | null;
     defaultWorkspaceId?: string | null;
   }): Promise<void>;
-  listAgentAccess(agentId: string): Promise<AgentAccessBackendRow[]>;
+  getAgentAccessPolicy(agentId: string): Promise<AgentAccessPolicy>;
+  setAgentAccessPolicy(agentId: string, update: AgentAccessPolicyUpdate): Promise<AgentAccessPolicy>;
   listTeamMembersForAccess(teamId: string): Promise<TeamMemberOptionBackendRow[]>;
   /** Members and agents of the team, for the app access picker. */
   listTeamActorsForAppAccess(teamId: string): Promise<AppAccessCandidate[]>;
-  upsertAgentAccess(input: {
-    agentId: string;
-    memberId: string;
-    permissionLevel: "view" | "prompt" | "admin";
-    grantedByMemberId: string | null;
-  }): Promise<void>;
-  removeAgentAccess(accessId: string): Promise<void>;
   makeAgentPersonal(agentActorId: string): Promise<void>;
   /** Returns the calling member's default agent id for a team (null if unset). */
   getMemberDefaultAgent(teamId: string): Promise<string | null>;
@@ -1364,6 +1381,7 @@ export interface AppUndeployOperation {
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
 export interface AppRow {
+  multiEnvironmentEnabledAt?: string | null;
   copyDeploymentPending?: true;
   /** Direct target admins only, from the pinned snapshot while setup is pending. */
   copyPendingMigrationNames?: string[];
@@ -1516,6 +1534,17 @@ export interface AppMembership {
  * `admin`). They were `view` | `prompt` | `admin` before 2026-11-17.
  */
 export type AppPermissionLevel = "read" | "write" | "admin";
+
+export type EnvironmentPermissionLevel = AppPermissionLevel | "none" | "inherit";
+export interface AppEnvironmentPermission {
+  appEnvironmentId: string;
+  name: string;
+  memberId: string;
+  level: EnvironmentPermissionLevel;
+  effectiveRole: AppPermissionLevel | "none";
+  bindingRevision: string;
+  editable: boolean;
+}
 
 /** Row from `GET /v1/apps/:id/access` or `PUT …/access/:memberId`. */
 export interface AppMemberAccessRow {
@@ -1867,6 +1896,7 @@ export interface AppCopyJob {
 }
 
 export interface AppsBackend {
+  internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
   startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
   getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
@@ -1884,7 +1914,7 @@ export interface AppsBackend {
     /** Agents to grant `write` on the new app (they get nothing by default). */
     grantActorIds?: string[];
   }): Promise<AppRow>;
-  getApp(appId: string): Promise<AppRow | null>;
+  getApp(appId: string, options?: { includeOriginSecurity?: boolean }): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
   /** The app's main session, or null when it has none. */
   getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
@@ -1945,6 +1975,9 @@ export interface AppsBackend {
   getGitHead(appId: string, opts?: { compare?: boolean }): Promise<AppGitHead | null>;
   /** Whether the caller is a member of the app's team (platform-auth templates). */
   getAppMembership(appId: string): Promise<AppMembership | null>;
+  listAppEnvironmentPermissions(appId: string): Promise<AppEnvironmentPermission[]>;
+  setAppEnvironmentPermission(appId: string, appEnvironmentId: string, memberId: string,
+    level: EnvironmentPermissionLevel, expectedRevision: string): Promise<{ bindingRevision: string }>;
   /** List per-member grants (creator or app admin only). Null on 404. */
   listAppAccess(appId: string): Promise<AppMemberAccessRow[] | null>;
   /**
@@ -2236,9 +2269,11 @@ export interface TeamCluBackend {
   capabilityPacks: CapabilityPacksBackend;
   knowledgeAcl: KnowledgeAclBackend;
   documentLibraries: DocumentLibrariesBackend;
+  documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
+  approvals: ApprovalsBackend;
   /** Enterprise IM sign-in binding of the team's org (WeCom). */
   orgSso: OrgSsoBackend;
   /** Platform operators of this deployment — not a team role. */

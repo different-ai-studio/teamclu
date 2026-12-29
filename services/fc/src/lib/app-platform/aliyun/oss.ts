@@ -1,5 +1,5 @@
 import Credential, { OIDCRoleArnCredentialsProvider } from "@alicloud/credentials";
-import { S3Client } from "@aws-sdk/client-s3";
+import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import {
   ACCESS_KEY_ID,
   ACCESS_KEY_SECRET,
@@ -9,6 +9,22 @@ import {
   OSS_REGION,
 } from "../../oss.js";
 import { appsRegion } from "../region.js";
+
+/** OSS's server-calculated object CRC64 is outside the S3 output model. */
+export async function readOssArchiveChecksum(
+  client: S3Client, bucket: string, key: string, signal?: AbortSignal,
+): Promise<string | undefined> {
+  let checksum: string | undefined;
+  const command = new HeadObjectCommand({ Bucket: bucket, Key: key });
+  command.middlewareStack.add(next => async args => {
+    const result = await next(args);
+    const response = result.response as { headers?: Record<string, string> };
+    checksum = response.headers?.["x-oss-hash-crc64ecma"];
+    return result;
+  }, { step: "deserialize", priority: "high", name: "ossArchiveChecksum" });
+  await client.send(command, { abortSignal: signal });
+  return checksum;
+}
 
 /**
  * Where an app's built code artifact (`apps/<appId>/code.zip`) is staged, and

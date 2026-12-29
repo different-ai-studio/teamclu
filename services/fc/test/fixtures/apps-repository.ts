@@ -111,6 +111,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
     app_member_access: [...(seed.app_member_access ?? [])],
     app_env_vars: [...(seed.app_env_vars ?? [])],
     app_secrets: [...(seed.app_secrets ?? [])],
+    app_secret_mode: seed.app_secret_mode ?? [{ singleton: true, enabled: false }],
     app_cron_jobs: [...(seed.app_cron_jobs ?? [])],
     // resolveTeamOrgId reads this. It defaults to a team WITH an org because
     // createApp now refuses a team without one (409 team_has_no_org) — the
@@ -141,6 +142,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
         if (wanted && actorRow.actor_type && actorRow.actor_type !== wanted) return null;
         return actorRow;
       };
+      let initialCronScope: string | undefined;
       const matchRows = () => {
         let rows = PROJECTED_TABLES.has(table)
           ? [...(projectedTables(state, actorRow, "user-app-1") as any)[table]]
@@ -159,6 +161,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           if (col.startsWith("app_links.")) continue;
           rows = rows.filter((r) => r[col as string] === val);
         }
+        if (initialCronScope) rows = rows.filter(r => r.environment_id == null || r.environment_id === initialCronScope);
         for (const [col, val] of Object.entries(ctx.neqFilters)) rows = rows.filter(r => r[col] !== val);
         for (const [col, val] of Object.entries(ctx.isFilters)) {
           rows = rows.filter((r) => (val === null ? r[col as string] == null : r[col as string] === val));
@@ -195,6 +198,12 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           : Object.fromEntries(ctx.columns.split(",").map((column: string) => column.trim()).map((column: string) => [column, row[column]]));
       };
       const builder: any = {
+        or(filter: string) {
+          const match = /^environment_id[.]eq[.]([^,]+),environment_id[.]is[.]null$/.exec(filter);
+          if (!match) throw new Error("unsupported test filter");
+          initialCronScope = match[1];
+          return builder;
+        },
         not(col: string, operator: string, val: any) {
           if (operator !== "is") throw new Error("unsupported test filter");
           ctx.neqFilters[col] = val;
@@ -215,7 +224,8 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
             ...(table === "apps" ? appInsertDefaults : {}),
             ...row, id: row.id ?? (table === "apps" && appInsertId ? appInsertId : `${table}-id-1`),
           };
-          state[table] = [inserted];
+          if (table === "app_secrets") (state[table] ??= []).push(inserted);
+          else state[table] = [inserted];
           ctx.inserted = inserted;
           return builder;
         },
@@ -229,7 +239,31 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           ctx.op = "upsert";
           if (PROJECTED_TABLES.has(table)) ctx.projectedWrite = true;
           calls.push({ table, op: "upsert", row, options });
+          // Session creation seeds a batch. A subsequent inbox lookup must
+          // see individual seats, not one object with numeric property names.
+          if (table === "session_participants" && Array.isArray(row) && options?.ignoreDuplicates) {
+            for (const seat of row) {
+              if (!state.session_participants.some((existing: any) =>
+                existing.session_id === seat.session_id && existing.actor_id === seat.actor_id
+              )) state.session_participants.push({ ...seat });
+            }
+            return builder;
+          }
           const upserted = { ...row, id: row.id ?? `${table}-id-${(state[table]?.length ?? 0) + 1}` };
+          if (table === "app_secrets" && options?.onConflict === "app_id,kind") {
+            const previous = state.app_secrets?.find(r => r.app_id === row.app_id && r.kind === row.kind);
+            if (previous?.revoked_at || state.app_secret_mode?.[0]?.enabled) {
+              ctx.secretError = { code: "55000" };
+              return builder;
+            }
+            if (previous && options.ignoreDuplicates) return builder;
+            const initial = ["storage_token", "action_token", "cron_signing_key"].includes(row.kind)
+              ? state.app_environment_migrations?.find(r => r.app_id === row.app_id)?.initial_environment_id : null;
+            Object.assign(upserted, {
+              id: previous?.id ?? upserted.id, app_environment_id: previous?.app_environment_id ?? initial ?? null,
+              encryption_version: 1, credential_revision: 1, revoked_at: null,
+            });
+          }
           if (!upserted.created_at) upserted.created_at = new Date().toISOString();
           if (!upserted.updated_at) upserted.updated_at = new Date().toISOString();
           if (!state[table]) state[table] = [];
@@ -271,6 +305,7 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           calls.push({ table, op: `${ctx.op ?? "select"}.in`, column, values });
           return builder;
         },
+        abortSignal(signal: AbortSignal) { signal.throwIfAborted(); return builder; },
         order() { return builder; },
         // Chainable like supabase-js: limit() returns the (thenable) builder so
         // a trailing .maybeSingle()/.single() still works; awaiting it yields the
@@ -324,6 +359,12 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
           return Promise.resolve({ data: project(matchRows()[0] ?? null), error: null });
         },
         then(resolve: any, reject: any) {
+          if (ctx.secretError) return Promise.resolve({ data: null, error: ctx.secretError }).then(resolve, reject);
+          if (table === "apps" && ctx.columns?.includes("default_environment_id") && !state.app_environments) {
+            return Promise.resolve({ data: null, error: {
+              code: "42703", message: "column apps.default_environment_id does not exist",
+            } }).then(resolve, reject);
+          }
           if (ctx.projectedWrite || (PROJECTED_TABLES.has(table) && ctx.op === "update")) {
             return Promise.resolve({ data: [], error: null }).then(resolve, reject);
           }
@@ -349,6 +390,11 @@ export function appsSupabase({ seed = {}, actorRow = { id: "actor-app-1" }, call
       state.app_lifecycle_operations ??= [];
       const active=state.app_lifecycle_operations.find(r=>r.app_id===args.p_app_id && r.status!=='succeeded');
       if (name==='begin_app_lifecycle') {
+        if (active?.kind === "delete" && args.p_kind === "delete" && active.status === "failed" && !active.in_flight) {
+          active.status = "pending";
+          active.error = null;
+          return { data: active, error: null };
+        }
         if(active) return {data:null,error:{code:'55000'}};
         const op={id:'operation-'+(state.app_lifecycle_operations.length+1),app_id:args.p_app_id,kind:args.p_kind,token:args.p_token,status:'pending',in_flight:false,steps:{},snapshot:{}};
         state.app_lifecycle_operations.push(op);return {data:op,error:null};

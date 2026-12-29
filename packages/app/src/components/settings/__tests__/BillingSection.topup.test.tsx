@@ -101,4 +101,9 @@ describe('BillingSection top-up', () => {
     await screen.findByText(/Online top-up is not available/)
     expect(screen.getByText('Current balance')).toBeTruthy()
   })
+
+  it('warns a team admin when the wallet is below 1000 points', async () => {
+    render(<BillingSection />)
+    expect(await screen.findByTestId('billing-low-balance')).toBeTruthy()
+  })
 })

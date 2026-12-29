@@ -102,6 +102,39 @@ describe("session live subscriptions", () => {
     expect(isSessionLiveInterest("session-1")).toBe(false);
   });
 
+  it("releases a direct SUB still pending at sign-out", async () => {
+    let finish!: () => void;
+    subscribeMock.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const opening = ensureSessionLiveSubscribed("team-1", "session-1");
+    const closing = syncSessionLiveInterest(null, []);
+    await Promise.resolve();
+    finish();
+    await Promise.all([opening, closing]);
+    expect(unsubscribeMock).toHaveBeenCalledWith("amux/team-1/session/session-1/live");
+    expect(isSessionLiveInterest("session-1")).toBe(false);
+  });
+
+  it("does not resurrect a retired topic when a previous connection finishes SUB", async () => {
+    let finish!: () => void;
+    subscribeMock.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const opening = ensureSessionLiveSubscribed("team-1", "session-1");
+    resetSessionLiveSubscriptionStateForTests();
+    await syncSessionLiveInterest("team-2", ["session-2"]);
+    finish();
+    await opening;
+    expect(subscribeMock).toHaveBeenCalledTimes(2);
+    expect(isSessionLiveInterest("session-1")).toBe(false);
+    expect(isSessionLiveInterest("session-2")).toBe(true);
+  });
+
+  it("retries a failed unsubscribe even after interest is cleared", async () => {
+    await syncSessionLiveInterest("team-1", ["session-1"]);
+    unsubscribeMock.mockRejectedValueOnce(new Error("offline"));
+    await syncSessionLiveInterest(null, []);
+    await syncSessionLiveInterest(null, []);
+    expect(unsubscribeMock).toHaveBeenCalledTimes(2);
+  });
+
   it("resubscribes interest set after subscription state reset", async () => {
     await syncSessionLiveInterest("team-1", ["session-1"]);
     resetSessionLiveSubscriptionStateForTests();

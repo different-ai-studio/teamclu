@@ -1,3 +1,4 @@
+import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { AppWindow, Check, Download, Loader2, Plus, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -98,6 +99,7 @@ function AppRowBody({
  */
 export function AppLibraryView() {
   const { t } = useTranslation()
+  const [apiScope, setApiScope] = React.useState<{ teamId: string; appId?: string }>()
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? '')
   const items = useAppsStore((s) => s.items)
   const loading = useAppsStore((s) => s.loading)
@@ -172,7 +174,13 @@ export function AppLibraryView() {
           {t('apps.libraryTitle', '所有应用')}
           <span className="ml-1.5 font-mono text-[11px] font-normal tabular-nums text-faint">· {items.length}</span>
         </div>
-        <div className="relative w-40">
+        <Button size="sm" variant="outline" disabled={!teamId} onClick={() => setApiScope({ teamId })}>
+          {t('internalApi.title', '内部 API')}
+        </Button>
+        {apiScope && apiScope.teamId === teamId && (
+          <InternalApiDialog {...apiScope} close={() => setApiScope(undefined)} />
+        )}
+        <div className="relative min-w-0 w-40">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
           <Input
             value={query}
@@ -216,43 +224,47 @@ export function AppLibraryView() {
                   shared={isSharedByMe(app, myActorId)}
                 />
               )
-              // Unknown presence: no action, because both on offer (open it,
-              // fetch it) depend on the answer.
-              if (localSet === null) {
-                return (
-                  <li key={app.id} className={cn(ROW, 'hover:bg-transparent opacity-70')}>
-                    {body}
-                  </li>
-                )
-              }
-              if (localSet.has(app.id)) {
-                return (
-                  <li key={app.id}>
-                    <button type="button" onClick={() => open(app)} className={ROW}>
+              const local = localSet?.has(app.id)
+              const busy = downloading === app.id
+              return (
+                <li key={app.id} className={ROW}>
+                  {local ? (
+                    <button
+                      type="button"
+                      onClick={() => open(app)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
                       {body}
                       <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-muted-foreground">
                         <Check className="h-3.5 w-3.5" />
                         {t('apps.libraryHere', '已在本机')}
                       </span>
                     </button>
-                  </li>
-                )
-              }
-              const busy = downloading === app.id
-              return (
-                <li key={app.id} className={ROW}>
-                  {body}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => void handleDownload(app)}
-                    disabled={busy}
-                    className="h-7 shrink-0 gap-1.5 text-[12px]"
-                  >
-                    {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-                    {t('apps.libraryDownload', '下载')}
-                  </Button>
+                  ) : body}
+                  {app.teamId === teamId && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-7 shrink-0 text-[12px]"
+                      onClick={() => setApiScope({ teamId, appId: app.id })}
+                    >
+                      {t('internalApi.appApi')}
+                    </Button>
+                  )}
+                  {local === false && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleDownload(app)}
+                      disabled={busy}
+                      className="h-7 shrink-0 gap-1.5 text-[12px]"
+                    >
+                      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+                      {t('apps.libraryDownload', '下载')}
+                    </Button>
+                  )}
                 </li>
               )
             })}

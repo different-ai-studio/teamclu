@@ -73,10 +73,11 @@ export type SidebarFilter =
   | { kind: 'actor'; actorId: string; displayName: string; actorType: 'member' | 'agent' | 'external' }
   | { kind: 'idea'; ideaId: string; title: string }
   | { kind: 'teamShare'; section: TeamShareSection }
+  | { kind: 'approvals' }
 
 export type SettingsSection = 'llm' | 'general' | 'prompt' | 'channels' | 'automation' | 'daemonGeneral' | 'daemonWorkspaces' | 'daemonRuntimes' | 'envVars' | 'deps' | 'billing'
   | 'tokenUsage' | 'leaderboard' | 'shortcuts' | 'cache' | 'diagnostics'
-  | 'knowledgeAcl' | 'teamRoles' | 'providerKeys' | 'operatorOrgs' | 'operatorCredits'
+  | 'knowledgeAcl' | 'teamRoles' | 'approvalActions' | 'providerKeys' | 'operatorOrgs' | 'operatorCredits'
 
 /** Context passed when opening Agent settings from a blocked quick-new-chat action. */
 type DaemonGeneralPrompt = 'quick_chat'

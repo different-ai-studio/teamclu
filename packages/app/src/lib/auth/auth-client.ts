@@ -45,6 +45,8 @@ export type AuthClient = {
   oauthAuthorizeUrl(provider: string, redirect: string, codeChallenge: string): string;
   /** `provider` picks the endpoint: enterprise IM providers exchange through FC's own SSO flow. */
   exchangeOAuthCode(code: string, codeVerifier: string, provider?: string): Promise<Session>;
+  /** Redeem a one-time partner login handoff code (`POST /v1/auth/sso/handoff/redeem`). */
+  redeemLoginHandoff(code: string): Promise<Session>;
 };
 
 /**
@@ -321,6 +323,18 @@ export function createAuthClient(opts: AuthClientOptions): AuthClient {
     async exchangeOAuthCode(code, codeVerifier, provider): Promise<Session> {
       const path = isSsoProvider(provider) ? "/v1/auth/sso/exchange" : "/v1/auth/oauth/exchange";
       const data = (await post(path, { code, codeVerifier })) as Session;
+      setSession(data, "SIGNED_IN");
+      return data;
+    },
+    async redeemLoginHandoff(code): Promise<Session> {
+      const data = (await post("/v1/auth/sso/handoff/redeem", { code })) as Session;
+      if (
+        typeof data?.access_token !== "string" ||
+        !data.access_token ||
+        typeof data.user?.id !== "string"
+      ) {
+        throw new AuthError("Login link did not return a session.", 200, "no_session");
+      }
       setSession(data, "SIGNED_IN");
       return data;
     },

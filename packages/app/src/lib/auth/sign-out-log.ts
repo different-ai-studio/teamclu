@@ -21,6 +21,8 @@ export type SignOutReason =
   | "name_team_screen"
   /** "Sign out and use another account" on the post-sign-in org picker. */
   | "identity_picker"
+  /** Confirmed switching accounts through a partner login handoff link. */
+  | "handoff_switch"
   /** Settings → Diagnostics → sign in again. */
   | "diagnostics_relogin"
   /** Extension login or settings: the user pointed the side panel at another Cloud API. */

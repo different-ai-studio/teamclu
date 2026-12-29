@@ -101,3 +101,43 @@ describe("apps module · SQL workbench", () => {
     expect(get).toHaveBeenCalledWith("/v1/apps/app%201/data/tables/order%2Fitems/details");
   });
 });
+
+it("a1_entry keeps legacy list, detail and session requests app-scoped despite changed defaults", async () => {
+  const id = "51edce8f-2222-4333-8444-555555555555";
+  const row = { id, publicUrl: "https://report-51edce8f.apps.test", authMode: "none", authModePendingRedeploy: true,
+    defaultEnvironmentId: "00000000-0000-4000-8000-000000000002",
+    defaultWorkEnvironmentId: "00000000-0000-4000-8000-000000000003" };
+  const get = vi.fn().mockResolvedValueOnce({ items: [row] }).mockResolvedValueOnce(row)
+    .mockResolvedValueOnce({ items: [{ id: "session-1", appId: id }] });
+  const api = createAppsModule({ get } as unknown as CloudApiClient);
+  expect(await api.listApps("team")).toEqual([row]);
+  expect(await api.getApp(id)).toEqual(row);
+  expect(await api.listAppSessions(id)).toEqual([{ id: "session-1", appId: id }]);
+  expect(get.mock.calls).toEqual([["/v1/apps?teamId=team&limit=100"], [`/v1/apps/${id}`], [`/v1/apps/${id}/sessions`]]);
+});
+
+it("skips origin readback only for explicit lightweight detail reads", async () => {
+  const get = vi.fn();
+  const api = createAppsModule({ get } as unknown as CloudApiClient);
+  await api.getApp("a/b", { includeOriginSecurity: false });
+  await api.getApp("a/b");
+  expect(get.mock.calls).toEqual([
+    ["/v1/apps/a%2Fb?includeOriginSecurity=false"],
+    ["/v1/apps/a%2Fb"],
+  ]);
+});
+
+it("reads pilot overrides and sends only the selected level and exact revision to the targeted path", async () => {
+  const revision = "9007199254740993";
+  const get = vi.fn().mockResolvedValueOnce({ items: [{ bindingRevision: revision }] })
+    .mockRejectedValueOnce(new CloudApiError(404, "not_found", "not in pilot", null));
+  const put = vi.fn().mockRejectedValue(new CloudApiError(409, "app_environment_conflict", "stale", null));
+  const apps = createAppsModule({ get, put } as unknown as CloudApiClient);
+  const rows = await apps.listAppEnvironmentPermissions("app 1");
+  expect(get).toHaveBeenCalledWith("/v1/apps/app%201/environment-permissions");
+  await expect(apps.setAppEnvironmentPermission("app 1", "env/1", "member 1", "none", rows[0]!.bindingRevision))
+    .rejects.toMatchObject({ status: 409 });
+  expect(put).toHaveBeenCalledWith("/v1/apps/app%201/environments/env%2F1/permissions/member%201",
+    { level: "none", expectedRevision: revision });
+  await expect(apps.listAppEnvironmentPermissions("app 2")).rejects.toMatchObject({ status: 404 });
+});

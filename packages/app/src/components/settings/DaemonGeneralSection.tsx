@@ -1,9 +1,8 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertCircle, AlertTriangle, Bot, Copy, ExternalLink, Loader2, RefreshCw, RotateCcw, Save, Trash2, UserPlus, WifiOff } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Bot, Copy, ExternalLink, Loader2, RefreshCw, RotateCcw, Save, WifiOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DaemonOnboardingWizard } from '@/components/auth/DaemonOnboardingWizard'
 import { LocalAgentRequiredCard } from '@/components/daemon/LocalAgentRequiredCard'
 import { useLocalAgentSectionGate } from '@/hooks/use-local-agent-install'
@@ -12,16 +11,9 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import {
   getLocalDaemonAgent,
   getDaemonVersion,
-  listAgentAccess,
-  listTeamMembersForAccess,
-  removeAgentAccess,
   updateCurrentDaemonAgent,
-  upsertAgentAccess,
-  type AgentAccessRow,
-  type AgentPermissionLevel,
   type AgentVisibility,
   type CurrentDaemonAgent,
-  type TeamMemberOption,
 } from '@/lib/daemon/daemon-agent-admin'
 import {
   encodeWorkspaceId,
@@ -51,8 +43,7 @@ import { SectionHeader, SettingCard } from './shared'
 import { formatRelative } from './format-relative'
 import { DaemonManualResetCard } from './DaemonManualResetCard'
 import { TeamSecretEntry } from './team/TeamSecretEntry'
-
-const permissionLevels: AgentPermissionLevel[] = ['view', 'prompt', 'admin']
+import { AgentAccessPolicyPanel } from './AgentAccessPolicyPanel'
 
 export function DaemonGeneralSection() {
   const gate = useLocalAgentSectionGate()
@@ -64,14 +55,9 @@ export function DaemonGeneralSection() {
 function DaemonGeneralSectionBody() {
   const { t } = useTranslation()
   const team = useCurrentTeamStore((s) => s.team)
-  const currentMember = useCurrentTeamStore((s) => s.currentMember)
   const [agent, setAgent] = React.useState<CurrentDaemonAgent | null>(null)
-  const [accessRows, setAccessRows] = React.useState<AgentAccessRow[]>([])
-  const [members, setMembers] = React.useState<TeamMemberOption[]>([])
   const [displayName, setDisplayName] = React.useState('')
   const [visibility, setVisibility] = React.useState<AgentVisibility>('team')
-  const [memberId, setMemberId] = React.useState('')
-  const [permissionLevel, setPermissionLevel] = React.useState<AgentPermissionLevel>('prompt')
   const [loading, setLoading] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
@@ -155,13 +141,6 @@ function DaemonGeneralSectionBody() {
       if (nextAgent) clearDaemonGeneralPrompt()
       setDisplayName(nextAgent?.displayName ?? '')
       setVisibility(nextAgent?.visibility ?? 'team')
-      const [nextMembers, nextAccessRows] = await Promise.all([
-        listTeamMembersForAccess(team.id),
-        nextAgent ? listAgentAccess(nextAgent.id) : Promise.resolve([]),
-      ])
-      setMembers(nextMembers)
-      setAccessRows(nextAccessRows)
-      setMemberId((current) => nextMembers.some((member) => member.id === current) ? current : nextMembers[0]?.id ?? '')
     } catch (err) {
       reportError(err)
     } finally {
@@ -205,56 +184,6 @@ function DaemonGeneralSectionBody() {
         displayName: displayName.trim(),
         visibility,
       })
-      await load()
-    } catch (err) {
-      reportError(err)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleAddAccess = async () => {
-    if (!agent || !memberId) return
-    setSaving(true)
-    setError(null)
-    try {
-      await upsertAgentAccess({
-        agentId: agent.id,
-        memberId,
-        permissionLevel,
-        grantedByMemberId: currentMember?.id ?? null,
-      })
-      await load()
-    } catch (err) {
-      reportError(err)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleUpdateAccess = async (row: AgentAccessRow, nextLevel: AgentPermissionLevel) => {
-    setSaving(true)
-    setError(null)
-    try {
-      await upsertAgentAccess({
-        agentId: row.agentId,
-        memberId: row.memberId,
-        permissionLevel: nextLevel,
-        grantedByMemberId: currentMember?.id ?? row.grantedByMemberId,
-      })
-      await load()
-    } catch (err) {
-      reportError(err)
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const handleRemoveAccess = async (row: AgentAccessRow) => {
-    setSaving(true)
-    setError(null)
-    try {
-      await removeAgentAccess(row.id)
       await load()
     } catch (err) {
       reportError(err)
@@ -564,85 +493,8 @@ function DaemonGeneralSectionBody() {
           </SettingCard>
 
           <SettingCard>
-            <div className="space-y-5">
-              <div>
-                <p className="text-[13px] font-semibold">{t('settings.daemonGeneral.accessTitle', 'Member access')}</p>
-                <p className="mt-0.5 text-[12px] text-muted-foreground">{t('settings.daemonGeneral.accessDesc', 'Rows come from the access settings of this local agent.')}</p>
-              </div>
-
-              <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px_auto]">
-                <Select
-                  value={memberId || undefined}
-                  onValueChange={setMemberId}
-                  disabled={saving || !agent.isOwner || members.length === 0}
-                >
-                  <SelectTrigger className="h-11">
-                    <SelectValue placeholder={t('settings.daemonGeneral.selectMember', 'Select member')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {members.map((member) => (
-                      <SelectItem key={member.id} value={member.id}>
-                        {member.displayName}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Select
-                  value={permissionLevel}
-                  onValueChange={(value) => setPermissionLevel(value as AgentPermissionLevel)}
-                  disabled={saving || !agent.isOwner}
-                >
-                  <SelectTrigger className="h-11">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {permissionLevels.map((level) => (
-                      <SelectItem key={level} value={level}>
-                        {level}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <Button size="sm" className="h-11 gap-1.5" onClick={handleAddAccess} disabled={saving || !agent.isOwner || !memberId}>
-                  <UserPlus className="h-3.5 w-3.5" />
-                  {t('settings.daemonGeneral.addAccess', 'Add')}
-                </Button>
-              </div>
-
-              <div className="space-y-2">
-                {accessRows.length === 0 ? (
-                  <p className="text-[13px] text-muted-foreground">{t('settings.daemonGeneral.noAccess', 'No member access rows yet.')}</p>
-                ) : accessRows.map((row) => (
-                  <div key={row.id} className="flex items-center justify-between gap-3 rounded-[10px] border border-border-soft bg-background/40 px-3.5 py-2.5">
-                    <div className="min-w-0">
-                      <p className="text-[13px] text-foreground">{row.memberName}</p>
-                      <code className="block truncate font-mono text-[11px] text-faint">{row.memberId}</code>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <Select
-                        value={row.permissionLevel}
-                        onValueChange={(value) => handleUpdateAccess(row, value as AgentPermissionLevel)}
-                        disabled={saving || !agent.isOwner}
-                      >
-                        <SelectTrigger className="h-9 w-[120px]">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {permissionLevels.map((level) => (
-                            <SelectItem key={level} value={level}>
-                              {level}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <Button variant="ghost" size="sm" className="h-8 text-destructive hover:text-destructive" onClick={() => handleRemoveAccess(row)} disabled={saving || !agent.isOwner || row.memberId === agent.id}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            {/* Keyed by visibility: sharing with the team is what makes the policy editable. */}
+            <AgentAccessPolicyPanel key={`${agent.id}:${agent.visibility}`} agentId={agent.id} teamId={team.id} />
           </SettingCard>
         </>
       )}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { permanentSendRejection } from '@/lib/messages/send-rejection'
+import { describeSendRejection, permanentSendRejection } from '@/lib/messages/send-rejection'
 import { CloudApiError } from '@/lib/backend/cloud-api/http'
 
 describe('permanentSendRejection', () => {
@@ -27,6 +27,27 @@ describe('permanentSendRejection', () => {
     })
   })
 
+  it('names the agents the sender may not use, from the 403 details', () => {
+    const rejection = permanentSendRejection(
+      new CloudApiError(403, 'agent_not_permitted', "You don't have permission to use 销售助手", 'req-1', {
+        agentIds: ['agent-sales', 'agent-finance'],
+        agentNames: ['销售助手', '财务助手'],
+      }),
+    )
+    expect(rejection).toEqual({
+      key: 'chat.agentNotPermitted',
+      fallback: '你没有使用 {{agentNames}} 的权限',
+      agentNotPermitted: { agentIds: ['agent-sales', 'agent-finance'], agentNames: ['销售助手', '财务助手'] },
+    })
+  })
+
+  it('falls back to the agent ids when the 403 carries no names', () => {
+    const rejection = permanentSendRejection(
+      new CloudApiError(403, 'agent_not_permitted', 'denied', null, { agentIds: ['agent-x'] }),
+    )
+    expect(rejection?.agentNotPermitted).toEqual({ agentIds: ['agent-x'], agentNames: ['agent-x'] })
+  })
+
   it('stops retrying when the agent has no such folder', () => {
     // The daemon's refusal, not the server's: a directory that is not on that
     // machine does not appear because we asked twelve more times.
@@ -48,5 +69,28 @@ describe('permanentSendRejection', () => {
     expect(permanentSendRejection(new CloudApiError(401, 'missing_auth', 'expired', null))).toBeNull()
     expect(permanentSendRejection(new Error('network error'))).toBeNull()
     expect(permanentSendRejection(undefined)).toBeNull()
+  })
+})
+
+describe('describeSendRejection', () => {
+  // i18next with only defaults: what the call sites pass is what renders.
+  const t = (_key: string, options: { defaultValue: string; [value: string]: unknown }) =>
+    options.defaultValue.replace(/\{\{(\w+)\}\}/g, (_m, name: string) => String(options[name] ?? ''))
+
+  it('joins the refused agent names into the reason', () => {
+    const rejection = permanentSendRejection(
+      new CloudApiError(403, 'agent_not_permitted', 'denied', null, {
+        agentIds: ['a', 'b'],
+        agentNames: ['销售助手', '财务助手'],
+      }),
+    )
+    expect(rejection && describeSendRejection(rejection, t)).toBe('你没有使用 销售助手、财务助手 的权限')
+  })
+
+  it('leaves the other reasons as they were', () => {
+    const rejection = permanentSendRejection(new CloudApiError(403, 'forbidden', 'nope', null))
+    expect(rejection && describeSendRejection(rejection, t)).toBe(
+      '服务器拒绝了这条消息：你没有权限在这个会话里发言。',
+    )
   })
 })

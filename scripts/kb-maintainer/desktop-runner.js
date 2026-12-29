@@ -181,6 +181,88 @@ function reportableBlocks(plan) {
   ];
 }
 
+/** Lint warnings do not stop a publish; the maintainer still gets to read them. */
+function qualityWarnings(warnings) {
+  return (warnings || []).map((warning) => {
+    const text = String(warning);
+    const stale = /^pages\/(.+)\.md: stale page$/.exec(text);
+    if (stale) return { kind: "stale", detail: stale[1] };
+    if (text === "index exceeds maxIndexChars") return { kind: "index_too_large", detail: "" };
+    const repeated = /^(duplicate summary|shared heading) "([\s\S]*)": ([\s\S]*)$/.exec(text);
+    if (repeated) {
+      const kind = repeated[1] === "shared heading" ? "shared_heading" : "duplicate_summary";
+      const pages = repeated[3].replace(/pages\/([^,]+)\.md/g, "$1");
+      return { kind, detail: `${repeated[2]} — ${pages}` };
+    }
+    return { kind: "other", detail: text };
+  });
+}
+
+/** Failures that lie in the file or in the maintainer's choice: compiling it again changes nothing. */
+const SETTLED_FAILURE =
+  /^(?:large_skipped$|too_large|too_many_parts|size \d|extension |extraction |sensitive filename$|deny pattern\b|unknown class |unsupported )|pdf_encrypted|pdf_unreadable|doc_encrypted|doc_unreadable|doc_legacy|vision_/;
+
+/**
+ * Every source this run dealt with, with the hash it had. The app compares the
+ * library against it to say what changed since. Refused sources are in it too:
+ * the run already reported them, so they are not news. A source the compiler
+ * failed on is not, because the next run tries it again.
+ *
+ * `imported` is `state.sources`: a source compiled before and no longer on this
+ * machine is known by the hash it was compiled with.
+ */
+function reviewedSources({ plan, failures, imported }) {
+  const sources = {};
+  for (const queue of [plan.add, plan.update, plan.unchanged, plan.denied, plan.blocked]) {
+    for (const item of queue || []) sources[item.path] = item.sourceSha256 || null;
+  }
+  for (const item of plan.would_fetch || []) {
+    const prior = imported?.[item.path];
+    if (prior) sources[item.path] = prior.sourceSha256 || null;
+  }
+  const updates = new Map((plan.update || []).map((item) => [item.path, item]));
+  for (const failure of failures || []) {
+    if (failure.action !== "add" && failure.action !== "update") continue;
+    if (SETTLED_FAILURE.test(String(failure.error || ""))) continue;
+    const item = updates.get(failure.path);
+    if (item?.previousSha256 && item.previousSha256 !== item.sourceSha256) {
+      sources[failure.path] = item.previousSha256;
+    } else {
+      delete sources[failure.path];
+    }
+  }
+  return sources;
+}
+
+function reviewedPaths(workRoot) {
+  const directory = path.join(workRoot, "state");
+  return {
+    current: path.join(directory, "reviewed-sources.json"),
+    pending: path.join(directory, "reviewed-sources.pending.json"),
+  };
+}
+
+/** The record counts once the Wiki it describes is published. With no page to publish that is now. */
+function saveReviewedSources(workRoot, sources, summary) {
+  const { current, pending } = reviewedPaths(workRoot);
+  const toPublish = summary.added + summary.updated + summary.deleted > 0;
+  const record = toPublish
+    ? { schemaVersion: 1, targetCommit: summary.targetCommit, sources }
+    : { schemaVersion: 1, sources };
+  fs.writeFileSync(toPublish ? pending : current, `${JSON.stringify(record, null, 2)}\n`);
+  if (!toPublish) fs.rmSync(pending, { force: true });
+}
+
+function settleReviewedSources(workRoot, publishedCommit) {
+  const { current, pending } = reviewedPaths(workRoot);
+  if (!fs.existsSync(pending)) return;
+  const { targetCommit, sources } = JSON.parse(fs.readFileSync(pending, "utf8"));
+  // Left by another run, when this publish recovers one from a checkpoint.
+  if (publishedCommit && targetCommit !== publishedCommit) return;
+  fs.writeFileSync(current, `${JSON.stringify({ schemaVersion: 1, sources }, null, 2)}\n`);
+  fs.rmSync(pending, { force: true });
+}
+
 function summarizePreparedRun({
   runId,
   plan,
@@ -269,6 +351,7 @@ function summarizePreparedRun({
       failedRestricts.length === 0 &&
       added + updated + deleted > 0,
     blockers,
+    warnings: qualityWarnings(lint.warnings),
   };
 }
 
@@ -454,6 +537,11 @@ async function prepare(input, hooks = {}) {
     sourcePrefixes,
   });
   summary.nodeId = input.nodeId;
+  saveReviewedSources(
+    input.workRoot,
+    reviewedSources({ plan: dry.plan, failures: ingest.failures, imported: state.sources }),
+    summary,
+  );
   await checkpoint(summary, summary.canPublish);
   onProgress({ stage: "done" });
   return summary;
@@ -474,7 +562,7 @@ async function publish(input) {
   if (!lint.ok) {
     throw new Error(`quality check failed: ${lint.errors.join("; ")}`);
   }
-  return publishWiki({
+  const published = await publishWiki({
     wikiRoot,
     knowledgeRoot: input.knowledgeRoot,
     documentsRoot: input.documentsRoot,
@@ -486,6 +574,8 @@ async function publish(input) {
     expectedTargetTreeHash: input.expectedTargetTreeHash,
     expectedBaseTreeHash: input.expectedBaseTreeHash,
   });
+  settleReviewedSources(input.workRoot, input.expectedTargetCommit);
+  return published;
 }
 
 const { writeProgress } = require("./progress");
@@ -629,4 +719,5 @@ module.exports = {
   publishCheckpointAndWait,
   summarizePreparedRun,
   explainFailure,
+  reviewedSources,
 };

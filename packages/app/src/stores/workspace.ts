@@ -273,8 +273,8 @@ async function workspacePreviewAssetUrl(
 /** What the viewer for `path` is handed as `fileContent`. */
 async function loadPreviewContent(readRoot: string | null, path: string): Promise<string> {
   const read = previewReadFor(getPreviewKind(path));
-  // Nothing to read: the viewer works from the path (Quick Look, or the
-  // "open with default app" page).
+  // Nothing to read: the viewer works from the path (Quick Look / iWork, or
+  // the "open with default app" page).
   if (read === "none") return "";
   if (!readRoot) throw new Error("No workspace path set");
   switch (read) {

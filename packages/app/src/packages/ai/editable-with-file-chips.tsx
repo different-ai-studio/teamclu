@@ -290,6 +290,15 @@ export const EditableWithFileChips = React.forwardRef<HTMLDivElement, EditableWi
       if (result.endsWith("\n") && hasNativeTrailingLineBreakPlaceholder(element)) {
         result = result.slice(0, -1)
       }
+      // Chromium keeps a lone <br> in an empty contenteditable. That is not a
+      // user line break, and serializing it as "\n" makes later inserts wrap.
+      if (
+        result === "\n" &&
+        !(element.textContent ?? "").replace(/\n/g, "") &&
+        !element.querySelector(COMPOSER_CHIP_SELECTOR)
+      ) {
+        return ""
+      }
       return result
     }, [])
 

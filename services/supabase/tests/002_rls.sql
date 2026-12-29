@@ -128,11 +128,15 @@ values (
   'Workspace One'
 );
 
-insert into amux.agents (id, default_workspace_id, owner_member_id, visibility, status) values (
+-- Restricted, so the can_prompt_agent assertions below are about explicit
+-- grants. A team agent open to everyone is usable without one
+-- (team_agent_access_policy.test.sql).
+insert into amux.agents (id, default_workspace_id, owner_member_id, visibility, use_policy, status) values (
   '10000000-0000-0000-0000-0000000000a1',
   '30000000-0000-0000-0000-000000000001',
   '10000000-0000-0000-0000-000000000001',
   'team',
+  'restricted',
   'active'
 );
 

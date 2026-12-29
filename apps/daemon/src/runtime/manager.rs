@@ -205,6 +205,10 @@ pub struct RuntimeManager {
     send_failures: HashMap<String, String>,
     #[cfg(test)]
     permission_log: Vec<(String, bool)>,
+    /// Test-only: every policy applied to a live session, with how many
+    /// prompts it had been sent by then.
+    #[cfg(test)]
+    policy_log: Vec<(String, crate::runtime::PermissionPolicy, usize)>,
 }
 
 // Permission-response routing lives in `manager/permission.rs` as a child
@@ -293,6 +297,8 @@ impl RuntimeManager {
             send_failures: HashMap::new(),
             #[cfg(test)]
             permission_log: Vec::new(),
+            #[cfg(test)]
+            policy_log: Vec::new(),
         }
     }
 
@@ -1471,6 +1477,25 @@ impl RuntimeManager {
         self.agents.get(agent_id)
     }
 
+    /// Sessions whose current turn still has the triggering human message.
+    /// Deduplicated: two attachments of the same session count once.
+    pub fn active_approval_triggers(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for handle in self.agents.values() {
+            let Some(message_id) = handle.pending_reply_to_message_id.as_ref() else {
+                continue;
+            };
+            if handle.session_id.is_empty() || message_id.is_empty() {
+                continue;
+            }
+            let pair = (handle.session_id.clone(), message_id.clone());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+        }
+        out
+    }
+
     /// Whether this runtime is driving a turn right now.
     ///
     /// The unattended drive paths (cron's `drive_cron_turn`, the gateway's
@@ -2034,6 +2059,11 @@ impl RuntimeManager {
     pub fn fail_next_send_for(&mut self, runtime_id: &str, message: &str) {
         self.send_failures
             .insert(runtime_id.to_string(), message.to_string());
+    }
+
+    /// Policies applied to live sessions: `(session, policy, prompts sent before)`.
+    pub fn policy_log(&self) -> Vec<(String, crate::runtime::PermissionPolicy, usize)> {
+        self.policy_log.clone()
     }
 
     pub fn permission_log(&self) -> Vec<(String, bool)> {

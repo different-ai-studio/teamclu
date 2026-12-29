@@ -1278,11 +1278,13 @@ impl DaemonServer {
         super::command_executor::HandlerOutcome::Success
     }
 
-    /// Derive the caller's MemberRole via a cloud `agent_member_access`
-    /// lookup keyed on (our own agent actor id, envelope's sender_actor_id).
-    /// the cloud backend is the sole source of truth — on any failure (RPC error,
-    /// missing sender_actor_id) the caller is denied (`Member` is the safe
-    /// no-op level.
+    /// Derive the caller's MemberRole from the cloud's effective level on this
+    /// agent (`check_agent_permission`, keyed on our own agent actor id and the
+    /// envelope's sender_actor_id), which folds in member grants, org-role
+    /// grants and the use policy. Only `admin` controls the runtime; `prompt`
+    /// does not. The cloud backend is the sole source of truth — on any
+    /// failure (RPC error, missing sender_actor_id) the caller is denied
+    /// (`Member` is the safe no-op level).
     pub(crate) async fn resolve_role(
         &mut self,
         sender_actor_id: &str,
@@ -1303,7 +1305,7 @@ impl DaemonServer {
                 _ => amux::MemberRole::Member,
             },
             Ok(None) => {
-                warn!(actor_id = %sender_actor_id, "no agent_member_access grant");
+                warn!(actor_id = %sender_actor_id, "no permission on this agent");
                 amux::MemberRole::Member
             }
             Err(e) => {

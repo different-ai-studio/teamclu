@@ -22,6 +22,10 @@ import { stripComments } from "./strip-comments.js";
 
 const SRC = new URL("../../src/", import.meta.url).pathname;
 const PLATFORM = ["lib/app-platform/", "lib/provisioning/"];
+const PG_ROLE_CATALOG_USERS = new Set([
+  "lib/provisioning/app-database-retirement.ts",
+  "lib/provisioning/app-sql-reader-catalog.ts",
+]);
 
 const FORBIDDEN = new Set([
   "team", "teams", "actor", "actors", "member", "members", "membership",
@@ -71,7 +75,7 @@ function scan(): Map<string, string[]> {
       const tokens = offendingTokens(stripComments(readFileSync(path, "utf8")))
         // PostgreSQL's role catalog verifies the dedicated SQL login has no
         // database role grants. This is separate from TeamClu membership.
-        .filter(token => rel !== "lib/provisioning/app-sql-reader-catalog.ts"
+        .filter(token => !PG_ROLE_CATALOG_USERS.has(rel)
           || (token !== "pg_auth_members" && token !== "member"));
       if (tokens.length) found.set(rel, tokens);
     }

@@ -1,0 +1,75 @@
+import { ApiError } from "../http-utils.js";
+import type { EnvironmentManagementRepository } from "../repository-contract.js";
+import type { TeamCluForge } from "../teamclu-apps/forge.js";
+import { environmentPilotEnabled } from "./access.js";
+import { environmentUnavailable } from "./resolve.js";
+
+export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }: {
+  getCurrentUser: () => Promise<any>;
+  serviceRoleClient: (purpose: string) => Promise<any>;
+  forge: Pick<TeamCluForge, "environmentBranches">;
+}): EnvironmentManagementRepository {
+  return {
+    async manageAppEnvironment({ appId, operation, input }) {
+      const identity = await getCurrentUser();
+      const userId = identity?.data?.user?.id;
+      if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
+      if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
+      const service = await serviceRoleClient("manage app environments");
+      async function rpc(action: string, payload: object) {
+        const { data, error } = await service.rpc("manage_app_environment", {
+          p_caller_user_id: userId, p_app_id: appId, p_operation: action, p_input: payload,
+        });
+        if (error?.code === "PT400") throw new ApiError(400, "validation_failed", "Invalid environment request");
+        if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Direct application admin required");
+        if (error?.code === "PT404") throw new ApiError(404, "not_found", "App environment not found");
+        if (error?.code === "PT409" || error?.code === "55P03") {
+          throw new ApiError(409, "app_environment_conflict", "Conflicting environment operation");
+        }
+        if (error || !data) environmentUnavailable();
+        return data;
+      }
+      const registering = operation === "reserve";
+      if (!registering && !(operation === "patch" && input.branch)) return rpc(operation, input);
+      const work = await rpc(registering ? "reserve" : "inspect", input);
+      if (registering && work.lifecycle) return work;
+      const { branch, createFromSha } = input;
+      const ticket = { appEnvironmentId: work.appEnvironmentId, idempotencyKey: work.idempotencyKey };
+      let state = work.state;
+      let posting = false;
+      try {
+        if (!work.remote?.remoteUrl || !forge.environmentBranches) environmentUnavailable();
+        const git = await forge.environmentBranches({
+          id: appId, git_remote_url: work.remote.remoteUrl, git_auth_kind: work.remote.authKind,
+        });
+        const head = await git.head(branch);
+        if (!createFromSha) {
+          if (!head) throw new ApiError(409, "branch_missing", "Select an existing branch");
+        } else if (state === "sending") {
+          // A previous POST may have succeeded. Never reissue or overwrite it.
+          if (head !== createFromSha) environmentUnavailable();
+        } else {
+          if (head) throw new ApiError(409, "branch_exists", "Explicitly select the existing branch");
+          const claim = await rpc("claim", ticket);
+          if (!claim.claimed) environmentUnavailable();
+          state = "sending";
+          posting = true;
+          await git.create(branch, createFromSha);
+          posting = false;
+          if (await git.head(branch) !== createFromSha) environmentUnavailable();
+        }
+      } catch (error) {
+        // A failed read cannot have written Git. SQL compares both the
+        // reservation ID and state in case another worker has since claimed it.
+        // Only a definitive rejection of our own POST can release sending.
+        const rejected = error instanceof ApiError && error.statusCode < 500;
+        if (registering && (state === "pending" || (posting && rejected))) {
+          await rpc("cancel", { ...ticket, state, retryable: !rejected });
+        }
+        if (rejected) throw error;
+        environmentUnavailable();
+      }
+      return registering ? rpc("finish", ticket) : rpc("patch", { ...input, ...work });
+    },
+  };
+}

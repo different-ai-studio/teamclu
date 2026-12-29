@@ -15,6 +15,8 @@
 //! With neither `--id` nor `--app`, the app is the one whose checkout the
 //! current directory is in, which is what an agent editing an app wants.
 
+mod api;
+
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
@@ -55,6 +57,11 @@ pub struct AppTarget {
 
 #[derive(Subcommand, Debug)]
 pub enum AppAction {
+    /// Discover internal APIs, save drafts and suggest changes for human review.
+    Api {
+        #[command(subcommand)]
+        cmd: api::ApiCmd,
+    },
     /// Which account these commands act as, and in which team.
     ///
     /// Every command acts as this daemon's agent account; what it may do is
@@ -1393,6 +1400,7 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
         })
     };
     let mut body = match action {
+        AppAction::Api { cmd } => return cmd.body(cwd.as_deref()),
         AppAction::Whoami | AppAction::List => json!({}),
         AppAction::Checkout(_)
         | AppAction::Files(_)
@@ -1590,6 +1598,7 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
 
 fn action_name(action: &AppAction) -> &'static str {
     match action {
+        AppAction::Api { .. } => unreachable!("api chooses its own scope"),
         AppAction::Whoami => "whoami",
         AppAction::List => "list",
         AppAction::Status(_) => "status",
@@ -1662,7 +1671,11 @@ const RESTART_HINT: &str =
 /// with a 200, so a 404 means the running process has no `/v1/app-ops` at
 /// all: named by comparing its version with this binary's.
 async fn ask(daemon: &LocalDaemonClient, body: Value) -> Value {
+    let api_write = body["action"] == "api_write";
     let outcome = daemon.app_ops(body).await;
+    if api_write && matches!(&outcome, Err(_) | Ok(Err((500..=599, _)))) {
+        return error_envelope("api_outcome_unknown","Do not repeat the write. Check api status with the original team and key, or validate the current version for drafts.",None,8,false);
+    }
     if let Ok(Err((404, detail))) = &outcome {
         let running = daemon.running_version().await;
         return missing_route(detail, running.as_deref(), env!("CARGO_PKG_VERSION"));
@@ -2482,9 +2495,15 @@ async fn files_put(daemon: &LocalDaemonClient, body: Value, upload: Upload) -> V
 }
 
 pub fn run(args: AppArgs) -> anyhow::Result<i32> {
-    let cwd = std::env::current_dir()
-        .ok()
-        .map(|dir| dir.to_string_lossy().into_owned());
+    // Resolve API inputs from the process cwd, even if an ancestor was
+    // renamed after the CLI started. Never reopen a lossy absolute path.
+    let cwd = if matches!(&args.action, AppAction::Api { .. }) {
+        Some(".".to_owned())
+    } else {
+        std::env::current_dir()
+            .ok()
+            .map(|dir| dir.to_string_lossy().into_owned())
+    };
     let body = match request_body(&args.action, cwd) {
         Ok(body) => body,
         Err(u) => {
@@ -2642,6 +2661,62 @@ mod tests {
 
     fn refusal(argv: &[&str]) -> Usage {
         request_body(&parse(argv), Some("/work/site".into())).unwrap_err()
+    }
+
+    #[test]
+    fn app_ops_api_search_is_explicit_and_never_uses_cwd() {
+        let body = body_of(&["api", "search", "--team", "T", "--query", "same"]);
+        assert_eq!(
+            body,
+            json!({"action":"api_read","args":{"command":"search","teamId":"T","query":"same","cursor":null}})
+        );
+        assert!(Harness::try_parse_from(["app", "api", "invoke"]).is_err());
+        assert!(Harness::try_parse_from(["app", "api", "grant", "--app", "same"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_ops_api_rejects_root_and_link_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder/doc"), "document").unwrap();
+        std::os::unix::fs::symlink("folder", root.join("link")).unwrap();
+        std::os::unix::fs::symlink("folder/doc", root.join("alias")).unwrap();
+        let read = |cwd: &std::path::Path, file: &str| {
+            let cmd = parse(&[
+                "api", "validate", "--team", "T", "--id", "A", "--file", file,
+            ]);
+            request_body(&cmd, Some(cwd.display().to_string()))
+        };
+        assert_eq!(
+            read(root, "folder/doc").unwrap()["args"]["content"],
+            "document"
+        );
+        assert!(read(root, "link/doc").is_err());
+        assert!(read(root, "alias").is_err());
+        assert!(read(root, "folder/../folder/doc").is_err());
+        assert!(read(
+            std::path::Path::new("/"),
+            root.join("folder/doc")
+                .strip_prefix("/")
+                .unwrap()
+                .to_str()
+                .unwrap()
+        )
+        .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_ops_api_refuses_outside_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("doc")).unwrap();
+        let command = parse(&[
+            "api", "validate", "--team", "T", "--id", "A", "--file", "doc",
+        ]);
+        assert!(request_body(&command, Some(dir.path().display().to_string())).is_err());
     }
 
     #[test]

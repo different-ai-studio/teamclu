@@ -41,9 +41,18 @@ pub fn resolve_sock_path(configured: &str) -> PathBuf {
 
 #[cfg(unix)]
 fn roundtrip(sock_path: &Path, line: &str) -> std::io::Result<String> {
+    roundtrip_with_timeout(sock_path, line, READ_TIMEOUT)
+}
+
+#[cfg(unix)]
+fn roundtrip_with_timeout(
+    sock_path: &Path,
+    line: &str,
+    read_timeout: Duration,
+) -> std::io::Result<String> {
     use std::os::unix::net::UnixStream;
     let mut stream = UnixStream::connect(sock_path)?;
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
     write_line_read_line(&mut stream, line)
 }
@@ -53,6 +62,15 @@ fn roundtrip(sock_path: &Path, line: &str) -> std::io::Result<String> {
 /// briefly, the way WaitNamedPipe would.
 #[cfg(windows)]
 fn roundtrip(sock_path: &Path, line: &str) -> std::io::Result<String> {
+    roundtrip_with_timeout(sock_path, line, READ_TIMEOUT)
+}
+
+#[cfg(windows)]
+fn roundtrip_with_timeout(
+    sock_path: &Path,
+    line: &str,
+    _read_timeout: Duration,
+) -> std::io::Result<String> {
     const ERROR_PIPE_BUSY: i32 = 231;
     for _ in 0..50 {
         match std::fs::OpenOptions::new()
@@ -153,15 +171,32 @@ pub async fn send_via_daemon(
 
 /// Forward a knowledge vault search/read to amuxd (`cmd: "knowledge"`).
 pub async fn knowledge_via_daemon(sock: PathBuf, payload: Value) -> Result<Value, String> {
+    sock_json(sock, payload, "knowledge", READ_TIMEOUT).await
+}
+
+/// Forward a documents-library search/read to amuxd (`cmd: "documents"`).
+/// The timeout is longer than knowledge because a search may download
+/// cloud-only files before it answers.
+pub async fn documents_via_daemon(sock: PathBuf, payload: Value) -> Result<Value, String> {
+    sock_json(sock, payload, "documents", Duration::from_secs(45)).await
+}
+
+async fn sock_json(
+    sock: PathBuf,
+    payload: Value,
+    default_cmd: &str,
+    read_timeout: Duration,
+) -> Result<Value, String> {
     let mut body = payload;
     if body.get("cmd").is_none() {
-        body["cmd"] = json!("knowledge");
+        body["cmd"] = json!(default_cmd);
     }
     let line = body.to_string();
-    let raw = tokio::task::spawn_blocking(move || roundtrip(&sock, &line))
-        .await
-        .map_err(|e| format!("knowledge task failed: {e}"))?
-        .map_err(|e| format!("amuxd.sock roundtrip failed: {e} — is the daemon running?"))?;
+    let raw =
+        tokio::task::spawn_blocking(move || roundtrip_with_timeout(&sock, &line, read_timeout))
+            .await
+            .map_err(|e| format!("{default_cmd} task failed: {e}"))?
+            .map_err(|e| format!("amuxd.sock roundtrip failed: {e} — is the daemon running?"))?;
 
     serde_json::from_str(&raw).map_err(|e| format!("amuxd returned a non-JSON reply ({e}): {raw}"))
 }

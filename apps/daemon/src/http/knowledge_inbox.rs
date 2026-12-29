@@ -2,8 +2,8 @@
 //!
 //! Same handlers as the control-socket `cmd: knowledge` actions (`propose`,
 //! `inbox_*`, `publish`). The review tab talks HTTP; the session agent, once
-//! wired, still uses the socket / MCP tool. Neither path writes the vault
-//! until `publish`.
+//! wired, still uses the socket / MCP tool. Neither path writes the vault or
+//! the documents library until `publish`.
 
 use axum::{extract::Path, Json};
 use serde::Deserialize;
@@ -34,9 +34,9 @@ fn vault_root(team_id: &str) -> std::path::PathBuf {
 fn map_inbox_error(code: &str, message: &str) -> HttpError {
     match code {
         "not_found" => HttpError::not_found(message.to_string()),
-        "already_exists" => HttpError::new(ErrorCode::Conflict, message.to_string()),
+        "already_exists" | "not_downloaded" => HttpError::new(ErrorCode::Conflict, message.to_string()),
         "no_team" | "not_pending" | "invalid_id" | "invalid_path" | "invalid_content"
-        | "corrupt" => HttpError::validation(message.to_string()),
+        | "corrupt" | "wiki_read_only" => HttpError::validation(message.to_string()),
         _ => HttpError::internal(message.to_string()),
     }
 }
@@ -55,6 +55,18 @@ fn inbox_reply(raw: String) -> Result<Json<Value>, HttpError> {
         .and_then(Value::as_str)
         .unwrap_or("knowledge inbox failed");
     Err(map_inbox_error(code, message))
+}
+
+/// `GET /v1/knowledge/health` — page counts and the pages past their freshness
+/// window.
+pub async fn vault_health(principal: Principal) -> Result<Json<Value>, HttpError> {
+    require_scope(&principal, "workspace:read")?;
+    let team_id = active_team_id()?;
+    // Reads every page, so not on the async executor.
+    let raw = tokio::task::spawn_blocking(move || crate::knowledge::vault_health(&team_id))
+        .await
+        .map_err(|e| HttpError::internal(e.to_string()))?;
+    inbox_reply(raw)
 }
 
 /// `GET /v1/knowledge/inbox`
@@ -177,6 +189,7 @@ pub async fn publish_inbox(
         inbox::publish(
             &inbox::inbox_dir(&team_id),
             &vault_root(&team_id),
+            &inbox::Library::for_team(&team_id),
             &Value::Object(payload),
             &blocked,
         ),
@@ -193,11 +206,35 @@ mod tests {
     fn already_exists_is_a_conflict_not_a_validation_miss() {
         let err = map_inbox_error("already_exists", "exists");
         assert_eq!(err.code, ErrorCode::Conflict);
+        let err = map_inbox_error("not_downloaded", "cloud only");
+        assert_eq!(err.code, ErrorCode::Conflict);
     }
 
     #[test]
     fn missing_candidate_is_not_found() {
         let err = map_inbox_error("not_found", "gone");
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn bad_inbox_input_is_validation_not_internal() {
+        for code in [
+            "no_team",
+            "not_pending",
+            "invalid_id",
+            "invalid_path",
+            "invalid_content",
+            "corrupt",
+            "wiki_read_only",
+        ] {
+            let err = map_inbox_error(code, "nope");
+            assert_eq!(err.code, ErrorCode::ValidationFailed, "{code}");
+        }
+    }
+
+    #[test]
+    fn unknown_inbox_errors_stay_internal() {
+        let err = map_inbox_error("disk_failed", "io");
+        assert_eq!(err.code, ErrorCode::Internal);
     }
 }

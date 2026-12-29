@@ -95,7 +95,7 @@ describe('proposeSessionToKnowledge', () => {
         title: '对账口径',
         sessionId: 'sess-1',
         source: 'session-header',
-        suggestedPath: '对账口径.md',
+        suggestedPath: 'documents/会话结论/对账口径.md',
       }),
     )
     expect(openKnowledgeReview).toHaveBeenCalledWith('cand-9', '对账口径')
@@ -116,6 +116,7 @@ describe('proposeSessionToKnowledge', () => {
         title: 'LLM 标题',
         content: '## 结论\n\n- 模型提炼的结论',
         summary: '模型提炼的结论',
+        suggestedPath: 'documents/会话结论/llm.md',
       }),
     )
   })

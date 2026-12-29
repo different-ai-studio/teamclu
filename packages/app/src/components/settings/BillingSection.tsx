@@ -6,7 +6,7 @@ import { getBackend } from '@/lib/backend'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { cn, openExternalUrl } from '@/lib/utils'
-import { formatPoints } from '@/lib/ui/credit-points'
+import { formatPoints, isLowBalance, DEFAULT_LOW_BALANCE_CREDITS } from '@/lib/ui/credit-points'
 import type {
   CreditLedgerEntry,
   CreditPackage,
@@ -46,7 +46,7 @@ function fmtTokens(n: number): string {
 export function BillingSection() {
   const { t } = useTranslation()
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
-  const { isOwner } = useTeamPermissions()
+  const { isOwner, canManageTeam } = useTeamPermissions()
 
   const [credits, setCredits] = useState<TeamCredits | null>(null)
   const [usage, setUsage] = useState<CreditUsageReport | null>(null)
@@ -141,6 +141,10 @@ export function BillingSection() {
   }, [credits, usage])
 
   const isEmpty = credits !== null && credits.balanceCredits <= 0
+  const thresholdCredits = credits?.lowBalanceThresholdCredits ?? DEFAULT_LOW_BALANCE_CREDITS
+  const isLow = credits !== null && !isEmpty && (
+    credits.lowBalance === true || isLowBalance(credits.balanceCredits, thresholdCredits)
+  )
 
   return (
     <div className="space-y-6">
@@ -207,6 +211,22 @@ export function BillingSection() {
                 />
               )}
             </div>
+
+            {isLow && canManageTeam && (
+              <div className="mt-4 flex items-start gap-3 rounded-lg border border-amber-300/40 bg-amber-50 px-4 py-3 dark:bg-amber-950/30" data-testid="billing-low-balance">
+                <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-amber-600" />
+                <div className="text-amber-700 dark:text-amber-500">
+                  <p className="text-[12.5px] font-semibold">
+                    {t('settings.billing.lowBalanceTitle', 'Team credits are below {{threshold}} points', {
+                      threshold: formatPoints(thresholdCredits),
+                    })}
+                  </p>
+                  <p className="mt-0.5 text-[12px] opacity-90">
+                    {t('settings.billing.lowBalanceBody', 'Add credits soon so members are not interrupted when the wallet runs out.')}
+                  </p>
+                </div>
+              </div>
+            )}
 
             {isEmpty && (
               <div className="mt-4 flex items-start gap-3 rounded-lg border border-amber-300/40 bg-amber-50 px-4 py-3 dark:bg-amber-950/30">

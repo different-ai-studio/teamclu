@@ -1,3 +1,4 @@
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { ListObjectsV2Command, type S3Client } from "@aws-sdk/client-s3";
 
 // ---------------------------------------------------------------------------
@@ -82,6 +83,7 @@ export interface AppFileEntry {
 }
 
 export interface AppStorageOps {
+  verifyBucket?(resources: ResourceTarget, purpose: "storage" | "artifact"): Promise<void>;
   readonly roleArn: string;
   readonly defaultQuotaBytes: number | null;
   /** The apps profile's region and endpoint, so callers need not re-resolve them. */
@@ -108,5 +110,5 @@ export interface AppStorageOps {
   remove(bucket: string, key: string): Promise<void>;
   removePrefix(bucket: string, prefix: string): Promise<number>;
   measure(bucket: string, prefix: string): Promise<PrefixUsage>;
-  assume(app: { id: string; oss_bucket?: string | null }, durationSeconds?: number): Promise<AppStorageCredentials>;
+  assume(app: { id: string; oss_bucket?: string | null }, durationSeconds?: number, resources?: ResourceTarget): Promise<AppStorageCredentials>;
 }

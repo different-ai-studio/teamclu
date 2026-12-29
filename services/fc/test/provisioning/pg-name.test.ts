@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appSchemaName, appRoleName, orgDatabaseName } from "../../src/lib/provisioning/pg-name.js";
+import { pgEndpoints, appSchemaName, appRoleName, orgDatabaseName } from "../../src/lib/provisioning/pg-name.js";
 
 test("appSchemaName includes a sanitized slug and the full appId hex suffix", () => {
   const appId = "3f1c9a2e-0000-4000-8000-000000000abc";
@@ -38,4 +38,9 @@ test("orgDatabaseName is tc_org_ + org id hex", () => {
 
 test("orgDatabaseName rejects an empty id", () => {
   assert.throws(() => orgDatabaseName("---"), /hex/);
+});
+
+test("pgEndpoints accepts commas in credentials only", () => {
+  assert.equal(pgEndpoints("postgres://user:pass,word@db:5432/name"), "db:5432/db:5432");
+  assert.throws(() => pgEndpoints("postgres://user:pass@db,other:5432/name"), /unverified/);
 });

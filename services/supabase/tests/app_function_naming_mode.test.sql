@@ -27,6 +27,10 @@ where team_id = '00000000-0000-0000-0045-000000000001';
 
 -- Recreate the historical shape inside this isolated transaction, snapshot it,
 -- then replay the real migration rather than duplicating its implementation.
+-- The later A1 creation gate depends on the column in its AFTER trigger's
+-- WHEN clause. Restore the pre-A1 writer before replaying the old expansion.
+drop trigger if exists bind_initial_environment on amux.apps;
+drop trigger if exists choose_initial_environment_mode on amux.apps;
 drop trigger apps_function_naming_mode_immutable on amux.apps;
 alter table amux.apps drop column function_naming_mode;
 create temporary table historical_apps as

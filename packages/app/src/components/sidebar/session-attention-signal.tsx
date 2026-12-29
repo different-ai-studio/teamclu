@@ -25,6 +25,27 @@ export function MentionSignal({
   )
 }
 
+/** Number of things waiting for this person, on the unread badge background. */
+export function CountSignal({
+  count,
+  'aria-label': ariaLabel,
+  'data-testid': testId,
+}: {
+  count: number
+  'aria-label'?: string
+  'data-testid'?: string
+}) {
+  return (
+    <span
+      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-coral px-1 font-mono text-[10px] font-semibold leading-none text-coral-foreground"
+      aria-label={ariaLabel}
+      data-testid={testId}
+    >
+      {count > 99 ? '99+' : count}
+    </span>
+  )
+}
+
 /** F: hollow coral ring — unread without a filled dot. */
 export function UnreadSignal({
   className,

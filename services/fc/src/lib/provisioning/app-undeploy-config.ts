@@ -1,3 +1,5 @@
+import { infraEnv } from "../app-platform/infra.js";
+import { suspendEnvironmentRoles } from "./app-database-retirement.js";
 import { makeTeardownAppDeps } from './app-delete.js';
 import { makeGotrueOAuthClient, readGotrueOAuthConfig } from './gotrue-oauth.js';
 import { resolveAppPlatform } from '../app-platform/index.js';
@@ -18,5 +20,10 @@ export function makeAppUndeployDeps(profile?: InfraProfile): AppUndeployDeps {
     const teardown = makeTeardownAppDeps({ bucket: platform.bucket, s3: platform.objectStore.client, fcOps });
     const oauth = readGotrueOAuthConfig();
     const gotrue = oauth.error ? undefined : makeGotrueOAuthClient(oauth.config);
-    return { deleteHttpTrigger: teardown.fcOps?.deleteHttpTrigger, deleteFunction: teardown.fcOps?.deleteFunction, deleteCustomDomain: teardown.fcOps?.deleteCustomDomain, deleteArtifact: teardown.deleteOssObject, disableOAuthClient: gotrue?.disableOAuthClient };
+    return {
+        suspendDatabase: (resources, slug, operation) => suspendEnvironmentRoles({
+            appId: resources.appId, orgId: resources.orgId, resources, slug,
+        }, infraEnv(profile), operation),
+        deleteChildren: platform.compute.deleteChildren,
+        verifyRemoval: platform.compute.verifyRemoval, deleteHttpTrigger: teardown.fcOps?.deleteHttpTrigger, deleteFunction: teardown.fcOps?.deleteFunction, deleteCustomDomain: teardown.fcOps?.deleteCustomDomain, deleteArtifact: teardown.deleteOssObject, disableOAuthClient: gotrue?.disableOAuthClient };
 }

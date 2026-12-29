@@ -5,6 +5,7 @@ import {
   compactTranscriptForDistill,
   distillFromSession,
   parseDistillPayload,
+  sessionConclusionPath,
   slugifyDraftTitle,
 } from '@/lib/knowledge/session-knowledge-draft'
 
@@ -80,6 +81,21 @@ describe('distillFromSession', () => {
     })
     expect(draft.body).not.toContain('bash(')
     expect(draft.body).toContain('以渠道单号为准')
+  })
+})
+
+describe('sessionConclusionPath', () => {
+  it('moves a vault path into the session conclusions folder', () => {
+    for (const path of ['对账口径.md', '20-domains/payments/对账口径.md', './对账口径.md', 'documents/对账口径.md']) {
+      expect(sessionConclusionPath(path, 'x')).toBe('documents/会话结论/对账口径.md')
+    }
+    expect(sessionConclusionPath('', '对账口径')).toBe('documents/会话结论/对账口径.md')
+  })
+
+  it('keeps a library folder that was already chosen', () => {
+    expect(sessionConclusionPath('documents/财务/口径/对账.md', 'x')).toBe(
+      'documents/财务/口径/对账.md',
+    )
   })
 })
 

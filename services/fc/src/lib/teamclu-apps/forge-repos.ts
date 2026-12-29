@@ -56,3 +56,24 @@ export async function setForgeRepoAuthKind(admin: any, appId: string, authKind: 
     .eq("app_id", appId);
   if (error) throw error;
 }
+
+/** The remote is the authenticated management RPC snapshot, never a request field. */
+export interface EnvironmentBranches {
+  head(branch: string): Promise<string | null>;
+  create(branch: string, sha: string): Promise<void>;
+}
+
+/** Only a whole-app purge may reach the forge adapter. Imported remotes
+ * belong to their owners and are detached by the database transaction. */
+export type PurgeRepository = (appId: string, orgId: string, remote: string, signal: AbortSignal,
+  env?: NodeJS.ProcessEnv, request?: typeof fetch, verifyOnly?: boolean, frozen?: {provider:string;id:string}) => Promise<void>;
+export async function retireRepository(remove: PurgeRepository | undefined,
+  job: { appId: string; environmentId: string | null; repository: { remote: string; hosted: boolean; provider?:string; id?:string } | null },
+  orgId: string, signal: AbortSignal, verifyOnly: boolean) {
+  if (!job.repository) return;
+  if (job.environmentId !== null || !job.repository.remote || typeof job.repository.hosted !== "boolean")
+    throw Error("repository_scope_mismatch");
+  if (!job.repository.hosted) return;
+  if (!remove || !job.repository.provider || !job.repository.id) throw Error("repository_cleanup_unavailable");
+  await remove(job.appId, orgId, job.repository.remote, signal, undefined, undefined, verifyOnly, {provider:job.repository.provider,id:job.repository.id});
+}

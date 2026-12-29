@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import { NavRail } from '../NavRail'
 import { useUIStore } from '@/stores/ui'
 import { useSessionStore } from '@/stores/session-store'
 import { useSessionListStore } from '@/stores/session-list-store'
 import { useCronStore } from '@/stores/cron'
+import { usePendingApprovalsStore } from '@/stores/pending-approvals-store'
 import { NavRailModeContext } from '@/components/sidebar/nav-rail-mode'
 
 const mkListRow = (id: string, title: string) => ({
@@ -90,6 +91,16 @@ describe('NavRail', () => {
     const sessions = screen.getByRole('button', { name: /会话|Sessions/ })
     expect(sessions).toBeInTheDocument()
     expect(sessions.textContent).not.toMatch(/\d/)
+  })
+
+  it('counts the approvals waiting for me, and shows nothing at zero', () => {
+    usePendingApprovalsStore.setState({ items: [] })
+    render(<NavRail />)
+    expect(screen.queryByTestId('nav-approvals-count')).not.toBeInTheDocument()
+    act(() => usePendingApprovalsStore.setState({ items: [{ id: 'r1' }, { id: 'r2' }] as never }))
+    expect(screen.getByTestId('nav-approvals-count')).toHaveTextContent('2')
+    act(() => usePendingApprovalsStore.getState().reset())
+    expect(screen.queryByTestId('nav-approvals-count')).not.toBeInTheDocument()
   })
 
   it('shows Sessions, Contacts, Skills, Capability packs and Apps by default', () => {

@@ -4,7 +4,7 @@ import { readFunctionNamingMode, type AppFunctionTarget } from "../apps-function
 import WebSocket from "ws";
 
 import { ApiError } from "../http-utils.js";
-import { appPublicUrl, normalizeAppCode } from "../apps-public-host.js";
+import { appCurrentPublicUrl, appPublicUrl, normalizeAppCode } from "../apps-public-host.js";
 import { typeChangeNeedsRedeploy } from "../validation/app-type.js";
 import { NO_FORGE_FIELDS } from "../app-platform/hooks.js";
 
@@ -143,6 +143,10 @@ export function mapSetTeamMemberRoleError(error: any) {
 export const APP_COLUMNS =
   "id, org_id, name, slug, app_code, function_naming_mode, uses_app_code_domain, type, deployed_revision, runtime, start_spec, artifact_verification, auth_mode, auth_audience, auth_scope, auth_rules, deployed_auth_mode, deployed_type, env_updated_at, env_deployed_at, oauth_client_id, undeploy_operation, provision_status, fc_status, fc_endpoint, fc_function_name, fc_region, deploy_token, deploy_attempt_id, deploy_started_at, custom_domain, custom_domain_verified_at, infra_profile, copy_deployment_pending, created_at, updated_at";
 
+// Separate from APP_COLUMNS so an unexpanded database still serves old callers.
+export const APP_ENVIRONMENT_COLUMNS =
+  "id, default_environment_id, default_work_environment_id, multi_environment_enabled_at";
+
 export function slugify(name: string): string {
   return (
     String(name)
@@ -169,8 +173,8 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
     name: r.name,
     slug: r.slug,
     appCode,
-    usesAppCodeDomain: r.uses_app_code_domain === true,
-    appCodeUrl: appPublicUrl(r.slug, r.id, process.env, appCode),
+    usesAppCodeDomain: r.function_naming_mode !== "environment_code" && r.uses_app_code_domain === true,
+    appCodeUrl: r.function_naming_mode === "environment_code" ? null : appPublicUrl(r.slug, r.id, process.env, appCode),
     type: r.type,
     // Where the code lives is the forge's record (P3.3), attached to the row
     // by the platform before it gets here (`AppRepoRow`).
@@ -184,7 +188,7 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
     // (forge/index.ts giteaAccountFields).
     ...forgeFields,
     // The revision of the last deploy, named for what it is to a git client.
-    gitCommitSha: r.deployed_revision ?? null,
+    gitCommitSha: r.deployed_revision?.startsWith("sha256:") ? null : r.deployed_revision ?? null,
     runtime: r.runtime ?? "node",
     startSpec: r.start_spec ?? null,
     artifactVerification: r.artifact_verification ?? null,
@@ -251,7 +255,9 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
     },
     fcEndpoint: r.fc_endpoint ?? null,
     // Only an active code domain is canonical; the candidate alone changes no URL.
-    publicUrl: appPublicUrl(r.slug, r.id, process.env, r.uses_app_code_domain === true ? appCode : null),
+    publicUrl: r.function_naming_mode === "environment_code" && !r.environment_code ? null
+      : appCurrentPublicUrl({ id: r.id, slug: r.slug, appCode, usesAppCodeDomain: r.uses_app_code_domain,
+        functionNamingMode: r.function_naming_mode, environmentCode: r.environment_code }),
     fcFunctionName: r.fc_function_name ?? null,
     fcRegion: r.fc_region ?? null,
     // Only when the row was read with the columns. A query that selected a
@@ -271,7 +277,7 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
 }
 
 export const SESSION_FULL_COLUMNS =
-  "id, team_id, title, mode, idea_id, primary_agent_id, created_by_actor_id, summary, last_message_preview, last_message_at, acp_session_id, binding, gateway_key, source, cron_job_id, parent_session_id, thread_root_message_id, archived_at, created_at, updated_at";
+  "id, team_id, title, mode, idea_id, primary_agent_id, created_by_actor_id, summary, last_message_preview, last_message_at, acp_session_id, binding, gateway_key, source, cron_job_id, parent_session_id, thread_root_message_id, archived_at, knowledge_mode, created_at, updated_at";
 
 // `source` / `source_id` identify the gateway an EXTERNAL actor came in through
 // (wecom / wechat / feishu / discord / kook / seatalk / email + the id in that
@@ -308,6 +314,7 @@ export function mapSessionFull(row) {
     parentSessionId: row?.parent_session_id ?? null,
     threadRootMessageId: row?.thread_root_message_id ?? null,
     archivedAt: appIso(row?.archived_at),
+    knowledgeMode: row?.knowledge_mode ?? "auto",
     createdAt: row?.created_at ?? null,
     updatedAt: row?.updated_at ?? null,
   };
@@ -576,6 +583,10 @@ export function mapLeaderboardRow(row, contribution = null) {
 }
 
 /** Internal identity only; never added to the public App DTO. */
-export function appFunctionTargetFromRow(row: { id: string; slug: string | null; app_code?: string | null; function_naming_mode?: unknown }): AppFunctionTarget {
-  return { appId: row.id, slug: row.slug, appCode: row.app_code, functionNamingMode: readFunctionNamingMode(row.function_naming_mode) };
+export function appFunctionTargetFromRow(row: { id: string; slug: string | null; app_code?: string | null; function_naming_mode?: unknown; environment_code?: string | null }): AppFunctionTarget {
+  return {
+    appId: row.id, slug: row.slug, appCode: row.app_code,
+    ...(row.environment_code != null ? { environmentCode: row.environment_code } : {}),
+    functionNamingMode: readFunctionNamingMode(row.function_naming_mode),
+  };
 }

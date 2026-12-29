@@ -17,6 +17,12 @@ import { connectToStudio, studioFailureAudit } from './studio.js';
 
 const prodMcpResource = 'https://ops-mcp.teamclu.cn/mcp';
 const devMcpResource = 'https://ops-mcp.dev.teamclu.cn/mcp';
+const devPlatformHost = 'pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com';
+
+function isDevPlatformUrl(db: URL) {
+  return db.hostname === devPlatformHost && (!db.port || db.port === '5432') &&
+    db.pathname === '/teamclu_platform' && (!db.search || db.search === '?sslmode=disable');
+}
 const prodSlsProject = 'teamclu-prod-logs-1664167993086068';
 const studioServiceHostname = /^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/;
 
@@ -70,15 +76,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   if (oauthDatabaseUrl !== undefined) {
     const db = URL.parse(oauthDatabaseUrl);
     if (!db || !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname || !db.username ||
-        !db.pathname.slice(1) || db.hash) throw new Error('invalid OPS_MCP_OAUTH_DATABASE_URL');
+        !db.pathname.slice(1) || db.hash ||
+        (isDev && (!['teamclu_dev_ops_mcp', 'teamclu_ops_mcp'].includes(db.username) ||
+          !isDevPlatformUrl(db)))) {
+      throw new Error('invalid OPS_MCP_OAUTH_DATABASE_URL');
+    }
   }
   const readDatabaseUrl = env.OPS_MCP_READ_DATABASE_URL;
-  const readDatabaseRole = `teamclu_${isDev ? 'dev' : 'prod'}_ops_mcp_reader`;
+  let readDatabaseRole = `teamclu_${isDev ? 'dev' : 'prod'}_ops_mcp_reader`;
   if (readDatabaseUrl !== undefined) {
     const db = URL.parse(readDatabaseUrl);
+    if (isDev && db?.username === 'teamclu_ops_mcp_reader') {
+      readDatabaseRole = 'teamclu_ops_mcp_reader';
+    }
     if ((!isDev && resource.href !== prodMcpResource) || !db ||
         !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname ||
-        db.username !== readDatabaseRole || db.pathname !== '/teamclu_platform' || db.hash) {
+        (isDev && !isDevPlatformUrl(db)) || db.username !== readDatabaseRole || db.pathname !== '/teamclu_platform' || db.hash) {
       throw new Error('invalid OPS_MCP_READ_DATABASE_URL for the resource environment');
     }
   }

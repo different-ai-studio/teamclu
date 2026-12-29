@@ -83,6 +83,8 @@ import {
   adoptExistingWiki,
   loadWikiCompilerModels,
   loadWikiMaintenanceBootstrap,
+  hasUnselectedSessionConclusions,
+  loadWikiSourceChanges,
   pickSavedCompilerModel,
   collapseWikiSources,
   toggleWikiSourceSelection,
@@ -118,6 +120,57 @@ describe('wiki-maintainer-client', () => {
       progressListener.current = handler
       return vi.fn()
     })
+  })
+
+  it('compares sources only on the machine that holds the latest compile', async () => {
+    getMaintainerStatus.mockResolvedValue({
+      config: { version: 1, config: { sourceDirectories: ['documents/handbook/'] }, updatedAt: '' },
+      generation: 3,
+      stage: 'published',
+      checkpoint: null,
+    })
+    listKnowledgeAcl.mockResolvedValue([{ pathPrefix: 'documents/handbook/secret/' }])
+    listKnownDocuments.mockResolvedValue([{ path: 'documents/handbook/a.md', version: 1, size: 1 }])
+    let localGeneration = 2
+    invoke.mockImplementation(async (command: string) =>
+      command === 'kb_maintainer_local_checkpoint_status'
+        ? { generation: localGeneration }
+        : { added: 0, changed: 1, deleted: 0 },
+    )
+    await expect(loadWikiSourceChanges('team-1')).resolves.toBeNull()
+    localGeneration = 3
+    await expect(loadWikiSourceChanges('team-1')).resolves.toEqual({
+      added: 0,
+      changed: 1,
+      deleted: 0,
+    })
+    expect(invoke).toHaveBeenLastCalledWith('kb_maintainer_source_changes', {
+      teamId: 'team-1',
+      sourceDirectories: ['documents/handbook/'],
+      known: ['documents/handbook/a.md'],
+      restricted: ['documents/handbook/secret/'],
+    })
+  })
+
+  it('notices session conclusions only while their folder is not selected', async () => {
+    listKnownDocuments.mockResolvedValue([])
+    invoke.mockResolvedValue({
+      directories: [{ path: 'documents/会话结论/', label: '会话结论' }],
+    })
+    const select = (sourceDirectories: string[]) =>
+      getMaintainerStatus.mockResolvedValue({
+        config: { version: 1, config: { sourceDirectories }, updatedAt: '' },
+        generation: 1,
+        stage: 'idle',
+        checkpoint: null,
+      })
+    select(['documents/handbook/'])
+    await expect(hasUnselectedSessionConclusions('team-1')).resolves.toBe(true)
+    select(['documents/会话结论/'])
+    await expect(hasUnselectedSessionConclusions('team-1')).resolves.toBe(false)
+    select(['documents/handbook/'])
+    invoke.mockResolvedValue({ directories: [{ path: 'documents/handbook/', label: 'handbook' }] })
+    await expect(hasUnselectedSessionConclusions('team-1')).resolves.toBe(false)
   })
 
   it('uploads and CAS-completes each checkpoint before acknowledging the compiler', async () => {

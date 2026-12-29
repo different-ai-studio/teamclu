@@ -6,6 +6,7 @@ import {
   fetchDocuments,
   listKnownDocuments,
 } from '@/lib/daemon/daemon-local-client'
+import { SESSION_CONCLUSIONS_FOLDER } from '@/lib/knowledge/session-knowledge-draft'
 import { useTeamShareBrowserStore } from '@/stores/team-share-browser'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type {
@@ -391,6 +392,43 @@ async function uploadCheckpointPackage(
   })
 }
 
+/** Selected documents that differ from what the last compile looked at. */
+export interface WikiSourceChanges {
+  added: number
+  changed: number
+  deleted: number
+}
+
+/**
+ * What changed in the library since the Wiki was last compiled, or `null` when
+ * this machine cannot tell: nothing compiled yet, or the latest compile ran on
+ * another maintainer's machine.
+ */
+export async function loadWikiSourceChanges(teamId: string): Promise<WikiSourceChanges | null> {
+  const status = await getBackend().wikiMaintainer.getStatus(teamId)
+  const selected = status.config?.config.sourceDirectories
+  const sourceDirectories = wikiSourceFolders(
+    Array.isArray(selected)
+      ? selected.filter((path): path is string => typeof path === 'string')
+      : [],
+  )
+  if (sourceDirectories.length === 0 || !integerValue(status.generation)) return null
+  const local = await invoke<{ generation: number }>('kb_maintainer_local_checkpoint_status', {
+    teamId,
+  })
+  if (!sameInteger(local?.generation, status.generation)) return null
+  const [acl, known] = await Promise.all([
+    getBackend().knowledgeAcl.listKnowledgeAcl(teamId),
+    listKnownDocuments(teamId),
+  ])
+  return invoke<WikiSourceChanges>('kb_maintainer_source_changes', {
+    teamId,
+    sourceDirectories,
+    known: known.map((item) => item.path),
+    restricted: restrictedDocumentPrefixes(acl),
+  })
+}
+
 export async function loadWikiMaintenanceBootstrap(teamId: string): Promise<{
   sourceDirectories: string[]
   compilerModel: string
@@ -457,6 +495,26 @@ export async function discoverWikiSourceDirectories(
       response.nodes && response.nodes.length > 0 ? response.nodes : response.directories,
     unsupported: Array.isArray(response.unsupported) ? response.unsupported : [],
   }
+}
+
+/**
+ * Whether the library has session conclusions the Wiki is not compiled from.
+ * A folder nobody selected is outside `loadWikiSourceChanges`, so without this
+ * the first conclusions would wait unnoticed.
+ */
+export async function hasUnselectedSessionConclusions(teamId: string): Promise<boolean> {
+  const status = await getBackend().wikiMaintainer.getStatus(teamId)
+  const selected = status.config?.config.sourceDirectories
+  if (
+    Array.isArray(selected) &&
+    selected.some(
+      (path) => typeof path === 'string' && prefixesOverlap(path, SESSION_CONCLUSIONS_FOLDER),
+    )
+  ) {
+    return false
+  }
+  const { directories } = await discoverWikiSourceDirectories(teamId)
+  return directories.some((item) => item.path.startsWith(SESSION_CONCLUSIONS_FOLDER))
 }
 
 /** Keep a previously saved compiler id when it is still in the list.

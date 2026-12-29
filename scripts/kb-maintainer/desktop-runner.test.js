@@ -56,6 +56,7 @@ test("summarizePreparedRun hides pipeline details behind a publish summary", () 
       "documents/handbook/bad.md: quality gate",
       "pages/a.md: dead link",
     ],
+    warnings: [],
   });
 });
 
@@ -756,11 +757,41 @@ test("summarizePreparedRun blocks a failed restricted retract without naming the
   assert.equal(JSON.stringify(summary.blockers).includes("pay.md"), false);
 });
 
+test("a source the compiler failed on stays news, a refused one does not", () => {
+  const { reviewedSources } = require("./desktop-runner");
+  const item = (path, sourceSha256, previousSha256) => ({ path, sourceSha256, previousSha256 });
+  const sources = reviewedSources({
+    plan: {
+      add: [item("ok.md", "1"), item("model-down.md", "1"), item("locked.pdf", "1")],
+      update: [item("changed.md", "2", "1"), item("retry.md", "3", "3")],
+      unchanged: [item("same.md", "1")],
+      blocked: [item("refused.exe", null)],
+      would_fetch: [{ path: "released.pdf" }, { path: "never-seen.pdf" }],
+    },
+    failures: [
+      { path: "model-down.md", action: "add", error: "Compiler model failed: 503" },
+      { path: "locked.pdf", action: "add", error: "pdf_encrypted" },
+      { path: "changed.md", action: "update", error: "segment 2/3 kept=1: Compiler model failed: 503" },
+      { path: "retry.md", action: "update", error: "compiler produced no wiki pages" },
+      { path: "gone.md", action: "delete", error: "x" },
+    ],
+    imported: { "released.pdf": { sourceSha256: "9" } },
+  });
+  assert.deepEqual(sources, {
+    "ok.md": "1",
+    "locked.pdf": "1",
+    "changed.md": "1",
+    "same.md": "1",
+    "refused.exe": null,
+    "released.pdf": "9",
+  });
+});
+
 test("prepare retracts a restricted source and reports only counts", async () => {
   const fs = require("node:fs");
   const os = require("node:os");
   const path = require("node:path");
-  const { prepare } = require("./desktop-runner");
+  const { prepare, publish } = require("./desktop-runner");
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kb-restricted-"));
   const documentsRoot = path.join(root, "documents");
   const knowledgeRoot = path.join(root, "knowledge");
@@ -815,6 +846,19 @@ test("prepare retracts a restricted source and reports only counts", async () =>
   assert.equal(JSON.stringify(second).includes("pay.md"), false);
   const page = fs.readFileSync(path.join(workRoot, "wiki", "pages", "请假.md"), "utf8");
   assert.equal(page.includes("工资按八折"), false);
+  // What the app compares the library against: this run's sources, and never
+  // the name of a restricted one.
+  const reviewedPath = path.join(workRoot, "state", "reviewed-sources.json");
+  assert.equal(fs.existsSync(reviewedPath), false, "nothing is settled before the publish");
+  await publish({
+    ...input("run-restricted", ["documents/handbook/secret/"]),
+    expectedTargetCommit: second.targetCommit,
+    expectedTargetTreeHash: second.targetTreeHash,
+    expectedBaseTreeHash: second.baseTreeHash,
+  });
+  const reviewed = JSON.parse(fs.readFileSync(reviewedPath, "utf8"));
+  assert.deepEqual(Object.keys(reviewed.sources), ["documents/handbook/leave.md"]);
+  assert.match(reviewed.sources["documents/handbook/leave.md"], /^[0-9a-f]{64}$/);
 });
 
 function pdfFolder(rootName) {
@@ -1018,4 +1062,31 @@ test("prepare asks to split an over-long PDF instead of failing the folder", asy
   });
   assert.equal(compiled.needsLargeSourceDecision, undefined);
   assert.equal(compiled.canPublish, true, JSON.stringify(compiled.blockers));
+});
+
+test("summarizePreparedRun passes lint warnings on without blocking", () => {
+  const summary = summarizePreparedRun({
+    runId: "r",
+    plan: { add: [{ path: "documents/a.md" }], update: [], delete: [], unchanged: [] },
+    ingest: { failures: [] },
+    lint: {
+      ok: true,
+      errors: [],
+      warnings: [
+        "pages/请假.md: stale page",
+        "index exceeds maxIndexChars",
+        'duplicate summary "同一句": pages/a.md, pages/b.md',
+        'shared heading "范围": pages/a.md, pages/b.md',
+      ],
+    },
+    estimate: { visionPages: 0, estimatedCost: 0, currency: "CNY" },
+    publishPlan: { create: ["pages/a.md"], update: [], delete: [] },
+  });
+  assert.equal(summary.canPublish, true);
+  assert.deepEqual(summary.warnings, [
+    { kind: "stale", detail: "请假" },
+    { kind: "index_too_large", detail: "" },
+    { kind: "duplicate_summary", detail: "同一句 — a, b" },
+    { kind: "shared_heading", detail: "范围 — a, b" },
+  ]);
 });

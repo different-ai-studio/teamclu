@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { WikiMaintainerRunSheet } from '../WikiMaintainerRunSheet'
 
@@ -781,6 +781,45 @@ describe('WikiMaintainerRunSheet', () => {
       'accept',
       { [source]: 'segment' },
     )
+  })
+
+  it('keeps every other warning visible when many pages are old', () => {
+    render(
+      <WikiMaintainerRunSheet
+        open
+        teamId="team-1"
+        sourceDirectories={[]}
+        initialSelected={[]}
+        compilerModels={MODELS}
+        initialCompilerModel="glm-4.6"
+        initialSummary={{
+          runId: 'run-warn',
+          sourceCount: 2,
+          added: 1,
+          updated: 0,
+          deleted: 0,
+          failed: 0,
+          visionPages: 0,
+          estimatedCost: null,
+          currency: 'CNY',
+          canPublish: true,
+          blockers: [],
+          warnings: [
+            ...Array.from({ length: 12 }, (_, i) => ({ kind: 'stale', detail: `Page ${i + 1}` })),
+            { kind: 'duplicate_summary', detail: 'Leave, Attendance' },
+          ],
+        }}
+        onSaveSelection={vi.fn()}
+        onSaveCompilerModel={vi.fn()}
+        onPrepare={vi.fn()}
+        onPublish={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    )
+    const rows = within(screen.getByTestId('wiki-quality-warnings')).getAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('Leave, Attendance')
+    expect(rows[1]).toHaveTextContent('Page 5 +7')
   })
 
   it('explains an over-long source and a failed part in plain words', () => {

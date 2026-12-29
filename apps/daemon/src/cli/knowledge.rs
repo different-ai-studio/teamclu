@@ -1,11 +1,14 @@
 //! `amuxd knowledge …` — the team's knowledge vault, for agents first.
 //!
 //! `search` and `read` answer from the vault (the same handler as the
-//! `knowledge_search` / `knowledge_read` MCP tools). `inbox` is the review
-//! queue: an agent proposes a page, a person (or an agent told to) publishes
-//! it. Nothing reaches the vault, or the team, until `inbox publish`.
+//! `knowledge_search` / `knowledge_read` MCP tools). `documents search` /
+//! `documents read` answer from the documents library (the same handler as
+//! `document_search` / `document_read`). `inbox` is the review queue: an
+//! agent proposes a page, a person (or an agent told to) publishes it.
+//! Nothing reaches the vault, or the team, until `inbox publish`.
 //!
-//! Each command is one `cmd: knowledge` line on the daemon's control socket.
+//! Vault and inbox commands are one `cmd: knowledge` line on the daemon's
+//! control socket. Documents commands are `cmd: documents`.
 //! Output: the `amuxd app` contract.
 
 use clap::{Args, Subcommand};
@@ -31,13 +34,13 @@ pub struct KnowledgeArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum KnowledgeAction {
-    /// Search the vault. Every word must appear in a page's title or body;
-    /// title hits first. Nothing found means the vault does not say — do not
-    /// invent an answer.
+    /// Search the vault with a question or keywords. Pages with every term come
+    /// first; hits marked `partial` are only the closest there are. Nothing found means
+    /// the vault does not say — do not invent an answer.
     ///
     /// Example: amuxd knowledge search 渠道 接入 --limit 5
     Search {
-        /// Words to look for (all of them).
+        /// A question, or words to look for.
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
         /// Max hits, 1 to 8 (default 8).
@@ -57,10 +60,51 @@ pub enum KnowledgeAction {
         /// Cap on characters across everything returned (default 8000).
         #[arg(long)]
         max_chars: Option<u32>,
+        /// Continue a truncated result: its nextOffset, with that one ref.
+        #[arg(long)]
+        offset: Option<u64>,
     },
-    /// The review inbox: pages proposed for the vault.
+    /// The review inbox: pages proposed for the Wiki's sources or the vault.
     #[command(subcommand)]
     Inbox(InboxAction),
+    /// Search and read the documents library (资料库). ACL-filtered; cloud-only
+    /// files are fetched on demand.
+    #[command(subcommand)]
+    Documents(DocumentsAction),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DocumentsAction {
+    /// Search documents this member can read, including the text of PDF and
+    /// Office files. Cloud-only files are fetched first, within a size limit;
+    /// `skipped` lists files whose text was not searched.
+    ///
+    /// Example: amuxd knowledge documents search 年假 --path-prefix handbook/
+    Search {
+        /// A question, or words to look for.
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Max hits, 1 to 8 (default 8).
+        #[arg(long)]
+        limit: Option<u32>,
+        /// Only files under this documents folder, e.g. handbook/ or documents/handbook/.
+        #[arg(long)]
+        path_prefix: Option<String>,
+    },
+    /// Read documents a search returned (its sourceRef values, or documents paths).
+    /// Quote only what this returns.
+    ///
+    /// Example: amuxd knowledge documents read doc:v1:…
+    Read {
+        #[arg(required = true, num_args = 1..)]
+        refs: Vec<String>,
+        /// Cap on characters across everything returned (default 8000).
+        #[arg(long)]
+        max_chars: Option<u32>,
+        /// Continue a truncated result: its nextOffset, with that one ref.
+        #[arg(long)]
+        offset: Option<u64>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -74,10 +118,11 @@ pub enum InboxAction {
     ///
     /// Example: amuxd knowledge inbox show <id>
     Show { id: String },
-    /// Propose a page for the vault from a Markdown file. It waits in the
-    /// inbox; nothing is written to the vault yet.
+    /// Propose a page from a Markdown file. It waits in the inbox; nothing is
+    /// written yet. A conclusion from a session belongs in documents/会话结论/,
+    /// where the Wiki is compiled from: a vault page loses to the Wiki.
     ///
-    /// Example: amuxd knowledge inbox propose --title "渠道接入手册" --file /tmp/page.md --path 40-runbooks/渠道接入.md
+    /// Example: amuxd knowledge inbox propose --title "渠道接入口径" --file /tmp/page.md --path documents/会话结论/渠道接入口径.md
     #[command(alias = "create")]
     Propose {
         #[arg(long)]
@@ -85,7 +130,7 @@ pub enum InboxAction {
         /// The page body (`-` for stdin).
         #[arg(long)]
         file: String,
-        /// Where it should go in the vault.
+        /// Where it should go: documents/<folder>/<name>.md, or a vault path.
         #[arg(long)]
         path: Option<String>,
         /// One line on what it is, for the reviewer.
@@ -95,12 +140,13 @@ pub enum InboxAction {
         #[arg(long)]
         session: Option<String>,
     },
-    /// Publish a proposed page into the vault; it syncs to the team.
+    /// Publish a proposed page; it syncs to the team. One under documents/
+    /// reaches the Wiki the next time a maintainer compiles that folder.
     ///
-    /// Example: amuxd knowledge inbox publish <id> --path 40-runbooks/渠道接入.md
+    /// Example: amuxd knowledge inbox publish <id> --path documents/会话结论/渠道接入口径.md
     Publish {
         id: String,
-        /// Vault path to write (default: the proposal's own).
+        /// documents/<folder>/<name>.md, or a vault path (default: the proposal's own).
         #[arg(long)]
         path: Option<String>,
         /// Replace a page already at that path.
@@ -138,6 +184,34 @@ fn request(action: &KnowledgeAction) -> Result<Value, Usage> {
     };
     put("cmd", json!("knowledge"));
     match action {
+        KnowledgeAction::Documents(DocumentsAction::Search {
+            query,
+            limit,
+            path_prefix,
+        }) => {
+            put("cmd", json!("documents"));
+            put("action", json!("search"));
+            put("query", json!(query.join(" ")));
+            put("limit", json!(limit.unwrap_or(8).clamp(1, 8)));
+            if let Some(prefix) = path_prefix {
+                put("pathPrefix", json!(prefix));
+            }
+        }
+        KnowledgeAction::Documents(DocumentsAction::Read {
+            refs,
+            max_chars,
+            offset,
+        }) => {
+            put("cmd", json!("documents"));
+            put("action", json!("read"));
+            put("sourceRefs", json!(refs));
+            if let Some(n) = max_chars {
+                put("maxChars", json!(n));
+            }
+            if let Some(n) = offset {
+                put("offset", json!(n));
+            }
+        }
         KnowledgeAction::Search {
             query,
             limit,
@@ -150,11 +224,18 @@ fn request(action: &KnowledgeAction) -> Result<Value, Usage> {
                 put("pathPrefix", json!(prefix));
             }
         }
-        KnowledgeAction::Read { refs, max_chars } => {
+        KnowledgeAction::Read {
+            refs,
+            max_chars,
+            offset,
+        } => {
             put("action", json!("read"));
             put("sourceRefs", json!(refs));
             if let Some(n) = max_chars {
                 put("maxChars", json!(n));
+            }
+            if let Some(n) = offset {
+                put("offset", json!(n));
             }
         }
         KnowledgeAction::Inbox(InboxAction::Ls) => put("action", json!("inbox_list")),
@@ -228,6 +309,7 @@ fn envelope_of(raw: &str) -> Value {
     let (exit, next) = match code {
         "not_found" => (5, Some("amuxd knowledge inbox ls")),
         "already_exists" => (6, Some("--overwrite, or another --path")),
+        "not_downloaded" => (6, Some("another --path")),
         "no_team" => (3, Some("amuxd init <invite-url>")),
         c if c.starts_with("invalid") || c == "not_pending" || c == "corrupt" => (2, None),
         _ => (7, None),
@@ -242,10 +324,18 @@ pub fn run(args: KnowledgeArgs) -> anyhow::Result<i32> {
         Err(u) => return Ok(emit(&args.output, u.envelope())),
     };
     let sock = DaemonConfig::sock_path();
-    let envelope = match super::sock::sock_roundtrip(&sock, &line.to_string()) {
-        Ok(raw) => envelope_of(&raw),
-        Err(e) => unreachable(e),
+    // Document search may fetch cloud-only files; give that download room
+    // beyond the usual 30s control-socket budget.
+    let timeout = if matches!(args.action, KnowledgeAction::Documents(_)) {
+        std::time::Duration::from_secs(45)
+    } else {
+        std::time::Duration::from_secs(30)
     };
+    let envelope =
+        match super::sock::sock_roundtrip_with_read_timeout(&sock, &line.to_string(), timeout) {
+            Ok(raw) => envelope_of(&raw),
+            Err(e) => unreachable(e),
+        };
     Ok(emit(&args.output, envelope))
 }
 
@@ -300,6 +390,39 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(publish["overwrite"], true);
+    }
+
+    #[test]
+    fn documents_search_and_read_use_the_documents_command() {
+        let search = request(&parse(&[
+            "amuxd",
+            "knowledge",
+            "documents",
+            "search",
+            "年假",
+            "--limit",
+            "50",
+            "--path-prefix",
+            "handbook/",
+        ]))
+        .unwrap();
+        assert_eq!(search["cmd"], "documents");
+        assert_eq!(search["action"], "search");
+        assert_eq!(search["query"], "年假");
+        assert_eq!(search["limit"], 8);
+        assert_eq!(search["pathPrefix"], "handbook/");
+
+        let read = request(&parse(&[
+            "amuxd",
+            "knowledge",
+            "documents",
+            "read",
+            "documents/handbook/leave.md",
+        ]))
+        .unwrap();
+        assert_eq!(read["cmd"], "documents");
+        assert_eq!(read["action"], "read");
+        assert_eq!(read["sourceRefs"][0], "documents/handbook/leave.md");
     }
 
     #[test]

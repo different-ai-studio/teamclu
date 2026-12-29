@@ -1,6 +1,9 @@
+import type { ResourceTarget } from "../app-environments/resources.js";
 import { DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { normalizeInfraProfile, type InfraProfile } from "../app-platform/infra.js";
 import type { AuthMode } from "./app-auth-mode.js";
 import { OAUTH_CLIENT_SECRET_KIND } from "./app-secrets.js";
+import { assertUuid } from "../app-api/runtime-types.js";
 import { appOssObjectName } from "./app-deploy.js";
 import type { GotrueOAuthClient } from "./gotrue-oauth.js";
 import { resolveAppFunctionName, type FunctionNamingMode } from "../apps-function-identity.js";
@@ -31,6 +34,7 @@ export type TeardownAppInput = {
   fcFunctionName?: string | null;
   appCode?: string | null;
   functionNamingMode?: FunctionNamingMode;
+  environmentCode?: string | null;
   fcEndpoint?: string | null;
   authMode?: AuthMode | string | null;
   oauthClientId?: string | null;
@@ -47,7 +51,7 @@ export async function teardownAppResources(
   // Validate all identity before the first external mutation, including best-effort cleanup.
   const routeHost = appDeploymentOriginHost(target, input.fcEndpoint);
 
-  if (deps.fcOps) {
+  if (deps.fcOps && input.functionNamingMode !== "environment_code") {
     try {
       if (deps.fcOps.deleteHttpTrigger) {
         await deps.fcOps.deleteHttpTrigger(functionName);
@@ -68,7 +72,7 @@ export async function teardownAppResources(
     }
   }
 
-  if (deps.deleteOssObject) {
+  if (deps.deleteOssObject && input.functionNamingMode !== "environment_code") {
     try {
       await deps.deleteOssObject(appOssObjectName(input.appId));
     } catch {
@@ -98,6 +102,59 @@ export async function teardownAppResources(
   } catch {
     // The forge is best-effort already; a throw here must not block the DB delete.
     return { archivedRepoUrl: input.gitRemoteUrl ?? null };
+  }
+}
+
+/** Delete only exact keys reserved before an archive upload URL was issued. */
+export async function deleteStagedAppArchives(
+  admin: { from(table: string): any },
+  appId: string,
+  remove: (profile: InfraProfile, keys: string[]) => Promise<void>,
+  signal?: AbortSignal,
+  resources?: ResourceTarget,
+  historical?: Set<string>,
+): Promise<void> {
+  const pageSize = 100;
+  let lastId: string | undefined;
+  for (;;) {
+    signal?.throwIfAborted();
+    let query = admin.from("app_lifecycle_operations")
+      .select(resources ? "id,snapshot,environment_id,attempt_id" : "id,snapshot").eq("app_id", appId).eq("kind", "deploy")
+      .not("snapshot->>archiveAttemptId", "is", null).order("id").limit(pageSize);
+    if (lastId) query = query.gt("id", lastId);
+    const { data, error } = await query;
+    if (error || !Array.isArray(data)) throw new Error("App archive manifest could not be read");
+    if (data.length) assertUuid(appId);
+    const byProfile = new Map<InfraProfile, string[]>();
+    for (const { snapshot, environment_id, attempt_id } of data) {
+      const attempt = snapshot?.archiveAttemptId;
+      assertUuid(attempt);
+      const profile = normalizeInfraProfile(snapshot.infraProfile);
+      const keys = byProfile.get(profile) ?? [];
+      if (resources) {
+        const modern = resources.functionNamingMode === "environment_code";
+        const binding = resources.bindings.find(b => b.purpose === "artifact");
+        if (!binding || appId.toLowerCase() !== resources.appId || profile !== resources.infraProfile ||
+            (environment_id == null ? modern || binding.manager !== "legacy" :
+              environment_id !== resources.environmentId || attempt_id !== attempt)) {
+          throw new Error("App archive manifest conflicts with environment");
+        }
+        const key = binding.subpath + (modern ? "" : "deploys/") + attempt + "/code.zip";
+        if (!environment_id) historical?.add(key);
+        keys.push(key);
+      } else {
+        keys.push(appOssObjectName(appId, attempt));
+      }
+      byProfile.set(profile, keys);
+    }
+    for (const [profile, keys] of byProfile) {
+      signal?.throwIfAborted();
+      await remove(profile, keys);
+    }
+    if (data.length < pageSize) return;
+    const nextId = data.at(-1)?.id;
+    if (typeof nextId !== "string" || (lastId && nextId <= lastId)) throw new Error("App archive manifest cursor did not advance");
+    lastId = nextId;
   }
 }
 

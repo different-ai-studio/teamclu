@@ -6,6 +6,16 @@
 - **Non-scope**: 全员审批、每日自动打捞、「等待我」、iOS / Expo 写入、Ideas 打通、复用冲突解决页
 - **Related**: ADR-0008、`docs/plans/2026-08-31-team-knowledge-base-program.md`、`docs/architecture/obsidian-compatible-knowledge.md`、`docs/specs/2026-09-01-team-sync-two-roots-design.md`、`apps/daemon/src/daemon/server/knowledge.rs`
 
+> **2026-12-27 更新**：会话结论改为存进资料库，不再写成知识库手写页。2026-11 起智能体以 Wiki 为准，而 Wiki 只从 `documents/` 编译，写在 `knowledge/` 的结论既进不了 Wiki，又会被 Wiki 压过。
+>
+> - 审稿页的默认落点是 `documents/会话结论/<标题>.md`，必须在资料库的某个文件夹里。之后由「维护 Wiki」编译发布。
+> - `publish` 按路径分流：以 `documents/` 开头的写资料库，其余写 vault。从资料文件整理出的草稿（`source: document`）始终写 vault，行为不变。
+> - 同名文件只在云端、没下载到本机时拒绝写入（`not_downloaded`），避免盖掉同事的文件。
+> - 「会话结论」没被选为 Wiki 来源时，维护卡片会提醒管理员勾选。
+> - 改动之前写进 `knowledge/` 的页面不迁移。
+>
+> 下文关于「写入 vault」的描述，对会话结论以这里为准。
+
 ---
 
 ## 0. 一句话

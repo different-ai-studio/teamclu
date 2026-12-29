@@ -75,4 +75,14 @@ struct InboxHandlerTests {
         )
         #expect(result == .failure(.missingSessionID))
     }
+
+    @Test("ignores a low-balance hint that carries no session_id")
+    func ignoresLowBalanceHint() {
+        let result = parseInboxEnvelope(
+            topic: "inbox/user-abc",
+            payload: payload(#"{"v":2,"type":"credits.low_balance","team_id":"team-1","ts":1}"#),
+            expectedUserID: "user-abc"
+        )
+        #expect(result == .failure(.ignoredHint))
+    }
 }

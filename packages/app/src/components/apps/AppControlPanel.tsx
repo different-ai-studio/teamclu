@@ -1,3 +1,4 @@
+import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
@@ -361,6 +362,7 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
 
+  const [apiOpen, setApiOpen] = React.useState(false)
   const [editingName, setEditingName] = React.useState(false)
   const [nameDraft, setNameDraft] = React.useState(app.name)
   const [renaming, setRenaming] = React.useState(false)
@@ -626,7 +628,9 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
         <Group title={t('apps.mainSession.group', 'Agent')}>
           <AppMainSessionRow app={app} />
         </Group>
+        {apiOpen && <InternalApiDialog teamId={app.teamId} appId={app.id} close={() => setApiOpen(false)} />}
         <Group title={t('apps.controlPanel.configGroup', '访问与配置')}>
+          <SummaryRow label={t('internalApi.title', '内部 API')} value={null} onOpen={() => setApiOpen(true)} />
           <SummaryRow
             label={t('apps.access.tabTitle', '协作权限')}
             description={t('apps.controlPanel.accessHint', '谁能管理应用')}

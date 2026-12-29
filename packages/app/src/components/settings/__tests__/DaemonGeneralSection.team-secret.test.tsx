@@ -80,11 +80,7 @@ vi.mock('@/stores/setup', () => ({
 vi.mock('@/lib/daemon/daemon-agent-admin', () => ({
   getLocalDaemonAgent: vi.fn(async () => null),
   getDaemonVersion: vi.fn(async () => '1.0.0'),
-  listAgentAccess: vi.fn(async () => []),
-  listTeamMembersForAccess: vi.fn(async () => []),
-  removeAgentAccess: vi.fn(async () => {}),
   updateCurrentDaemonAgent: vi.fn(async () => {}),
-  upsertAgentAccess: vi.fn(async () => {}),
 }))
 
 vi.mock('@/lib/daemon/daemon-local-client', () => ({
@@ -102,6 +98,10 @@ vi.mock('@/lib/skills/ensure-agents-paths', () => ({
 
 vi.mock('@/components/auth/DaemonOnboardingWizard', () => ({
   DaemonOnboardingWizard: () => null,
+}))
+
+vi.mock('../AgentAccessPolicyPanel', () => ({
+  AgentAccessPolicyPanel: () => null,
 }))
 
 vi.mock('../DaemonManualResetCard', () => ({

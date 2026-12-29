@@ -67,7 +67,7 @@ export function appGitLevel(input: {
  */
 export async function readAppGitAccess(admin: any, appId: string, userId: string): Promise<AppGitAccess | null> {
   const access = await readTeamAppAccess(admin, appId);
-  if (!access) return null;
+  if (!access || access.repositoryFrozen) return null;
   const { data: teamActor, error: actorErr } = await admin
     .from("actors")
     .select("id, actor_type, display_name")

@@ -32,7 +32,7 @@ Run `bash deploy/db-migrate-psql/tests/integration.sh` with PostgreSQL 17 on
 
 ## Automatic ops-mcp business read grants
 
-For a new platform table in `amux` or `public` containing only business data,
+For deployments using the legacy business_scope model, for a new platform table in `amux` or `public` containing only business data,
 classify the table in the same migration. The exact marker can be a line in
 an existing table comment.
 
@@ -50,6 +50,16 @@ existing callable application roles for routines created with `PUBLIC`
 execute rights and excludes the ops-mcp reader.
 
 ## Hangzhou dev releases
+
+Dev requires the platform admin login, explicit `MIGRATION_DB_ROLE=teamclu_migration_owner`
+and `DB_VERIFY_DEV_FINAL_LEDGER=1`. Coordinate the Dev renderer and database
+ownership cutover before releasing this runner. Preflight and apply check the
+role switch, then restore the login for ledger writes. Apply requires
+`ops_mcp_reader_admin.reconcile_business_reads()` before recording each file.
+
+Dev uses `dev_readers_auto` for full reads on ordinary and partitioned tables
+in `amux` and `public` for the new MCP and Studio readers. The legacy Dev MCP
+reader retains its `frozen_read_scope` exclusions.
 
 See the [Hangzhou dev release guide](../../docs/release/hangzhou-dev.md#cloud-api-and-platform-db)
 for the automatic release, retry, and verification procedure.

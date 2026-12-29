@@ -50,28 +50,46 @@ test("independent dev workloads release only their own image", () => {
   for (const [file, service] of [
     ["services/ops-mcp/src/server.ts", "ops-mcp"],
     ["apps/daemon/src/main.rs", "amuxd"],
+    ["services/ai-gateway/src/index.ts", "ai-gateway"],
   ]) {
     assert.deepEqual(releasePlan("dev", [file]), { built: [service], released: service });
     assert.deepEqual(releasePlan("dev", [], service), { built: [service], released: service });
   }
 });
 
-test("platform inputs retain the paired images alongside an independent workload", () => {
+test("key writer publishes only on dev and waits for a separate GitOps rollout", () => {
+  const service = "app-api-key-writer";
+  const inputs = ["services/app-api-key-writer/src/main.ts"];
+  const imageOnly = { built: [service], released: "" };
+  assert.deepEqual(releasePlan("dev", inputs), imageOnly);
+  assert.deepEqual(releasePlan("dev", [], service), imageOnly);
+  assert.deepEqual(releasePlan("dev", [...inputs, "services/fc/src/app.ts"]), {
+    built: ["cloud-api", service, "db-migrate"],
+    released: "cloud-api,db-migrate",
+  });
+  assert.ok(releasePlan("dev", [".github/workflows/prod-images.yml"]).built.includes(service));
+  assert.deepEqual(releasePlan("main", inputs), { built: [], released: "" });
+  assert.ok(!releasePlan("main", [], "all").built.includes(service));
+  assert.throws(() => releasePlan("main", [], service), /must run from dev/);
+});
+
+test("platform inputs retain the paired images alongside independent workloads", () => {
   assert.deepEqual(releasePlan("dev", [
     "services/ops-mcp/src/server.ts",
+    "services/ai-gateway/src/index.ts",
     "services/supabase/migrations/20261213000000_example.sql",
   ]), {
-    built: ["ops-mcp", "db-migrate", "cloud-api"],
-    released: "ops-mcp,db-migrate,cloud-api",
+    built: ["ops-mcp", "db-migrate", "ai-gateway", "cloud-api"],
+    released: "ops-mcp,db-migrate,ai-gateway,cloud-api",
   });
 });
 
-test("main and dev AI Gateway builds do not select a Hangzhou dev rollout", () => {
+test("main builds do not select a Hangzhou dev rollout", () => {
   assert.deepEqual(releasePlan("main", ["services/ops-mcp/src/server.ts"]), {
     built: ["ops-mcp"],
     released: "",
   });
-  assert.deepEqual(releasePlan("dev", ["services/ai-gateway/src/index.ts"]), {
+  assert.deepEqual(releasePlan("main", [], "ai-gateway"), {
     built: ["ai-gateway"],
     released: "",
   });

@@ -284,9 +284,9 @@ pub async fn allow_workspace_preview_file(
 
 /// Render a Quick Look thumbnail (first page / slide) of a file as PNG base64.
 ///
-/// For formats no JavaScript library renders faithfully — pptx, legacy
-/// doc/xls/ppt, Keynote/Numbers/Pages. macOS only; elsewhere it errors and the
-/// viewer falls back to "open with default app".
+/// Used by the macOS Quick Look pane (Office files on Mac, plus
+/// Keynote/Numbers/Pages). macOS only; elsewhere Office preview is handled by
+/// the in-app JS viewers and this command errors.
 #[tauri::command]
 pub async fn quicklook_thumbnail(
     workspace_path: String,

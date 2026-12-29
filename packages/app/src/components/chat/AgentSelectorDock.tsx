@@ -535,7 +535,7 @@ function AgentPill({
       <PopoverContent
         align="start"
         sideOffset={6}
-        className="w-[18rem] p-0"
+        className="w-[18rem] overflow-visible p-0"
       >
         <ModelPickerCommand
           models={availableModels}

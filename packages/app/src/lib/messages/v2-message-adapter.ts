@@ -8,11 +8,13 @@
 // tool_result row, one or more agent_reply rows — all sharing a
 // turn_id) renders as a single coherent agent bubble.
 
+import { parseKnowledgeSources } from "@/lib/knowledge/knowledge-sources";
 import { splitAssistantProcessAndFinalParts } from "@/lib/agent/agent-reply-transcript";
 import type { Message as TeamcluMessage } from "@/lib/proto/teamclu_pb";
 import { MessageKind } from "@/lib/proto/teamclu_pb";
 import type {
   AppActionView,
+  SkillApprovalView,
   Message as SdkMessage,
   MessagePart,
   ToolCall,
@@ -55,6 +57,52 @@ function parseMentionDeliverySnapshot(
     if (v === "ready" || v === "offline" || v === "stale") out[id] = v;
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * `metadata.skill_approval` — an approval request posted into the original
+ * session. Like app actions, it arrives as TEXT: the daemon announces it, and
+ * history maps unknown kinds to TEXT.
+ */
+export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undefined {
+  const raw = parseMetadata(m).skill_approval;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
+  const id = str(a.id);
+  const status = str(a.status);
+  if (!id || !status) return undefined;
+  const params =
+    a.params && typeof a.params === "object" && !Array.isArray(a.params)
+      ? (a.params as Record<string, string | number>)
+      : {};
+  const beforeValues =
+    a.beforeValues && typeof a.beforeValues === "object" && !Array.isArray(a.beforeValues)
+      ? (a.beforeValues as Record<string, unknown>)
+      : {};
+  const paramLabels =
+    a.paramLabels && typeof a.paramLabels === "object" && !Array.isArray(a.paramLabels)
+      ? (a.paramLabels as Record<string, string>)
+      : undefined;
+  const result =
+    a.result && typeof a.result === "object" && !Array.isArray(a.result)
+      ? (a.result as Record<string, unknown>)
+      : undefined;
+  const decidedByActorId = str(a.decidedByActorId);
+  const decisionNote = str(a.decisionNote);
+  return {
+    id,
+    actionCode: str(a.actionCode) ?? "",
+    actionName: str(a.actionName) ?? "",
+    status,
+    params,
+    ...(paramLabels ? { paramLabels } : {}),
+    beforeValues,
+    reason: typeof a.reason === "string" ? a.reason : "",
+    ...(decidedByActorId ? { decidedByActorId } : {}),
+    ...(decisionNote ? { decisionNote } : {}),
+    ...(result ? { result } : {}),
+  };
 }
 
 /**
@@ -111,6 +159,8 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     m.kind === MessageKind.AGENT_REPLY
       ? agentReplyAttachmentsFromTeamcluMessage(m)
       : undefined;
+  const knowledgeSources =
+    m.kind === MessageKind.AGENT_REPLY ? parseKnowledgeSources(parseMetadata(m)) : [];
   const userAttachments =
     kindToRole(m.kind) === "user"
       ? humanMessageMetadataAttachments(m.metadataJson ?? "", m.attachmentUrls ?? [])
@@ -123,6 +173,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     // Keep generated prose; only hide English agent-facing status notices.
     content: displayContent,
     appAction: parseAppAction(m),
+    skillApproval: parseSkillApproval(m),
     mentionActorIds,
     mentionDeliverySnapshot,
     modelID: m.model || undefined,
@@ -156,17 +207,23 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     toolCalls: [],
     timestamp: new Date(Number(m.createdAt) * 1000),
     replyAttachments: replyAttachments?.length ? replyAttachments : undefined,
+    knowledgeSources: knowledgeSources.length > 0 ? knowledgeSources : undefined,
     userAttachments: userAttachments?.length ? userAttachments : undefined,
   };
 }
 
-function withTurnReplyAttachments(
+function withTurnReplyExtras(
   msg: SdkMessage,
   uniqueReplies: TeamcluMessage[],
 ): SdkMessage {
   const replyAttachments = agentReplyAttachmentsFromTurnReplies(uniqueReplies);
-  if (!replyAttachments?.length) return msg;
-  return { ...msg, replyAttachments };
+  const knowledgeSources = uniqueReplies.flatMap((r) => parseKnowledgeSources(parseMetadata(r)));
+  if (!replyAttachments?.length && knowledgeSources.length === 0) return msg;
+  return {
+    ...msg,
+    ...(replyAttachments?.length ? { replyAttachments } : {}),
+    ...(knowledgeSources.length > 0 ? { knowledgeSources } : {}),
+  };
 }
 
 function parseMetadata(m: TeamcluMessage): Record<string, unknown> {
@@ -646,7 +703,7 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
       .map((part) => part.text || part.content || "")
       .filter(Boolean)
       .join("\n\n");
-    return withTurnReplyAttachments(
+    return withTurnReplyExtras(
       {
         id: canonicalReply.messageId,
         sessionId: canonicalReply.sessionId,
@@ -686,7 +743,7 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
         uniqueReplies[uniqueReplies.length - 1]?.model ||
         group.find((m) => m.model)?.model ||
         undefined;
-      return withTurnReplyAttachments(
+      return withTurnReplyExtras(
         {
           id: canonicalReply.messageId,
           sessionId: canonicalReply.sessionId,
@@ -756,7 +813,7 @@ export function buildFullTurnSdkMessageFromGroup(group: TeamcluMessage[]): SdkMe
     group.find((m) => m.model)?.model ||
     undefined;
 
-  return withTurnReplyAttachments(
+  return withTurnReplyExtras(
     {
       id: groupId,
       sessionId: group[0].sessionId,
@@ -920,7 +977,7 @@ function buildDeferredProcessTurnSdkMessage(group: TeamcluMessage[]): SdkMessage
   const turnId = group[0]?.turnId?.trim() || undefined;
   const processMeta = countTurnProcessMeta(group);
 
-  return withTurnReplyAttachments(
+  return withTurnReplyExtras(
     {
       id: groupId,
       sessionId: group[0].sessionId,
@@ -977,6 +1034,7 @@ function mergeDuplicateAssistantSdkRow(prev: SdkMessage, next: SdkMessage): SdkM
     replyAttachments: prev.replyAttachments?.length
       ? prev.replyAttachments
       : next.replyAttachments,
+    knowledgeSources: prev.knowledgeSources ?? next.knowledgeSources,
     processDeferred: prev.processDeferred || next.processDeferred,
     processMeta: prev.processMeta ?? next.processMeta,
     toolCalls: prev.toolCalls?.length ? prev.toolCalls : next.toolCalls,

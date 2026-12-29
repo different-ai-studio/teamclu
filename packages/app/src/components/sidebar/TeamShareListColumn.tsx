@@ -1,13 +1,16 @@
 import * as React from 'react'
 import { resolveAgentDevicePresenceSync } from '@/lib/agent/agent-device-reachability'
-import { capabilityPacksVisibleToMembers, isPendingBuiltinPack } from '@/lib/capability-packs/builtins'
+import { capabilityPacksVisibleToMembers } from '@/lib/capability-packs/builtins'
+import { packsDetailOccupiesPane } from '@/lib/capability-packs/detail-pane'
 import { capabilityPackMatchesQuery } from '@/lib/capability-packs/list-filter'
 import { connectorsNeedingAuth } from '@/lib/capability-packs/auth-prompt'
 import { probeManagedConnector, type ConnectorProbe } from '@/lib/daemon/capability-connectors'
 import { useCapabilityPackAuthStore } from '@/stores/capability-pack-auth'
+import { PackGlyph } from '@/components/teamshare/capability-pack-parts'
 import { CapabilityPackAuthDialogHost } from '@/components/teamshare/CapabilityPackAuthDialog'
 import { QuickFilterChips } from '@/components/ui/quick-filter-chips'
 import { DocumentsLibraryToolbar } from '@/components/workspace/DocumentsLibraryToolbar'
+import { DocumentsRecycleBinDialog } from '@/components/teamshare/DocumentsRecycleBinDialog'
 import { KnowledgeLibraryTabBar } from '@/components/workspace/KnowledgeLibraryTabBar'
 import { useTranslation } from 'react-i18next'
 import { useTeamSkillCategoryLabel } from '@/lib/skills/team-skill-category'
@@ -73,6 +76,7 @@ import { TrafficLights } from '@/components/ui/traffic-lights'
 import { useSidebar } from '@/components/ui/sidebar'
 import { useEnvVarsStore } from '@/stores/env-vars'
 import { FileBrowser } from '@/components/workspace/FileBrowser'
+import { DocumentsSearchResults } from '@/components/workspace/DocumentsSearchResults'
 import { TeamDirInitPanel } from '@/components/teamshare/TeamDirInitPanel'
 import { isPathUnder, joinPathLike } from '@/lib/fs-path'
 import { fileNameError } from '@/lib/file-name'
@@ -104,6 +108,7 @@ import { encodeWorkspaceId, notifyDaemonSkillsChanged } from '@/lib/daemon/daemo
 import { SkillScanPaths } from './SkillScanPaths'
 import { KnowledgeSyncFooter } from '@/components/teamshare/KnowledgeSyncFooter'
 import { KnowledgeInboxStrip } from '@/components/teamshare/KnowledgeInboxStrip'
+import { KnowledgeStaleStrip } from '@/components/teamshare/KnowledgeStaleStrip'
 import { WikiMaintainerCard } from '@/components/teamshare/WikiMaintainerCard'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { KnowledgeOpenButton } from './KnowledgeOpenButton'
@@ -156,6 +161,8 @@ interface RowProps {
   /** Omitted by the skills list, which identifies rows by name alone. */
   icon?: React.ComponentType<{ className?: string }>
   iconTint?: string
+  /** A ready-made tile, in place of `icon`. */
+  leading?: React.ReactNode
   title: string
   titleMono?: boolean
   subtitle?: string
@@ -272,6 +279,7 @@ function ItemRow({
   active,
   icon: Icon,
   iconTint,
+  leading,
   title,
   titleMono,
   subtitle,
@@ -312,6 +320,7 @@ function ItemRow({
       ) : expandable === false ? (
         <span className="h-5 w-5 shrink-0" />
       ) : null}
+      {leading}
       {Icon && (
         <span
           className={cn(
@@ -440,6 +449,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
   // is what the tree watches, so a remount does not reopen a dialog the user
   // already dismissed.
   const [documentsAddRequest, setDocumentsAddRequest] = React.useState(0)
+  const [recycleBinOpen, setRecycleBinOpen] = React.useState(false)
   const openExternalRoot = useWorkspaceStore((s) => s.openExternalRoot)
   const selectFile = useWorkspaceStore((s) => s.selectFile)
   const workspacePath = useWorkspaceStore((s) => s.workspacePath)
@@ -554,12 +564,17 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         if (next !== selectedNow) await setSubjectActor(next)
         if (cancelled) return
         agentEntrySectionRef.current = section
-        if (section !== 'skills') return
-        // Selecting an agent used to blank the main column. The store icon is
-        // the way back to the catalog; show it when nothing else is open.
         const detail = useTeamShareBrowserStore.getState().detailTarget
-        if (!skillsDetailOccupiesPane(detail)) {
-          useTeamShareBrowserStore.getState().openDetail({ kind: 'marketplace' })
+        if (section === 'skills') {
+          // Selecting an agent used to blank the main column. The store icon is
+          // the way back to the catalog; show it when nothing else is open.
+          if (!skillsDetailOccupiesPane(detail)) {
+            useTeamShareBrowserStore.getState().openDetail({ kind: 'marketplace' })
+          }
+          return
+        }
+        if (section === 'packs' && !packsDetailOccupiesPane(detail)) {
+          useTeamShareBrowserStore.getState().openDetail({ kind: 'pack-catalog' })
         }
       } catch {
         if (!cancelled) setManageableAgents([])
@@ -689,8 +704,8 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ? knowledge.loading
             : false
 
-  // Official packs stay in this list for every member. The add form is
-  // owner/admin only, so a pack that lived only there was invisible to the rest.
+  // The list is the team catalog. Official packs that have not been added
+  // stay in the admin catalog pane, so members never see them.
   const visiblePacks = React.useMemo(
     () =>
       packs.loaded && !packs.loading
@@ -1162,6 +1177,22 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               <Store className="h-4 w-4" />
             </Button>
           ) : null}
+          {section === 'packs' ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={cn(
+                'h-7 w-7 text-muted-foreground hover:text-foreground',
+                detailTarget?.kind === 'pack-catalog' && 'bg-selected text-foreground',
+              )}
+              onClick={() => openDetail({ kind: 'pack-catalog' })}
+              title={t('teamShare.packsBrowseCatalog', '浏览能力包目录')}
+              data-testid="teamshare-pack-catalog"
+            >
+              <Package className="h-4 w-4" />
+            </Button>
+          ) : null}
           {/*
             资料库's upload and new-folder sit on this strip as icons, and
             only while that tab is showing. They act on the documents root.
@@ -1171,6 +1202,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             <DocumentsLibraryToolbar
               onUpload={() => setDocumentsAddRequest((n) => n + 1)}
               onNewFolder={() => setRootCreating('folder')}
+              onOpenRecycleBin={() => setRecycleBinOpen(true)}
             />
           )}
           {section === 'knowledge' ? (
@@ -1335,7 +1367,11 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('common.search', 'Search')}
+            placeholder={
+              section === 'knowledge' && knowledgeTab === 'documents'
+                ? t('documentsSearch.placeholder', '搜索资料库文件名和正文...')
+                : t('common.search', 'Search')
+            }
             className="w-full rounded-md border border-border bg-background px-2.5 py-1.5 text-[13px] outline-none focus:border-coral/60"
           />
         </div>
@@ -1353,23 +1389,39 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
           </div>
         ) : section === 'packs' ? (
           packRows.length === 0 ? (
-            <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
-              {q
-                ? t('teamShare.packsNoMatch', 'No matching capability packs')
-                : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+            <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+              <Package className="h-5 w-5 text-faint" />
+              <p className="text-[13px] text-muted-foreground">
+                {q
+                  ? t('teamShare.packsNoMatch', 'No matching capability packs')
+                  : t('teamShare.packsEmpty', 'No capability packs in this team yet.')}
+              </p>
+              {!q && canManageTeam ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="mt-1 h-7 text-[12px]"
+                  onClick={() => openDetail({ kind: 'pack-catalog' })}
+                >
+                  {t('teamShare.packsBrowseCatalog', '浏览能力包目录')}
+                </Button>
+              ) : !q ? (
+                <p className="text-[12px] text-faint">
+                  {t('teamShare.packsEmptyMemberHint', '管理员加入后会出现在这里')}
+                </p>
+              ) : null}
             </div>
           ) : (
             packRows.map((pack) => (
               <ItemRow
                 key={pack.slug}
                 active={selected === pack.slug}
-                icon={Package}
+                leading={<PackGlyph slug={pack.slug} name={pack.displayName} className="h-8 w-8 rounded-lg text-[13.5px]" />}
                 title={pack.displayName}
                 subtitle={pack.summary || undefined}
                 badge={
-                  isPendingBuiltinPack(pack) ? (
-                    t('teamShare.packsNotInCatalog', 'Not in the team yet')
-                  ) : connectorsNeedingAuth(pack, packProbes[pack.slug] ?? {}).length > 0 ? (
+                  connectorsNeedingAuth(pack, packProbes[pack.slug] ?? {}).length > 0 ? (
                     <span
                       role="button"
                       tabIndex={0}
@@ -1388,7 +1440,10 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                       {t('teamShare.packsAuthorize', 'Authorize')}
                     </span>
                   ) : pack.installed ? (
-                    t('teamShare.packsInstalled', 'Installed on this machine')
+                    <span className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                      {t('teamShare.packsInstalledShort', 'Installed')}
+                    </span>
                   ) : undefined
                 }
                 onClick={() => select(section, pack.slug)}
@@ -1516,6 +1571,16 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             // and clicking a file opens it exactly as it does in the workspace.
             <>
             {knowledgeTab === 'knowledge' && <KnowledgeInboxStrip />}
+            {knowledgeTab === 'knowledge' && knowledgeTabRoot && (
+              <KnowledgeStaleStrip vaultRoot={knowledgeTabRoot} />
+            )}
+            {knowledgeTab === 'documents' && query.trim() ? (
+              <DocumentsSearchResults
+                teamId={currentTeamId}
+                documentsRoot={knowledgeTabRoot ?? syncRoot}
+                query={query}
+              />
+            ) : (
             <FileBrowser
               key={knowledgeTab}
               variant="panel"
@@ -1533,6 +1598,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
                 void handleRootCreate(name)
               }}
             />
+            )}
             </>
           ) : (
             // The directory is missing locally. Sync is on regardless — this is
@@ -1650,6 +1716,11 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         <WikiMaintainerCard published={wikiPublished} />
       )}
       {section === 'knowledge' && <KnowledgeSyncFooter />}
+      <DocumentsRecycleBinDialog
+        teamId={currentTeamId}
+        open={recycleBinOpen}
+        onOpenChange={setRecycleBinOpen}
+      />
       <CapabilityPackAuthDialogHost />
     </div>
   )

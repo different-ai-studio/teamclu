@@ -842,6 +842,42 @@ pub async fn release_local(
     Ok(Json(serde_json::json!({ "released": released })))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentsSearchQuery {
+    pub team_id: String,
+    pub q: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/team/documents/search?teamId=&q=&limit=`
+///
+/// Full-text search over this device's 资料库 view. The handler reconciles the
+/// local index first, so a file added, edited, renamed, or deleted since the
+/// last search is reflected without a separate rebuild call. Lazy files that
+/// are listed but not downloaded match on filename only.
+pub async fn search_documents(
+    principal: Principal,
+    Query(q): Query<DocumentsSearchQuery>,
+) -> Result<Json<crate::documents_search::SearchResponse>, HttpError> {
+    require_scope(&principal, "workspace:read")?;
+    let team_id = q.team_id.trim();
+    if team_id.is_empty() {
+        return Err(HttpError::validation("teamId is required"));
+    }
+    let query = q.q.trim().to_string();
+    let limit = q.limit.unwrap_or(30);
+    let team_id = team_id.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::documents_search::search_team(&team_id, &query, limit)
+    })
+    .await
+    .map_err(|e| HttpError::internal(format!("documents search join: {e}")))?
+    .map_err(|e| HttpError::internal(&e))?;
+    Ok(Json(result))
+}
+
 pub async fn list_conflicts(
     principal: Principal,
     State(_state): State<HttpState>,

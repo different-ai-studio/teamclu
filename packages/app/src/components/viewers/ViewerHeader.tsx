@@ -1,8 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, Loader2 } from "lucide-react";
-import { useWorkspaceStore } from "@/stores/workspace";
-import { relativePathUnder } from "@/lib/fs-path";
+import { useEditorDisplayPath } from "@/lib/ui/editor-display-path";
 
 /** Hand a file to the OS default application. */
 export async function openWithDefaultApp(filePath: string): Promise<void> {
@@ -27,15 +26,13 @@ export function ViewerHeader({
   showOpenExternal?: boolean;
 }) {
   const { t } = useTranslation();
-  const workspacePath = useWorkspaceStore((s) => s.workspacePath);
-  const displayPath =
-    (workspacePath && relativePathUnder(filePath, workspacePath)) || filePath;
+  const displayPath = useEditorDisplayPath(filePath);
 
   return (
     <div className="flex items-center h-10 px-3 border-b bg-muted/30 shrink-0 gap-3">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <Icon className="h-4 w-4 text-muted-foreground shrink-0" />
-        <span className="text-xs text-muted-foreground truncate">{displayPath}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{displayPath}</span>
       </div>
       <div className="flex items-center gap-1 ml-auto">
         {children}

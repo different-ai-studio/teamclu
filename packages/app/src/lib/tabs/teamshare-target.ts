@@ -12,6 +12,8 @@ export type TeamShareTarget =
   | { kind: 'env'; keyId: string }
   | { kind: 'pack'; slug: string }
   | { kind: 'pack-create' }
+  /** Official capability-pack catalog, the packs counterpart of Skills 市场. */
+  | { kind: 'pack-catalog' }
   /** The compose surface for a new MCP server or env key. */
   | { kind: 'create'; section: 'mcp' | 'env' }
   /** First-party skills marketplace browse view (design §10.2). */
@@ -50,6 +52,8 @@ export function encodeTeamShareTarget(t: TeamShareTarget): string {
       return `${PREFIX}pack/${t.slug}`
     case 'pack-create':
       return `${PREFIX}pack-create/_`
+    case 'pack-catalog':
+      return `${PREFIX}pack-catalog/_`
     case 'create':
       return `${PREFIX}create/${t.section}`
     // No id to carry, but the decoder requires a non-empty body after the
@@ -95,6 +99,8 @@ export function decodeTeamShareTarget(target: string): TeamShareTarget | null {
       return { kind: 'pack', slug: rest }
     case 'pack-create':
       return { kind: 'pack-create' }
+    case 'pack-catalog':
+      return { kind: 'pack-catalog' }
     case 'create':
       return rest === 'mcp' || rest === 'env' ? { kind: 'create', section: rest } : null
     case 'marketplace':
@@ -200,7 +206,7 @@ export function teamShareSectionForTarget(
   if (target.kind === 'skill' || target.kind === 'skill-file') return 'skills'
   if (target.kind === 'mcp') return 'mcp'
   if (target.kind === 'env') return 'env'
-  if (target.kind === 'pack' || target.kind === 'pack-create') return 'packs'
+  if (target.kind === 'pack' || target.kind === 'pack-create' || target.kind === 'pack-catalog') return 'packs'
   // The marketplace lives under the Skills nav row — it is a second way into
   // the same registry, not a section of its own.
   if (target.kind === 'marketplace' || target.kind === 'marketplace-item') return 'skills'

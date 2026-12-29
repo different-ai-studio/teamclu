@@ -324,6 +324,16 @@ impl InboundSink for CoreSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::channels::core::{
+        CommandRunner, DedupStore, IdentityMapper, SessionRef, SessionRouter, SessionWriter,
+        TurnRunner, WrittenInbound,
+    };
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use teamclu_gateway::driver::{
+        ChannelCaps, ChannelId, ConversationKind, DeliveryId, DriverError, ExternalSender,
+        SessionAttachment, Threading,
+    };
 
     #[test]
     fn slash_commands_skip_the_queue() {
@@ -336,5 +346,352 @@ mod tests {
         assert!(!is_command("top10 体育新闻"));
         assert!(!is_command("what about /stop"));
         assert!(!is_command(""));
+    }
+
+    #[derive(Default)]
+    struct FakeDedup {
+        seen: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl DedupStore for FakeDedup {
+        async fn claim(&self, channel: &str, id: &str) -> bool {
+            let key = format!("{channel}:{id}");
+            let mut seen = self.seen.lock().unwrap();
+            if seen.contains(&key) {
+                return false;
+            }
+            seen.push(key);
+            true
+        }
+    }
+
+    struct FakeRouter;
+
+    #[async_trait]
+    impl SessionRouter for FakeRouter {
+        async fn resolve(
+            &self,
+            binding: &str,
+            _title: &str,
+            _actor: &str,
+        ) -> Result<SessionRef, CoreError> {
+            Ok(SessionRef {
+                session_id: format!("session-for-{binding}"),
+                acp_session_id: format!("acp-for-{binding}"),
+            })
+        }
+    }
+
+    struct FakeIdentity;
+
+    #[async_trait]
+    impl IdentityMapper for FakeIdentity {
+        async fn actor_for(&self, urn: &str, _display: &str) -> Result<String, CoreError> {
+            Ok(format!("actor-for-{urn}"))
+        }
+        async fn join(&self, _session: &str, _actor: &str) -> Result<(), CoreError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeWriter {
+        inbound: Mutex<Vec<String>>,
+        replies: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl SessionWriter for FakeWriter {
+        async fn write_inbound(
+            &self,
+            _session: &str,
+            _actor: &str,
+            text: &str,
+            _attachments: Vec<crate::channels::core::PendingUpload>,
+            _external: &str,
+        ) -> Result<WrittenInbound, CoreError> {
+            self.inbound.lock().unwrap().push(text.to_string());
+            Ok(WrittenInbound {
+                message_id: "msg-in".into(),
+                ..Default::default()
+            })
+        }
+        async fn write_reply(
+            &self,
+            _session: &str,
+            text: &str,
+            _attachments: Vec<SessionAttachment>,
+        ) -> Result<String, CoreError> {
+            self.replies.lock().unwrap().push(text.to_string());
+            Ok("msg-out".into())
+        }
+        async fn upload(
+            &self,
+            _session: &str,
+            upload: &crate::channels::core::PendingUpload,
+        ) -> Result<SessionAttachment, CoreError> {
+            Ok(SessionAttachment {
+                filename: upload.filename.clone(),
+                mime: upload.mime.clone(),
+                size: upload.bytes.len(),
+                bucket_path: format!("bucket/{}", upload.filename),
+                local_path: None,
+            })
+        }
+    }
+
+    struct FakeTurns {
+        log: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl TurnRunner for FakeTurns {
+        async fn run(
+            &self,
+            acp: &str,
+            _sender: &str,
+            prompt: &str,
+            _urls: &[String],
+            _on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+        ) -> Result<String, CoreError> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("turn:{acp}:{prompt}"));
+            Ok("done".into())
+        }
+        async fn queue_silent(
+            &self,
+            acp: &str,
+            context: teamclu_gateway::SilentContext,
+        ) -> Result<(), CoreError> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("silent:{acp}:{}", context.content));
+            Ok(())
+        }
+    }
+
+    struct FakeCommands;
+
+    #[async_trait]
+    impl CommandRunner for FakeCommands {
+        async fn dispatch(
+            &self,
+            name: &str,
+            _arg: Option<&str>,
+            _acp: &str,
+        ) -> Result<Option<String>, CoreError> {
+            if name == "help" {
+                Ok(Some("help text".into()))
+            } else {
+                Ok(None)
+            }
+        }
+        fn needs_session(&self, name: &str) -> bool {
+            name != "help"
+        }
+        fn unknown_command_text(&self, name: &str) -> String {
+            format!("unknown: /{name}")
+        }
+    }
+
+    struct FakeDriver {
+        records_unaddressed: bool,
+        decline: Option<String>,
+        delivered: Mutex<Vec<String>>,
+    }
+
+    impl Default for FakeDriver {
+        fn default() -> Self {
+            Self {
+                records_unaddressed: false,
+                decline: None,
+                delivered: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl ChannelDriver for FakeDriver {
+        fn id(&self) -> ChannelId {
+            "wecom"
+        }
+        fn caps(&self) -> ChannelCaps {
+            ChannelCaps {
+                streaming_edit: false,
+                media_upload: true,
+                interactive: false,
+                threading: Threading::Inline,
+                max_chars: 2048,
+                turn_timeout_secs: 180,
+            }
+        }
+        fn records_unaddressed(&self) -> bool {
+            self.records_unaddressed
+        }
+        fn binding(&self, c: &Conversation) -> String {
+            format!("wecom://{}", c.id)
+        }
+        fn sender_urn(&self, _c: &Conversation, s: &ExternalSender) -> String {
+            format!("urn:wecom:user:{}", s.external_id)
+        }
+        fn session_title(&self, c: &Conversation, _s: &ExternalSender) -> String {
+            format!("WeCom: {}", c.id)
+        }
+        async fn deliver(
+            &self,
+            _to: &Conversation,
+            _reply_context: Option<&str>,
+            msg: &OutboundMessage,
+        ) -> Result<DeliveryId, DriverError> {
+            self.delivered.lock().unwrap().push(msg.text.clone());
+            Ok(DeliveryId("d-1".into()))
+        }
+        async fn decline_inbound(&self, _conversation: &Conversation) -> Option<String> {
+            self.decline.clone()
+        }
+    }
+
+    fn inbound(text: &str) -> InboundMessage {
+        InboundMessage {
+            conversation: Conversation {
+                channel: "wecom",
+                bot_id: Some("bot-a".into()),
+                kind: ConversationKind::Direct,
+                id: "u-1".into(),
+            },
+            sender: ExternalSender {
+                external_id: "u-1".into(),
+                display_name: "Ada".into(),
+                email: None,
+            },
+            external_message_id: "m-1".into(),
+            text: text.into(),
+            attachments: Vec::new(),
+            addressed_to_bot: true,
+            quoted_text: None,
+            context_prefix: None,
+            after_persisted: None,
+            reply_context: Some("req-1".into()),
+        }
+    }
+
+    fn sink(driver: FakeDriver) -> (CoreSink, Arc<FakeWriter>, Arc<FakeTurns>, Arc<FakeDriver>) {
+        let writer = Arc::new(FakeWriter::default());
+        let turns = Arc::new(FakeTurns {
+            log: Mutex::new(Vec::new()),
+        });
+        let driver = Arc::new(driver);
+        let core = Arc::new(Core {
+            dedup: Arc::new(FakeDedup::default()),
+            router: Arc::new(FakeRouter),
+            identity: Arc::new(FakeIdentity),
+            writer: writer.clone(),
+            turns: turns.clone(),
+            commands: Arc::new(FakeCommands),
+            approvals: None,
+            turn_start_deadline: Duration::from_secs(5),
+        });
+        let sink = CoreSink {
+            core,
+            driver: driver.clone(),
+            queue: Arc::new(SessionQueue::new()),
+            append_gates: StdMutex::new(HashMap::new()),
+        };
+        (sink, writer, turns, driver)
+    }
+
+    async fn wait_until(mut pred: impl FnMut() -> bool) {
+        for _ in 0..50 {
+            if pred() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("condition not reached");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_bot_is_refused_before_the_queue_or_the_store() {
+        let (sink, writer, turns, driver) = sink(FakeDriver {
+            decline: Some("this bot is paused".into()),
+            ..Default::default()
+        });
+        sink.accept(inbound("hello")).await;
+        wait_until(|| !driver.delivered.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            driver.delivered.lock().unwrap().as_slice(),
+            &["this bot is paused".to_string()]
+        );
+        assert!(writer.inbound.lock().unwrap().is_empty());
+        assert!(turns.log.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unaddressed_group_chatter_is_recorded_without_a_turn() {
+        let (sink, writer, turns, driver) = sink(FakeDriver {
+            records_unaddressed: true,
+            ..Default::default()
+        });
+        let mut msg = inbound("humans talking");
+        msg.conversation.kind = ConversationKind::Group;
+        msg.addressed_to_bot = false;
+        sink.accept(msg).await;
+        wait_until(|| !writer.inbound.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            writer.inbound.lock().unwrap().as_slice(),
+            &["humans talking".to_string()]
+        );
+        assert!(turns
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("silent:")));
+        assert!(driver.delivered.lock().unwrap().is_empty());
+        assert!(!turns
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("turn:")));
+    }
+
+    #[tokio::test]
+    async fn a_slash_command_is_answered_without_waiting_in_the_queue() {
+        let (sink, writer, turns, driver) = sink(FakeDriver::default());
+        sink.accept(inbound("/help")).await;
+        wait_until(|| !driver.delivered.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            driver.delivered.lock().unwrap().as_slice(),
+            &["help text".to_string()]
+        );
+        assert!(turns.log.lock().unwrap().is_empty());
+        // /help does not need a session, so nothing is stored as a user turn.
+        let _ = writer;
+    }
+
+    #[tokio::test]
+    async fn an_addressed_message_runs_a_turn_and_delivers_the_reply() {
+        let (sink, writer, turns, driver) = sink(FakeDriver::default());
+        sink.accept(inbound("quote this")).await;
+        wait_until(|| !driver.delivered.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            writer.inbound.lock().unwrap().as_slice(),
+            &["quote this".to_string()]
+        );
+        assert!(turns
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("quote this")));
+        assert_eq!(
+            driver.delivered.lock().unwrap().as_slice(),
+            &["done".to_string()]
+        );
     }
 }

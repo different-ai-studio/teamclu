@@ -381,3 +381,90 @@ impl EmailDb {
     // Utilities
     // ──────────────────────────────────────────────────────────────────────
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn db() -> (tempfile::TempDir, EmailDb) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("email.db");
+        let db = EmailDb::new(&path).await.expect("open");
+        (dir, db)
+    }
+
+    #[tokio::test]
+    async fn watermark_starts_at_zero_and_round_trips() {
+        let (_dir, db) = db().await;
+        assert_eq!(db.get_uid_watermark("acct").await.unwrap(), 0);
+        db.update_uid_watermark("acct", 17).await.unwrap();
+        assert_eq!(db.get_uid_watermark("acct").await.unwrap(), 17);
+        db.update_uid_watermark("acct", 21).await.unwrap();
+        assert_eq!(db.get_uid_watermark("acct").await.unwrap(), 21);
+        // A second account does not inherit the first one's mark.
+        assert_eq!(db.get_uid_watermark("other").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn processed_uids_are_idempotent_and_cleaned_fifo() {
+        let (_dir, db) = db().await;
+        assert!(!db.is_uid_processed("acct", 1).await.unwrap());
+        db.mark_uid_processed("acct", 1).await.unwrap();
+        db.mark_uid_processed("acct", 1).await.unwrap();
+        db.mark_uid_processed("acct", 2).await.unwrap();
+        db.mark_uid_processed("acct", 3).await.unwrap();
+        assert!(db.is_uid_processed("acct", 1).await.unwrap());
+        assert_eq!(db.count_processed_uids("acct").await.unwrap(), 3);
+
+        db.cleanup_processed_uids("acct", 1).await.unwrap();
+        assert_eq!(db.count_processed_uids("acct").await.unwrap(), 1);
+        // FIFO: the oldest marks go first, so the newest UID survives.
+        assert!(db.is_uid_processed("acct", 3).await.unwrap());
+        assert!(!db.is_uid_processed("acct", 1).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn message_id_and_subject_resolve_the_same_thread() {
+        let (_dir, db) = db().await;
+        db.store_message_thread(
+            "acct",
+            "mid-1",
+            Some("quote"),
+            Some("sess-1"),
+            Some("email://acct/thread"),
+        )
+        .await
+        .unwrap();
+
+        let by_id = db
+            .get_session_by_message_id("acct", "mid-1")
+            .await
+            .unwrap()
+            .expect("stored");
+        assert_eq!(by_id.0, "sess-1");
+        assert_eq!(by_id.1.as_deref(), Some("email://acct/thread"));
+
+        let by_subject = db
+            .find_session_by_subject("acct", "quote")
+            .await
+            .unwrap()
+            .expect("subject fallback");
+        assert_eq!(by_subject.0, "sess-1");
+
+        assert!(db
+            .get_session_by_message_id("other", "mid-1")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn migrate_is_idempotent_on_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("email.db");
+        EmailDb::new(&path).await.unwrap();
+        let again = EmailDb::new(&path).await.unwrap();
+        again.update_uid_watermark("acct", 4).await.unwrap();
+        assert_eq!(again.get_uid_watermark("acct").await.unwrap(), 4);
+    }
+}

@@ -7,6 +7,8 @@
  * behind the hooks unchanged — same calls, same errors, same best-effort
  * rules. P1.2 of docs/specs/2026-11-25-app-platform-p1-gitea-out.md.
  */
+import { copyForgeFromEnv } from "./copy-config.js";
+import { environmentBranches } from "./environment-branches.js";
 import type {
   AppRepoRow,
   ForgeHeartbeat,
@@ -31,7 +33,7 @@ import {
   revokeAllDeployKeys,
   revokeOwnJitDeployKey,
 } from "./gitea/deploy-key.js";
-import { makeDeployKeyExpirySweep } from "./gitea/deploy-key-expiry.js";
+import { freezeDeployKeys, makeDeployKeyExpirySweep } from "./gitea/deploy-key-expiry.js";
 import { makeCopyReader, makeReaderSweep, type CopyReader } from "./gitea/copy-reader.js";
 import { reconcileGiteaApps } from "./gitea/sync.js";
 import { giteaAccountAuthEnabled, makeGiteaSyncRunner } from "./gitea/sync-runner.js";
@@ -59,6 +61,7 @@ export interface GiteaForgeOptions {
   /** Tests shorten how long a team re-sync is waited for. */
   teamSyncWaitMs?: number;
   copyReader?: CopyReader;
+  branchEnv?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -103,6 +106,18 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
 
     const hooks: TeamCluForge = {
       ...forgeRepoRecords(ctx),
+      copyGit: opts.branchEnv && copyForgeFromEnv(opts.branchEnv)?.git,
+
+      async environmentBranches(app) {
+        let token: string | undefined;
+        if (app.git_auth_kind === GIT_HTTPS_AUTH_KIND) {
+          const admin = await ctx.serviceRoleClient("verify imported repository branch");
+          const plaintext = await getAppSecretSupabase(admin, app.id, APP_GIT_HTTPS_CREDENTIAL_KIND);
+          token = plaintext && deserializeGitHttpsCredential(plaintext)?.token;
+          if (!token) throw new ApiError(503, "repo_credentials_unavailable", "Repository credential unavailable");
+        }
+        return environmentBranches(app, token, opts.branchEnv);
+      },
 
       assertCanHostRepo() {
         if (!gitea) throw giteaUnavailable(unavailableReason);
@@ -142,7 +157,19 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         }
       },
 
-      appAccessChanged: (appId) => sync.app(appId),
+      async appAccessChanged(appId, freezeBatch) {
+        await sync.app(appId);
+        if (!freezeBatch) return;
+        try {
+          const admin = await ctx.serviceRoleClient("freeze application deploy keys");
+          const app = await readForgeApp(admin, appId);
+          if (app && hostsRepo(app)) {
+            await freezeDeployKeys(admin, repoClient(app), appId, freezeBatch, AbortSignal.timeout(8000));
+          }
+        } catch {
+          throw new ApiError(503, "git_freeze_pending", "Repository frozen on the platform. Retry DELETE to confirm SSH key revocation.");
+        }
+      },
       teamAccessChanged: (teamId) => sync.team(teamId),
 
       /**
@@ -209,6 +236,12 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         };
       },
 
+      async discardIssuedCredential(app, credential) {
+        if (hostsRepo(app) && typeof credential.deployKeyId === "number") {
+          await repoClient(app).deleteDeployKey(app.id, credential.deployKeyId);
+        }
+      },
+
       async revokeCredential(app, actorId, credentialId) {
         if (!gitea) throw giteaUnavailable(unavailableReason);
         return revokeOwnJitDeployKey(repoClient(app), app.id, actorId, credentialId);
@@ -238,7 +271,18 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
         return { ...head, deployedSha, undeployedCommits };
       },
 
-      async deployGuard(app, stage, { revision, gitCommitSha }) {
+      async deployGuard(app, stage, { revision, gitCommitSha, boundBranch }) {
+        if (boundBranch !== undefined) {
+          if (!boundBranch || !hooks.environmentBranches) {
+            throw new ApiError(409, "branch_missing", "A verified environment branch is required");
+          }
+          const branches = await hooks.environmentBranches(app);
+          const head = await branches.head(boundBranch);
+          if (!head || gitCommitSha !== head || (hostsRepo(app) && revision !== head)) {
+            throw new ApiError(409, "revision_mismatch", "The checkout must match the environment branch HEAD");
+          }
+          return;
+        }
         // A Gitea-managed app deploys a commit of its repo, and only the one at
         // the branch head: what is live is always something the repo holds.
         // The daemon checks the same before it asks (crates/teamclu-apps
@@ -330,11 +374,12 @@ export function makeGiteaForge(opts: GiteaForgeOptions): TeamCluForgeFactory {
 export function forgeFromEnv(env: NodeJS.ProcessEnv = process.env): TeamCluForgeFactory {
   const resolved = readGiteaConfig(env);
   return resolved.error
-    ? makeGiteaForge({ unavailableReason: resolved.error })
+    ? makeGiteaForge({ unavailableReason: resolved.error, branchEnv: env })
     : makeGiteaForge({
         gitea: makeGiteaClient(resolved.config),
         accountAuth: giteaAccountAuthEnabled(env),
         copyReader: makeCopyReader(resolved.config, env),
+        branchEnv: env,
       });
 }
 

@@ -906,8 +906,10 @@ export function createSessionDetailController(
           deps.currentMemberActorId &&
           nextMessage.senderActorId !== deps.currentMemberActorId
         ) {
+          // Daemon live publish can precede Cloud persist for any kind.
+          // Unread uses last_read_at, so mark viewed without pinning.
           void deps.api
-            .markSessionRead(deps.sessionId, deps.currentMemberActorId, nextMessage.messageId)
+            .markSessionRead(deps.sessionId, deps.currentMemberActorId, null)
             .catch(() => {
               // best-effort
             });

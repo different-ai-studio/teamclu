@@ -20,7 +20,9 @@ impl RuntimeManager {
                     teamclu_session_id
                 )));
             }
-            let _ = permission;
+            let prompts_before = self.sent_count_to(teamclu_session_id);
+            self.policy_log
+                .push((teamclu_session_id.to_string(), permission, prompts_before));
             return Ok(Vec::new());
         }
 

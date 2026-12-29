@@ -2,8 +2,12 @@
 //!
 //! Candidates live under `teams/<id>/state/knowledge-inbox/`, which is
 //! daemon-private and never synced. `propose` writes here. `publish` is the
-//! only action that creates a vault page — and only the desktop review tab
-//! should call it (see docs/specs/2026-09-11-session-knowledge-review-design.md).
+//! only action that creates a page — and only the desktop review tab should
+//! call it (see docs/specs/2026-09-11-session-knowledge-review-design.md).
+//!
+//! A session conclusion is published to `documents/<folder>/`: the Wiki is
+//! compiled from there and wins over hand-written vault pages, so a conclusion
+//! kept beside the Wiki could never correct it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,11 +16,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::config::global_team_store::sync_content_root;
 use crate::config::knowledge_templates::today_iso;
 use crate::config::layout;
-use crate::sync::oss::state::ForbiddenPaths;
+use crate::sync::oss::state::{is_write_denied_path, DocumentsView, ForbiddenPaths, LocalSyncState};
 
-use super::{create_or_write, err, ok, refuse_wiki_write, resolve_in_vault, str_field};
+use super::{
+    create_or_write, err, now_secs, ok, refuse_wiki_write, resolve_in_vault, str_field,
+    with_team_sync,
+};
 
 const INBOX_DIR: &str = "knowledge-inbox";
 
@@ -275,10 +283,108 @@ fn published_page(candidate: &KnowledgeCandidate, title: &str, body: &str) -> St
     }
 }
 
-/// `publish` — write the candidate into the vault. Desktop review tab only.
+const LIBRARY_PREFIX: &str = "documents/";
+
+/// The documents library as a publish target.
+pub(crate) struct Library {
+    root: PathBuf,
+    view: DocumentsView,
+}
+
+impl Library {
+    pub(crate) fn for_team(team_id: &str) -> Self {
+        Self {
+            root: sync_content_root(team_id).join("documents"),
+            view: LocalSyncState::peek_documents(team_id),
+        }
+    }
+
+    /// Write `rel` (relative to `documents/`). The reply's `path` is the whole
+    /// sync key, so a caller can tell it from a vault-relative one.
+    fn write(&self, rel: &str, page: &str, overwrite: bool, blocked: &ForbiddenPaths) -> String {
+        let target = match resolve_in_vault(&self.root, rel) {
+            Ok(t) => t,
+            Err(e) => return e,
+        };
+        let parts: Vec<String> = target
+            .strip_prefix(&self.root)
+            .map(|p| {
+                p.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The Wiki maintainer reads neither loose files in the library root nor
+        // hidden ones; a conclusion saved there would never be compiled.
+        if parts.len() < 2
+            || parts.iter().any(|part| part.starts_with('.'))
+            || !parts.last().is_some_and(|name| name.ends_with(".md"))
+        {
+            return err(
+                "invalid_path",
+                "a library path must be a .md file inside a folder, e.g. documents/<folder>/<name>.md",
+            );
+        }
+        let key = format!("{LIBRARY_PREFIX}{}", parts.join("/"));
+        let existed = target.exists();
+        if existed && !overwrite {
+            return err(
+                "already_exists",
+                format!("'{key}' already exists; refusing to overwrite"),
+            );
+        }
+        // Documents download on demand, so a teammate's file can be missing
+        // here. Writing over it unseen would end in a sync conflict.
+        if !existed && self.view.cloud_only.contains(&key) {
+            return err(
+                "not_downloaded",
+                format!("'{key}' is in the team library but not downloaded on this device; open it first, or use another name"),
+            );
+        }
+        if let Some(parent) = target.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                return err("write_failed", format!("creating parent dirs failed: {e}"));
+            }
+        }
+        if let Err(e) = fs::write(&target, page) {
+            return err("write_failed", format!("write failed: {e}"));
+        }
+        let read_only = is_write_denied_path(&key, &self.view.write_denied);
+        let held = read_only || blocked.blocks(&key, now_secs());
+        let mut body = serde_json::Map::new();
+        body.insert("path".into(), Value::String(key));
+        body.insert("overwritten".into(), Value::Bool(existed));
+        ok(with_team_sync(
+            body,
+            held.then(|| {
+                (
+                    "not-syncing",
+                    "saved on this device; this path is not currently syncing to the team"
+                        .to_string(),
+                )
+            }),
+        ))
+    }
+}
+
+/// The part after `documents/` when this candidate goes to the library. One
+/// distilled from a library file never does: its source is there already.
+fn library_rel(candidate: &KnowledgeCandidate, path: &str) -> Option<String> {
+    if candidate.source == CandidateSource::Document {
+        return None;
+    }
+    let path = path.replace('\\', "/");
+    path.trim_start_matches("./")
+        .strip_prefix(LIBRARY_PREFIX)
+        .map(str::to_string)
+}
+
+/// `publish` — write the candidate to `documents/…` when its path says so,
+/// into the vault otherwise. Desktop review tab only.
 pub(crate) fn publish(
     inbox: &Path,
     vault: &Path,
+    library: &Library,
     payload: &Value,
     blocked: &ForbiddenPaths,
 ) -> String {
@@ -309,7 +415,10 @@ pub(crate) fn publish(
         })
         .unwrap_or("");
     if path_raw.is_empty() {
-        return err("invalid_path", "path is required (relative to the vault)");
+        return err(
+            "invalid_path",
+            "path is required (relative to the vault, or documents/<folder>/<name>.md)",
+        );
     }
     let path = with_md(path_raw);
     let overwrite = payload
@@ -317,12 +426,15 @@ pub(crate) fn publish(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let page = published_page(&candidate, title, body);
-    let write_payload = json!({
-        "path": path,
-        "title": title,
-        "content": page,
-    });
-    let reply = create_or_write(vault, &write_payload, overwrite, blocked);
+    let reply = match library_rel(&candidate, &path) {
+        Some(rel) => library.write(&rel, &page, overwrite, blocked),
+        None => create_or_write(
+            vault,
+            &json!({ "path": path, "title": title, "content": page }),
+            overwrite,
+            blocked,
+        ),
+    };
     let parsed: Value = match serde_json::from_str(&reply) {
         Ok(v) => v,
         Err(_) => return reply,
@@ -339,7 +451,7 @@ pub(crate) fn publish(
     candidate.body = body.to_string();
     candidate.status = CandidateStatus::Published;
     candidate.published_path = Some(published_path.clone());
-    // Vault write already landed. Inbox bookkeeping is secondary — the
+    // The page already landed. Inbox bookkeeping is secondary — the
     // reviewer can see the open editor either way.
     let _ = write_candidate(inbox, &candidate);
     let mut result = parsed
@@ -365,6 +477,33 @@ mod tests {
         fs::create_dir_all(&inbox).unwrap();
         fs::create_dir_all(&vault).unwrap();
         (tmp, inbox, vault)
+    }
+
+    fn library_at(root: &Path) -> Library {
+        Library {
+            root: root.to_path_buf(),
+            view: DocumentsView::default(),
+        }
+    }
+
+    /// For a publish that must not go to the library.
+    fn empty_library() -> Library {
+        library_at(Path::new("/no-library"))
+    }
+
+    fn proposed_id(inbox: &Path, source: &str, path: &str) -> String {
+        let v = parse(&propose(
+            "team-1",
+            inbox,
+            &json!({
+                "title": "对账口径",
+                "content": "以渠道单号为准",
+                "sessionId": "sess-9",
+                "source": source,
+                "suggestedPath": path,
+            }),
+        ));
+        v["result"]["id"].as_str().unwrap().to_string()
     }
 
     fn parse(reply: &str) -> Value {
@@ -495,6 +634,7 @@ mod tests {
         let reply = publish(
             &inbox,
             &vault,
+            &empty_library(),
             &json!({ "id": id }),
             &ForbiddenPaths::default(),
         );
@@ -540,6 +680,7 @@ mod tests {
         let refused = parse(&publish(
             &inbox,
             &vault,
+            &empty_library(),
             &json!({ "id": id, "path": "20-domains/keep.md" }),
             &ForbiddenPaths::default(),
         ));
@@ -553,6 +694,7 @@ mod tests {
         let overwritten = parse(&publish(
             &inbox,
             &vault,
+            &empty_library(),
             &json!({ "id": id, "path": "20-domains/keep.md", "overwrite": true }),
             &ForbiddenPaths::default(),
         ));
@@ -602,6 +744,7 @@ mod tests {
         let reply = publish(
             &inbox,
             &vault,
+            &empty_library(),
             &json!({ "id": id }),
             &ForbiddenPaths::default(),
         );
@@ -636,9 +779,129 @@ mod tests {
                 reason: "not accessible".into(),
             },
         )]);
-        let v = parse(&publish(&inbox, &vault, &json!({ "id": id }), &blocked));
+        let v = parse(&publish(
+            &inbox,
+            &vault,
+            &empty_library(),
+            &json!({ "id": id }),
+            &blocked,
+        ));
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["result"]["teamSync"], "not-syncing");
         assert!(vault.join("hr/note.md").exists());
+    }
+
+    #[test]
+    fn a_session_conclusion_is_published_into_the_library_not_the_vault() {
+        let (tmp, inbox, vault) = tmp_pair();
+        let root = tmp.path().join("documents");
+        let id = proposed_id(&inbox, "session-header", "documents/会话结论/对账口径");
+        let v = parse(&publish(
+            &inbox,
+            &vault,
+            &library_at(&root),
+            &json!({ "id": id }),
+            &ForbiddenPaths::default(),
+        ));
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["result"]["path"], "documents/会话结论/对账口径.md");
+        assert_eq!(v["result"]["status"], "published");
+        assert!(v["result"].get("teamSync").is_none());
+        let raw = fs::read_to_string(root.join("会话结论/对账口径.md")).unwrap();
+        assert!(raw.contains("session-id: sess-9"));
+        assert!(raw.contains("以渠道单号为准"));
+        assert!(vault.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_library_path_the_wiki_cannot_compile_is_refused() {
+        let (tmp, inbox, vault) = tmp_pair();
+        let root = tmp.path().join("documents");
+        let id = proposed_id(&inbox, "session-header", "");
+        for path in [
+            "documents/loose.md",
+            "documents/a/note.pdf",
+            "documents/.hidden/a.md",
+            "documents/../knowledge/wiki/a.md",
+        ] {
+            let v = parse(&publish(
+                &inbox,
+                &vault,
+                &library_at(&root),
+                &json!({ "id": id, "path": path }),
+                &ForbiddenPaths::default(),
+            ));
+            assert_eq!(v["errorCode"], "invalid_path", "{path}: {v}");
+        }
+        assert!(!root.exists());
+        assert_eq!(
+            parse(&inbox_get(&inbox, &json!({ "id": id })))["result"]["status"],
+            "pending"
+        );
+    }
+
+    #[test]
+    fn a_library_file_is_replaced_only_when_asked_and_only_when_it_is_here() {
+        let (tmp, inbox, vault) = tmp_pair();
+        let root = tmp.path().join("documents");
+        fs::create_dir_all(root.join("会话结论")).unwrap();
+        fs::write(root.join("会话结论/here.md"), "original").unwrap();
+        let mut library = library_at(&root);
+        library
+            .view
+            .cloud_only
+            .insert("documents/会话结论/cloud.md".to_string());
+        let id = proposed_id(&inbox, "session-header", "");
+        let run = |name: &str, overwrite: bool| {
+            parse(&publish(
+                &inbox,
+                &vault,
+                &library,
+                &json!({
+                    "id": id,
+                    "path": format!("documents/会话结论/{name}.md"),
+                    "overwrite": overwrite,
+                }),
+                &ForbiddenPaths::default(),
+            ))
+        };
+        assert_eq!(run("here", false)["errorCode"], "already_exists");
+        assert_eq!(run("cloud", true)["errorCode"], "not_downloaded");
+        assert!(!root.join("会话结论/cloud.md").exists());
+        let v = run("here", true);
+        assert_eq!(v["result"]["overwritten"], true, "{v}");
+    }
+
+    #[test]
+    fn a_library_folder_this_member_cannot_change_says_not_syncing() {
+        let (tmp, inbox, vault) = tmp_pair();
+        let mut library = library_at(&tmp.path().join("documents"));
+        library.view.write_denied = vec!["documents/制度/".to_string()];
+        let id = proposed_id(&inbox, "session-header", "documents/制度/a.md");
+        let v = parse(&publish(
+            &inbox,
+            &vault,
+            &library,
+            &json!({ "id": id }),
+            &ForbiddenPaths::default(),
+        ));
+        assert_eq!(v["result"]["teamSync"], "not-syncing", "{v}");
+    }
+
+    #[test]
+    fn a_draft_distilled_from_a_document_stays_out_of_the_library() {
+        let (tmp, inbox, vault) = tmp_pair();
+        let root = tmp.path().join("documents");
+        let id = proposed_id(&inbox, "document", "documents/hr/合同.md");
+        let v = parse(&publish(
+            &inbox,
+            &vault,
+            &library_at(&root),
+            &json!({ "id": id }),
+            &ForbiddenPaths::default(),
+        ));
+        assert_eq!(v["ok"], true, "{v}");
+        assert!(vault.join("documents/hr/合同.md").exists());
+        assert!(!root.exists());
     }
 }
