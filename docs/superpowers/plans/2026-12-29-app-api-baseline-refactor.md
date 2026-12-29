@@ -66,18 +66,19 @@ node --import tsx --test --test-concurrency=1 test/app-api/apig-routes.test.ts
 
 ### Task 3: 实现阿里云管理客户端
 
-- [ ] 新建 T/apig-client.test.ts，用脱敏 PoC 响应模拟分页、同名异主、权限不足、限流、超时和重复创建。先跑红。
-- [ ] 新建 A/apig-client.ts，复用 F/package.json 现有阿里云凭据和 OpenAPI 客户端。按 PoC 固定 API 版本与字段，覆盖 Consumer、API Key、FC3 Service、路由、认证策略、授权规则的查询与按需增删改。私网网关实例、监听、域名和 RAM 由基础设施维护，Cloud API 不授予购买、释放或创建角色权限。
-- [ ] 仅管理本平台登记的实例和资源 ID。读回目标函数、限定版本、TLS、方法、精确匹配、认证和移除 X-Api-Key 的 HeaderModify。保留业务 Authorization。认证未就绪时路由不得对外可达，先在隔离入口验证实际发布顺序。
-- [ ] 只对可重试错误做有界退避。写入结果未知时先按归属和配置读回，冲突停止，禁止按名称接管。复测错误分类及日志无密钥，提交客户端。
+- [x] 新建 T/apig-client.test.ts，用脱敏 PoC 响应模拟分页、同名异主、权限不足、限流、超时和重复创建。先跑红。
+- [x] 新建 A/apig-client.ts，复用 F/package.json 现有阿里云凭据和 OpenAPI 客户端。按 PoC 固定 API 版本与字段，覆盖 Consumer、API Key、FC3 Service、路由、认证策略、授权规则的查询与按需增删改。私网网关实例、监听、域名和 RAM 由基础设施维护，Cloud API 不授予购买、释放或创建角色权限。
+- [x] 仅管理本平台登记的实例和资源 ID。读回目标函数、限定版本、TLS、方法、精确匹配、认证和移除 X-Api-Key 的 HeaderModify。保留业务 Authorization。认证未就绪时路由不得对外可达，本地先验证模拟顺序。
+- [ ] Task 5 在隔离入口验证实际发布顺序、认证生效和匿名拒绝。
+- [x] 只对可重试错误做有界退避。写入结果未知时先按归属和配置读回，冲突停止，禁止按名称接管。复测错误分类及日志无密钥，提交客户端。
 
 ### Task 4: 接通 Cloud API 自动授权和撤权
 
-- [ ] 新建 T/apig-controller.test.ts。模拟两个实例抢任务、写成功后进程退出、旧授权晚于撤权、最后一条授权删除、两人共享一条路由。先跑红。
-- [ ] origin/dev 的 A/b1-runtime.ts 仍导入 postgres。对照本地 6B 的 20261231060500_app_api_b1_grant_rpc.sql 选择性移入事务逻辑至 T2 的新迁移，剥离 G1、nonce 和证明文件依赖。将环境授权改为既有 RPC 客户端调用。用无数据库连接串的测试进程证明授权、撤权、任务恢复均可完成，拒绝恢复直连回退。
-- [ ] 新建 A/apig-controller.ts，修改 A/controller-startup.ts、b1-runtime.ts、b1-grants.ts、L/supabase-repo/app-api-kong-controller.ts 和 F/src/server.ts。按受信网关配置选择唯一执行者，复用 RPC 领取任务。将可共用的任务仓库移至 L/supabase-repo/app-api-controller.ts。
-- [ ] 配置后端与默认拒绝策略，读回后才建立 Consumer 与路由的授权关系。撤权优先移除指定关系，核对其他关系未变。最后一条规则删除后仍须拒绝匿名调用。共享对象只在无引用时回收。
-- [ ] 写前和完成时核对意图版本。迟到写入导致云端偏离时按最新意图补偿，记录未确认状态并重试。验证 Cloud API 重启后可恢复，读回失败不得报成功。复绿并提交。
+- [x] 新建 T/apig-controller.test.ts。模拟两个实例抢任务、写成功后进程退出、旧授权晚于撤权、最后一条授权删除、两人共享一条路由。先跑红。
+- [x] origin/dev 的 A/b1-runtime.ts 仍导入 postgres。对照本地 6B 的 20261231060500_app_api_b1_grant_rpc.sql 选择性移入事务逻辑至 T2 的新迁移，剥离 G1、nonce 和证明文件依赖。将环境授权改为既有 RPC 客户端调用。用无数据库连接串的测试进程证明授权、撤权、任务恢复均可完成，拒绝恢复直连回退。
+- [x] 新建 A/apig-controller.ts，修改 A/controller-startup.ts、b1-runtime.ts、b1-grants.ts、L/supabase-repo/app-api-kong-controller.ts 和 F/src/server.ts。按受信网关配置选择唯一执行者，复用 RPC 领取任务。将可共用的任务仓库移至 L/supabase-repo/app-api-controller.ts。
+- [x] 配置后端与默认拒绝策略，读回后才建立 Consumer 与路由的授权关系。撤权优先移除指定关系，核对其他关系未变。最后一条规则删除后仍须拒绝匿名调用。共享对象只在无引用时回收。
+- [x] 写前和完成时核对意图版本。迟到写入导致云端偏离时按最新意图补偿，记录未确认状态并重试。验证 Cloud API 重启后可恢复，读回失败不得报成功。复绿并提交。
 
 ### Task 5: 验证公网和私网入口隔离
 

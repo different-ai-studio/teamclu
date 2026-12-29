@@ -54,3 +54,32 @@
 ### 评审修复与复验
 
 当任一端下线再恢复到相同部署 ID 时，单看部署 ID 和绑定版本不能识别旧回执。复现时两条回归断言失败。修复后，受信部署观察方须传入核验时记录的两端 `api_serving_epoch`，重试不得重新取值替代原证据。九参 RPC 在锁内比对，新证据可用，旧证据被拒。最终 APIG pgTAP 60 项断言全过，分离 owner、双会话、完整空库 205 组和存量升级均已复跑通过。
+
+## Task 3–4 本地验收
+
+本地代码截至 `5000c102f`。未发起云端调用、开通资源或部署。平台 invoke 保持关闭。以下使用合成 App 和模拟 APIG 管理面，不能据此开放流量。
+
+### 接线与回执
+
+- Cloud API 内的 `startAppApiControllers` 按网关环境区分 APIG 和原有 Kong，禁止同一环境双写和错误回退。未配置 `APP_API_APIG_CONFIG` 时不启动 APIG。新授权另需 `APP_API_APIG_ADMISSION_ENABLED=true`。关闭新授权时应保留原配置供撤权任务执行。
+- 在 060500 的平台登记中固定网关环境、实例、账号、区域、APIG 环境和 HTTP API。JSON 配置使用 gatewayEnvironmentId、instanceId、accountId、region、environmentId、httpApiId，另需 privateSuffix、domainIds、privateDnsVerified、quotaVerified。实际 DNS、私网、配额与 RAM 仍需独立核验。不能只改配置接管另一个实例。
+- 管理入口只传已核验用户，通过 `app_api_apig_manage` 在同一事务完成目标环境管理员检查和授权变更。复用服务端 RPC 客户端，无新增数据库登录或直连。旧 scoped 关系保留查询和撤权。新授权须有两端在服证据和调用凭据交付证明，等待部署时无云写入。
+- `app_api_apig_next` 领取任务。控制器核对完整归属后，凭有效租约通过 `app_api_apig_material` 获取加密凭据及固定 FC 版本。写前调用 `app_api_apig_current`，管理面读回后才调用 `app_api_apig_finish`。撤权只移除指定 Consumer 关系，保留路由认证和共享对象。revocation_confirmed 表示管理面已确认规则不存在，未验证数据面已拒绝。
+- 部分创建丢失回执时先核实归属，缺少登记 ID 和专属 TLS 证据时停止接管。运行中的授权被撤销时先撤规则，旧租约结束加 10 秒后复查，期间阻止同一关系重授。仅发生中断的关系在再次确认后每小时复核，遇到新的有效授权停止清理。该间隔是本地恢复策略，不能保证未知云写入立即收敛。
+
+### 失败复现与回归
+
+1. 真实 PG 联调暴露旧 gatewaysReady 依赖 Kong 的 provider enrollment。修复后仅由 APIG 两端 placement 和当前调用方绑定生成 apigReady。缺少有效部署回执仍不能发布。
+2. 撤权首次读回过早允许重授、过期领取后重新排队或被其他实例接管并成功确认，均曾漏掉晚写。新增 pgTAP 先复现，修复后验证二次确认和后续复核。
+3. 模拟授权写入后回执丢失，另一实例使用不同 APIG 环境或 HTTP API。修复后配置不符时不会访问云端或确认撤权，恢复原配置后可继续。
+4. 隔离 PG17.6 以 service_role 执行具名 SQL RPC，用本地临时桥接脚本串联生产 makeB1GrantRepo、runApigOnce 和内存 APIG。实测未部署零写入，注入合成部署证据后授权写入丢失响应仍可读回确认，撤权后规则为零且队列空闲。未经过真实 PostgREST HTTP 或 FC。
+
+### 本地验证结果
+
+- services/fc 执行 npm test 共 4,011 通过，60 跳过，0 失败。跳过含本地 Supabase 不可用等条件测试。npm run typecheck 与 npm run build 通过。
+- 最终空库完整回放 332 份迁移，pgTAP 206 组全部通过，0 隔离。旧库 329 → 332 及重复升级通过，八表摘要不变。分离 owner 的 B1 九组、APIG 两组及双会话并发通过。相同请求只形成一份身份、一个 APIG 任务，零 Kong 任务。
+- 并行测试时旧 app_api_scoped_withdrawal.sql 曾失败一次，单独重跑全套通过，另连续复跑该组十次均通过。原因未定位，未修改旧测试。
+
+### 下一步限制
+
+Task 5 须实测认证策略传播、匿名拒绝、路由发布顺序、保留 Authorization 和移除 X-Api-Key。还需验证阿里云实际响应中的凭据掩码、策略格式、分页和 FC3 限定版本。Task 6 接入可信凭据部署与 FC 物理绑定 evidence.functionName、apigDeploymentId、apigQualifier。新迁移 060500–060700 仅在本地回放，正式发布仍需核对账本和角色权限。未清理现有线上 Kong 资源。
