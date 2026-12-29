@@ -229,7 +229,44 @@ struct ScopedBuild<'a> {
     row: &'a Value,
 }
 
+fn ambiguous_write(error: &crate::CloudError, scoped: bool) -> bool {
+    matches!(error.status, 0 | 502..=504)
+        || (scoped && matches!(error.status, 408 | 500..=599))
+        || matches!(
+            error.code.as_str(),
+            "cloud_unreachable"
+                | "unreadable_response"
+                | "deploy_outcome_unknown"
+                | "http_502"
+                | "http_503"
+                | "http_504"
+        )
+}
+
+fn unknown_deploy() -> OpError {
+    OpError::unknown(
+        "deploy_outcome_unknown",
+        "Could not confirm publication. Check deployment status before retrying.",
+    )
+    .with_next(crate::next_cmd("show"))
+}
+
 impl ScopedBuild<'_> {
+    fn matches_publication(&self, receipt: &Value, digest: &Value) -> bool {
+        receipt["appEnvironmentId"] == self.pin["appEnvironmentId"]
+            && receipt["attemptId"] == self.attempt
+            && receipt["artifactDigest"] == *digest
+            && receipt["status"] == "live"
+            && (receipt["fcStatus"].is_null() || receipt["fcStatus"] == "live")
+            && (receipt["deployProgress"]["attemptId"].is_null()
+                || receipt["deployProgress"]["attemptId"] == self.attempt)
+            && (receipt["id"].is_null() || receipt["id"] == self.pin["appId"])
+            && receipt["releaseId"]
+                .as_str()
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .is_some_and(|id| !id.is_nil())
+    }
+
     fn check_handle(&self, started: &Value, handle: &DeployHandle) -> Result<(), OpError> {
         let env = row_str(self.pin, "appEnvironmentId").ok_or_else(source_conflict)?;
         let app = row_str(self.pin, "appId").ok_or_else(source_conflict)?;
@@ -449,52 +486,56 @@ impl AppOps<'_> {
         //
         // A proxy can return its own error code after forwarding the
         // request. Classify the transport status before converting to OpError.
-        let published = self.cloud
+        let result = self
+            .cloud
             .send(
                 Method::Post,
                 &app_path(app_id, "/deploy/finalize"),
                 Some(&finalize_body),
                 Some(Duration::from_secs(5 * 60)),
             )
-            .await
-            .map_err(|e| {
-                if matches!(e.status,0|502..=504) || matches!(e.code.as_str(),
-                    "cloud_unreachable"|"unreadable_response"|"deploy_outcome_unknown"|"http_502"|"http_503"|"http_504")
-                {
-                    OpError {
-                        kind: crate::ErrorKind::Unknown,
-                        code: "deploy_outcome_unknown".to_string(),
-                        message: "Could not confirm publication. Check deployment status before retrying.".into(),
-                        next: Some(crate::next_cmd("show")),
-                        retryable: false,
-                    }
-                } else {
-                    OpError::from_cloud("Publishing the build (deploy finalize)",&e)
+            .await;
+        let published = match result {
+            Err(e) if ambiguous_write(&e, scoped.is_some()) => {
+                if scoped.is_none() {
+                    return Err(unknown_deploy());
                 }
-            })?;
-        // A missing or stale success receipt cannot authorize a failure
-        // write either. Keep the operation available for reconciliation.
-        if let Some(scope) = scoped {
-            if published["appEnvironmentId"] != scope.pin["appEnvironmentId"]
-                || published["attemptId"] != scope.attempt
-                || published["artifactDigest"] != build["buildProof"]["artifactDigest"]
-                || published["status"] != "live"
-                || (!published["id"].is_null() && published["id"] != app_id)
-                || !published["releaseId"]
-                    .as_str()
-                    .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                    .is_some_and(|id| !id.is_nil())
+                Value::Null
+            }
+            Err(e) => {
+                return Err(OpError::from_cloud(
+                    "Publishing the build (deploy finalize)",
+                    &e,
+                ))
+            }
+            Ok(value) => value,
+        };
+        let Some(scope) = scoped else {
+            return Ok(published);
+        };
+        let digest = &build["buildProof"]["artifactDigest"];
+        if scope.matches_publication(&published, digest) {
+            return Ok(published);
+        }
+        // Never replay a write or infer success from fcStatus. Only the exact
+        // receipt on this environment can resolve a lost or malformed reply.
+        if let Ok(mut detail) = self
+            .get(&app_path(app_id, ""), "Checking the deployment receipt")
+            .await
+        {
+            if detail["id"] == app_id
+                && detail["appEnvironmentId"] == scope.pin["appEnvironmentId"]
+                && detail["fcStatus"] == "live"
+                && detail["deployProgress"]["attemptId"] == scope.attempt
+                && scope.matches_publication(&detail["deploymentReceipt"], digest)
             {
-                return Err(OpError {
-                    kind:crate::ErrorKind::Unknown,
-                    code:"deploy_outcome_unknown".into(),
-                    message:format!("Unconfirmed deployment receipt for attempt {}. Check this environment before retrying.",scope.attempt),
-                    next:Some(crate::next_cmd("show")),
-                    retryable:false,
-                });
+                for key in ["attemptId", "artifactDigest", "status", "releaseId"] {
+                    detail[key] = detail["deploymentReceipt"][key].clone();
+                }
+                return Ok(detail);
             }
         }
-        Ok(published)
+        Err(unknown_deploy())
     }
 
     /// Publish the app's checkout. Replies `{ ok, action: "deploy", app }`.
@@ -609,19 +650,42 @@ impl AppOps<'_> {
             start_body["sourcePin"] = source.clone();
         }
         let preflight = self
-            .call(
+            .cloud
+            .send(
                 Method::Post,
                 &app_path(&app_id, "/deploy/preflight"),
                 Some(&start_body),
                 Some(Duration::from_secs(60)),
-                "Checking deployment configuration",
             )
             .await
-            .map_err(explain_deploy_head_conflict)?;
+            .map_err(|e| {
+                if let Some(source) = pin.filter(|_| ambiguous_write(&e, true)) {
+                    let env = row_str(source, "appEnvironmentId").unwrap_or_default();
+                    unknown_deploy().with_next(crate::next_cmd(&format!(
+                        "show --id {app_id} --environment-id {env}"
+                    )))
+                } else {
+                    explain_deploy_head_conflict(OpError::from_cloud(
+                        "Checking deployment configuration",
+                        &e,
+                    ))
+                }
+            })?;
         let preflight_token = row_str(&preflight, "token").ok_or("preflight returned no token")?;
         let mut build_started = false;
         let mut failure_token = preflight_token.to_string();
-        let mut attempt_id = None;
+        let attempt_id = if let Some(source) = pin {
+            let attempt = row_str(&preflight, "attemptId").ok_or_else(source_conflict)?;
+            let id = uuid::Uuid::parse_str(attempt).map_err(|_| source_conflict())?;
+            if id.is_nil() || preflight["sourcePin"] != *source {
+                return Err(source_conflict());
+            }
+            self.host.deployment_attempt(id);
+            start_body["attemptId"] = json!(attempt);
+            Some(attempt)
+        } else {
+            None
+        };
         let result = async {
             // Absent keeps whatever domain the app is on; only a yes is sent.
             if args.use_app_code_domain {
@@ -629,23 +693,35 @@ impl AppOps<'_> {
             }
             start_body["preflightToken"] = json!(preflight_token);
             let started = self
-                .call(
+                .cloud
+                .send(
                     Method::Post,
                     &app_path(&app_id, "/deploy"),
                     Some(&start_body),
                     Some(Duration::from_secs(60)),
-                    "Starting the deploy (needs admin on the app)",
                 )
                 .await
-                .map_err(explain_deploy_head_conflict)?;
-            build_started = true;
+                .map_err(|e| {
+                    if pin.is_some() && ambiguous_write(&e, true) {
+                        unknown_deploy()
+                    } else {
+                        explain_deploy_head_conflict(OpError::from_cloud(
+                            "Starting the deploy (needs admin on the app)",
+                            &e,
+                        ))
+                    }
+                })?;
             let deploy_token = row_str(&started, "deployToken")
                 .unwrap_or_default()
                 .to_string();
-            if pin.is_some() && !deploy_token.is_empty() {
+            if let Some(attempt) = attempt_id {
+                // A missing or alien handle must never authorize cleanup.
+                if started["attemptId"] != attempt || deploy_token.is_empty() {
+                    return Err(unknown_deploy());
+                }
                 failure_token = deploy_token.clone();
-                attempt_id = row_str(&started, "attemptId").map(String::from);
             }
+            build_started = true;
             let handle = match started.get("image").filter(|v| v.is_object()) {
                 Some(image) => DeployHandle::Push(image.clone()),
                 None => {
@@ -663,7 +739,7 @@ impl AppOps<'_> {
             let scoped = if let Some(pin) = pin {
                 let scope = ScopedBuild {
                     pin,
-                    attempt: attempt_id.as_deref().ok_or_else(source_conflict)?,
+                    attempt: attempt_id.ok_or_else(source_conflict)?,
                     declaration,
                     row,
                 };
@@ -724,9 +800,20 @@ impl AppOps<'_> {
                 )
                 .await;
         }
-        result.map_err(|e| OpError {
-            message: redact_deploy_secrets(&e.message),
-            ..e
+        result.map_err(|mut e| {
+            if let Some(attempt) = attempt_id.filter(|_| e.kind == crate::ErrorKind::Unknown) {
+                let env = row_str(row, "appEnvironmentId").unwrap_or_default();
+                e.next = Some(crate::next_cmd(&format!(
+                    "show --id {app_id} --environment-id {env}"
+                )));
+                e.message = format!(
+                    "Could not confirm deployment attempt {attempt}. Check its receipt before retrying."
+                );
+            }
+            OpError {
+                message: redact_deploy_secrets(&e.message),
+                ..e
+            }
         })
     }
 }
@@ -1007,7 +1094,19 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         "workSource":{"clean":true,"branch":"test","commitSha":sha,"treeSha":tree,"bindingRevision":"7"}});
     let path = |suffix: &str| format!("/v1/apps/{app}{suffix}?appEnvironmentId={env}");
     for case in [
+        "recovered",
+        "final_stale",
+        "final_sibling",
+        "final_replaced",
+        "final_pending",
+        "final_contradiction",
+        "preflight_lost",
+        "final_500",
         "final_502",
+        "prepare_rejected",
+        "prepare_lost",
+        "preflight_stale",
+        "alien_attempt",
         "build_error",
         "final_503",
         "final_504",
@@ -1047,8 +1146,11 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         cloud.reply(
             Method::Post,
             &path("/deploy/preflight"),
-            json!({"token":"preflight"}),
+            json!({"token":"preflight","attemptId":attempt,"sourcePin":if case=="preflight_stale" { Value::Null } else {pin.clone()} }),
         );
+        if case == "preflight_lost" {
+            cloud.fail(Method::Post, &path("/deploy/preflight"), 504, "lost reply");
+        }
         let key = format!("env-deployments/{env}/{attempt}/code.zip");
         let mut prepare = json!({"deployToken":"deploy","sourcePin":pin,"attemptId":attempt,"ossObjectName":key,"presignedPut":format!("https://example.org/{key}?signed")});
         match case {
@@ -1057,10 +1159,19 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
                 prepare["ossObjectName"] =
                     json!(format!("env-deployments/{app}/{attempt}/code.zip"))
             }
+            "alien_attempt" => prepare["attemptId"] = json!(app),
             "legacy" => prepare["attemptId"] = Value::Null,
             _ => {}
         }
         cloud.reply(Method::Post, &path("/deploy"), prepare);
+        if case.starts_with("prepare_") {
+            cloud.fail(
+                Method::Post,
+                &path("/deploy"),
+                if case == "prepare_lost" { 504 } else { 403 },
+                r#"{"error":{"code":"forbidden"}}"#,
+            );
+        }
         let digest = format!("sha256:{}", "e".repeat(64));
         let mut live = json!({"id":app,"fcStatus":"live","appEnvironmentId":env,"status":"live","attemptId":attempt,"artifactDigest":digest,"releaseId":uuid::Uuid::from_u128(4)});
         match case {
@@ -1069,6 +1180,7 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
             "final_digest" => live["artifactDigest"] = json!("bad"),
             "final_release" => live["releaseId"] = json!("invalid"),
             "final_status" => live["status"] = json!("deploying"),
+            "final_contradiction" => live["fcStatus"] = json!("deploying"),
             "final_missing" => live = Value::Null,
             _ => {}
         }
@@ -1083,6 +1195,31 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
                 status,
                 r#"{"error":{"code":"provider_timed_out","message":"test-sentinel-4301"}}"#,
             );
+        }
+        if matches!(
+            case,
+            "recovered" | "final_stale" | "final_sibling" | "final_replaced" | "final_pending"
+        ) {
+            cloud.fail(
+                Method::Post,
+                &path("/deploy/finalize"),
+                409,
+                r#"{"error":{"code":"deploy_outcome_unknown"}}"#,
+            );
+            let mut detail = json!({"id":app,"appEnvironmentId":env,"fcStatus":"live","deployProgress":{"attemptId":attempt},"deploymentReceipt":live});
+            if case == "final_stale" {
+                detail["deploymentReceipt"]["attemptId"] = json!(app);
+            }
+            if case == "final_sibling" {
+                detail["appEnvironmentId"] = json!(app);
+            }
+            if case == "final_replaced" {
+                detail["deployProgress"]["attemptId"] = json!(app);
+            }
+            if case == "final_pending" {
+                detail["fcStatus"] = json!("deploying");
+            }
+            cloud.reply(Method::Get, &path(""), detail);
         }
         let decl = json!({"build":{"kind":"node"}});
         *daemon.manifest.lock().unwrap() =
@@ -1103,11 +1240,44 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         });
         let result = ops.deploy(&row, DeployArgs::default()).await;
         let calls = cloud.calls_to(Method::Post, &path("/deploy/finalize"));
-        if case == "build_error" {
+        if matches!(
+            case,
+            "preflight_lost"
+                | "preflight_stale"
+                | "prepare_lost"
+                | "prepare_rejected"
+                | "alien_attempt"
+                | "legacy"
+        ) {
+            let error = result.unwrap_err();
+            assert!(calls.is_empty());
+            assert!(daemon.builds.lock().unwrap().is_empty());
+            assert!(cloud.calls_to(Method::Patch, &path("")).is_empty());
+            let cancels = cloud.calls_to(Method::Delete, &path("/deploy/preflight"));
+            if case == "prepare_rejected" {
+                assert_eq!(error.code, "forbidden");
+                assert_eq!(
+                    cancels,
+                    vec![Some(json!({"deployToken":"preflight","attemptId":attempt}))]
+                );
+            } else {
+                assert!(cancels.is_empty());
+                if case == "preflight_stale" {
+                    assert!(cloud.calls_to(Method::Post, &path("/deploy")).is_empty());
+                } else {
+                    assert_eq!(error.code, "deploy_outcome_unknown");
+                    assert!(!error.retryable);
+                }
+            }
+        } else if case == "build_error" {
             let error = result.unwrap_err();
             assert_eq!(error.code, "build_failed");
             let patches = cloud.calls_to(Method::Patch, &path(""));
             assert_eq!(patches.len(), 1);
+            assert_eq!(
+                patches[0].as_ref().unwrap()["attemptId"],
+                attempt.to_string()
+            );
             assert!(!patches[0]
                 .as_ref()
                 .unwrap()
@@ -1121,7 +1291,21 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
             assert!(!error.to_json().to_string().contains("test-sentinel-4301"));
             assert!(cloud.calls_to(Method::Patch, &path("")).is_empty());
             assert_eq!(calls.len(), 1);
-        } else if case == "success" {
+            assert_eq!(cloud.calls_to(Method::Get, &path("")).len(), 1);
+        } else if matches!(case, "success" | "recovered") {
+            assert_eq!(daemon.builds.lock().unwrap().len(), 1);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                cloud.calls_to(Method::Get, &path("")).len(),
+                usize::from(case == "recovered")
+            );
+            assert!(cloud.calls_to(Method::Patch, &path("")).is_empty());
+            assert_eq!(
+                cloud.calls_to(Method::Post, &path("/deploy"))[0]
+                    .as_ref()
+                    .unwrap()["attemptId"],
+                attempt.to_string()
+            );
             let out = result.unwrap();
             for key in [
                 "attemptId",
@@ -1155,7 +1339,7 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
                     .unwrap()["deployToken"],
                 "deploy"
             );
-            if matches!(case, "environment" | "branch" | "legacy") {
+            if matches!(case, "environment" | "branch") {
                 assert!(daemon.builds.lock().unwrap().is_empty());
             }
         }

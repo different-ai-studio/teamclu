@@ -2419,6 +2419,20 @@ fn op_outcome(snap: &Value) -> Value {
     match snap["state"].as_str() {
         Some("succeeded") => {
             let mut data = snap["result"].clone();
+            if snap["action"] == "deploy"
+                && !snap["appEnvironmentId"].is_null()
+                && (!snap["attemptId"].is_string()
+                    || data["attemptId"] != snap["attemptId"]
+                    || data["appEnvironmentId"] != snap["appEnvironmentId"]
+                    || data["status"] != "live"
+                    || !data["artifactDigest"].is_string()
+                    || !data["releaseId"].is_string())
+            {
+                let mut out = error_envelope("deploy_outcome_unknown", "The deployment receipt does not match the operation. Check this environment before retrying.",None,8,false);
+                out["error"]["op"] = op;
+                copy_deployment_ids(snap, &mut out["error"]);
+                return out;
+            }
             if let Some(obj) = data.as_object_mut() {
                 obj.insert("op".into(), op);
             }
@@ -2437,7 +2451,16 @@ fn op_outcome(snap: &Value) -> Value {
                     .clone();
             }
             error["op"] = op;
+            copy_deployment_ids(snap, &mut error);
             json!({ "v": 1, "ok": false, "error": error })
+        }
+    }
+}
+
+fn copy_deployment_ids(snap: &Value, error: &mut Value) {
+    for key in ["appEnvironmentId", "attemptId"] {
+        if snap[key].is_string() {
+            error[key] = snap[key].clone();
         }
     }
 }
@@ -2465,10 +2488,17 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
             }
         }
         match op_snapshot(&reply) {
-            Some(next) => snap = next.clone(),
+            Some(next)
+                if next["op"] == op
+                    && ["appEnvironmentId", "attemptId"]
+                        .iter()
+                        .all(|&key| snap[key].is_null() || snap[key] == next[key]) =>
+            {
+                snap = next.clone()
+            }
             // The daemon went away mid-wait: whatever it was doing stopped
             // with it, at a point nobody saw.
-            None => {
+            _ => {
                 let mut e = error_envelope(
                     "outcome_unknown",
                     &format!(
@@ -2480,6 +2510,7 @@ async fn wait_op(daemon: &mut LocalDaemonClient, snap: Value) -> Value {
                     false,
                 );
                 e["error"]["op"] = json!(op);
+                copy_deployment_ids(&snap, &mut e["error"]);
                 return e;
             }
         }
@@ -3090,6 +3121,37 @@ mod tests {
             &("text/plain".to_string(), "0".to_string(), 0),
             "an empty file still carries its length"
         );
+    }
+
+    #[test]
+    fn b2_deploy_cli_rejects_mismatched_terminal_receipts() {
+        let mut snap = json!({"state":"succeeded","action":"deploy","op":"op_1","appEnvironmentId":"e","attemptId":"a","result":{"status":"live","appEnvironmentId":"e","attemptId":"a","releaseId":"r","artifactDigest":"digest"}});
+        assert_eq!(op_outcome(&snap)["data"]["attemptId"], "a");
+        for key in [
+            "attemptId",
+            "appEnvironmentId",
+            "status",
+            "artifactDigest",
+            "releaseId",
+        ] {
+            let prev = snap["result"][key].take();
+            let out = op_outcome(&snap);
+            assert_eq!(exit_of(&out), 8, "{key}");
+            assert_eq!(out["error"]["attemptId"], "a");
+            snap["result"][key] = prev;
+        }
+    }
+
+    #[test]
+    fn b2_deploy_cli_retains_identity_on_failure_or_unknown() {
+        for state in ["failed", "unknown"] {
+            let out = op_outcome(
+                &json!({"state":state,"op":"op_1","action":"deploy","appEnvironmentId":"e","attemptId":"a","error":{"code":"failure","retryable":false}}),
+            );
+            assert_eq!(out["error"]["appEnvironmentId"], "e");
+            assert_eq!(out["error"]["attemptId"], "a");
+            assert_eq!(out["error"]["op"], "op_1");
+        }
     }
 
     #[test]

@@ -353,6 +353,8 @@ pub struct AppOpsBody {
     agent_host: bool,
     #[serde(skip)]
     confirmed_target: Option<Value>,
+    #[serde(skip)]
+    progress: Option<super::app_op_jobs::OpProgress>,
     /// Set by the daemon itself when it runs a long operation in the
     /// background; never read from a request.
     #[serde(skip)]
@@ -1202,7 +1204,11 @@ async fn run(
                 target: target.as_ref(),
             };
             let base_ops = ops;
-            let ops = AppOps::new(&scoped_cloud, &daemon, &CliHost);
+            let host: &dyn Host = match &body.progress {
+                Some(progress) => progress,
+                None => &CliHost,
+            };
+            let ops = AppOps::new(&scoped_cloud, &daemon, host);
             let mut row = ops
                 .get(
                     &teamclu_apps::app_path(&id.to_string(), ""),
@@ -1295,8 +1301,9 @@ async fn run(
             match action {
                 "status" => {
                     let active = row_id_of(&row)
-                        .filter(|_| target.is_none())
-                        .map(|id| store.active_on(&id))
+                        .map(|id| {
+                            store.active_on(&id, target.as_ref().map(|t| t.app_environment_id))
+                        })
                         .unwrap_or_default();
                     Ok(serde_json::json!({
                         "action": "status",
@@ -1305,6 +1312,7 @@ async fn run(
                         "environment": row["environment"],
                         "workSource":row["workSource"],
                         "sourcePin":row["sourcePin"],
+                        "deploymentReceipt": row["deploymentReceipt"],
                         "checkoutError":row["checkoutError"],
                     }))
                 }
@@ -1322,7 +1330,11 @@ async fn run(
                         &team_id,
                         bg.app_id.clone(),
                         row.get("name").and_then(Value::as_str).map(str::to_string),
-                        run_owned(background_principal, state.clone(), action.to_string(), bg),
+                        bg.app_environment_id,
+                        |progress| {
+                            bg.progress = Some(progress);
+                            run_owned(background_principal, state.clone(), action.to_string(), bg)
+                        },
                     );
                     // A failure that comes at once (a lock held, nothing
                     // committed) is answered at once.
@@ -1827,4 +1839,46 @@ fn b2_environment_same_sha_cannot_mask_rebinding() {
         stale[key] = json!(value);
         assert!(verify_source(&row, &record, &stale, None, true).is_err());
     }
+}
+
+#[test]
+fn b2_deploy_build_wire_preserves_attempt_source_and_proof() {
+    use serde_json::json;
+    let app = uuid::Uuid::from_u128(1);
+    let env = uuid::Uuid::from_u128(2);
+    let attempt = uuid::Uuid::from_u128(3);
+    let sha = "a".repeat(40);
+    let tree = "b".repeat(40);
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let proof = json!({"artifactDigest":digest,"buildInputDigest":digest,"declarationDigest":digest,"migrationDigest":digest,"commitSha":sha,"treeSha":tree});
+    let pin = json!({"appId":app,"appEnvironmentId":env,"branch":"test","repositoryId":"github:123","commitSha":sha,"treeSha":tree,"bindingRevision":"9007199254740993"});
+    let request = json!({"appId":app,"teamId":"team","revision":sha,"sourcePin":pin,"attemptId":attempt,"gitCommitSha":sha,"gitRemoteUrl":"https://github.com/example/app","presignedPut":"https://example.org/code.zip?signed",
+        "expectedDeclaration":{"build":{"kind":"node"},"start":{"port":9000}}});
+    let body: apps::BuildAppBody = from_value(&request).unwrap();
+    let response = to_value(Json(apps::BuildAppResponse {
+        status: "built",
+        source_pin: body.source_pin,
+        attempt_id: body.attempt_id,
+        build_proof: Some(proof.clone()),
+        declaration: body.expected_declaration.unwrap(),
+        revision: body.revision,
+        artifact_verification: Some(crate::sync::app_build::ArtifactVerification {
+            status: "checked",
+            target: "Linux/x86_64",
+            host_os: "linux".into(),
+            host_arch: "x86_64".into(),
+            unknown_files: vec![],
+            revision: Some(sha.clone()),
+        }),
+        git_commit_sha: Some(body.git_commit_sha),
+        image: None,
+        migrations: vec![],
+    }))
+    .unwrap();
+    teamclu_apps::require_artifact_verification(&response, &sha).unwrap();
+    assert_eq!(response["sourcePin"], pin);
+    assert_eq!(response["attemptId"], attempt.to_string());
+    assert_eq!(response["buildProof"], proof);
+    assert_eq!(response["gitCommitSha"], sha);
+    assert!(response.get("presignedPut").is_none());
 }

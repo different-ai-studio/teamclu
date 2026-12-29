@@ -109,6 +109,9 @@ pub trait Host: Send + Sync {
     /// An app was created, changed or deployed — refresh whatever shows it.
     fn app_changed(&self, _row: &Value) {}
 
+    /// Scoped preflight minted this attempt. Persist only its public identity.
+    fn deployment_attempt(&self, _attempt: uuid::Uuid) {}
+
     /// The git author a seed commits as, `(name, email)`. Either half may be
     /// missing; the daemon has its own default.
     fn git_identity(&self) -> (Option<String>, Option<String>) {
