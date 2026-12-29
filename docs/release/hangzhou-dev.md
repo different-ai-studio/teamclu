@@ -335,7 +335,8 @@ Do not downgrade to a writer that assumes LATEST.
 - Keep physical GC off for the first scan. Use the existing
   `/v1/internal/app-cron/tick` and review redacted candidates via
   [planFcGc](../../services/fc/src/lib/app-environments/fc-retention.ts).
-  The tick returns counters. A preview can repeat after restart. Preserve
+  The HTTP response omits GC counters. The internal planner needs a trusted
+  caller for a redacted report. A preview can repeat after restart. Preserve
   the five latest distinct successful versions by first switch, all current
   and referenced versions, unresolved operations and confirmed never-served
   failures younger than 24 hours. Keep B2 Release and OSS retention separate.
