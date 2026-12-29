@@ -1,3 +1,4 @@
+import { useUIStore } from '@/stores/ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -46,6 +47,7 @@ vi.mock('../AppDeployActions', () => ({ AppDeployActions: () => <div data-testid
 vi.mock('../AppLocalPathRow', () => ({ AppLocalPathRow: () => <div data-testid="app-local-path" /> }))
 
 vi.mock('@/lib/utils', () => ({
+  isTauri: () => false,
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
 }))
 
@@ -361,6 +363,20 @@ describe('AppControlPanel', () => {
     await waitFor(() => expect(backendMocks.listAppCronJobs).toHaveBeenCalled())
     expect(screen.getByTestId('app-deploy-actions')).toBeInTheDocument()
     expect(screen.getByTestId('app-local-path')).toBeInTheDocument()
+  })
+
+  it.each([false, true])('keeps the overview only when pinned (%s)', async (pinned) => {
+    const { appControlPanelOpen, sessionDrawerPinned } = useUIStore.getState()
+    try {
+      useUIStore.setState({ appControlPanelOpen: true, sessionDrawerPinned: pinned })
+      render(<AppControlPanel app={baseApp} />)
+      const settings = screen.getByTestId('app-control-open-settings')
+      expect(settings).toHaveTextContent('更多')
+      await userEvent.click(settings)
+      expect(useUIStore.getState().appControlPanelOpen).toBe(pinned)
+    } finally {
+      useUIStore.setState({ appControlPanelOpen, sessionDrawerPinned })
+    }
   })
 
   it('opens the matching tab from each row', async () => {

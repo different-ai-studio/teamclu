@@ -1,3 +1,4 @@
+import { useUIStore } from '@/stores/ui'
 import { panelTarget } from '@/lib/apps/environment-request'
 import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
@@ -360,6 +361,12 @@ function AppCopyMenu({ app }: { app: AppRow }) {
   )
 }
 
+function openDetail(open: () => void) {
+  open()
+  const ui = useUIStore.getState()
+  if (ui.appControlPanelOpen && !ui.sessionDrawerPinned) ui.closeAppControlPanel()
+}
+
 export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
   const { t } = useTranslation()
   const app = useConfirmedApp(row) ?? row
@@ -375,7 +382,7 @@ export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
             label={t('apps.environments.manage')}
             value={null}
             testId="app-control-open-settings"
-            onOpen={() => openAppSettings(app, t('apps.environments.manage'))}
+            onOpen={() => openDetail(() => openAppSettings(app, t('apps.environments.manage')))}
           />
         </div>
       )}
@@ -507,8 +514,10 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
     if (summaryLoading.tables) return
     const tables = summary.tables
     if (tables && !('reason' in tables)) {
-      if (tables.first) openAppDataTable(app, tables.first)
-      else openAppData(app, t('apps.data.title', '线上数据'))
+      openDetail(() => {
+        if (tables.first) openAppDataTable(app, tables.first)
+        else openAppData(app, t('apps.data.title', '线上数据'))
+      })
       return
     }
     toast.info(tablesValue)
@@ -636,21 +645,21 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
               : t('apps.controlPanel.summaryNotDeployed', 'Not deployed')}
             testId="app-control-open-observability"
             disabled={!deployed}
-            onOpen={() => openAppObservability(app, t('apps.observability.title', 'Observability'))}
+            onOpen={() => openDetail(() => openAppObservability(app, t('apps.observability.title', 'Observability')))}
           />
           <SummaryRow
             label={t('apps.files.tabTitle', '应用附件')}
             value={filesValue}
             loading={summaryLoading.files}
             testId="app-control-open-files"
-            onOpen={() => openAppFiles(app, t('apps.files.tabTitle', '应用附件'))}
+            onOpen={() => openDetail(() => openAppFiles(app, t('apps.files.tabTitle', '应用附件')))}
           />
           <SummaryRow
             label={t('apps.cron.tabTitle', '定时任务')}
             value={cronValue}
             loading={summaryLoading.cronJobs}
             testId="app-control-open-cron"
-            onOpen={() => openAppCron(app, t('apps.cron.tabTitle', '定时任务'))}
+            onOpen={() => openDetail(() => openAppCron(app, t('apps.cron.tabTitle', '定时任务')))}
           />
         </Group>
         <Group title={t('apps.mainSession.group', 'Agent')}>
@@ -665,29 +674,29 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
             value={membersValue}
             loading={summaryLoading.members}
             testId="app-control-open-access"
-            onOpen={() => openAppAccess(app, t('apps.access.tabTitle', '协作权限'))}
+            onOpen={() => openDetail(() => openAppAccess(app, t('apps.access.tabTitle', '协作权限')))}
           />
           <SummaryRow
             label={t('apps.auth.tabTitle', '应用权限')}
             description={t('apps.controlPanel.authHint', '谁能访问线上页面')}
             value={rulesValue}
             testId="app-control-open-auth"
-            onOpen={() => openAppAuth(app, t('apps.auth.tabTitle', '应用权限'))}
+            onOpen={() => openDetail(() => openAppAuth(app, t('apps.auth.tabTitle', '应用权限')))}
           />
           <SummaryRow
             label={t('apps.env.tabTitle', '变量与密钥')}
             value={envValue}
             loading={summaryLoading.env}
             testId="app-control-open-env"
-            onOpen={() => openAppEnv(app, t('apps.env.tabTitle', '变量与密钥'))}
+            onOpen={() => openDetail(() => openAppEnv(app, t('apps.env.tabTitle', '变量与密钥')))}
           />
         </Group>
         {!app.appEnvironmentId && <div className="mt-5 border-t border-border-soft pt-3">
           <SummaryRow
-            label={t('apps.controlPanel.settings', '应用设置')}
+            label={t('apps.controlPanel.more', '更多')}
             value={null}
             testId="app-control-open-settings"
-            onOpen={() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置'))}
+            onOpen={() => openDetail(() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置')))}
           />
         </div>}
       </div>
