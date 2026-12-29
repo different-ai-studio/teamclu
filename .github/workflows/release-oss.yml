@@ -41,6 +41,34 @@ on:
         description: "Version tag to publish (e.g. v0.2.8-beta.1)"
         required: true
         type: string
+      publish_mode:
+        description: "direct: publish to latest.json + release page + GitHub Release; rollout: TeamClu Beta only, publish to beta/rollout.json without changing latest.json"
+        required: false
+        type: choice
+        options:
+          - direct
+          - rollout
+        default: direct
+      rollout_percentage:
+        description: "Initial rollout percentage 0-100 (only used when publish_mode=rollout)"
+        required: false
+        type: string
+        default: "0"
+      rollout_allow_device_ids:
+        description: "Comma-separated device IDs to target first (only used when publish_mode=rollout)"
+        required: false
+        type: string
+        default: ""
+      rollout_allow_team_ids:
+        description: "Comma-separated team IDs to target first (only used when publish_mode=rollout)"
+        required: false
+        type: string
+        default: ""
+      rollout_note:
+        description: "Optional audit note recorded in rollout.json history (only used when publish_mode=rollout)"
+        required: false
+        type: string
+        default: ""
 
 # Keyed on channel alone, deliberately: every release overwrites that channel's
 # brand's single latest.json, so two releases of the SAME brand are never safe to
@@ -102,6 +130,12 @@ jobs:
       # `strip = "debuginfo"` still strips it, and the dSYM is written first.
       CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
     steps:
+      - name: Validate publish_mode for brand
+        if: inputs.publish_mode == 'rollout' && inputs.brand != 'teamclu'
+        run: |
+          echo "::error::publish_mode=rollout is only supported for brand=teamclu (domestic Beta)"
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -511,6 +545,13 @@ jobs:
       # a separate file; the shipped .exe only gains its path.
       CARGO_PROFILE_RELEASE_STRIP: none
     steps:
+      - name: Validate publish_mode for brand
+        if: inputs.publish_mode == 'rollout' && inputs.brand != 'teamclu'
+        shell: bash
+        run: |
+          echo "::error::publish_mode=rollout is only supported for brand=teamclu (domestic Beta)"
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -857,6 +898,12 @@ jobs:
       matrix:
         target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu]
     steps:
+      - name: Validate publish_mode for brand
+        if: inputs.publish_mode == 'rollout' && inputs.brand != 'teamclu'
+        run: |
+          echo "::error::publish_mode=rollout is only supported for brand=teamclu (domestic Beta)"
+          exit 1
+
       - uses: actions/checkout@v7
 
       # amuxd carries no visual branding, but it still needs the brand's OSS
@@ -1113,6 +1160,12 @@ jobs:
     # Healthy peak over the last 6 releases was 0.5 min.
     timeout-minutes: 20
     steps:
+      - name: Validate publish_mode for brand
+        if: inputs.publish_mode == 'rollout' && inputs.brand != 'teamclu'
+        run: |
+          echo "::error::publish_mode=rollout is only supported for brand=teamclu (domestic Beta)"
+          exit 1
+
       - uses: actions/checkout@v7
 
       # The release page needs the brand's name, logo and accent colour, so this
@@ -1161,6 +1214,7 @@ jobs:
         run: bash scripts/ci/oss-release-cdn.sh setup
 
       - name: Assemble latest.json + release page and publish to OSS
+        if: inputs.publish_mode != 'rollout'
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
@@ -1173,11 +1227,40 @@ jobs:
           python3 -m pip install oss2 --quiet --break-system-packages 2>/dev/null || pip3 install oss2 --quiet --break-system-packages
           python3 scripts/publish-oss-release.py
 
+      - name: Publish TeamClu rollout.json (keep latest.json on stable)
+        if: inputs.publish_mode == 'rollout'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          TAG: ${{ inputs.tag }}
+          ROLLOUT_PERCENTAGE: ${{ inputs.rollout_percentage || '0' }}
+          ROLLOUT_ALLOW_DEVICE_IDS: ${{ inputs.rollout_allow_device_ids }}
+          ROLLOUT_ALLOW_TEAM_IDS: ${{ inputs.rollout_allow_team_ids }}
+          ROLLOUT_NOTE: ${{ inputs.rollout_note }}
+        run: |
+          if [ "$BRAND" != teamclu ]; then
+            echo "::error::publish_mode=rollout is only supported for brand=teamclu"
+            exit 1
+          fi
+          if [ -z "$OSS_ACCESS_KEY_ID" ]; then
+            echo "::error::OSS secrets not configured — cannot publish rollout policy"
+            exit 1
+          fi
+          python3 -m pip install oss2 --quiet --break-system-packages 2>/dev/null || pip3 install oss2 --quiet --break-system-packages
+          python3 scripts/oss_rollout.py start-from-release \
+            --directory candidate \
+            --proof upgrade-proof/upgrade-results.json \
+            --percentage "$ROLLOUT_PERCENTAGE" \
+            --allow-device-ids "$ROLLOUT_ALLOW_DEVICE_IDS" \
+            --allow-team-ids "$ROLLOUT_ALLOW_TEAM_IDS" \
+            --actor "${{ github.actor }}" \
+            --note "$ROLLOUT_NOTE"
+
       - name: Refresh CDN cache for the release directory and manifest files
         # Empty when the bucket is served straight from its OSS endpoint (no CDN
         # in front) — there is no edge cache to purge, and the region would be
         # wrong anyway.
-        if: env.CDN_REFRESH_REGION != ''
+        if: env.CDN_REFRESH_REGION != '' && inputs.publish_mode != 'rollout'
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
@@ -1222,13 +1305,31 @@ jobs:
             bash scripts/ci/oss-release-cdn.sh refresh "$PATHS"
           fi
 
+      - name: Refresh CDN cache for the rollout candidate and policy
+        if: env.CDN_REFRESH_REGION != '' && inputs.publish_mode == 'rollout'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          BASE="${CDN_BASE%/}/${OSS_PREFIX}"
+          VERSION_DIR="$BASE/$TAG/"
+          echo "Refreshing CDN directory: $VERSION_DIR"
+          bash scripts/ci/oss-release-cdn.sh refresh "$VERSION_DIR" "$VERSION_DIR" Directory
+          echo "Refreshing CDN rollout policy: $BASE/rollout.json"
+          bash scripts/ci/oss-release-cdn.sh refresh "$BASE/rollout.json" "$BASE/rollout.json"
+
       - name: Read back the accepted public TeamClu manifest
-        if: inputs.brand == 'teamclu'
+        if: inputs.brand == 'teamclu' && inputs.publish_mode != 'rollout'
         run: python3 scripts/beta_windows_release.py confirm-public
+
+      - name: Read back the published TeamClu rollout policy
+        if: inputs.brand == 'teamclu' && inputs.publish_mode == 'rollout'
+        run: python3 scripts/oss_rollout.py confirm-rollout --state-dir candidate
 
       - name: Restore the previous TeamClu manifest after a publication failure
         id: restore-teamclu-manifest
-        if: failure() && !cancelled() && inputs.brand == 'teamclu'
+        if: failure() && !cancelled() && inputs.brand == 'teamclu' && inputs.publish_mode != 'rollout'
         env:
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
@@ -1244,11 +1345,28 @@ jobs:
           bash scripts/ci/oss-release-cdn.sh refresh "$URL" "$URL"
           python3 scripts/beta_windows_release.py confirm-restored
 
+      - name: Restore the previous TeamClu rollout policy after a publication failure
+        id: restore-teamclu-rollout
+        if: failure() && !cancelled() && inputs.brand == 'teamclu' && inputs.publish_mode == 'rollout'
+        env:
+          OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
+          OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
+        run: |
+          if [ -f candidate/rollout-attempt ]; then
+            python3 scripts/oss_rollout.py restore-rollout --state-dir candidate
+          fi
+
+      - name: Refresh the restored TeamClu rollout policy
+        if: failure() && !cancelled() && steps.restore-teamclu-rollout.outputs.restored == 'true'
+        run: |
+          URL="${CDN_BASE%/}/$OSS_PREFIX/rollout.json"
+          bash scripts/ci/oss-release-cdn.sh refresh "$URL" "$URL"
+
   # TeamClu only. Runs beside publish-manifest: both wait for the desktop
   # installers, neither waits for the linux amuxd build.
   publish-github-release:
     needs: [build-macos, build-windows]
-    if: always() && inputs.brand == 'teamclu' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
+    if: always() && inputs.brand == 'teamclu' && inputs.publish_mode != 'rollout' && needs.build-macos.result == 'success' && needs.build-windows.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

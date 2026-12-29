@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react"
+import { useEffect, useState, useCallback, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { RefreshCw, AlertCircle, CheckCircle2 } from "lucide-react"
 import ReactMarkdown from "react-markdown"
@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { getFeatures } from "@/lib/config/remote-features"
 import { useAutoUpdatePreferenceStore } from "@/stores/auto-update-preference-store"
+import { getLastSyncedTeamGateId, subscribeLocalCacheTeamGate } from "@/stores/current-team"
 import { useUpdaterStore } from "@/stores/updater"
 import { useAutoRestartOrchestration } from "./use-auto-restart"
 import { isWindowsPlatform as isWindows } from "@/lib/platform"
@@ -91,6 +92,7 @@ export function UpdateDialogContainer() {
   )
   const [dismissed, setDismissed] = useState(false)
   const [restarting, setRestarting] = useState(false)
+  const lastCheckedTeamIdRef = useRef<string | null>(null)
   const mode = useAutoUpdatePreferenceStore((s) => s.mode)
   const { restartCountdown, cancelAutoRestart } = useAutoRestartOrchestration()
 
@@ -114,9 +116,32 @@ export function UpdateDialogContainer() {
       checkForUpdates(true)
     }, 4 * 60 * 60 * 1000)
 
+    const recheckForTeam = (teamId: string | null) => {
+      if (!teamId) {
+        lastCheckedTeamIdRef.current = null
+        return
+      }
+      if (lastCheckedTeamIdRef.current === teamId) {
+        return
+      }
+      const state = useUpdaterStore.getState().update.state
+      if (state !== "idle" && state !== "up-to-date") {
+        return
+      }
+      lastCheckedTeamIdRef.current = teamId
+      void checkForUpdates(true)
+    }
+
+    const unsubscribeTeamGate = subscribeLocalCacheTeamGate(recheckForTeam)
+    const alreadySyncedTeam = getLastSyncedTeamGateId()
+    if (alreadySyncedTeam) {
+      recheckForTeam(alreadySyncedTeam)
+    }
+
     return () => {
       clearTimeout(timer)
       clearInterval(interval)
+      unsubscribeTeamGate()
     }
   }, [mode, checkForUpdates])
 
