@@ -76,6 +76,19 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       }
       return { releaseId: data.releaseId };
     },
+    async fcCandidate(fence: OperationFence, step: "reserve" | "bound" | "candidate",
+      input: { target: import("./fc-state.js").FcTarget; releaseId: string; requestHash: string;
+        artifact: ZipArtifact; versionId?: string; evidence?: import("./fc-evidence.js").FcEvidence }) {
+      validate(fence);
+      if (!fence.attemptId || !fence.token || input.target.appId !== appId ||
+          input.target.environmentId !== environmentId) environmentUnavailable();
+      const result = await lifecycleRpc(db, "fc_candidate", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_input: input,
+      });
+      if (!result || (step !== "reserve" && (result.state !== step || result.versionId !== input.versionId)))
+        environmentUnavailable();
+      return result;
+    },
     async transition(action: Transition, fence: OperationFence, input: object = {}) {
       validate(fence);
       return rpc(action, { ...input, ...fence });

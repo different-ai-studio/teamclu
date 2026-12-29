@@ -1,3 +1,6 @@
+import { candidateDeployment } from "../../app-environments/fc-candidate.js";
+import { resolveAppPlatform } from "../index.js";
+import { readAppsOriginAuthConfig } from "../../apps-origin-auth.js";
 import { b1Enabled } from "../../app-api/b1-gate.js";
 import { prepareB1Deployment } from "../../app-api/b1-deployment.js";
 import { deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
@@ -2355,7 +2358,26 @@ export function makeAppsRepo(host: any) {
           if (stageOne) stripStageOneDeployEnv(userEnv);
           const envDeployedAt = ops ? claimed.envDeployedAt : new Date().toISOString();
           if (fence) await assertFence(fence, lifecycleAdmin);
+          // Only a server-owned M2 claim may opt into C1. The old B2 claim
+          // has no such field, and M1 blocks legacy claims on managed sites.
+          let fcCandidate: ReturnType<typeof candidateDeployment> | undefined;
+          if (owner && claimed.fcCandidate !== undefined) {
+            if (!resources || !release || !forgeHosted || image || b1 || !credentials) environmentUnavailable();
+            const env = envFor(existing);
+            const compute = resolveAppPlatform(resources.infraProfile).platform?.compute;
+            const entry = compute?.ops({ originAuth: readAppsOriginAuthConfig(env) }).stableEntry?.({
+              ...appFunctionTargetFromRow(existing), appId, slug: existing.slug,
+              ...(resources.initial === false && { originEnvironmentId: owner.environmentId }),
+            });
+            if (!entry || !compute.fcVersions) environmentUnavailable();
+            fcCandidate = candidateDeployment({
+              admin: lifecycleAdmin, env, ops, release, resources, requestHash, plan: claimed.fcCandidate,
+              database: needsDatabase(existing.type) ? resources.databasePin : null,
+              fence: owner, entry, versions: config => compute.fcVersions(config), checkFence,
+            });
+          }
           const providerInput = {
+            ...(fcCandidate && { fcCandidate }),
             ...(fence ? { requireConfirmedDeployment: true } : {}),
             ...appFunctionTargetFromRow(existing),
             ...(resources ? { resources } : {}),
@@ -2387,6 +2409,9 @@ export function makeAppsRepo(host: any) {
           };
           providerInvoked = true;
           const r = await cloud.finalizeDeploy(providerInput);
+          // M2/T6 takes over here. A candidate alone can never commit the
+          // legacy live projection or cause a second publish on retry.
+          if (fcCandidate || r.candidate) throw unknownRelease();
           if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
           let gateway: ReturnType<NonNullable<typeof b1>["gateway"]> | undefined;
           if (resources && commit) {

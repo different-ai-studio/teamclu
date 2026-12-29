@@ -169,7 +169,16 @@ export interface FcOpsConfig {
    */
   logs?: () => { project: string; logstore: string } | undefined;
 }
+// Pass only the expected version configuration. UpdateFunction omits the
+// creation defaults, so a drifted role or resource limit will fail readback.
+function candidateConfig(body: VersionConfig, role: string | undefined): VersionConfig {
+  const { runtime, environmentVariables, internetAccess, vpcConfig, logConfig, customRuntimeConfig, layers } = body;
+  return { runtime, environmentVariables, internetAccess, vpcConfig, logConfig, customRuntimeConfig, layers,
+    handler: "index.handler", memorySize: 512, cpu: 0.5, timeout: 60, diskSize: 512, role };
+}
+
 export interface EnsureFunctionArgs {
+  beforeCandidateWrite?: (expected: VersionConfig) => Promise<void>;
   /** Run after provider and OSS reads, outside write reconciliation. */
   prepareWrite?: (variables: Record<string, string>) => Promise<void>;
   expectedFunction?: { id: string | null; account: string; region: string; log?: string };
@@ -1117,6 +1126,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
+        if (args.beforeCandidateWrite) await args.beforeCandidateWrite(candidateConfig(body, cfg.role));
         if (args.prepareWrite) await args.prepareWrite(body.environmentVariables!);
         let response;
         try {
@@ -1153,6 +1163,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         ...functionNetworkInput(cfg.vpc),
         ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
       });
+      if (args.beforeCandidateWrite) await args.beforeCandidateWrite(candidateConfig(body, cfg.role));
       if (args.prepareWrite) await args.prepareWrite(body.environmentVariables!);
       let response;
       try {

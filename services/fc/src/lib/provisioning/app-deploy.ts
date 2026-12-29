@@ -1,3 +1,5 @@
+import type { VersionRef } from "../app-environments/fc-state.js";
+import type { VersionConfig } from "../app-platform/aliyun/versions.js";
 import { validArchiveSource, type ZipArtifact } from "../app-environments/archive-evidence.js";
 import { prepareScopedDeployment, ScopedWriteRejected, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
 import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
@@ -451,6 +453,7 @@ export interface FinalizeDeps {
         ossObjectName: string;
         ossBucketName?: string;
         archiveEvidence?: ZipArtifact;
+        beforeCandidateWrite?: (expected: VersionConfig) => Promise<void>;
         physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
         checkScopedArchive?: NonNullable<FinalizeInput["b1Deployment"]>["checkedArchiveChecksum"];
         env: Record<string, string>;
@@ -489,6 +492,12 @@ export interface FinalizeDeps {
   logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  /** Server-only C1 capability. No trigger or scaling writes during preparation. */
+  fcCandidate?: {
+    physicalArchive: Pick<ZipArtifact, "versionId" | "size">;
+    beforeWrite(config: VersionConfig): Promise<void>;
+    complete(evidence: FunctionDeployEvidence, desired: Record<string, string>): Promise<VersionRef>;
+  };
   /** Internal operation capability constructed after the service claims a sealed B2 deployment. */
   b1Deployment?: Awaited<ReturnType<typeof import("../app-api/b1-evidence.js").deploymentSource>>;
   /** Active environments may release the fence only on a known outcome. */
@@ -623,12 +632,16 @@ export function effectiveRuntimeEnv(deps: Pick<FinalizeDeps, "extraEnv">, input:
 }
 
 export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
-  fcEndpoint: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+  candidate?: VersionRef; fcEndpoint?: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
 }> {
   if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
   let dispatched = false;
   try {
     const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    if (input.fcCandidate) {
+      if (!("candidate" in result) || !result.candidate) throw unknownDeploymentOutcome();
+      return result;
+    }
     if (input.deploymentEnvironmentId) {
       const triggerId = await deps.fcOps.readHttpTriggerId?.(input.fcFunctionName, input.verificationSignal);
       const old = input.resources?.bindings.find(b => b.purpose === "trigger");
@@ -676,6 +689,14 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
   const scopedZip = input.deploymentEnvironmentId && input.declaration && !isContainerKind(input.declaration.build.kind);
+  if (input.fcCandidate) {
+    if (!scopedZip || !usesPrivateFcOrigin() || input.b1Deployment || deps.scopedDeployment || input.image)
+      throw new ApiError(409, "fc_candidate_unavailable", "Versioned deployment unavailable");
+    // No adapter can currently direct a private, read-only HTTP check to a
+    // numeric qualifier. Never substitute a request against the old stable.
+    if (input.declaration.start.healthCheckPath)
+      throw new ApiError(409, "fc_candidate_health_unavailable", "Candidate health check unavailable");
+  }
   if (scopedZip) {
     const attempt = input.resources?.deploymentAttemptId;
     if (!input.requireConfirmedDeployment || !attempt || !input.ossBucketName ||
@@ -833,6 +854,10 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
+      ...(input.fcCandidate && {
+        physicalArchive: input.fcCandidate.physicalArchive,
+        beforeCandidateWrite: input.fcCandidate.beforeWrite,
+      }),
       ...(scopedZip && input.b1Deployment && {
         physicalArchive: input.b1Deployment.physicalArchive,
         checkScopedArchive: input.b1Deployment.checkedArchiveChecksum,
@@ -871,6 +896,15 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         (scopedZip && error instanceof FunctionArchiveRejectedError))) throw error;
     if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);
+  }
+  if (input.fcCandidate) {
+    if (!verify || !readyEvidence) throw unknownDeploymentOutcome();
+    const evidence = await verify(false);
+    if (evidence.functionId !== readyEvidence.functionId || evidence.deployMarker !== readyEvidence.deployMarker ||
+        evidence.artifactKind !== readyEvidence.artifactKind || evidence.artifactIdentity !== readyEvidence.artifactIdentity)
+      throw unknownDeploymentOutcome();
+    const candidate = await input.fcCandidate.complete(evidence, env);
+    return { candidate, deploymentEvidence: evidence };
   }
   const complete = async (endpoint: string) => {
     verificationSignal?.throwIfAborted();
