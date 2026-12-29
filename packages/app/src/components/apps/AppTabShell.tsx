@@ -74,7 +74,7 @@ export function AppTabShell({
   }
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <AppEnvironmentBoundary app={app} overview={environmentAware && environmentOverview
+      <AppEnvironmentBoundary app={app} tableSelection={environmentAware && !!environmentOverview} overview={environmentAware && environmentOverview
         ? context => content(app, environmentOverview(app, context))
         : undefined}>
         {detail => environmentAware && detail.appEnvironmentId ? content(detail, (

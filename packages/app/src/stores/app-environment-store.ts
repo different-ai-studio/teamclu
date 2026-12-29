@@ -54,6 +54,12 @@ export function createAppEnvironmentStore(reader: () => EnvironmentReader = () =
       const previous = get().entries[key]
       const cached = previous?.page
       if (explicitId !== undefined && (!cached || !resolveSelection('open', explicitId, cached))) return
+      // An initially displayed access default is not a work choice until clicked.
+      // Preserve the verified detail, draft and request generation on activation.
+      if (explicitId && previous?.selectedId === explicitId && previous.status === 'ready' && previous.detail) {
+        if (previous.explicitId !== explicitId) put(key, { ...previous, explicitId })
+        return
+      }
       const request = ++sequence
       const current = () => get().entries[key]?.request === request
       const selectedId = explicitId ?? previous?.selectedId ?? null

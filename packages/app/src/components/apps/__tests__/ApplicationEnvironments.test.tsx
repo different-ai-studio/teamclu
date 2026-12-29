@@ -8,7 +8,7 @@ import { AppSettingsTabContent } from '../AppSettingsTabContent'
 import { AppControlPanel } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
-  listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
+  listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
   listAppEnvironments: vi.fn(), getApp: vi.fn(), listEnvironmentRecycleBin: vi.fn(),
   listEnvironmentBranches: vi.fn(), createEnvironment: vi.fn(), patchEnvironment: vi.fn(),
   setEnvironmentDefaults: vi.fn(), recycleEnvironment: vi.fn(), restoreEnvironment: vi.fn(),
@@ -174,7 +174,7 @@ it('recycles the selected offline non-default target only after a separate confi
     ({ ...app, id, appEnvironmentId, canManageDeployment: true, fcStatus: 'uninstalled' }))
   show()
   await screen.findByText(label('add'))
-  fireEvent.change(screen.getByLabelText('apps.environmentPicker.label'), { target: { value: 'test' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Test', hidden: true }))
   await click('recycle')
   expect(apps.recycleEnvironment).not.toHaveBeenCalled()
   await click('confirm')
@@ -185,7 +185,7 @@ it('recycles the selected offline non-default target only after a separate confi
 it('discards an old confirmation on target switch', async () => {
   show()
   await click('undeploy')
-  fireEvent.change(screen.getByLabelText('apps.environmentPicker.label'), { target: { value: 'test' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Test', hidden: true }))
   await screen.findByText(label('add'))
   expect(screen.queryByRole('alertdialog')).toBeNull()
   expect(apps.undeployEnvironment).not.toHaveBeenCalled()
@@ -249,7 +249,7 @@ it.each([false, true])('lets the server decide if a sole visible non-default tar
   apps.getApp.mockResolvedValue({ ...app, appEnvironmentId: 'test', canManageDeployment: true, fcStatus: 'uninstalled' })
   if (last) apps.recycleEnvironment.mockRejectedValue({ status: 409 })
   show()
-  fireEvent.change(await screen.findByLabelText('apps.environmentPicker.label'), { target: { value: 'test' } })
+  fireEvent.click(await screen.findByRole('button', { name: 'Test' }))
   expect(await screen.findByRole('button', { name: label('recycle') })).toBeEnabled()
   await click('recycle')
   await click('confirm')
@@ -310,4 +310,35 @@ it('uses the initial pilot source version when creating the first additional env
     destination, { sourceAppEnvironmentId: 'prod', key: 'COLOR', version }))
   expect(apps.putAppEnv).not.toHaveBeenCalled()
   expect(apps.createEnvironment).toHaveBeenCalledOnce()
+})
+
+it('compares serving generations by environment, ignores mismatched evidence and keeps both defaults intact', async () => {
+  apps.listEnvironmentDeployments.mockImplementation(async target => ({
+    ...target, bindingRevision: '17', branch: 'main', items: [],
+    servingAttempt: { appEnvironmentId: 'prod', serving: true, status: 'succeeded', generation: '12' },
+  }))
+  show()
+  const table = await screen.findByRole('table')
+  expect(await within(table).findByText('#12')).toBeVisible()
+  expect(within(table).getAllByText('#12')).toHaveLength(1)
+  fireEvent.click(within(table).getByRole('button', { name: 'Test' }))
+  await waitFor(() => expect(apps.getApp).toHaveBeenLastCalledWith('a', { appEnvironmentId: 'test' }))
+  expect(apps.setEnvironmentDefaults).not.toHaveBeenCalled()
+})
+
+it('pins a new branch to the selected source commit and preserves a custom branch name', async () => {
+  show()
+  await click('add')
+  change('name', 'Preview')
+  fireEvent.click(screen.getByLabelText(label('newBranch')))
+  expect(screen.getByLabelText(label('branch'))).toHaveValue('preview')
+  change('branch', 'qa-review')
+  change('name', '预览')
+  change('baseBranch', 'dev')
+  expect(screen.getByLabelText(label('sha'))).toHaveValue('a'.repeat(40))
+  await click('save')
+  await click('confirm')
+  expect(apps.createEnvironment).toHaveBeenCalledWith('a', expect.objectContaining({
+    name: '预览', branch: 'qa-review', createFromSha: 'a'.repeat(40),
+  }))
 })
