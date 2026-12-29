@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Disposable PG17 only. Start with the pre-APIG dev migrations applied.
+# Fixtures and the two forward migrations commit. Discard this cluster afterwards.
+set -euo pipefail
+cd "$(dirname "$0")"
+[[ ${A1_DISPOSABLE_DATABASE:-} == 1 && ${PGDATABASE:-} == postgres &&
+   ${PGHOST:-} == /* && $PGHOST != *,* && -z ${PGHOSTADDR:-} && -z ${PGSERVICE:-} ]] || exit 2
+db() { psql -XqtA -v ON_ERROR_STOP=1 "$@"; }
+[[ $(db -c "select current_user='supabase_admin' and inet_server_addr() is null
+  and current_setting('server_version_num')::int/10000=17 and not exists(select from amux.apps)
+  and (select max(filename)='20261231060400_app_api_b1_serving.sql' from _selfhost.schema_migrations)
+  and to_regclass('amux.app_api_apig_jobs') is null") == t ]] || exit 2
+db -1 <<'SQL' >/dev/null
+\i fixtures/app_api_1b.sql
+select pg_temp.enroll('provider','p')#>>'{provider,state}';
+insert into amux.app_api_writer_scope values(session_user,:'env');
+select app_api_writer.app_api_key_claim('writer',30) job \gset
+select app_api_writer.app_api_key_complete((:'job'::jsonb->>'jobId')::uuid,(:'job'::jsonb->>'lease')::uuid,
+ E'-----BEGIN PUBLIC KEY-----\nU1BLSQ==\n-----END PUBLIC KEY-----\n',repeat('w',43));
+\i fixtures/app_api_confirm.sql
+select pg_temp.confirm(null,'unverified');
+\i fixtures/app_api_deploy.sql
+\i fixtures/app_api_grant_route.sql
+select pg_temp.grant_route(0,'on',array[:'a'::uuid])->>'state';
+select pg_temp.grant_route(1,'off',array[:'a'::uuid],false)->>'state';
+insert into amux.app_api_environments(name) values('secondary') returning id gw2 \gset
+select (amux.app_api_ensure_caller(:'gw2',:'a','legacy','other')).id cid2 \gset
+SQL
+[[ $(db -c "select count(distinct environment_id) from amux.app_api_callers
+  where app_id='00000000-0000-0010-0000-000000000011'") == 2 ]]
+[[ $(db -c 'select count(*) from amux.app_api_stage_one_routes where not enabled') == 1 ]]
+[[ $(db -c 'select count(*) from amux.app_api_stage_one_deploy_receipts') == 2 ]]
+
+snapshot() {
+  local t
+  for t in app_api_callers app_secrets app_api_stage_one_routes app_api_stage_one_route_callers \
+           app_api_stage_one_deploy_receipts app_api_audit_events app_api_jobs app_api_signing_keys; do
+    db -c "select '$t',count(*),md5(string_agg(to_jsonb(r)::text,',' order by to_jsonb(r)::text)) from amux.$t r" || return 1
+  done
+}
+before=$(snapshot)
+batch=$(mktemp -d)
+trap 'rm -rf -- "$batch"' EXIT
+cp ../migrations/20261231060500_app_api_apig_bindings.sql \
+   ../migrations/20261231060600_app_api_apig_reconcile.sql "$batch/"
+for run in 1 2; do
+  APPLY_SEED=false MIGRATIONS_DIR="$batch" bash ../../../deploy/self-host/init/apply-migrations.sh >/dev/null
+  after=$(snapshot)
+  [[ "$before" == "$after" ]]
+  [[ $(db -c "select count(*) from _selfhost.schema_migrations where filename like '%_app_api_apig_%'") == 2 ]]
+  [[ $(db -c 'select count(*) from amux.app_api_apig_jobs') == 0 ]]
+  [[ $(db -c "select count(distinct gateway_environment_id) from amux.app_api_apig_legacy
+    where kind='caller' and difference='unresolved_initial_environment' and app_environment_id is null") == 2 ]]
+  [[ $(db -c "select count(*) from amux.app_api_apig_legacy where kind='route' and not enabled") == 1 ]]
+done
+echo 'PASS two gateways, disabled grant, receipts, eight legacy snapshots and idempotent upgrade'
