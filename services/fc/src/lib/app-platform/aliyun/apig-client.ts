@@ -27,6 +27,6 @@ export function resolveApigTransport(regionId: string, accountId: string): ApigC
       action, version: '2024-03-27', protocol: 'HTTPS', pathname, method, authType: 'AK',
       bodyType: 'json', reqBodyType: 'json', style: 'ROA',
     }), new OpenApiRequest({ query, body }), new RuntimeOptions({ autoretry: false }));
-    return response.body;
+    return response?.body;
   };
 }

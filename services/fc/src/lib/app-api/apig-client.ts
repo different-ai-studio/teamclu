@@ -159,6 +159,20 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         { directionType: 'Request', opType: 'Remove', key: 'X-Api-Key', value: '', policyValueGenerateMode: 'Custom' },
       ] }, create);
     }
+    function checkAuthentication(row: Row) {
+      check(row.enableAuth !== false && row.authConfig?.authMode !== 'NoAuth' &&
+        (row.authConfig?.authType == null || row.authConfig.authType === 'Apikey'));
+    }
+    async function verifyWithdrawal(routeId: string) {
+      const latest = confirmed(await findRoute());
+      check(latest.routeId === routeId);
+      if (['NotDeployed', 'Undeployed'].includes(latest.deployStatus)) return;
+      if (latest.deployStatus !== 'Deployed') throw new Error('apig_unconfirmed');
+      check(latest.environmentInfo?.environmentId === environmentId &&
+        latest.environmentInfo.gatewayInfo?.gatewayId === gatewayId);
+      checkAuthentication(latest);
+      await auth(routeId, false);
+    }
     async function publish(r: ApigRoute, serviceId: string) {
       const domainId = id(domains[r.host]);
       const match = { ignoreUriCase: false, path: { type: 'Exact', value: path }, methods: [method] };
@@ -180,10 +194,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
           m?.ignoreUriCase === false && same(m.path, match.path) && same(m.methods, match.methods) &&
           !m.headers?.length && !m.queryParams?.length && ['Single', 'SingleService'].includes(actual.backend.scene) &&
           dest && Object.entries(backend).every(([k,v]) => dest[k] === v));
-        if (actual.deployStatus === 'Deployed') {
-          check(actual.enableAuth !== false && actual.authConfig?.authMode !== 'NoAuth' &&
-            (actual.authConfig?.authType == null || actual.authConfig.authType === 'Apikey'));
-        }
+        checkAuthentication(actual);
         if (actual.environmentInfo || actual.deployStatus === 'Deployed') {
           check(actual.environmentInfo?.environmentId === environmentId &&
             actual.environmentInfo.gatewayInfo?.gatewayId === gatewayId);
@@ -243,7 +254,11 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
     async function revoke() {
       const c = await findConsumer();
       const r = await findRoute();
-      if (!c || !r) { check(!input.ruleId); return; }
+      if (!c || !r) {
+        check(!input.ruleId);
+        if (r) await verifyWithdrawal(r.routeId);
+        return;
+      }
       const { mine, siblings } = await rules(c.consumerId, r.routeId);
       if (mine) {
         await write('RemoveConsumerAuthorizationRule', 'authorization-rules/' + mine.consumerAuthorizationRuleId,
@@ -251,7 +266,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         const after = await rules(c.consumerId, r.routeId);
         if (after.mine || !same(after.siblings, siblings)) throw new Error('apig_unconfirmed');
       }
-      if (r.deployStatus === 'Deployed') await auth(r.routeId, false);
+      await verifyWithdrawal(r.routeId);
     }
     async function grant(r: ApigRoute, apiKey: string): Promise<ApigIds> {
       const b = r.backend;

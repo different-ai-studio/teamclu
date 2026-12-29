@@ -18,7 +18,8 @@ function classification(e: any) {
   if (status === 403 || status === 401 || /^(Forbidden|Unauthorized|AccessDenied)/.test(code)) return 'denied';
   if (status === 429 || /^Throttling/.test(code)) return 'throttled';
   if (status === 409 || /AlreadyExist|Duplicate|IdempotentProcessing/.test(code)) return 'duplicate';
-  if ([408, 500, 502, 503, 504].includes(status) ||
+  if (e?.name === 'RequestTimeoutError' || e?.name === 'SyntaxError' || code === 'InvalidResponse' ||
+      [408, 500, 502, 503, 504].includes(status) ||
       /^(ETIMEDOUT|ESOCKETTIMEDOUT|ECONNRESET|EAI_AGAIN|RequestTimeout|ServiceUnavailable|InternalError)$/.test(code))
     return 'unknown';
   return 'rejected';
@@ -31,7 +32,7 @@ export function transport(call: ApigCall, current: () => Promise<boolean>) {
       if (write && await current() !== true) throw new Error('apig_stale');
       try {
         const response = await call(req) as Row;
-        if (!response || typeof response !== 'object') throw { code: 'InvalidResponse' };
+        if (!response || typeof response !== 'object' || Array.isArray(response)) throw { code: 'InvalidResponse' };
         if (response.code != null && !['Ok','Success','200',200,'SUCCESS'].includes(response.code)) throw response;
         return response.data;
       } catch (e) {

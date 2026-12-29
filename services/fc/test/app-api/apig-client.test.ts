@@ -243,3 +243,44 @@ test('an RRSA role for a different account cannot override the pinned FC account
     assert.throws(() => createApigClient(config), /denied/);
   } finally { process.env = previous; }
 });
+
+for (const failure of ['timeout-name', 'empty-body', 'invalid-body', 'parse-error']) {
+  test('read back instead of replaying an uncertain write after ' + failure, async () => {
+    const { call, writes } = fixture();
+    const client = createApigClient(config, async req => {
+      const response = await call(req);
+      if (req.action !== 'CreateConsumerAuthorizationRules') return response;
+      if (failure === 'timeout-name') throw { name: 'RequestTimeoutError' };
+      if (failure === 'parse-error') throw new SyntaxError('truncated response');
+      return failure === 'empty-body' ? undefined : 'invalid JSON';
+    });
+    assert.deepEqual(await client.grant(input), ids);
+    assert.equal(writes.filter(a => a === 'CreateConsumerAuthorizationRules').length, 1);
+  });
+}
+
+for (const drift of [{ enableAuth: false }, { authConfig: { authMode: 'NoAuth' } }]) {
+  test('explicit anonymous draft must not deploy ' + JSON.stringify(drift), async () => {
+    const { client, settings, rows, writes } = fixture();
+    settings.mutate = () => {
+      const r = rows.ListHttpApiRoutes[0];
+      if (r?.deployStatus === 'NotDeployed') Object.assign(r, drift);
+    };
+    await assert.rejects(client.grant(input), /conflict/);
+    assert.ok(!writes.includes('DeployHttpApi'));
+  });
+}
+
+for (const drift of [{ enableAuth: false }, { authConfig: { authMode: 'NoAuth' } },
+  { deployStatus: 'DeployedWithChanges' }, { deployStatus: 'UndeployFailed' }, { deployStatus: 'unknown' }]) {
+  test('after deletion refuse withdrawal ACK for ambiguous or anonymous route ' + JSON.stringify(drift), async () => {
+    const { client, settings, rows } = fixture();
+    await client.grant(input);
+    settings.mutate = () => {
+      rows.ListHttpApiRoutes[0] = { ...rows.ListHttpApiRoutes[0], ...drift };
+    };
+    await assert.rejects(client.revoke(input), /conflict|unconfirmed/);
+    assert.deepEqual(rows.QueryConsumerAuthorizationRules, []);
+    await assert.rejects(client.revoke(input), /conflict|unconfirmed/);
+  });
+}
