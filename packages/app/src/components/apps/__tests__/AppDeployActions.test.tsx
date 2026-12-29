@@ -276,6 +276,7 @@ it('closes the old confirmation and previews only the selected server URL', asyn
   deployment.getApp.mockResolvedValue(test)
   rerender(<AppDeployActions app={test} />)
   expect(screen.queryByText('确认卸载')).toBeNull()
+  expect(screen.getByTestId('app-deploy-actions-deploy')).toHaveTextContent(/^发布$/)
   fireEvent.click(screen.getByTestId('app-deploy-actions-preview'))
   expect(openAppPreview).toHaveBeenCalledWith(test)
   expect(deployment.syncApp).not.toHaveBeenCalled()

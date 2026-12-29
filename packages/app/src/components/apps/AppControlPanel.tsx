@@ -44,12 +44,12 @@ import { formatBytes } from '@/lib/ui/format-bytes'
  * boxing every group turned it into a stack of chrome with the actual controls
  * squeezed inside. The heading and the spacing carry the grouping instead.
  */
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
+function Group({ title, children }: { title?: string; children: React.ReactNode }) {
   return (
     <section className="[&+&]:mt-6">
-      <h3 className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-2">
+      {title && <h3 className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-2">
         {title}
-      </h3>
+      </h3>}
       {children}
     </section>
   )
@@ -618,7 +618,7 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
       </header>
 
       <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3.5">
-        <Group title={t('apps.controlPanel.deployGroup', '部署')}>
+        <Group title={app.appEnvironmentId ? undefined : t('apps.controlPanel.deployGroup', '部署')}>
           <AppDeployActions key={app.id} app={app} />
         </Group>
         <Group title={t('apps.localPath.title', '本地路径')}>

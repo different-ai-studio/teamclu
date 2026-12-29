@@ -2206,6 +2206,8 @@
     "deploying": "Deploying…",
     "preview": "Preview",
     "deployFailed": "Deploy failed",
+    "publish": "Publish",
+    "previewAfterRelease": "Preview requires a live URL.",
     "publishTo": "Publish to {{name}}",
     "formalTarget": "Production",
     "selectedEnvironment": "selected environment",

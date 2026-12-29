@@ -1,3 +1,4 @@
+import * as tabs from '@/lib/tabs/app-tabs'
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -341,4 +342,22 @@ it('pins a new branch to the selected source commit and preserves a custom branc
   expect(apps.createEnvironment).toHaveBeenCalledWith('a', expect.objectContaining({
     name: '预览', branch: 'qa-review', createFromSha: 'a'.repeat(40),
   }))
+})
+
+it('only previews the selected live environment and never falls back to the app URL', async () => {
+  const preview = vi.spyOn(tabs, 'openAppPreview').mockImplementation(() => {})
+  try {
+    apps.getApp.mockImplementation(async (id, { appEnvironmentId }) => ({
+      ...app, id, appEnvironmentId, publicUrl: 'https://' + appEnvironmentId + '.invalid',
+      fcStatus: appEnvironmentId === 'prod' ? 'not_deployed' : 'live',
+    }))
+    show()
+    expect(await screen.findByRole('button', { name: 'apps.preview' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Test' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'apps.preview' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: 'apps.preview' }))
+    expect(preview).toHaveBeenCalledWith(expect.objectContaining({ appEnvironmentId: 'test', publicUrl: 'https://test.invalid' }))
+  } finally {
+    preview.mockRestore()
+  }
 })

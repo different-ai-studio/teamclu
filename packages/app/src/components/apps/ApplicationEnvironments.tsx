@@ -1,3 +1,5 @@
+import { Bot, Globe, Pencil, Plus } from 'lucide-react'
+import { EnvironmentPreview } from './EnvironmentPreview'
 import { copyVariables, type VariableCopy } from '@/lib/apps/copy-environment-variables'
 import { usePanelActive } from './use-panel-target'
 import * as React from 'react'
@@ -167,7 +169,7 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
           {managed && <Button size="sm" variant="outline"
             onClick={() => openAppAccess(app, t('apps.environments.permissions'))}>{t('apps.environments.permissions')}</Button>}
           {managed && page && <Button size="sm" disabled={pendingCopy || bin.atCapacity || !branches || !!draft || busy}
-            onClick={() => setDraft(startDraft(null))}>{t('apps.environments.add')}</Button>}
+            onClick={() => setDraft(startDraft(null))}><Plus className="size-3.5" />{t('apps.environments.add')}</Button>}
         </div>
         {binError && <p role="alert">{t('apps.environments.binError')}</p>}
         {remoteError && <p>{t('apps.environments.remote')}</p>}
@@ -182,8 +184,9 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
             <strong className="break-all text-[13px]">{current.name}</strong>
             <span className="break-all font-mono text-[12px]">{current.branch ?? t('apps.environments.unbound')}</span>
             <span className="mr-auto text-muted-foreground">{t(status.key, status.fallback)}</span>
+            <EnvironmentPreview app={detail} />
             {targetAdmin && <Button size="sm" variant="outline" disabled={!!draft || busy || (!branches && !remoteError)}
-              onClick={() => setDraft(startDraft(current))}>{t('apps.environments.edit')}</Button>}
+              onClick={() => setDraft(startDraft(current))}><Pencil className="size-3.5" />{t('apps.environments.edit')}</Button>}
             {detail.canManageDeployment === true && !offline && !!detail.fcStatus && (
               <Button size="sm" variant="outline" disabled={detail.fcStatus === 'uninstalling' || isDeployInFlight(detail)}
                 onClick={() => ask({ title: t('apps.environments.undeploy'), subject: current.name,
@@ -211,19 +214,22 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
           const field = kind === 'open' ? 'defaultEnvironmentId' : 'defaultWorkEnvironmentId'
           const title = kind === 'open' ? t('apps.environments.open') : t('apps.environments.work')
           const hint = kind === 'open' ? t('apps.environments.openHint') : t('apps.environments.workHint')
-          return <div key={kind} className="space-y-1.5">
-            <label className={controls}>{title}
-              <select aria-label={title} disabled={busy} className={selectStyle} value={page[field] ?? ''} onChange={event => {
-                const next = page.items.find(row => row.appEnvironmentId === event.target.value)
-                if (!next || next.appEnvironmentId === page[field]) return
-                ask({ title, subject: next.name, hint, run: () => apps.setEnvironmentDefaults(appId, kind === 'open'
-                  ? { defaultEnvironmentId: next.appEnvironmentId } : { defaultWorkEnvironmentId: next.appEnvironmentId }) })
-              }}>
-                <option disabled value="">{t('apps.environmentPicker.choose')}</option>
-                {page.items.map(row => <option key={row.appEnvironmentId} value={row.appEnvironmentId}>{row.name}</option>)}
-              </select>
-            </label>
-            <p className="text-[12px] text-muted-foreground">{hint}</p>
+          const Icon = kind === 'open' ? Globe : Bot
+          return <div key={kind} className="flex flex-wrap items-center gap-3 border-t border-border-soft pt-3">
+            <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
+            <div className="min-w-40 flex-1">
+              <div className="font-semibold text-foreground">{title}</div>
+              <p className="mt-1 text-[12px] text-muted-foreground">{hint}</p>
+            </div>
+            <select aria-label={title} disabled={busy} className={selectStyle} value={page[field] ?? ''} onChange={event => {
+              const next = page.items.find(row => row.appEnvironmentId === event.target.value)
+              if (!next || next.appEnvironmentId === page[field]) return
+              ask({ title, subject: next.name, hint, run: () => apps.setEnvironmentDefaults(appId, kind === 'open'
+                ? { defaultEnvironmentId: next.appEnvironmentId } : { defaultWorkEnvironmentId: next.appEnvironmentId }) })
+            }}>
+              <option disabled value="">{t('apps.environmentPicker.choose')}</option>
+              {page.items.map(row => <option key={row.appEnvironmentId} value={row.appEnvironmentId}>{row.name}</option>)}
+            </select>
           </div>
         })}
       </section>}
