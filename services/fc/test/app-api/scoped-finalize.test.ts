@@ -48,19 +48,23 @@ function setup(provider = false, update = false, revoke = false) {
       token: 'test',
     },
   );
+  const releaseBucket = 'sealed-archive';
+  const releaseKey = `app-releases/${appId}/${attemptId}/${'e'.repeat(64)}/code.zip`;
+  const digest = (provider ? attempt.targetArtifact : attempt.callerArtifact)[1]!;
   const target = {
     teamId,
     appId,
     appEnvironmentId: environmentId,
     attemptId,
-    revision: (provider ? attempt.targetArtifact : attempt.callerArtifact)[1]!,
+    revision: digest,
+    sealedArchive: { locator: `oss://${releaseBucket}/${releaseKey}`, digest },
     generation: provider ? '7' : '8',
     artifactKey: resources.artifactKey,
     image: null,
     gitCommitSha: null,
   };
   const material = {
-    target: { ...target },
+    target: structuredClone(target),
     callers: provider ? [] : [{ binding, secret: attempt.callerSecret, targets: [gatewayHost] }],
     providers: provider ? [{ binding: attempt.target, key: attempt.targetPublicKey }] : [],
   };
@@ -87,21 +91,27 @@ function setup(provider = false, update = false, revoke = false) {
       },
       async updateFunctionWithOptions(_: string, request: any) {
         events.push('update');
+        assert.equal(request.body.code.ossBucketName, releaseBucket);
+        assert.equal(request.body.code.ossObjectName, releaseKey);
         body = request.body;
         writes.push(body.environmentVariables);
       },
       async createFunctionWithOptions(request: any) {
         events.push('write');
+        assert.equal(request.body.code.ossBucketName, releaseBucket);
+        assert.equal(request.body.code.ossObjectName, releaseKey);
         body = request.body;
         writes.push(body.environmentVariables);
       },
     },
     {
       bucket: resources.artifactBucket,
+      releaseBucket,
       role: 'fixture-role',
       region: app.fc_region,
-      async readArchiveChecksum(key) {
-        assert.equal(key, resources.artifactKey);
+      async readArchiveChecksum(key, _, bucket) {
+        assert.equal(bucket, releaseBucket);
+        assert.equal(key, releaseKey);
         if (revoke) {
           events.push('revoke');
           material.callers[0].secret.revoked_at = 'now';
@@ -137,7 +147,8 @@ function setup(provider = false, update = false, revoke = false) {
     resources,
     deploymentEnvironmentId: environmentId,
     fcFunctionName: code,
-    ossObjectName: resources.artifactKey!,
+    ossObjectName: releaseKey,
+    ossBucketName: releaseBucket,
     requireConfirmedDeployment: true,
     declaration: {
       build: { kind: 'node', output: 'dist' },
@@ -198,7 +209,7 @@ test('missing, misbound, legacy or changed credentials cannot reach FC', async (
       f.material.target.revision = 'a'.repeat(40);
     },
     (f) => {
-      f.input.resources!.artifactKey = f.input.ossObjectName = 'other/code.zip';
+      f.input.resources!.artifactKey = f.target.artifactKey = f.material.target.artifactKey = 'other/code.zip';
     },
     (f) => {
       f.material.callers[0].secret.encryption_version = 1;
@@ -232,6 +243,33 @@ test('missing, misbound, legacy or changed credentials cannot reach FC', async (
       (e: Error & { providerOutcome?: string }) =>
         e.providerOutcome === 'not_written' && !e.message.includes('sensitive'),
     );
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('scoped ZIP requires the claimed sealed locator and digest through dispatch', async (t) => {
+  t.after(installOriginEnv());
+  for (const change of [
+    (f) => { f.input.ossObjectName = f.input.resources!.artifactKey!; },
+    (f) => { f.input.ossBucketName = f.input.resources!.artifactBucket; },
+    (f) => { f.input.ossObjectName = f.input.ossObjectName.replace('e'.repeat(64), 'a'.repeat(64)); },
+    (f) => { f.input.ossBucketName = 'other-archive'; },
+    (f) => {
+      f.material.target.sealedArchive.digest = f.target.sealedArchive.digest = 'sha256:' + 'b'.repeat(64);
+    },
+    (f) => {
+      Reflect.deleteProperty(f.material.target, 'sealedArchive');
+      Reflect.deleteProperty(f.target, 'sealedArchive');
+    },
+    (f) => {
+      f.input.verifyRuntimeSecrets = async () => {
+        f.material.target.sealedArchive.locator += '.replaced';
+      };
+    },
+  ] satisfies ((f: ReturnType<typeof setup>) => void)[]) {
+    const f = setup();
+    change(f);
+    await assert.rejects(f.release(), { providerOutcome: 'not_written' });
     assert.equal(f.writes.length, 0);
   }
 });
