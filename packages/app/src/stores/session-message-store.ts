@@ -47,6 +47,8 @@ type SessionMessageState = {
   /** When true, the next App.tsx history load uses a full cloud/cache sync. */
   messageRefreshForceFull: boolean;
   appendMessage: (sessionId: string, message: Message) => void;
+  /** Update an existing message in place (by messageId), or append if absent. */
+  replaceMessage: (sessionId: string, message: Message) => void;
   /** One synthesized AGENT_REPLY per turn in the in-memory list (daemon may emit many). */
   replaceTurnAgentRepliesInStore: (sessionId: string, message: Message) => void;
   removeMessageById: (sessionId: string, messageId: string) => void;
@@ -66,6 +68,17 @@ export const useSessionMessageStore = create<SessionMessageState>((set, get) => 
     if (message.kind === MessageKind.AGENT_REPLY) {
       armFeedbackNudge(message.messageId);
     }
+  },
+  replaceMessage: (sessionId, message) => {
+    const cur = get().messages[sessionId] ?? [];
+    const idx = cur.findIndex((m) => m.messageId === message.messageId);
+    if (idx === -1) {
+      set({ messages: { ...get().messages, [sessionId]: [...cur, message] } });
+      return;
+    }
+    const next = [...cur];
+    next[idx] = message;
+    set({ messages: { ...get().messages, [sessionId]: next } });
   },
   replaceTurnAgentRepliesInStore: (sessionId, message) => {
     const turnId = message.turnId?.trim();

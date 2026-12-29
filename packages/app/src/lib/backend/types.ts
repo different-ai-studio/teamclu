@@ -450,10 +450,21 @@ export interface RuntimeBackend {
   listAgentDefaults(agentActorIds: string[]): Promise<AgentDefaultRow[]>;
 }
 
+export interface AttachmentUploadProgress {
+  loaded: number;
+  total: number;
+  /** 0–100 integer percentage when total is known. */
+  percent?: number;
+}
+
 export interface AttachmentUploadInput {
   file: File;
   teamId: string;
   sessionId: string;
+  signal?: AbortSignal;
+  /** Inactivity/request timeout in milliseconds. */
+  timeoutMs?: number;
+  onProgress?: (progress: AttachmentUploadProgress) => void;
 }
 
 export interface AttachmentRef {

@@ -1096,6 +1096,7 @@
     "refreshSkillsFailed": "Could not refresh skills",
     "sendStatus": {
       "sending": "Sending…",
+      "uploadingAttachments": "Uploading attachments…",
       "delivered": "Delivered",
       "failedClickToRetry": "Failed — click to retry",
       "rejectedTitle": "Message not sent",
@@ -1640,7 +1641,7 @@
       "mentionRouteFailedTitle": "@Agent set but message can't be routed",
       "mentionRouteFailedBody": "The message contains no resolvable agent @-mention, so the local service won't reply. Make sure the agent has joined this session.",
       "attachmentUploadFailed": "Failed to upload attachment — message not sent",
-      "attachmentUploadFailedHint": "The draft is still here. Nothing was sent.",
+      "attachmentUploadFailedRetryHint": "Retry or cancel from the message bubble.",
       "attachmentUploadNoTeam": "No current team, so the attachment was not uploaded"
     },
     "imageViewer": {
@@ -1656,7 +1657,13 @@
     },
     "attachment": {
       "saveAttachment": "Save attachment",
-      "downloadFailed": "Download failed"
+      "downloadFailed": "Download failed",
+      "uploadedShort": "Uploaded",
+      "uploadFailedShort": "Failed",
+      "uploadQueuedShort": "Queued",
+      "uploadTimeout": "Upload timed out — please retry",
+      "uploadingProgressSingle": "Uploading {{percent}}%",
+      "uploadingProgressCount": "Uploading {{done}}/{{total}} · {{percent}}%"
     },
     "fileOpen": {
       "open": "Open",
