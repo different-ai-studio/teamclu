@@ -250,8 +250,9 @@ infra and ACK/GitOps with the k8s owner.
    `20261231070110_app_fc_reconcile.sql`,
    `20261231070120_app_fc_alias_dispatch.sql`,
    `20261231070130_app_fc_rollback.sql`,
-   `20261231070200_app_fc_retention.sql` and
-   `20261231070210_app_fc_cleanup_checkpoints.sql`. Resolve any collision
+   `20261231070200_app_fc_retention.sql`,
+   `20261231070210_app_fc_cleanup_checkpoints.sql` and
+   `20261231070220_app_fc_adoption_binding.sql`. Resolve any collision
    before merge. Never edit an applied file.
 2. Rehearse the full chain on a disposable copy with the actual role split.
    Use one owner for C1, retain B1/B2 definer owners and verify the ability
@@ -309,7 +310,9 @@ infra and ACK/GitOps with the k8s owner.
 4. On explicit approval send a second line `ADOPT <challenge>` using the
    challenge from that process. The process reauthenticates the same operator,
    rechecks Admin and source binding, then starts an independent adoption
-   operation against the exact serving generation. It never redeploys.
+   operation against the exact serving generation. The `begin_fc_adoption`
+   transaction compares the original binding revision under the B1 lock.
+   Stale evidence rolls back the reservation. It never redeploys.
    Verify the `adopted` receipt, stable and private Trigger independently.
    Close the admission flag. A lost process or replay of finalize cannot
    reconstruct the evidence. Preserve the baseline, check for an unresolved

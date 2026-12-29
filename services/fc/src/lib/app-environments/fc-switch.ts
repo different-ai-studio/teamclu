@@ -161,9 +161,9 @@ export async function adoptFcEntry(service: AdoptionService, scope: Scope, key: 
       checksum: evidence.checksum, config: evidence.config, mode: "adopt", versionId: null,
       minInstances: projection.start_spec?.alwaysOn === true ? 1 : 0,
     };
-    return { plan, r, infra, origin };
+    return { plan, r, infra, origin, bindingRevision: evidence.bindingRevision };
   }
-  const { plan, r, infra, origin } = await snapshot();
+  const { plan, r, infra, origin, bindingRevision } = await snapshot();
   const compute = resolveAppPlatform(r.infraProfile).platform?.compute;
   const entry = compute?.ops({ originAuth: readAppsOriginAuthConfig(infra) }).stableEntry?.(origin);
   const versions = compute?.fcVersions?.(plan.config);
@@ -176,9 +176,9 @@ export async function adoptFcEntry(service: AdoptionService, scope: Scope, key: 
   } };
   await createFcAdoption({ ...adapter, checkpoint: async () => environmentUnavailable() }).preflightAdoption(plan);
   const generation = String(r.generation);
-  const requestHash = finalizeRequestHash({ generation, key, target: plan.target, checksum: plan.checksum,
+  const requestHash = finalizeRequestHash({ generation, bindingRevision, key, target: plan.target, checksum: plan.checksum,
     routingDigest: plan.routingDigest, triggerId: plan.triggerId });
-  const fence = await ops.beginFcOperation(plan.target, "adopt", requestHash, generation);
+  const fence = await ops.beginFcOperation(plan.target, "adopt", requestHash, generation, bindingRevision);
   const receipt = await createFcSwitch({
     ...adapter,
     step: (f, step, input) => ops.fcSwitch(f, step, { ...input, requestHash }),

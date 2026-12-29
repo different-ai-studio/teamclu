@@ -169,7 +169,8 @@ test("internal adoption service verifies the serving deployment before acquiring
         fc_endpoint: endpoint, auth_mode:"none", multi:true, session_version:"1" }, error:null };
       if (name === "read_app_environment_resources") return {data: { app, code, environmentId, initial:false, bindings,
         generation:locked ? "2" : "1",currentDeploymentId:deploymentId }, error:null};
-      if (name === "begin_fc_operation") {
+      if (name === "begin_fc_adoption") {
+        assert.equal(args.p_binding_revision, "1");
         calls.push("lock");
         locked = true;
         return { data: {appId,environmentId,operationId,attemptId:null,token:null,generation:"2"}, error:null };

@@ -59,6 +59,23 @@ savepoint frozen;
 update amux.app_environments set frozen=true where id=:'ea';
 select throws_ok(format('select pg_temp.fc(%L,''adopt'',%L)',:'target',:'gen'),'55000',null,'frozen');
 rollback to frozen;
+-- A permission change during provider preflight advances binding_revision only.
+savepoint changed_access;
+select binding_revision::text before_revision from amux.app_environments where id=:'ea' \gset
+update amux.app_environments set binding_revision=binding_revision+1 where id=:'ea';
+select binding_revision::text after_revision from amux.app_environments where id=:'ea' \gset
+select ok(not has_function_privilege('authenticated','amux.begin_fc_adoption(uuid,uuid,uuid,jsonb,text,text,text)','execute'),
+ 'no direct client adoption');
+set local role service_role;
+select throws_ok(format('select amux.begin_fc_adoption(%L,%L,%L,%L,''old'',%L,%L)',
+ '00000000-0000-0010-0000-000000000201',:'a',:'ea',:'target',:'gen',:'before_revision'),
+ 'PT409','snapshot_stale','binding-only drift rejects the old witness');
+select is(amux.read_fc_mode(:'a',:'ea'),'legacy','rejected adoption rolls back sticky mode');
+select lives_ok(format('select amux.begin_fc_adoption(%L,%L,%L,%L,''fresh'',%L,%L)',
+ '00000000-0000-0010-0000-000000000201',:'a',:'ea',:'target',:'gen',:'after_revision'),
+ 'current binding succeeds without advancing generation on rejection');
+reset role;
+rollback to changed_access;
 select ok(not has_function_privilege('authenticated','amux.begin_fc_operation(uuid,uuid,uuid,jsonb,text,text,text)','execute'),'no client bypass');
 select ok(has_function_privilege((select proowner from pg_proc where oid='amux.begin_fc_operation(uuid,uuid,uuid,jsonb,text,text,text)'::regprocedure),
  'amux.environment_operation(uuid,uuid,uuid,text,jsonb)','execute'),'new owner may call old B1 definer');

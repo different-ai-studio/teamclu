@@ -133,6 +133,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
   const {platform} = createFakeAppPlatform({ region });
   const endpoint = "https://hello.cn-hangzhou-vpc.fcapp.run";
+  let changeDuringPreflight = false;
   let baseline = false, locked = false, stale = false, admin = true, loseFinish = false;
   const adoptionId = randomUUID();
   let c1 = false, rejectCreate = false;
@@ -182,7 +183,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       resources.generation = locked || stale ? "2" : "1";
       if (name === "runtime_entry") return { data: { ...app, app_environment_id:appEnvironmentId,
         initial_environment_id:initial, fc_endpoint:endpoint, auth_mode:"none", multi:true, session_version:"1" } };
-      if (name === "begin_fc_operation") {
+      if (name === "begin_fc_adoption") {
+        assert.equal(args.p_generation, "1");
+        assert.equal(args.p_binding_revision, sourcePin.bindingRevision);
+        if (args.p_binding_revision !== current.bindingRevision) return {error:{code:"PT409", message:"snapshot_stale"}};
         calls.push("lock");
         locked = true;
         return { data:{...op, operationId:adoptionId, generation:"2", attemptId:null, token:null} };
@@ -557,6 +561,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
         inspect: async () => ({latest:0, stable:null, trigger:{triggerId:"trigger", endpoint,
           qualifier:attached ? "stable" : "LATEST", policyDigest:"a".repeat(64)}}),
         verify: async plan => {
+          if (changeDuringPreflight) current = { ...sourcePin, bindingRevision:"9" };
           assert.equal(plan.checksum,"123");
           assert.equal(plan.config.role,"role");
           assert.equal(plan.config.environmentVariables.TEAMCLU_DEPLOY_MARKER,functionBody.environmentVariables.TEAMCLU_DEPLOY_MARKER);
@@ -574,7 +579,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       await assert.rejects(pending.adopt());
       const sequence = ["lock","publish","write-version","alias","update","verified","finish"];
       assert.deepEqual(calls, sequence);
-      for (const drift of ["generation", "operator", "admin", "repository", "binding", "unknown"]) {
+      for (const drift of ["generation", "operator", "admin", "repository", "binding", "during-preflight", "unknown"]) {
         // Each case starts in an independent legacy fixture.
         functionBody = undefined;
         attached = locked = false;
@@ -588,9 +593,15 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
         admin = drift !== "admin";
         if (drift === "repository") current = { ...sourcePin, repositoryId:"gitea:git.example:14" };
         if (drift === "binding") current = { ...sourcePin, bindingRevision:"9" };
+        changeDuringPreflight = drift === "during-preflight";
         loseFinish = drift === "unknown";
         await assert.rejects(another.adopt(), drift);
-        stale = loseFinish = false;
+        if (changeDuringPreflight) {
+          assert.equal(current.bindingRevision, "9");
+          assert.equal(alias, null);
+          assert.equal(attached, false);
+        }
+        stale = loseFinish = changeDuringPreflight = false;
         admin = operator = true;
         current = sourcePin;
         await assert.rejects(another.adopt());

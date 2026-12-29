@@ -21,7 +21,9 @@ test("FC admission defaults closed, rejects missing and cross-target identities 
     await assert.rejects(ops.beginFcOperation({ ...target, ...change },"adopt","k","0"));
   }
   await assert.rejects(ops.beginFcOperation(target,"gc","k","0"));
-  await assert.rejects(ops.beginFcOperation(target,"adopt","k","01"));
+  await assert.rejects(ops.beginFcOperation(target,"adopt","k","01","1"));
+  await assert.rejects(ops.beginFcOperation(target,"adopt","k","0"));
+  await assert.rejects(ops.beginFcOperation(target,"adopt","k","0","01"));
   await assert.rejects(ops.readFcMode("other"));
   assert.deepEqual(db.calls, []);
 });

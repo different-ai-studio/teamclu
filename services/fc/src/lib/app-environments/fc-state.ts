@@ -32,14 +32,17 @@ export function fcOperations(db: Client, user: string, appId: string, environmen
       if (mode !== "legacy" && mode !== "adopting" && mode !== "stable") environmentUnavailable();
       return mode;
     },
-    async beginFcOperation(target: FcTarget, kind: FcKind, requestKey: string, expectedGeneration: string): Promise<OperationFence> {
+    async beginFcOperation(target: FcTarget, kind: FcKind, requestKey: string, expectedGeneration: string,
+      bindingRevision?: string): Promise<OperationFence> {
       if (!admission.enabledKinds.includes(kind) || !user || !appId || !environmentId ||
           target?.appId !== appId || target.environmentId !== environmentId ||
           !target.functionName || !target.functionId || !target.region || !target.accountId ||
           !requestKey?.trim() || !isBindingRevision(expectedGeneration)) environmentUnavailable();
-      const fence = await lifecycleRpc(db, "begin_fc_operation", {
+      if (kind === "adopt" && !isBindingRevision(bindingRevision)) environmentUnavailable();
+      const fence = await lifecycleRpc(db, kind === "adopt" ? "begin_fc_adoption" : "begin_fc_operation", {
         p_user: user, p_app: appId, p_environment: environmentId, p_target: target,
-        p_kind: kind, p_key: requestKey, p_generation: expectedGeneration,
+        ...(kind === "adopt" ? { p_binding_revision: bindingRevision } : { p_kind: kind }),
+        p_key: requestKey, p_generation: expectedGeneration,
       });
       if (!fence?.operationId || fence.appId !== appId || fence.environmentId !== environmentId ||
           fence.attemptId !== null || fence.token !== null || !isBindingRevision(fence.generation) ||
