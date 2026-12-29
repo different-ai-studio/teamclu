@@ -1,3 +1,4 @@
+import { CustomRuntimeConfig, VPCConfig } from "@alicloud/fc20230330";
 import { fcGatewayPolicy } from "../../src/lib/apps-vanity.js";
 import { readCompute } from "../../src/lib/app-platform/aliyun/inventory.js";
 
@@ -26,12 +27,12 @@ function fixture(minInstances: 0 | 1 = 0) {
   const jwt = { authType: "jwt", disableURLInternet: true, methods: ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"],
     authConfig: { JWKS: originJwks(originAuth, target.appId), TokenLookup: "header:X-Teamclu-Origin-Authorization:Bearer ",
       ClaimPassBy: ORIGIN_VERSION_CLAIM_MAPPING } };
-  const trigger = { triggerType: "http", triggerName: "http", triggerId: "tr", qualifier: "LATEST",
+  const trigger = { status: "Enabled", triggerType: "http", triggerName: "http", triggerId: "tr", qualifier: "LATEST",
     httpTrigger: { urlIntranet: endpoint }, triggerConfig: JSON.stringify(jwt) };
   const state = { fn: { functionId: "original", functionName: "demo", functionArn: arn, codeChecksum: "123", ...config },
     triggers: [trigger], aliases: [], domains: [], versions: [], scaling: [{ functionArn: arn + "/LATEST", minInstances }] };
   const client = {
-    getFunctionWithOptions: async () => ({ body: state.fn }),
+    getFunctionWithOptions: async (_name: string, _request: { qualifier?: string }) => ({ body: state.fn }),
     listTriggersWithOptions: async () => ({ body: { triggers: state.triggers } }),
     getTriggerWithOptions: async () => ({ body: trigger }),
     listCustomDomainsWithOptions: async () => ({ body: { customDomains: state.domains } }),
@@ -234,7 +235,9 @@ test("effective config permits empty role and layer metadata but rejects extra n
   const f = fixture();
   const declared = { layers: ["layer-a"], customRuntimeConfig: { command: ["node"], port: 9000 },
     vpcConfig: { vpcId: "vpc-1", vSwitchIds: ["sw-1"], securityGroupId: "sg" } };
-  f.plan.config = { ...config, ...declared };
+  f.plan.config = { ...config, layers: declared.layers,
+    customRuntimeConfig: new CustomRuntimeConfig(declared.customRuntimeConfig),
+    vpcConfig: new VPCConfig(declared.vpcConfig) };
   Object.assign(f.state.fn, declared, { role: "", layers: [{ arn: "layer-a", size: 123 }] });
   await createFcAdoption(f.deps).preflightAdoption(f.plan);
   Object.assign(f.state.fn, { vpcConfig: { ...declared.vpcConfig, role: "other" } });
