@@ -1443,6 +1443,9 @@ export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId
 export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
 
 export interface EnvironmentManagementRepository {
+  environmentVariableCopy(appId: string, sourceId: string, write?: {
+    destinationId: string; key: string; version: string;
+  }): Promise<{items: {key: string; version: string}[]} | {copied: true}>;
   listEnvironmentRecycleBin(appId: string): Promise<{
     items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
     atCapacity: boolean;

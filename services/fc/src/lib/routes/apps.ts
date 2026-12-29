@@ -805,6 +805,30 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // underscores, so unlike a file path or a table row key there is nothing here
   // that needs encoding to survive one.
 
+  const scopedEnv = "/v1/apps/:appId/environments/:appEnvironmentId";
+  router.get(scopedEnv + "/variable-copy-candidates", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected selector");
+    return { body: await ctx.repository.environmentVariableCopy(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.appEnvironmentId, "appEnvironmentId"),
+    ) };
+  });
+  router.post(scopedEnv + "/env/:key/copy", async (ctx) => {
+    const destinationId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
+    const body = ctx.json ?? {};
+    const sourceId = appUuid(body.sourceAppEnvironmentId, "sourceAppEnvironmentId");
+    const { version } = body;
+    const key = ctx.params.key;
+    if (ctx.query.toString() || sourceId === destinationId || Object.keys(body).length !== 2 ||
+        !/^[a-z_][a-z0-9_]{0,127}$/i.test(key) || typeof version !== "string" ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(version) ||
+        !Number.isFinite(Date.parse(version))) {
+      throw new ApiError(400, "validation_failed", "Invalid variable copy request");
+    }
+    return { body: await ctx.repository.environmentVariableCopy(
+      appUuid(ctx.params.appId, "appId"), sourceId, { destinationId, key, version },
+    ) };
+  });
+
   router.get("/v1/apps/:appId/env", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.listAppEnv(appId);

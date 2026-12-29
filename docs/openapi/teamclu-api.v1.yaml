@@ -13134,6 +13134,63 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/variable-copy-candidates:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listVariableCopyCandidates
+      tags: [Apps]
+      summary: List eligible ordinary key names and exact source timestamps without values.
+      responses:
+        "200":
+          description: Source write or admin access required. Preserve full timestamp precision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, version]
+                      properties:
+                        key: { type: string }
+                        version: { type: string, format: date-time }
+        "403": { description: Insufficient permission }
+        "404": { description: Source unavailable }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/env/{key}/copy:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - $ref: "#/components/parameters/AppEnvKey"
+    post:
+      operationId: copyEnvironmentVariable
+      tags: [Apps]
+      summary: Atomically insert one reviewed ordinary key into a different environment of the same app.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sourceAppEnvironmentId, version]
+              properties:
+                sourceAppEnvironmentId: { type: string, format: uuid }
+                version: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Inserted after checking source write and target admin permissions.
+          content:
+            application/json:
+              schema: { type: object, required: [copied], properties: { copied: { const: true } } }
+        "400": { description: Invalid request }
+        "403": { description: Insufficient permission }
+        "404": { description: Environment unavailable }
+        "409": { description: Ineligible or changed source, conflicting lifecycle or destination already exists }
   /v1/apps/{appId}/env/{key}:
     put:
       operationId: putAppEnv

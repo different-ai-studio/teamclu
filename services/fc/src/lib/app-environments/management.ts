@@ -25,6 +25,21 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
     return {userId, service:await serviceRoleClient("manage app environments"), forge};
   }
   return {
+    async environmentVariableCopy(appId, sourceId, write) {
+      const {userId, service} = await actor(appId);
+      const {data, error} = await service.rpc("copy_environment_variable", {
+        p_user: userId, p_app: appId, p_source: sourceId,
+        p_target: write?.destinationId ?? null, p_key: write?.key ?? null, p_version: write?.version ?? null,
+      });
+      if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Variable access denied");
+      if (error?.code === "PT404") throw new ApiError(404, "not_found", "Environment unavailable");
+      if (["PT409","55000","55P03","40001"].includes(error?.code)) {
+        throw new ApiError(409, "app_environment_conflict", "Variable copy conflict");
+      }
+      if (error || (write ? data?.copied !== true : !Array.isArray(data?.items))) environmentUnavailable();
+      if (write) return {copied: true as const};
+      return {items: data.items.map(({key, version}: {key: string; version: string}) => ({key, version}))};
+    },
     async appWorkBinding(appId, sessionId, target) {
       return appWorkBinding(await actor(appId), appId, sessionId, target);
     },
