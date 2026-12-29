@@ -3317,17 +3317,14 @@ public final class SessionDetailViewModel {
     /// the user knows we're still waiting rather than the indicator
     /// silently dropping.
     /// Tells the Live Activity what the agent is doing: running (with its
-    /// latest line), waiting on an approval, or — on the working → idle
-    /// edge — done with its final answer. Cheap when nothing changed; the
-    /// sink throttles its own updates.
+    /// latest line), or — on the working → idle edge — done with its final
+    /// answer. A leftover permission request from an older daemon is not
+    /// something this phone can answer, so the phase stays running. Cheap
+    /// when nothing changed; the sink throttles its own updates.
     private func reportTurnActivity() {
         guard let sink = TurnActivityCenter.sink, let session else { return }
         let working = isAgentWorking || !streamingAgentSet.isEmpty
         if working {
-            let waiting = feedItems.contains {
-                if case .permission(let e) = $0 { return !e.isComplete }
-                return false
-            }
             let bucket = streamingAgentSet.sorted().first ?? agentChipSelection.sorted().first
             let name = bucket.flatMap { id in memberSheetAgents.first { $0.id == id }?.displayName }
                 ?? memberSheetAgents.first?.displayName ?? String(localized: "Agent")
@@ -3335,7 +3332,7 @@ public final class SessionDetailViewModel {
                 sessionID: session.sessionId,
                 sessionTitle: session.title,
                 agentName: name,
-                phase: waiting ? .waitingApproval : .running,
+                phase: .running,
                 latestLine: TurnActivityCenter.lastLine(of: bucket.flatMap { streamingTextByAgent[$0] }),
                 agentActorID: bucket
             ))

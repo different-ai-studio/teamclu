@@ -11,7 +11,7 @@ public enum SessionLiveActivity: String, Sendable, Equatable {
     case quiet
     /// An agent is mid-turn.
     case running
-    /// An agent is blocked on a permission grant or a question.
+    /// An agent is blocked on a question.
     case needsAttention
 }
 
@@ -30,7 +30,7 @@ public enum SessionLiveSignal: Equatable, Sendable {
     /// Mid-turn traffic (output, thinking, tool calls). Implies a turn is
     /// open — daemons do not always emit a leading `statusChange`.
     case progress
-    /// A permission request or an agent question is waiting on a person.
+    /// An agent question is waiting on a person.
     case attentionRequested(id: String)
     /// That request was answered, denied, or cancelled — by anyone, on any
     /// device. The daemon also sends this when it tears an attachment down
@@ -49,7 +49,7 @@ public struct SessionActivityState: Equatable, Sendable {
     /// A turn is open. Set by `.turnStarted` / `.progress`, cleared by
     /// `.turnEnded`.
     public private(set) var isRunning: Bool = false
-    /// Open permission / question request ids. A set, not a flag: two tools
+    /// Open question request ids. A set, not a flag: two questions
     /// can be pending at once, and resolving one must not clear the other.
     public private(set) var pendingRequestIDs: Set<String> = []
     /// Last signal of any kind. Drives both the running watchdog and the
@@ -156,8 +156,10 @@ public enum SessionLiveSignalDecoder {
                 return .idleChatter
             }
 
-        case .permissionRequest(let request):
-            return .attentionRequested(id: request.requestID)
+        case .permissionRequest:
+            // Tool approval is gone. An older daemon may still emit this;
+            // the phone has nothing to answer, so the dot stays as it is.
+            return .idleChatter
 
         // The agent's `question` tool arrives as raw JSON, not as its own ACP
         // event — pi tunnels it through a marked `select` dialog

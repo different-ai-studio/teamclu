@@ -20,7 +20,7 @@ export type SessionLiveSignal =
 
 export type SessionActivityState = {
   isRunning: boolean;
-  /** Open permission / question ids — two can be pending at once. */
+  /** Open question ids — two can be pending at once. */
   pendingRequestIds: ReadonlySet<string>;
   lastSignalAt: number;
 };
@@ -134,7 +134,9 @@ function signalFromAcp(acp: AcpEvent): SessionLiveSignal {
           return { kind: "idleChatter" };
       }
     case "permissionRequest":
-      return { kind: "attentionRequested", id: event.value.requestId };
+      // Tool approval is gone. An older daemon may still emit this; the
+      // phone has nothing to answer, so the dot stays as it is.
+      return { kind: "idleChatter" };
     case "raw": {
       const method = event.value.method;
       if (method !== "question_asked" && method !== "question_replied" && method !== "question_rejected") {

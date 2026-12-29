@@ -156,7 +156,7 @@ final class SessionLiveActivityTests: XCTestCase {
         acp.event = .permissionRequest(request)
         XCTAssertEqual(
             SessionLiveSignalDecoder.signal(from: try liveEnvelope(acp)),
-            .attentionRequested(id: "perm-7")
+            .idleChatter
         )
 
         var resolved = Amux_PermissionResolved()
