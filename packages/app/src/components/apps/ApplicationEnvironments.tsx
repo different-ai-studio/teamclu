@@ -200,8 +200,8 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, draft, 
       {managed && page && page.items.length > 0 && <section className={group}>
         {(['open', 'work'] as const).map(kind => {
           const field = kind === 'open' ? 'defaultEnvironmentId' : 'defaultWorkEnvironmentId'
-          const title = t(`apps.environments.${kind}`)
-          const hint = t(`apps.environments.${kind}Hint`)
+          const title = kind === 'open' ? t('apps.environments.open') : t('apps.environments.work')
+          const hint = kind === 'open' ? t('apps.environments.openHint') : t('apps.environments.workHint')
           return <div key={kind} className="space-y-1.5">
             <label className={controls}>{title}
               <select aria-label={title} className={selectStyle} value={page[field] ?? ''} onChange={event => {

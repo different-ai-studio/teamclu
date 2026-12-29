@@ -2609,8 +2609,7 @@
       "loadFailed": "读取数据失败",
       "deleteTitle": "删除这一行？",
       "deleteHint": "这会直接从线上数据库删除，无法撤销。",
-      "invalidTarget": "无效的数据表地址",
-      "appNotFound": "找不到这个应用"
+      "invalidTarget": "无效的数据表地址"
     },
     "observability": {
       "resource": "资源",

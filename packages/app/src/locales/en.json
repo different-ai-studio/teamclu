@@ -2609,8 +2609,7 @@
       "loadFailed": "Failed to read data",
       "deleteTitle": "Delete this row?",
       "deleteHint": "This deletes it from the live database and cannot be undone.",
-      "invalidTarget": "Invalid table address",
-      "appNotFound": "App not found"
+      "invalidTarget": "Invalid table address"
     },
     "observability": {
       "resource": "Resource",

@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { createAppsModule } from '../cloud-api/apps'
-import type { CloudApiClient } from '../cloud-api/http'
+import { createCloudApiClient, type CloudApiClient } from '../cloud-api/http'
+
+vi.mock('@/lib/auth/session-store', () => ({ getFreshAccessToken: async () => 'fixture' }))
 
 const appId = '00000000-0000-0000-0000-000000000001'
 const appEnvironmentId = '00000000-0000-0000-0000-000000000002'
@@ -8,12 +10,29 @@ const target = { appId, appEnvironmentId }
 const base = '/v1/apps/' + appId
 const path = base + '/environments/' + appEnvironmentId
 
+const input = { name: '开发', branch: 'main', idempotencyKey: 'key' }
+const created = {
+  appEnvironmentId, code: 'env-test', name: input.name, branch: input.branch,
+  bindingRevision: '1', lifecycle: 'active', frozen: false,
+}
+
+// FC returns 200 with a bare AppEnvironmentRecord. Also accept a 201 with the same body.
+it.each([200, 201])('transports the registration and extracts the committed target on %i', async status => {
+  const fetchImpl = vi.fn(async () => new Response(JSON.stringify(created), { status }))
+  const apps = createAppsModule(createCloudApiClient({
+    baseUrl: 'https://fc.invalid', auth: { getSession: async () => null }, fetchImpl,
+  }))
+  await expect(apps.createEnvironment(appId, input)).resolves.toEqual(target)
+  expect(fetchImpl).toHaveBeenCalledExactlyOnceWith('https://fc.invalid' + base + '/environments',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify(input) }))
+})
+
 it('uses path-only management selectors and an explicit undeploy target', async () => {
   const http = { patch: vi.fn(), post: vi.fn(), delete: vi.fn() }
   const apps = createAppsModule(http as unknown as CloudApiClient)
-  const input = { name: '开发', branch: 'main', idempotencyKey: 'key' }
+  http.post.mockResolvedValueOnce(created)
   const binding = { branch: 'feature', expectedBindingRevision: '17' }
-  await apps.createEnvironment(appId, input)
+  await expect(apps.createEnvironment(appId, input)).resolves.toEqual(target)
   await apps.patchEnvironment(target, binding)
   await apps.setEnvironmentDefaults(appId, { defaultWorkEnvironmentId: appEnvironmentId })
   await apps.recycleEnvironment(target)
