@@ -121,6 +121,10 @@ const AutomationPanelDialog = lazyNamed(
   () => import("@/components/settings/AutomationPanelDialog"),
   "AutomationPanelDialog",
 );
+const AppEnvironmentAction = lazyNamed(
+  () => import("@/components/apps/AppControlPanel"),
+  "AppEnvironmentAction",
+);
 const AppControlPanel = lazyNamed(
   () => import("@/components/apps/AppControlPanel"),
   "AppControlPanel",
@@ -702,6 +706,11 @@ function AppContent() {
             <SessionDrawer
               open={showRightSidePanel}
               title={sessionDrawerTitle}
+              action={showAppControlPanel && controlPanelApp && (
+                <React.Suspense fallback={null}>
+                  <AppEnvironmentAction app={controlPanelApp} />
+                </React.Suspense>
+              )}
               onClose={closeSessionDrawer}
             >
               {showRightWorkspacePanel && (

@@ -2791,10 +2791,13 @@
       "binError": "Cannot load environment management information. Check permissions and the server version, then refresh."
     },
     "environmentPicker": {
+      "gitBranch": "Git branch",
+      "releaseStatus": "Release status",
+      "unpublished": "Not published",
       "label": "Environment",
       "choose": "Choose an environment",
-      "defaultOpen": "Default access",
-      "defaultWork": "Agent work",
+      "defaultOpen": "Default access environment",
+      "defaultWork": "Default Agent workspace environment",
       "loading": "Loading environment…",
       "unavailable": "No accessible environment.",
       "retry": "Retry",

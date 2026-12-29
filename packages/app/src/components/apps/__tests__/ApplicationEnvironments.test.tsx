@@ -6,7 +6,8 @@ import { useAppsStore } from '@/stores/apps-store'
 import { useAppEnvironmentStore } from '@/stores/app-environment-store'
 import type { AppRow } from '@/lib/backend/types'
 import { AppSettingsTabContent } from '../AppSettingsTabContent'
-import { AppControlPanel } from '../AppControlPanel'
+import { SessionDrawer } from '@/components/session-drawer/SessionDrawer'
+import { AppControlPanel, AppEnvironmentAction } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
   listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
@@ -49,8 +50,12 @@ it('opens pilot settings without any visible default, rejects duplicate names an
   apps.listAppEnvironments.mockResolvedValue({ items: [items[1]], defaultEnvironmentId: null, defaultWorkEnvironmentId: null })
   const pilot = { ...app, environmentMode: 'pilot' } as AppRow
   show(pilot)
-  render(<AppControlPanel app={pilot} />)
-  expect(screen.getByTestId('app-control-open-settings')).toBeTruthy()
+  render(<SessionDrawer open title="Overview" onClose={vi.fn()} action={<AppEnvironmentAction app={pilot} />}>
+    <AppControlPanel app={pilot} />
+  </SessionDrawer>)
+  const header = screen.getByTestId('session-drawer-pin').parentElement!
+  expect(within(header).getByTestId('app-control-open-settings')).toHaveTextContent(label('manage'))
+  expect(screen.getAllByTestId('app-control-open-settings')).toHaveLength(1)
   await click('add')
   change('name', 'Test')
   change('branch', 'main')

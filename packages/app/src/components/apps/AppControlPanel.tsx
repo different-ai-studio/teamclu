@@ -3,7 +3,7 @@ import { panelTarget } from '@/lib/apps/environment-request'
 import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
+import { Table2, ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -367,8 +367,21 @@ function openDetail(open: () => void) {
   if (ui.appControlPanelOpen && !ui.sessionDrawerPinned) ui.closeAppControlPanel()
 }
 
-export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
+export function AppEnvironmentAction({ app: row }: { app: AppRow | AppSummary }) {
   const { t } = useTranslation()
+  const app = useConfirmedApp(row) ?? row
+  if (app.environmentMode !== 'pilot' && app.environmentMode !== 'multi') return null
+  return (
+    <button type="button" data-testid="app-control-open-settings"
+      className="flex shrink-0 items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[12px] text-muted-foreground hover:bg-panel hover:text-foreground"
+      onClick={() => openDetail(() => openAppSettings(app, t('apps.environments.manage')))}>
+      <Table2 aria-hidden="true" className="size-3.5" />
+      {t('apps.environments.manage')}
+    </button>
+  )
+}
+
+export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
   const app = useConfirmedApp(row) ?? row
   if (app.environmentMode === 'legacy') {
     return <SelectedAppControlPanel key={app.id} app={app} />
@@ -376,33 +389,25 @@ export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto bg-background">
-      {(app.environmentMode === 'pilot' || app.environmentMode === 'multi') && (
-        <div className="border-b border-border-soft px-3.5 py-1">
-          <SummaryRow
-            label={t('apps.environments.manage')}
-            value={null}
-            testId="app-control-open-settings"
-            onOpen={() => openDetail(() => openAppSettings(app, t('apps.environments.manage')))}
-          />
-        </div>
-      )}
-      <AppEnvironmentBoundary app={app}>
+      <AppEnvironmentBoundary app={app} beforePicker={detail => (
+        <header className="shrink-0 px-3.5 pt-3">
+          {detail ? <AppIdentity key={detail.appEnvironmentId} app={detail} /> :
+            <h2 className="truncate text-[13px] font-semibold">{app.name}</h2>}
+        </header>
+      )}>
         {detail => <SelectedAppControlPanel app={detail} />}
       </AppEnvironmentBoundary>
     </div>
   )
 }
 
-function SelectedAppControlPanel({ app }: AppControlPanelProps) {
+function AppIdentity({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
 
-  const [apiOpen, setApiOpen] = React.useState(false)
   const [editingName, setEditingName] = React.useState(false)
   const [nameDraft, setNameDraft] = React.useState(app.name)
   const [renaming, setRenaming] = React.useState(false)
-
-  const { summary, loading: summaryLoading } = useAppSummary(app)
 
   React.useEffect(() => {
     setNameDraft(app.name)
@@ -423,6 +428,85 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
       setRenaming(false)
     }
   }
+
+  return (
+    <div className="flex items-center gap-2">
+      {!app.appEnvironmentId && <AppStatusDot tone={status.dot} />}
+      {editingName ? (
+        <form
+          className="flex min-w-0 flex-1 gap-1"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleRename()
+          }}
+        >
+          <Input
+            autoFocus
+            aria-label={t('apps.rename', '重命名')}
+            value={nameDraft}
+            disabled={renaming}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !renaming) setEditingName(false)
+            }}
+            className="h-7 min-w-0 text-[13px]"
+          />
+          <Button
+            type="submit"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label={t('common.save', '保存')}
+            disabled={renaming || !nameDraft.trim() || nameDraft.trim() === app.name}
+          >
+            {renaming ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            disabled={renaming}
+            aria-label={t('common.cancel', '取消')}
+            onClick={() => setEditingName(false)}
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </form>
+      ) : (
+        <>
+          <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{app.name}</h2>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label={t('apps.rename', '重命名')}
+            onClick={() => {
+              setNameDraft(app.name)
+              setEditingName(true)
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
+        </>
+      )}
+      {isGiteaManaged(app) && (app.canManageDeployment ?? (!app.appEnvironmentId && (app.relationship === 'owner' || app.relationship === 'invited'))) && (
+        <AppCopyMenu key={app.id} app={app} />
+      )}
+    </div>
+  )
+}
+
+function SelectedAppControlPanel({ app }: AppControlPanelProps) {
+  const { t } = useTranslation()
+  const [apiOpen, setApiOpen] = React.useState(false)
+  const { summary, loading: summaryLoading } = useAppSummary(app)
+
+  const status = appStatusMeta(app)
 
   // --- what each summary row says ---------------------------------------------
 
@@ -525,76 +609,17 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <header className="shrink-0 border-b border-border-soft px-3.5 py-3">
-        <div className="flex items-center gap-2">
-          <AppStatusDot tone={status.dot} />
-          {editingName ? (
-            <form
-              className="flex min-w-0 flex-1 gap-1"
-              onSubmit={(event) => {
-                event.preventDefault()
-                void handleRename()
-              }}
-            >
-              <Input
-                autoFocus
-                aria-label={t('apps.rename', '重命名')}
-                value={nameDraft}
-                disabled={renaming}
-                onChange={(event) => setNameDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape' && !renaming) setEditingName(false)
-                }}
-                className="h-7 min-w-0 text-[13px]"
-              />
-              <Button
-                type="submit"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                aria-label={t('common.save', '保存')}
-                disabled={renaming || !nameDraft.trim() || nameDraft.trim() === app.name}
-              >
-                {renaming ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                disabled={renaming}
-                aria-label={t('common.cancel', '取消')}
-                onClick={() => setEditingName(false)}
-              >
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            </form>
-          ) : (
-            <>
-              <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{app.name}</h2>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                aria-label={t('apps.rename', '重命名')}
-                onClick={() => {
-                  setNameDraft(app.name)
-                  setEditingName(true)
-                }}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </Button>
-            </>
-          )}
-          {isGiteaManaged(app) && (app.canManageDeployment ?? (!app.appEnvironmentId && (app.relationship === 'owner' || app.relationship === 'invited'))) && (
-            <AppCopyMenu key={app.id} app={app} />
-          )}
-        </div>
-        <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
+      <header className={app.appEnvironmentId ? "shrink-0 px-3.5" : "shrink-0 border-b border-border-soft px-3.5 py-3"}>
+        {app.appEnvironmentId ? (
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="text-muted-foreground">{t('apps.environmentPicker.releaseStatus')}</span>
+            {status.key === 'apps.ready' ? <span>{t('apps.environmentPicker.unpublished')}</span> :
+              <span className="flex items-center gap-1.5"><AppStatusDot tone={status.dot} />{t(status.key, status.fallback)}</span>}
+          </div>
+        ) : <>
+          <AppIdentity app={app} />
+          <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
+        </>}
         {!app.appEnvironmentId && <div className="mt-2">
           {summaryLoading.gitHead ? (
             <div className="flex items-center gap-2 py-1 text-[12.5px] text-muted-foreground">

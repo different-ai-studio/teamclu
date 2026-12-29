@@ -2791,10 +2791,13 @@
       "binError": "无法读取环境管理信息。请检查权限和服务端版本后刷新。"
     },
     "environmentPicker": {
+      "gitBranch": "Git 分支",
+      "releaseStatus": "发布状态",
+      "unpublished": "未发布",
       "label": "应用环境",
       "choose": "请选择环境",
-      "defaultOpen": "正式访问",
-      "defaultWork": "Agent 工作",
+      "defaultOpen": "正式访问环境",
+      "defaultWork": "Agent 默认工作环境",
       "loading": "正在加载环境…",
       "unavailable": "暂无可访问的环境。",
       "retry": "重试",
