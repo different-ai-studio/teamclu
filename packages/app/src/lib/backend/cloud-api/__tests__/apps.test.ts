@@ -202,3 +202,14 @@ it("retains multi app capabilities without exposing a runtime before selection",
     expect(item.fcEndpoint).toBeUndefined();
   }
 });
+
+it("reads the exact environment Git head once and never falls back to legacy", async () => {
+  const appId = "11111111-1111-4111-8111-111111111111";
+  const appEnvironmentId = "22222222-2222-4222-8222-222222222222";
+  const get = vi.fn().mockRejectedValue(new CloudApiError(404, "not_found", "unavailable", null));
+  const apps = createAppsModule({ get } as unknown as CloudApiClient);
+  expect(await apps.getGitHead(appId, { appEnvironmentId })).toBeNull();
+  expect(get).toHaveBeenCalledWith(`/v1/apps/${appId}/git-head?appEnvironmentId=${appEnvironmentId}`);
+  await expect(apps.getGitHead(appId, { appEnvironmentId: "" })).rejects.toThrow();
+  expect(get).toHaveBeenCalledTimes(1);
+});

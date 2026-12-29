@@ -1,3 +1,4 @@
+import { getBackend } from '@/lib/backend/provider'
 import { isAppSummary } from '@/lib/apps/app-summary'
 import { hasConfirmedAppDeployCancellation } from '@/lib/apps/app-deploy-cancellation'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
@@ -17,8 +18,10 @@ export function trackAppDeployRequest(
   messageId: string,
   finish: () => void,
   onSendFailure: (error?: unknown) => void,
+  owner: () => boolean = () => true,
 ): void {
   const appId = baseline.id
+  const environment = baseline.appEnvironmentId
   const expiresAt = Date.now() + UNCONFIRMED_REQUEST_MS
   let observedDeploy = false
   let agentSettled = false
@@ -27,6 +30,7 @@ export function trackAppDeployRequest(
   let refresh: Promise<AppRow | null | undefined> | undefined
 
   const stop = () => {
+    if (stopped) return
     stopped = true
     clearTimeout(timer)
     unsubscribeApp()
@@ -38,6 +42,9 @@ export function trackAppDeployRequest(
   let latestUpdatedAt = baseline.updatedAt
   const checkApp = (app: AppRow | AppSummary | undefined | null) => {
     if (stopped || !app || isAppSummary(app) || app.updatedAt < latestUpdatedAt) return
+    // Environment rows carry no chat message id. Another session's result
+    // must not acknowledge this request. Wait for its own reply and a fresh read.
+    if (environment) return
     latestUpdatedAt = app.updatedAt
     if (isDeployInFlight(app)) {
       observedDeploy = true
@@ -56,15 +63,29 @@ export function trackAppDeployRequest(
   const checkOutbox = () => {
     const entry = useOutboxStore.getState().byId[messageId]
     if (!observedDeploy && entry?.state === 'failed') {
-      stop()
       onSendFailure(entry.lastError ?? undefined)
+      stop()
     }
   }
 
   const refreshApp = () => {
     if (refresh) return refresh
+    if (!owner()) {
+      stop()
+      return Promise.resolve(null)
+    }
     const settledAtRead = agentSettled
-    refresh = useAppsStore.getState().refreshApp(appId).then(app => {
+    const read = environment
+      ? getBackend().apps.getApp(appId, { appEnvironmentId: environment }).catch(() => undefined)
+      : useAppsStore.getState().refreshApp(appId)
+    refresh = read.then(app => {
+      if (stopped) return app
+      if (!owner() || (environment && !app && Date.now() >= expiresAt)) {
+        stop()
+        return app
+      }
+      if (environment && app && (app.id !== appId || app.teamId !== baseline.teamId ||
+          app.appEnvironmentId !== environment || isDeployInFlight(app))) return app
       // The store only merges rows for the current team.
       checkApp(app)
       if (stopped) return app
@@ -82,7 +103,7 @@ export function trackAppDeployRequest(
   }
 
   const checkMessages = () => {
-    if (agentSettled) return
+    if (agentSettled || stopped) return
     const messages = useSessionMessageStore.getState().messages[sessionId] ?? []
     const directReply = messages.some(
       message => message.kind === MessageKind.AGENT_REPLY && message.replyToMessageId === messageId,
@@ -102,12 +123,12 @@ export function trackAppDeployRequest(
     timer = setTimeout(poll, APP_REFRESH_MS)
   }
 
-  const unsubscribeApp = useAppsStore.subscribe(state => checkApp(state.items.find(row => row.id === appId)))
+  const unsubscribeApp = environment ? () => {} : useAppsStore.subscribe(state => checkApp(state.items.find(row => row.id === appId)))
   const unsubscribeOutbox = useOutboxStore.subscribe(checkOutbox)
   const unsubscribeMessages = useSessionMessageStore.subscribe((state, previous) => {
     if (state.messages[sessionId] !== previous.messages[sessionId]) checkMessages()
   })
-  checkApp(useAppsStore.getState().items.find(row => row.id === appId))
+  if (!environment) checkApp(useAppsStore.getState().items.find(row => row.id === appId))
   if (!stopped) checkOutbox()
   if (!stopped) {
     checkMessages()

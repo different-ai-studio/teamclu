@@ -7,8 +7,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { getBackend } from '@/lib/backend/provider'
 import { useAppsStore } from '@/stores/apps-store'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
-import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
-import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
+import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import type { AppRow } from '@/lib/backend/types'
 
 /** Only server-resolved management permission exposes the destructive action. */
@@ -48,7 +47,8 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     return () => { stopped = true; clearTimeout(timer) }
   }, [app.id, app.appEnvironmentId, app.fcStatus, busy, syncApp])
   const pending = disabled || busy || current.fcStatus === 'uninstalling'
-  const deploying = useAppDeployRequestPending(app.id, app.appEnvironmentId) || isDeployInFlight(current)
+  const deploy = useDeployConfirmation(current)
+  const deploying = deploy.requesting || isDeployInFlight(current)
   const deployed = !!current.fcStatus && !['not_deployed', 'uninstalled'].includes(current.fcStatus)
   const approve = async () => {
     setUndeployFailed(false)
@@ -89,12 +89,13 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
       <Loader2 className="h-3.5 w-3.5 animate-spin" />
       {t('apps.deploying', '部署中…')}
     </p>}
-    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !app.appEnvironmentId && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={pending || deploying || readError} onClick={() => void requestAgentDeploy(current)}>
+    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={deploy.disabled || pending || deploying || readError} onClick={deploy.start}>
       {deploying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-      {deploying ? t('apps.deploying', '部署中…') : t('apps.undeploy.redeploy', '重新部署')}</Button>}
+      {deploying ? t('apps.deploying', '部署中…') : deploy.label ?? t('apps.undeploy.redeploy', '重新部署')}</Button>}
     {current.canManageDeployment === true && current.fcStatus !== 'uninstalled' && !(compact && current.fcStatus === 'uninstalling') && <Button variant={compact ? "ghost" : "outline"} size="sm" className={compact ? "h-auto p-0 text-[12px] font-normal text-muted-foreground hover:bg-transparent hover:text-destructive" : "mt-1 h-8 rounded-[7px] text-[12px]"} disabled={pending || deploying || !deployed || readError} onClick={() => setOpen(true)}>
       {current.fcStatus === 'uninstall_failed' ? t('apps.undeploy.retry', '重试清理') : t('apps.undeploy.title', '卸载部署')}
     </Button>}
+    {deploy.confirmation}
     <AlertDialog open={open} onOpenChange={value => { if (!busy) setOpen(value) }}>
       <AlertDialogContent size="sm"><AlertDialogHeader>
         <AlertDialogTitle>{t('apps.undeploy.confirm', '卸载线上部署？')}</AlertDialogTitle>

@@ -7,8 +7,7 @@ import { toast } from 'sonner'
 import { useEffect, useState } from 'react'
 import { resolveAppType } from '@/lib/apps/app-types'
 import { getBackend } from '@/lib/backend/provider'
-import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
-import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
+import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import { useAppsStore } from '@/stores/apps-store'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { openAppAuth, openAppEnv, openAppPreview } from '@/lib/tabs/app-tabs'
@@ -25,7 +24,8 @@ import type { AppRow } from '@/lib/backend/types'
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const active = usePanelActive()
-  const requesting = useAppDeployRequestPending(app.id, app.appEnvironmentId)
+  const deploy = useDeployConfirmation(app)
+  const { requesting } = deploy
   const [confirmingSetup, setConfirmingSetup] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
   const [reviewed, setReviewed] = useState(false)
@@ -69,7 +69,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
   const blocked = deployDisabledReason(app)
   const inFlight = isDeployInFlight(app)
-  const deployDisabled = !!app.appEnvironmentId || requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
+  const deployDisabled = deploy.disabled || requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
   const previewUrl = app.publicUrl ?? app.fcEndpoint
   const previewDisabled = !previewUrl || app.fcStatus !== 'live'
 
@@ -81,7 +81,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
       setSetupOpen(true)
       return
     }
-    void requestAgentDeploy(app)
+    deploy.start()
   }
 
   const liveUrl = app.fcStatus === 'live' ? (app.publicUrl ?? app.fcEndpoint ?? null) : null
@@ -94,7 +94,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           size="sm"
           disabled={deployDisabled}
           onClick={handleDeploy}
-          title={t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
+          title={app.appEnvironmentId ? t('apps.confirmPinHint') : t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
           data-testid="app-deploy-actions-deploy"
           className="h-8 gap-1.5 rounded-[7px] text-[12.5px]"
         >
@@ -103,7 +103,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           ) : (
             <Rocket className="h-3.5 w-3.5" />
           )}
-          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : t('apps.deploy', '部署')}
+          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : deploy.label ?? t('apps.deploy', '部署')}
         </Button>
         <Button
           type="button"
@@ -119,6 +119,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         </Button>
       </div>
 
+      {deploy.confirmation}
       {app.copyDeploymentPending && (
         <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
           <DialogContent>
@@ -176,7 +177,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
       <p className="flex items-center gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
         <Sparkles className="h-3 w-3 shrink-0 text-faint" />
-        {t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
+        {app.appEnvironmentId ? t('apps.confirmPinHint') : t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
       </p>
 
       {blocked && !['uninstalling', 'uninstall_failed'].includes(app.fcStatus ?? '') && (

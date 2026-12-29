@@ -18,7 +18,7 @@ vi.mock('@/lib/tabs/app-tabs', () => ({
 }))
 
 const requestAgentDeploy = vi.hoisted(() => vi.fn())
-const session = vi.hoisted(() => ({ send: vi.fn(), ensure: vi.fn() }))
+const session = vi.hoisted(() => ({ active: 'session-1', send: vi.fn(), ensure: vi.fn() }))
 vi.mock('@/lib/apps/app-session', () => ({ ensureAppSession: session.ensure }))
 vi.mock('@/lib/apps/app-deploy-prompt', () => ({
   requestAgentDeploy: (...args: unknown[]) => requestAgentDeploy(...args),
@@ -27,7 +27,7 @@ vi.mock('@/lib/session/session-send-agent', () => ({
   sendAgentPromptInActiveSession: session.send,
 }))
 vi.mock('@/stores/session-selection-store', () => ({
-  useSessionSelectionStore: { getState: () => ({ activeSessionId: 'session-1' }) },
+  useSessionSelectionStore: Object.assign(() => session.active, { getState: () => ({ activeSessionId: session.active }) }),
 }))
 
 vi.mock('@/stores/ui', () => ({
@@ -35,7 +35,7 @@ vi.mock('@/stores/ui', () => ({
 }))
 const app = (over: Partial<AppRow> = {}): AppRow =>
   ({
-    id: 'app-1',
+    id: 'app-1', environmentMode: 'legacy',
     teamId: 'team-1',
     name: 'Alpha',
     slug: 'alpha',
@@ -60,8 +60,8 @@ const app = (over: Partial<AppRow> = {}): AppRow =>
     ...over,
   }) as AppRow
 
-const deployment = vi.hoisted(() => ({ getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn(), confirmAppCopyDeployment: vi.fn() }))
-vi.mock('@/lib/backend/provider', () => ({ getBackend: () => ({ apps: { getApp: deployment.getApp } }) }))
+const deployment = vi.hoisted(() => ({ getGitHead: vi.fn(), listAppEnvironments: vi.fn(), getApp: vi.fn(), undeployApp: vi.fn(), refreshApp: vi.fn(), syncApp: vi.fn(), confirmAppCopyDeployment: vi.fn() }))
+vi.mock('@/lib/backend/provider', () => ({ getBackend: () => ({ apps: deployment }) }))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -289,4 +289,41 @@ it('never shows another environment’s pending request', () => {
   act(() => { begin(scoped.id) })
   expect(screen.getByTestId('app-deploy-actions-deploy')).not.toHaveTextContent('部署中…')
   act(() => finish(scoped.id))
+})
+
+describe('environment confirmation', () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  const appEnvironmentId = '22222222-2222-4222-8222-222222222222'
+  const row = app({ id, environmentMode: 'multi', appEnvironmentId, canManageDeployment: true, publicUrl: 'https://test.invalid' })
+  const pin = { appId: id, appEnvironmentId, branch: 'feature', repositoryId: 'github:42', bindingRevision: '10',
+    commitSha: 'b'.repeat(40), treeSha: 'c'.repeat(40) }
+  beforeEach(() => {
+    session.active = 'session-1'
+    deployment.getApp.mockResolvedValue(row)
+    deployment.listAppEnvironments.mockResolvedValue({ items: [{ ...pin, name: 'Test', lifecycle: 'active' }], defaultEnvironmentId: appEnvironmentId })
+    deployment.getGitHead.mockResolvedValue({ sourcePin: pin, branch: pin.branch, sha: pin.commitSha })
+  })
+  it.each(['environment', 'session', 'cancel'])('dismisses the pin without sending on %s', async reason => {
+    const { rerender } = render(<AppDeployActions app={row} />)
+    fireEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(dialog).toHaveTextContent('feature'))
+    expect(dialog).toHaveTextContent('Test')
+    expect(dialog).toHaveTextContent('bbbbbbb')
+    expect(dialog).toHaveTextContent('https://test.invalid')
+    expect(dialog).toHaveTextContent('正式')
+    if (reason === 'cancel') fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    else {
+      if (reason === 'session') session.active = 'session-2'
+      rerender(<AppDeployActions app={reason === 'session' ? row : { ...row, appEnvironmentId: 'prod' }} />)
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(requestAgentDeploy).not.toHaveBeenCalled()
+  })
+  it('only hands off the pin after confirmation', async () => {
+    render(<AppDeployActions app={row} />)
+    fireEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
+    fireEvent.click(await screen.findByTestId('environment-deploy-confirm'))
+    expect(requestAgentDeploy).toHaveBeenCalledWith(row, expect.objectContaining({ ...pin, sessionId: 'session-1' }))
+  })
 })

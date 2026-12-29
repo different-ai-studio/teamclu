@@ -1515,7 +1515,10 @@ export interface AppGitHttpsCredentialInput {
   token: string;
 }
 
+export type AppSourcePin = Omit<WorkBinding, "sessionId"> & { commitSha: string; treeSha: string };
+
 export interface AppGitHead {
+  sourcePin?: AppSourcePin;
   /** Default-branch HEAD on the app's own Gitea repo. */
   sha: string;
   /** The default branch's name, so "3 commits behind" says behind what. */
@@ -2021,7 +2024,7 @@ export interface AppsBackend {
   revokeGitCredential(appId: string, deployKeyId: number): Promise<void>;
   /** Default-branch HEAD on the app's Gitea repo (same visibility as getApp).
    *  Null for an app that is not Gitea-managed. */
-  getGitHead(appId: string, opts?: { compare?: boolean }): Promise<AppGitHead | null>;
+  getGitHead(appId: string, opts?: { compare?: boolean; appEnvironmentId?: string }): Promise<AppGitHead | null>;
   /** Whether the caller is a member of the app's team (platform-auth templates). */
   getAppMembership(appId: string): Promise<AppMembership | null>;
   listAppEnvironmentPermissions(appId: string): Promise<AppEnvironmentPermission[]>;

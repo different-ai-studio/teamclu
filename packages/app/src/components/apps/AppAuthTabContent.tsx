@@ -27,8 +27,7 @@ import {
   sameAuthRow,
 } from '@/lib/apps/app-auth-access'
 import { useAppsStore } from '@/stores/apps-store'
-import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
-import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
+import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import { AppTabShell } from './AppTabShell'
 import type { AppAuthMode, AppRow } from '@/lib/backend/types'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
@@ -191,8 +190,8 @@ export function AppAuthTabContent({ appId }: { appId: string }) {
 function AuthBody({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const updateAuthPolicy = useAppsStore((s) => s.updateAuthPolicy)
-  const requestingDeploy = useAppDeployRequestPending(app.id, app.appEnvironmentId)
-  const deploying = requestingDeploy || isDeployInFlight(app)
+  const deploy = useDeployConfirmation(app)
+  const deploying = deploy.requesting || isDeployInFlight(app)
 
   const [mode, setMode] = React.useState<AppAuthMode>(app.authMode)
   const [orgRoles, setOrgRoles] = React.useState<AppAuthInfo['roles']>([])
@@ -511,6 +510,7 @@ function AuthBody({ app }: { app: AppRow }) {
         )}
       </div>
 
+      {deploy.confirmation}
       {(pendingRedeploy || deploying) && (
         <section
           className="rounded-lg border border-border-soft bg-surface-2/40 p-3"
@@ -529,8 +529,8 @@ function AuthBody({ app }: { app: AppRow }) {
             variant="outline"
             size="sm"
             className="h-9 gap-1.5 rounded-[7px] text-[13px]"
-            disabled={!!app.appEnvironmentId || deploying || app.provisionStatus !== 'ready'}
-            onClick={() => void requestAgentDeploy(app)}
+            disabled={deploy.disabled || deploying || app.provisionStatus !== 'ready'}
+            onClick={deploy.start}
             data-testid="app-auth-redeploy-now"
           >
             {deploying ? (
@@ -538,7 +538,7 @@ function AuthBody({ app }: { app: AppRow }) {
             ) : (
               <RefreshCw className="h-3.5 w-3.5" />
             )}
-            {deploying ? t('apps.deploying', '部署中…') : t('apps.controlPanel.redeployNow', '立即重新部署')}
+            {deploying ? t('apps.deploying', '部署中…') : deploy.label ?? t('apps.controlPanel.redeployNow', '立即重新部署')}
           </Button>
         </section>
       )}

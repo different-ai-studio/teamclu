@@ -3,10 +3,10 @@ import {vi,it,expect,beforeEach} from 'vitest';
 import {AppDeploymentControl} from '../AppDeploymentControl';
 const mocks=vi.hoisted(()=>({getApp:vi.fn(),undeployApp:vi.fn(),refreshApp:vi.fn(),syncApp:vi.fn(),deploy:vi.fn()}));
 vi.mock('@/lib/backend/provider',()=>({getBackend:()=>({apps:{getApp:mocks.getApp,undeployEnvironment:mocks.undeployApp}})}));
-vi.mock('@/stores/apps-store',()=>({useAppsStore:(s:any)=>s(mocks)}));
+vi.mock('@/stores/apps-store',()=>({appsCacheKey:()=> 'account',useAppsStore:(s:any)=>s(mocks)}));
 vi.mock('@/lib/apps/app-deploy-prompt',()=>({requestAgentDeploy:(...args:unknown[])=>mocks.deploy(...args)}));
 vi.mock('react-i18next',()=>({useTranslation:()=>({t:(_key:string,fallback:string)=>fallback})}));
-const row:any={id:'a',name:'App',fcStatus:'live',canManageDeployment:true};
+const row:any={id:'a',environmentMode:'legacy',name:'App',fcStatus:'live',canManageDeployment:true};
 beforeEach(()=>{vi.clearAllMocks();mocks.getApp.mockResolvedValue(row);mocks.undeployApp.mockResolvedValue(true);});
 it('asks confirmation and only sends undeploy after approval',async()=>{
  render(<AppDeploymentControl app={row}/>);await waitFor(()=>expect(screen.getByRole('button',{name:'卸载部署'})).toBeEnabled());

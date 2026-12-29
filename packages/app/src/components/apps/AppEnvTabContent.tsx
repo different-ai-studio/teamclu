@@ -18,8 +18,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { getBackend } from '@/lib/backend'
 import { useAppsStore } from '@/stores/apps-store'
-import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
-import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
+import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import { AppTabShell } from './AppTabShell'
 import type { AppEnvVar, AppRow } from '@/lib/backend/types'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
@@ -86,8 +85,8 @@ export function AppEnvTabContent({ appId }: { appId: string }) {
 function EnvBody({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const active = usePanelActive()
-  const requestingDeploy = useAppDeployRequestPending(app.id, app.appEnvironmentId)
-  const deploying = requestingDeploy || isDeployInFlight(app)
+  const deploy = useDeployConfirmation(app)
+  const deploying = deploy.requesting || isDeployInFlight(app)
   const invalidateAppSummary = useAppsStore((s) => s.invalidateAppSummary)
   const refreshApp = useAppsStore((s) => s.refreshApp)
 
@@ -177,6 +176,7 @@ function EnvBody({ app }: { app: AppRow }) {
 
   return (
     <div className="space-y-4" data-testid="app-env-tab">
+      {deploy.confirmation}
       {(app.envPendingRedeploy || deploying) && (
         <section
           className="rounded-lg border border-border-soft bg-surface-2/40 p-3"
@@ -195,8 +195,8 @@ function EnvBody({ app }: { app: AppRow }) {
             variant="outline"
             size="sm"
             className="h-9 gap-1.5 rounded-[7px] text-[13px]"
-            disabled={!!app.appEnvironmentId || deploying || app.provisionStatus !== 'ready'}
-            onClick={() => void requestAgentDeploy(app)}
+            disabled={deploy.disabled || deploying || app.provisionStatus !== 'ready'}
+            onClick={deploy.start}
             data-testid="app-env-redeploy-now"
           >
             {deploying ? (
@@ -204,7 +204,7 @@ function EnvBody({ app }: { app: AppRow }) {
             ) : (
               <RefreshCw className="h-3.5 w-3.5" />
             )}
-            {deploying ? t('apps.deploying', '部署中…') : t('apps.controlPanel.redeployNow', '立即重新部署')}
+            {deploying ? t('apps.deploying', '部署中…') : deploy.label ?? t('apps.controlPanel.redeployNow', '立即重新部署')}
           </Button>
         </section>
       )}

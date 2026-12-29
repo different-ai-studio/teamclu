@@ -321,7 +321,10 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     async getGitHead(appId, opts) {
       // The compare costs the server an extra forge round trip, so it is asked
       // for rather than assumed — the deploy path wants only the sha.
-      const qs = opts?.compare ? '?compare=1' : ''
+      const params = new URLSearchParams(opts?.compare ? "compare=1" : "");
+      const qs = opts?.appEnvironmentId !== undefined
+        ? appEnvironmentQuery({ appId, appEnvironmentId: opts.appEnvironmentId }, params)
+        : params.size ? `?${params}` : "";
       try {
         return await client.get<AppGitHead>(`/v1/apps/${encodeURIComponent(appId)}/git-head${qs}`);
       } catch (e) {
