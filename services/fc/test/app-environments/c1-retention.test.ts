@@ -80,6 +80,10 @@ test("uninstall refuses foreign children and tears down only managed stable befo
   let versions=["1","7"];
   const actions:string[]=[];
   const {provider}=fixture(env,{
+    getFunctionWithOptions:async(_,req)=>{
+      if (req.qualifier && !versions.includes(req.qualifier)) throw {code:"VersionNotFound",statusCode:404};
+      return {body:target};
+    },
     listAliasesWithOptions:async()=>({body:{aliases:stable?[{aliasName:"stable",versionId:"7",description:"teamclu:last"}]:[]}}),
     listFunctionVersionsWithOptions:async()=>({body:{versions:versions.map(versionId=>({versionId,description:"teamclu:"+plan.versions[versionId]}))}}),
     listTriggersWithOptions:async()=>({body:{triggers:[]}}),
@@ -91,7 +95,8 @@ test("uninstall refuses foreign children and tears down only managed stable befo
   await assert.rejects(provider.cleanupManaged!(plan,"versions",signal,()=>{}));
   assert.deepEqual(actions,[]);
   await provider.cleanupManaged!(plan,"aliases",signal,()=>{});
-  await provider.cleanupManaged!(plan,"versions",signal,()=>{});
+  assert.equal(await provider.cleanupManaged!(plan,"versions",signal,()=>{}),"1");
+  assert.equal(await provider.cleanupManaged!({...plan,versions:{"7":"last"}},"versions",signal,()=>{}),"7");
   await provider.cleanupManaged!(plan,"function",signal,()=>{});
   assert.deepEqual(actions,["stable","1","7"]);
 });
@@ -113,12 +118,21 @@ test("version-aware B1 uninstall requires its own admission and never selects bu
       account_id:"123",region:target.region,infra_profile:null,is_exclusive:true,subpath:"",generation:"1",
       resource_locator:purpose+":"+external_id}))};
   const calls:string[]=[];
+  const remaining={...plan.versions};
+  const cloud={...plan.versions};
+  let checkpoint=false;
   const db={rpc:async(name,args)=>{
     if(name==="begin_fc_uninstall")return {data:fence,error:null};
     if(name==="read_fc_mode")return {data:"stable",error:null};
     assert.equal(name,"fc_uninstall");
-    return {data:args.p_action==="claim"?{inventory:{...plan,target:{...target,functionName:code}},
-      lease:{...fence,owner:randomUUID()},resources,steps:{httpTrigger:{status:"succeeded"},originDomain:{status:"succeeded"}}}:true,error:null};
+    if (args.p_action==="page") {
+      assert.equal(args.p_input.step,"versions");
+      delete remaining[args.p_input.versionId];
+      calls.push("confirmed:"+args.p_input.versionId);
+    }
+    if (args.p_action==="unknown") calls.push("unknown");
+    return {data:args.p_action==="claim"?{inventory:{...plan,versions:{...remaining},target:{...target,functionName:code}},
+      lease:{...fence,owner:randomUUID()},resources,steps:{httpTrigger:{status:"succeeded"},originDomain:{status:"succeeded"},...(checkpoint?{aliases:{status:"succeeded"}}:{})}}:true,error:null};
   }};
   Object.assign(process.env,env,{ALIYUN_ACCOUNT_ID:"123",APPS_REGION:target.region,APPS_OSS_BUCKET:"archive",
     APPS_FC_GC_ENABLED:"false",APPS_FC_UNINSTALL_ENABLED:"true"});
@@ -130,6 +144,36 @@ test("version-aware B1 uninstall requires its own admission and never selects bu
   },Date.now()+60_000);
   assert.equal(status,"offline");
   assert.deepEqual(calls,["aliases","versions","function","removed"]);
+  calls.length=0;
+  checkpoint=true;
+  let timeout=false;
+  const {provider}=fixture(env,{
+    getFunctionWithOptions:async(_,req)=>{
+      if(req.qualifier && !(req.qualifier in cloud)) throw {statusCode:404,code:"VersionNotFound"};
+      return {body:{...target,functionName:code}};
+    },
+    listAliasesWithOptions:async()=>({body:{aliases:[]}}),
+    listTriggersWithOptions:async()=>({body:{triggers:[]}}),
+    listFunctionVersionsWithOptions:async(_,req)=>{
+      if (timeout) return new Promise(()=>{});
+      const ids=Object.keys(cloud);
+      const versions=ids.slice(req.nextToken?1:0,req.nextToken?2:1).map(versionId=>({versionId,description:"teamclu:"+cloud[versionId]}));
+      return {body:{versions,nextToken:ids.length>1&&!req.nextToken?"next":undefined}};
+    },
+    deleteFunctionVersionWithOptions:async(_,id)=>{calls.push("delete:"+id);delete cloud[id];},
+  });
+  const tick=()=>environmentQueue(db).uninstallEnvironment(fence,{
+    cleanupManaged:provider.cleanupManaged,callTimeoutMs:50,deleteChildren:async()=>assert.fail(),
+    verifyRemoval:async()=>!calls.includes("removed"),deleteFunction:async()=>{calls.push("removed");},
+  },Date.now()+1_000);
+  assert.equal(await tick(),"pending");
+  assert.deepEqual(calls,["delete:1","confirmed:1"]);
+  timeout=true;
+  assert.equal(await tick(),"pending");
+  timeout=false;
+  assert.equal(await tick(),"pending");
+  assert.equal(await tick(),"offline");
+  assert.deepEqual(calls,["delete:1","confirmed:1","delete:7","confirmed:7","removed"]);
 });
 
 test("authenticated app cron tick includes read-only FC scan with its service client",async t=>{
@@ -191,4 +235,25 @@ test("a pending version still present cannot starve another eligible version",as
     remove:async(ref,claim)=>{await claim(); actions.push("delete:"+ref.versionId);}};
   await fcRetention(db,env,()=>ops as any).runFcGcTick(Date.now()+40_000);
   assert.deepEqual(actions,["schedule","claim","delete:2","absent"]);
+});
+
+test("deadline crossed while waiting for GC ticket cancels before dispatch and permits a later scan", async t=>{
+  const {provider,actions}=fixture();
+  let now=1_000;
+  t.mock.method(Date,"now",()=>now);
+  const db={rpc:async(name,{p_action,p_ticket})=>{
+    if(name==="fc_gc_cancel"){
+      assert.equal(p_ticket.operationId,"gc");
+      actions.push("cancel");
+      return {data:true};
+    }
+    if(p_action==="claim")now=5_001;
+    actions.push(p_action);
+    return {data:p_action==="schedule"?[plan]:p_action==="claim"?{target,...candidate,operationId:"gc"}:true};
+  }};
+  const gc=fcRetention(db,env,()=>provider);
+  assert.deepEqual(await gc.runFcGcTick(5_000),{deleted:0,skipped:1});
+  assert.deepEqual(actions,["schedule","claim","cancel"]);
+  assert.deepEqual(await gc.runFcGcTick(55_000),{deleted:1,skipped:0});
+  assert.deepEqual(actions.slice(3),["schedule","claim","delete:1","absent"]);
 });

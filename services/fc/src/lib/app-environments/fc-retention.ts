@@ -58,6 +58,7 @@ export function fcRetention(db: any, env = process.env, resolve: (profile: strin
           let candidate = plan.candidates[0];
           let ticket: Ticket | undefined;
           let attempted = false;
+          let granted = false;
           try {
             if (!write) previews.set(key, Date.now() + day);
             if (!candidate) {
@@ -89,6 +90,9 @@ export function fcRetention(db: any, env = process.env, resolve: (profile: strin
                   receipt.publisher !== publisher || receipt.pending !== pending) throw Error("fc_gc_conflict");
               ticket = receipt;
               check();
+              // Only this callback can authorize the provider write. Once
+              // it returns, every error is potentially post-dispatch.
+              granted = true;
             };
             if (pending) {
               // An earlier attempt may still be in flight. Never reissue it.
@@ -100,7 +104,7 @@ export function fcRetention(db: any, env = process.env, resolve: (profile: strin
               catch (error) {
                 // A lost write response still permits the same read-only
                 // confirmation as a successful response. Never redispatch.
-                if (!ticket) throw error;
+                if (!ticket || !granted) throw error;
               }
             }
             check();
@@ -110,7 +114,11 @@ export function fcRetention(db: any, env = process.env, resolve: (profile: strin
           } catch {
             result.skipped++;
             console.warn("FC version cleanup incomplete", plan.target.environmentId);
-            if (ticket) await rpc("unknown", ticket).catch(() => {});
+            if (ticket && !ticket.pending && !granted) {
+              await lifecycleRpc(db, "fc_gc_cancel", { p_ticket: ticket }).catch(() => {
+                console.warn("FC version cancellation unconfirmed", plan.target.environmentId);
+              });
+            } else if (ticket) await rpc("unknown", ticket).catch(() => {});
             else if (write && !attempted && Date.now() + 500 < deadlineMs) await rpc("skip", plan).catch(() => {});
           }
         }

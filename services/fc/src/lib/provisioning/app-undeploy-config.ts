@@ -27,7 +27,7 @@ export function makeAppUndeployDeps(profile?: InfraProfile): AppUndeployDeps {
         async cleanupManaged(...args) {
             const cleanup = platform.compute.fcVersions?.().cleanupManaged;
             if (!cleanup) throw Error("fc_version_unverified");
-            await cleanup(...args);
+            return cleanup(...args);
         },
         deleteChildren: platform.compute.deleteChildren,
         verifyRemoval: platform.compute.verifyRemoval, deleteHttpTrigger: teardown.fcOps?.deleteHttpTrigger, deleteFunction: teardown.fcOps?.deleteFunction, deleteCustomDomain: teardown.fcOps?.deleteCustomDomain, deleteArtifact: teardown.deleteOssObject, disableOAuthClient: gotrue?.disableOAuthClient };

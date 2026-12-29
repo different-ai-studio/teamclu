@@ -22,7 +22,7 @@ export interface FcVersions {
   checkGc?(plan: FcInventory, id: string): Promise<boolean>;
   absent?(ref: VersionRef): Promise<boolean>;
   cleanupManaged?(plan: FcInventory, stage: "before" | "aliases" | "versions" | "function",
-    signal: AbortSignal, beforeDelete: () => void): Promise<void>;
+    signal: AbortSignal, beforeDelete: () => void): Promise<void | string>;
   /** Server-only readback for evidence. Never serialize the variable map. */
   verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string, markerDigest?: string | null): Promise<void>;
   readVersionConfig?(ref: VersionRef): Promise<VersionConfig>;
@@ -195,7 +195,7 @@ export function makeFcVersions(
     check(names.size === (alias ? 1 : 0));
     if (alias) check((live || stage === "aliases") && alias.primary === plan.serving && !alias.weighted.length && ids.has(plan.serving));
     if (live) check(alias);
-    if (stage === "before" || stage === "aliases") check(ids.size === Object.keys(plan.versions).length);
+    if (stage === "before" || stage === "aliases" || stage === "versions") check(ids.size === Object.keys(plan.versions).length);
     if (stage === "function") check(ids.size === 0);
     const triggers = await pages(token => client.listTriggersWithOptions(t.functionName,
       new fc.ListTriggersRequest({ limit: 1, nextToken: token }), {}, READ), b => b.triggers);
@@ -263,14 +263,15 @@ export function makeFcVersions(
         }
       }
       if (stage === "versions") {
-        for (const id of inventory.ids) {
-          await inspect(plan, stage);
-          signal.throwIfAborted();
-          beforeDelete();
-          await client.deleteFunctionVersionWithOptions(name, id, {}, WRITE);
-          check(!(await versions(plan.target)).some(row => row.versionId === id));
-        }
-        await inspect(plan, "function");
+        // The queue persists each confirmed ID before attempting another.
+        // A later read timeout cannot turn this result into an unknown write.
+        const id = inventory.ids.values().next().value;
+        if (!id) return;
+        signal.throwIfAborted();
+        beforeDelete();
+        await client.deleteFunctionVersionWithOptions(name, id, {}, WRITE);
+        check(await absent({ target: plan.target, versionId: id }));
+        return id;
       }
     }),
     verifySwitchOwner: ({ target, versionId }, operationId, versionOperationId, markerDigest) => read(async () => {

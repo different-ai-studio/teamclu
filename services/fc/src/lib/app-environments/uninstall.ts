@@ -96,6 +96,7 @@ export function environmentQueue(db: any) {
         await rpc("start", request);
         const controller = new AbortController();
         let dispatched = false;
+        let confirmedVersion: string | undefined;
         const run = async () => {
           const beforeDelete = () => { controller.signal.throwIfAborted(); dispatched = true; };
           if (managed && (step === "httpTrigger" || step === "database")) {
@@ -109,7 +110,11 @@ export function environmentQueue(db: any) {
             return deps.suspendDatabase(r, slug, operationId);
           }
           if (step === "aliases" || step === "versions") {
-            if (managed) return deps.cleanupManaged!(inventory,step,controller.signal,beforeDelete);
+            if (managed) {
+              const removed = await deps.cleanupManaged!(inventory, step, controller.signal, beforeDelete);
+              if (step === "versions" && removed) confirmedVersion = removed;
+              return;
+            }
             if (!deps.deleteChildren) environmentUnavailable();
             return deps.deleteChildren(r, step, controller.signal, () => { dispatched = true; });
           }
@@ -145,6 +150,12 @@ export function environmentQueue(db: any) {
           await rpc(unknown ? "unknown" : "failed", request);
           return "pending";
         } finally { clearTimeout(timer); }
+        if (confirmedVersion) {
+          // Page completion and lease release commit together. The next
+          // heartbeat must re-claim and inspect the remaining inventory.
+          await rpc("page", { ...request, versionId: confirmedVersion });
+          return "pending";
+        }
         await rpc("complete", request);
       }
       await rpc("finish", lease);

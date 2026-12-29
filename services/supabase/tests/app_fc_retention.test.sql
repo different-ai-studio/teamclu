@@ -21,7 +21,23 @@ select amux.fc_uninstall('claim',:'off_f') job \gset
 select is(:'job'::jsonb#>>'{inventory,serving}','43','uninstall owner gets pinned inventory');
 select amux.fc_uninstall('start',(:'job'::jsonb->'lease')||jsonb_build_object('step',step)),
  amux.fc_uninstall('complete',(:'job'::jsonb->'lease')||jsonb_build_object('step',step))
- from unnest(array['httpTrigger','originDomain','aliases','versions','function']) step;
+ from unnest(array['httpTrigger','originDomain','aliases']) step;
+select (:'job'::jsonb->'lease')||'{"step":"versions","versionId":"42"}'::jsonb page1 \gset
+select amux.fc_uninstall('start',:'page1');
+select throws_ok(format('select amux.fc_uninstall(''complete'',%L)',:'page1'),'PT409',null,'no bulk completion');
+select throws_ok(format('select amux.fc_uninstall(''page'',%L)',:'page1'::jsonb||'{"versionId":"999"}'),'PT409',null,'foreign page');
+select is(amux.fc_uninstall('page',:'page1'),'true'::jsonb,'one confirmed ID and release lease');
+select throws_ok(format('select amux.fc_uninstall(''page'',%L)',:'page1'),'55000',null,'expired worker');
+select amux.fc_uninstall('claim',:'off_f') job \gset
+select is(:'job'::jsonb#>'{inventory,versions}',jsonb_build_object('43',:'f3'::jsonb->>'operationId'),'resume remaining only');
+select (:'job'::jsonb->'lease')||'{"step":"versions","versionId":"43"}'::jsonb page2 \gset
+select amux.fc_uninstall('start',:'page2');
+select amux.fc_uninstall('page',:'page2');
+select amux.fc_uninstall('claim',:'off_f') job \gset
+select is(:'job'::jsonb#>'{inventory,versions}','{}'::jsonb,'all versions confirmed');
+select amux.fc_uninstall('start',(:'job'::jsonb->'lease')||jsonb_build_object('step',step)),
+ amux.fc_uninstall('complete',(:'job'::jsonb->'lease')||jsonb_build_object('step',step))
+ from unnest(array['versions','function']) step;
 select is(amux.fc_uninstall('finish',:'job'::jsonb->'lease'),'true'::jsonb,'finish only after removal');
 select is((select count(*) from amux.app_environment_fc_versions where status<>'deleted'),0::bigint,'history marked gone');
 select throws_ok(format('select pg_temp.op(%L,''begin'',%L)',:'et',jsonb_build_object('kind','deploy',
@@ -85,11 +101,26 @@ select (amux.fc_gc('list',:'selection')->0)||'{"versionId":"1"}'::jsonb claim_gc
 select throws_ok(format('select amux.fc_gc(''claim'',%L)',:'claim_gc'::jsonb||'{"revision":"99"}'),'PT409',null,'revision changed');
 select throws_ok(format('select amux.fc_gc(''claim'',%L)',:'claim_gc'::jsonb||'{"versionId":"2"}'),'PT409',null,'hold rechecked');
 set local role service_role;
+select ok(not has_function_privilege('authenticated','amux.fc_gc_cancel(jsonb)','execute'),'no client cancellation');
+savepoint failed_source;
+select amux.fc_gc('claim',:'claim_gc'::jsonb||'{"versionId":"7"}') failed_ticket \gset
+select is(amux.fc_gc_cancel(:'failed_ticket'),'true'::jsonb,'service can cancel unswitched claim');
+reset role;
+select is((select status from amux.app_environment_fc_versions where version_id='7'),'failed','restore original failure');
+rollback to failed_source;
 select amux.fc_gc('claim',:'claim_gc') ticket \gset
 select throws_ok(format('select amux.fc_gc(''claim'',%L)',:'claim_gc'),'PT409',null,'two workers');
 reset role;
 select throws_ok($$insert into amux.app_fc_references select operation_id,'approval',gen_random_uuid()
  from amux.app_environment_fc_versions where version_id='1'$$,'PT409',null,'cannot pin deleting version');
+savepoint not_sent;
+select throws_ok(format('select amux.fc_gc_cancel(%L)',:'ticket'::jsonb||'{"versionId":"2"}'),'PT409',null,'wrong ticket');
+select is(amux.fc_gc_cancel(:'ticket'),'true'::jsonb,'cancel only known pre-dispatch');
+select is((select status from amux.app_environment_fc_versions where version_id='1'),'retained','restore original status');
+select throws_ok(format('select amux.fc_gc_cancel(%L)',:'ticket'),'PT409',null,'one-use');
+update amux.app_fc_scans set scanned_at=now()-interval '25 hours';
+select is(amux.fc_gc('list',:'selection')#>>'{0,candidates,0,pending}','false','later scan can retry');
+rollback to not_sent;
 savepoint lost_worker;
 update amux.app_environment_operations set lease_until=now()-interval '1 minute' where id=(:'ticket'::jsonb->>'operationId')::uuid;
 select is(amux.fc_gc('schedule',:'selection'),'[]'::jsonb,'worker crash does not reset scan clock');
@@ -104,6 +135,7 @@ update amux.app_fc_scans set scanned_at=now()-interval '25 hours';
 select amux.fc_gc('list',:'selection')->0 tomorrow \gset
 select is(:'tomorrow'::jsonb#>>'{candidates,0,pending}','true','unknown only rechecks absence');
 select amux.fc_gc('claim',:'tomorrow'::jsonb||'{"versionId":"1"}') replay \gset
+select throws_ok(format('select amux.fc_gc_cancel(%L)',:'replay'),'PT409',null,'cannot restore a prior unknown dispatch');
 select is(amux.fc_gc('absent',:'replay'),'true'::jsonb,'readback of absence settles claim');
 select is((select status from amux.app_environment_fc_versions where version_id='1'),'deleted','only confirmed absence marks deleted');
 select is((select count(*) from amux.app_release_references where kind='deployment'),2::bigint,'release history unchanged');
