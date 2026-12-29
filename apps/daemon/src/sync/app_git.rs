@@ -2496,3 +2496,105 @@ mod tests {
         assert_eq!(credential_helpers(&work), vec!["osxkeychain".to_string()]);
     }
 }
+
+/// Inspect the shared checkout without fetching, refreshing its index, or
+/// changing HEAD. The tracking ref is diagnostic only. Publication additionally
+/// requires a fresh provider /git-head SourcePin.
+pub fn environment_checkout(
+    dir: &Path,
+    remotes: &[&str],
+    branch: &str,
+    publish: bool,
+) -> anyhow::Result<serde_json::Value> {
+    let read = |args: &[&str]| -> anyhow::Result<String> {
+        let mut cmd = base_command(dir, None)?;
+        cmd.env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .env("GIT_NO_REPLACE_OBJECTS", "1");
+        let out = output_of(cmd, args)?;
+        anyhow::ensure!(out.status.success(), "Cannot verify the app checkout");
+        Ok(String::from_utf8(out.stdout)?.trim().to_string())
+    };
+    let root = read(&["rev-parse", "--show-toplevel"])?;
+    anyhow::ensure!(
+        dir.canonicalize()? == Path::new(&root).canonicalize()?,
+        "App folder must be the repository root"
+    );
+    let stored = read(&["config", "--local", "--get-all", "remote.origin.url"])?;
+    let effective = read(&["remote", "get-url", "--all", "origin"])?;
+    anyhow::ensure!(
+        !stored.is_empty()
+            && remotes.contains(&stored.as_str())
+            && remotes.contains(&effective.as_str()),
+        "Checkout origin differs from the app repository"
+    );
+    let head_ref = read(&["symbolic-ref", "--quiet", "HEAD"])
+        .map_err(|_| anyhow::anyhow!("A checked-out branch is required"))?;
+    anyhow::ensure!(
+        head_ref == format!("refs/heads/{branch}"),
+        "Checkout branch differs from the environment binding"
+    );
+    let sha = read(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let tree = read(&["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?;
+    let tracking = read(&[
+        "rev-parse",
+        "--verify",
+        &format!("refs/remotes/origin/{branch}^{{commit}}"),
+    ])
+    .ok();
+    let clean = read(&[
+        "-c",
+        "core.fsmonitor=false",
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ])?
+    .is_empty();
+    anyhow::ensure!(!publish || clean, "{ERR_DEPLOY_DIRTY}");
+    anyhow::ensure!(
+        read(&["rev-parse", "HEAD"])? == sha && read(&["symbolic-ref", "HEAD"])? == head_ref,
+        "Checkout changed during inspection"
+    );
+    Ok(
+        serde_json::json!({"branch":branch,"commitSha":sha,"treeSha":tree,"clean":clean,"trackingSha":tracking}),
+    )
+}
+
+#[test]
+fn b2_environment_read_only_git_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let git = |args: &[&str]| {
+        assert!(run_git(dir, None, args).unwrap().status.success());
+    };
+    git(&["init", "-b", "test"]);
+    git(&[
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "user.name=test",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    let remote = "https://example.org/team/project.git";
+    let check = |branch: &str, publish| environment_checkout(dir, &[remote], branch, publish);
+    assert!(check("test", true).is_err());
+    git(&["remote", "add", "origin", remote]);
+    git(&["branch", "prod"]);
+    git(&["update-ref", "refs/remotes/origin/test", "HEAD"]);
+    let source = check("test", true).unwrap();
+    assert_eq!(source["commitSha"], source["trackingSha"]);
+    assert_eq!(source["treeSha"].as_str().unwrap().len(), 40);
+    assert!(check("prod", true).is_err());
+    assert!(environment_checkout(dir, &["https://example.org/other.git"], "test", true).is_err());
+    std::fs::write(dir.join("dirty"), "keep").unwrap();
+    assert_eq!(check("test", false).unwrap()["clean"], false);
+    assert!(check("test", true).is_err());
+    assert_eq!(std::fs::read_to_string(dir.join("dirty")).unwrap(), "keep");
+    git(&["checkout", "--detach"]);
+    assert!(check("test", true).is_err());
+    assert!(head_is_detached(dir));
+}

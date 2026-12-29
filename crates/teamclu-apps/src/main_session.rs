@@ -91,10 +91,13 @@ impl AppOps<'_> {
             )
             .with_next("amuxd status")
         })?;
-        let seat = match worktree {
-            Some(dir) => Some(self.seat_on_worktree(row, session_id, &agent, dir).await?),
-            None => None,
-        };
+        // The scoped PUT checks the runtime/work-session exclusion under
+        // lock. Never move a development participant before it succeeds.
+        let scoped = row["appEnvironmentId"].is_string();
+        let mut seat = None;
+        if let (false, Some(dir)) = (scoped, worktree) {
+            seat = Some(self.seat_on_worktree(row, session_id, &agent, dir).await?);
+        }
         let m = self
             .put(
                 &app_path(&app_id, "/agent"),
@@ -102,6 +105,9 @@ impl AppOps<'_> {
                 "Turning on the app's main session",
             )
             .await?;
+        if let (true, Some(dir)) = (scoped, worktree) {
+            seat=Some(self.seat_on_worktree(row, session_id, &agent, dir).await.map_err(|_|OpError::upstream("runtime_seat_incomplete","Main session enabled. Retry enable with the same session to finish seating the daemon."))?);
+        }
         Ok(json!({
             "action": "agent_enable",
             "app_id": app_id,
@@ -313,6 +319,29 @@ mod tests {
         let out = ops.agent_show(&row()).await.unwrap();
         assert!(out["main_session"].is_null());
         assert_eq!(out["next"], "amuxd app agent enable --session <id>");
+    }
+
+    #[tokio::test]
+    async fn environment_rejected_main_session_never_moves_the_work_seat() {
+        let cloud = FakeCloud::default();
+        cloud.fail(
+            Method::Put,
+            "/v1/apps/a1/agent",
+            409,
+            r#"{"code":"work_session"}"#,
+        );
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let mut scoped = row();
+        scoped["appEnvironmentId"] = json!("e");
+        assert_eq!(
+            ops.agent_enable(&scoped, "s1", Some("/w/main"))
+                .await
+                .unwrap_err()
+                .code,
+            "work_session"
+        );
+        assert_eq!(cloud.calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

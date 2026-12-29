@@ -71,6 +71,21 @@ pub fn worktree_path(checkout: &Path, app_id: &str) -> Option<PathBuf> {
 /// it is, never reset: it may hold the main session's unmerged work from
 /// before the worktree folder was removed.
 pub fn ensure(checkout: &Path, app_id: &str) -> Result<PathBuf, String> {
+    ensure_branch(checkout, app_id, MAIN_SESSION_BRANCH)
+}
+
+pub fn ensure_environment(
+    checkout: &Path,
+    target: &teamclu_apps::EnvironmentTarget,
+) -> Result<PathBuf, String> {
+    ensure_branch(
+        checkout,
+        &format!("{}-{}", target.app_id, target.app_environment_id),
+        &format!("{MAIN_SESSION_BRANCH}-{}", target.app_environment_id),
+    )
+}
+
+fn ensure_branch(checkout: &Path, app_id: &str, branch: &str) -> Result<PathBuf, String> {
     let path = worktree_path(checkout, app_id)
         .ok_or_else(|| format!("no place for a worktree next to {}", checkout.display()))?;
     if path.is_dir() {
@@ -86,14 +101,11 @@ pub fn ensure(checkout: &Path, app_id: &str) -> Result<PathBuf, String> {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
     let target = path.to_string_lossy().into_owned();
-    let branch_ref = format!("refs/heads/{MAIN_SESSION_BRANCH}");
+    let branch_ref = format!("refs/heads/{branch}");
     let result = if git(checkout, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_ok() {
-        git(checkout, &["worktree", "add", &target, MAIN_SESSION_BRANCH])
+        git(checkout, &["worktree", "add", &target, branch])
     } else {
-        git(
-            checkout,
-            &["worktree", "add", "-b", MAIN_SESSION_BRANCH, &target],
-        )
+        git(checkout, &["worktree", "add", "-b", branch, &target])
     };
     result.map(|_| path)
 }
@@ -129,6 +141,24 @@ mod tests {
             &p.to_string_lossy()
         ));
         assert_eq!(worktree_path(Path::new("/u/apps/x"), "账本"), None);
+    }
+
+    #[test]
+    fn b2_environment_main_sessions_use_independent_slots() {
+        let (_tmp, checkout) = repo();
+        let mut target = teamclu_apps::EnvironmentTarget {
+            app_id: uuid::Uuid::new_v4(),
+            app_environment_id: uuid::Uuid::new_v4(),
+        };
+        let one = ensure_environment(&checkout, &target).unwrap();
+        assert_eq!(ensure_environment(&checkout, &target).unwrap(), one);
+        target.app_environment_id = uuid::Uuid::new_v4();
+        let two = ensure_environment(&checkout, &target).unwrap();
+        assert_ne!(one, two);
+        assert_ne!(
+            git(&one, &["symbolic-ref", "HEAD"]).unwrap(),
+            git(&two, &["symbolic-ref", "HEAD"]).unwrap()
+        );
     }
 
     /// Two apps whose names differ only in CJK used to share one folder,

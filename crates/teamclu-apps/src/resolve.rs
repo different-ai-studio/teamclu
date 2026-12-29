@@ -115,6 +115,22 @@ impl AppOps<'_> {
         }))
     }
 
+    /// Resolve identity without an unscoped detail request (multi-app details
+    /// require the selector that the daemon is still resolving).
+    pub async fn resolve_app_id(
+        &self,
+        team_id: &str,
+        selector: &AppSelector,
+    ) -> Result<String, OpError> {
+        if let Some(id) = &selector.app_id {
+            return Ok(id.clone());
+        }
+        if selector.app_name.is_none() {
+            return self.app_id_from_workspace(team_id, selector).await;
+        }
+        crate::row_id(&self.resolve_app(team_id, selector).await?)
+    }
+
     /// Resolve a selector to exactly one app row.
     ///
     /// A name is accepted only when it names one app in the team. Deploying
@@ -134,7 +150,14 @@ impl AppOps<'_> {
         selector: &AppSelector,
     ) -> Result<Value, OpError> {
         if let Some(id) = &selector.app_id {
-            return self.get(&app_path(id, ""), "Reading the app").await;
+            let row = self.get(&app_path(id, ""), "Reading the app").await?;
+            if !team_id.is_empty() && row_str(&row, "teamId") != Some(team_id) {
+                return Err(OpError::not_found(
+                    "not_found",
+                    "App unavailable in this team",
+                ));
+            }
+            return Ok(row);
         }
         if team_id.is_empty() {
             return Err(OpError::invalid(

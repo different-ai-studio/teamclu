@@ -341,8 +341,18 @@ impl Host for CliHost {}
 /// One call. `action` picks the flow; the rest are its arguments, all
 /// optional at this layer so the flow's own validation is the one answer.
 #[derive(Debug, Default, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppOpsBody {
+    #[serde(default)]
+    pub app_environment_id: Option<uuid::Uuid>,
+    #[serde(skip)]
+    host_worktree: Option<String>,
+    #[serde(skip)]
+    session_id: Option<uuid::Uuid>,
+    #[serde(skip)]
+    agent_host: bool,
+    #[serde(skip)]
+    confirmed_target: Option<Value>,
     /// Set by the daemon itself when it runs a long operation in the
     /// background; never read from a request.
     #[serde(skip)]
@@ -388,6 +398,10 @@ pub struct AppOpsBody {
     #[serde(default)]
     pub migration_intent: bool,
     #[serde(default)]
+    pub expected_commit_sha: Option<String>,
+    #[serde(default)]
+    pub expected_binding_revision: Option<String>,
+    #[serde(default)]
     pub use_app_code_domain: bool,
     // logs
     #[serde(default)]
@@ -406,7 +420,8 @@ pub struct AppOpsBody {
     pub args: Value,
 }
 
-const READ_ACTIONS: [&str; 27] = [
+const READ_ACTIONS: [&str; 28] = [
+    "environments",
     "api_read",
     "whoami",
     "agent_show",
@@ -631,8 +646,9 @@ fn main_session_refusal(action: &str) -> Json<Value> {
 pub async fn app_ops(
     principal: Principal,
     State(state): State<HttpState>,
-    Json(body): Json<AppOpsBody>,
+    Json(mut body): Json<AppOpsBody>,
 ) -> Result<Json<Value>, HttpError> {
+    normalize_action(&mut body);
     // Only while the socket is live: a daemon that could not bind it must
     // still be able to deploy over TCP, as it did before.
     #[cfg(unix)]
@@ -658,18 +674,26 @@ pub async fn app_ops(
 pub async fn app_ops_unix(
     State(state): State<HttpState>,
     axum::Extension(peer): axum::Extension<super::runtime_context_unix::UnixPeer>,
-    Json(body): Json<AppOpsBody>,
+    Json(mut body): Json<AppOpsBody>,
 ) -> Result<Json<Value>, HttpError> {
+    normalize_action(&mut body);
     if !peer.is_same_user() {
         return Err(HttpError::forbidden("not this daemon's user"));
     }
     let action = body.action.trim().to_string();
+    if let Some((service, caller)) = state
+        .runtime_context
+        .as_ref()
+        .and_then(|service| Some((service, service.host_for_peer_pid(peer.pid?).ok()?)))
+    {
+        body.agent_host = true;
+        body.host_worktree = service.worktree_of_generation(&caller.host_generation_id);
+        body.session_id = service
+            .unique_host_session(&caller)
+            .and_then(|id| id.parse().ok());
+    }
     if DEPLOY_CLASS.contains(&action.as_str()) {
-        let worktree = peer.pid.and_then(|pid| {
-            let service = state.runtime_context.clone()?;
-            let caller = service.host_for_peer_pid(pid).ok()?;
-            service.worktree_of_generation(&caller.host_generation_id)
-        });
+        let worktree = &body.host_worktree;
         if worktree.as_deref().is_some_and(is_main_session_worktree) {
             tracing::info!(
                 action = %action,
@@ -686,12 +710,31 @@ pub async fn app_ops_unix(
     app_ops_checked(principal, state, body).await
 }
 
+// Normalize before either transport applies deploy-class restrictions.
+fn normalize_action(body: &mut AppOpsBody) {
+    let action = body.action.trim();
+    if let Some(inner) = action.strip_prefix("b2_") {
+        body.action = inner.trim().to_owned();
+    }
+}
+
 async fn app_ops_checked(
     principal: Principal,
     state: HttpState,
     body: AppOpsBody,
 ) -> Result<Json<Value>, HttpError> {
     let action = body.action.trim().to_string();
+    if (body.app_id.is_some() && body.app_name.is_some())
+        || (body.app_environment_id.is_some() && !teamclu_apps::environment_action(&action))
+        || ["appEnvironmentId", "environmentId", "gatewayEnvironmentId"]
+            .iter()
+            .any(|key| body.args.get(key).is_some())
+    {
+        return Ok(Json(envelope(Err(OpError::invalid(
+            "invalid_environment_selector",
+            "Pass a single appEnvironmentId on an environment operation",
+        )))));
+    }
     if is_write(&action) {
         require_scope(&principal, "workspace:write")?;
     } else if READ_ACTIONS.contains(&action.as_str()) {
@@ -722,6 +765,203 @@ fn run_owned(
 
 fn row_id_of(row: &Value) -> Option<String> {
     row.get("id").and_then(Value::as_str).map(str::to_string)
+}
+
+fn work_conflict() -> OpError {
+    OpError::conflict(
+        "app_work_binding_conflict",
+        "Confirm the current app, checkout and environment in a new work session",
+    )
+}
+
+fn check_workspace(root: &std::path::Path, host: &str, cwd: &str) -> Result<(), OpError> {
+    if crate::sync::app_workdir::owns_session_paths(root, host, cwd) {
+        Ok(())
+    } else {
+        Err(work_conflict())
+    }
+}
+
+async fn selected_environment(
+    ops: &AppOps<'_>,
+    team: &str,
+    app: uuid::Uuid,
+    body: &AppOpsBody,
+) -> Result<
+    (
+        Option<teamclu_apps::EnvironmentTarget>,
+        Option<teamclu_apps::WorkBinding>,
+    ),
+    OpError,
+> {
+    let mut binding = None;
+    if body.agent_host {
+        let host = body.host_worktree.as_deref().ok_or_else(work_conflict)?;
+        if is_main_session_worktree(host) {
+            // Runtime sessions never acquire a development binding. This
+            // host can only address its own app/environment slot.
+            let slot = body
+                .app_environment_id
+                .map_or_else(|| app.to_string(), |id| format!("{app}-{id}"));
+            if std::path::Path::new(host).file_name() != Some(std::ffi::OsStr::new(&slot)) {
+                return Err(work_conflict());
+            }
+        } else {
+            let dir = ops
+                .daemon
+                .workdir(&app.to_string(), team)
+                .await
+                .map_err(|_| work_conflict())?;
+            check_workspace(
+                std::path::Path::new(dir["workdir"].as_str().ok_or_else(work_conflict)?),
+                host,
+                body.workspace_path.as_deref().ok_or_else(work_conflict)?,
+            )?;
+            // Work bindings exist only on pilots. An app list is safe before
+            // selection, whereas a multi-environment detail request is not.
+            let summary = ops
+                .list_team_apps(team)
+                .await?
+                .into_iter()
+                .find(|row| row["id"] == app.to_string())
+                .ok_or_else(|| OpError::not_found("not_found", "App unavailable"))?;
+            match summary["environmentMode"].as_str() {
+                Some("legacy") => {}
+                Some("pilot" | "multi") => {
+                    let session = body.session_id.ok_or_else(work_conflict)?;
+                    binding = ops.work_binding(app, session).await?;
+                    if summary["environmentMode"] == "multi"
+                        && binding.is_none()
+                        && body.app_environment_id.is_none()
+                    {
+                        return Err(OpError::conflict(
+                            "app_environment_required",
+                            "Pass --environment-id or use a bound work session",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(OpError::upstream(
+                        "app_environment_upgrade_required",
+                        "Upgrade Cloud API for environment selection",
+                    ))
+                }
+            }
+        }
+    }
+    Ok((
+        teamclu_apps::EnvironmentTarget::select(app, body.app_environment_id, binding.as_ref())?,
+        binding,
+    ))
+}
+
+fn check_detail(
+    row: &Value,
+    team: &str,
+    id: uuid::Uuid,
+    target: Option<&teamclu_apps::EnvironmentTarget>,
+) -> Result<(), OpError> {
+    if row["teamId"] != team || row["id"] != id.to_string() {
+        return Err(OpError::not_found(
+            "not_found",
+            "App unavailable in this team",
+        ));
+    }
+    match (row["environmentMode"].as_str(), target) {
+        (Some("legacy" | "pilot"), None) if row["appEnvironmentId"].is_null() => Ok(()),
+        (Some("multi"), None) => Err(OpError::conflict(
+            "app_environment_required",
+            "Pass --environment-id or use a bound work session",
+        )),
+        (Some("multi" | "pilot"), Some(t))
+            if row["appEnvironmentId"] == t.app_environment_id.to_string() =>
+        {
+            Ok(())
+        }
+        _ => Err(OpError::upstream(
+            "app_environment_upgrade_required",
+            "Upgrade Cloud API to verify the selected environment",
+        )),
+    }
+}
+
+async fn inspect_checkout(
+    ops: &AppOps<'_>,
+    row: &Value,
+    record: &Value,
+    binding: Option<&teamclu_apps::WorkBinding>,
+    publish: bool,
+) -> Result<Value, OpError> {
+    let (path, _) = ops
+        .app_workdir_on_this_machine(row)
+        .await
+        .ok_or_else(work_conflict)?;
+    let remotes: Vec<String> = ["gitRemoteUrl", "gitHttpUrl"]
+        .iter()
+        .filter_map(|k| teamclu_apps::row_str(row, k).map(String::from))
+        .collect();
+    let branch = teamclu_apps::row_str(record, "branch")
+        .ok_or_else(work_conflict)?
+        .to_string();
+    let mut source = tokio::task::spawn_blocking(move || {
+        let urls: Vec<_> = remotes.iter().map(String::as_str).collect();
+        crate::sync::app_git::environment_checkout(
+            std::path::Path::new(&path),
+            &urls,
+            &branch,
+            publish,
+        )
+    })
+    .await
+    .map_err(|_| work_conflict())?
+    .map_err(|e| OpError::conflict("checkout_mismatch", e.to_string()))?;
+    source["bindingRevision"] = record["bindingRevision"].clone();
+    if let Some(pin) = binding {
+        source["repositoryId"] = Value::String(pin.repository_id.clone());
+    }
+    Ok(source)
+}
+
+fn check_confirmation(body: &AppOpsBody, pin: &Value) -> Result<(), OpError> {
+    match (body.expected_commit_sha.as_deref(),body.expected_binding_revision.as_deref()){
+        (Some(sha),Some(revision)) if pin["commitSha"]==sha && pin["bindingRevision"]==revision=>Ok(()),
+        _=>Err(OpError::conflict("app_source_confirmation_required","Use show and confirm --expected-commit-sha and --expected-binding-revision for this environment")),
+    }
+}
+
+fn verify_source(
+    row: &Value,
+    record: &Value,
+    pin: &Value,
+    binding: Option<&teamclu_apps::WorkBinding>,
+    publish: bool,
+) -> Result<(), OpError> {
+    let sha = |key: &str| {
+        pin[key]
+            .as_str()
+            .is_some_and(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+    };
+    if pin["appId"] != row["id"]
+        || pin["appEnvironmentId"] != record["appEnvironmentId"]
+        || pin["branch"] != record["branch"]
+        || pin["bindingRevision"] != record["bindingRevision"]
+        || teamclu_apps::row_str(pin, "repositoryId").is_none()
+        || !sha("treeSha")
+        || !sha("commitSha")
+        || binding.is_some_and(|b| pin["repositoryId"] != b.repository_id)
+    {
+        return Err(work_conflict());
+    }
+    if publish
+        && (row["workSource"]["commitSha"] != pin["commitSha"]
+            || row["workSource"]["treeSha"] != pin["treeSha"])
+    {
+        return Err(OpError::conflict(
+            "checkout_not_pushed",
+            "The local commit and tree must match the bound remote branch",
+        ));
+    }
+    Ok(())
 }
 
 async fn run(
@@ -899,16 +1139,148 @@ async fn run(
             ops.create(&team_id, &args).await
         }
         _ => {
-            let row = ops.resolve_app(&team_id, &selector).await?;
+            let id = ops
+                .resolve_app_id(&team_id, &selector)
+                .await?
+                .parse::<uuid::Uuid>()
+                .map_err(|_| OpError::invalid("invalid_app_id", "Expected an app UUID"))?;
+            if matches!(action, "environments" | "checkout_where" | "sessions") {
+                // App ownership is checked against the daemon's own team.
+                if !ops
+                    .list_team_apps(&team_id)
+                    .await?
+                    .iter()
+                    .any(|r| r["id"] == id.to_string())
+                {
+                    return Err(OpError::not_found(
+                        "not_found",
+                        "App unavailable in this team",
+                    ));
+                }
+                // Multi-app summaries intentionally omit teamId. The listing
+                // itself was requested for this specific authenticated team.
+                let identity = serde_json::json!({"id":id,"teamId":team_id});
+                return match action {
+                    "checkout_where" => ops.checkout_where(&identity).await,
+                    "sessions" => ops.sessions(&identity).await,
+                    _ => ops.environments(id).await,
+                };
+            }
+            let scoped = teamclu_apps::environment_action(action);
+            let (target, binding) = if scoped {
+                selected_environment(&ops, &team_id, id, body).await?
+            } else {
+                (None, None)
+            };
+            let scoped_cloud = teamclu_apps::EnvironmentCloud {
+                inner: &cloud,
+                target: target.as_ref(),
+            };
+            let base_ops = ops;
+            let ops = AppOps::new(&scoped_cloud, &daemon, &CliHost);
+            let mut row = ops
+                .get(
+                    &teamclu_apps::app_path(&id.to_string(), ""),
+                    "Reading the app",
+                )
+                .await?;
+            check_detail(&row, &team_id, id, target.as_ref())?;
+            if (body.expected_commit_sha.is_some() || body.expected_binding_revision.is_some())
+                && (target.is_none() || action != "deploy")
+            {
+                return Err(OpError::invalid(
+                    "invalid_environment_selector",
+                    "Source confirmation requires a targeted deployment",
+                ));
+            }
+            let mut proof = Value::Null;
+            if let Some(t) = &target {
+                let record = t.record(&base_ops.environments(id).await?, binding.as_ref())?;
+                if record["lifecycle"] != "active" || (record["frozen"] == true && is_write(action))
+                {
+                    return Err(work_conflict());
+                }
+                if action == "agent_enable" && row["canManageDeployment"] != true {
+                    return Err(OpError::forbidden(
+                        "forbidden",
+                        "Environment Admin required to enable the runtime session",
+                    ));
+                }
+                if matches!(action, "deploy" | "status") {
+                    match inspect_checkout(
+                        &ops,
+                        &row,
+                        &record,
+                        binding.as_ref(),
+                        action == "deploy",
+                    )
+                    .await
+                    {
+                        Ok(source) => row["workSource"] = source,
+                        Err(err) if action == "status" && binding.is_none() => {
+                            row["checkoutError"] = Value::String(err.message)
+                        }
+                        Err(err) => return Err(err),
+                    }
+                    let head = ops
+                        .get(
+                            &teamclu_apps::app_path(&id.to_string(), "/git-head"),
+                            "Checking the bound remote branch",
+                        )
+                        .await;
+                    match head {
+                        Ok(head) => {
+                            verify_source(
+                                &row,
+                                &record,
+                                &head["sourcePin"],
+                                binding.as_ref(),
+                                action == "deploy",
+                            )?;
+                            if action == "deploy" {
+                                check_confirmation(body, &head["sourcePin"])?;
+                            }
+                            row["sourcePin"] = head["sourcePin"].clone();
+                        }
+                        // A read-only operator may inspect runtime status without Git access.
+                        Err(err)
+                            if action == "status"
+                                && binding.is_none()
+                                && matches!(
+                                    err.kind,
+                                    teamclu_apps::ErrorKind::Forbidden
+                                        | teamclu_apps::ErrorKind::NotFound
+                                ) => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+                row["environment"] = record;
+                proof = serde_json::json!({"target":t,"branch":row["environment"]["branch"],"revision":row["environment"]["bindingRevision"],"source":row["workSource"],"pin":row["sourcePin"]});
+                // A scoped release requires Task 10's immutable build path.
+                if action == "deploy" {
+                    return Err(OpError::upstream(
+                        "app_environment_upgrade_required",
+                        "Scoped builds require immutable source verification",
+                    ));
+                }
+            }
+            if body.background && body.confirmed_target.as_ref() != Some(&proof) {
+                return Err(work_conflict());
+            }
             match action {
                 "status" => {
                     let active = row_id_of(&row)
+                        .filter(|_| target.is_none())
                         .map(|id| store.active_on(&id))
                         .unwrap_or_default();
                     Ok(serde_json::json!({
                         "action": "status",
                         "app": ops.status(&row).await,
                         "active_ops": active,
+                        "environment": row["environment"],
+                        "workSource":row["workSource"],
+                        "sourcePin":row["sourcePin"],
+                        "checkoutError":row["checkoutError"],
                     }))
                 }
                 // Checked and resolved here, run in the background: the CLI
@@ -916,7 +1288,10 @@ async fn run(
                 "deploy" | "undeploy" if !body.background => {
                     let mut bg = body.clone();
                     bg.background = true;
+                    bg.confirmed_target = Some(proof);
+                    bg.app_environment_id = target.as_ref().map(|t| t.app_environment_id);
                     bg.app_id = row_id_of(&row);
+                    bg.app_name = None;
                     let rec = store.start(
                         action,
                         &team_id,
@@ -994,7 +1369,39 @@ async fn resource(
             )?;
             // The main session's own worktree: as given, or made beside this
             // machine's checkout of the app (spec 2026-11-29 §4.1).
+            let scoped_target = if row["appEnvironmentId"].is_string() {
+                let session_id = session.parse::<uuid::Uuid>().map_err(|_| {
+                    OpError::invalid("invalid_session_id", "Expected a session UUID")
+                })?;
+                let team = teamclu_apps::row_str(row, "teamId").ok_or_else(work_conflict)?;
+                let detail = ops
+                    .get(
+                        &format!(
+                            "/v1/sessions/{session_id}?teamId={}",
+                            urlencoding::encode(team)
+                        ),
+                        "Verifying the runtime session",
+                    )
+                    .await?;
+                if detail["id"] != session_id.to_string()
+                    || detail["appId"] != row["id"]
+                    || detail["teamId"] != team
+                    || !detail["archivedAt"].is_null()
+                {
+                    return Err(work_conflict());
+                }
+                Some(teamclu_apps::EnvironmentTarget {
+                    app_id: teamclu_apps::row_id(row)?
+                        .parse()
+                        .map_err(|_| work_conflict())?,
+                    app_environment_id: serde_json::from_value(row["appEnvironmentId"].clone())
+                        .map_err(|_| work_conflict())?,
+                })
+            } else {
+                None
+            };
             let worktree = match arg_str(args, "worktree") {
+                Some(_) if scoped_target.is_some() => return Err(work_conflict()),
                 Some(dir) => dir,
                 None => {
                     let (checkout, _) = ops.app_workdir_on_this_machine(row).await.ok_or_else(|| {
@@ -1014,7 +1421,11 @@ async fn resource(
                         .to_string();
                     let checkout = std::path::PathBuf::from(checkout);
                     tokio::task::spawn_blocking(move || {
-                        crate::sync::main_session_worktree::ensure(&checkout, &app_id)
+                        if let Some(t) = scoped_target {
+                            crate::sync::main_session_worktree::ensure_environment(&checkout, &t)
+                        } else {
+                            crate::sync::main_session_worktree::ensure(&checkout, &app_id)
+                        }
                     })
                     .await
                     .map_err(|e| OpError::upstream("worktree_failed", e.to_string()))?
@@ -1299,5 +1710,85 @@ mod main_session_tests {
         ] {
             assert!(!DEPLOY_CLASS.contains(&action), "{action}");
         }
+    }
+}
+
+#[test]
+fn b2_environment_refuses_spoofed_authority() {
+    for key in [
+        "sessionId",
+        "teamId",
+        "gatewayEnvironmentId",
+        "environmentId",
+        "trustedSession",
+    ] {
+        assert!(serde_json::from_value::<AppOpsBody>(
+            serde_json::json!({"action":"status",key:"x"})
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn b2_environment_requires_current_checkout_and_scoped_echo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().to_str().unwrap();
+    let sibling = tempfile::tempdir().unwrap();
+    let wrong = sibling.path().to_str().unwrap();
+    assert!(check_workspace(tmp.path(), dir, dir).is_ok());
+    assert!(check_workspace(tmp.path(), wrong, dir).is_err());
+    assert!(check_workspace(tmp.path(), dir, wrong).is_err());
+
+    let id = uuid::Uuid::new_v4();
+    let target = teamclu_apps::EnvironmentTarget {
+        app_id: id,
+        app_environment_id: uuid::Uuid::new_v4(),
+    };
+    let mut row = serde_json::json!({"id":id,"teamId":"t"});
+    assert!(check_detail(&row, "t", id, None).is_err());
+    row["environmentMode"] = "multi".into();
+    assert_eq!(
+        check_detail(&row, "t", id, None).unwrap_err().code,
+        "app_environment_required"
+    );
+    assert!(check_detail(&row, "t", id, Some(&target)).is_err());
+    row["appEnvironmentId"] = serde_json::json!(target.app_environment_id);
+    assert!(check_detail(&row, "t", id, Some(&target)).is_ok());
+    assert!(check_detail(&row, "other", id, Some(&target)).is_err());
+    let mut body: AppOpsBody = serde_json::from_value(
+        serde_json::json!({"action":"b2_undeploy","appEnvironmentId":target.app_environment_id}),
+    )
+    .unwrap();
+    normalize_action(&mut body);
+    assert!(DEPLOY_CLASS.contains(&body.action.as_str()));
+}
+
+#[test]
+fn b2_environment_same_sha_cannot_mask_rebinding() {
+    use serde_json::json;
+    let sha = "a".repeat(40);
+    let row = json!({"id":"app","workSource":{"commitSha":sha,"treeSha":sha}});
+    let record = json!({"appEnvironmentId":"e","bindingRevision":"7","branch":"test"});
+    let pin = json!({"appId":"app","appEnvironmentId":"e","branch":"test","bindingRevision":"7","repositoryId":"github:42","commitSha":sha,"treeSha":sha});
+    assert!(verify_source(&row, &record, &pin, None, true).is_ok());
+    let mut body = AppOpsBody::default();
+    assert!(check_confirmation(&body, &pin).is_err());
+    body.expected_commit_sha = Some(sha.clone());
+    body.expected_binding_revision = Some("7".to_owned());
+    assert!(check_confirmation(&body, &pin).is_ok());
+    body.expected_binding_revision = Some("6".to_owned());
+    assert!(check_confirmation(&body, &pin).is_err());
+    body.expected_binding_revision = Some("7".to_owned());
+    body.expected_commit_sha = Some("b".repeat(40));
+    assert!(check_confirmation(&body, &pin).is_err());
+    for (key, value) in [
+        ("branch", "prod"),
+        ("bindingRevision", "9"),
+        ("appEnvironmentId", "other"),
+        ("treeSha", &"b".repeat(40)),
+    ] {
+        let mut stale = pin.clone();
+        stale[key] = json!(value);
+        assert!(verify_source(&row, &record, &stale, None, true).is_err());
     }
 }

@@ -22,6 +22,7 @@ mod checkout;
 mod cloud;
 mod daemon;
 mod deploy;
+mod environment;
 mod error;
 mod files;
 mod local;
@@ -52,6 +53,7 @@ pub use deploy::{
     deploy_failure_request, mint_git_credential, require_artifact_verification,
     return_git_credential, DeployArgs, GitCredential, DEPLOY_GIT_SYNC_HINT,
 };
+pub use environment::{environment_action, EnvironmentCloud, EnvironmentTarget, WorkBinding};
 pub use error::{ErrorKind, OpError};
 pub use files::{
     encode_file_path, guess_content_type, storage_path, upload_destination, FilesQuery,
