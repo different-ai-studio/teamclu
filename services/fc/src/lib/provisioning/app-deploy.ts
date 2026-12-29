@@ -587,6 +587,41 @@ export function unknownDeploymentOutcome() {
     { providerOutcomeUnknown: true, providerOutcome: "unknown" as const });
 }
 
+/** Same merge for the deployment and a read-only reconstruction of desired
+ * configuration. Only pass the platform-resolved database URL. */
+export function effectiveRuntimeEnv(deps: Pick<FinalizeDeps, "extraEnv">, input: FinalizeInput, databaseUrl?: string) {
+  const env: Record<string, string> = { NODE_ENV: "production" };
+  if (input.declaration) {
+    env.PORT = String(input.declaration.start.port);
+  }
+
+  if (databaseUrl !== undefined) env.DATABASE_URL = databaseUrl;
+  // The operator's own variables go UNDER everything the platform sets, so a
+  // user key can never take DATABASE_URL or the storage token away from the
+  // app. The write endpoint also refuses the reserved names (app-env.ts), but
+  // that only guards rows written through it — this guards the rest.
+  const platform: Record<string, string> = {};
+  if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
+  if (input.storageEnv) Object.assign(platform, input.storageEnv);
+  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
+  if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
+  if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
+
+  if (input.deploymentEnvironmentId) {
+    platform.TEAMCLU_APP_ID = input.appId;
+    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
+  }
+  if (input.userEnv) {
+    for (const [k, v] of Object.entries(input.userEnv)) {
+      if (k in env || k in platform) continue; // platform wins, silently and always
+      env[k] = v;
+    }
+  }
+  Object.assign(env, platform);
+
+  return env;
+}
+
 export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
   fcEndpoint: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
 }> {
@@ -698,11 +733,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   const privateOrigin = usesPrivateFcOrigin();
   if (privateOrigin ? !deps.fcOps.ensurePrivateOrigin : !deps.fcOps.ensureCustomDomain) throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: routeConfig");
 
-  const env: Record<string, string> = { NODE_ENV: "production" };
-  if (input.declaration) {
-    env.PORT = String(input.declaration.start.port);
-  }
-
+  let databaseUrl: string | undefined;
   const migrations = input.migrations ?? [];
   if (migrations.length > 0 && !needsDatabase(input.appType)) {
     throw new ApiError(409, "app_has_no_database",
@@ -763,7 +794,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       ...(input.databasePassword !== undefined ? { preserveExistingPassword: true, verifyLogin: true } : {}),
       workbenchReaderPassword,
     });
-    env.DATABASE_URL = resolveAppConnectionString(
+    databaseUrl = resolveAppConnectionString(
       conn.connectionString,
       appsAdminUrl,
       appsAppUrl,
@@ -771,28 +802,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     );
   }
 
-  // The operator's own variables go UNDER everything the platform sets, so a
-  // user key can never take DATABASE_URL or the storage token away from the
-  // app. The write endpoint also refuses the reserved names (app-env.ts), but
-  // that only guards rows written through it — this guards the rest.
-  const platform: Record<string, string> = {};
-  if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
-  if (input.storageEnv) Object.assign(platform, input.storageEnv);
-  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
-  if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
-  if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
-
-  if (input.deploymentEnvironmentId) {
-    platform.TEAMCLU_APP_ID = input.appId;
-    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
-  }
-  if (input.userEnv) {
-    for (const [k, v] of Object.entries(input.userEnv)) {
-      if (k in env || k in platform) continue; // platform wins, silently and always
-      env[k] = v;
-    }
-  }
-  Object.assign(env, platform);
+  const env = effectiveRuntimeEnv(deps, input, databaseUrl);
 
   // Unbound apps may still deploy without logging. A bound app must keep
   // its confirmed destination even if this profile had a transient outage.

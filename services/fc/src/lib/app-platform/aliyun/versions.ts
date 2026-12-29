@@ -8,6 +8,8 @@ const WRITE = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
 const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
 
 export interface FcVersions {
+  /** Server-only readback for evidence. Never serialize the variable map. */
+  readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
   publish(target: FcTarget, operationId: string, expectedChecksum: string): Promise<VersionRef>;
   readStable(target: FcTarget): Promise<{ primary: string; weighted: string[] } | null>;
   switchStable(target: FcTarget, intent: SwitchIntent): Promise<void>;
@@ -147,6 +149,11 @@ export function makeFcVersions(
   }
 
   return {
+    readVersion: ({ target, versionId }) => read(async () => {
+      const { functionId, functionName, codeChecksum, environmentVariables } = await identity(target, numeric(versionId));
+      check(validArchiveChecksum(codeChecksum) && environmentVariables);
+      return { functionId, functionName, codeChecksum, environmentVariables };
+    }),
     async publish(target, operationId, expectedChecksum) {
       const marker = description(operationId);
       const previous = await read(async () => {
