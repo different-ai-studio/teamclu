@@ -108,6 +108,8 @@ TeamClu 国内 Beta 的 Windows x64 安装器写入 `beta/v<version>/sha256-<ins
 
 ### 4.5 国内 Beta 灰度升级（`rollout.json`）
 
+完整操作手册（含参数表、CLI 命令、分桶查询与排查步骤）见 [桌面端灰度升级操作指南](desktop-rollout.md)。
+
 国内 Beta 渠道（`https://teamclaw.ucar.cc/beta/`）支持在不修改稳定版 `latest.json` 的前提下灰度放量：
 
 - `latest.json`：**稳定版清单**。旧客户端和未命中灰度的客户端始终只看这份清单，灰度期间不改写。
