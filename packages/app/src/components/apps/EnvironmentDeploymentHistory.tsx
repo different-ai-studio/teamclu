@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getBackend } from '@/lib/backend/provider'
 import { appsCacheKey, rollbackKey, useAppsStore, type RollbackRequest } from '@/stores/apps-store'
-import { EnvironmentRollbackDialog, RollbackBlocked } from './EnvironmentRollbackDialog'
+import { EnvironmentRollbackDialog, RollbackBlocked, RollbackUnconfirmed } from './EnvironmentRollbackDialog'
 import type { AppTarget } from '@/lib/apps/environment-target'
 import type { EnvironmentDeploymentAttempt, EnvironmentDeploymentPage } from '@/lib/backend/types'
 
@@ -106,14 +106,14 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, teamId, 
     {page && <>
       {canRollback && pending && !dialog && <p role="status">
         {pending.sending ? t('apps.rollback.sending', '正在提交回滚请求…') : <>
-          {t('apps.rollback.unknown', '回滚结果尚未确认。请仅重试原请求。')}
+          <RollbackUnconfirmed retryBlocked={pending.retryBlocked} />
           <button type="button" className="ml-2 text-foreground underline" onClick={() =>
             setDialog({ from: pending.request.from, to: pending.request.to, retry: pending.request })}>
             {t('apps.rollback.review', '查看原请求')}
           </button>
         </>}
       </p>}
-      {canRollback && dialog && <EnvironmentRollbackDialog {...dialog} target={target} teamId={teamId} accountKey={accountKey}
+      {canRollback && dialog && <EnvironmentRollbackDialog {...dialog} retryBlocked={pending?.retryBlocked} target={target} teamId={teamId} accountKey={accountKey}
         appName={appName} environmentName={page.name} close={() => setDialog(undefined)}
         refreshed={() => { setDialog(undefined); read() }} />}
       <p>{t('apps.deploymentHistory.head', '分支 HEAD')} · <code>{page.branch ?? '—'}</code> <code title={head}>{head?.slice(0, 10) ?? '—'}</code></p>

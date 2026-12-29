@@ -5,6 +5,7 @@ import { AppEnvironmentBoundary } from '../AppEnvironmentPicker'
 import { EnvironmentTable } from '../EnvironmentTable'
 import { EnvironmentPreview } from '../EnvironmentPreview'
 import { AppDeploymentControl } from '../AppDeploymentControl'
+import { useAuthStore } from '@/stores/auth-store'
 import { appsCacheKey, useAppsStore } from '@/stores/apps-store'
 import { environmentKey, useAppEnvironmentStore } from '@/stores/app-environment-store'
 import type { AppRow } from '@/lib/backend/types'
@@ -244,4 +245,37 @@ it('refreshes the preview entry and settings table without changing the selected
   const key = environmentKey({ accountKey: appsCacheKey('team'), teamId: 'team', appId: 'app' })
   expect(useAppEnvironmentStore.getState().entries[key]).toMatchObject({ page: choices, selectedId: 'test', explicitId: null })
   expect(apps.getApp.mock.calls.every(([, options]) => options.appEnvironmentId === 'test')).toBe(true)
+})
+
+it.each([401, 403, 404, 409])('retains an uncertain request across a blocked retry (%s) and sign-in recovery', async status => {
+  const previous = useAuthStore.getState().session
+  const session = { user: { id: 'owner' }, accessToken: 'expired' }
+  try {
+    useAuthStore.setState({ session })
+    select('test')
+    apps.rollbackEnvironmentDeployment.mockRejectedValueOnce(new TypeError('timeout'))
+      .mockRejectedValueOnce(new CloudApiError(status, status === 409 ? 'app_environment_conflict' : 'denied', 'private', null))
+    const view = render(<AppDeploymentControl app={app} compact />)
+    fireEvent.click(await fill())
+    fireEvent.click(await screen.findByText('重试原请求'))
+    expect(await screen.findByText(/本次重试受阻/)).toBeVisible()
+    expect(screen.queryByText(/private|确认回滚/)).toBeNull()
+    expect(screen.getByLabelText('回滚原因')).toBeDisabled()
+    view.unmount()
+    useAuthStore.setState({ session: null })
+    useAppEnvironmentStore.getState().clear()
+    useAuthStore.setState({ session: { ...session, accessToken: 'renewed' } })
+    select('test')
+    render(<AppDeploymentControl app={app} compact />)
+    fireEvent.click(await screen.findByText('查看原请求'))
+    expect(screen.getByText(/本次重试受阻/)).toBeVisible()
+    fireEvent.click(screen.getByText('重试原请求'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    const calls = apps.rollbackEnvironmentDeployment.mock.calls
+    expect(calls).toEqual([calls[0], calls[0], calls[0]])
+    expect(apps.previewEnvironmentRollback).toHaveBeenCalledTimes(1)
+    expect(useAppsStore.getState().rollbacks).toEqual({})
+  } finally {
+    useAuthStore.setState({ session: previous })
+  }
 })

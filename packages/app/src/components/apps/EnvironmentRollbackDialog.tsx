@@ -30,18 +30,26 @@ export function RollbackBlocked({ reasons }: { reasons: string[] }) {
   return <span>{[...new Set(reasons.map(explain))].join(' ')} {t('apps.rollback.agent', '请让智能体协助恢复。')}</span>
 }
 
+export function RollbackUnconfirmed({ retryBlocked }: { retryBlocked?: boolean }) {
+  const { t } = useTranslation()
+  return retryBlocked
+    ? t('apps.rollback.retryBlocked', '本次重试受阻，原回滚结果尚未确认。请检查登录状态和环境权限后重试原请求。')
+    : t('apps.rollback.unknown', '回滚结果尚未确认。请仅重试原请求。')
+}
+
 type Props = Pick<RollbackRequest, 'from' | 'to'> & {
   target: AppTarget
   appName: string
   environmentName: string
   teamId: string
   accountKey: string
+  retryBlocked?: boolean
   retry?: RollbackRequest
   close: () => void
   refreshed: () => void
 }
 
-export function EnvironmentRollbackDialog({ target, teamId, accountKey, appName, environmentName, from, to, retry, close, refreshed }: Props) {
+export function EnvironmentRollbackDialog({ target, teamId, accountKey, appName, environmentName, from, to, retry, retryBlocked, close, refreshed }: Props) {
   const { t } = useTranslation()
   const active = usePanelActive()
   const submit = useAppsStore(state => state.submitRollback)
@@ -103,7 +111,7 @@ export function EnvironmentRollbackDialog({ target, teamId, accountKey, appName,
         <dd className="font-mono" title={to.gitCommitSha ?? undefined}>#{to.generation} · {to.gitCommitSha?.slice(0, 10) ?? '—'}</dd>
       </dl>
       <p className="leading-relaxed text-ink-2">{t('apps.rollback.impact', '原网址将切换到目标版本，期间可能短暂中断。数据库、文件、Git 和外部系统不会恢复。')}</p>
-      {unknown ? <p role="alert">{t('apps.rollback.unknown', '回滚结果尚未确认。请仅重试原请求。')}</p>
+      {unknown ? <p role="alert"><RollbackUnconfirmed retryBlocked={retryBlocked} /></p>
         : blocked ? <p role="alert"><RollbackBlocked reasons={blocked} /></p>
           : !preview ? <p role="status">{t('common.loading')}</p>
             : revision > 0 && <p role="status">{t('apps.rollback.conflict', '预览已更新，请重新核对后确认。')}</p>}
