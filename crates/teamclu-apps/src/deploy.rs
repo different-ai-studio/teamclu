@@ -387,6 +387,8 @@ impl AppOps<'_> {
                 OpError::daemon_down(
                     "The local amuxd is not connected, so nothing can build this app.",
                 )
+            } else if scoped.is_some() {
+                OpError::conflict("build_failed", "Scoped build failed. Check the build command, source and dependencies locally.")
             } else {
                 OpError::new(
                     crate::ErrorKind::Conflict,
@@ -445,42 +447,29 @@ impl AppOps<'_> {
         // 30 s client default reported a deploy the server went on to finish as
         // a failure, and wrote `deploy_error` over it.
         //
-        // No answer at all is not a failure: the server may have finished.
-        // Nor is a gateway timeout (504): the proxy gave up, finalize did not.
-        // Those are the outcomes the caller must not retry blindly.
-        let published = self
-            .call(
+        // A proxy can return its own error code after forwarding the
+        // request. Classify the transport status before converting to OpError.
+        let published = self.cloud
+            .send(
                 Method::Post,
                 &app_path(app_id, "/deploy/finalize"),
                 Some(&finalize_body),
                 Some(Duration::from_secs(5 * 60)),
-                "Publishing the build (deploy finalize)",
             )
             .await
             .map_err(|e| {
-                if e.code == "cloud_unreachable"
-                    || e.code == "http_504"
-                    || (scoped.is_some()
-                        && matches!(
-                            e.code.as_str(),
-                            "unreadable_response"
-                                | "deploy_outcome_unknown"
-                                | "http_502"
-                                | "http_503"
-                        ))
+                if matches!(e.status,0|502..=504) || matches!(e.code.as_str(),
+                    "cloud_unreachable"|"unreadable_response"|"deploy_outcome_unknown"|"http_502"|"http_503"|"http_504")
                 {
                     OpError {
                         kind: crate::ErrorKind::Unknown,
                         code: "deploy_outcome_unknown".to_string(),
-                        message: format!(
-                            "{} — the deploy may or may not have gone live",
-                            e.message
-                        ),
+                        message: "Could not confirm publication. Check deployment status before retrying.".into(),
                         next: Some(crate::next_cmd("show")),
                         retryable: false,
                     }
                 } else {
-                    e
+                    OpError::from_cloud("Publishing the build (deploy finalize)",&e)
                 }
             })?;
         // A missing or stale success receipt cannot authorize a failure
@@ -703,7 +692,23 @@ impl AppOps<'_> {
             .err()
             .filter(|e| e.kind != crate::ErrorKind::Unknown)
         {
-            let reason = redact_deploy_secrets(&reason.message);
+            // The PATCH schema takes a string. Never send provider text,
+            // command arguments or build output from a scoped attempt.
+            let reason = if pin.is_some() {
+                match reason.code.as_str() {
+                    "build_failed" => "build_failed: Scoped build failed.",
+                    "app_source_conflict" | "revision_drift" => {
+                        "app_source_conflict: Deployment evidence changed."
+                    }
+                    "artifact_verification_unknown" => {
+                        "artifact_verification_unknown: Artifact verification incomplete."
+                    }
+                    _ => "deploy_failed: Deployment could not be completed.",
+                }
+                .to_owned()
+            } else {
+                redact_deploy_secrets(&reason.message)
+            };
             let (method, path, mut body) =
                 deploy_failure_request(&failure_token, build_started, &reason);
             if let Some(attempt) = attempt_id {
@@ -1002,6 +1007,10 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         "workSource":{"clean":true,"branch":"test","commitSha":sha,"treeSha":tree,"bindingRevision":"7"}});
     let path = |suffix: &str| format!("/v1/apps/{app}{suffix}?appEnvironmentId={env}");
     for case in [
+        "final_502",
+        "build_error",
+        "final_503",
+        "final_504",
         "final_attempt",
         "final_environment",
         "final_digest",
@@ -1064,6 +1073,17 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
             _ => {}
         }
         cloud.reply(Method::Post, &path("/deploy/finalize"), live.clone());
+        if let Some(status) = case
+            .strip_prefix("final_")
+            .and_then(|v| v.parse::<u16>().ok())
+        {
+            cloud.fail(
+                Method::Post,
+                &path("/deploy/finalize"),
+                status,
+                r#"{"error":{"code":"provider_timed_out","message":"test-sentinel-4301"}}"#,
+            );
+        }
         let decl = json!({"build":{"kind":"node"}});
         *daemon.manifest.lock().unwrap() =
             Some(json!({"declaration":decl,"clean":true,"gitCommitSha":sha}));
@@ -1076,11 +1096,29 @@ async fn b2_artifact_scoped_deploy_only_finalizes_matching_proof() {
         if case == "attempt" {
             receipt["attemptId"] = json!(env);
         }
-        *daemon.build.lock().unwrap() = Some(Ok(receipt));
+        *daemon.build.lock().unwrap() = Some(if case == "build_error" {
+            Err(crate::DaemonError::failed("sh -c test-sentinel-4301"))
+        } else {
+            Ok(receipt)
+        });
         let result = ops.deploy(&row, DeployArgs::default()).await;
         let calls = cloud.calls_to(Method::Post, &path("/deploy/finalize"));
-        if case.starts_with("final_") {
-            assert_eq!(result.unwrap_err().code, "deploy_outcome_unknown", "{case}");
+        if case == "build_error" {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "build_failed");
+            let patches = cloud.calls_to(Method::Patch, &path(""));
+            assert_eq!(patches.len(), 1);
+            assert!(!patches[0]
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("test-sentinel-4301"));
+            assert!(!error.to_json().to_string().contains("test-sentinel-4301"));
+        } else if case.starts_with("final_") {
+            let error = result.unwrap_err();
+            assert_eq!(error.code, "deploy_outcome_unknown", "{case}");
+            assert!(!error.retryable);
+            assert!(!error.to_json().to_string().contains("test-sentinel-4301"));
             assert!(cloud.calls_to(Method::Patch, &path("")).is_empty());
             assert_eq!(calls.len(), 1);
         } else if case == "success" {

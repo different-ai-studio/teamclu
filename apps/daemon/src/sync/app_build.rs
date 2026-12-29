@@ -492,17 +492,52 @@ fn build_tool_program(cmd: &str) -> String {
         .unwrap_or_else(|| well_known_bin::spawn_name(cmd))
 }
 
+/// Scoped app commands must not inherit daemon credentials or user
+/// config. Each build has its own home, outside the tree being packaged.
+#[derive(Clone, Copy)]
+enum BuildEnv<'a> {
+    Legacy,
+    Scoped(&'a Path),
+}
+
+impl BuildEnv<'_> {
+    fn command(self, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        if let Self::Scoped(home) = self {
+            cmd.env_clear()
+                .env("PATH", crate::runtime::well_known_bin::augmented_path())
+                .env("HOME", home)
+                .env("TMPDIR", home)
+                .env("LANG", "en_US.UTF-8");
+            #[cfg(windows)]
+            {
+                cmd.env("USERPROFILE", home)
+                    .env("TEMP", home)
+                    .env("TMP", home);
+                for key in ["SystemRoot", "ComSpec", "PATHEXT"] {
+                    if let Some(value) = std::env::var_os(key) {
+                        cmd.env(key, value);
+                    }
+                }
+            }
+        }
+        cmd
+    }
+}
+
 fn run_with_timeout(
+    env_policy: BuildEnv<'_>,
     cmd: &str,
     args: &[&str],
     cwd: &Path,
     timeout: Duration,
     timeout_msg: &str,
 ) -> anyhow::Result<Output> {
-    run_with_timeout_env(cmd, args, cwd, timeout, timeout_msg, &[])
+    run_with_timeout_env(env_policy, cmd, args, cwd, timeout, timeout_msg, &[])
 }
 
 fn run_with_timeout_env(
+    env_policy: BuildEnv<'_>,
     cmd: &str,
     args: &[&str],
     cwd: &Path,
@@ -510,7 +545,7 @@ fn run_with_timeout_env(
     timeout_msg: &str,
     env: &[(&str, &str)],
 ) -> anyhow::Result<Output> {
-    let mut command = Command::new(build_tool_program(cmd));
+    let mut command = env_policy.command(&build_tool_program(cmd));
     command
         .no_window()
         .args(args)
@@ -535,6 +570,9 @@ fn run_with_timeout_env(
         }
     };
     if !out.status.success() {
+        if matches!(env_policy, BuildEnv::Scoped(_)) {
+            anyhow::bail!("Scoped build command failed");
+        }
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let msg = if cmd == "pnpm" {
@@ -574,9 +612,15 @@ pub fn default_build_plan(kind: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-fn run_shell_override(command: &str, workdir: &Path, image: Option<&str>) -> anyhow::Result<()> {
+fn run_shell_override(
+    env_policy: BuildEnv<'_>,
+    command: &str,
+    workdir: &Path,
+    image: Option<&str>,
+) -> anyhow::Result<()> {
     let image_env = image.map(|value| [("TEAMCLU_IMAGE", value)]);
     run_with_timeout_env(
+        env_policy,
         "sh",
         &["-c", command],
         workdir,
@@ -587,10 +631,16 @@ fn run_shell_override(command: &str, workdir: &Path, image: Option<&str>) -> any
     .map(|_| ())
 }
 
-fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result<()> {
+fn run_default_build(
+    env_policy: BuildEnv<'_>,
+    kind: &str,
+    output: &str,
+    workdir: &Path,
+) -> anyhow::Result<()> {
     match kind {
         "node" => {
             run_with_timeout(
+                env_policy,
                 "pnpm",
                 &["install", "--frozen-lockfile"],
                 workdir,
@@ -598,6 +648,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 ERR_INSTALL_TIMEOUT,
             )?;
             run_with_timeout(
+                env_policy,
                 "pnpm",
                 &["build"],
                 workdir,
@@ -608,6 +659,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
         "python" => {
             if workdir.join("requirements.txt").is_file() {
                 run_with_timeout(
+                    env_policy,
                     "pip",
                     &["install", "-r", "requirements.txt", "-t", output],
                     workdir,
@@ -619,7 +671,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
         "go" => {
             std::fs::create_dir_all(workdir.join(output))?;
             let output_main = format!("{output}/main");
-            let mut command = Command::new(build_tool_program("go"));
+            let mut command = env_policy.command(&build_tool_program("go"));
             command
                 .no_window()
                 .args(["build", "-o", &output_main, "."])
@@ -634,6 +686,9 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 ERR_BUILD_COMMAND_TIMEOUT,
             )?;
             if !out.status.success() {
+                if matches!(env_policy, BuildEnv::Scoped(_)) {
+                    anyhow::bail!("Scoped Go build failed");
+                }
                 let combined = [
                     String::from_utf8_lossy(&out.stdout).trim().to_string(),
                     String::from_utf8_lossy(&out.stderr).trim().to_string(),
@@ -648,6 +703,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
         "php" => {
             if workdir.join("composer.json").is_file() {
                 run_with_timeout(
+                    env_policy,
                     "composer",
                     &["install", "--no-dev"],
                     workdir,
@@ -660,6 +716,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
             if workdir.join("pom.xml").is_file() {
                 if workdir.join("mvnw").is_file() {
                     run_with_timeout(
+                        env_policy,
                         "./mvnw",
                         &["package"],
                         workdir,
@@ -668,6 +725,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                     )?;
                 } else {
                     run_with_timeout(
+                        env_policy,
                         "mvn",
                         &["package"],
                         workdir,
@@ -677,6 +735,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 }
             } else if workdir.join("gradlew").is_file() {
                 run_with_timeout(
+                    env_policy,
                     "./gradlew",
                     &["build"],
                     workdir,
@@ -685,6 +744,7 @@ fn run_default_build(kind: &str, output: &str, workdir: &Path) -> anyhow::Result
                 )?;
             } else {
                 run_with_timeout(
+                    env_policy,
                     "gradle",
                     &["build"],
                     workdir,
@@ -1127,10 +1187,11 @@ pub fn build_artifact_for_deploy(
     imported_revision: Option<&str>,
 ) -> anyhow::Result<BuildOutput> {
     build_artifact_with_push(
+        BuildEnv::Legacy,
         workdir,
         git,
         push,
-        &push_image,
+        &|dir, target| push_image(BuildEnv::Legacy, dir, target),
         &|path| {
             if let Some(ctx) = git {
                 verify_git_build_revision(path, ctx)?;
@@ -1142,11 +1203,12 @@ pub fn build_artifact_for_deploy(
             }
             Ok(())
         },
-        &verify_image_platform,
+        &|dir, image| verify_image_platform(BuildEnv::Legacy, dir, image),
     )
 }
 
 fn build_artifact_with_push(
+    env_policy: BuildEnv<'_>,
     workdir: &Path,
     git: Option<&BuildGitContext<'_>>,
     push: Option<&ImagePushTarget<'_>>,
@@ -1187,9 +1249,9 @@ fn build_artifact_with_push(
             // `$TEAMCLU_IMAGE`; pushing remains daemon-owned so registry
             // credentials stay out of the app command and the user's Docker
             // config.
-            run_shell_override(command, workdir, Some(target.image))?;
+            run_shell_override(env_policy, command, workdir, Some(target.image))?;
         } else {
-            build_image(workdir, &declaration.build, &target)?;
+            build_image(env_policy, workdir, &declaration.build, &target)?;
         }
         verify_source(workdir)?;
         let artifact_verification = verify_image(workdir, target.image)?;
@@ -1206,7 +1268,7 @@ fn build_artifact_with_push(
     let output_dir = workdir.join(&declaration.build.output);
     if let Some(command) = build_override {
         // An override is the complete build, not an extra post-build step.
-        run_shell_override(command, workdir, None)?;
+        run_shell_override(env_policy, command, workdir, None)?;
     } else {
         match declaration.build.kind.as_str() {
             "node" if !workdir.join("package.json").is_file() => {
@@ -1229,7 +1291,12 @@ fn build_artifact_with_push(
             }
             _ => {}
         }
-        run_default_build(&declaration.build.kind, &declaration.build.output, workdir)?;
+        run_default_build(
+            env_policy,
+            &declaration.build.kind,
+            &declaration.build.output,
+            workdir,
+        )?;
     }
 
     if !output_dir.is_dir() || !output_dir_has_files(&output_dir) {
@@ -1288,8 +1355,13 @@ fn image_platform_result(platform: Option<&str>) -> anyhow::Result<ArtifactVerif
 
 /// Inspect the local image after build and before the registry push. An
 /// unavailable inspection cannot establish compatibility and stays unknown.
-fn verify_image_platform(workdir: &Path, image: &str) -> anyhow::Result<ArtifactVerification> {
+fn verify_image_platform(
+    env_policy: BuildEnv<'_>,
+    workdir: &Path,
+    image: &str,
+) -> anyhow::Result<ArtifactVerification> {
     let inspected = run_docker(
+        env_policy,
         &[
             "image",
             "inspect",
@@ -1315,6 +1387,7 @@ fn verify_image_platform(workdir: &Path, image: &str) -> anyhow::Result<Artifact
 /// and the push wants credentials the machine must not keep. Splitting them
 /// lets each have what it needs — see [`push_image`].
 fn build_image(
+    env_policy: BuildEnv<'_>,
     workdir: &Path,
     build: &AppBuildSpec,
     target: &ImagePushTarget<'_>,
@@ -1324,6 +1397,7 @@ fn build_image(
         anyhow::bail!("{ERR_NO_DOCKERFILE}: {}", build.dockerfile);
     }
     run_docker(
+        env_policy,
         &build_image_args(build, target),
         workdir,
         None,
@@ -1364,13 +1438,18 @@ fn build_image_args<'a>(build: &'a AppBuildSpec, target: &'a ImagePushTarget<'_>
 /// builder state in the config dir, and an empty one makes it create a fresh
 /// builder with no layer cache — turning a two-minute rebuild into the full
 /// emulated build every time.
-fn push_image(workdir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Result<String> {
+fn push_image(
+    env_policy: BuildEnv<'_>,
+    workdir: &Path,
+    target: &ImagePushTarget<'_>,
+) -> anyhow::Result<String> {
     let config_dir = tempfile::Builder::new()
         .prefix("teamclu-registry-")
         .tempdir()
         .map_err(|e| anyhow::anyhow!("could not stage registry credentials: {e}"))?;
     write_registry_config(config_dir.path(), target)?;
     let out = run_docker(
+        env_policy,
         &["push", target.image],
         workdir,
         Some(config_dir.path()),
@@ -1436,13 +1515,14 @@ fn write_registry_config(dir: &Path, target: &ImagePushTarget<'_>) -> anyhow::Re
 
 /// Run one `docker` command, mapping the failures a user can act on.
 fn run_docker(
+    env_policy: BuildEnv<'_>,
     args: &[&str],
     cwd: &Path,
     config_dir: Option<&Path>,
     timeout: Duration,
     timeout_msg: &str,
 ) -> anyhow::Result<Output> {
-    let mut command = Command::new("docker");
+    let mut command = env_policy.command("docker");
     command.no_window().args(args).current_dir(cwd);
     if let Some(dir) = config_dir {
         command.env("DOCKER_CONFIG", dir);
@@ -1462,6 +1542,9 @@ fn run_docker(
     };
     if out.status.success() {
         return Ok(out);
+    }
+    if matches!(env_policy, BuildEnv::Scoped(_)) {
+        anyhow::bail!("Scoped image command failed");
     }
     let combined = [
         String::from_utf8_lossy(&out.stdout).trim().to_string(),
@@ -1866,6 +1949,7 @@ mod tests {
         };
         let pushes = std::cell::Cell::new(0);
         let error = match build_artifact_with_push(
+            BuildEnv::Legacy,
             tmp.path(),
             None,
             Some(&target),
@@ -2411,6 +2495,7 @@ mod tests {
         };
         let pushes = std::cell::Cell::new(0);
         let err = match build_artifact_with_push(
+            BuildEnv::Legacy,
             tmp.path(),
             None,
             Some(&target),
@@ -2438,6 +2523,7 @@ mod tests {
     fn container_override_receives_the_minted_image_reference() {
         let tmp = tempfile::tempdir().unwrap();
         run_shell_override(
+            BuildEnv::Legacy,
             "printf %s \"$TEAMCLU_IMAGE\" > image.txt",
             tmp.path(),
             Some("registry.example.com/apps/a:sha"),
@@ -2482,6 +2568,7 @@ mod tests {
         };
         let digest_reference = format!("registry.example/apps/a@sha256:{}", "a".repeat(64));
         let built = build_artifact_with_push(
+            BuildEnv::Legacy,
             tmp.path(),
             None,
             Some(&target),
@@ -2610,7 +2697,7 @@ mod tests {
             password: "p",
         };
 
-        let err = build_image(tmp.path(), &declaration.build, &target)
+        let err = build_image(BuildEnv::Legacy, tmp.path(), &declaration.build, &target)
             .unwrap_err()
             .to_string();
         assert!(err.starts_with(ERR_NO_DOCKERFILE), "{err}");
@@ -2788,6 +2875,7 @@ mod tests {
              echo 0123456789012345678901234567890123456789012345678901234567890123 >&2; \
              i=$((i+1)); done";
         let out = run_with_timeout(
+            BuildEnv::Legacy,
             "sh",
             &["-c", script],
             tmp.path(),
@@ -3036,13 +3124,16 @@ pub fn build_scoped(
         verify_git_build_revision(workdir, git)
     };
     // Omitting the legacy Git context here preserves the exact attempt tag.
+    let home = tempfile::tempdir()?;
+    let policy = BuildEnv::Scoped(home.path());
     let mut built = build_artifact_with_push(
+        policy,
         dir,
         None,
         push,
-        &push_image,
+        &|dir, target| push_image(policy, dir, target),
         &verify,
-        &verify_image_platform,
+        &|dir, image| verify_image_platform(policy, dir, image),
     )?;
     verify(dir)?;
     anyhow::ensure!(
@@ -3069,6 +3160,19 @@ pub fn build_scoped(
 #[test]
 #[cfg(unix)]
 fn b2_artifact_real_scoped_zip_and_source_drift() {
+    // Set a parent sentinel in a separate process, never in the concurrent test runner.
+    if std::env::var_os("TEAMCLU_BUILD_FIXTURE_SECRET").is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "sync::app_build::b2_artifact_real_scoped_zip_and_source_drift",
+            ])
+            .env("TEAMCLU_BUILD_FIXTURE_SECRET", "test-sentinel-4301")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("checkout");
     std::fs::create_dir(&dir).unwrap();
@@ -3095,7 +3199,7 @@ fn b2_artifact_real_scoped_zip_and_source_drift() {
     std::fs::create_dir(dir.join("migrations")).unwrap();
     std::fs::write(dir.join("migrations/1_test.sql"), "SELECT 1;\n").unwrap();
     std::fs::write(dir.join(MANIFEST_FILE),json!({
-        "build":{"kind":"node","command":"mkdir out && cp input out/server.js","output":"out"},
+        "build":{"kind":"node","command":"mkdir out && cat input > out/server.js && printf %s \"$TEAMCLU_BUILD_FIXTURE_SECRET\" >> out/server.js","output":"out"},
         "start":{"command":["node"],"args":["server.js"],"fcRuntime":"custom.debian12","layers":[],"port":9000}
     }).to_string()).unwrap();
     git(&["add", "."]);
@@ -3120,13 +3224,23 @@ fn b2_artifact_real_scoped_zip_and_source_drift() {
         deploy_key_pem: "",
         pin: Some(&pin),
     };
+    let home = tempfile::tempdir().unwrap();
+    let failure = run_shell_override(
+        BuildEnv::Scoped(home.path()),
+        "printf test-sentinel-4301 >&2; exit 1",
+        &dir,
+        None,
+    )
+    .unwrap_err();
+    assert!(!format!("{failure:?}").contains("test-sentinel-4301"));
     let declaration = read_app_declaration(&dir).unwrap();
     let (built, proof) = build_scoped(&dir, &ctx, None, &declaration).unwrap();
     let bytes = built.product.archive().unwrap();
+    assert!(!proof.to_string().contains("test-sentinel-4301"));
     assert_eq!(proof["artifactDigest"], sha256(&bytes));
     assert_eq!(
         proof["declarationDigest"],
-        "sha256:52e40a6b453a92c18e7203cf8efeb6e3f90f32b447603f1020f7dbe39141d883"
+        "sha256:148098bb8e5e3f4ad3e741be7505f9d535c0085526f1976fd9095025171cb5e7"
     );
     assert_eq!(
         proof["migrationDigest"],
