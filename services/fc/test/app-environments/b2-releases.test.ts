@@ -50,3 +50,16 @@ test("rejects foreign fences, unsigned inputs, secrets, mutable references and u
   await ops.sealRelease(fence, { ...manifest, artifact: { kind: "container", locator: "registry/name@" + digest, digest } }, releaseId);
   assert.equal(calls[0].p_config_revision, releaseId);
 });
+
+test("source repository ID requires a known forge and a positive canonical numeric ID", async () => {
+  const { calls, ops } = setup();
+  for (const repositoryId of ["github:0", "github:01", "gitea::1", "gitea:host/path:1", "unknown:1"]) {
+    await assert.rejects(ops.sealRelease(fence, { ...manifest, source: { ...source, repositoryId } }, null),
+      { statusCode: 400 });
+  }
+  assert.equal(calls.length, 0);
+  for (const repositoryId of ["github:1", "gitea:git.example.org:3000:42"]) {
+    await ops.sealRelease(fence, { ...manifest, source: { ...source, repositoryId } }, null);
+  }
+  assert.equal(calls.length, 2);
+});

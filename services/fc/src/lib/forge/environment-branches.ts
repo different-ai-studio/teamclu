@@ -7,6 +7,10 @@ import { validEnvironmentBranch } from "../app-environments/create.js";
 import { GIT_HTTPS_AUTH_KIND } from "./imported-http.js";
 import { matchesHost } from "./inventory.js";
 
+export function isEnvironmentRepositoryId(value: unknown): value is string {
+  return typeof value === "string" && /^(github|gitea:[A-Za-z0-9.:-]+):[1-9][0-9]*$/.test(value);
+}
+
 export function environmentBranches(
   app: AppRepoRow, token?: string, env: NodeJS.ProcessEnv = process.env, request: typeof fetch = fetch,
 ): EnvironmentBranches {
@@ -66,7 +70,9 @@ export function environmentBranches(
     async repositoryId() {
       const repo = await (await get("")).json() as {id:number; full_name:string};
       if (!Number.isSafeInteger(repo?.id) || repo.id <= 0 || repo.full_name !== fullName) environmentUnavailable();
-      return namespace + ":" + repo.id;
+      const id = namespace + ":" + repo.id;
+      if (!isEnvironmentRepositoryId(id)) environmentUnavailable();
+      return id;
     },
     async tree(commitSha) {
       if (!/^[a-f0-9]{40}$/.test(commitSha)) environmentUnavailable();

@@ -123,7 +123,19 @@ export interface ComputeDriver {
   readonly runtimes: RuntimeDiscovery;
 }
 
+export interface ReleaseArchiveDriver {
+  readonly bucket: string;
+  readonly region: string;
+  prepare(account: string, key: string): Promise<string>;
+  seal(input: {
+    account: string; key: string; appId: string; attemptId: string;
+    expectedDigest: string; beforeWrite: () => Promise<void>;
+  }): Promise<{ kind: "zip"; locator: string; digest: string }>;
+}
+
 export interface ObjectStoreDriver {
+  /** Optional capability. Missing support must block scoped ZIP publication. */
+  readonly releaseArchives?: ReleaseArchiveDriver;
   /** A URL the developer's machine PUTs the build artifact to. */
   presignPut(key: string, expiresInSeconds: number): Promise<string>;
   /** Delete exact deployment archive keys in this profile’s artifact bucket. */

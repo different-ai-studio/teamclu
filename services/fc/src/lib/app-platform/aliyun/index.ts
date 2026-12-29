@@ -18,7 +18,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
+import { assertReleaseBuckets, sealOssArchive, getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunInventory, verifyRemoval, deleteChildren } from "./inventory.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
@@ -31,6 +31,7 @@ import type {
   ComputeDriver,
   LogsDriver,
   ObjectStoreDriver,
+  ReleaseArchiveDriver,
 } from "../provider.js";
 
 function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
@@ -79,10 +80,28 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
   };
 }
 
+export function aliyunReleaseArchives(profile: AppsOssProfile, client: () => S3Client): ReleaseArchiveDriver {
+  return {
+    bucket: profile.bucket,
+    region: profile.region,
+    async prepare(account, key) {
+      const storage = client();
+      await assertReleaseBuckets(storage, profile, account);
+      return getSignedUrl(storage as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
+        expiresIn: 900,
+      });
+    },
+    seal({ account, key, appId, attemptId, expectedDigest, beforeWrite }) {
+      return sealOssArchive(client(), profile, account, key, appId, attemptId, expectedDigest, beforeWrite);
+    },
+  };
+}
+
 function aliyunObjectStore(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ObjectStoreDriver {
   let s3: S3Client | undefined;
   const client = () => (s3 ??= getAppsS3Client(profile));
   return {
+    releaseArchives: aliyunReleaseArchives(profile, client),
     presignPut: (key, expiresInSeconds) =>
       getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
         expiresIn: expiresInSeconds,

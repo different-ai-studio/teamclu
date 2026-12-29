@@ -1,3 +1,4 @@
+import { isEnvironmentRepositoryId } from "../app-platform/deps.js";
 import { ApiError } from "../http-utils.js";
 import type { ReleaseManifest, SourcePin } from "../repository-contract.js";
 import { isBindingRevision } from "./access.js";
@@ -20,7 +21,7 @@ function exact(value: object, keys: string[]) {
 export function validateSource(pin: SourcePin, appId: string, environmentId: string) {
   exact(pin, ["appId", "appEnvironmentId", "repositoryId", "branch", "bindingRevision", "commitSha", "treeSha"]);
   if (pin.appId !== appId || pin.appEnvironmentId !== environmentId || !isBindingRevision(pin.bindingRevision)
-    || !matches(pin.repositoryId, /^(github|gitea:[A-Za-z0-9.:-]+):[1-9][0-9]*$/)
+    || !isEnvironmentRepositoryId(pin.repositoryId)
     || typeof pin.branch !== "string" || !validEnvironmentBranch(pin.branch)
     || !matches(pin.commitSha, git) || !matches(pin.treeSha, git)) invalid();
 }

@@ -1,13 +1,6 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import {
-  assertReleaseBuckets,
-  getAppsS3Client,
-  sealOssArchive,
-  type AppsOssProfile,
-} from "../app-platform/aliyun/oss.js";
+import type { ReleaseArchiveDriver } from "../app-platform/provider.js";
 import { ApiError } from "../http-utils.js";
 import { parseAppDeployDeclaration, parseDeployedImage, isContainerKind } from "../provisioning/app-deploy.js";
 import { parseAppMigrations } from "../provisioning/app-migrations.js";
@@ -58,7 +51,7 @@ type Context = {
   >;
   resolveBuildSource: (target: AppTarget) => Promise<SourcePin>;
   assertFence: (fence: OperationFence) => Promise<unknown>;
-  oss?: AppsOssProfile;
+  releaseArchives?: ReleaseArchiveDriver;
   registry?: AppsRegistryConfig;
   /** Trusted issuer enforcing a single repository:tag, never a repository-wide push login. */
   mintImageUpload?: (reference: string) => Promise<{
@@ -67,7 +60,6 @@ type Context = {
     password: string;
     expiresAt: number;
   }>;
-  client?: S3Client;
 };
 
 function requireEvidence(ok: unknown): asserts ok {
@@ -104,16 +96,14 @@ async function provider<T>(read: () => Promise<T>) {
 }
 
 export function environmentArtifacts(context: Context) {
-  const { sourcePin, resources: r, oss, registry } = context;
+  const { sourcePin, resources: r, releaseArchives, registry } = context;
   const { appId, environmentId, deploymentAttemptId: attemptId, artifactKey } = r;
   const target = { appId, appEnvironmentId: environmentId };
   const zip = artifactKey !== null;
-  let client = context.client;
   function storage() {
-    requireEvidence(
-      oss && oss.bucket === r.artifactBucket && oss.region === r.region && oss.endpoint.startsWith("https://"),
-    );
-    return (client ??= getAppsS3Client(oss));
+    if (!releaseArchives || releaseArchives.bucket !== r.artifactBucket || releaseArchives.region !== r.region)
+      throw Error();
+    return releaseArchives;
   }
 
   async function check(fence: OperationFence) {
@@ -170,14 +160,7 @@ export function environmentArtifacts(context: Context) {
         await check(fence);
         return { attemptId, sourcePin, image };
       }
-      const presignedPut = await provider(async () => {
-        await assertReleaseBuckets(storage(), oss, r.account);
-        return getSignedUrl(
-          storage() as any,
-          new PutObjectCommand({ Bucket: r.artifactBucket, Key: artifactKey }),
-          { expiresIn: 900 },
-        );
-      });
+      const presignedPut = await provider(() => storage().prepare(r.account, artifactKey));
       await check(fence);
       return { attemptId, sourcePin, ossObjectName: artifactKey, presignedPut };
     },
@@ -203,9 +186,10 @@ export function environmentArtifacts(context: Context) {
       await check(fence);
       const artifact = zip
         ? await provider(() =>
-            sealOssArchive(storage(), oss, r.account, artifactKey, appId, attemptId, proof.artifactDigest, () =>
-              check(fence),
-            ),
+            storage().seal({
+              account: r.account, key: artifactKey, appId, attemptId,
+              expectedDigest: proof.artifactDigest, beforeWrite: () => check(fence),
+            }),
           )
         : await provider(() => resolveEnvironmentImage(registry, appId, environmentId, attemptId, image));
       requireEvidence(artifact.digest === proof.artifactDigest);

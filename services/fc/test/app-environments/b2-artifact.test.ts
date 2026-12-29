@@ -7,6 +7,7 @@ import { registerAppGitRoutes } from "../../src/lib/forge/git-routes.js";
 import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { environmentImageTag } from "../../src/lib/provisioning/apps-registry.js";
+import { aliyunReleaseArchives } from "../../src/lib/app-platform/aliyun/index.js";
 import { getAppsS3Client, sealOssArchive } from "../../src/lib/app-platform/aliyun/oss.js";
 
 const appId = "10000000-0000-4000-8000-000000000001";
@@ -195,8 +196,7 @@ async function fixture() {
     }
   };
   const options = {
-    oss,
-    client,
+    releaseArchives: aliyunReleaseArchives(oss, () => client),
     sourcePin,
     resources: {
       appId,
@@ -212,7 +212,7 @@ async function fixture() {
     assertFence: async (f) => assert.deepEqual(f, fence),
     resolveBuildSource: async () => state.remote,
   };
-  return { state, options, environmentArtifacts, ...environmentArtifacts(options) };
+  return { state, oss, options, environmentArtifacts, ...environmentArtifacts(options) };
 }
 
 test("scoped PUT, immutable version read and independent sealed readback, retries never overwrite", async () => {
@@ -325,8 +325,8 @@ test("require dedicated unversioned release bucket in the same account before si
     (s) => (s.releaseStatus = "Suspended"),
     (s) => (s.httpStatus = 403),
   ]) {
-    const { state, options, prepareArtifact, verifyArtifact } = await fixture();
-    change(state, options.oss);
+    const { state, oss, prepareArtifact, verifyArtifact } = await fixture();
+    change(state, oss);
     await assert.rejects(prepareArtifact(fence));
     await assert.rejects(verifyArtifact(fence, receipt));
     assert.equal(state.writes, 0);
@@ -334,8 +334,8 @@ test("require dedicated unversioned release bucket in the same account before si
 });
 
 test("OSS SDK carries pinned version query and native forbid-overwrite through signing", async () => {
-  const { options, environmentArtifacts } = await fixture();
-  const client = getAppsS3Client(options.oss);
+  const { options, oss, environmentArtifacts } = await fixture();
+  const client = getAppsS3Client(oss);
   let grant = "private";
   let uploaded = "",
     forbidden = false,
@@ -388,7 +388,7 @@ test("OSS SDK carries pinned version query and native forbid-overwrite through s
   };
   const result = await sealOssArchive(
     client,
-    options.oss,
+    oss,
     options.resources.account,
     artifactKey,
     appId,
@@ -401,7 +401,7 @@ test("OSS SDK carries pinned version query and native forbid-overwrite through s
   assert.equal(forbidden, true);
   assert.equal(uploaded, "bytes");
   grant = "public-read-write";
-  const scoped = environmentArtifacts({ ...options, client });
+  const scoped = environmentArtifacts({ ...options, releaseArchives: aliyunReleaseArchives(oss, () => client) });
   for (const action of [() => scoped.prepareArtifact(fence), () => scoped.verifyArtifact(fence, receipt)]) {
     await assert.rejects(action, (e) => {
       assert.ok(e instanceof Error && "code" in e);
@@ -425,8 +425,8 @@ test("correct bucket owner alone cannot prove private access or exclusive writin
       o.env.APPS_RELEASE_OSS_POLICY_SHA256 = digest(s.policy);
     },
   ]) {
-    const { state, options, prepareArtifact, verifyArtifact } = await fixture();
-    change(state, options.oss);
+    const { state, oss, prepareArtifact, verifyArtifact } = await fixture();
+    change(state, oss);
     await assert.rejects(prepareArtifact(fence));
     await assert.rejects(verifyArtifact(fence, receipt));
     assert.equal(state.writes, 0);
@@ -481,5 +481,20 @@ test("revoked privacy after reading the staging version blocks the write", async
   const { state, verifyArtifact } = await fixture();
   state.afterRead = () => (state.acl = "public-read-write");
   await assert.rejects(verifyArtifact(fence, receipt), { code: "artifact_unverified" });
+  assert.equal(state.writes, 0);
+});
+
+test("missing or mismatched release storage capability blocks signing and verification", async () => {
+  const { options, state, environmentArtifacts } = await fixture();
+  for (const releaseArchives of [
+    undefined,
+    { ...options.releaseArchives, bucket: "foreign" },
+    { ...options.releaseArchives, region: "foreign" },
+  ]) {
+    const scoped = environmentArtifacts({ ...options, releaseArchives });
+    await assert.rejects(scoped.prepareArtifact(fence), { code: "artifact_unverified" });
+    await assert.rejects(scoped.verifyArtifact(fence, receipt), { code: "artifact_unverified" });
+  }
+  assert.equal(state.reads, 0);
   assert.equal(state.writes, 0);
 });
