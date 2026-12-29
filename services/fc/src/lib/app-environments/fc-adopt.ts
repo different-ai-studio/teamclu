@@ -39,6 +39,17 @@ function check(value: unknown): asserts value {
   if (!value) throw Error("fc_entry_unverified");
 }
 
+/** Rollback must validate the numeric version before any Alias write. */
+export function assertFcVersionConfig(config: VersionConfig, target: FcTarget) {
+  check(config?.runtime && config.handler &&
+    config.memorySize > 0 && config.cpu > 0 && config.timeout > 0 && config.diskSize > 0 &&
+    typeof config.internetAccess === "boolean" &&
+    config.environmentVariables?.TEAMCLU_APP_ID === target.appId &&
+    config.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID === target.environmentId &&
+    config.environmentVariables.TEAMCLU_DEPLOY_MARKER &&
+    !Object.keys(config.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")));
+}
+
 export function createFcAdoption({ entry, versions, load, checkpoint }: Dependencies) {
   async function preflight(plan: EntryPlan, target: FcTarget, candidate?: VersionRef) {
     const { mode, config, minInstances, login, routingDigest } = plan;
@@ -46,13 +57,8 @@ export function createFcAdoption({ entry, versions, load, checkpoint }: Dependen
     check(target.appId && target.environmentId && target.functionName && target.accountId &&
       Object.keys(target).length === 6 && isDeepStrictEqual(plan.target, target) && (first || existing || mode === "adopt") &&
       (login === "platform" || login === "none") && /^[a-f0-9]{64}$/.test(routingDigest) &&
-      (minInstances === 0 || minInstances === 1) && config?.runtime && config.handler &&
-      config.memorySize > 0 && config.cpu > 0 && config.timeout > 0 && config.diskSize > 0 &&
-      typeof config.internetAccess === "boolean" &&
-      config.environmentVariables?.TEAMCLU_APP_ID === target.appId &&
-      config.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID === target.environmentId &&
-      config.environmentVariables.TEAMCLU_DEPLOY_MARKER &&
-      !Object.keys(config.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")));
+      (minInstances === 0 || minInstances === 1));
+    assertFcVersionConfig(config, target);
     check(first ? candidate && plan.endpoint === null && plan.triggerId === null : plan.endpoint && plan.triggerId);
     check(mode === "adopt" ? !candidate && plan.versionId === null :
       typeof plan.versionId === "string" && /^[1-9]\d*$/.test(plan.versionId) &&

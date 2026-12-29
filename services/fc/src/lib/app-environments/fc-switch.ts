@@ -8,18 +8,14 @@ import { existingFcEntry, resourceTarget } from "./resources.js";
 import { runtimeEntry } from "./runtime-auth.js";
 import { isDeepStrictEqual } from "node:util";
 import { createFcAdoption, type EntryPlan, type Evidence, type Step } from "./fc-adopt.js";
-import type { FcTarget, SwitchIntent } from "./fc-state.js";
+import { fcEnabled, type FcTarget, type SwitchIntent } from "./fc-state.js";
 import { environmentOperations, type EnvironmentOperations, type OperationFence } from "./operations.js";
 import { unknownRelease } from "./deployment-release.js";
 import { finalizeRequestHash } from "./fence.js";
 import { environmentUnavailable } from "./resolve.js";
 
 type Scope = Pick<OperationFence, "appId" | "environmentId">;
-export function fcEnabled(scope: Scope, kind: "adopt" | "deploy", env = process.env) {
-  return env["APPS_FC_" + kind.toUpperCase() + "_ENABLED"] === "true" &&
-    !!scope.appId && !!scope.environmentId &&
-    !!env.APPS_FC_ENVIRONMENTS?.split(",").some(pair => pair.trim() === scope.appId + "/" + scope.environmentId);
-}
+export { fcEnabled };
 
 export type SwitchReceipt = SwitchIntent & {
   generation: string;

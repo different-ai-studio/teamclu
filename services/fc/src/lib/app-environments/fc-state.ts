@@ -48,3 +48,9 @@ export function fcOperations(db: Client, user: string, appId: string, environmen
     },
   };
 }
+
+export function fcEnabled(scope: Pick<FcTarget, "appId" | "environmentId">, kind: "adopt" | "deploy" | "rollback", env = process.env) {
+  return env["APPS_FC_" + kind.toUpperCase() + "_ENABLED"] === "true" &&
+    !!scope.appId && !!scope.environmentId &&
+    !!env.APPS_FC_ENVIRONMENTS?.split(",").some(pair => pair.trim() === scope.appId + "/" + scope.environmentId);
+}

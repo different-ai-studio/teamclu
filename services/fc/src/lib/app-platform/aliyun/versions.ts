@@ -16,6 +16,7 @@ const markerHash = (value: string) => createHash("sha256").update(value).digest(
 export interface FcVersions {
   /** Server-only readback for evidence. Never serialize the variable map. */
   verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string, markerDigest?: string | null): Promise<void>;
+  readVersionConfig?(ref: VersionRef): Promise<VersionConfig>;
   readServing?(ref: VersionRef): Promise<fc.Function>;
   readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
   publish(target: FcTarget, operationId: string, expectedChecksum: string): Promise<VersionRef>;
@@ -189,6 +190,12 @@ export function makeFcVersions(
       check(body.functionArn === arn || body.functionArn === arn + "/" + versionId);
       // functionBinding checks the owner ARN without the numeric suffix.
       return Object.assign(new fc.Function({}), body, { functionArn: arn });
+    }),
+    readVersionConfig: ({ target, versionId }) => read(async () => {
+      const { runtime, handler, environmentVariables, internetAccess, role, memorySize, cpu, timeout,
+        diskSize, vpcConfig, logConfig, customRuntimeConfig, layers } = await identity(target, numeric(versionId));
+      return { runtime, handler, environmentVariables, internetAccess, role, memorySize, cpu, timeout,
+        diskSize, vpcConfig, logConfig, customRuntimeConfig, layers: layers?.map(layer => layer.arn) };
     }),
     readVersion: ({ target, versionId }) => read(async () => {
       const { functionId, functionName, codeChecksum, environmentVariables } = await identity(target, numeric(versionId));

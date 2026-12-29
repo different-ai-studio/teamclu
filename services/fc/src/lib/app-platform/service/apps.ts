@@ -1,3 +1,6 @@
+import { assertFcVersionConfig } from "../../app-environments/fc-adopt.js";
+import { makeRollbackRepo } from "../../app-environments/fc-rollback.js";
+import { createFcEvidenceReader } from "../../app-environments/fc-evidence.js";
 import { createFcReconciler } from "../../app-environments/fc-reconcile.js";
 import { candidateDeployment, verifyRecoveredCandidate } from "../../app-environments/fc-candidate.js";
 import { resolveAppPlatform } from "../index.js";
@@ -6,12 +9,12 @@ import { fcGatewayPolicy } from "../../apps-vanity.js";
 import { readAppsOriginAuthConfig, usesPrivateFcOrigin } from "../../apps-origin-auth.js";
 import { b1Enabled } from "../../app-api/b1-gate.js";
 import { prepareB1Deployment } from "../../app-api/b1-deployment.js";
-import { deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
+import { releaseEvidenceAttempt, deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
 import { checkBuildProof, type BuildProof } from "../../app-environments/artifact-proof.js";
 import { recycleBatch } from "../../app-environments/recycle.js";
 import { activateEnvironmentLogin } from "../../app-environments/uninstall.js";
 import { manageEnvironmentCron, requireServiceScope, serviceCursor } from "../../app-environments/service-scope.js";
-import { runtimeIdentity } from "../../app-environments/runtime-auth.js";
+import { runtimeEntry, runtimeIdentity } from "../../app-environments/runtime-auth.js";
 import { immutableImageDigest } from "../../provisioning/apps-registry.js";
 import { resolveRuntimeTarget } from "../../app-environments/runtime.js";
 import { appEnvironmentMode } from "../../app-environments/management.js";
@@ -43,7 +46,7 @@ import {
   JOB_COLUMNS as CRON_JOB_COLUMNS,
   executeAppCronJob,
 } from "../../app-cron-runner.js";
-import { APP_CRON_SIGNING_KEY_ENV, ensureAppCronSigningKey } from "../../app-cron-signing.js";
+import { APP_CRON_SIGNING_KEY_KIND, APP_CRON_SIGNING_KEY_ENV, ensureAppCronSigningKey } from "../../app-cron-signing.js";
 import {
   assertTimeZone,
   computeNextRun,
@@ -118,12 +121,12 @@ import {
   parseAppDataSql,
   parseAppDataSqlOperationId,
 } from "../../provisioning/app-data-sql-contract.js";
-import { readAppsAdminUrl } from "../../provisioning/app-postgres.js";
+import { appConnectionString, withDatabaseName, resolveAppConnectionString, readAppsAppUrl, readAppsAdminUrl } from "../../provisioning/app-postgres.js";
 import { checkEnvironmentSuspension, retireAppDatabaseRoles } from "../../provisioning/app-database-retirement.js";
 import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
 import { resolveRuntimeSecrets } from "../../provisioning/app-runtime-secrets.js";
-import { secretModeEnabled } from "../../provisioning/environment-secrets.js";
-import { resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
+import { readEvidenceCredential, secretModeEnabled } from "../../provisioning/environment-secrets.js";
+import { existingFcEntry, resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
 import { environmentUnavailable, resolveTarget, type Target } from "../../app-environments/resolve.js";
 import type { AppDataSqlRepository, AppEnvironmentRepository, AppEnvironmentSummary } from "../../repository-contract.js";
 import {
@@ -144,6 +147,7 @@ import {
   appOssObjectName,
   unknownDeploymentOutcome,
   assertDeployAllowed,
+  effectiveRuntimeEnv,
   buildAppActionEnv,
   buildAppStorageEnv,
   checkDeployInProgress,
@@ -1004,6 +1008,80 @@ export function makeAppsRepo(host: any) {
   }
 
   const repository = {
+    ...makeRollbackRepo({
+      getCurrentUser, serviceRoleClient,
+      async resolve(snapshot, admin, { appId, appEnvironmentId: environmentId }) {
+        const { selected, live, app, variables, manifests } = snapshot;
+        const row = await runtimeEntry(admin, appId, environmentId);
+        if (!row?.multi || row.fc_status !== "live" || app.id !== appId || app.infra_profile !== row.infra_profile ||
+            !["static_web", "data_app"].includes(app.type) || app.type !== app.deployed_type ||
+            !app.start_spec?.port || app.start_spec.healthCheckPath || !Array.isArray(variables) ||
+            !forge.hostsRepo(app)) environmentUnavailable();
+        const r = await resourceTarget({ appId, environmentId, mode: "active" }, null, admin, process.env, row);
+        const trigger = r.bindings.find(b => b.purpose === "trigger")?.evidence;
+        if (r.initial !== (row.initial_environment_id === environmentId) || String(r.generation) !== snapshot.generation ||
+            trigger?.version !== "stable" || trigger.stableVersionId !== live.versionId) environmentUnavailable();
+        const env = envFor(row);
+        const origin = { appId, slug: row.slug, appCode: row.app_code, functionNamingMode: r.functionNamingMode,
+          environmentCode: r.environmentCode, ...(r.initial === false && { originEnvironmentId: environmentId }) };
+        const policy = fcGatewayPolicy({ ...origin, id: appId, environmentId, initialEnvironmentId: row.initial_environment_id,
+          usesAppCodeDomain: row.uses_app_code_domain, orgId: row.org_id, authMode: row.auth_mode ?? "none",
+          authScope: row.auth_scope, authAudience: row.auth_audience, authRules: row.auth_rules,
+          customDomain: row.custom_domain, customDomainVerifiedAt: row.custom_domain_verified_at }, env);
+        const compute = resolveAppPlatform(r.infraProfile).platform?.compute;
+        const versions = compute?.fcVersions?.();
+        const entry = compute?.ops({ originAuth: readAppsOriginAuthConfig(env) }).stableEntry?.(origin);
+        if (!versions?.readVersionConfig || !entry) environmentUnavailable();
+        const bound = existingFcEntry(r, snapshot.servingId, row.fc_endpoint);
+        const plan = { ...bound, ...policy, mode: "stable" as const, versionId: selected.versionId, checksum: selected.entry.checksum,
+          minInstances: (app.start_spec.alwaysOn ? 1 : 0) as 0 | 1,
+          config: await versions.readVersionConfig({ target: bound.target, versionId: selected.versionId }) };
+
+        // Rebuild desired variables from current drafts and A2. No create,
+        // rotation or fallback to the historical function's variable map.
+        const value = async (kind: string) => (await readEvidenceCredential(admin, { appId, appEnvironmentId: environmentId, kind }, env)).value;
+        const callbacks = !!readAppsCloudApiUrl();
+        const runtime = { ...app, ...row };
+        const scoped = {
+          TEAMCLU_ACTION_TOKEN: callbacks ? await value(APP_ACTION_TOKEN_KIND) : "",
+          TEAMCLU_STORAGE_TOKEN: callbacks && platformFor(runtime).appStorage ? await value(APP_STORAGE_TOKEN_KIND) : "",
+        };
+        const storage = await buildStorageEnvForFinalize(runtime, undefined, r, scoped);
+        const action = await buildActionEnvForFinalize(runtime, undefined, scoped, environmentId);
+        const database = needsDatabase(app.type) ? r.databasePin : null;
+        let databaseUrl: string | undefined;
+        if (needsDatabase(app.type)) {
+          const url = readAppsAdminUrl(env);
+          if (!database || !url || !r.bindings.some(b => b.purpose === "database") ||
+              !r.bindings.some(b => b.purpose === "schema") || r.bindings.filter(b => b.purpose === "role").length !== 2)
+            environmentUnavailable();
+          const login = appConnectionString(withDatabaseName(url, r.database), r.role, r.schema, await value("database_password"));
+          databaseUrl = resolveAppConnectionString(login, url, readAppsAppUrl(env), env);
+        }
+        const desired = effectiveRuntimeEnv({}, {
+          ...origin, appType: app.type, fcFunctionName: r.functionName, ossObjectName: "", deploymentEnvironmentId: environmentId,
+          declaration: { start: app.start_spec, build: { kind: app.runtime, output: "" } },
+          userEnv: await buildUserEnvForFinalize(appId, variables, r),
+          platformAuthEnv: !r.initial || policy.login === "platform"
+            ? buildPlatformAuthEnv({ ...origin, usesAppCodeDomain: row.uses_app_code_domain }) : undefined,
+          storageEnv: { ...storage, ...action }, cronSigningEnv: { [APP_CRON_SIGNING_KEY_ENV]: await value(APP_CRON_SIGNING_KEY_KIND) },
+        }, databaseUrl);
+        return { versions, entry, plan, async capture(d) {
+          const manifest = manifests[d.targetDeploymentId];
+          if (!isHostedRepositoryId(manifest?.source?.repositoryId) || manifest.artifact.kind !== "zip" ||
+              manifest.artifact.digest !== d.artifactDigest || manifest.artifact.crc64 !== d.entry.checksum) environmentUnavailable();
+          const ref = { target: bound.target, versionId: d.versionId };
+          const config = d === selected ? plan.config : await versions.readVersionConfig!(ref);
+          assertFcVersionConfig(config, bound.target);
+          await entry.verify({ ...plan, config, versionId: d.versionId, checksum: d.entry.checksum }, d.versionId);
+          return createFcEvidenceReader({
+            admin, env, readVersion: versions.readVersion,
+            readAttempt: async () => releaseEvidenceAttempt(ref, d.targetDeploymentId,
+              { manifest, configRef: d.evidence.configRef }, desired, database),
+          }).captureEvidence(bound.target, d.targetDeploymentId);
+        } };
+      },
+    }),
     appEnvironmentId: null as string | null,
     withAppEnvironment(appEnvironmentId: string) {
       return { ...this, appEnvironmentId };
