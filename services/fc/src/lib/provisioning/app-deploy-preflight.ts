@@ -85,6 +85,24 @@ export function isAppDeployPreflightExpired(token: string, now = Date.now()): bo
   } catch { return true; }
 }
 
+// The write path also treats malformed/future tokens as expired. A read
+// must positively identify a server-issued reservation before hiding it.
+export function isElapsedAppPreflight(token: string, appId: string, now: number): boolean {
+  if (!isAppDeployPreflightExpired(token, now)) return false;
+  try {
+    const bytes = Buffer.from(token, "base64url");
+    const payload = JSON.parse(bytes.toString("utf8"));
+    return bytes.toString("base64url") === token && payload.appId === appId &&
+      Number.isSafeInteger(payload.issuedAt) && payload.issuedAt > 0 && payload.issuedAt <= now &&
+      typeof payload.migrationIntent === "boolean" &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(payload.nonce) &&
+      /^(?:[0-9a-f]{40}|sha256:[0-9a-f]{64})$/.test(payload.revision) &&
+      [payload.declarationDigest, payload.baselineDigest,
+        ...(payload.pilotSourceDigest === undefined ? [] : [payload.pilotSourceDigest])]
+        .every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value));
+  } catch { return false; }
+}
+
 export function verifyAppDeployPreflight(token: string, appId: string, revision: string, rawDeclaration: unknown, live: Live, pilotSource?: unknown): void {
   let payload: Record<string, unknown>;
   try { payload = JSON.parse(Buffer.from(token, "base64url").toString("utf8")); }

@@ -124,6 +124,7 @@ import {
 } from "../../provisioning/app-delete.js";
 import {
   isAppDeployPreflightExpired,
+  isElapsedAppPreflight,
   preflightAppDeploy as checkAppDeployPreflight,
   verifyAppDeployPreflight,
 } from "../../provisioning/app-deploy-preflight.js";
@@ -880,6 +881,21 @@ export function makeAppsRepo(host: any) {
     return true;
   }
 
+  async function expiredPilotReservation(app: any, environmentId: string) {
+    const now = Date.now();
+    if (!app.deploy_attempt_id || !app.deploy_token || app.deploy_started_at != null ||
+        ![null, "not_deployed", "live", "uninstalled", "deploy_error"].includes(app.fc_status) ||
+        !isElapsedAppPreflight(app.deploy_token, app.id, now)) return false;
+    // A1 may have consumed the reservation but not published awaiting_build
+    // yet. Only the matching, still-reserved lease permits a fresh attempt.
+    const admin = await serviceRoleClient("verify pilot preflight expiry");
+    const { data, error } = await admin.from("app_lifecycle_operations")
+      .select("token,reserved,in_flight,lease_until").eq("app_id", app.id).eq("environment_id", environmentId)
+      .eq("attempt_id", app.deploy_attempt_id).eq("kind", "deploy").eq("status", "pending").maybeSingle();
+    return !error && data?.token === app.deploy_token && data.reserved === true &&
+      data.in_flight === false && Date.parse(data.lease_until) <= now;
+  }
+
   async function releaseStatus(user: string, appId: string, environmentId: string) {
     return lifecycleRpc(await serviceRoleClient("verify deployment receipt"), "environment_release_status", {
       p_user: user, p_app: appId, p_environment: environmentId,
@@ -1136,7 +1152,13 @@ export function makeAppsRepo(host: any) {
                 progress.deploymentReceipt.artifactDigest);
             }
           }
-          else ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
+          else {
+            ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
+            if (summary?.multiEnvironmentEnabledAt === null && await expiredPilotReservation(data, this.appEnvironmentId)) {
+              // withRepo made a presentation copy. B1/A1 begin owns reclamation.
+              data.deploy_token = null;
+            }
+          }
         } else {
           ({ summary } = await resolveAuthorizedTarget(data.id, this.appEnvironmentId, "detail"));
         }

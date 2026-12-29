@@ -346,6 +346,8 @@ test("pilot ZIP uses its explicit initial target through the routes and refuses 
     process.env[k] = v;
   }
   t.mock.method(globalThis, "fetch", async () => Response.json({ name: "test", commit: { sha: sourcePin.commitSha } }));
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   for (const mode of ["app_code","environment_code"]) {
     const modern = mode === "environment_code";
     const fn = modern ? code : "a-k7m2q9vx4n8p";
@@ -373,6 +375,9 @@ test("pilot ZIP uses its explicit initial target through the routes and refuses 
       if (name === "reserve_environment_deploy") {
         assert.equal(args.p_environment, appEnvironmentId);
         writes.push("reserve");
+        assert.equal(args.p_previous, app.deploy_token);
+        Object.assign(op, { reserved: true, attempt_id: args.p_attempt, in_flight: false,
+          lease_until: new Date(now + 600_000).toISOString() });
         app.deploy_attempt_id = args.p_attempt;
         app.deploy_token = op.token = args.p_token;
         return { data: op.id };
@@ -420,7 +425,49 @@ test("pilot ZIP uses its explicit initial target through the routes and refuses 
     env.protected = false;
     await post("/preflight", { ...draft, deploymentKind: undefined }, 409);
     assert.deepEqual(writes, []);
+    async function phase() {
+      const r = await api.request("/v1/apps/" + appId + "?appEnvironmentId=" + appEnvironmentId +
+        "&includeOriginSecurity=false", { headers: { authorization: "Bearer fixture" } });
+      assert.equal(r.status, 200);
+      const detail = await r.json() as any;
+      assert.equal(detail.environmentMode, "pilot");
+      assert.equal(detail.deployProgress.attemptId, app.deploy_attempt_id);
+      assert.equal(detail.deployToken, undefined);
+      return detail.deployProgress.phase;
+    }
+    const lost = await post("/preflight", draft, 200);
+    now += 599_999;
+    assert.equal(await phase(), "preflight_pending");
+    now += 2;
+    for (const [status, expected] of [["awaiting_build", "build_or_upload"], ["building", "build_or_upload"],
+      ["deploying", "finalizing"], ["unknown", "preflight_pending"]]) {
+      app.fc_status = status;
+      assert.equal(await phase(), expected);
+    }
+    app.fc_status = "not_deployed";
+    for (const patch of [{ reserved: false }, { in_flight: true }, { attempt_id: randomUUID() },
+      { lease_until: new Date(now + 1000).toISOString() }, { lease_until: null }]) {
+      const previous = { ...op };
+      Object.assign(op, patch);
+      assert.equal(await phase(), "preflight_pending");
+      Object.assign(op, previous);
+    }
+    const payload = JSON.parse(Buffer.from(lost.token, "base64url").toString("utf8"));
+    for (const invalid of ["invalid", ...[{issuedAt: 1}, {...payload, appId: randomUUID()},
+      {...payload, issuedAt: now + 1}].map(value => Buffer.from(JSON.stringify(value)).toString("base64url"))]) {
+      app.deploy_token = op.token = invalid;
+      assert.equal(await phase(), "preflight_pending");
+    }
+    app.deploy_token = op.token = lost.token;
+    assert.equal(await phase(), "idle");
+    assert.equal(app.deploy_token, lost.token);
+    assert.equal(op.reserved, true);
+    assert.deepEqual(writes, ["reserve"]);
+    writes.length = 0;
     const first = await post("/preflight", draft, 200);
+    assert.notEqual(first.attemptId, lost.attemptId);
+    assert.notEqual(first.token, lost.token);
+    assert.equal(await phase(), "preflight_pending");
     assert.deepEqual(first.sourcePin, sourcePin);
     assert.equal(first.deploymentKind, "pilot");
     const prepare = { ...draft, preflightToken: first.token, attemptId: first.attemptId };
