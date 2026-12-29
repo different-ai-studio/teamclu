@@ -1,5 +1,14 @@
 begin;
 select no_plan();
+-- The normal installation must produce exactly the definition accepted by
+-- the split-owner migration. A changed body or function option needs review.
+select is(encode(sha256(convert_to(pg_get_functiondef('amux.app_environment_audit(uuid)'::regprocedure),
+  'UTF8')),'hex'),'ac9f0a9cd05d846434f73ecfc37068981a1db0993c1408da8b9c75de8a855b07',
+  'B2 audit signature, body, security and settings match the preinstallation contract');
+select ok(has_function_privilege('service_role','amux.app_environment_audit(uuid)','execute')
+  and not has_function_privilege('anon','amux.app_environment_audit(uuid)','execute')
+  and not has_function_privilege('authenticated','amux.app_environment_audit(uuid)','execute'),
+  'audit remains callable by the service but not public clients');
 -- Begin B1 race fixture
 \i ../manual/app-secret-cutover-functions.psql
 \i fixtures/app_api_1b.sql

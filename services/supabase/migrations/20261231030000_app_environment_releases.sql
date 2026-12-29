@@ -22,6 +22,39 @@ create index app_environment_release_references on amux.app_environment_deployme
 
 -- A1 receipts hash all deployment fields. An absent release must contribute
 -- exactly the pre-B2 projection or existing rollback receipts become stale.
+-- The split-owner runner cannot replace the administrator's SECURITY DEFINER
+-- function. Only accept the exact B2 definition preinstalled by its owner.
+-- Keep the normal owner installation below for fresh databases.
+do $install_audit$
+declare
+  audit_oid constant oid := 'amux.app_environment_audit(uuid)'::regprocedure;
+begin
+  if current_user = 'teamclu_migration_owner'
+     and (select proowner from pg_catalog.pg_proc where oid=audit_oid) <> current_user::regrole then
+    if not exists (
+      select from pg_catalog.pg_proc p
+      where p.oid=audit_oid
+        and p.proowner=to_regrole('teamclu_platform_admin')
+        and p.prosecdef
+        and not has_schema_privilege(p.proowner,'amux','CREATE')
+        -- PostgreSQL 17 pg_get_functiondef, including settings and body.
+        and encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex')
+              ='ac9f0a9cd05d846434f73ecfc37068981a1db0993c1408da8b9c75de8a855b07'
+        and cardinality(p.proacl)=2
+        and not exists (
+          select from aclexplode(p.proacl) a
+          where a.grantor<>p.proowner or a.grantee not in (p.proowner,'service_role'::regrole)
+            or a.privilege_type<>'EXECUTE' or a.is_grantable
+        )
+        and has_function_privilege('service_role',p.oid,'EXECUTE')
+        and not has_function_privilege('anon',p.oid,'EXECUTE')
+        and not has_function_privilege('authenticated',p.oid,'EXECUTE')
+    ) then
+      raise exception 'B2 app_environment_audit preinstallation or privileges do not match';
+    end if;
+    return;
+  end if;
+
 create or replace function amux.app_environment_audit(p_app_id uuid) returns jsonb
 language sql stable security definer set search_path=pg_catalog set timezone='UTC' as $$
 with target as (
@@ -68,6 +101,8 @@ select jsonb_build_object(
   'targetRevision',encode(sha256(convert_to(to_jsonb(f)::text,'UTF8')),'hex')
 ) from facts f
 $$;
+end
+$install_audit$;
 
 -- Use the immutable (app_id,id) environment key rather than duplicating app_id
 -- on every legacy deployment. B1 finish writes nullable legacy evidence, so
