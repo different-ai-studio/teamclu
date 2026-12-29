@@ -12,6 +12,7 @@ import type { DeploymentReadback, Scope } from './scoped-observer.js';
 export type ServingBinding = Omit<DeploymentReadback, 'variables' | 'upstreamOrigin'> & {
   state: 'serving';
   initial: boolean;
+  triggerId?: string;
   upstreamOrigin: string;
   region: 'cn-hangzhou';
   profile: InfraProfile;
@@ -99,6 +100,7 @@ export function createScopedFcReadback(
         variables,
         signal,
         'exact-internal-api',
+        live.triggerId,
       );
       signal.throwIfAborted();
       if (!isDeepStrictEqual(live, await lookup())) throw Error();

@@ -1,0 +1,37 @@
+# B1.API Task 5 杭州 dev 发布准备
+
+**暂缓发布。** 本文记录本地候选和复核步骤。没有授权发布、数据库开窗、启用流量、平台 invoke 或部署香蕉。
+
+## 基线与依赖
+
+- 2026-12-29 本地候选以 dev `b53a3386c8cd2d3947aa437148cbe87facc6270e` 为基线，移植 `2da2125a5..c97359fe6` 中的 B1.API 增量。保留 dev 的两份 SSO 迁移及其余变更。合并前重新读取 dev，按路径和文件哈希重新核对。
+- [B2 #2785](https://github.com/different-ai-studio/teamclu/pull/2785) 已合并为 24cdb8af2。[预检 #721](https://github.com/different-ai-studio/teamclu-k8s/pull/721) 基线为 318 条，摘要 e46b7fcdf3524aef0c377f88c791def5。[首次 apply 失败](https://github.com/different-ai-studio/teamclu/actions/runs/52475097259/job/162341368188)。多环境侧报告首份 20261231010000 因 environment_access_revision() 缺少 EXECUTE 回滚，第五份还涉及原 owner 的 app_environment_audit(uuid)。由多环境和 DBA 先完成 B2 修复、迁移与验收。326 只是当时目标数，不能填作下一批实测基线。
+- [GitOps #723](https://github.com/different-ai-studio/teamclu-k8s/commit/39916ea38f6adf8e1a1d4055be555695375e370e) 声明 Cloud API、heartbeat 为 c9928ff27，amuxd 为 9fdc63fa1。writer 摘要为 sha256:7c72e3c315441d528076c53f9ae49b57285bd2fcd3c2bd03ecc4697143b7d133，来源提交待核。未见 B1 或 scoped 开启配置。未回读实际 Pod、Argo 或运行时 invoke。
+- E3 尚缺常驻身份通过实际 Cloud API 在两个前缀封存、固定版本读回、覆盖后恢复、审计和容器镜像验证的证据。阻断联合流量。兼容发布保持 B1 新增关闭，不注入新数据库连接或证据服务凭据，不影响原 direct Kong。
+
+## 候选文件校验
+
+在 services/supabase/migrations 下按顺序核对。以下清单仅用于候选比较，最终以独立复核的发布包为准。
+
+```text
+d4a6ba8dfb0c6c59f2bfdaf21e18f9d8a5af67e40b357838b32cfa0daf766bd8  20261231060000_app_api_b1_scope.sql
+78e7d3ec27338cb371069caed91afe815021ee02dc2a193c73094422b6372bd2  20261231060100_app_api_b1_ack.sql
+9c8405c4885bd1ddef4d0017debf9413ec4735bb343a336f449c7d8d29f1ef5c  20261231060200_app_api_b1_status.sql
+04ddbc578cd5af0ae711cfe43e47b00e4a8d1eb9ef68540626194528e0739ba1  20261231060300_app_api_b1_deployment.sql
+aee32dcedebf5a08ad5a963eba85cf099044d1d8ddaa6cc8429729cd991e8bb0  20261231060400_app_api_b1_serving.sql
+```
+
+## 执行顺序与停止条件
+
+1. 多环境侧提供 B2 最终 SHA、已验收证据和共享函数评审。DBA 独立导出目标 teamclu_platform 全部账本文件名，按 C 排序、换行分隔且无尾换行核对 MD5。逐文件核对候选，旧文件不可变。任何交叉、同名及未批准差集均停止。
+2. DBA 通过获准只读连接用 psql 的 predecessor_count 与 predecessor_md5 参数执行[预检](../../services/supabase/manual/hangzhou-dev/app-api-b1-precheck.sql)，使用独立批准的预期值。DMS 需将两个占位符替换为已核实的 SQL 字面量。只在首次执行前使用。任何报错、缺项或返回行均暂停。另核对实际角色、RLS 可见范围和成员锁，不能用单个管理员的成功代替真实角色调用。
+3. 发布负责人按[杭州 dev 流程](../release/hangzhou-dev.md)在 PR 中逐项列明五份 SQL、B2 依赖、DBA 手工切换与关闭策略。只在另获授权后推送及合并。K8s 负责人跟踪同一 SHA 构建、GitOps 预检、apply 和独立账本核验。新增 helper 归 teamclu_migration_owner。禁止自行授权、改 owner 或申请 app_api_writer CREATE。
+4. 临时权限由 DBA 另行获批后按缺项开启，独立回读再执行。DDL 完成、失败、取消或超时立即关窗回读。中断后仅按已核实的连续前缀重试同批文件，禁止手填账本。入口替换另开窗口，由原 teamclu_platform_admin 执行[原子替换](../../services/supabase/manual/hangzhou-dev/app-api-b1-entrypoints.sql)，关窗后执行[复核](../../services/supabase/manual/hangzhou-dev/app-api-b1-postcheck.sql)。手工操作不增加账本。双入口摘要与 API 准入值必须同步。
+5. 需要回退时停新增，保留撤出与续签，先对账未知操作。原 owner 经单独批准使用[恢复脚本](../../services/supabase/manual/hangzhou-dev/app-api-b1-restore.sql)恢复两个入口，再复核原始摘要和权限。保留加法迁移与已提交账本。
+6. K8s 核对 Argo Synced/Healthy、每个 Ready 副本 imageID、heartbeat 同版、amuxd 和 writer 版本。DBA 复核 owner、双向 EXECUTE、RLS、无转授权、匿名及普通用户拒绝和受限 writer。对照发布前后的存量调用、授权、禁用状态、入口和开关。未取得实际证据不得转 Task 6。
+
+## 本地兼容演练
+
+- 本地 PG17.6 按目录 324→329。与杭州 dev 的历史账本不同。分别在两套一次性库运行 [compat](../../services/supabase/tests/app_api_b1_compat.sh) 和 [split owner](../../services/supabase/tests/app_api_b1_split_owner.sh)。首文件入账，第二文件事务断连回滚，重跑后五份全部跳过，入口安装断连也可重试。分离 owner 专项 9 个文件通过，缺文件、同数异名、旧角色缺权、错摘要、错 owner、RLS 或策略漂移均被拦截。
+- [Cloud API 兼容测试](../../services/fc/test/app-api/b1-compat.test.ts) 在前一套 compat 容器上单独执行通过。实际 B2 操作客户端与 PG RPC 在切换前开始、切换后重放并复核，新操作也成功。新授权默认关闭时无数据库事务，模拟误开且旧定义仍在时返回 503。切换后摘要检查通过，测试在身份查询前主动截停。未运行整版旧镜像、真实 PostgREST 或线上发布任务。
+- services/fc 执行 pnpm typecheck、B1 专项和 pnpm test。专项 104 通过、2 跳过，全量 3964 通过、60 跳过，均无失败。另验签名探测与准入 18 项通过。真实 Kong 历史结果见 [Task 4](b1-api-runtime-local.md)，本轮没有重跑真实 Kong。

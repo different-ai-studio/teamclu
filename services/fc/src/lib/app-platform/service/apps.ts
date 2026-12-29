@@ -1,3 +1,5 @@
+import { b1Enabled } from "../../app-api/b1-gate.js";
+import { prepareB1Deployment } from "../../app-api/b1-deployment.js";
 import { deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
 import { checkBuildProof, type BuildProof } from "../../app-environments/artifact-proof.js";
 import { recycleBatch } from "../../app-environments/recycle.js";
@@ -2229,9 +2231,12 @@ export function makeAppsRepo(host: any) {
         verificationSignal?.throwIfAborted();
         if (ops || pilot) requireSource(input, appId, environment.environmentId!,
           await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
+        const scopedApi = !!ops && b1Enabled();
         const claimRelease = async () => {
           try {
-            const claim = await ops!.transition("claim", scoped.operation, { requestHash, revision, gitCommitSha });
+            const claim = await ops!.transition("claim", scoped.operation, {
+              requestHash, revision, gitCommitSha, ...(scopedApi && { b1Enabled: true }),
+            });
             rejectBuild = undefined;
             return claim;
           } catch (error) {
@@ -2258,6 +2263,9 @@ export function makeAppsRepo(host: any) {
         let providerInvoked = false;
         try {
           verificationSignal?.throwIfAborted();
+          const b1 = scopedApi
+            ? await prepareB1Deployment(lifecycleAdmin, callerUserId, scoped.operation, requestHash, release!, resources!)
+            : undefined;
           const readEnrollment = async () => stageOne && !ops
             ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne, appId,
               forgeHosted ? gitCommitSha : revision.toLowerCase(), revision)
@@ -2361,6 +2369,7 @@ export function makeAppsRepo(host: any) {
             ...(release?.ossBucketName ? { ossBucketName: release.ossBucketName, archiveEvidence: release.archiveEvidence } : {}),
             platformAuthEnv,
             ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
+            ...(b1 && { b1Deployment: b1.source, verificationSignal }),
             // Both are platform-injected env; finalizeDeploy merges this map
             // whole, so the action env rides it whether or not storage is on.
             storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
@@ -2379,6 +2388,7 @@ export function makeAppsRepo(host: any) {
           providerInvoked = true;
           const r = await cloud.finalizeDeploy(providerInput);
           if (fence && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
+          let gateway: ReturnType<NonNullable<typeof b1>["gateway"]> | undefined;
           if (resources && commit) {
             const raw = await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
             const proof = functionBinding(resources, raw);
@@ -2409,6 +2419,7 @@ export function makeAppsRepo(host: any) {
             if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
             if (owner && (typeof r.triggerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(r.triggerId)))
               throw unknownDeploymentOutcome();
+            gateway = b1?.gateway(r.deploymentEvidence, (raw?.body ?? raw).environmentVariables, envFor(existing));
             commit.bindFunction(owner ? { ...proof, triggerId: r.triggerId } : proof);
           }
           const deployment = {
@@ -2484,7 +2495,7 @@ export function makeAppsRepo(host: any) {
               return appError ? null : data;
             });
           } else if (commit) {
-            row = await commit.finish(lifecycleAdmin, deployment);
+            row = await commit.finish(lifecycleAdmin, deployment, gateway);
             if (owner && resources?.restoreOperationId) await activateEnvironmentLogin(lifecycleAdmin, owner);
           } else {
             const { data, error } = await writer.from("apps").update(deployment)

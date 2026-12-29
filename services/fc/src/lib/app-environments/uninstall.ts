@@ -1,3 +1,4 @@
+import { withdrawalReady } from "../app-api/b1-withdrawal.js";
 import { resumeEnvironmentRoles } from "../provisioning/app-database-retirement.js";
 import { openScoped } from "../provisioning/environment-secrets.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
@@ -49,6 +50,8 @@ export function environmentQueue(db: any) {
       }
       const { appId, environmentId, operationId, generation } = fence;
       if (!environmentPilotEnabled(appId) || !uuid.test(operationId) || fence.token !== null || fence.attemptId !== null) environmentUnavailable();
+      if ((process.env.APP_API_B1_ENABLED !== undefined || process.env.APP_API_B1_DATABASE_URL !== undefined) &&
+          !await withdrawalReady(fence, (name, args) => lifecycleRpc(db, name, args))) return "pending";
       const work = await rpc("claim", fence);
       if (!work) return "pending";
       const { lease, resources, steps, endpoint } = work;

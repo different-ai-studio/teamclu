@@ -1,3 +1,4 @@
+import { makeB1GrantRepo } from "./app-api/b1-runtime.js";
 import { makeEnvironmentManagementRepo } from "./app-environments/management.js";
 import { makeEnvironmentAccessRepo } from "./app-environments/access.js";
 import { makeDiagnosticRepo } from "./supabase-repo/app-api-diagnostics.js";
@@ -5153,6 +5154,7 @@ export function createSupabaseBusinessRepository(options) {
     ...makeCatalogAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeEnvironmentAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }),
+    ...makeB1GrantRepo(getCurrentUser),
     ...makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }),
 
     // --- Apps domain: app-platform/service/apps.ts (P2.4a) ---

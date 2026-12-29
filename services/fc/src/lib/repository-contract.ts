@@ -1,7 +1,19 @@
+import type { ApiEdgeInput } from "./app-api/environment-scope.js";
 import type { EnrollmentAction, EnrollmentCommand, EnrollmentView, RegistryScope } from './app-api/enrollment-types.js';
 import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
 
 /** Human management of desired grants; service-only transactional RPCs enforce authority. */
+export type EnvironmentApiGrantKey = Pick<ApiEdgeInput, "targetAppId" | "targetAppEnvironmentId"> & { edgeId: string };
+export type EnvironmentApiGrantReceipt = {
+  edgeId: string;
+  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified";
+};
+export interface EnvironmentApiGrantRepository {
+  prepareEnvironmentApiGrant(input: ApiEdgeInput, requestId: string): Promise<EnvironmentApiGrantReceipt>;
+  getEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
+  revokeEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
+}
+
 export interface StageOneManagementRepository {
   enrollAppRole(command: EnrollmentCommand): Promise<EnrollmentView>;
   getEnrollment(appId: string, environmentId: string, scope: RegistryScope): Promise<EnrollmentView>;

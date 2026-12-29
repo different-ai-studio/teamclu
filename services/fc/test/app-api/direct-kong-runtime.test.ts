@@ -317,6 +317,14 @@ test('server runtime requires authenticated evidence for admission and keeps wit
   assert.throws(() => startDirectKongRuntime(env));
   assert.throws(() => startDirectKongRuntime({...env, APP_API_SCOPED_EVIDENCE_TOKEN:'bad'}));
   assert.deepEqual(calls, []);
+  const draining = startDirectKongRuntime({ ...env, APP_API_B1_ENABLED: 'false',
+    APP_API_SCOPED_EVIDENCE_TOKEN: randomBytes(32).toString('base64url') });
+  assert.ok(draining);
+  await new Promise(resolve => setImmediate(resolve));
+  await draining();
+  const disabled = calls.splice(0);
+  assert.ok(disabled.includes('app_api_pending_withdrawals'));
+  assert.ok(disabled.includes('app_api_scoped_origin_targets'), 'admission pause retains serving origin renewal');
   for (const enabled of ['true','false']) {
     const stop = startDirectKongRuntime({...env, APP_API_SCOPED_KONG_ENABLED: enabled,
       APP_API_SCOPED_EVIDENCE_TOKEN: randomBytes(32).toString('base64url')});
