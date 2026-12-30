@@ -56,6 +56,18 @@ create policy b1_member on amux.members for select to teamclu_migration_owner
   using (id in (select id from amux.actors where team_id='00000000-0000-0010-0000-000000000001'));
 create policy b1_lock_member on amux.members for update to teamclu_migration_owner
   using (id in (select id from amux.actors where team_id='00000000-0000-0010-0000-000000000001')) with check (false);
+-- Discovery reads the current team link and locks the active Agent witness.
+grant select(id,oid) on amux.teams to teamclu_migration_owner;
+grant select(team_id,app_id) on amux.app_links to teamclu_migration_owner;
+grant select,update(status) on amux.agents to teamclu_migration_owner;
+create policy origin_team on amux.teams for select to teamclu_migration_owner
+  using (id='00000000-0000-0010-0000-000000000001');
+create policy origin_link on amux.app_links for select to teamclu_migration_owner
+  using (team_id='00000000-0000-0010-0000-000000000001');
+create policy origin_agent on amux.agents for select to teamclu_migration_owner
+  using (id in (select id from amux.actors where team_id='00000000-0000-0010-0000-000000000001'));
+create policy origin_lock_agent on amux.agents for update to teamclu_migration_owner
+  using (id in (select id from amux.actors where team_id='00000000-0000-0010-0000-000000000001')) with check (false);
 grant select on amux.environment_gateway_dependencies to teamclu_migration_owner;
 grant references(app_id,id) on amux.app_api_documents to teamclu_migration_owner;
 grant trigger on amux.app_api_document_publications to teamclu_migration_owner;

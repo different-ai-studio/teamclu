@@ -17,6 +17,10 @@ create function pg_temp.scoped(action text,env uuid,input jsonb) returns jsonb l
   input||'{"gatewayEnvironmentId":"00000000-0000-0010-0000-000000000101"}',env,
   case when action='draft' then jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('A',95)||'=') end)
 $$;
+create function pg_temp.directory(action text,input jsonb) returns jsonb language sql as $$
+ select amux.app_api_origin_catalog('00000000-0000-0010-0000-000000000202',action,
+  '00000000-0000-0010-0000-000000000001',null,input,null,null)
+$$;
 create function pg_temp.single(v integer,k text) returns jsonb language sql as $$
  select jsonb_set(d,'{operations}',jsonb_build_array(jsonb_set(d#>'{operations,0}','{path}',to_jsonb('/internal/api/v1/'||k))))
  from pg_temp.draft(v,k) d
@@ -74,6 +78,36 @@ select throws_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'bt',
 select throws_ok(format('select amux.app_api_origin_catalog(%L,''publish'',%L,%L,%L,%L,null)',
  :'writer',:'team',:'b',pg_temp.publish(:'a_doc')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'bt'),
  'PT403',null,'writer cannot replay an administrator receipt');
+select is(jsonb_array_length(pg_temp.directory('list','{}')->'items'),2,
+ 'both environments stay discoverable after publishing Prod');
+select pg_temp.directory('list',jsonb_build_object('appEnvironmentId',:'bt')) test_page \gset
+select is(:'test_page'::jsonb#>>'{items,0,path}','/internal/api/v1/a','filter by environment');
+select jsonb_build_object('operationId',:'test_page'::jsonb#>>'{items,0,id}') lookup \gset
+select is(pg_temp.directory('detail',:'lookup')->>'appEnvironmentId',:'bt','unambiguous detail');
+savepoint shared;
+select pg_temp.scoped('draft',:'eb',jsonb_set(pg_temp.single(2,'shared'),'{operations}',
+ (pg_temp.single(2,'a')->'operations')||(pg_temp.single(2,'b')->'operations'))) shared \gset
+select pg_temp.scoped('publish',:'eb',pg_temp.publish(:'shared'));
+select throws_ok(format('select pg_temp.directory(''detail'',%L)',:'lookup'),
+ 'PT409','app_api_ambiguous_environment','shared operation needs explicit environment');
+select is(pg_temp.directory('detail',:'lookup'::jsonb||jsonb_build_object('appEnvironmentId',:'bt'))->>'version',
+ '1','Test detail retains Test version');
+select is(pg_temp.directory('detail',:'lookup'::jsonb||jsonb_build_object('appEnvironmentId',:'eb'))->>'version',
+ '3','Prod detail uses newest Prod version');
+select pg_temp.directory('list','{"path":"/api/v1/a","limit":1}') first_page \gset
+select pg_temp.directory('list',jsonb_build_object('path','/api/v1/a','limit',1,
+ 'cursor',:'first_page'::jsonb->>'nextCursor')) next_page \gset
+select isnt(:'first_page'::jsonb#>>'{items,0,appEnvironmentId}',:'next_page'::jsonb#>>'{items,0,appEnvironmentId}',
+ 'composite cursor preserves both occurrences of a shared operation');
+select is(:'next_page'::jsonb#>>'{items,0,id}',:'lookup'::jsonb->>'operationId','second occurrence has same ID');
+select throws_ok(format('select pg_temp.directory(''list'',%L)',jsonb_build_object('path','/api/v1/a',
+ 'cursor',:'first_page'::jsonb->>'nextCursor','appEnvironmentId',:'bt')),
+ 'PT422','app_api_invalid_cursor','cursor bound to environment filter');
+reset role;
+delete from amux.app_links where app_id=:'b';
+set local role service_role;
+select is(pg_temp.directory('list','{}')->'items','[]'::jsonb,'lost link hides all publications');
+rollback to shared;
 select pg_temp.scoped('draft',:'bt',pg_temp.single(2,'c')) removal \gset
 select is(pg_temp.scoped('diff',:'bt',:'removal')#>>'{changes,0,path}','/internal/api/v1/a',
  'Test compares against its own last published version');

@@ -1,6 +1,26 @@
 begin;
 select no_plan();
 \i fixtures/app_api_origin_inventory.psql
+\set agent '00000000-0000-0010-0000-000000000203'
+\set actor '00000000-0000-0010-0000-000000000403'
+insert into auth.users(id,email,aud,role,instance_id) values
+ (:'agent','api-agent@teamclu.test','authenticated','authenticated','00000000-0000-0000-0000-000000000000');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name) values(:'actor',:'team','agent',:'agent','API Agent');
+insert into amux.agents(id,owner_member_id,status) values(:'actor','00000000-0000-0010-0000-000000000401','active');
+set local role service_role;
+select amux.app_api_origin_catalog(:'agent','list',:'team',null,'{"limit":1}',null,null) legacy \gset
+select is(:'legacy'::jsonb#>'{items,0,appEnvironmentId}','null'::jsonb,'legacy item has no environment');
+select is(length(:'legacy'::jsonb->>'nextCursor'),96,'legacy cursor length retained');
+select is(jsonb_array_length(amux.app_api_origin_catalog(:'agent','list',:'team',null,
+ jsonb_build_object('cursor',:'legacy'::jsonb->>'nextCursor'),null,null)->'items'),1,'active agent can resume');
+reset role;
+savepoint disabled_owner;
+update amux.members set status='disabled' where id='00000000-0000-0010-0000-000000000401';
+set local role service_role;
+select throws_ok(format('select amux.app_api_origin_catalog(%L,''list'',%L,null,%L,null,null)',
+ :'agent',:'team',jsonb_build_object('cursor',:'legacy'::jsonb->>'nextCursor')),
+ 'PT403','app_api_forbidden','cursor cannot outlive owner membership');
+rollback to disabled_owner;
 set local role service_role;
 select is(amux.app_api_origin_catalog(:'admin','diff',:'team',:'b',
  :'draft'::jsonb||jsonb_build_object('gatewayEnvironmentId',:'env'::text),null,null)->>'documentId',
