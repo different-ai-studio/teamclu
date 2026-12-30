@@ -1,0 +1,232 @@
+import { useEffect, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { getBackend } from '@/lib/backend'
+import type { AppTarget, EnvironmentChoice } from '@/lib/apps/environment-target'
+import type {
+  EnvironmentDecision, EnvironmentDeploymentAttempt, EnvironmentRequest, EnvironmentRequestPage,
+} from '@/lib/backend/types'
+import { useActorDirectory } from '@/stores/actor-directory-store'
+import { EnvironmentPolicyEditor, policyModeLabel } from './EnvironmentPermissions'
+import { RequestDiff } from './RequestDiff'
+import { usePanelActive } from './use-panel-target'
+
+const kindLabel = {
+  promotion: 'apps.requests.promotion',
+  configuration: 'apps.requests.configuration',
+  uninstall: 'apps.requests.uninstall',
+}
+
+const stateLabel = {
+  pending: 'apps.requests.pending',
+  ready: 'apps.requests.ready',
+  released: 'apps.requests.released',
+  cancelled: 'apps.requests.cancelled',
+  rejected: 'apps.requests.rejected',
+  incomplete: 'apps.requests.incomplete',
+  running: 'apps.requests.running',
+}
+
+type Props = {
+  target: AppTarget
+  environments: EnvironmentChoice[]
+  targetAdmin?: boolean
+  creatorId?: string | null
+  onPolicyChange?: () => void
+  isCurrent?: () => boolean
+}
+type Write = (action: () => Promise<void>) => void
+const row = 'flex flex-wrap items-center gap-2'
+const field = 'rounded-[7px] border border-border bg-paper px-2 py-1.5 text-[13px] text-foreground'
+
+export function PromotionRequests(props: Props) {
+  return <TargetRequests key={props.target.appId + '/' + props.target.appEnvironmentId} {...props} />
+}
+
+function TargetRequests({ target, environments, isCurrent, creatorId, targetAdmin, onPolicyChange }: Props) {
+  const { t } = useTranslation()
+  const active = usePanelActive()
+  const { actors } = useActorDirectory()
+  const actor = (id: string) => actors.find(a => a.id === id)?.display_name || id
+  const { appId, appEnvironmentId } = target
+  const [page, setPage] = useState<EnvironmentRequestPage>()
+  const [revision, setRevision] = useState(0)
+  const [panel, setPanel] = useState<'new' | 'policy' | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const writing = useRef(false)
+  const current = environments.find(e => e.appEnvironmentId === appEnvironmentId)
+  const sources = environments.filter(e => e.appEnvironmentId !== appEnvironmentId && e.lifecycle === 'active' && !e.frozen)
+  const defaultPath = targetAdmin && page?.policy.mode === 'direct' && !page.policy.sourceEnvironmentIds.length
+  const allowed = defaultPath ? sources : sources.filter(e => page?.policy.sourceEnvironmentIds.includes(e.appEnvironmentId))
+  const writable = current?.lifecycle === 'active' && !current.frozen
+  const legacy = page?.policy.protected && page.policy.revision === 0
+
+  useEffect(() => {
+    let stale = false
+    void getBackend().apps.listEnvironmentRequests({ appId, appEnvironmentId }).then(result => {
+      if (!stale) setPage(result)
+    }).catch(() => { if (!stale) setError('apps.requests.failed') })
+    return () => { stale = true }
+  }, [appId, appEnvironmentId, revision])
+
+  function refresh() {
+    setPanel(null)
+    setPage(undefined)
+    setError('')
+    setRevision(value => value + 1)
+  }
+
+  async function write(action: () => Promise<void>) {
+    if (writing.current || !active.current || isCurrent?.() === false) return
+    writing.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await action()
+      if (active.current) refresh()
+    } catch (reason) {
+      setError((reason as { status?: number })?.status === 409 ? 'apps.requests.changed' : 'apps.requests.failed')
+    } finally {
+      writing.current = false
+      setBusy(false)
+    }
+  }
+
+  return <fieldset disabled={busy} className="min-w-0 space-y-3">
+    <div className={row}>
+      {page && <span className="mr-auto text-muted-foreground">{t(legacy ? 'apps.requests.protected' : policyModeLabel[page.policy.mode])}</span>}
+      {page && writable && !legacy && allowed.length > 0 &&
+        <Button size="sm" onClick={() => setPanel('new')}>{t('apps.requests.new')}</Button>}
+      {writable && !legacy && page?.canEditPolicy === true &&
+        <Button size="sm" variant="outline" onClick={() => setPanel('policy')}>{t('apps.requests.policy')}</Button>}
+      <Button size="sm" variant="ghost" onClick={refresh}>{t('apps.environments.refresh')}</Button>
+    </div>
+    {!page && !error && <p role="status">{t('common.loading')}</p>}
+    {error && <p role="alert" className="text-destructive">{t(error)}</p>}
+    {panel && page && writable && !legacy && <div className="space-y-2 border-t border-border-soft pt-3">
+      {panel === 'new' && <SubmitPromotion target={target} sources={allowed} write={write} />}
+      {panel === 'policy' && page.canEditPolicy === true &&
+        <EnvironmentPolicyEditor appId={appId} creatorId={creatorId} policy={page.policy} sources={sources}
+          onSave={input => write(async () => {
+            await getBackend().apps.setEnvironmentPolicy(target, input)
+            if (active.current && isCurrent?.() !== false) onPolicyChange?.()
+          })} />}
+      <Button size="sm" variant="ghost" onClick={() => setPanel(null)}>{t('common.cancel')}</Button>
+    </div>}
+    {page?.items.length === 0 && !panel && <p className="text-muted-foreground">{t('apps.requests.empty')}</p>}
+    {page && page.items.map(item => <Review key={item.id} item={item} page={page} actor={actor} binding={current?.bindingRevision}
+      source={environments.find(e => e.appEnvironmentId === item.sourceEnvironmentId)?.name}
+      writable={writable && !legacy}
+      decide={input => write(() => getBackend().apps.decideEnvironmentRequest(target, item.id, input))} />)}
+  </fieldset>
+}
+
+function SubmitPromotion({ target, sources, write }: { target: AppTarget; sources: EnvironmentChoice[]; write: Write }) {
+  const { t } = useTranslation()
+  const [source, setSource] = useState('')
+  const [attempt, setAttempt] = useState<EnvironmentDeploymentAttempt | null>()
+  const [markdown, setMarkdown] = useState('')
+  const [failed, setFailed] = useState(false)
+  const submitted = useRef(new Map<string, string>())
+  const { appId } = target
+  useEffect(() => {
+    if (!source) return
+    let stale = false
+    void getBackend().apps.listEnvironmentDeployments({ appId, appEnvironmentId: source }).then(result => {
+      if (!stale) setAttempt(result.servingAttempt)
+    }).catch(() => { if (!stale) setFailed(true) })
+    return () => { stale = true }
+  }, [appId, source])
+  const releaseId = attempt?.serving && attempt.status === 'succeeded' && attempt.appEnvironmentId === source &&
+    sources.some(e => e.appEnvironmentId === source) && attempt.releaseId
+
+  function submit() {
+    if (!releaseId || !markdown.trim()) return
+    const input = { kind: 'promotion' as const, sourceEnvironmentId: source, releaseId, markdown }
+    const key = JSON.stringify(input)
+    const idempotencyKey = submitted.current.get(key) ?? crypto.randomUUID()
+    submitted.current.set(key, idempotencyKey)
+    write(() => getBackend().apps.submitEnvironmentRequest(target, { ...input, idempotencyKey }))
+  }
+
+  return <>
+    <label className="grid gap-1">{t('apps.requests.source')}
+      <select className={field} aria-label={t('apps.requests.source')} value={source} onChange={event => {
+        setSource(event.target.value)
+        setAttempt(undefined)
+        setFailed(false)
+      }}>
+        <option value="" disabled>{t('apps.requests.select')}</option>
+        {sources.map(e => <option key={e.appEnvironmentId} value={e.appEnvironmentId}>{e.name}</option>)}
+      </select>
+    </label>
+    {source && <p className="break-all font-mono text-[11px] text-muted-foreground">
+      {failed ? t('apps.requests.failed') : attempt === undefined ? t('common.loading') : releaseId
+        ? [attempt?.branch, attempt?.gitCommitSha, attempt?.artifactDigest, releaseId].filter(Boolean).join(' · ')
+        : t('apps.requests.noRelease')}
+    </p>}
+    <label className="grid gap-1">{t('apps.requests.markdown')}
+      <textarea className={field} placeholder={t('apps.requests.hint')} rows={4} maxLength={16000} value={markdown}
+        onChange={event => setMarkdown(event.target.value)} />
+    </label>
+    <Button size="sm" disabled={!releaseId || !markdown.trim()} onClick={submit}>{t('apps.requests.submit')}</Button>
+  </>
+}
+
+function Review({ item, page, actor, binding, source, writable, decide }: {
+  actor: (id: string) => string
+  binding?: string
+  item: EnvironmentRequest
+  page: EnvironmentRequestPage
+  source?: string
+  writable: boolean
+  decide: (input: EnvironmentDecision) => void
+}) {
+  const { t } = useTranslation()
+  const [reason, setReason] = useState('')
+  const own = page.viewerActorId === item.actorId
+  const withdraw = writable && own && item.state === 'ready' && item.decision === null && item.kind === 'promotion'
+  const pending = writable && item.state === 'pending' && item.kind === 'promotion'
+  const { snapshot, forgeProof } = item
+  const stale = snapshot.policyRevision !== page.policy.revision || snapshot.bindingRevision !== binding
+  const proof = forgeProof?.requestId === item.id && forgeProof.sourceSha === snapshot.commitSha ? forgeProof : null
+  const evidence = {
+    'apps.requests.release': item.releaseId, 'apps.requests.commit': snapshot.commitSha,
+    'apps.requests.tree': snapshot.treeSha, 'apps.requests.artifact': snapshot.artifactDigest,
+    'apps.requests.baseline': snapshot.targetDeploymentId, 'apps.requests.binding': snapshot.bindingRevision, 'apps.requests.migration': snapshot.migrationDigest,
+    'apps.requests.pr': proof && (proof.state === 'contained' ? t('apps.requests.contained') : '#' + proof.prNumber),
+    'apps.requests.targetSha': proof?.targetSha, 'apps.requests.merge': proof?.mergeSha,
+  }
+  return <article className="space-y-2 break-all border-t border-border-soft pt-3">
+    <header className={row}>
+      <strong className="mr-auto text-[13px]">{[t(kindLabel[item.kind]), source, actor(item.actorId)].filter(Boolean).join(' · ')}</strong>
+      <time className="font-mono text-[11px] text-muted-foreground">{new Date(item.createdAt).toLocaleString()}</time>
+      <span className="rounded-[4px] bg-panel px-2 py-1 font-semibold">{t(stateLabel[item.state])}</span>
+    </header>
+    <p className="whitespace-pre-wrap leading-relaxed">{item.markdown}</p>
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[11.5px]">
+      {Object.entries(evidence).map(([name, value]) => value != null && <div key={name} className="contents">
+        <dt className="text-muted-foreground">{t(name)}</dt>
+        <dd className="font-mono">{value}</dd>
+      </div>)}
+    </dl>
+    {item.kind === 'promotion' && <RequestDiff links={item.reviewLinks} first={snapshot.targetDeploymentId === null} />}
+    {item.decidedBy && <p>{[actor(item.decidedBy), item.decidedAt && new Date(item.decidedAt).toLocaleString(), item.reason].filter(Boolean).join(' · ')}</p>}
+    {item.expiresAt && <p>{t('apps.requests.expires')} · {new Date(item.expiresAt).toLocaleString()}</p>}
+    {pending && stale && <p>{t('apps.requests.changed')}</p>}
+    {pending && !proof && <p>{t('apps.requests.noProof')}</p>}
+    {(withdraw || (pending && (own || page.policy.approverIds.includes(page.viewerActorId)))) && <>
+      {!own && <p className="text-muted-foreground">{t('apps.requests.manual')}</p>}
+      <div className={row}>
+        <Input maxLength={2000} className="min-w-32 flex-1" aria-label={t('apps.requests.reason')} placeholder={t('apps.requests.reason')}
+          value={reason} onChange={event => setReason(event.target.value)} />
+        {own ? <Button size="sm" variant="outline" onClick={() => decide({ decision: 'cancel', reason })}>{t('apps.requests.cancel')}</Button> : <>
+          <Button size="sm" variant="outline" onClick={() => decide({ decision: 'reject', reason })}>{t('apps.requests.reject')}</Button>
+          <Button size="sm" disabled={!proof || stale} onClick={() => decide({ decision: 'approve', reason })}>{t('apps.requests.approve')}</Button>
+        </>}
+      </div>
+    </>}
+  </article>
+}

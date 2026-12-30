@@ -1,4 +1,5 @@
 import { Bot, Globe, Plus } from 'lucide-react'
+import { PromotionRequests } from './PromotionRequests'
 import { EnvironmentPreview } from './EnvironmentPreview'
 import { copyVariables, type VariableCopy } from '@/lib/apps/copy-environment-variables'
 import { usePanelActive } from './use-panel-target'
@@ -95,6 +96,7 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
   const { t } = useTranslation()
   const { appId } = scope
   const admin = app.environmentCapabilities?.canManageEnvironments === true
+  const [requestsOpen, setRequestsOpen] = React.useState(false)
   const [bin, setBin] = React.useState<EnvironmentRecycleBin | null>(null)
   const [binError, setBinError] = React.useState(false)
   const [branches, setBranches] = React.useState<EnvironmentBranchPage | null>(null)
@@ -233,6 +235,18 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
           </Dialog>}
         {!draft && error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
+      {page && target && current && app.environmentMode === 'multi' &&
+        <section className={group}>
+          <Button size="sm" variant="ghost" aria-expanded={requestsOpen} className="max-w-full"
+            onClick={() => setRequestsOpen(!requestsOpen)}>
+            <span className="truncate">{t('apps.requests.title')} · {current.name}</span>
+            <span aria-hidden="true">{requestsOpen ? '▾' : '▸'}</span>
+          </Button>
+          {requestsOpen && <PromotionRequests target={target} environments={page.items}
+            creatorId={app.createdByActorId} targetAdmin={detail?.canManageDeployment === true}
+            isCurrent={() => scope.accountKey === appsCacheKey(scope.teamId)}
+            onPolicyChange={reload} />}
+        </section>}
       {managed && page && page.items.length > 0 && <section className={group}>
         <h2 className="text-[15px] font-bold text-foreground">{t('apps.environments.defaults')}</h2>
         {(['open', 'work'] as const).map(kind => {

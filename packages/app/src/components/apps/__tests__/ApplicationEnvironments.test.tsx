@@ -10,7 +10,7 @@ import { SessionDrawer } from '@/components/session-drawer/SessionDrawer'
 import { AppControlPanel, AppEnvironmentAction } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
-  listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
+  listEnvironmentRequests: vi.fn(), listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
   listAppEnvironments: vi.fn(), getApp: vi.fn(), listEnvironmentRecycleBin: vi.fn(),
   listEnvironmentBranches: vi.fn(), createEnvironment: vi.fn(), patchEnvironment: vi.fn(),
   setEnvironmentDefaults: vi.fn(), recycleEnvironment: vi.fn(), restoreEnvironment: vi.fn(),
@@ -389,4 +389,17 @@ it('keeps the editor closed when a different row is read-only', async () => {
   expect(await screen.findByText(label('cannotEdit'))).toBeVisible()
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(apps.patchEnvironment).not.toHaveBeenCalled()
+})
+
+it('opens scoped requests on demand in multi-environment settings', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({
+    viewerActorId: 'owner', canEditPolicy: false, items: [],
+    policy: { mode: 'direct', revision: 0, protected: false, approverIds: [], sourceEnvironmentIds: [] },
+  })
+  show()
+  const toggle = await screen.findByRole('button', { name: 'apps.requests.title · Prod' })
+  expect(apps.listEnvironmentRequests).not.toHaveBeenCalled()
+  fireEvent.click(toggle)
+  expect(await screen.findByText('apps.requests.new')).toBeVisible()
+  expect(apps.listEnvironmentRequests).toHaveBeenCalledWith({ appId: 'a', appEnvironmentId: 'prod' })
 })

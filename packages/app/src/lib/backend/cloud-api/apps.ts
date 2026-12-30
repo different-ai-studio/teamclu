@@ -5,6 +5,7 @@ import type {
   AppsBackend,
   WorkBinding,
   EnvironmentBranchPage,
+  EnvironmentRequestPage,
   EnvironmentDeploymentPage,
   EnvironmentRollbackPreview,
   EnvironmentRollbackReceipt,
@@ -157,6 +158,35 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
       console.warn(`[cloud-api] apps: stopped after ${MAX_APP_PAGES} pages`);
       return out;
+    },
+    async listEnvironmentRequests(target) {
+      const page = await client.get<EnvironmentRequestPage>(environmentPath(target) + "/requests");
+      const policy = page?.policy;
+      if (!isUuid(page?.viewerActorId) || !Array.isArray(page.items) ||
+          !["direct", "promotion_only", "approval_required"].includes(policy?.mode) ||
+          typeof policy.protected !== "boolean" || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
+          !Array.isArray(policy.approverIds) || !policy.approverIds.every(isUuid) ||
+          !Array.isArray(policy.sourceEnvironmentIds) || !policy.sourceEnvironmentIds.every(isUuid) ||
+          page.items.some(row => row?.appId !== target.appId || row.appEnvironmentId !== target.appEnvironmentId ||
+            !isUuid(row.id) || !isUuid(row.actorId) || !row.snapshot || typeof row.markdown !== "string" ||
+            !["promotion", "configuration", "uninstall"].includes(row.kind) ||
+            !["pending", "rejected", "cancelled", "ready", "running", "released", "incomplete"].includes(row.state))) {
+        throw new Error("Unverified environment requests");
+      }
+      return page;
+    },
+    async submitEnvironmentRequest(target, { kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey }) {
+      if (!isUuid(sourceEnvironmentId) || !isUuid(releaseId) || sourceEnvironmentId === target.appEnvironmentId) {
+        throw new Error("Invalid promotion source");
+      }
+      await client.post(environmentPath(target) + "/requests", { kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey });
+    },
+    async decideEnvironmentRequest(target, requestId, { decision, reason }) {
+      if (!isUuid(requestId)) throw new Error("Invalid environment request");
+      await client.post(environmentPath(target) + "/requests/" + requestId + "/decision", { decision, reason });
+    },
+    async setEnvironmentPolicy(target, { mode, approverIds, sourceEnvironmentIds, expectedRevision }) {
+      await client.put(environmentPath(target) + "/requests/policy", { mode, approverIds, sourceEnvironmentIds, expectedRevision });
     },
     async listAppEnvironments(appId) {
       const page = await client.get<EnvironmentPage & { appId: string }>(

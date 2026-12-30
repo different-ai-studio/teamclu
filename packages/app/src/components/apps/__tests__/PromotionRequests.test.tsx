@@ -1,0 +1,142 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { PromotionRequests } from '../PromotionRequests'
+
+const apps = vi.hoisted(() => ({
+  listEnvironmentRequests: vi.fn(), submitEnvironmentRequest: vi.fn(), decideEnvironmentRequest: vi.fn(),
+  setEnvironmentPolicy: vi.fn(), listAppAccess: vi.fn(), listEnvironmentDeployments: vi.fn(),
+}))
+vi.mock('@/lib/backend', () => ({ getBackend: () => ({ apps }) }))
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
+
+const target = { appId: 'app', appEnvironmentId: 'prod' }
+const environments = ['Prod', 'Test', 'Dev'].map(name => ({
+  appEnvironmentId: name.toLowerCase(), name, code: name, lifecycle: 'active', branch: 'main', bindingRevision: '1',
+}))
+const policy = { mode: 'approval_required', revision: 3, sourceEnvironmentIds: ['test'], approverIds: ['bob'], protected: true }
+const item = {
+  ...target, id: 'one', actorId: 'alice', kind: 'promotion', state: 'pending', markdown: 'Verified build',
+  createdAt: '2026-10-10T09:00:00Z', sourceEnvironmentId: 'test', releaseId: 'pinned',
+  forgeProof: { requestId: 'one', state: 'open', prNumber: 14, sourceSha: 'deadbeef', targetSha: 'mainbase' },
+  snapshot: { policyRevision: 3, commitSha: 'deadbeef', artifactDigest: 'digest', targetDeploymentId: 'baseline', bindingRevision: '1' },
+}
+const page = { viewerActorId: 'bob', policy, items: [item], canEditPolicy: false }
+const key = (name: string) => 'apps.requests.' + name
+const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name: key(name) }))
+const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(key(name)), { target: { value } })
+const show = () => render(<PromotionRequests target={target} environments={environments} />)
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  apps.listEnvironmentRequests.mockResolvedValue(page)
+})
+afterEach(cleanup)
+
+it('reviews only pinned evidence and refreshes approval as ready, without execution', async () => {
+  apps.listEnvironmentRequests.mockResolvedValueOnce(page).mockResolvedValue({ ...page, items: [{ ...item, state: 'ready' }] })
+  show()
+  expect(await screen.findByText('Verified build')).toBeVisible()
+  expect(screen.getByText('deadbeef')).toBeVisible()
+  expect(screen.queryByText(key('policy'))).toBeNull()
+  change('reason', 'OK')
+  await click('approve')
+  expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'approve', reason: 'OK' })
+  expect(await screen.findByText(key('ready'))).toBeVisible()
+  expect(screen.queryByText(key('released'))).toBeNull()
+  expect(apps.listEnvironmentDeployments).not.toHaveBeenCalled()
+})
+
+it('only permits withdrawal of own pending request, even for an approver', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [{ ...item, actorId: 'bob' }] })
+  show()
+  await click('cancel')
+  expect(screen.queryByText(key('approve'))).toBeNull()
+  expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'cancel', reason: '' })
+})
+
+it('pins the serving release on an allowed source and retries an uncertain response with the same key', async () => {
+  apps.listEnvironmentDeployments.mockResolvedValue({ servingAttempt: {
+    appEnvironmentId: 'test', serving: true, status: 'succeeded', releaseId: 'live', gitCommitSha: 'abc123',
+  }, items: [{ releaseId: 'latest' }] })
+  apps.submitEnvironmentRequest.mockRejectedValueOnce(new Error('private'))
+  show()
+  await click('new')
+  expect(screen.queryByRole('option', { name: 'Dev' })).toBeNull()
+  change('source', 'test')
+  expect(await screen.findByText(/abc123/)).toBeVisible()
+  change('markdown', 'verified')
+  await click('submit')
+  expect(await screen.findByRole('alert')).not.toHaveTextContent('private')
+  await click('submit')
+  expect(apps.submitEnvironmentRequest).toHaveBeenCalledWith(target, {
+    kind: 'promotion', sourceEnvironmentId: 'test', releaseId: 'live', markdown: 'verified', idempotencyKey: expect.any(String),
+  })
+  expect(apps.submitEnvironmentRequest.mock.calls[0]).toEqual(apps.submitEnvironmentRequest.mock.calls[1])
+  await waitFor(() => expect(apps.listEnvironmentRequests).toHaveBeenCalledTimes(2))
+})
+
+it('does not fall back to history when no version is serving', async () => {
+  apps.listEnvironmentDeployments.mockResolvedValue({ servingAttempt: null, items: [{ releaseId: 'old' }] })
+  show()
+  await click('new')
+  change('source', 'test')
+  expect(await screen.findByText(key('noRelease'))).toBeVisible()
+  change('markdown', 'verified')
+  expect(screen.getByText(key('submit'))).toBeDisabled()
+})
+
+it('edits an authorized policy using human members and a revision guard', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, canEditPolicy: true })
+  apps.listAppAccess.mockResolvedValue([
+    { memberId: 'bot', displayName: 'Bot', actorType: 'agent' },
+    { memberId: 'bob', displayName: 'Bob', actorType: 'member' },
+    { memberId: 'john', displayName: 'John', actorType: 'member' },
+  ])
+  show()
+  await click('policy')
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'John' }))
+  expect(screen.queryByRole('checkbox', { name: 'Bot' })).toBeNull()
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Dev' }))
+  await click('save')
+  expect(apps.setEnvironmentPolicy).toHaveBeenCalledWith(target, {
+    expectedRevision: 3, mode: 'approval_required', approverIds: ['bob', 'john'], sourceEnvironmentIds: ['test', 'dev'],
+  })
+})
+
+it('blocks approval while forge evidence is absent but still permits rejection', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [{ ...item, forgeProof: null }] })
+  show()
+  expect(await screen.findByText(key('approve'))).toBeDisabled()
+  change('reason', 'missing evidence')
+  await click('reject')
+  expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'reject', reason: 'missing evidence' })
+})
+
+it('allows a target admin to promote from another environment on default direct policy', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, policy: {
+    mode: 'direct', revision: 0, protected: false, approverIds: [], sourceEnvironmentIds: [],
+  } })
+  render(<PromotionRequests target={target} environments={environments} targetAdmin />)
+  await click('new')
+  expect(screen.getByRole('option', { name: 'Test' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'Prod' })).toBeNull()
+})
+
+it('allows a submitter to cancel an unapproved ready request, not an approved one', async () => {
+  const ready = { ...item, actorId: 'bob', state: 'ready' }
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [
+    { ...ready, decision: null }, { ...ready, id: 'two', decision: 'approve' },
+  ] })
+  show()
+  await click('cancel')
+  expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'cancel', reason: '' })
+})
+
+it('blocks approval when the target policy changed after submission', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [
+    { ...item, snapshot: { ...item.snapshot, policyRevision: 2 } },
+  ] })
+  show()
+  expect(await screen.findByText(key('approve'))).toBeDisabled()
+  expect(screen.getByText(key('changed'))).toBeVisible()
+})

@@ -1934,6 +1934,74 @@ export interface AppCopyJob {
   errorCode?: string;
 }
 
+export type EnvironmentPolicy = {
+  mode: "direct" | "promotion_only" | "approval_required";
+  approverIds: string[];
+  sourceEnvironmentIds: string[];
+  revision: number;
+  protected: boolean;
+};
+
+export type EnvironmentPolicyEdit = Omit<EnvironmentPolicy, "revision" | "protected"> & {
+  expectedRevision: number;
+};
+
+export type EnvironmentRequestInput = {
+  kind: "promotion";
+  sourceEnvironmentId: string;
+  releaseId: string;
+  markdown: string;
+  idempotencyKey: string;
+};
+
+export type EnvironmentDecision = { decision: "approve" | "reject" | "cancel"; reason: string };
+
+export type EnvironmentRequest = AppTarget & {
+  id: string;
+  actorId: string;
+  kind: "promotion" | "configuration" | "uninstall";
+  state: "pending" | "rejected" | "cancelled" | "ready" | "running" | "released" | "incomplete";
+  markdown: string;
+  createdAt: string;
+  sourceEnvironmentId: string | null;
+  releaseId: string | null;
+  decision: EnvironmentDecision["decision"] | null;
+  reason: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  expiresAt: string | null;
+  reviewLinks?: { live?: string; pull?: string };
+  forgeProof: {
+    requestId: string;
+    sourceSha: string;
+    targetSha: string;
+    expectedTreeSha: string;
+    prNumber: number | null;
+    state: "open" | "contained";
+    mergeSha: string | null;
+  } | null;
+  snapshot: {
+    commitSha: string | null;
+    treeSha: string | null;
+    artifactDigest: string | null;
+    migrationDigest: string | null;
+    sourceDeploymentId: string | null;
+    targetDeploymentId: string | null;
+    sourceBranch: string | null;
+    targetBranch: string | null;
+    bindingRevision: string;
+    policyRevision: number;
+    generation: string;
+  };
+};
+
+export type EnvironmentRequestPage = {
+  viewerActorId: string;
+  policy: EnvironmentPolicy;
+  items: EnvironmentRequest[];
+  canEditPolicy: boolean;
+};
+
 export type EnvironmentBranchPage = {
   items: {name: string; sha: string}[];
   nextCursor: string | null;
@@ -2012,6 +2080,10 @@ export interface AppViewRecord {
 }
 
 export interface AppsBackend {
+  listEnvironmentRequests(target: AppTarget): Promise<EnvironmentRequestPage>;
+  submitEnvironmentRequest(target: AppTarget, input: EnvironmentRequestInput): Promise<void>;
+  decideEnvironmentRequest(target: AppTarget, requestId: string, input: EnvironmentDecision): Promise<void>;
+  setEnvironmentPolicy(target: AppTarget, input: EnvironmentPolicyEdit): Promise<void>;
   listAppViews?(appId: string): Promise<AppViewRecord[]>;
   setAppViewEnabled?(appId: string, viewId: string, enabled: boolean): Promise<AppViewRecord>;
   createViewEmbedToken?(appId: string, viewId: string): Promise<{
