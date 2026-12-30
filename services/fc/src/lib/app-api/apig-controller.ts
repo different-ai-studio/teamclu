@@ -61,6 +61,13 @@ export function readApigConfig(env: NodeJS.ProcessEnv): Config | null {
   }
 }
 
+export function admittedApigGateway(env: NodeJS.ProcessEnv, appEnvironmentId: string): string | null {
+  if (env.APP_API_APIG_ADMISSION_ENABLED !== 'true') return null;
+  const config = readApigConfig(env);
+  return config && Object.hasOwn(config.domainIds, appEnvironmentId + '.' + config.privateSuffix)
+    ? config.gatewayEnvironmentId : null;
+}
+
 function verifyClaim(job: Claim, config: Config) {
   for (const key of ['reservationId','jobId','edgeId','lease','teamId','callerAppId','callerAppEnvironmentId',
     'targetAppId','targetAppEnvironmentId','operationId'] as const) assertUuid(job[key]);

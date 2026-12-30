@@ -1,5 +1,5 @@
 import { originCandidate } from '../provisioning/environment-secrets.js';
-import { readApigConfig } from '../app-api/apig-controller.js';
+import { admittedApigGateway } from '../app-api/apig-controller.js';
 import { ApiError } from '../http-utils.js';
 import type { CatalogRepository } from '../repository-contract.js';
 
@@ -21,15 +21,15 @@ export function makeCatalogRepo({ getCurrentUser, serviceRoleClient, env = proce
         const appEnvironmentId = 'appId' in scope ? scope.appEnvironmentId : undefined;
         let candidate = null;
         if ('appId' in scope && appEnvironmentId !== undefined) {
-          const config = readApigConfig(env);
-          if (!config || env.APP_API_APIG_ADMISSION_ENABLED !== 'true' ||
-              !Object.hasOwn(config.domainIds, appEnvironmentId + '.' + config.privateSuffix)) throw Error();
-          input = { ...input, gatewayEnvironmentId: config.gatewayEnvironmentId };
+          const gatewayEnvironmentId = admittedApigGateway(env, appEnvironmentId);
+          if (!gatewayEnvironmentId) throw Error();
+          input = { ...input, gatewayEnvironmentId };
           if (action === 'draft') candidate = originCandidate({ appId: scope.appId, appEnvironmentId }, env);
         }
-        // Both modes take the same SQL lock so legacy writes cannot race enrollment.
-        const { data, error } = await client.rpc(write ? 'app_api_origin_catalog' : 'app_api_catalog', {
-          ...(write && { p_app_environment_id: appEnvironmentId ?? null, p_candidate: candidate }),
+        // Even a legacy diff must reject an environment-bound draft.
+        const originCatalog = write || action === 'diff' || appEnvironmentId !== undefined;
+        const { data, error } = await client.rpc(originCatalog ? 'app_api_origin_catalog' : 'app_api_catalog', {
+          ...(originCatalog && { p_app_environment_id: appEnvironmentId ?? null, p_candidate: candidate }),
           p_caller_user_id: actor, p_action: action, p_input: input,
           p_team_id: 'teamId' in scope ? scope.teamId : null,
           p_app_id: 'appId' in scope ? scope.appId : null,

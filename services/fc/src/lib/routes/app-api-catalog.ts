@@ -63,8 +63,10 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
     });
   }
   router.get(documents + '/:id/diff', read, async ctx => {
-    if (ctx.event.rawQueryString) invalid();
-    return { body: await ctx.repository.catalog('diff', { appId: stageOneUuid(ctx.params.appId) },
+    const query = new URLSearchParams(ctx.event.rawQueryString);
+    if (query.size > 1 || (query.size && !query.has('appEnvironmentId'))) invalid();
+    const provider = providerScope(ctx, { appEnvironmentId: query.get('appEnvironmentId') ?? undefined });
+    return { body: await ctx.repository.catalog('diff', provider,
       { gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id) }) };
   });
   router.post(documents + '/:id/publish', { ...write, maxBodyBytes: 65536 }, async ctx => {
