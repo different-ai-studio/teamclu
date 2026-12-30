@@ -109,7 +109,7 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
       <Loader2 className="h-3.5 w-3.5 animate-spin" />
       {t('apps.deploying', '部署中…')}
     </p>}
-    {current.canManageDeployment === true && current.fcStatus === 'uninstalled' && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={deploy.disabled || pending || deploying || readError} onClick={deploy.start}>
+    {(current.appEnvironmentId ? current.canDeploy === true : current.canManageDeployment === true) && current.fcStatus === 'uninstalled' && !compact && <Button variant="outline" size="sm" className="h-8 rounded-[7px] text-[12px]" disabled={deploy.disabled || pending || deploying || readError} onClick={deploy.start}>
       {deploying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
       {deploying ? t('apps.deploying', '部署中…') : deploy.label ?? t('apps.undeploy.redeploy', '重新部署')}</Button>}
     {current.canManageDeployment === true && current.fcStatus !== 'uninstalled' && !(compact && current.fcStatus === 'uninstalling') && <Button variant={compact ? "ghost" : "outline"} size="sm" className={compact ? "h-auto p-0 text-[12px] font-normal text-muted-foreground hover:bg-transparent hover:text-destructive" : "mt-1 h-8 rounded-[7px] text-[12px]"} disabled={pending || deploying || !deployed || readError} onClick={() => setOpen(true)}>

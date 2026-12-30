@@ -1414,6 +1414,8 @@ export interface AppRow {
   /** Direct target admins only, from the pinned snapshot while setup is pending. */
   copyPendingMigrationNames?: string[];
   canManageDeployment?: boolean;
+  /** Direct publishing only. Does not grant lifecycle or policy administration. */
+  canDeploy?: boolean;
   undeployOperation?: AppUndeployOperation;
   id: string;
   teamId: string;
@@ -1936,7 +1938,6 @@ export interface AppCopyJob {
 
 export type EnvironmentPolicy = {
   mode: "direct" | "promotion_only" | "approval_required";
-  approverIds: string[];
   sourceEnvironmentIds: string[];
   revision: number;
   protected: boolean;
@@ -2000,6 +2001,9 @@ export type RequestTarget = { appEnvironmentId: string; name: string; bindingRev
 export type DecisionReceipt = { prCleanupPending: boolean };
 
 export type EnvironmentRequestPage = {
+  canApprove: boolean;
+  canExecute: boolean;
+  submitSourceEnvironmentIds: string[];
   viewerActorId: string;
   policy: EnvironmentPolicy;
   items: EnvironmentRequest[];

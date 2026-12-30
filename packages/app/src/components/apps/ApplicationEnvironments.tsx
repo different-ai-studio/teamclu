@@ -235,7 +235,7 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
         {!draft && error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
       {app.environmentMode === 'multi' && <RequestSections appId={appId} current={current}
-        environments={page?.items ?? []} creatorId={app.createdByActorId} targetAdmin={detail?.canManageDeployment === true}
+        environments={page?.items ?? []}
         isCurrent={() => scope.accountKey === appsCacheKey(scope.teamId)} onPolicyChange={reload} />}
       {managed && page && page.items.length > 0 && <section className={group}>
         <h2 className="text-[15px] font-bold text-foreground">{t('apps.environments.defaults')}</h2>

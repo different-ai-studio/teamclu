@@ -1,8 +1,6 @@
 import { useTranslation } from 'react-i18next'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { getBackend } from '@/lib/backend'
-import { useActorDirectory } from '@/stores/actor-directory-store'
 import type { EnvironmentChoice } from '@/lib/apps/environment-target'
 import type { AppEnvironmentPermission, EnvironmentPermissionLevel, EnvironmentPolicy, EnvironmentPolicyEdit } from '@/lib/backend/types'
 
@@ -58,34 +56,17 @@ export const policyModeLabel = {
 const modes = ['direct', 'promotion_only', 'approval_required'] as const
 const toggle = (ids: string[], id: string) => ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id]
 
-export function EnvironmentPolicyEditor({ appId, policy, creatorId, sources, onSave }: {
-  appId: string
+export function EnvironmentPolicyEditor({ policy, sources, onSave }: {
   policy: EnvironmentPolicy
-  creatorId?: string | null
   sources: EnvironmentChoice[]
   onSave: (input: EnvironmentPolicyEdit) => void
 }) {
   const { t } = useTranslation()
-  const { actors } = useActorDirectory()
   const [mode, setMode] = useState(policy.mode)
-  const [approvers, setApprovers] = useState(policy.approverIds)
   const [paths, setPaths] = useState(policy.sourceEnvironmentIds)
-  const [members, setMembers] = useState<Map<string, string> | null>()
-  useEffect(() => {
-    let stale = false
-    void getBackend().apps.listAppAccess(appId).then(rows => {
-      if (!stale) setMembers(rows && new Map(rows.filter(r => r.actorType === 'member' && !r.inherited)
-        .map(r => [r.memberId, r.displayName || r.memberId])))
-    }).catch(() => { if (!stale) setMembers(null) })
-    return () => { stale = true }
-  }, [appId])
-  const people = new Map(members)
-  if (creatorId) people.set(creatorId, actors.find(actor => actor.id === creatorId)?.display_name || t('apps.requests.creator'))
   const choices = new Map(sources.map(e => [e.appEnvironmentId, e.name]))
-  const approverIds = mode === 'approval_required' ? approvers : []
-  const invalid = (mode !== 'direct' && !paths.length) || (mode === 'approval_required' && (!members || !approvers.length)) ||
-    approverIds.some(id => !people.has(id)) || paths.some(id => !choices.has(id))
-  const changed = mode !== policy.mode || paths !== policy.sourceEnvironmentIds || approvers !== policy.approverIds
+  const invalid = (mode !== 'direct' && !paths.length) || paths.some(id => !choices.has(id))
+  const changed = mode !== policy.mode || paths !== policy.sourceEnvironmentIds
 
   function options(values: Map<string, string>, selected: string[], change: (ids: string[]) => void) {
     return [...new Set([...values.keys(), ...selected])].map(id =>
@@ -107,14 +88,10 @@ export function EnvironmentPolicyEditor({ appId, policy, creatorId, sources, onS
       <legend className="mb-1 font-semibold">{t('apps.requests.paths')}</legend>
       {options(choices, paths, setPaths)}
     </fieldset>
-    {mode === 'approval_required' && <fieldset className="flex flex-wrap gap-3">
-      <legend className="mb-1 font-semibold">{t('apps.requests.approvers')}</legend>
-      {members === null ? <p role="alert">{t('apps.requests.failed')}</p> :
-        members ? options(people, approvers, setApprovers) : t('common.loading')}
-    </fieldset>}
+    {mode === 'approval_required' && <p>{t('apps.requests.approvers')}</p>}
     <p className="text-muted-foreground">{t('apps.requests.warning')}</p>
     <Button size="sm" disabled={invalid || !changed}
-      onClick={() => onSave({ expectedRevision: policy.revision, mode, approverIds, sourceEnvironmentIds: paths })}>
+      onClick={() => onSave({ expectedRevision: policy.revision, mode, sourceEnvironmentIds: paths })}>
       {t('apps.requests.save')}
     </Button>
   </>

@@ -115,3 +115,13 @@ it('requires positive confirmation for explicit revocation', async () => {
     /^Promotion session revocation failed$/,
   )
 })
+
+it('issues execution authority only on explicit dispatch', async () => {
+  respond({ token: 'admin' })
+  respond(identity)
+  respond({ ...receipt, grant: 'secret' })
+  respond({ ...receipt, installed: true })
+  await bindPromotionSession({ ...selection, purpose: 'execute' })
+  expect(calls()[2]).toEqual([path + '/issue', 'Bearer cloud', { ...identity, purpose: 'execute' }])
+  expect(calls()[3][2]).not.toHaveProperty('purpose')
+})

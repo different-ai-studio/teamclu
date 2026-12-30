@@ -41,6 +41,7 @@ export type LocalDaemonWorkspaceBinding = {
 }
 
 interface CreateSessionShellArgs {
+  requireExactWorkspace?: boolean
   teamId: string
   creatorActorId: string
   title: string
@@ -100,6 +101,11 @@ export async function createSessionShell(
     })
     sessionId = created.sessionId
     const boundFromServer = created.participantWorkspaces?.[args.localWorkspace?.agentId ?? '']
+    if (args.requireExactWorkspace && (created.sessionId !== requestedSessionId || !args.localWorkspace ||
+        boundFromServer?.workspaceId !== args.localWorkspace.workspaceId ||
+        boundFromServer.workspacePath !== args.localWorkspace.path)) {
+      throw new Error('Unconfirmed session workspace')
+    }
     if (boundFromServer?.workspaceId?.trim() && boundFromServer.workspacePath?.trim() && args.localWorkspace) {
       args = {
         ...args,

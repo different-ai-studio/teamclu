@@ -176,10 +176,12 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       if (!isUuid(page?.viewerActorId) || !Array.isArray(page.items) ||
           !["direct", "promotion_only", "approval_required"].includes(policy?.mode) ||
           typeof policy.protected !== "boolean" || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
-          !Array.isArray(policy.approverIds) || !policy.approverIds.every(isUuid) ||
+          typeof page.canApprove !== "boolean" || typeof page.canExecute !== "boolean" ||
+          !Array.isArray(page.submitSourceEnvironmentIds) || !page.submitSourceEnvironmentIds.every(isUuid) ||
           !Array.isArray(policy.sourceEnvironmentIds) || !policy.sourceEnvironmentIds.every(isUuid) ||
           page.items.some(row => row?.appId !== target.appId || row.appEnvironmentId !== target.appEnvironmentId ||
-            !isUuid(row.id) || !isUuid(row.actorId) || !row.snapshot || typeof row.markdown !== "string" ||
+            !isUuid(row.id) || !isUuid(row.actorId) ||
+            (row.kind === "promotion" && row.releaseId != null && !isUuid(row.releaseId)) || !row.snapshot || typeof row.markdown !== "string" ||
             !["promotion", "configuration", "uninstall"].includes(row.kind) ||
             !["pending", "rejected", "cancelled", "ready", "running", "released", "incomplete"].includes(row.state))) {
         throw new Error("Unverified environment requests");
@@ -198,8 +200,8 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         environmentPath(target) + "/requests/" + requestId + "/decision", { decision, reason });
       return { prCleanupPending: result?.prCleanupPending === true };
     },
-    async setEnvironmentPolicy(target, { mode, approverIds, sourceEnvironmentIds, expectedRevision }) {
-      await client.put(environmentPath(target) + "/requests/policy", { mode, approverIds, sourceEnvironmentIds, expectedRevision });
+    async setEnvironmentPolicy(target, { mode, sourceEnvironmentIds, expectedRevision }) {
+      await client.put(environmentPath(target) + "/requests/policy", { mode, sourceEnvironmentIds, expectedRevision });
     },
     async listAppEnvironments(appId) {
       const page = await client.get<EnvironmentPage & { appId: string }>(

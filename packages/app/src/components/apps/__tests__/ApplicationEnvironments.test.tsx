@@ -394,8 +394,8 @@ it('keeps the editor closed when a different row is read-only', async () => {
 
 it('opens scoped requests on demand in multi-environment settings', async () => {
   apps.listEnvironmentRequests.mockResolvedValue({
-    viewerActorId: 'owner', canEditPolicy: false, items: [],
-    policy: { mode: 'direct', revision: 0, protected: false, approverIds: [], sourceEnvironmentIds: [] },
+    viewerActorId: 'owner', canApprove: true, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: false, items: [],
+    policy: { mode: 'direct', revision: 0, protected: false, sourceEnvironmentIds: [] },
   })
   show()
   const toggle = await screen.findByRole('button', { name: 'apps.requests.title · Prod' })
@@ -409,8 +409,8 @@ it('reaches request-only targets with no visible environments or reads of the hi
   apps.listAppEnvironments.mockResolvedValue({ items: [], defaultEnvironmentId: null, defaultWorkEnvironmentId: null })
   apps.listRequestTargets.mockResolvedValue([{ appEnvironmentId: 'prod', name: 'Prod', bindingRevision: '17' }])
   apps.listEnvironmentRequests.mockResolvedValue({
-    viewerActorId: 'bob', canEditPolicy: true, items: [],
-    policy: { mode: 'approval_required', revision: 1, protected: true, approverIds: ['bob'], sourceEnvironmentIds: ['test'] },
+    viewerActorId: 'bob', canApprove: false, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: true, items: [],
+    policy: { mode: 'approval_required', revision: 1, protected: true, sourceEnvironmentIds: ['test'] },
   })
   show({ ...app, environmentCapabilities: { canManageEnvironments: false } })
   fireEvent.click(await screen.findByRole('button', { name: 'apps.requests.title · Prod' }))
@@ -426,8 +426,8 @@ it('does not duplicate visible targets and reads only the visible source when ap
   apps.listAppEnvironments.mockResolvedValue({ items: [items[1]], defaultEnvironmentId: 'test', defaultWorkEnvironmentId: 'test' })
   apps.listRequestTargets.mockResolvedValue(items)
   apps.listEnvironmentRequests.mockResolvedValue({
-    viewerActorId: 'bob', canEditPolicy: false, items: [],
-    policy: { mode: 'approval_required', revision: 1, protected: true, approverIds: ['alice'], sourceEnvironmentIds: ['test'] },
+    viewerActorId: 'bob', canApprove: false, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: false, items: [],
+    policy: { mode: 'approval_required', revision: 1, protected: true, sourceEnvironmentIds: ['test'] },
   })
   apps.listEnvironmentDeployments.mockResolvedValue({ servingAttempt: null, items: [] })
   show({ ...app, environmentCapabilities: { canManageEnvironments: false } })

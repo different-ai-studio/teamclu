@@ -628,3 +628,20 @@ it('accepts a work conflict for runtime only on fresh proof of the exact active 
   expect(mocks.setParticipantWorkspace).not.toHaveBeenCalled()
   await expect(prepareRuntimeSession('runtime', app.teamId)).rejects.toThrow()
 })
+
+it('creates an app checkout session without pinning a work environment or sending a prompt', async () => {
+  const { createPromotionShell } = await import('../app-session')
+  mocks.createDaemonWorkspace.mockResolvedValue({ id: 'ws-new', agentId: 'daemon-1', archived: false })
+  mocks.listApps.mockResolvedValue([{ ...app, environmentMode: 'multi' }])
+  mocks.createSessionShell.mockResolvedValue({ sessionId: 'promotion' })
+  const result = await createPromotionShell({
+    teamId: app.teamId, appId: app.id, userId: 'user-1', actorId: 'creator-1',
+    agentId: 'daemon-1', title: 'Promotion', current: () => true,
+  })
+  expect(result).toMatchObject({ sessionId: 'promotion', workspaceId: 'ws-new' })
+  expect(mocks.createSessionShell).toHaveBeenCalledWith(expect.objectContaining({
+    appId: app.id, additionalActorIds: ['daemon-1'], requireExactWorkspace: true,
+  }))
+  expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
+  expect(mocks.createSessionWithFirstMessage).not.toHaveBeenCalled()
+})

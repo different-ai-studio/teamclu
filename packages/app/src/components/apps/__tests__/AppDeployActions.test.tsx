@@ -295,7 +295,7 @@ it('never shows another environment’s pending request', () => {
 describe('environment confirmation', () => {
   const id = '11111111-1111-4111-8111-111111111111'
   const appEnvironmentId = '22222222-2222-4222-8222-222222222222'
-  const row = app({ id, environmentMode: 'multi', appEnvironmentId, canManageDeployment: true, publicUrl: 'https://test.invalid' })
+  const row = app({ id, environmentMode: 'multi', appEnvironmentId, canManageDeployment: false, canDeploy: true, publicUrl: 'https://test.invalid' })
   const pin = { appId: id, appEnvironmentId, branch: 'feature', repositoryId: 'github:42', bindingRevision: '10',
     commitSha: 'b'.repeat(40), treeSha: 'c'.repeat(40) }
   beforeEach(() => {
@@ -332,6 +332,10 @@ describe('environment confirmation', () => {
     rerender(<AppDeployActions app={stale} />)
     fireEvent.click(screen.getByTestId('app-deploy-actions-deploy'))
     expect(await screen.findByTestId('environment-deploy-confirm')).toBeEnabled()
+  })
+  it('disables direct publication for protected targets even for an administrator', () => {
+    render(<AppDeployActions app={{ ...row, canManageDeployment: true, canDeploy: false }} />)
+    expect(screen.getByTestId('app-deploy-actions-deploy')).toBeDisabled()
   })
   it('only hands off the pin after confirmation', async () => {
     render(<AppDeployActions app={row} />)

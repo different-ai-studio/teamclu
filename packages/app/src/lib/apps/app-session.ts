@@ -735,3 +735,25 @@ export async function enableAppMainSession(
   if (!out.ok) return { ok: false, message: out.message }
   return { ok: true, sessionId }
 }
+
+/** Promotions require an isolated Pi host in the app checkout, but must never
+ * acquire a work-session binding (mutually exclusive with promotion authority). */
+export async function createPromotionShell(input: {
+  teamId: string; appId: string; userId: string; actorId: string; agentId: string
+  title: string; current: () => boolean
+}) {
+  const { teamId, appId, userId, actorId, agentId, title, current } = input
+  const app = (await getBackend().apps.listApps(teamId)).find(row => row.id === appId && row.teamId === teamId)
+  if (!current() || app?.environmentMode !== 'multi') throw new Error('Promotion unavailable')
+  const ctx = await loadContext(app)
+  if (!current() || ctx.teamId !== teamId || ctx.authUserId !== userId ||
+      ctx.creatorActorId !== actorId || ctx.localDaemonActorId !== agentId) throw new Error('Promotion identity changed')
+  const localWorkspace = seatBindingFor(await resolveAppCheckout(app, ctx), ctx)
+  if (!current() || !localWorkspace) throw new Error('Promotion checkout unavailable')
+  const { sessionId } = await createSessionShell({
+    teamId, appId, title, creatorActorId: actorId, additionalActorIds: [agentId],
+    localWorkspace, requireExactWorkspace: true,
+  })
+  if (current()) rememberNewAppSession({ ...app, name: title }, teamId, sessionId)
+  return { sessionId, workspaceId: localWorkspace.workspaceId, path: localWorkspace.path }
+}

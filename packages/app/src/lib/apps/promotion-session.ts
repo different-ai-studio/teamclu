@@ -9,7 +9,7 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { isUuid, type AppTarget } from './environment-target'
 
 type Target = AppTarget & { requestId: string; userId: string; teamId: string }
-type Selection = Target & { agentId: string; sessionId: string }
+type Selection = Target & { purpose?: 'execute'; agentId: string; sessionId: string }
 type Receipt = { executionId: string; expiresAt: number }
 type Endpoint = { base_url: string; root_token: string }
 
@@ -50,7 +50,7 @@ function cloud(target: Target) {
   })
   return {
     check,
-    issue: (identity: { agentId: string; sessionId: string; deviceId: string; hostGenerationId: string }) =>
+    issue: (identity: { purpose?: 'execute'; agentId: string; sessionId: string; deviceId: string; hostGenerationId: string }) =>
       client.post<Receipt & { grant: string }>(path + '/issue', identity),
     async revoke(executionId: string) {
       const result = await client.post<{ revoked: boolean }>(path + '/revoke', { executionId })
@@ -105,7 +105,7 @@ export async function bindPromotionSession(input: Selection): Promise<Receipt> {
       nonempty(deviceId) && deviceId.length <= 256 && nonempty(hostGenerationId) && hostGenerationId.length <= 256)
     const identity = { agentId, sessionId, deviceId, hostGenerationId }
     await checkDaemon()
-    const { executionId, grant, expiresAt } = await api.issue(identity)
+    const { executionId, grant, expiresAt } = await api.issue(input.purpose === 'execute' ? { ...identity, purpose: 'execute' } : identity)
     requireMatch(isUuid(executionId))
     try {
       await checkDaemon()

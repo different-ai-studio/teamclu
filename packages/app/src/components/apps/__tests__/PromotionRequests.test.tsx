@@ -13,14 +13,14 @@ const target = { appId: 'app', appEnvironmentId: 'prod' }
 const environments = ['Prod', 'Test', 'Dev'].map(name => ({
   appEnvironmentId: name.toLowerCase(), name, code: name, lifecycle: 'active', branch: 'main', bindingRevision: '1',
 }))
-const policy = { mode: 'approval_required', revision: 3, sourceEnvironmentIds: ['test'], approverIds: ['bob'], protected: true }
+const policy = { mode: 'approval_required', revision: 3, sourceEnvironmentIds: ['test'], protected: true }
 const item = {
   ...target, id: 'one', actorId: 'alice', kind: 'promotion', state: 'pending', markdown: 'Verified build',
   createdAt: '2026-10-10T09:00:00Z', sourceEnvironmentId: 'test', releaseId: 'pinned',
   forgeProof: { requestId: 'one', state: 'open', prNumber: 14, sourceSha: 'deadbeef', targetSha: 'mainbase' },
   snapshot: { policyRevision: 3, commitSha: 'deadbeef', artifactDigest: 'digest', targetDeploymentId: 'baseline', bindingRevision: '1' },
 }
-const page = { viewerActorId: 'bob', policy, items: [item], canEditPolicy: false }
+const page = { viewerActorId: 'bob', policy, items: [item], canApprove: true, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: false }
 const key = (name: string) => 'apps.requests.' + name
 const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name: key(name) }))
 const change = (name: string, value: string) => fireEvent.change(screen.getByLabelText(key(name)), { target: { value } })
@@ -85,21 +85,16 @@ it('does not fall back to history when no version is serving', async () => {
   expect(screen.getByText(key('submit'))).toBeDisabled()
 })
 
-it('edits an authorized policy using human members and a revision guard', async () => {
+it('edits policy with a revision guard and no separate approval list', async () => {
   apps.listEnvironmentRequests.mockResolvedValue({ ...page, canEditPolicy: true })
-  apps.listAppAccess.mockResolvedValue([
-    { memberId: 'bot', displayName: 'Bot', actorType: 'agent' },
-    { memberId: 'bob', displayName: 'Bob', actorType: 'member' },
-    { memberId: 'john', displayName: 'John', actorType: 'member' },
-  ])
   show()
   await click('policy')
-  fireEvent.click(await screen.findByRole('checkbox', { name: 'John' }))
-  expect(screen.queryByRole('checkbox', { name: 'Bot' })).toBeNull()
+  expect(apps.listAppAccess).not.toHaveBeenCalled()
+  expect(screen.getByText(key('approvers'))).toBeVisible()
   fireEvent.click(screen.getByRole('checkbox', { name: 'Dev' }))
   await click('save')
   expect(apps.setEnvironmentPolicy).toHaveBeenCalledWith(target, {
-    expectedRevision: 3, mode: 'approval_required', approverIds: ['bob', 'john'], sourceEnvironmentIds: ['test', 'dev'],
+    expectedRevision: 3, mode: 'approval_required', sourceEnvironmentIds: ['test', 'dev'],
   })
 })
 
@@ -112,11 +107,11 @@ it('blocks approval while forge evidence is absent but still permits rejection',
   expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'reject', reason: 'missing evidence' })
 })
 
-it('allows a target admin to promote from another environment on default direct policy', async () => {
+it('allows a source writer to submit from another environment on default direct policy', async () => {
   apps.listEnvironmentRequests.mockResolvedValue({ ...page, policy: {
-    mode: 'direct', revision: 0, protected: false, approverIds: [], sourceEnvironmentIds: [],
+    mode: 'direct', revision: 0, protected: false, sourceEnvironmentIds: [],
   } })
-  render(<PromotionRequests target={target} environments={environments} targetAdmin />)
+  render(<PromotionRequests target={target} environments={environments} />)
   await click('new')
   expect(screen.getByRole('option', { name: 'Test' })).toBeVisible()
   expect(screen.queryByRole('option', { name: 'Prod' })).toBeNull()
@@ -172,4 +167,12 @@ it('retries withdrawal after cancellation raced with attaching PR evidence', asy
   show()
   await click('retryCleanup')
   expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'cancel', reason: '' })
+})
+
+it('does not infer approval or submission from visible sources or a legacy approver list', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, canApprove: false, submitSourceEnvironmentIds: [],
+    policy: { ...policy, approverIds: ['bob'] } })
+  show()
+  await screen.findByText('Verified build')
+  for (const action of ['new', 'approve', 'reject']) expect(screen.queryByText(key(action))).toBeNull()
 })
