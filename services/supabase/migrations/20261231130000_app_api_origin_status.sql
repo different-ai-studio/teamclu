@@ -84,8 +84,14 @@ begin
   after_env:=nullif(substr(p_input->>'cursor',97),'')::uuid;
  end if;
 
- with matches as (
-  select o.id,pub.app_environment_id env,jsonb_build_object('id',o.id,'appId',a.id,'appName',a.name,
+ -- Shadow a legacy operation only when that same stable ID is published
+ -- in an active environment. Search must not bring back the older contract.
+ with published as (
+  select o.id,pub.app_environment_id env,
+   bool_or(pub.app_environment_id is not null) over (partition by o.id) has_scoped,
+   concat_ws(' ',a.name,o.method,o.path,v.spec->>'operationId',v.spec->>'summary',
+     v.spec->>'description',v.spec->>'tags') search_text,
+   jsonb_build_object('id',o.id,'appId',a.id,'appName',a.name,
    'appEnvironmentId',pub.app_environment_id,'method',o.method,'path',o.path,'version',d.version,
    'deploymentState',case when d.deployment_id is null then 'unknown'
     when pub.app_environment_id is not null then
@@ -115,9 +121,10 @@ begin
    and (p_input->>'appId' is null or a.id=(p_input->>'appId')::uuid)
    and (p_input->>'method' is null or o.method=p_input->>'method')
    and (p_input->>'path' is null or strpos(o.path,p_input->>'path')>0)
-   and (p_input->>'q' is null or strpos(lower(concat_ws(' ',a.name,o.method,o.path,v.spec->>'operationId',
-     v.spec->>'summary',v.spec->>'description',v.spec->>'tags')),lower(p_input->>'q'))>0)
-  order by o.id,pub.app_environment_id nulls first limit page_size+1
+ ), matches as (
+  select id,env,item from published where (env is not null or not has_scoped)
+   and (p_input->>'q' is null or strpos(lower(search_text),lower(p_input->>'q'))>0)
+  order by id,env nulls first limit page_size+1
  )
  select coalesce(jsonb_agg(item order by id,env nulls first),'[]'::jsonb) into items from matches;
  if p_action='detail' then

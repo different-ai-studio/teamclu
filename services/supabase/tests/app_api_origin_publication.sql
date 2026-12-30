@@ -32,6 +32,23 @@ select throws_ok(format('select pg_temp.scoped(''draft'',%L,%L)',:'bt',
 select is(pg_temp.scoped('validate',:'bt','{}')->>'version','0','environment validation before registration');
 select throws_ok(format('select pg_temp.scoped(''validate'',%L,''{}'')',:'ea'),
  'PT404',null,'validate rejects another application environment');
+savepoint legacy_overlap;
+select pg_temp.catalog('draft',jsonb_set(pg_temp.draft(0,'legacy'),'{operations,0,summary}','"legacy-only"')) old_doc \gset
+select pg_temp.catalog('publish',pg_temp.publish(:'old_doc'));
+select pg_temp.scoped('draft',:'bt',pg_temp.single(1,'items')) scoped_doc \gset
+reset role;
+select pg_temp.accept_origin(:'b',:'bt',:'env');
+set local role service_role;
+select pg_temp.scoped('publish',:'bt',pg_temp.publish(:'scoped_doc'));
+select pg_temp.directory('list','{"path":"/items"}') overlap \gset
+select is(jsonb_array_length(:'overlap'::jsonb->'items'),1,'scoped publication shadows only the matching legacy operation');
+select is(pg_temp.directory('list','{"path":"/stats"}')#>'{items,0,appEnvironmentId}','null'::jsonb,
+ 'other legacy operation remains visible');
+select is(pg_temp.directory('list','{"q":"legacy-only"}')->'items','[]'::jsonb,
+ 'search cannot resurrect a shadowed operation');
+select is(pg_temp.directory('detail',jsonb_build_object('operationId',:'overlap'::jsonb#>>'{items,0,id}'))->>'appEnvironmentId',
+ :'bt','legacy overlap resolves to the single scoped detail');
+rollback to legacy_overlap;
 select pg_temp.scoped('draft',:'bt',pg_temp.single(0,'a')) a_doc \gset
 reset role;
 select pg_temp.accept_origin(:'b',:'bt',:'env');
