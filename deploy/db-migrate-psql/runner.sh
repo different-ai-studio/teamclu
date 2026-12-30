@@ -20,13 +20,22 @@ esac
 : "${EXPECTED_LEDGER_MD5:?}"
 migration_role=${MIGRATION_DB_ROLE:-$EXPECTED_DB_USER}
 verify_dev_final_ledger=${DB_VERIFY_DEV_FINAL_LEDGER:-0}
+strict_owner=0
+prod_host=pgm-bp1n4sjje3fnz86a.rwlb.rds.aliyuncs.com
 dev_host=pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com
-if [ "$EXPECTED_DB_HOST" = "$dev_host" ] || [ "$verify_dev_final_ledger" = 1 ]; then
+if [ "$EXPECTED_DB_HOST" = "$prod_host" ]; then
+    [ "$EXPECTED_DB_USER" = teamclu_platform_admin ] &&
+        [ "$EXPECTED_DB_NAME" = teamclu_platform ] &&
+        [ "${MIGRATION_DB_ROLE:-}" = teamclu_migration_owner ] &&
+        [ "$verify_dev_final_ledger" = 0 ] || die 'invalid Prod role contract'
+    strict_owner=1
+elif [ "$EXPECTED_DB_HOST" = "$dev_host" ] || [ "$verify_dev_final_ledger" = 1 ]; then
     [ "$EXPECTED_DB_HOST" = "$dev_host" ] &&
         [ "$EXPECTED_DB_USER" = teamclu_platform_admin ] &&
         [ "$EXPECTED_DB_NAME" = teamclu_platform ] &&
         [ "${MIGRATION_DB_ROLE:-}" = teamclu_migration_owner ] &&
         [ "$verify_dev_final_ledger" = 1 ] || die 'invalid Dev role contract'
+    strict_owner=1
 fi
 case "$verify_dev_final_ledger" in
     0|1) ;;
@@ -112,11 +121,12 @@ SELECT current_database() AS database_name, current_user AS database_role,
        (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) AS tls;
 BEGIN READ ONLY;
 SET LOCAL ROLE :"migration_role";
-\if :verify_dev_final_ledger
+\if :strict_owner
 DO $$ BEGIN
     IF session_user <> 'teamclu_platform_admin' OR current_user <> 'teamclu_migration_owner'
       THEN RAISE EXCEPTION 'wrong migration identity'; END IF;
-    IF NOT has_schema_privilege('amux','CREATE')
+    IF to_regprocedure('ops_mcp_reader_admin.reconcile_business_reads()') IS NULL
+       OR NOT has_schema_privilege('amux','CREATE')
        OR NOT has_schema_privilege('public','CREATE')
        OR NOT has_schema_privilege('ops_mcp_reader_admin','USAGE')
        OR NOT has_function_privilege('ops_mcp_reader_admin.reconcile_business_reads()','EXECUTE')
@@ -138,7 +148,7 @@ SQL
 
     owner_check=''
     ledger_check=''
-    if [ "$verify_dev_final_ledger" = 1 ]; then
+    if [ "$strict_owner" = 1 ]; then
         owner_check=$(cat <<'CHECK'
     IF session_user <> 'teamclu_platform_admin' OR current_user <> 'teamclu_migration_owner'
       THEN RAISE EXCEPTION 'wrong migration identity'; END IF;
@@ -171,7 +181,7 @@ BEGIN
 $owner_check
     EXECUTE convert_from(decode('$encoded_sql', 'base64'), 'UTF8');
 $owner_check
-    IF $verify_dev_final_ledger = 1 THEN
+    IF $strict_owner = 1 THEN
         PERFORM ops_mcp_reader_admin.reconcile_business_reads();
     ELSIF to_regprocedure('ops_mcp_reader_admin.reconcile_business_reads()') IS NOT NULL THEN
         PERFORM ops_mcp_reader_admin.reconcile_business_reads();
@@ -220,4 +230,4 @@ psql -X --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse \
     --set=migration_role="$migration_role" \
     --set=ledger_count="$EXPECTED_LEDGER_COUNT" --set=ledger_md5="$EXPECTED_LEDGER_MD5" \
     --set=release_files="$release_files" --set=apply="$apply" \
-    --set=verify_dev_final_ledger="$verify_dev_final_ledger" --file="$driver"
+    --set=strict_owner="$strict_owner" --set=verify_dev_final_ledger="$verify_dev_final_ledger" --file="$driver"

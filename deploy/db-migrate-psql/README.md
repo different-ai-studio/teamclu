@@ -63,3 +63,17 @@ reader retains its `frozen_read_scope` exclusions.
 
 See the [Hangzhou dev release guide](../../docs/release/hangzhou-dev.md#cloud-api-and-platform-db)
 for the automatic release, retry, and verification procedure.
+
+## Production migration identity
+
+For the Hangzhou production host, both modes require an explicit
+`MIGRATION_DB_ROLE=teamclu_migration_owner` with `teamclu_platform_admin`
+as login to `teamclu_platform`. Leave the Dev ledger flag unset. Verify the
+owner can perform DDL and reconcile reads before approving the first new
+release. The runner checks the active role before DDL and reconciliation,
+then resets to the administrator for the ledger insert. Do not reuse an
+old administrator-only Job or plan.
+
+Run `bash deploy/db-migrate-psql/tests/prod-role.sh` with PostgreSQL 17
+tools as a non-root user. The fixture uses a private Unix socket and synthetic
+SQL. PR CI also builds and tests the image without publishing it.
