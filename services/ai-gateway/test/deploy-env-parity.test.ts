@@ -9,7 +9,7 @@ const REPO = path.resolve(here, "../../..");
 
 function composeGatewayEnvKeys(): Set<string> {
   const file = path.join(REPO, "deploy/self-host/docker-compose.yml");
-  const lines = fs.readFileSync(file, "utf8").split("\n");
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
   const serviceStart = lines.findIndex((line) => line === "  ai-gateway:");
   assert.ok(serviceStart >= 0, "docker-compose.yml: ai-gateway service not found");
   const serviceEnd = lines.findIndex((line, index) => index > serviceStart && /^ {2}\S/.test(line));
@@ -34,7 +34,7 @@ function belayoGatewayEnvKeys(): Set<string> {
   const file = path.join(REPO, "deploy/belayo/ai-gateway.env.keys");
   const rows = fs
     .readFileSync(file, "utf8")
-    .split("\n")
+    .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#"));
   for (const row of rows) {

@@ -468,10 +468,12 @@ export function createApp(deps: Deps) {
       })),
     }),
   );
-  // Provider keys: which are serving and which are benched, and why
-  // (key-pool.ts). What an operator screen reads. This process only — each
-  // replica keeps its own view.
-  internal.get("/provider-pools", (c) => c.json({ providers: pools.snapshot() }));
+  // Provider keys + read-only catalog metadata + live usage watermarks
+  // (key-pool.ts / usage-probe.ts). What an operator screen reads. This process
+  // only — each replica keeps its own view.
+  internal.get("/provider-pools", (c) =>
+    c.json({ providers: pools.snapshot(), readOnlyConfig: true }),
+  );
 
   // Put benched keys back into service now, e.g. right after funding the
   // account, instead of waiting out the backoff. `keyId` narrows it to one key.
