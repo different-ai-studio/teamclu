@@ -47,7 +47,7 @@ mod app_git_credential;
 mod channels;
 mod command_executor;
 mod cron;
-pub(crate) mod memory;
+pub(crate) use crate::memory;
 mod messaging;
 mod offline_restart;
 mod peers_workspaces;

@@ -167,15 +167,15 @@ impl SessionPromptService {
         }
 
         let active_team = crate::config::layout::active_team();
-        let core_memory = crate::daemon::server::memory::load_or_refresh_core_memory(
+        let core_memory = crate::memory::load_or_refresh_core_memory(
             &self.backend,
             &active_team,
-            crate::daemon::server::memory::DEFAULT_CORE_MAX_TOKENS,
+            crate::memory::DEFAULT_CORE_MAX_TOKENS,
             false,
         )
         .await;
         append_system_prompt.push_str("\n\n");
-        append_system_prompt.push_str(&crate::daemon::server::memory::build_team_memory_prompt(
+        append_system_prompt.push_str(&crate::memory::build_team_memory_prompt(
             core_memory.as_ref(),
         ));
 

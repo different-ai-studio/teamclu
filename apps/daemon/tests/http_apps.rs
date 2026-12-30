@@ -30,6 +30,8 @@ mod http;
 // declares here.
 #[path = "../src/daemon/server/knowledge.rs"]
 mod knowledge;
+#[path = "../src/daemon/server/memory.rs"]
+mod memory;
 #[path = "../src/mcp_probe.rs"]
 mod mcp_probe;
 #[path = "../src/mqtt/mod.rs"]

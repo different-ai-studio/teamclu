@@ -102,7 +102,10 @@ pub async fn handle(
         if action == "search" && obj.get("limit").is_none() {
             obj.insert("limit".to_string(), json!(8));
         }
-        if action == "propose" && obj.get("trigger_source").is_none() && obj.get("triggerSource").is_none() {
+        if action == "propose"
+            && obj.get("trigger_source").is_none()
+            && obj.get("triggerSource").is_none()
+        {
             obj.insert("trigger_source".to_string(), json!("correction_agent"));
         }
     }

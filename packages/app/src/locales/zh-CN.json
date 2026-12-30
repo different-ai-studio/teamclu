@@ -479,9 +479,10 @@
     "saveFailed": "保存失败：{{msg}}",
     "edit": "编辑",
     "knowledgeRoot": "根目录",
-    "knowledgeTabs": "资料库与知识库",
+    "knowledgeTabs": "资料库、知识库与记忆",
     "knowledgeTab": "知识库",
     "documentsTab": "资料库",
+    "memoryTab": "记忆",
     "skillUpdating": "更新中…",
     "skillUpdatingTo": "正在更新到 v{{v}}…",
     "skillInstalled": "已安装",
@@ -5567,5 +5568,8 @@
     "noteRequired": "拒绝时必须填写说明",
     "reject": "拒绝",
     "approve": "批准并执行"
+  },
+  "teamMemory": {
+    "saveMessageAction": "记入记忆"
   }
 }
