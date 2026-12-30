@@ -3,7 +3,7 @@ import { ApiError } from "./http-utils.js";
 
 const ISSUER = "teamclu-fc";
 const AUDIENCE = "teamclu-agent-management";
-const TTL_SECONDS = 60;
+export const AGENT_GRANT_TTL_SECONDS = 60;
 
 export type AgentManagementGrantClaims = {
   teamId: string;
@@ -20,7 +20,7 @@ export type AgentManagementGrantClaims = {
   nonce: string;
 };
 
-function signingKey(): Uint8Array {
+export function agentGrantSigningKey(): Uint8Array {
   // Dedicated key only. This secret authorizes capability management on every
   // Agent in every team, so it must not be shared with the trusted-external
   // login HMAC: whoever can mint external login JWTs would otherwise be able to
@@ -37,7 +37,7 @@ export async function mintAgentManagementGrant(
   claims: AgentManagementGrantClaims,
 ): Promise<{ grant: string; expiresAt: string; nonce: string }> {
   const now = Math.floor(Date.now() / 1000);
-  const expiresAt = now + TTL_SECONDS;
+  const expiresAt = now + AGENT_GRANT_TTL_SECONDS;
   const grant = await new SignJWT({
     teamId: claims.teamId,
     requesterActorId: claims.requesterActorId,
@@ -50,13 +50,13 @@ export async function mintAgentManagementGrant(
     .setAudience(AUDIENCE)
     .setIssuedAt(now)
     .setExpirationTime(expiresAt)
-    .sign(signingKey());
+    .sign(agentGrantSigningKey());
   return { grant, expiresAt: new Date(expiresAt * 1000).toISOString(), nonce: claims.nonce };
 }
 
 export async function verifyAgentManagementGrant(grant: string): Promise<AgentManagementGrantClaims> {
   try {
-    const { payload } = await jwtVerify(grant, signingKey(), {
+    const { payload } = await jwtVerify(grant, agentGrantSigningKey(), {
       issuer: ISSUER,
       audience: AUDIENCE,
       algorithms: ["HS256"],

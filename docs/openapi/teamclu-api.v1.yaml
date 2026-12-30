@@ -14394,6 +14394,126 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/issue:
+    post:
+      operationId: issuePromotionSession
+      tags: [Apps]
+      summary: Issue a short-lived identity check for a dedicated promotion session.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId]
+              properties:
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [executionId, grant, expiresAt]
+                properties:
+                  executionId: { type: string, format: uuid }
+                  grant: { type: string, maxLength: 8192 }
+                  expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/verify:
+    post:
+      operationId: verifyPromotionSession
+      tags: [Apps]
+      summary: Recheck the agent and current assignment without granting deployment authority.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId, executionId, grant]
+              properties:
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+                executionId: { type: string, format: uuid }
+                grant: { type: string, maxLength: 8192 }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [verified, executionId, expiresAt]
+                properties:
+                  verified: { type: boolean }
+                  executionId: { type: string, format: uuid }
+                  expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/revoke:
+    post:
+      operationId: revokePromotionSession
+      tags: [Apps]
+      summary: Withdraw this assignment as the delegating member.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [executionId]
+              properties:
+                executionId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revoked]
+                properties:
+                  revoked: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback-preview:
     post:
       operationId: previewEnvironmentRollback

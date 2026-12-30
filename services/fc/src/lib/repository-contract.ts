@@ -1513,7 +1513,19 @@ export type ChangeRequestCommand = {appId: string; appEnvironmentId: string} & (
   | {action:"policy"; mode:"direct"|"promotion_only"|"approval_required"; expectedRevision:number; approverIds:string[]; sourceEnvironmentIds:string[]}
 );
 
+type PromotionHost = {agentId:string;sessionId:string;deviceId:string;hostGenerationId:string};
+export type PromotionSessionCommand = {appId:string;appEnvironmentId:string;requestId:string} & (
+  | ({action:"issue"} & PromotionHost)
+  | ({action:"verify";grant:string;executionId:string} & PromotionHost)
+  | {action:"revoke";executionId:string}
+);
+export type PromotionSessionReceipt =
+  | {executionId:string;grant:string;expiresAt:number}
+  | {verified:true;executionId:string;expiresAt:number}
+  | {revoked:true};
+
 export interface EnvironmentManagementRepository {
+  promotionSession(input:PromotionSessionCommand):Promise<PromotionSessionReceipt>;
   listAppRequestTargets(appId:string):Promise<{items:{appEnvironmentId:string;name:string;bindingRevision:string}[]}>;
   appChangeRequest(input: ChangeRequestCommand): Promise<Record<string, unknown>>;
   listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;

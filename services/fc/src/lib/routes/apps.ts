@@ -738,6 +738,27 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   function badChange(): never {
     throw new ApiError(400, "validation_failed", "Invalid change request");
   }
+  for (const action of ["issue","verify","revoke"] as const) {
+    router.post(requests + "/:requestId/session/" + action, {noStore:true}, async ctx => {
+      const keys = ["agentId","sessionId","deviceId","hostGenerationId"];
+      const target = changeTarget(ctx,action === "revoke" ? ["executionId"]
+        : action === "verify" ? [...keys,"executionId","grant"] : keys);
+      const requestId = appUuid(ctx.params.requestId,"requestId");
+      if (action === "revoke") {
+        return {body:await ctx.repository.promotionSession({...target,requestId,action,
+          executionId:appUuid(ctx.json.executionId,"executionId")})};
+      }
+      const {deviceId,hostGenerationId,grant} = ctx.json;
+      if ([deviceId,hostGenerationId].some(s => typeof s !== "string" ||
+          !s.trim() || s.trim() !== s || s.length > 256 || /[\u0000-\u001f\u007f]/.test(s))) badChange();
+      const host = {agentId:appUuid(ctx.json.agentId,"agentId"),sessionId:appUuid(ctx.json.sessionId,"sessionId"),
+        deviceId,hostGenerationId};
+      if (action === "issue") return {body:await ctx.repository.promotionSession({...target,requestId,action,...host})};
+      if (typeof grant !== "string" || !grant || grant.length > 8192) badChange();
+      return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,
+        executionId:appUuid(ctx.json.executionId,"executionId"),grant})};
+    });
+  }
   router.get(requests, {noStore:true}, async ctx => ({
     body: await ctx.repository.appChangeRequest({...changeTarget(ctx,[]), action:"list"}),
   }));

@@ -1,3 +1,4 @@
+import { promotionSession } from "./promotion-session.js";
 import { uuid } from "./inventory.js";
 import { isBindingRevision } from "./access.js";
 import { appChangeRequest } from "./requests.js";
@@ -44,6 +45,7 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
         return {appEnvironmentId:row.appEnvironmentId,name:row.name,bindingRevision:row.bindingRevision};
       })};
     },
+    async promotionSession(input) { return promotionSession(await actor(),input); },
     async appChangeRequest(input) { return appChangeRequest(await actor(),input,promotionForge); },
     async environmentVariableCopy(appId, sourceId, write) {
       const {userId, service} = await actor();

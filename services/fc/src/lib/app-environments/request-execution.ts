@@ -5,7 +5,7 @@ import { uuid } from "./inventory.js";
 
 const ids = ["teamId", "appId", "environmentId", "requestId", "executionId",
   "userId", "agentId", "sessionId"] as const;
-type Binding = Record<typeof ids[number], string> & {
+export type Binding = Record<typeof ids[number], string> & {
   deviceId: string;
   hostGenerationId: string;
   generation: string;
@@ -13,7 +13,7 @@ type Binding = Record<typeof ids[number], string> & {
   digest: string;
 };
 
-type PromotionCheck = {
+export type PromotionCheck = {
   assignment: Binding;
   runtime: Binding;
   now: number;
@@ -32,7 +32,7 @@ type PromotionCheck = {
  * Internal preflight only. The reader must independently authenticate the
  * invocation (including its action), lock and recheck the active assignment,
  * target baseline, current human authority and effective share. A bearer and
- * work-session membership cannot supply runtime proof. No public adapter.
+ * work-session membership alone cannot supply runtime proof.
  * A deadline is not a capability: recheck in the fenced write transaction.
  */
 export async function promotionDeadline(readVerified: () => Promise<PromotionCheck | null>): Promise<number | null> {
