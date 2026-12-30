@@ -75,6 +75,11 @@ from pg_class where relnamespace='amux'::regnamespace and relkind in ('r','p')
    'app_environment_migrations','app_api_scoped_origins','app_api_environments','app_api_gateway_releases',
    'app_api_callers','app_api_stage_one_routes','app_api_jobs','app_api_scoped_observations','app_api_environment_edge_attempts',
    'app_api_withdrawal_queue','app_api_environment_edge_audit','app_api_scoped_key_jobs','app_api_scoped_withdrawals') order by oid \gexec
+-- Model the two existing readable columns needed by legacy APIG diagnostics.
+-- Keep the original table owner and confine the fixture policy to its team.
+grant select(id,app_id) on amux.app_api_operations to teamclu_migration_owner;
+create policy apig_operation_read on amux.app_api_operations for select to teamclu_migration_owner
+  using (app_id in (select id from amux.apps where team_id='00000000-0000-0010-0000-000000000001'));
 -- app_api_actor checks the active member under FOR SHARE. Allow the
 -- fixture team's membership check only, without permitting writes.
 grant select,update(status) on amux.members to teamclu_migration_owner;

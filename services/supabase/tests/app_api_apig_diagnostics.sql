@@ -9,6 +9,11 @@ select format('select amux.app_api_diagnose_single(%L,%L,%L,%L)',:'admin',:'a',:
 set local role service_role;
 select is(amux.app_api_diagnose_single(:'admin',:'a',:'op',:'env')->>'desired','false','single pair remains readable');
 reset role;
+savepoint retiring;
+update amux.app_api_operations set retiring_at=clock_timestamp() where id=:'op';
+set local role service_role;
+select lives_ok(:'legacy','single pair remains diagnosable during retirement');
+rollback to retiring;
 savepoint caller;
 update amux.apps set multi_environment_enabled_at=now() where id=:'a';
 set local role service_role;
@@ -27,6 +32,21 @@ select format('select amux.app_api_apig_diagnose(%L,%L,%L,%L,%L,%L)',:'admin',:'
  format('select amux.app_api_apig_manage(''revoke'',%L,%L,%L,%L,null,null,null,null)',:'admin',:'b',:'eb',:'req') revoke_sql \gset
 select ok(not has_function_privilege('authenticated','amux.app_api_apig_diagnose(uuid,uuid,uuid,uuid,uuid,uuid)','execute')
  and not has_function_privilege('anon','amux.app_api_apig_diagnose(uuid,uuid,uuid,uuid,uuid,uuid)','execute'),'no direct reads');
+savepoint cross_team;
+select gen_random_uuid() other_team,gen_random_uuid() foreign_app \gset
+insert into amux.teams(id,slug,name,oid) values (:'other_team','remote-team','Remote team',:'team');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name) values
+ ('00000000-0000-0010-0000-000000000404',:'other_team','member',:'admin','Other team');
+insert into amux.members(id,status) values ('00000000-0000-0010-0000-000000000404','active');
+insert into amux.apps(id,team_id,created_by_actor_id,name,slug,type,org_id,app_code)
+ values(:'foreign_app',:'other_team','00000000-0000-0010-0000-000000000404','Remote caller','remote-caller',
+ 'static_web',:'team','a-7m2q9vx4n8p5');
+select amux.initial_app_environment(:'foreign_app') foreign_env \gset
+select format('select amux.app_api_apig_diagnose(%L,%L,%L,%L,%L,%L)',:'writer',:'b',:'eb',:'foreign_app',:'foreign_env',:'op') remote_lookup \gset
+set local role service_role;
+select throws_ok(:'remote_lookup','PT403',null,'member denied for valid remote environment');
+select throws_ok(replace(:'remote_lookup',:'foreign_env',gen_random_uuid()::text),'PT403',null,'member cannot distinguish missing remote environment');
+rollback to cross_team;
 set local role service_role;
 select throws_ok(replace(:'lookup',:'admin',:'writer'),'PT403',null,'ordinary member cannot inspect empty grants');
 select throws_ok(replace(:'lookup',:'ea',:'eb'),'PT404',null,'caller must own environment');
