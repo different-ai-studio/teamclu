@@ -170,6 +170,7 @@ pub fn build(state: HttpState) -> Router {
         // App seeding: write the starter template into the app's checkout.
         // Kicked by the desktop after the cloud API creates the app.
         .route("/v1/apps/seed", post(apps::seed_app))
+        .route("/v1/apps/clone-branch", post(apps::clone_branch))
         // App build: pnpm build + zip `.output`, upload artifact to a presigned
         // OSS PUT URL. Kicked by the cloud deploy orchestration.
         .route("/v1/apps/build", post(apps::build_app))

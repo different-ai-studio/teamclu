@@ -72,9 +72,14 @@ pub fn clone_app_repo(
     app_id: &str,
     workdir: &Path,
     https: Option<&app_git::HttpsCredential>,
+    branch: Option<&str>,
 ) -> anyhow::Result<CloneOutcome> {
     let url = app_git::validate_remote_url(url)?;
     if !is_empty_dir(workdir) {
+        anyhow::ensure!(
+            branch.is_none(),
+            "refusing to clone over an existing directory"
+        );
         return Ok(CloneOutcome::AlreadyPresent);
     }
     // Resolved before anything touches the disk: a clone that was handed a
@@ -102,7 +107,7 @@ pub fn clone_app_repo(
     // empty, but leaving it behind on failure would make the next attempt look
     // like a half-finished checkout.
     let _ = std::fs::remove_dir(workdir);
-    run_clone(&url, workdir, None, helper.as_ref())?;
+    run_clone(&url, workdir, None, helper.as_ref(), branch)?;
     if helper.is_some() {
         // The clone's helper lived on its command line and ended with it.
         // Best-effort, like `set_repo_ssh_command`: the clone is done, and a
@@ -132,9 +137,14 @@ pub fn clone_app_repo_with_deploy_key(
     deploy_key_pem: &str,
     git_user_name: Option<&str>,
     git_user_email: Option<&str>,
+    branch: Option<&str>,
 ) -> anyhow::Result<CloneOutcome> {
     let url = app_git::validate_remote_url(url)?;
     if !is_empty_dir(workdir) {
+        anyhow::ensure!(
+            branch.is_none(),
+            "refusing to clone over an existing directory"
+        );
         return Ok(CloneOutcome::AlreadyPresent);
     }
     if let Some(parent) = workdir.parent() {
@@ -142,7 +152,7 @@ pub fn clone_app_repo_with_deploy_key(
     }
     let _ = std::fs::remove_dir(workdir);
     let ssh = app_git::SshEnv::from_deploy_key_pem(deploy_key_pem)?;
-    run_clone(&url, workdir, Some(&ssh), None)?;
+    run_clone(&url, workdir, Some(&ssh), None, branch)?;
     // Same identity the seed path writes. Without it a collaborator's checkout
     // has no repo-local `user.name` / `user.email`, so their commits either
     // take that machine's global git config or fail outright with "Please tell
@@ -166,6 +176,7 @@ fn run_clone(
     workdir: &Path,
     ssh: Option<&app_git::SshEnv>,
     helper: Option<&CloneHelper<'_>>,
+    branch: Option<&str>,
 ) -> anyhow::Result<()> {
     let git = app_git::app_git_binary()?;
     let mut cmd = Command::new(&git);
@@ -182,10 +193,27 @@ fn run_clone(
         cmd.arg("-c")
             .arg(format!("credential.helper={}", helper.command));
     }
-    cmd.arg("clone")
-        .arg("--")
+    cmd.arg("clone");
+    // --branch can resolve a tag. Stage beside the final path until HEAD
+    // proves that Git actually checked out the requested local branch.
+    let staging = if let Some(name) = branch {
+        anyhow::ensure!(
+            !name.is_empty() && !name.starts_with('-') && !name.chars().any(char::is_control),
+            "git clone failed: invalid branch"
+        );
+        cmd.arg("--branch").arg(name);
+        Some(tempfile::tempdir_in(workdir.parent().ok_or_else(
+            || anyhow::anyhow!("invalid checkout directory"),
+        )?)?)
+    } else {
+        None
+    };
+    let destination = staging
+        .as_ref()
+        .map_or_else(|| workdir.to_owned(), |d| d.path().join("repo"));
+    cmd.arg("--")
         .arg(remote)
-        .arg(workdir)
+        .arg(&destination)
         .env("PATH", crate::runtime::well_known_bin::augmented_path())
         .env("GIT_TERMINAL_PROMPT", "0");
     if let Some(ssh) = ssh {
@@ -205,6 +233,14 @@ fn run_clone(
         // line goes into the error the desktop shows.
         let reason = app_git::git_failure_reason(&stderr).unwrap_or("git clone failed");
         anyhow::bail!("git clone failed: {reason}");
+    }
+    if let Some(name) = branch {
+        let head = std::fs::read_to_string(destination.join(".git/HEAD"))?;
+        anyhow::ensure!(
+            head.trim_end() == format!("ref: refs/heads/{name}"),
+            "git clone failed: expected a branch, not a tag"
+        );
+        std::fs::rename(destination, workdir)?;
     }
     Ok(())
 }
@@ -254,7 +290,7 @@ mod tests {
         std::fs::write(work.join("index.html"), b"the agent wrote this").unwrap();
 
         assert_eq!(
-            clone_app_repo("https://example.com/repo.git", "app-1", &work, None).unwrap(),
+            clone_app_repo("https://example.com/repo.git", "app-1", &work, None, None).unwrap(),
             CloneOutcome::AlreadyPresent
         );
         // The existing file is still there, and `git` was not run.
@@ -294,6 +330,49 @@ mod tests {
     }
 
     #[test]
+    fn checks_out_bound_branch_and_never_installs_a_tag_or_missing_branch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let Some(origin) = local_origin(tmp.path()) else {
+            return;
+        };
+        for args in [["branch", "feature/test"], ["tag", "tag-only"]] {
+            assert!(Command::new("git")
+                .current_dir(&origin)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let work = tmp.path().join("app");
+        for name in ["missing", "tag-only", "--help", ""] {
+            assert!(run_clone(&origin.to_string_lossy(), &work, None, None, Some(name)).is_err());
+            assert!(!work.exists());
+        }
+        run_clone(
+            &origin.to_string_lossy(),
+            &work,
+            None,
+            None,
+            Some("feature/test"),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join(".git/HEAD"))
+                .unwrap()
+                .trim(),
+            "ref: refs/heads/feature/test"
+        );
+        assert!(clone_app_repo(
+            "https://example.com/repo.git",
+            "a",
+            &work,
+            None,
+            Some("main")
+        )
+        .is_err());
+    }
+
+    #[test]
     fn clones_a_repo_with_its_history() {
         let tmp = tempfile::tempdir().unwrap();
         let Some(origin) = local_origin(tmp.path()) else {
@@ -301,7 +380,7 @@ mod tests {
             return;
         };
         let work = tmp.path().join("app");
-        run_clone(&origin.to_string_lossy(), &work, None, None).unwrap();
+        run_clone(&origin.to_string_lossy(), &work, None, None, None).unwrap();
 
         assert!(work.join("README.md").is_file());
         assert!(work.join(".git").exists(), "history comes with it");
@@ -323,7 +402,7 @@ mod tests {
             remote: "https://example.com/o/r.git",
             https: Some(&https),
         };
-        run_clone(&origin.to_string_lossy(), &work, None, Some(&helper)).unwrap();
+        run_clone(&origin.to_string_lossy(), &work, None, Some(&helper), None).unwrap();
 
         let config = std::fs::read_to_string(work.join(".git").join("config")).unwrap();
         assert!(
@@ -341,7 +420,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("no-such-repo");
         let work = tmp.path().join("app");
-        let err = run_clone(&missing.to_string_lossy(), &work, None, None)
+        let err = run_clone(&missing.to_string_lossy(), &work, None, None, None)
             .expect_err("cloning a repo that is not there must fail");
         let msg = format!("{err}");
         if msg.contains("could not run git") {

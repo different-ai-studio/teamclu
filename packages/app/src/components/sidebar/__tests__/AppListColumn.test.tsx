@@ -72,6 +72,12 @@ describe('AppListColumn', () => {
     })
   })
 
+  it('offers the download entry for a remote multi-environment app', () => {
+    useAppsStore.setState({ items: [mkApp('app-2', 'Beta', { environmentMode: 'multi' })] })
+    render(<AppListColumn />)
+    expect(screen.getByRole('button', { name: /Beta/ })).toBeEnabled()
+  })
+
   it('lists the team\'s apps and marks the ones that are not here', () => {
     // Hiding them was worse than marking them: the same account on a second
     // computer saw an empty column and no sign the apps existed at all.

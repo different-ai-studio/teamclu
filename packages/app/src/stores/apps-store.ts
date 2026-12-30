@@ -120,7 +120,7 @@ interface AppsState {
   /** Re-ask the daemon which apps are on this machine. */
   refreshLocalApps: (teamId?: string | null) => Promise<void>;
   /** Clone a team app onto this machine (the library dialog's "download"). */
-  download: (app: AppRow) => Promise<void>;
+  download: (app: AppRow, branch?: string) => Promise<void>;
   reseed: (appId: string) => Promise<void>;
   rename: (appId: string, name: string) => Promise<void>;
   /**
@@ -748,7 +748,7 @@ async function localWorkdirHasCheckout(workdir: string): Promise<boolean> {
  */
 export async function ensureAppCheckout(
   app: AppRow,
-  opts: { surfaceErrors?: boolean } = {},
+  opts: { surfaceErrors?: boolean; branch?: string } = {},
 ): Promise<string | null> {
   // Every early return below is silent on the automatic path — it fires on
   // selection, where a toast about a daemon that is still starting would be
@@ -816,7 +816,9 @@ export async function ensureAppCheckout(
 
   let result: SeedAppResult = { outcome: "unreachable", workdir: null, error: null };
   try {
-    result = httpsCredential
+    result = opts.branch !== undefined
+      ? await cloneDaemonApp(app.id, app.teamId, gitRemoteUrl, deployKeyPem, httpsCredential, accountGitUrl(app), opts.branch)
+      : httpsCredential
       ? await cloneDaemonApp(app.id, app.teamId, gitRemoteUrl, deployKeyPem, httpsCredential)
       : accountGitUrl(app)
         ? await cloneDaemonApp(app.id, app.teamId, gitRemoteUrl, deployKeyPem, null, accountGitUrl(app))
@@ -834,7 +836,7 @@ export async function ensureAppCheckout(
     // has its code on this one, which is what `ready` means. The server lets
     // only an admin write it; for anyone else this is a no-op and the download
     // still stands.
-    if (app.provisionStatus !== "ready") {
+    if (opts.branch === undefined && app.provisionStatus !== "ready") {
       await patchStatus(useAppsStore.setState, app.id, "ready");
     }
     return result.workdir;
@@ -1118,12 +1120,14 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     if (ids === null) return;
     set({ localAppIds: ids });
   },
-  download: async (app) => {
+  download: async (app, branch) => {
+    // Multi-environment downloads only clone. Never seed or push a template.
+    if (app.environmentMode === "multi" && (!app.appEnvironmentId || !branch)) return;
     // An app made on iOS (or whose seed never ran) has nothing to download yet.
     // For its owner, downloading it IS the first seed: this machine writes the
     // template, pushes it, and the app becomes `ready` everywhere. Anyone else
     // gets told whom to ask — `ensureAppCheckout` says so.
-    if (needsFirstSeed(app) && app.relationship === "owner") {
+    if (branch === undefined && needsFirstSeed(app) && app.relationship === "owner") {
       const result = await runSeed(set, app);
       if (result.outcome === "unreachable") {
         await toastError("下载失败", mapDeployErrorReason("amuxd daemon is not connected"));
@@ -1136,7 +1140,7 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         );
       }
     } else {
-      await ensureAppCheckout(app, { surfaceErrors: true });
+      await ensureAppCheckout(app, { surfaceErrors: true, branch });
     }
     await get().refreshLocalApps(app.teamId);
     // Just downloaded is just used — it lands at the top of 本机, not wherever
