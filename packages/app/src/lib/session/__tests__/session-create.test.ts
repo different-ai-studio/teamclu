@@ -197,6 +197,29 @@ describe('startAgentRuntimesAsync', () => {
     expect(backendMocks.createSessionShell.mock.calls[0][0]).not.toHaveProperty('workspaceByActorId')
   })
 
+  it.each(['session', 'workspace', 'path', 'missing'])('refuses mismatched %s in an exact shell', async mismatch => {
+    backendMocks.createSessionShell.mockImplementationOnce(({ id }) => ({
+      sessionId: mismatch === 'session' ? 'other' : id,
+      participantWorkspaces: mismatch === 'missing' ? {} : {
+        bot: { workspaceId: mismatch === 'workspace' ? 'other' : 'ws', workspacePath: mismatch === 'path' ? '/other' : '/app' },
+      },
+    }))
+    const { createSessionShell } = await import('@/lib/session/session-create')
+    await expect(createSessionShell({
+      teamId: 'team', creatorActorId: 'human', title: 'Promotion', additionalActorIds: ['bot'],
+      requireExactWorkspace: true, localWorkspace: { agentId: 'bot', workspaceId: 'ws', path: '/app' },
+    })).rejects.toThrow('Unconfirmed session workspace')
+  })
+
+  it('refuses to move a shared seat if the server returned a different session', async () => {
+    backendMocks.createSessionShell.mockResolvedValueOnce({ sessionId: 'other' })
+    const { createSessionShell } = await import('@/lib/session/session-create')
+    await expect(createSessionShell({
+      teamId: 'team', creatorActorId: 'human', title: 'Promotion', additionalActorIds: ['bot'],
+      requireExactWorkspace: 'moveAfterCreate', localWorkspace: null,
+    })).rejects.toThrow('Unconfirmed session workspace')
+  })
+
   it('forwards localWorkspace as workspaceByActorId and binds the local cache', async () => {
     backendMocks.createSessionShell.mockResolvedValueOnce({
       sessionId: 'sess-ws',

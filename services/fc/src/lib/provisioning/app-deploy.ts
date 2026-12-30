@@ -492,6 +492,8 @@ export interface FinalizeDeps {
   logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  /** Internal C2 sealed source. Unrelated to the target FC operation attempt. */
+  promotionArchiveAttemptId?: string;
   /** Server-only C1 capability. No trigger or scaling writes during preparation. */
   fcCandidate?: {
     physicalArchive: Pick<ZipArtifact, "versionId" | "size">;
@@ -699,7 +701,8 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       throw new ApiError(409, "fc_candidate_health_unavailable", "Candidate health check unavailable");
   }
   if (scopedZip) {
-    const attempt = input.resources?.deploymentAttemptId;
+    const attempt = input.fcCandidate && input.promotionArchiveAttemptId
+      ? input.promotionArchiveAttemptId : input.resources?.deploymentAttemptId;
     if (!input.requireConfirmedDeployment || !attempt || !input.ossBucketName ||
         input.ossBucketName !== input.resources?.artifactBucket ||
         !validArchiveSource(input.ossBucketName, input.ossObjectName, input.archiveEvidence,

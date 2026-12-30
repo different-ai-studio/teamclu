@@ -720,6 +720,86 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
     ) };
   });
+  router.get("/v1/apps/:appId/request-targets", {noStore:true}, async ctx => {
+    if (ctx.query.toString() || ctx.event?.rawQueryString || decodeBody(ctx.event)) {
+      throw new ApiError(400,"validation_failed","Unexpected request target selector");
+    }
+    return {body:await ctx.repository.listAppRequestTargets(appUuid(ctx.params.appId,"appId"))};
+  });
+  const requests = "/v1/apps/:appId/environments/:appEnvironmentId/requests";
+  function changeTarget(ctx, keys: string[]) {
+    const body = ctx.json ?? {};
+    if (ctx.query.toString() || ctx.event?.rawQueryString || (!keys.length && decodeBody(ctx.event))
+        || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== keys.length
+        || keys.some(k => !Object.hasOwn(body,k))) badChange();
+    return {appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId")};
+  }
+  function badChange(): never {
+    throw new ApiError(400, "validation_failed", "Invalid change request");
+  }
+  for (const action of ["issue","verify","revoke","execute"] as const) {
+    router.post(requests + "/:requestId/session/" + action, {noStore:true}, async ctx => {
+      const keys = ["agentId","sessionId","deviceId","hostGenerationId"];
+      const execute = action === "issue" && ctx.json?.purpose === "execute";
+      if (execute) keys.push("purpose");
+      const target = changeTarget(ctx,action === "revoke" ? ["executionId"]
+        : action !== "issue" ? [...keys,"executionId","grant"] : keys);
+      const requestId = appUuid(ctx.params.requestId,"requestId");
+      if (action === "revoke") {
+        return {body:await ctx.repository.promotionSession({...target,requestId,action,
+          executionId:appUuid(ctx.json.executionId,"executionId")})};
+      }
+      const {deviceId,hostGenerationId,grant} = ctx.json;
+      if ([deviceId,hostGenerationId].some(s => typeof s !== "string" ||
+          !s.trim() || s.trim() !== s || s.length > 256 || /[\u0000-\u001f\u007f]/.test(s))) badChange();
+      const host = {agentId:appUuid(ctx.json.agentId,"agentId"),sessionId:appUuid(ctx.json.sessionId,"sessionId"),
+        deviceId,hostGenerationId};
+      if (action === "issue") return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,...(execute && {purpose:"execute" as const})})};
+      if (typeof grant !== "string" || !grant || grant.length > 8192) badChange();
+      return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,
+        executionId:appUuid(ctx.json.executionId,"executionId"),grant})};
+    });
+  }
+  router.get(requests, {noStore:true}, async ctx => ({
+    body: await ctx.repository.appChangeRequest({...changeTarget(ctx,[]), action:"list"}),
+  }));
+  router.get(requests + "/:requestId", {noStore:true}, async ctx => ({
+    body: await ctx.repository.appChangeRequest({...changeTarget(ctx,[]), action:"detail",
+      requestId:appUuid(ctx.params.requestId,"requestId")}),
+  }));
+  router.post(requests, {noStore:true}, async ctx => {
+    const target = changeTarget(ctx,["kind","sourceEnvironmentId","releaseId","markdown","idempotencyKey"]);
+    const {kind,markdown,idempotencyKey} = ctx.json;
+    const sourceEnvironmentId = appUuid(ctx.json.sourceEnvironmentId,"sourceEnvironmentId");
+    if (kind !== "promotion" || sourceEnvironmentId === target.appEnvironmentId ||
+        typeof markdown !== "string" || !markdown.trim() || markdown.length > 16000 || markdown.includes("\0") ||
+        typeof idempotencyKey !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(idempotencyKey)) badChange();
+    return {body: await ctx.repository.appChangeRequest({...target,action:"submit",kind,sourceEnvironmentId,
+      releaseId:appUuid(ctx.json.releaseId,"releaseId"),markdown,idempotencyKey})};
+  });
+  router.post(requests + "/:requestId/decision", {noStore:true}, async ctx => {
+    const target = changeTarget(ctx,["decision","reason"]);
+    const {decision,reason} = ctx.json;
+    if (!["approve","reject","cancel"].includes(decision) || typeof reason !== "string"
+        || reason.length > 2000 || reason.includes("\0")) badChange();
+    return {body:await ctx.repository.appChangeRequest({...target,action:"decide",
+      requestId:appUuid(ctx.params.requestId,"requestId"),decision,reason})};
+  });
+  router.put(requests + "/policy", {noStore:true}, async ctx => {
+    const target = changeTarget(ctx,["mode","expectedRevision","sourceEnvironmentIds"]);
+    const {mode,expectedRevision} = ctx.json;
+    if (!["direct","promotion_only","approval_required"].includes(mode) ||
+        !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) badChange();
+    const ids = (key:string) => {
+      if (!Array.isArray(ctx.json[key])) badChange();
+      const values = ctx.json[key].map(value => appUuid(value,key));
+      if (new Set(values).size !== values.length) badChange();
+      return values;
+    };
+    return {body:await ctx.repository.appChangeRequest({...target,action:"policy",mode,expectedRevision,
+      sourceEnvironmentIds:ids("sourceEnvironmentIds")})};
+  });
   const rollbackPath = "/v1/apps/:appId/environments/:appEnvironmentId/deployments/:deploymentId/rollback";
   for (const preview of [true, false]) {
     router.post(rollbackPath + (preview ? "-preview" : ""), { noStore: true }, async (ctx) => {

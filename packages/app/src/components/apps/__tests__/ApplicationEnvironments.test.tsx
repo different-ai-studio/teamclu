@@ -10,7 +10,7 @@ import { SessionDrawer } from '@/components/session-drawer/SessionDrawer'
 import { AppControlPanel, AppEnvironmentAction } from '../AppControlPanel'
 
 const apps = vi.hoisted(() => ({
-  listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
+  listRequestTargets: vi.fn(), listEnvironmentRequests: vi.fn(), listEnvironmentDeployments: vi.fn(), listVariableCopyCandidates: vi.fn(), copyEnvironmentVariable: vi.fn(), putAppEnv: vi.fn(),
   listAppEnvironments: vi.fn(), getApp: vi.fn(), listEnvironmentRecycleBin: vi.fn(),
   listEnvironmentBranches: vi.fn(), createEnvironment: vi.fn(), patchEnvironment: vi.fn(),
   setEnvironmentDefaults: vi.fn(), recycleEnvironment: vi.fn(), restoreEnvironment: vi.fn(),
@@ -36,6 +36,7 @@ const show = (row = app) => {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  apps.listRequestTargets.mockResolvedValue([])
   apps.listVariableCopyCandidates.mockResolvedValue([])
   apps.listAppEnvironments.mockResolvedValue(page)
   apps.listEnvironmentBranches.mockResolvedValue(branches)
@@ -389,4 +390,52 @@ it('keeps the editor closed when a different row is read-only', async () => {
   expect(await screen.findByText(label('cannotEdit'))).toBeVisible()
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(apps.patchEnvironment).not.toHaveBeenCalled()
+})
+
+it('opens scoped requests on demand in multi-environment settings', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({
+    viewerActorId: 'owner', canApprove: true, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: false, items: [],
+    policy: { mode: 'direct', revision: 0, protected: false, sourceEnvironmentIds: [] },
+  })
+  show()
+  const toggle = await screen.findByRole('button', { name: 'apps.requests.title · Prod' })
+  expect(apps.listEnvironmentRequests).not.toHaveBeenCalled()
+  fireEvent.click(toggle)
+  expect(await screen.findByText('apps.requests.new')).toBeVisible()
+  expect(apps.listEnvironmentRequests).toHaveBeenCalledWith({ appId: 'a', appEnvironmentId: 'prod' })
+})
+
+it('reaches request-only targets with no visible environments or reads of the hidden target', async () => {
+  apps.listAppEnvironments.mockResolvedValue({ items: [], defaultEnvironmentId: null, defaultWorkEnvironmentId: null })
+  apps.listRequestTargets.mockResolvedValue([{ appEnvironmentId: 'prod', name: 'Prod', bindingRevision: '17' }])
+  apps.listEnvironmentRequests.mockResolvedValue({
+    viewerActorId: 'bob', canApprove: false, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: true, items: [],
+    policy: { mode: 'approval_required', revision: 1, protected: true, sourceEnvironmentIds: ['test'] },
+  })
+  show({ ...app, environmentCapabilities: { canManageEnvironments: false } })
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.requests.title · Prod' }))
+  expect(await screen.findByText('apps.requests.empty')).toBeVisible()
+  expect(apps.listRequestTargets).toHaveBeenCalledWith('a')
+  expect(apps.listEnvironmentRequests).toHaveBeenCalledWith({ appId: 'a', appEnvironmentId: 'prod' })
+  expect(apps.getApp).not.toHaveBeenCalled()
+  expect(apps.listEnvironmentDeployments).not.toHaveBeenCalled()
+  expect(screen.queryByText('apps.requests.policy')).toBeNull()
+})
+
+it('does not duplicate visible targets and reads only the visible source when applying to a hidden target', async () => {
+  apps.listAppEnvironments.mockResolvedValue({ items: [items[1]], defaultEnvironmentId: 'test', defaultWorkEnvironmentId: 'test' })
+  apps.listRequestTargets.mockResolvedValue(items)
+  apps.listEnvironmentRequests.mockResolvedValue({
+    viewerActorId: 'bob', canApprove: false, canExecute: false, submitSourceEnvironmentIds: ['test'], canEditPolicy: false, items: [],
+    policy: { mode: 'approval_required', revision: 1, protected: true, sourceEnvironmentIds: ['test'] },
+  })
+  apps.listEnvironmentDeployments.mockResolvedValue({ servingAttempt: null, items: [] })
+  show({ ...app, environmentCapabilities: { canManageEnvironments: false } })
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.requests.title · Prod' }))
+  expect(screen.getAllByRole('button', { name: 'apps.requests.title · Test' })).toHaveLength(1)
+  fireEvent.click(await screen.findByText('apps.requests.new'))
+  fireEvent.change(screen.getByLabelText('apps.requests.source'), { target: { value: 'test' } })
+  expect(await screen.findByText('apps.requests.noRelease')).toBeVisible()
+  expect(apps.listEnvironmentDeployments).toHaveBeenLastCalledWith({ appId: 'a', appEnvironmentId: 'test' })
+  expect(apps.getApp).not.toHaveBeenCalledWith('a', { appEnvironmentId: 'prod' })
 })

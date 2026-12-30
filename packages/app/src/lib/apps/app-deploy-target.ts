@@ -36,7 +36,7 @@ export async function readDeployTarget(app: AppRow) {
   const choice = page.items.find(item => item.appEnvironmentId === appEnvironmentId)
   const pin = head?.sourcePin
   if (!detail || detail.id !== id || detail.teamId !== app.teamId || detail.appEnvironmentId !== appEnvironmentId ||
-      detail.environmentMode !== app.environmentMode || detail.canManageDeployment !== true ||
+      detail.environmentMode !== app.environmentMode || detail.canDeploy !== true ||
       detail.copyDeploymentPending || detail.provisionStatus !== 'ready' || isDeployInFlight(detail) ||
       detail.deployProgress?.phase === 'preflight_pending' || deployDisabledReason(detail) ||
       !choice || !isSelectable(choice) || !pin || pin.appId !== id || pin.appEnvironmentId !== appEnvironmentId ||

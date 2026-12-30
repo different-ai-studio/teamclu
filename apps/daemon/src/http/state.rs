@@ -220,6 +220,8 @@ pub struct HttpState {
     /// and when the HTTP server runs without a daemon actor behind it; the
     /// route then returns 503.
     pub local_rpc_tx: Option<LocalRpcTx>,
+    #[cfg(unix)]
+    pub(super) promotions: Arc<super::promotion_session::Bindings>,
     /// Backend session → TeamClu session registry for managed MCP adapters.
     pub runtime_context: Option<Arc<crate::runtime::context_service::RuntimeContextService>>,
     /// Per-session group-chat system prompt for managed backends (Pi v1).
@@ -278,6 +280,8 @@ impl HttpState {
             channel_reload_tx: None,
             onboarding: None,
             local_rpc_tx: None,
+            #[cfg(unix)]
+            promotions: Default::default(),
             runtime_context: None,
             session_prompt: None,
             session_attach: None,

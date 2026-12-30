@@ -463,7 +463,7 @@ describe('requestAgentDeploy', () => {
 describe('scoped handoff', () => {
   const id = '11111111-1111-4111-8111-111111111111'
   const appEnvironmentId = '22222222-2222-4222-8222-222222222222'
-  const row = { ...app, id, appEnvironmentId, environmentMode: 'multi', canManageDeployment: true, provisionStatus: 'ready',
+  const row = { ...app, id, appEnvironmentId, environmentMode: 'multi', canManageDeployment: false, canDeploy: true, provisionStatus: 'ready',
     gitRemoteUrl: 'https://token@private.invalid', publicUrl: 'https://test.invalid?signature=secret' } as AppRow
   const pin = { appId: id, appEnvironmentId, repositoryId: 'github:9', branch: 'test', bindingRevision: '9007199254740993',
     commitSha: 'a'.repeat(40), treeSha: 'b'.repeat(40) }
@@ -477,7 +477,7 @@ describe('scoped handoff', () => {
   })
   it.each(['changed session', 'permission', 'revision', 'workspace', 'missing target'])('refuses %s', async reason => {
     if (reason === 'changed session') mocks.activeSessionId = 's2'
-    if (reason === 'permission') mocks.getApp.mockResolvedValue({ ...row, canManageDeployment: false })
+    if (reason === 'permission') mocks.getApp.mockResolvedValue({ ...row, canManageDeployment: true, canDeploy: false })
     if (reason === 'revision') mocks.getGitHead.mockResolvedValue({ sourcePin: { ...pin, bindingRevision: '4' } })
     if (reason === 'workspace') mocks.open.mockRejectedValueOnce(new Error('secret'))
     await requestAgentDeploy(row, reason === 'missing target' ? undefined : target)

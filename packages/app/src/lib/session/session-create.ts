@@ -41,6 +41,8 @@ export type LocalDaemonWorkspaceBinding = {
 }
 
 interface CreateSessionShellArgs {
+  /** A shared seat is moved and verified after creating the new session. */
+  requireExactWorkspace?: boolean | 'moveAfterCreate'
   teamId: string
   creatorActorId: string
   title: string
@@ -100,6 +102,13 @@ export async function createSessionShell(
     })
     sessionId = created.sessionId
     const boundFromServer = created.participantWorkspaces?.[args.localWorkspace?.agentId ?? '']
+    if (args.requireExactWorkspace) {
+      const confirmed = args.requireExactWorkspace === 'moveAfterCreate'
+        ? args.localWorkspace === null
+        : args.localWorkspace && boundFromServer?.workspaceId === args.localWorkspace.workspaceId &&
+          boundFromServer.workspacePath === args.localWorkspace.path
+      if (sessionId !== requestedSessionId || !confirmed) throw new Error('Unconfirmed session workspace')
+    }
     if (boundFromServer?.workspaceId?.trim() && boundFromServer.workspacePath?.trim() && args.localWorkspace) {
       args = {
         ...args,

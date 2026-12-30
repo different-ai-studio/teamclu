@@ -67,7 +67,7 @@ function requireEvidence(ok: unknown): asserts ok {
   if (!ok) throw new ApiError(409, "artifact_conflict", "Build evidence does not match the deployment");
 }
 
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
   if (value && typeof value === "object") {
     return (

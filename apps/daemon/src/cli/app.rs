@@ -1,7 +1,7 @@
 //! `amuxd app …` — how agents create, deploy and manage TeamClu apps: the
 //! agents amuxd runs, and any other (Claude Code, Codex, a CI script).
 //!
-//! A thin client: every command is a `POST /v1/app-ops` to the running daemon
+//! A thin client: every command except promotion is a `POST /v1/app-ops` to the running daemon
 //! (`http::app_ops`), which runs the `teamclu-apps` flows on the daemon's own
 //! agent account. The bytes of `files get|put` move here, in this process.
 //!
@@ -59,7 +59,22 @@ pub struct AppTarget {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum PromotionCmd {
+    /// Execute the unique approved request bound to this live Pi session.
+    ///
+    /// No environment selector. If the outcome is unknown, check the request.
+    ///
+    /// Example: amuxd app promotion execute
+    Execute,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum AppAction {
+    /// Act on the promotion bound to this session over the local Unix socket.
+    Promotion {
+        #[command(subcommand)]
+        cmd: PromotionCmd,
+    },
     /// Discover internal APIs, save drafts and suggest changes for human review.
     Api {
         #[command(subcommand)]
@@ -1417,6 +1432,7 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
         })
     };
     let mut body = match action {
+        AppAction::Promotion { .. } => unreachable!("promotion requires the Unix socket"),
         AppAction::Api { cmd } => return cmd.body(cwd.as_deref()),
         AppAction::Whoami | AppAction::List => json!({}),
         AppAction::Environments { id } => json!({"appId":id}),
@@ -1622,6 +1638,7 @@ fn request_body(action: &AppAction, cwd: Option<String>) -> Result<Value, Usage>
 
 fn action_name(action: &AppAction) -> &'static str {
     match action {
+        AppAction::Promotion { .. } => unreachable!("promotion requires the Unix socket"),
         AppAction::Api { .. } => unreachable!("api chooses its own scope"),
         AppAction::Whoami => "whoami",
         AppAction::List => "list",
@@ -2590,7 +2607,69 @@ fn duplicate_environment(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsS
         .is_some()
 }
 
+#[cfg(unix)]
+async fn execute_promotion(socket: &std::path::Path, timeout: std::time::Duration) -> Value {
+    let body = json!({});
+    let request =
+        super::daemon_http::post_over_socket(socket, "/v1/promotion-session/execute", &body);
+    match tokio::time::timeout(timeout, request).await {
+        Ok(Ok(Ok(data))) => {
+            if let Ok(receipt) = serde_json::from_value::<crate::http::ExecutionReceipt>(data) {
+                return success(json!(receipt));
+            }
+        }
+        Ok(Ok(Err((403, _)))) => {
+            return error_envelope(
+                "promotion_session_unavailable",
+                "A unique approved Pi session is required.",
+                None,
+                4,
+                false,
+            )
+        }
+        _ => {}
+    }
+    error_envelope(
+        "promotion_outcome_unknown",
+        "Do not repeat the operation. Check the promotion request for its outcome.",
+        None,
+        8,
+        false,
+    )
+}
+
 pub fn run(args: AppArgs) -> anyhow::Result<i32> {
+    if let AppAction::Promotion {
+        cmd: PromotionCmd::Execute,
+    } = &args.action
+    {
+        if args.environment_id.is_some() {
+            return Ok(emit(
+                &args.output,
+                error_envelope(
+                    "invalid_environment_selector",
+                    "Promotion does not accept --environment-id",
+                    None,
+                    2,
+                    false,
+                ),
+            ));
+        }
+        #[cfg(unix)]
+        let result = tokio::runtime::Runtime::new()?.block_on(execute_promotion(
+            &super::daemon_http::runtime_socket(),
+            std::time::Duration::from_secs(135),
+        ));
+        #[cfg(not(unix))]
+        let result = error_envelope(
+            "promotion_session_unavailable",
+            "Promotion requires a local Unix socket.",
+            None,
+            4,
+            false,
+        );
+        return Ok(emit(&args.output, result));
+    }
     if args.environment_id.is_some() && duplicate_environment(std::env::args_os()) {
         return Ok(emit(
             &args.output,
@@ -2841,6 +2920,50 @@ mod tests {
     struct Harness {
         #[command(subcommand)]
         action: AppAction,
+    }
+
+    #[test]
+    fn promotion_execute_accepts_no_identity_or_credentials() {
+        assert!(Harness::try_parse_from(["app", "promotion", "execute"]).is_ok());
+        for arg in [
+            "--grant",
+            "--token",
+            "--session-id",
+            "--execution-id",
+            "--app",
+            "--id",
+        ] {
+            assert!(
+                Harness::try_parse_from(["app", "promotion", "execute", arg, "value"]).is_err()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn promotion_timeout_sends_one_empty_request_and_never_retries() {
+        use std::time::Duration;
+        use tokio::{io::AsyncReadExt, net::UnixListener};
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("promotion.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let result = execute_promotion(&path, Duration::from_millis(100)).await;
+        assert_eq!(exit_of(&result), 8);
+        assert_eq!(result["error"]["retryable"], false);
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(1), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut sent = String::new();
+        stream.read_to_string(&mut sent).await.unwrap();
+        assert!(sent.starts_with("POST /v1/promotion-session/execute HTTP/1.1"));
+        assert!(sent.ends_with("\r\n\r\n{}"));
+        assert!(!sent.to_lowercase().contains("authorization"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     fn parse(argv: &[&str]) -> AppAction {

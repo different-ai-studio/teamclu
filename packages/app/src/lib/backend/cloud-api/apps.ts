@@ -5,6 +5,8 @@ import type {
   AppsBackend,
   WorkBinding,
   EnvironmentBranchPage,
+  EnvironmentRequestPage,
+  RequestTarget,
   EnvironmentDeploymentPage,
   EnvironmentRollbackPreview,
   EnvironmentRollbackReceipt,
@@ -157,6 +159,49 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       }
       console.warn(`[cloud-api] apps: stopped after ${MAX_APP_PAGES} pages`);
       return out;
+    },
+    async listRequestTargets(appId) {
+      if (!isUuid(appId)) throw new Error("Invalid application");
+      const page = await client.get<Page<RequestTarget>>(`/v1/apps/${appId}/request-targets`);
+      if (!Array.isArray(page?.items) || new Set(page.items.map(row => row?.appEnvironmentId)).size !== page.items.length ||
+          page.items.some(row => !isUuid(row?.appEnvironmentId) || typeof row.name !== "string" ||
+            typeof row.bindingRevision !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(row.bindingRevision))) {
+        throw new Error("Unverified request targets");
+      }
+      return page.items.map(({ appEnvironmentId, name, bindingRevision }) => ({ appEnvironmentId, name, bindingRevision }));
+    },
+    async listEnvironmentRequests(target) {
+      const page = await client.get<EnvironmentRequestPage>(environmentPath(target) + "/requests");
+      const policy = page?.policy;
+      if (!isUuid(page?.viewerActorId) || !Array.isArray(page.items) ||
+          !["direct", "promotion_only", "approval_required"].includes(policy?.mode) ||
+          typeof policy.protected !== "boolean" || !Number.isSafeInteger(policy.revision) || policy.revision < 0 ||
+          typeof page.canApprove !== "boolean" || typeof page.canExecute !== "boolean" ||
+          !Array.isArray(page.submitSourceEnvironmentIds) || !page.submitSourceEnvironmentIds.every(isUuid) ||
+          !Array.isArray(policy.sourceEnvironmentIds) || !policy.sourceEnvironmentIds.every(isUuid) ||
+          page.items.some(row => row?.appId !== target.appId || row.appEnvironmentId !== target.appEnvironmentId ||
+            !isUuid(row.id) || !isUuid(row.actorId) ||
+            (row.kind === "promotion" && row.releaseId != null && !isUuid(row.releaseId)) || !row.snapshot || typeof row.markdown !== "string" ||
+            !["promotion", "configuration", "uninstall"].includes(row.kind) ||
+            !["pending", "rejected", "cancelled", "ready", "running", "released", "incomplete"].includes(row.state))) {
+        throw new Error("Unverified environment requests");
+      }
+      return page;
+    },
+    async submitEnvironmentRequest(target, { kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey }) {
+      if (!isUuid(sourceEnvironmentId) || !isUuid(releaseId) || sourceEnvironmentId === target.appEnvironmentId) {
+        throw new Error("Invalid promotion source");
+      }
+      await client.post(environmentPath(target) + "/requests", { kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey });
+    },
+    async decideEnvironmentRequest(target, requestId, { decision, reason }) {
+      if (!isUuid(requestId)) throw new Error("Invalid environment request");
+      const result = await client.post<{prCleanupPending?: boolean}>(
+        environmentPath(target) + "/requests/" + requestId + "/decision", { decision, reason });
+      return { prCleanupPending: result?.prCleanupPending === true };
+    },
+    async setEnvironmentPolicy(target, { mode, sourceEnvironmentIds, expectedRevision }) {
+      await client.put(environmentPath(target) + "/requests/policy", { mode, sourceEnvironmentIds, expectedRevision });
     },
     async listAppEnvironments(appId) {
       const page = await client.get<EnvironmentPage & { appId: string }>(
