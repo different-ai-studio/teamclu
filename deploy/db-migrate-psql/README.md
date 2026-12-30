@@ -77,3 +77,29 @@ old administrator-only Job or plan.
 Run `bash deploy/db-migrate-psql/tests/prod-role.sh` with PostgreSQL 17
 tools as a non-root user. The fixture uses a private Unix socket and synthetic
 SQL. PR CI also builds and tests the image without publishing it.
+
+### Production owner compatibility
+
+Staging requires Python 3.9+. Review `prod/inputs.sha256`, the inclusive
+line ranges and function signatures in `prod/owners.tsv`, SQL fragments
+and generated diff together. Run `sh tests/prod-compat.sh` from this
+directory. Compare each canonical migration with its staged `prod/`
+counterpart. Pin the image digest, canonical release subset and generated
+`prod/outputs.sha256` for independent replay. Do not mount replacement SQL.
+
+The production contract selects the baked variants for listed files only.
+Dev still uses the canonical SQL. The ledger records the canonical filename.
+The login writes the ledger, the migration owner runs ordinary DDL, and
+each protected operation checks the signature and original owner before
+switching locally. Temporary schema CREATE for the function owner is
+revoked within the same transaction. The nested cleanup helper does not
+grant the migration owner access to auth.users. The restore fix is a new
+forward migration. Keep the original file unchanged.
+
+Before applying, verify the approved role memberships, extension and
+writer schema, then replay on a disposable predecessor with matching ACLs.
+Preflight checks prerequisites, not every statement. On owner drift stop,
+inspect the failed transaction and read back the ledger. Retry only the
+same verified image and plan after correcting the cause. Committed files
+are skipped. Never remove ledger rows to force a rerun. B1 entrypoints,
+account upgrade privileges and Studio grants require separate review.
