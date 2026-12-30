@@ -209,14 +209,31 @@ it.each(['finish', 'stop', 'limit'])('polls a running request until %s', async m
   vi.useFakeTimers()
   try {
     apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [{ ...item, state: 'running' }] })
-    const view = show()
+    const onReleased = vi.fn()
+    const view = render(<PromotionRequests target={target} environments={environments} onReleased={onReleased} />)
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
     expect(screen.getByText(key('running'))).toBeVisible()
     if (mode === 'stop') view.unmount()
     if (mode === 'finish') apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [{ ...item, state: 'released' }] })
     await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
     expect(apps.listEnvironmentRequests).toHaveBeenCalledTimes(mode === 'stop' ? 1 : mode === 'finish' ? 2 : 61)
+    expect(onReleased).toHaveBeenCalledTimes(mode === 'finish' ? 1 : 0)
     if (mode === 'finish') expect(screen.getByText(key('released'))).toBeVisible()
     if (mode === 'limit') expect(screen.getByText(key('progressPaused'))).toBeVisible()
   } finally { vi.useRealTimers() }
+})
+
+it('refreshes only once when ready goes straight to released, ignoring older releases', async () => {
+  const onReleased = vi.fn()
+  const old = { ...item, id: 'old', state: 'released' }
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [old, { ...item, state: 'ready' }] })
+  render(<PromotionRequests target={target} environments={environments} onReleased={onReleased} />)
+  await screen.findByText(key('ready'))
+  expect(onReleased).not.toHaveBeenCalled()
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [old, { ...item, state: 'released' }] })
+  fireEvent.click(screen.getByText('apps.environments.refresh'))
+  await waitFor(() => expect(onReleased).toHaveBeenCalledTimes(1))
+  fireEvent.click(screen.getByText('apps.environments.refresh'))
+  await screen.findAllByText(key('released'))
+  expect(onReleased).toHaveBeenCalledTimes(1)
 })

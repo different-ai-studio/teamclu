@@ -33,6 +33,8 @@ type Props = {
   target: AppTarget
   environments: EnvironmentChoice[]
   requestOnlyRevision?: string
+  observations?: Map<string, Set<string>>
+  onReleased?: (id: string) => void
   onPolicyChange?: () => void
   isCurrent?: () => boolean
 }
@@ -47,6 +49,9 @@ export function RequestSections({ appId, current, ...props }: Omit<Props, 'targe
 }) {
   const { t } = useTranslation()
   const [extra, setExtra] = useState<RequestTarget[]>([])
+  // Keep the last observation across collapse without keeping any hidden
+  // request panels, approval controls or polling timers mounted.
+  const [observations] = useState(() => new Map<string, Set<string>>())
   const [open, setOpen] = useState('')
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -66,7 +71,7 @@ export function RequestSections({ appId, current, ...props }: Omit<Props, 'targe
           <span className="truncate">{t('apps.requests.title')} · {name}</span>
           <span aria-hidden="true">{open === id ? '▾' : '▸'}</span>
         </Button>
-        {open === id && <PromotionRequests {...props} target={{ appId, appEnvironmentId: id }}
+        {open === id && <PromotionRequests {...props} observations={observations} target={{ appId, appEnvironmentId: id }}
           requestOnlyRevision={current?.appEnvironmentId === id ? undefined : bindingRevision} />}
       </section>)}
   </>
@@ -76,7 +81,7 @@ export function PromotionRequests(props: Props) {
   return <TargetRequests key={props.target.appId + '/' + props.target.appEnvironmentId} {...props} />
 }
 
-function TargetRequests({ target, environments, isCurrent, requestOnlyRevision, onPolicyChange }: Props) {
+function TargetRequests({ target, environments, isCurrent, requestOnlyRevision, onPolicyChange, onReleased, observations }: Props) {
   const { t } = useTranslation()
   const active = usePanelActive()
   const { actors } = useActorDirectory()
@@ -98,6 +103,9 @@ function TargetRequests({ target, environments, isCurrent, requestOnlyRevision, 
 
   // The execution picker unmounts once a request starts. Keep polling here
   // until completion, or for five minutes before asking for a manual refresh.
+  const [observed] = useState(() => observations ?? new Map<string, Set<string>>())
+  const notifyRelease = useRef(onReleased)
+  useLayoutEffect(() => { notifyRelease.current = onReleased }, [onReleased])
   const currentScope = useRef(isCurrent)
   useLayoutEffect(() => { currentScope.current = isCurrent }, [isCurrent])
   useEffect(() => {
@@ -110,7 +118,14 @@ function TargetRequests({ target, environments, isCurrent, requestOnlyRevision, 
       try {
         const result = await getBackend().apps.listEnvironmentRequests({ appId, appEnvironmentId })
         if (!valid()) return
+        // A fast execution can skip running between two reads. Never replay
+        // earlier releases on mount or reload the whole settings form.
+        const key = appId + '/' + appEnvironmentId
+        const previous = observed.get(key)
+        const released = result.items.some(row => row.state === 'released' && previous?.has(row.id))
+        observed.set(key, new Set(result.items.filter(row => row.state !== 'released').map(row => row.id)))
         setPage(result)
+        if (released) notifyRelease.current?.(appEnvironmentId)
         if (!result.items.some(row => row.state === 'running')) return
         if (remaining-- > 0) timer = setTimeout(read, 5000)
         else setError('apps.requests.progressPaused')
@@ -120,7 +135,7 @@ function TargetRequests({ target, environments, isCurrent, requestOnlyRevision, 
     }
     void read()
     return () => { stale = true; clearTimeout(timer) }
-  }, [appId, appEnvironmentId, revision])
+  }, [appId, appEnvironmentId, revision, observed])
 
   function refresh() {
     setPanel(null)
