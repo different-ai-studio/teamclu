@@ -114,7 +114,7 @@ function Dispatch(props: Props & { teamId: string; userId: string }) {
       if (!current()) throw new Error()
       const started = await runtimeStart({
         targetActorId: selected, sessionId, workspaceId, worktree: path, agentType: AgentType.PI,
-        initialPrompt: '', permissionMode: 'default', timeoutMs: RUNTIME_START_RPC_TIMEOUT_MS,
+        initialPrompt: '', timeoutMs: RUNTIME_START_RPC_TIMEOUT_MS,
       })
       if (!started.accepted || !current()) throw new Error()
       const receipt = await bindPromotionSession({ ...request, purpose: 'execute', sessionId, agentId: selected })

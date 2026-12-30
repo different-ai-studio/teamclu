@@ -56,6 +56,7 @@ it('starts empty Pi, binds the selected session, then posts a fixed instruction'
   await dispatch()
   await screen.findByText('apps.requests.dispatched')
   expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session', initialPrompt: '', targetActorId: 'bot' }))
+  expect(mocks.start.mock.calls[0]?.[0]).not.toHaveProperty('permissionMode')
   expect(mocks.bind).toHaveBeenCalledWith(expect.objectContaining({ ...target, purpose: 'execute', requestId: 'one', sessionId: 'session', agentId: 'bot' }))
   expect(mocks.start).toHaveBeenCalledBefore(mocks.bind)
   expect(mocks.bind).toHaveBeenCalledBefore(mocks.send)
