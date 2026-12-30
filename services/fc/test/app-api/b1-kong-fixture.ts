@@ -8,7 +8,7 @@ import { startProxy } from './b1-kong-proxy.js';
 import { startEvidence } from './b1-kong-evidence.js';
 import { issueKeys } from './b1-kong-writer.js';
 import { deployPair, startUndeploy, finishUndeploy } from './b1-kong-deploy.js';
-import { prepareB1Grant, revokeB1Grant } from '../../src/lib/app-api/b1-grants.js';
+import { prepareB1Grant, revokeB1Grant } from './b1-grants-fixture.js';
 import { settleB1Withdrawal, createB1AckReader } from '../../src/lib/app-api/b1-withdrawal.js';
 import { createScopedWithdrawalController } from '../../src/lib/app-api/scoped-withdrawal.js';
 import { createDirectController } from '../../src/lib/app-api/direct-kong-controller.js';

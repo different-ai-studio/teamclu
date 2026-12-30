@@ -31,7 +31,7 @@ begin
    'versionId','version-2','crc64',checksum::text,'size',octet_length(payload));
 end $$;
 
-create function pg_temp.b1_joint_deploy(edge_id uuid,label text) returns void language plpgsql as $$
+create function pg_temp.b1_joint_deploy(edge_id uuid,label text,stop_after_claim boolean default false) returns void language plpgsql as $$
 declare
  admin_id constant uuid:='00000000-0000-0010-0000-000000000201';
  actor constant uuid:='00000000-0000-0010-0000-000000000401';
@@ -42,7 +42,7 @@ declare
  pin jsonb; manifest jsonb; fence jsonb; claim jsonb; material jsonb;
 begin
  select * into strict edge from amux.app_api_environment_edges
-   where id=edge_id and scoped_projection and revoked_at is null;
+   where id=edge_id and revoked_at is null;
  if label is distinct from (case when edge.target_app_environment_id=amux.initial_app_environment(edge.target_app_id)
     then 'prod' else 'test' end) then raise exception 'incorrect target label'; end if;
  foreach endpoint in array array[edge.caller_app_environment_id,edge.target_app_environment_id] loop
@@ -74,6 +74,7 @@ begin
    perform amux.pin_environment_address(e.id,'123','cn-hangzhou',fname,null,(fence->>'generation')::bigint);
    claim:=fence||jsonb_build_object('gitCommitSha',git,'revision',git,'requestHash',hash);
    perform amux.environment_operation(admin_id,e.app_id,e.id,'claim',claim||'{"b1Enabled":true}'::jsonb);
+   if stop_after_claim then return; end if;
    material:=amux.app_api_b1_material((fence->>'operationId')::uuid);
    if material is null then raise exception 'missing B1 deployment credentials'; end if;
    perform amux.environment_operation(admin_id,e.app_id,e.id,'finish',claim||jsonb_build_object(
@@ -86,7 +87,7 @@ begin
        'account','123','region','cn-hangzhou')));
    if not exists(select from amux.app_environments where id=e.id and current_deployment_id=attempt)
      then raise exception 'deployment did not become current'; end if;
-   if e.id=edge.target_app_environment_id then
+   if edge.scoped_projection and e.id=edge.target_app_environment_id then
      if amux.app_api_scoped_origin(edge.gateway_environment_id,e.app_id,e.id)->>'upstreamOrigin' is distinct from origin
        then raise exception 'private origin did not resolve'; end if;
    end if;

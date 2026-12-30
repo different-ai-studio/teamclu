@@ -428,8 +428,9 @@ async function waitForVerificationRetry(ms: number, signal?: AbortSignal) {
   }
 }
 
-export function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal): Promise<any> {
-  const request = new $fc.GetFunctionRequest({});
+export function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal, qualifier?: string): Promise<any> {
+  if (qualifier !== undefined && !/^[1-9][0-9]{0,19}$/.test(qualifier)) throw Error('Invalid FC version');
+  const request = new $fc.GetFunctionRequest({ qualifier });
   return verificationCall(signal, () => signal
     ? client.getFunctionWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
     : client.getFunction(functionName, request));

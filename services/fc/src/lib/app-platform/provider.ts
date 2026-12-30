@@ -138,6 +138,7 @@ export interface ComputeDriver {
   ops(options?: ComputeOptions): ComputeOps;
   /** The provider's raw view of one function, for drift checks. */
   getFunction(functionName: string, region: string, signal?: AbortSignal): Promise<unknown>;
+  getFunctionVersion?(functionName: string, region: string, qualifier: string, signal: AbortSignal): Promise<unknown>;
   /** What the provider can run, per region: documented runtimes and current layers. */
   readonly runtimes: RuntimeDiscovery;
 }

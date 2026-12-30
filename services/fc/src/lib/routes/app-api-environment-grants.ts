@@ -1,7 +1,8 @@
 import { isInternalApiRoute, stageOneUuid, STAGE_ONE_MAX_BODY_BYTES } from '../app-api/stage-one.js';
 import { ApiError } from '../http-utils.js';
 
-const collection = '/v1/apps/:targetAppId/environments/:targetAppEnvironmentId/internal-api/grants';
+export const environmentGrantsPath = '/v1/apps/:targetAppId/environments/:targetAppEnvironmentId/internal-api/grants';
+const reauthorize = '/v1/apps/:callerAppId/environments/:callerAppEnvironmentId/internal-api/reauthorize';
 const options = { rawBody: true, maxBodyBytes: STAGE_ONE_MAX_BODY_BYTES, noStore: true };
 const invalid = () => new ApiError(422, 'validation_failed', 'Invalid environment grant');
 const fields = ['callerAppId', 'callerAppEnvironmentId', 'operationId', 'method', 'path', 'requestId'];
@@ -19,14 +20,37 @@ function key(ctx) {
   return { ...target(ctx), edgeId: stageOneUuid(ctx.params.edgeId) };
 }
 
+function caller(ctx) {
+  if (ctx.event.rawQueryString) throw invalid();
+  return {
+    callerAppId: stageOneUuid(ctx.params.callerAppId),
+    callerAppEnvironmentId: stageOneUuid(ctx.params.callerAppEnvironmentId),
+  };
+}
+
+function readBody(ctx, required: string[]) {
+  let value;
+  try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(ctx.rawBody)); }
+  catch { throw invalid(); }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== required.length ||
+      required.some(field => !Object.hasOwn(value, field))) throw invalid();
+  return value;
+}
+
 export function registerEnvironmentApiGrants(router) {
-  router.post(collection, options, async ctx => {
+  router.get(reauthorize, options, async ctx => {
+    if (ctx.rawBody.length) throw invalid();
+    return { body: await ctx.repository.getEnvironmentApiKeyStatus(caller(ctx)) };
+  });
+  router.post(reauthorize, options, async ctx => {
+    const value = readBody(ctx, ['requestId', 'reservationId']);
+    const input = { ...caller(ctx), requestId: stageOneUuid(value.requestId), reservationId: stageOneUuid(value.reservationId) };
+    return { statusCode: 202, body: await ctx.repository.reauthorizeEnvironmentApiKey(input) };
+  });
+  router.post(environmentGrantsPath, options, async ctx => {
     const provider = target(ctx);
-    let value;
-    try { value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(ctx.rawBody)); }
-    catch { throw invalid(); }
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== fields.length ||
-        fields.some(field => !Object.hasOwn(value, field)) || !isInternalApiRoute(value.method, value.path) ||
+    const value = readBody(ctx, fields);
+    if (!isInternalApiRoute(value.method, value.path) ||
         value.path === '/internal/api/v1/teamclu-readiness') throw invalid();
     const input = {
       ...provider, callerAppId: stageOneUuid(value.callerAppId),
@@ -35,10 +59,10 @@ export function registerEnvironmentApiGrants(router) {
     };
     return { statusCode: 202, body: await ctx.repository.prepareEnvironmentApiGrant(input, stageOneUuid(value.requestId)) };
   });
-  router.get(collection + '/:edgeId', options, async ctx => ({
+  router.get(environmentGrantsPath + '/:edgeId', options, async ctx => ({
     body: await ctx.repository.getEnvironmentApiGrant(key(ctx)),
   }));
-  router.delete(collection + '/:edgeId', options, async ctx => ({
+  router.delete(environmentGrantsPath + '/:edgeId', options, async ctx => ({
     statusCode: 202, body: await ctx.repository.revokeEnvironmentApiGrant(key(ctx)),
   }));
 }

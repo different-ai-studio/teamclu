@@ -1,3 +1,4 @@
+import { readApigConfig } from "../../app-api/apig-controller.js";
 import { assertFcVersionConfig } from "../../app-environments/fc-adopt.js";
 import { makeRollbackRepo } from "../../app-environments/fc-rollback.js";
 import { createFcEvidenceReader } from "../../app-environments/fc-evidence.js";
@@ -2417,7 +2418,8 @@ export function makeAppsRepo(host: any) {
         if (ops || pilot) requireSource(input, appId, environment.environmentId!,
           await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
         const versioned = !!ops && scoped.snapshot?.fcRelease === true;
-        const scopedApi = !!ops && !versioned && b1Enabled();
+        const legacyScopedApi = !!ops && !versioned && b1Enabled();
+        const scopedApi = !!ops && !versioned && (legacyScopedApi || !!readApigConfig(process.env));
         const claimVersioned = async () => {
           if (!ops || !resources || !release || !forgeHosted || image || stageOne || resources.restoreOperationId ||
               !fcEnabled(scoped.operation, "deploy") || !usesPrivateFcOrigin() || !["data_app", "static_web"].includes(existing.type) ||
@@ -2470,7 +2472,7 @@ export function makeAppsRepo(host: any) {
         try {
           verificationSignal?.throwIfAborted();
           const b1 = scopedApi
-            ? await prepareB1Deployment(lifecycleAdmin, callerUserId, scoped.operation, requestHash, release!, resources!)
+            ? await prepareB1Deployment(lifecycleAdmin, callerUserId, scoped.operation, requestHash, release!, resources!, legacyScopedApi)
             : undefined;
           if (capture && b1) environmentUnavailable();
           const readEnrollment = async () => stageOne && !ops

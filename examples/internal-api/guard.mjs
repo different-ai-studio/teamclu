@@ -105,3 +105,28 @@ export function createGuard(env = process.env) {
     }
   };
 }
+
+// Opt in only after verifying FC invocation isolation and APIG header overwrite.
+// The synchronous verifier must use trusted invocation context, never HTTP headers.
+// Pass the original IncomingMessage and registered route constants, as above.
+export function createApigGuard(isTrustedInvocation) {
+  if (typeof isTrustedInvocation !== 'function') throw Error('APIG source verifier required');
+  return function guard(req, method, path) {
+    if (req.method !== method || req.url?.split('?', 1)[0] !== path ||
+        !['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(method) ||
+        !/^\/internal\/api\/v1\/[A-Za-z0-9_~-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path) ||
+        path.split('/').some(segment => segment === '.' || segment === '..') ||
+        path === '/internal/api/v1/teamclu-readiness') return {status: 404};
+    try {
+      const verified = isTrustedInvocation(req);
+      if (verified instanceof Promise) verified.catch(() => {});
+      if (verified !== true) return {status: 401};
+      // Match the controller's generated name. This label carries no signed claims.
+      const consumerName = req.headers['x-mse-consumer'];
+      if (typeof consumerName !== 'string' || !/^tc-consumer-[a-f0-9]{24}$/.test(consumerName)) return {status: 401};
+      return {consumerName};
+    } catch {
+      return {status: 401};
+    }
+  };
+}

@@ -5,19 +5,7 @@ import { resolveAppFunctionName } from '../apps-function-identity.js';
 import { createServiceRoleClient } from '../supabase.js';
 import { appFunctionTargetFromRow } from './shared.js';
 
-export function makeKongControllerRpc(): ServiceRpc {
-  const client = createServiceRoleClient();
-  const deadline = AbortSignal.timeout(5_000);
-  return async (name, args) => {
-    const { data, error } = await client.rpc(name, args).abortSignal(deadline);
-    if (error) {
-      const failure=Error('Kong controller RPC failed');
-      if(['40001','55P03','40P01'].includes(error.code))throw Object.assign(failure,{code:error.code});
-      throw failure;
-    }
-    return data;
-  };
-}
+export { makeControllerRpc as makeKongControllerRpc } from './app-api-controller.js';
 
 /** A restarted controller can refresh an existing route without replaying a publication or opening caller secrets. */
 export async function readDirectKongDeployment(

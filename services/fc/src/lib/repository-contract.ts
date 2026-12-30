@@ -6,9 +6,18 @@ import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "
 export type EnvironmentApiGrantKey = Pick<ApiEdgeInput, "targetAppId" | "targetAppEnvironmentId"> & { edgeId: string };
 export type EnvironmentApiGrantReceipt = {
   edgeId: string;
-  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified";
+  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified" | "revocation_confirmed";
+};
+export type EnvironmentApiCaller = Pick<ApiEdgeInput, "callerAppId" | "callerAppEnvironmentId">;
+export type EnvironmentApiKeyRotation = { requestId: string; status: "disabling" | "pending_deployment"; affectedEdges: number };
+export type EnvironmentApiKeyStatus = {
+  reservationId: string;
+  status: "available" | EnvironmentApiKeyRotation["status"];
+  affectedEdges: number;
 };
 export interface EnvironmentApiGrantRepository {
+  getEnvironmentApiKeyStatus(caller: EnvironmentApiCaller): Promise<EnvironmentApiKeyStatus>;
+  reauthorizeEnvironmentApiKey(input: EnvironmentApiCaller & { requestId: string; reservationId: string }): Promise<EnvironmentApiKeyRotation>;
   prepareEnvironmentApiGrant(input: ApiEdgeInput, requestId: string): Promise<EnvironmentApiGrantReceipt>;
   getEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
   revokeEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
@@ -1413,7 +1422,9 @@ export type EntryEvidence = {
     'origin_drift' | 'public_url' | 'extra_trigger' | 'domain_alias' | 'guard_unverified' | 'risk_accepted'>;
 };
 
+export type EnvironmentApiGrantLookup = Omit<ApiEdgeInput, "method" | "path">;
 export interface DiagnosticRepository {
+  diagnoseEnvironmentApiGrant(input: EnvironmentApiGrantLookup): Promise<{ grant: EnvironmentApiGrantReceipt | null }>;
   readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
 }

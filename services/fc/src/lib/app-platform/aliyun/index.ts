@@ -88,6 +88,10 @@ function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Compute
       const client = getFcClient(inRegion(profile, region));
       return (await getFunctionForVerification(client, functionName, signal)).body;
     },
+    getFunctionVersion: async (functionName, region, qualifier, signal) => {
+      const client = getFcClient(inRegion(profile, region));
+      return (await getFunctionForVerification(client, functionName, signal, qualifier)).body;
+    },
     runtimes: aliyunRuntimeDiscovery(region => getFcClient(inRegion(profile, region))),
   };
 }

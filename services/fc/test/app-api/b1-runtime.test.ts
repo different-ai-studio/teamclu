@@ -7,7 +7,7 @@ import { createApp } from '../../src/app.js';
 import { makeB1GrantRepo } from '../../src/lib/app-api/b1-runtime.js';
 
 const targetAppId = randomUUID(), targetAppEnvironmentId = randomUUID(), edgeId = randomUUID();
-const userId = randomUUID(), actorId = randomUUID(), teamId = randomUUID();
+const userId = randomUUID();
 const base = `/v1/apps/${targetAppId}/environments/${targetAppEnvironmentId}/internal-api/grants`;
 const body = { requestId: edgeId, callerAppId: randomUUID(), callerAppEnvironmentId: randomUUID(),
   method: 'GET', path: '/internal/api/v1/items', operationId: randomUUID() };
@@ -75,24 +75,17 @@ test('new grants fail closed on missing configuration and unverified identities'
 });
 test('disabled admission keeps target-bound status and revoke in one authenticated transaction', async () => {
   let revoked = false, transactions = 0;
-  const repo = makeB1GrantRepo(identity, async (_, run) => {
+  const repo = makeB1GrantRepo(identity, async (name, args) => {
     transactions++;
-    return run(async (sql, values) => {
-      if (sql.includes('amux.actors')) {
-        assert.deepEqual(values, [targetAppId, userId]);
-        return { rows: [{ actor_id: actorId, team_id: teamId }] };
-      }
-      if (sql.includes('app_api_b1_grant_status')) {
-        if (values[2] !== targetAppEnvironmentId) throw { code: 'PT404' };
-        assert.deepEqual(values, [actorId, targetAppId, targetAppEnvironmentId, edgeId]);
-        return { rows: [{ status: revoked ? 'revoking' : 'publication_confirmed' }] };
-      }
-      assert.match(sql, /app_api_revoke_environment_edge/);
-      assert.deepEqual(values, [actorId, edgeId, teamId]);
-      revoked = true;
-      return { rows: [{ revoked }] };
+    assert.equal(name, 'app_api_apig_manage');
+    if (args.p_te !== targetAppEnvironmentId) throw { code: 'PT404' };
+    assert.deepEqual(args, {
+      p_action: transactions === 2 ? 'get' : 'revoke', p_user: userId, p_target: targetAppId,
+      p_te: targetAppEnvironmentId, p_edge: edgeId, p_input: null, p_gateway: null, p_secret: null, p_ciphertext: null,
     });
-  }, { APP_API_B1_DATABASE_URL: config.APP_API_B1_DATABASE_URL });
+    if (args.p_action === 'revoke') revoked = true;
+    return { edgeId, status: revoked ? 'revoking' : 'publication_confirmed' };
+  }, {});
   const url = base + '/' + edgeId;
   assert.equal((await request(repo, 'DELETE', url.replace(targetAppEnvironmentId, randomUUID()))).status, 404);
   assert.equal(revoked, false);
@@ -105,30 +98,21 @@ test('disabled admission keeps target-bound status and revoke in one authenticat
 });
 test('provider authorization failures and malformed receipts cannot disclose driver data', async () => {
   for (const [code, status] of [['PT403',403],['PT409',409],['unknown',503],['',503]] as const) {
-    const repo = makeB1GrantRepo(identity, async (_, run) => run(async sql => {
-      if (sql.includes('amux.actors')) return { rows: [{ actor_id: actorId, team_id: teamId }] };
+    const repo = makeB1GrantRepo(identity, async () => {
       if (code) throw { code, message: 'private' };
-      return { rows: [{ status: 'private' }] };
-    }), config);
+      return { edgeId, status: 'private' };
+    }, config);
     await assert.rejects(repo.getEnvironmentApiGrant(key), { statusCode: status, message: /^(?!.*private)/ });
+  }
+  for (const result of [{ edgeId: randomUUID(), status: 'revoking' }, { edgeId, status: 'publication_confirmed' }]) {
+    const repo = makeB1GrantRepo(identity, async () => result, {});
+    await assert.rejects(repo.revokeEnvironmentApiGrant(key), { statusCode: 503 });
   }
 });
 
-test('even an enabled POST refuses an owner swap or stale B2 entrypoints before accessing grants', async () => {
-  for (const locked of [false, true]) {
-    const queries: string[] = [];
-    const repo = makeB1GrantRepo(identity, async (_, run) => run(async sql => {
-      queries.push(sql);
-      return { rows: [{ ready: queries.length === 1 && locked }] };
-    }), config);
-    assert.equal((await request(repo, 'POST', base, body)).status, 503);
-    assert.match(queries[0], /pg_try_advisory_xact_lock_shared/);
-    assert.equal(queries.length, locked ? 2 : 1);
-    if (locked) {
-      const install = await readFile(new URL('../../../supabase/manual/hangzhou-dev/app-api-b1-entrypoints.sql', import.meta.url), 'utf8');
-      const hashes = [...install.matchAll(/md5\(pg_get_functiondef\(\w+\)\)<>'(\w+)'/g)].slice(-2);
-      assert.equal(hashes.length, 2);
-      for (const [, hash] of hashes) assert.ok(queries[1].includes(hash));
-    }
-  }
+test('legacy Kong flags and a DSN cannot reopen environment grant admission', async () => {
+  let calls = 0;
+  const repo = makeB1GrantRepo(identity, async () => { calls++; }, config);
+  assert.equal((await request(repo, 'POST', base, body)).status, 503);
+  assert.equal(calls, 0);
 });

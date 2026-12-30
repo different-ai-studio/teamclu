@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { prepareB1Grant, revokeB1Grant, type GrantTx } from '../../src/lib/app-api/b1-grants.js';
+import { prepareB1Grant, revokeB1Grant, type GrantTx } from './b1-grants-fixture.js';
 
 const teamId = randomUUID(), gateway = randomUUID(), provider = randomUUID();
 const edge = {

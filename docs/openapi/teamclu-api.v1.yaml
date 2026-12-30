@@ -10722,7 +10722,129 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{callerAppId}/environments/{callerAppEnvironmentId}/internal-api/reauthorize:
+    get:
+      operationId: getEnvironmentApiKeyStatus
+      summary: Read the current credential reservation as caller environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: callerAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The available state confirms credential deployment only. Route access remains unverified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reservationId, status, affectedEdges]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  status: { type: string, enum: [available, disabling, pending_deployment] }
+                  affectedEdges: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: reauthorizeEnvironmentApiKey
+      summary: Replace an API key as caller environment administrator
+      description: >
+        Disabling the old key interrupts access to all current routes for this caller
+        environment on the platform-selected gateway. Only current grants can be restored.
+        The caller must separately approve and deploy the replacement credential.
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: callerAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, reservationId]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                  description: Idempotency key. Retry only with identical input.
+                reservationId:
+                  type: string
+                  format: uuid
+                  description: Expected reservation of the credential being replaced.
+      responses:
+        "202":
+          description: Request accepted. Deployment and access remain unverified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [requestId, status, affectedEdges]
+                properties:
+                  requestId: { type: string, format: uuid }
+                  status: { type: string, enum: [disabling, pending_deployment] }
+                  affectedEdges: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants:
+    get:
+      operationId: diagnoseEnvironmentApiGrant
+      summary: Check a scoped grant as the target environment administrator
+      description: |
+        Returns the active grant or its most recent withdrawal for the exact pair and operation.
+        Only configuration metadata is checked. No business request is sent. Agents cannot
+        supply an actor or confirmation. An absent grant confers no access.
+      tags: [Apps]
+      parameters:
+        - { in: path, name: targetAppId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: targetAppEnvironmentId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: callerAppId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: callerAppEnvironmentId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: operationId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Configuration receipt, or null if the pair has no grant history
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [grant]
+                properties:
+                  grant:
+                    oneOf:
+                      - { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+                      - { type: "null" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     post:
       operationId: prepareEnvironmentApiGrant
       summary: Prepare one explicit caller grant as target environment administrator
@@ -10850,6 +10972,7 @@ paths:
   /v1/apps/{appId}/internal-api/access/{operationId}/diagnose:
     get:
       operationId: diagnoseInternalApiAccess
+      description: Single-environment compatibility only. Multi-environment apps must check a scoped grant.
       summary: Read caller-specific deployment and gateway evidence without invoking the App
       tags: [Apps]
       parameters:
@@ -15610,8 +15733,8 @@ components:
         edgeId: { type: string, format: uuid }
         status:
           type: string
-          enum: [accepted, pending_deployment, publication_confirmed, revoking, denial_verified]
-          description: Only independent denial probes can establish denial_verified.
+          enum: [accepted, pending_deployment, publication_confirmed, revoking, revocation_confirmed, denial_verified]
+          description: revocation_confirmed means the gateway configuration no longer grants access. Only independent denial probes can establish denial_verified.
     AppRecycleReceipt:
       type: object
       required: [operationId, revision, lifecycle, deletedAt, purgeAfter]

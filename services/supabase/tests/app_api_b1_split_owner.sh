@@ -38,6 +38,8 @@ create role teamclu_migration_owner nologin noinherit nobypassrls;
 grant usage on schema amux to teamclu_platform_admin,teamclu_migration_owner;
 grant create on schema amux to teamclu_migration_owner;
 alter function amux.environment_operation(uuid,uuid,uuid,text,jsonb) owner to teamclu_platform_admin;
+-- 4B.2 and 4B.3 objects were created by the migration owner on Dev.
+alter function amux.api_retirement_guard() owner to teamclu_migration_owner;
 alter function amux.assert_environment_fence(uuid,uuid,uuid,bigint) owner to teamclu_platform_admin;
 grant execute on function amux.assert_initial_environment_fence(uuid,uuid,uuid,bigint),
   amux.bind_environment_result(uuid,bigint,amux.apps,jsonb),
@@ -53,7 +55,13 @@ grant execute on function amux.environment_operation(uuid,uuid,uuid,text,jsonb),
   amux.runtime_app(uuid,uuid) to teamclu_migration_owner;
 grant execute on function amux.lock_environment_snapshots(uuid[],uuid[]),
   amux.app_api_resolve_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text),
-  amux.app_api_scoped_binding(uuid,uuid,uuid,text) to teamclu_migration_owner;
+  amux.app_api_scoped_binding(uuid,uuid,uuid,text),
+  amux.app_api_scoped_placement(uuid,uuid,uuid,uuid,uuid,uuid,text,text),
+  amux.app_api_bootstrap_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text,uuid[],uuid[]),
+  amux.app_api_revoke_environment_edge(uuid,uuid),
+  amux.app_api_prepare_environment_edge(uuid,uuid,uuid,uuid,uuid,uuid,text,text,jsonb,uuid),
+  amux.app_api_issue_environment_caller(uuid,uuid,uuid,bigint,uuid,uuid,text)
+  to teamclu_migration_owner;
 grant select on amux.environment_gateway_dependencies to teamclu_platform_admin,teamclu_migration_owner;
 
 -- Model the actual table-owner path for the helpers. The old definer can
@@ -65,8 +73,13 @@ from pg_class where relnamespace='amux'::regnamespace and relkind in ('r','p')
    'app_api_environment_identities','app_api_environment_edges','app_api_identity_retirements',
    'actors','app_secrets','app_releases','app_release_archive_recoveries','app_environment_bindings',
    'app_environment_migrations','app_api_scoped_origins','app_api_environments','app_api_gateway_releases',
-   'app_api_jobs','app_api_scoped_observations','app_api_environment_edge_attempts',
-   'app_api_scoped_key_jobs','app_api_scoped_withdrawals') order by oid \gexec
+   'app_api_callers','app_api_stage_one_routes','app_api_jobs','app_api_scoped_observations','app_api_environment_edge_attempts',
+   'app_api_withdrawal_queue','app_api_environment_edge_audit','app_api_scoped_key_jobs','app_api_scoped_withdrawals') order by oid \gexec
+-- Model the two existing readable columns needed by legacy APIG diagnostics.
+-- Keep the original table owner and confine the fixture policy to its team.
+grant select(id,app_id) on amux.app_api_operations to teamclu_migration_owner;
+create policy apig_operation_read on amux.app_api_operations for select to teamclu_migration_owner
+  using (app_id in (select id from amux.apps where team_id='00000000-0000-0010-0000-000000000001'));
 -- app_api_actor checks the active member under FOR SHARE. Allow the
 -- fixture team's membership check only, without permitting writes.
 grant select,update(status) on amux.members to teamclu_migration_owner;
@@ -100,7 +113,7 @@ reject 'permission denied for schema amux' -c "$old" -c "$replace_probe"
 # Pin the local predecessor to the filesystem, never to the observed ledger.
 # Dev has historical rows outside the repository and uses its own manifest.
 precheck=$manual/app-api-b1-precheck.sql
-mapfile -t before < <(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | grep -vE '^20261231060[0-4]00_app_api_b1_')
+mapfile -t before < <(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | LC_ALL=C awk '$0 < "20261231060000_"')
 digest=$(printf '%s\n' "${before[@]}" | head -c -1 | md5sum | cut -d' ' -f1)
 check_before() {
   db -1 -v predecessor_count="${#before[@]}" -v predecessor_md5="$digest" "$@" -f "$precheck" -c rollback

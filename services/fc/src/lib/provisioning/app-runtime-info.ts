@@ -131,6 +131,11 @@ export async function verifyPrivateDeployment(
   }
   signal.throwIfAborted();
   const live: any = await platform.compute.getFunction(name, region, signal);
+  verifyFunctionReceipt(live, name, receipt, expectedEnv, envCheck);
+}
+
+export function verifyFunctionReceipt(live: any, name: string, receipt: FunctionDeployEvidence,
+  expectedEnv: Record<string, string>, envCheck: "subset" | "exact-internal-api") {
   const env = live?.environmentVariables;
   const { functionId, deployMarker, artifactKind, artifactIdentity } = receipt;
   const archive = artifactKind === "fc-zip-checksum";

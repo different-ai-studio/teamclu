@@ -14,6 +14,7 @@ import type { Scope } from './scoped-observer.js';
 import { originTarget } from './scoped-origin-refresh.js';
 
 type ServingRow = {
+  apiServingEpoch?: string;
   snapshot: ServingEvidence['snapshot'];
   deployment: ServingFacts['deployment'];
   latestAttemptId: string | null;
@@ -22,7 +23,7 @@ type ServingRow = {
     appId: string; appEnvironmentId: string; attemptId: string; generation: string;
     source: ServingFacts['source']; releaseId: string;
   };
-  material: Pick<ServingBinding, 'callers' | 'providers' | 'teamId'> & {
+  material: Pick<ServingBinding, 'callers' | 'providers' | 'teamId' | 'apigTargets'> & {
     manifest: ReleaseManifest; manifestDigest: string; configRef: string | null;
   };
   receipt: ServingBinding['receipt'];
@@ -35,8 +36,8 @@ type ServingRow = {
 
 // Both reads around GetFunction go back to SQL. In particular, never populate
 // the expected side from the pending gateway projection or latest_attempt_id.
-export function createB1Readback(rpc: ServiceRpc, env: NodeJS.ProcessEnv, shutdown?: AbortSignal) {
-  const serving = servingReader(async (scope, signal) => {
+export function b1ServingReader(rpc: ServiceRpc, env: NodeJS.ProcessEnv) {
+  return servingReader(async (scope, signal) => {
     const { appId, appEnvironmentId, gatewayEnvironmentId } = scope;
     const row = await rpc('app_api_b1_serving', {
       p_app: appId, p_environment: appEnvironmentId, p_gateway: gatewayEnvironmentId,
@@ -70,12 +71,17 @@ export function createB1Readback(rpc: ServiceRpc, env: NodeJS.ProcessEnv, shutdo
       target: originTarget({ ...row, targetAppId: appId, targetAppEnvironmentId: appEnvironmentId }),
       artifact: [deployment.generation, deployment.artifactDigest, row.version, deployment.gitSha],
       region: 'cn-hangzhou', receipt: row.receipt, callers, providers,
+      ...(material.apigTargets && { apigTargets: material.apigTargets }),
+      ...(row.apiServingEpoch !== undefined && { apiServingEpoch: row.apiServingEpoch }),
     };
-    return { facts, expected, snapshot, scopedBindings, sealed, binding,
+    return { facts, expected, snapshot, scopedBindings: scopedBindings === null && material.apigTargets ? [] : scopedBindings, sealed, binding,
       receipt: { appEnvironmentId, attemptId, releaseId, artifactDigest: artifact.digest,
         artifactLocator: artifact.locator, status: 'succeeded', configRef, manifestDigest } };
   });
-  const read = createScopedFcReadback(serving, env);
+}
+
+export function createB1Readback(rpc: ServiceRpc, env: NodeJS.ProcessEnv, shutdown?: AbortSignal) {
+  const read = createScopedFcReadback(b1ServingReader(rpc, env), env);
   return (scope: Scope) => read(scope, AbortSignal.any([AbortSignal.timeout(12000), ...(shutdown ? [shutdown] : [])]));
 }
 

@@ -483,7 +483,7 @@ test('grant admission requires live signed membership and separate request/reply
   await assert.rejects(requireB1Evidence(gateway, token, claim));
 });
 
-test('grant transaction checks actual placement and signed evidence before bootstrap', async t => {
+test('APIG grant uses server-selected placement without probing legacy Kong or falling back on conflict', async t => {
   const { makeB1GrantRepo } = await import('../../src/lib/app-api/b1-runtime.js');
   const { DEV_KONG_ADMIN_ORIGIN } = await import('../../src/lib/app-api/direct-kong-admin.js');
   const { scope, token, seen, signals } = await realPeer(t);
@@ -495,34 +495,18 @@ test('grant transaction checks actual placement and signed evidence before boots
   };
   const input = { callerAppId: randomUUID(), callerAppEnvironmentId: randomUUID(), targetAppId: scope.appId,
     targetAppEnvironmentId: scope.appEnvironmentId, operationId: randomUUID(), path: '/internal/api/v1/items', method: 'GET' };
-  const placement = {
-    caller: { appId: input.callerAppId, appEnvironmentId: input.callerAppEnvironmentId, gatewayEnvironmentIds: [gateway] },
-    target: { appId: input.targetAppId, appEnvironmentId: input.targetAppEnvironmentId, gatewayEnvironmentIds: [gateway] },
-  };
-  const statements: string[] = [];
-  const repo = makeB1GrantRepo(async () => ({ data: { user: { id: randomUUID() } } }), async (_, run) =>
-    run(async (sql, args) => {
-      statements.push(sql);
-      if (sql.includes('as ready')) return { rows: [{ ready: true }] };
-      if (sql.includes('amux.actors')) return { rows: [{ actor_id: randomUUID(), team_id: randomUUID() }] };
-      if (sql.includes('scoped_placement')) return { rows: [{ placement }] };
-      if (sql.includes('claim_nonce')) {
-        const claimed = await signals.claimNonce(args[0] as string, AbortSignal.timeout(100));
-        return { rows: [{ claimed }] };
-      }
-      throw { code: 'PT409' }; // Stop at the first write.
-    }), env);
-  const submit = () => repo.prepareEnvironmentApiGrant(input, randomUUID());
-  env.APP_API_GATEWAY_ENVIRONMENT_ID = randomUUID();
-  await assert.rejects(submit(), { statusCode: 503 });
-  assert.equal(seen.size, 0);
-  env.APP_API_GATEWAY_ENVIRONMENT_ID = gateway;
-  const healthy = signals.members;
+  const host = input.targetAppEnvironmentId + '.internal.example';
+  const apig = { gatewayEnvironmentId: gateway, instanceId: 'gw', httpApiId: 'api', environmentId: 'env',
+    accountId: '123', region: 'cn-hangzhou', domainIds: { [host]: 'dom' },
+    privateSuffix: 'internal.example', privateDnsVerified: true, quotaVerified: true };
+  const calls: unknown[] = [];
+  const repo = makeB1GrantRepo(async () => ({ data: { user: { id: randomUUID() } } }), async (name, args) => {
+    calls.push([name, args.p_gateway]);
+    throw { code: 'PT409' };
+  }, { ...env, APP_API_GATEWAY_ENVIRONMENT_ID: randomUUID(), APP_API_APIG_CONFIG: JSON.stringify(apig),
+    APP_API_APIG_ADMISSION_ENABLED: 'true', APP_SECRETS_ENCRYPTION_KEY: randomBytes(32).toString('base64') });
   signals.members = async () => { throw Error('offline'); };
-  await assert.rejects(submit(), { statusCode: 503 });
-  assert.ok(statements.every(sql => !sql.includes('bootstrap') && !sql.includes('claim_nonce')));
-  signals.members = healthy;
-  await assert.rejects(submit(), { statusCode: 409 });
-  assert.equal(seen.size, 3);
-  assert.match(statements.at(-1)!, /bootstrap_environment_edge/);
+  await assert.rejects(repo.prepareEnvironmentApiGrant(input, randomUUID()), { statusCode: 409 });
+  assert.deepEqual(calls, [['app_api_apig_manage', gateway]]);
+  assert.equal(seen.size, 0);
 });
