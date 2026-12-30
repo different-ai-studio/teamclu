@@ -1,3 +1,4 @@
+import { usePanelTarget } from './use-panel-target'
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2, Play, Square, Workflow } from 'lucide-react'
@@ -19,6 +20,7 @@ type QueryState =
 const buttonClass = 'h-7 gap-1.5 rounded-[7px] text-[12px]'
 
 export function AppDataSqlWorkbench({ appId, visible }: { appId: string; visible: boolean }) {
+  const target = usePanelTarget(appId)
   const { t } = useTranslation()
   const editorId = useId()
   const sizeErrorId = useId()
@@ -54,7 +56,7 @@ export function AppDataSqlWorkbench({ appId, visible }: { appId: string; visible
     activeOperation.current = operation
     setState({ status: 'running', mode })
     try {
-      const result = await getBackend().apps.runAppDataSql(appId, {
+      const result = await getBackend().apps.runAppDataSql(target, {
         operationId: operation.id,
         mode,
         sql,
@@ -75,7 +77,7 @@ export function AppDataSqlWorkbench({ appId, visible }: { appId: string; visible
     operation.cancelling = true
     setState({ status: 'cancelling', mode: operation.mode })
     try {
-      await getBackend().apps.cancelAppDataSql(appId, operation.id)
+      await getBackend().apps.cancelAppDataSql(target, operation.id)
     } catch {
       if (activeOperation.current !== operation) return
       operation.cancelling = false

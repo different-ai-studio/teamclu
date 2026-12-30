@@ -24,13 +24,12 @@ export function collectSessionsNeedingLiveInterest(
   byKey: Record<string, {
     sessionId: string;
     active: boolean;
-    pendingPermissionsByRequestId: Record<string, unknown>;
   }>,
 ): string[] {
   const ids = new Set<string>();
   for (const entry of Object.values(byKey)) {
     if (!entry.sessionId.trim()) continue;
-    if (entry.active || Object.keys(entry.pendingPermissionsByRequestId).length > 0) {
+    if (entry.active) {
       ids.add(entry.sessionId.trim());
     }
   }

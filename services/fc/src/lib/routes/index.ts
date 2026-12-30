@@ -1,3 +1,4 @@
+import { registerEnvironmentApiGrants } from "./app-api-environment-grants.js";
 import { purgeHostedRepository } from "../forge/inventory.js";
 import { registerApiDiagnostics } from "./app-api-diagnostics.js";
 import { registerApiConfirmations } from "./app-api-confirmations.js";
@@ -47,8 +48,11 @@ import { registerDocumentTrash } from "./document-trash.js";
 import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
+import { registerUiTemplates } from "./ui-templates.js";
+import { registerMemories } from "./memories.js";
 
 export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
+  registerEnvironmentApiGrants(router);
   registerApiCatalog(router, stageOneManagement);
   registerApiDiagnostics(router, stageOneManagement);
   registerApiConfirmations(router, stageOneManagement);
@@ -109,6 +113,10 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   // Owns /v1/teams/:teamId/wiki-maintainer* and must precede workspaces'
   // broader team route.
   registerWikiMaintainer(router);
+  // Owns /v1/teams/:teamId/ui-templates* and must precede workspaces.
+  registerUiTemplates(router);
+  // Owns /v1/teams/:teamId/memories* and must precede workspaces' broader team route.
+  registerMemories(router);
   // Org roles own /v1/teams/:teamId/roles* (OpenAPI listOrgRoles).
   registerOrgRoles(router);
   registerWorkspaces(router);
@@ -125,4 +133,4 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   registerSync(router);
 }
 
-export { registerAuth, registerTeams, registerSessions, registerApps, registerMessages, registerInvites, registerWorkspaces, registerSystem, registerActors, registerNotifications, registerIdeas, registerShortcuts, registerRuntime, registerAttachments, registerTelemetry, registerConfig, registerTeamSkills, registerMarketplace, registerTeamMcp, registerTeamEnvSecrets };
+export { registerAuth, registerTeams, registerSessions, registerApps, registerMessages, registerInvites, registerWorkspaces, registerSystem, registerActors, registerNotifications, registerIdeas, registerShortcuts, registerRuntime, registerAttachments, registerTelemetry, registerConfig, registerTeamSkills, registerMarketplace, registerTeamMcp, registerTeamEnvSecrets, registerMemories };

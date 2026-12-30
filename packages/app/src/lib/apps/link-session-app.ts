@@ -1,3 +1,4 @@
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { getBackend } from '@/lib/backend'
 import type { AppRow } from '@/lib/backend/types'
 import { useAppsStore } from '@/stores/apps-store'
@@ -35,7 +36,7 @@ export async function linkSessionToApp(sessionId: string, appId: string): Promis
     app = await getBackend().apps.getApp(appId)
     if (teamId) void useAppsStore.getState().load(teamId, { force: true })
   }
-  if (!app) return null
+  if (!app || isAppSummary(app)) return null
 
   try {
     await openAppSession(app, sessionId)

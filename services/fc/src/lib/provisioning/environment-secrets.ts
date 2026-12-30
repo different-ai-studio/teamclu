@@ -72,6 +72,7 @@ export function open(kind: string, ciphertext: string, env: Env = process.env): 
   return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
 }
 
+const originKind = "app_api_origin_key";
 export const OAUTH_CLIENT_SECRET_KIND = "oauth_client_secret";
 
 export type SecretScope = { appId: string; appEnvironmentId: string | null; kind: string };
@@ -149,7 +150,7 @@ async function lookup(admin: Admin, scope: SecretScope): Promise<SecretRow | nul
   return data;
 }
 
-async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, env?: Env): Promise<string | null> {
+async function scopedRow(admin: Admin, scope: SecretScope, enabled: boolean) {
   validateScope(scope);
   const { appId, appEnvironmentId } = scope;
   if (appEnvironmentId !== null) {
@@ -162,7 +163,25 @@ async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, en
       await initialEnvironmentId(admin, appId) !== appEnvironmentId) {
     throw appSecretsUnavailable("wrong initial environment");
   }
+  return row;
+}
+
+async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, env?: Env): Promise<string | null> {
+  const row = await scopedRow(admin, scope, enabled);
   return row === null ? null : openScoped(scope, row, env);
+}
+
+// Read-only. Authenticate and identify the very same row, including the V1
+// initial-environment restriction. Never allocate a secret during rollback.
+export async function readEvidenceCredential(admin: Admin, scope: SecretScope, env?: Env) {
+  if (scope.kind === originKind) throw appSecretsUnavailable();
+  if (!scope.appEnvironmentId || !await secretModeEnabled(admin)) throw appSecretsUnavailable();
+  const row = await scopedRow(admin, scope, true);
+  if (!row) throw appSecretsUnavailable();
+  const value = openScoped(scope, row, env);
+  if (!value) throw appSecretsUnavailable();
+  return { value, ref: { kind: row.kind, secretId: row.id, credentialRevision: row.credential_revision,
+    gatewayEnvironmentId: null, revoked: false } };
 }
 
 // Service-side B1 deploys only. The RPC checks the full operation, actor,
@@ -183,6 +202,7 @@ async function deploySecret(admin: Admin, scope: SecretScope, fence: OperationFe
 }
 
 export async function readSecret(admin: Admin, scope: SecretScope, env?: Env, fence?: OperationFence): Promise<string | null> {
+  if (scope.kind === originKind) throw appSecretsUnavailable();
   if (fence) return deploySecret(admin, scope, fence);
   return readInMode(admin, scope, await secretModeEnabled(admin), env);
 }
@@ -197,6 +217,7 @@ function newSecret(scope: SecretScope, plaintext: string, enabled: boolean): Sec
 }
 
 export async function ensureSecret(admin: Admin, scope: SecretScope, generate: () => string, fence?: OperationFence): Promise<string> {
+  if (scope.kind === originKind) throw appSecretsUnavailable();
   if (fence) {
     const value = await deploySecret(admin, scope, fence, generate);
     if (!value) throw appSecretsUnavailable("empty runtime secret");
@@ -249,4 +270,61 @@ export async function readLegacyToken(admin: Admin, appId: string, kind: string,
     throw appSecretsUnavailable("wrong initial environment");
   }
   return open(kind, data.ciphertext, env);
+}
+
+type OriginScope = { appId: string; appEnvironmentId: string };
+
+/** Generate independently of caller credentials. Only the database chooses the
+ * winner under the provider environment lock, together with draft registration. */
+export function originCandidate(scope: OriginScope, env?: Env, id: string = randomUUID()) {
+  const value = randomBytes(32).toString("base64url");
+  return { id, ciphertext: sealV2({ ...scope, kind: originKind }, id, value, env) };
+}
+
+export function openOriginKey(scope: OriginScope, row: SecretRow, env?: Env) {
+  try {
+    if (row.encryption_version !== 2) throw Error();
+    const value = openScoped({ ...scope, kind: originKind }, row, env);
+    if (value.length !== 43 || Buffer.from(value, "base64url").toString("base64url") !== value) throw Error();
+    return value;
+  } catch {
+    throw appSecretsUnavailable();
+  }
+}
+
+/** Service-role only. The authenticated actor and CAS are checked again inside
+ * reset. A retry after a lost reply must carry the original expectedRevision. */
+export async function resetOriginKey(
+  admin: { rpc: NonNullable<Admin["rpc"]> },
+  input: OriginScope & { userId: string; expectedRevision: number },
+  env?: Env,
+) {
+  const { appId, appEnvironmentId, userId, expectedRevision } = input;
+  if (!userId || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+    throw new ApiError(422, "validation_failed", "Invalid origin reset");
+  }
+  async function request(id?: string) {
+    try {
+      const { data, error } = await admin.rpc("app_api_origin_secret", {
+        p_app_id: appId, p_app_environment_id: appEnvironmentId,
+        p_action: id ? "reset" : "read", p_user_id: id ? userId : null,
+        p_candidate: id ? originCandidate({ appId, appEnvironmentId }, env, id) : null,
+        p_expected_revision: id ? expectedRevision : null,
+      });
+      if (error) throw error;
+      if (!data?.id || data.app_id !== appId || data.app_environment_id !== appEnvironmentId ||
+          data.kind !== originKind || data.revoked_at !== null || data.encryption_version !== 2 ||
+          !Number.isSafeInteger(data.credential_revision) || data.credential_revision < 1 ||
+          (id && (data.id !== id || data.credential_revision !== expectedRevision + 1))) throw Error();
+      return data as SecretRow;
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === "PT403") throw new ApiError(403, "forbidden", "Environment administrator required");
+      if (code === "PT409") throw new ApiError(409, "conflict", "Refresh the origin revision");
+      throw appSecretsUnavailable();
+    }
+  }
+  const current = await request();
+  const next = await request(current.id);
+  return { revision: next.credential_revision };
 }

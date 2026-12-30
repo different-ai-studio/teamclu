@@ -36,6 +36,13 @@ const cloudSession = {
 };
 
 describe("sessions module", () => {
+  it("preserves app linkage and distinguishes ordinary sessions from older responses", async () => {
+    for (const appId of ["app-1", null, undefined]) {
+      const client = mockClient({ "GET /v1/sessions/session-1": { ...cloudSession, appId } });
+      expect((await createSessionsModule(client).getSession("session-1", "team-1"))?.app_id).toBe(appId);
+    }
+  });
+
   it("listCurrentActorSessions calls /v1/sessions and maps fields", async () => {
     const client = mockClient({ "GET /v1/sessions?limit=50&teamId=team-1&kind=all": { items: [cloudSession], nextCursor: "cursor-1" } });
     const mod = createSessionsModule(client);

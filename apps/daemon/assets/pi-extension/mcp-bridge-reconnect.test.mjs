@@ -27,7 +27,8 @@ const nodeModules =
 
 function copyExtension(dir) {
   fs.copyFileSync(path.join(here, "teamclu.ts"), path.join(dir, "teamclu.ts"));
-  fs.copyFileSync(path.join(here, "readonly-allow.mjs"), path.join(dir, "readonly-allow.mjs"));
+  fs.copyFileSync(path.join(here, "knowledge-gate.mjs"), path.join(dir, "knowledge-gate.mjs"));
+  fs.copyFileSync(path.join(here, "shell-session.mjs"), path.join(dir, "shell-session.mjs"));
   fs.copyFileSync(path.join(here, "mcp-oauth.mjs"), path.join(dir, "mcp-oauth.mjs"));
 }
 

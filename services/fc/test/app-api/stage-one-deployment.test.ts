@@ -36,8 +36,8 @@ for (const mode of modes) {
     const excludedAtStart = ["qa-blocked", "qa-empty", "qa-expanded"].includes(mode);
     const automatic = mode.startsWith("default");
     const settings = {
-      APP_API_DIRECT_KONG_ENABLED: automatic && mode !== "default-unbound" ? "true" : undefined,
-      APP_API_DIRECT_KONG_ADMIN_ORIGIN: automatic ? DEV_KONG_ADMIN_ORIGIN : undefined,
+      APP_API_DIRECT_KONG_ENABLED: mode !== "default-unbound" ? "true" : undefined,
+      APP_API_DIRECT_KONG_ADMIN_ORIGIN: DEV_KONG_ADMIN_ORIGIN,
       APP_API_KONG_MODE: automatic ? "registry" : mode === "registry" ? "registry" : "static",
       APP_API_KONG_TEAM_ALLOWLIST: automatic ? undefined : teamId,
       APP_API_STAGE_ONE_ENABLED: ["default-off", "off", "deadline-off"].includes(mode) ? "false" : "true",

@@ -609,6 +609,14 @@ impl AppOps<'_> {
     /// or failed.
     pub async fn reseed(&self, row: &Value) -> Result<Value, OpError> {
         reseed_allowed(row_str(row, "provisionStatus").unwrap_or(""))?;
+        if row["environmentMode"] == "multi" {
+            // A bound branch already exists. Recover this checkout only,
+            // never initialize, push, or update provisioning on a default.
+            let mut out = self.clone_checkout(row).await?;
+            out["action"] = json!("reseed");
+            out["cloneOnly"] = json!(true);
+            return Ok(out);
+        }
         let report = run_seed(self, row, false, None).await;
         self.host.app_changed(row);
         if row_str(&report, "outcome") != Some("seeded") {
@@ -656,13 +664,17 @@ impl AppOps<'_> {
     /// because the only thing that could do there is destroy the checkout
     /// someone has.
     pub async fn download(&self, row: &Value) -> Result<Value, OpError> {
-        let app_id = row_id(row)?;
         let status = row_str(row, "provisionStatus").unwrap_or("");
         download_allowed(
             status,
             is_gitea_managed(row),
             row_str(row, "gitRemoteUrl").is_some(),
         )?;
+        self.clone_checkout(row).await
+    }
+
+    async fn clone_checkout(&self, row: &Value) -> Result<Value, OpError> {
+        let app_id = row_id(row)?;
         let (workdir, device) = self
             .app_workdir_on_this_machine(row)
             .await
@@ -739,7 +751,7 @@ impl AppOps<'_> {
         // An import whose first clone failed elsewhere now has its code here,
         // which is what `ready` means. The server lets only an admin write it;
         // for anyone else the write is refused and the download still stands.
-        if status != "ready" {
+        if row["environmentMode"] != "multi" && row["provisionStatus"] != "ready" {
             write_provision_status(self, row, "ready").await;
         }
         let mut report = json!({

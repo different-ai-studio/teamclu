@@ -1,33 +1,140 @@
-# App 双 Kong 网关与 FC 授权路径
+# App 公网入口与私网云原生 API 网关
 
-> 2026-12-27 · [Stage 1A 已正式结项](../verification/2026-12-27-app-api-stage-1a-closeout.md)。新 App 自动接入和新增密钥免重启见 [Stage 1B 实施计划](../superpowers/plans/2026-12-27-app-api-stage-1b.md)。
+## 当前架构基线
 
-## 杭州 dev 最新架构决定 · Cloud API 直管内网 Kong
+**2026-12-30 基线**　私网 Serverless APIG 使用 DNS 后端，通过 HTTPS 访问 App 唯一的 FC 私网 HTTP Trigger。杭州 dev 的内部 Kong 和密钥写入器已退役。APIG 尚未启用。平台 invoke 关闭。
 
-本节取代旧计划中的独立 Publisher、专用 PostgreSQL 实例和仅回环管理通路。首批范围为原同团队 QA A/B。部署状态见[杭州 dev 验收记录](../verification/hangzhou-dev-direct-kong.md)。
+### 调用与管理路径
 
 ```mermaid
 flowchart LR
-  A[App A · FC] -->|私网 HTTP 18080| L[内网 ALB]
-  L -->|HTTP 8000| K[app-internal-gateway]
-  K -->|HTTPS · FC 入口认证与 App JWT| B[App B · FC]
-  C[Cloud API 内置发布任务] -->|Admin API · 私网 HTTP 8001| K
-  subgraph DB[杭州 dev Platform DB]
-    P[(amux · 授权、任务、回执)]
-    G[(kong_app_internal · 网关配置)]
-  end
-  C <--> P
-  K <--> G
+  U[公网用户] --> X[app-external-gateway]
+  X -->|普通路径| L[Cloud API · 现有登录策略]
+  X -->|内部路径| D[拒绝]
+  L -->|HS256| T[FC 私网 HTTP Trigger]
+  A[App A · Test] -->|私网 HTTP · X-API-Key| G[私网 Serverless APIG]
+  G -->|精确授权 · DNS 后端 HTTPS 443 · 覆盖 Origin Key| T
+  T -->|普通路径需 HS256| B[App B · Prod]
+  T -->|内部路径豁免 HS256| V[App B 在业务逻辑前验证 Origin Key]
+  V -->|通过| B
+  M[管理员或获授权的 Agent] --> C[Cloud API · 授权管理]
+  C <-->|RPC| P[(Platform DB · 授权、任务、回执)]
+  C -.->|阿里云 OpenAPI 配置| G
 ```
 
-- Cloud API 在同一事务中保存授权与任务。内置后台任务按环境串行处理最新版本，复用现有编译器和 Admin 客户端，先撤回失效权限，再开放核验通过的路由。读回配置后记录版本与哈希。请求超时且写入结果不明时，先核实在途操作和实际配置再接管，防止旧版本覆盖撤权。管理回执和代理实际生效时间分别验证。
-- 内网 Kong 以 PostgreSQL 模式连接同一个 dev Platform database，使用 `KONG_PG_SCHEMA=kong_app_internal`。DBA 经 DMS 准备专用 schema 和权限，Kong 自带迁移工具管理内部表。迁移与运行使用独立角色，检查有效权限、默认授权、连接预算和升级兼容性。限制 Kong 角色访问平台业务对象。Cloud API 只经 Admin API 改动 Kong 实体。
-- 管理入口使用 ClusterIP 的 HTTP 8001，不启用 mTLS。管理凭据和短期令牌在此链路明文传输，启用前验证 NetworkPolicy 仅允许 dev Cloud API，其他工作负载不得连接。业务 ALB 仅转发代理请求。Kong 持有目标私钥，Cloud API 通过签名验证检查就绪。FC 现有 HS256 入口认证和 App RS256 验签需在常驻链路共同通过。
-- 杭州 dev 的业务私网 HTTP 监听端口选用 18080。共享 ALB 的 80 端口白名单未包含 QA FC 子网。首次验收从 A 的 FC 实例发出真实请求，核对授权前 404、授权后 200、撤权后连续三次网关 404，并在 Cloud API 重启后复查。
+- **公网业务**保留现有登录策略和普通路径的 HS256 验证，关闭 FC 默认公网 URL。公网默认域名和自定义域名都必须在登录跳转前拒绝内部命名空间。
+- **内网业务**调用方直接访问私网 APIG。网关验证调用方环境的 Consumer 和路由授权，移除 API Key，覆盖 `X-TeamClu-Origin-Key`，保留业务 `Authorization`。提供方 App 自行验证 Origin Key，不能以来源 IP、Host 或调用方自报身份代替。平台只提供[开发规范](2026-12-30-internal-api-agent-spec.md)，不提供 SDK 或中间件。
+- **管理面**由 Cloud API 复用现有 RPC 保存授权和持久任务，调用 APIG OpenAPI 管理配置。保留审计、部署回执、失败恢复和重新授权。无需新增数据库登录、直连、独立 Publisher、Key Writer 或 Attestor。
+
+### 授权边界
+
+| TeamClu 对象 | APIG 映射与约束 |
+| --- | --- |
+| 调用方应用环境 | 在网关上下文内独立的 Consumer。API Key 按需生成，通过调用方 App Secrets 交付，部署按调用方策略确认。 |
+| 提供方应用环境 | 使用受信部署回读的 FC 私网域名和同一 HTTP Trigger。Origin Key 为该环境的系统 Secret，管理员只能查看状态和重置。 |
+| 接口 | 按网关、目标环境、HTTP 方法和大小写敏感的精确路径区分。仅发布 `/internal/api/*` 下已登记的业务接口，版本号可选。查询参数不参与授权，不支持通配符授权。 |
+| 授权 | Consumer 仅授权到指定路由。每个独立授权的方法和路径使用独立路由。启用消费者认证后才开放流量。撤权只移除对应关系，保留其他有效授权。 |
+
+功能默认可用、默认零授权。提供方目标环境管理员决定授权。两端应用环境 ID 必须显式指定，核对 App 归属、同团队与唯一共同网关。允许 A.Test → B.Prod。新环境不继承凭据或授权，改名和切换默认环境不转移权限。受保护环境在审批接入前拒绝变更。
+
+Cloud API 按最新意图对账，遇到超时先读回，再决定是否重试。旧任务不得恢复撤权。区分待部署、配置已确认与实际调用结果，接受短暂的最终一致性。检查连接和重新授权围绕 Consumer、凭据和有效路由进行，不能复活已撤销授权。
+
+### 回源与切换条件
+
+1. 仅在目标环境明确接入后对单 Trigger 配置 `/internal/api/*` 豁免。普通路径保持 HS256。App 必须保护整个内部命名空间。FC 保留出站 VPC 配置，不要求入站 VPC 绑定。
+2. 调用方至网关的私网 HTTP 会明文传输凭据。网关回源使用 FC 托管证书与 HTTPS 443。隔离验证中错误 CA 或 SAN 仍可能成功，不能假设网关严格校验证书。禁止客户指定任意回源地址、重定向或 HTTP 降级。
+3. 平台只验固定 `GET /internal/api/health` 的公网拒绝、缺少密钥、错误密钥和正确密钥。通过记录绑定环境、在服部署、密钥修订及规范版本。首次验收通过才可发布文档和新增授权。更新复验失败时提示风险，保留已有授权，暂停新增。具体业务接口由 Agent 自测。
+4. 杭州 dev 兼容发布保持 APIG 关闭。启用前核对旧目录绑定、历史撤出证据、私网资源及真实公网阻断。禁止自动回退到原生 FC3 或已退役的 Kong。详见[验收记录](../verification/app-api-apig-dev.md)。
+
+### 历史 PoC · 杭州 dev 原生 FC3 后端
+
+以下结果仅适用于旧方案，不能作为 Serverless DNS 回源的验收证据。
+
+测试使用私网 `apigw.dev.x1`、两只临时 FC、消费者 A/C 和两条精确路由。测试与 TeamClu 正式授权流程分开进行。
+
+| 场景 | 实测结果 |
+| --- | --- |
+| 无 Trigger，或存在 HS256 Trigger，未限制入站 VPC | 原生 FC3 调用均成功。GET、POST、PUT、DELETE，路径、查询、请求头、中文 JSON、响应头和 200/201/400/404/500 均保留。 |
+| 同一 A 依次只授权第二条、两条都授权、撤第二条 | 两条路由分别为 403/200、200/200、200/403。全部撤销后 401，未授权 C 为 401，未发布方法和路径为 404。 |
+| 直接调用私网 Trigger | 无令牌或仅有 API Key 为 400，有效 HS256 为 200。未验证所有现有 App 的 RAM 权限。 |
+| 两轮指定 VPC 绑定 | 均出现 FC 403 `Resource access is bound by VPC`。第二轮约 16 秒后首次观测拒绝，删除 Trigger 仍拒绝。两次解绑后约 22 秒和 38 秒首次观测恢复。采样时间不代表 SLA。 |
+| 清理 | 临时网关、托管负载均衡、安全组、路由、策略、消费者、域名映射、后端服务和测试 FC 已清理。两个服务关联角色在依赖检查后删除并独立回读。 |
+
+下文为历史方案，保留早期授权图和验收依据。
 
 ## 历史方案及背景
 
-> 2026-12-23：本文件从旧实施分支恢复，描述已讨论设计，不代表最新dev已实现或环境已部署。执行以[最新实施条件评估](../plans/2026-12-23-app-api-stage-one-readiness.md)和修订实施计划为准。当前dev已存在Cloud API→FC的HS256源站JWT；“公网不签JWT”在本项目新能力中仅表示不签新增RS256内部调用JWT，不得据此删除既有源站防护。
+### 已取代的双 Kong 设计
+
+```mermaid
+flowchart LR
+  U[公网用户] --> X[app-external-gateway]
+  X -->|普通路径| L[现有登录门禁与源站保护]
+  L -->|Cloud API · HS256| T[FC 私网 HTTP Trigger]
+  T --> B[App B · Prod · FC]
+  A[App A · Test · FC] -->|Basic Auth · 私网 HTTP 18080| ALB[内网 ALB]
+  ALB -->|HTTP 8000| K[app-internal-gateway · Kong]
+  K -->|RS256 · 内网 CNAME| F[App B 独立 FC 自定义域名]
+  F -->|仅内部路径| B
+  subgraph C[Cloud API]
+    M[授权管理]
+    D[内置 Kong Controller]
+    W[内置密钥管理]
+  end
+  Admin[管理员或获授权的 Agent] --> M
+  subgraph DB[Platform DB]
+    P[(amux · 授权、任务、回执)]
+    G[(kong_app_internal · 网关配置)]
+  end
+  M -->|RPC| P
+  D <-->|RPC| P
+  W <-->|RPC| P
+  D -->|私网 Admin API · HTTP 8001| K
+  W -->|GET / PATCH| S[Kong 专用 Secret]
+  S -->|只读卷自动同步| K
+  K <--> G
+```
+
+图中端口沿用杭州 dev。公网网关拒绝 `/internal/api/v1/**`，不签发内部调用 JWT。普通路径保留既有登录策略。内网调用的每次请求由 Kong 执行认证和 ACL，不经过 Cloud API。Admin API 仅允许 Cloud API 私网访问，不经业务 ALB，不使用 mTLS。
+
+- **授权范围。** 功能默认可用、默认零授权。提供方目标环境管理员指定同团队的调用方与目标方，显式绑定两端 App 和不可变的应用环境 ID。平台解析唯一共同网关，网关环境 ID 与应用环境 ID 分开。允许 A.Test → B.Prod。新环境不继承凭据和授权，改名或切换默认环境不转移权限。受保护环境在接入配置审批前拒绝变更。
+- **接口匹配。** 按目标环境、HTTP 方法和完整路径授权，查询参数不参与匹配。调用方 Basic Auth 凭据通过 App Secrets 交付。Kong 清理伪造身份头并剥离调用凭据，仅用目标环境的私钥签发短时 RS256 JWT。内网 Kong 不持有或刷新 HS256 令牌。保留 App 自选验签及未接入时的风险提示。
+- **配置存储。** Cloud API 复用现有服务端 RPC，在同一事务保存授权决定和持久任务，无新增 Cloud API 数据库登录或 PostgreSQL 直连。Kong 使用 Platform DB 的独立 schema。Cloud API 只通过 Admin API 修改 Kong 配置。
+
+### FC 双入口与私网限制
+
+- 每个 App 使用独立内网自定义域名，按目标应用环境定位对应函数，不跨 App 共用。CNAME 指向 `<account_id>.<region_id>-internal.fc.aliyuncs.com`。域名只配置 `/internal/api/v1/*`，保留原路径，使用目标环境的 RS256 公钥验签。内网调用不依赖 HTTP Trigger。
+- 目标函数绑定允许调用的 VPC（`VpcBinding`）。现有出站 `vpcConfig` 保留。入站绑定作用于整个函数，切换前须确认 Cloud API 和 Kong 都能从允许的 VPC 回源。同 VPC 内仍需 JWT 和网关授权。
+- 公网业务经 Cloud API 使用 HS256 访问私网 HTTP Trigger，保持默认公网 URL 关闭。公网链路必须拒绝内部路径，HTTP Trigger 本身仍接受带有效 HS256 的内部路径请求。
+- 杭州 dev 隔离实测中，仅配置内网 CNAME 时，携带有效 RS256 经公网 FC 入口仍返回 200。绑定指定 VPC 后公网返回 403，私网返回 200。未创建 HTTP Trigger 的 Web 函数也通过。测试使用 HTTP 和合成令牌，未覆盖真实 Kong、Cloud API 或 HTTPS 证书。
+
+### 旧版授权与撤权何时生效
+
+| 情况 | 约定 |
+| --- | --- |
+| 管理员批准 | 授权决定持久化后即可发布。允许请求先于界面状态更新成功，无需两阶段开路。首次凭据部署仍由各自应用环境按策略确认。 |
+| 配置同步 | Kong 数据库模式使用原生缓存失效机制，设置 `KONG_DB_UPDATE_FREQUENCY=1`。接受秒级延迟，1 秒是轮询间隔，不是生效上限。 |
+| 撤权 | 优先移除失效权限。以 Admin API 确认的配置结果记录管理状态，允许代理短暂使用旧缓存。无需逐副本证明或模拟业务请求。 |
+| 失败或超时 | 按网关串行处理最新授权版本。使用稳定资源标识和接口支持的幂等操作。超时后读回实际配置，重试前核对最新意图。旧写入仍可能在途时保留保护和待确认状态，防止旧任务恢复已撤销授权。 |
+
+### 密钥管理与恢复
+
+Cloud API 按需生成 RSA 密钥对。其 Kubernetes 权限仅限指定命名空间中预建的 Kong 专用 Secret 的 `get` 和 `patch`。该权限能读取对象内全部私钥。更新使用 `resourceVersion` 防止并发覆盖。私钥只写入 Secret，提供方 App 部署验签公钥。Kubernetes 自动同步挂载文件，无需重启 Kong。首次同步可能晚于路由更新，缺钥时返回 503，文件就绪后恢复。
+
+| 页面操作 | 行为 |
+| --- | --- |
+| 检查连接 | 按需核对应用环境、网关、Key ID 和公钥指纹。区分密钥缺失、指纹不符与读取失败。检查结果不代表每个副本均已同步。 |
+| 重新授权 | 由目标环境管理员触发，重新发行密钥和 Key ID，更新关联、确认部署新公钥并更新 Kong 签名配置。只保留仍有效的授权，不复活撤权，不影响其他环境。等待部署、同步或失败时如实显示状态。 |
+
+整个 Secret 对象丢失时由运维先恢复对象，再按需重新授权。Cloud API 不创建或删除 Secret。
+
+### 与旧方案的关系
+
+独立 Publisher、独立 Key Writer、Attestor、Relay、Scope 和 Metadata 服务均不属于当前架构。取消为它们专设的证明通道、签名报告、持续观察器、防重放账本及数据库身份。保留业务认证、部署回执、操作版本、审计和失败恢复。平台 invoke 保持关闭。本次不涉及香蕉部署。
+
+历史依据见 [Stage 1A 结项](../verification/2026-12-27-app-api-stage-1a-closeout.md)、[Stage 1B 默认接入](../superpowers/specs/2026-12-27-app-api-default-access-design.md)和[杭州 dev 验收记录](../verification/hangzhou-dev-direct-kong.md)。下文保留原有时序图与历史决策，冲突处以文首当前架构基线为准。
+
+> 2026-12-23：本文件从旧实施分支恢复，描述已讨论设计，不代表最新dev已实现或环境已部署。当时的[实施条件评估](../plans/2026-12-23-app-api-stage-one-readiness.md)仅供追溯。当前dev已存在Cloud API→FC的HS256源站JWT；“公网不签JWT”在本项目新能力中仅表示不签新增RS256内部调用JWT，不得据此删除既有源站防护。
 
 保存本次讨论中的授权路径图，作为后续设计和实现的参考。这里描述的是目标方案；尚未部署的能力和待验证事项在文末列出。
 

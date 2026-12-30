@@ -28,7 +28,8 @@ import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } fr
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
-import type { AppRow, AppSessionRow } from '@/lib/backend/types'
+import type { SessionApp } from '@/lib/apps/app-session'
+import type { AppSessionRow } from '@/lib/backend/types'
 
 function SessionTitleInput({
   defaultValue,
@@ -276,7 +277,7 @@ function ArchivedSessionRow({
  * to decide between this and the list, and passing it down is what makes "no
  * app" unrepresentable here instead of a second empty state to keep in sync.
  */
-export function AppSessionsColumn({ app }: { app: AppRow }) {
+export function AppSessionsColumn({ app }: { app: SessionApp }) {
   const { t } = useTranslation()
   const { state: sidebarState } = useSidebar()
   const sidebarCollapsed = sidebarState === 'collapsed'
@@ -291,7 +292,9 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   const toggleSessionPinned = useSessionListStore((s) => s.toggleSessionPinned)
   const [sessions, setSessions] = React.useState<AppSessionRow[]>([])
   const [loading, setLoading] = React.useState(false)
-  const [creating, setCreating] = React.useState(false)
+  const [creatingAppId, setCreatingAppId] = React.useState<string | null>(null)
+  const creatingAppIdRef = React.useRef<string | null>(null)
+  const creating = creatingAppId === app.id
   const [renamingSessionId, setRenamingSessionId] = React.useState<string | null>(null)
   const [busySessionId, setBusySessionId] = React.useState<string | null>(null)
   const [detailSessionId, setDetailSessionId] = React.useState<string | null>(null)
@@ -382,7 +385,7 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   }, [])
 
   const openSession = React.useCallback(
-    async (targetApp: AppRow, sessionId: string) => {
+    async (targetApp: SessionApp, sessionId: string) => {
       // Started first, awaited last. The setup seats the daemon and binds the
       // checkout — daemon calls and Cloud API round trips on a first open — and
       // awaiting it before the switch left every click in this list sitting
@@ -426,31 +429,38 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
   openSessionRef.current = openSession
 
   const handleCreateSession = React.useCallback(async () => {
-    if (creating) return
+    const targetApp = app
+    if (creatingAppIdRef.current === targetApp.id) return
+    creatingAppIdRef.current = targetApp.id
     userPickedRef.current = true
-    setCreating(true)
+    setCreatingAppId(targetApp.id)
     try {
-      const sessionId = await createAppSessionShell(app)
+      const sessionId = await createAppSessionShell(targetApp)
       if (!sessionId) return
-      useAppsStore.getState().recordAppSession(app.id, sessionId)
+      useAppsStore.getState().recordAppSession(targetApp.id, sessionId)
       const row: AppSessionRow = {
         id: sessionId,
-        teamId: app.teamId,
-        title: app.name,
+        teamId: targetApp.teamId,
+        title: targetApp.name,
         mode: 'collab',
         lastMessageAt: null,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       }
       // createAppSessionShell has already put it into the session-list cache.
-      setSessions((prev) => [row, ...prev])
-      await useUIStore.getState().switchToSession(sessionId, { keepSidebarFilter: true })
+      if (appRef.current.id === targetApp.id) {
+        setSessions((prev) => [row, ...prev])
+        await useUIStore.getState().switchToSession(sessionId, { keepSidebarFilter: true })
+      }
     } catch (e) {
       console.error('[AppSessionsColumn] failed to create session', e)
     } finally {
-      setCreating(false)
+      if (creatingAppIdRef.current === targetApp.id) {
+        creatingAppIdRef.current = null
+      }
+      setCreatingAppId((cur) => (cur === targetApp.id ? null : cur))
     }
-  }, [app, creating])
+  }, [app])
 
   const handleRenameConfirm = React.useCallback(async (sessionId: string, title: string) => {
     setRenamingSessionId(null)
@@ -621,8 +631,9 @@ export function AppSessionsColumn({ app }: { app: AppRow }) {
               type="button"
               onClick={() => void handleCreateSession()}
               disabled={creating}
-              className="rounded-[8px] bg-coral px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-coral/90 disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded-[8px] bg-coral px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-coral/90 disabled:opacity-40"
             >
+              {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t('apps.newSession', '新建会话')}
             </button>
           </div>

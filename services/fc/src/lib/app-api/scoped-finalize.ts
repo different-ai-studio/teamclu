@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from './internal-variables.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isBindingRevision } from '../app-environments/access.js';
 import { ApiError } from '../http-utils.js';
@@ -7,7 +8,9 @@ import { buildScopedDeployment, type ScopedDeployment } from './deploy-receipt.j
 
 type DeploymentTarget = ScopedDeployment & {
   generation: string;
+  // The attempt reserves a staging key. Only the sealed manifest supplies FC code.
   artifactKey: string | null;
+  sealedArchive?: { locator: string; digest: string };
   image: string | null;
   gitCommitSha: string | null;
 };
@@ -18,6 +21,8 @@ export type ScopedDeploymentSource = {
   target: DeploymentTarget;
   read(signal?: AbortSignal): Promise<{
     target: DeploymentTarget;
+    apigTargets?: string[];
+    originSecret?: Parameters<typeof buildScopedDeployment>[5];
     callers: Parameters<typeof buildScopedDeployment>[1];
     providers: Parameters<typeof buildScopedDeployment>[2];
   } | null>;
@@ -49,7 +54,7 @@ export async function prepareScopedDeployment(
       )
         unavailable();
       const { target, callers, providers } = material;
-      const { appId, appEnvironmentId, attemptId, revision, generation, artifactKey, image, gitCommitSha } =
+      const { appId, appEnvironmentId, attemptId, revision, generation, artifactKey, sealedArchive, image, gitCommitSha } =
         target;
       if (
         appId !== input.appId ||
@@ -73,13 +78,17 @@ export async function prepareScopedDeployment(
           : 'apps/' + appId + '/deploys/';
       if (
         isContainerKind(input.declaration.build.kind)
-          ? !image || artifactKey !== null || input.ossObjectName !== ''
+          ? !image || artifactKey !== null || sealedArchive !== undefined || input.ossObjectName !== ''
           : image !== null ||
             artifactKey !== prefix + attemptId + '/code.zip' ||
-            input.ossObjectName !== artifactKey
+            !sealedArchive ||
+            !/^sha256:[a-f0-9]{64}$/.test(revision) ||
+            sealedArchive.digest !== revision ||
+            sealedArchive.digest !== input.archiveEvidence?.digest ||
+            sealedArchive.locator !== input.archiveEvidence.locator
       )
         unavailable();
-      return { material, variables: buildScopedDeployment(target, callers, providers, env) };
+      return { material, variables: buildScopedDeployment(target, callers, providers, env, material.apigTargets, material.originSecret) };
     } catch {
       // Neither reader errors nor credential details may escape to the client.
       unavailable();
@@ -90,7 +99,7 @@ export async function prepareScopedDeployment(
     const current = await snapshot();
     if (
       !isDeepStrictEqual(first, current) ||
-      Object.keys(variables).some((key) => key.startsWith('TEAMCLU_INTERNAL_API_'))
+      Object.keys(variables).some((key) => isInternalApiVariable(key))
     )
       unavailable();
     Object.assign(variables, current.variables);

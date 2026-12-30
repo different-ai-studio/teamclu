@@ -567,6 +567,43 @@ pub async fn seed_app(
     State(state): State<HttpState>,
     Json(body): Json<SeedAppBody>,
 ) -> Result<Json<SeedAppResponse>, HttpError> {
+    checkout_app(principal, state, body, None).await
+}
+
+// A dedicated route makes older daemons fail closed instead of silently
+// ignoring a new optional field and checking out the repository default.
+#[derive(Deserialize)]
+pub struct BranchClone {
+    branch: String,
+    #[serde(flatten)]
+    seed: SeedAppBody,
+}
+
+pub async fn clone_branch(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Json(body): Json<BranchClone>,
+) -> Result<Json<SeedAppResponse>, HttpError> {
+    let seed = body.seed;
+    if seed.clone_only != Some(true)
+        || seed.adopt_existing == Some(true)
+        || seed
+            .git_remote_url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+        || seed.workdir.is_some()
+    {
+        return Err(HttpError::validation("expected a branch clone"));
+    }
+    checkout_app(principal, state, seed, Some(body.branch)).await
+}
+
+async fn checkout_app(
+    principal: Principal,
+    state: HttpState,
+    body: SeedAppBody,
+    branch: Option<String>,
+) -> Result<Json<SeedAppResponse>, HttpError> {
     let api_base = state.backend.as_ref().and_then(|b| b.cloud_base_url());
     require_scope(&principal, "workspace:write")?;
 
@@ -675,6 +712,7 @@ pub async fn seed_app(
                     key,
                     git_user_name.as_deref(),
                     git_user_email.as_deref(),
+                    branch.as_deref(),
                 )?;
                 account(url);
                 Ok(("ready", None))
@@ -697,6 +735,7 @@ pub async fn seed_app(
                     &app_id,
                     &workdir_path,
                     https_credential.as_ref(),
+                    branch.as_deref(),
                 )?;
                 Ok(("ready", None))
             }
@@ -756,9 +795,12 @@ fn map_seed_error(err: anyhow::Error) -> HttpError {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildAppBody {
+    pub source_pin: Option<crate::sync::app_build::SourcePin>,
+    pub attempt_id: Option<uuid::Uuid>,
+    pub expected_declaration: Option<crate::sync::app_build::AppDeclaration>,
     /// Cloud app id — names the per-app workdir when `workdir` is omitted.
     #[serde(default)]
     pub app_id: String,
@@ -830,6 +872,12 @@ impl std::fmt::Debug for ImagePushBody {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildAppResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_pin: Option<crate::sync::app_build::SourcePin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_proof: Option<serde_json::Value>,
     pub status: &'static str,
     /// What the app declared about how it is built and run.
     pub declaration: crate::sync::app_build::AppDeclaration,
@@ -908,8 +956,8 @@ pub async fn build_app(
         .map(str::trim)
         .filter(|u| !u.is_empty())
     {
-        Some(_) => cloud_git_authority(api_base.as_deref()).await,
-        None => None,
+        Some(_) if body.source_pin.is_none() => cloud_git_authority(api_base.as_deref()).await,
+        _ => None,
     };
 
     // Split now rather than inside the build closure: the upload URL is needed
@@ -928,7 +976,16 @@ pub async fn build_app(
         !git_remote_url.is_empty(),
         !deploy_key_pem.is_empty(),
     ];
-    let use_git = present.iter().all(|p| *p);
+    let scoped = body.source_pin.is_some();
+    if scoped != body.attempt_id.is_some()
+        || scoped != body.expected_declaration.is_some()
+        || (scoped && !(present[0] && present[1]))
+    {
+        return Err(HttpError::validation(
+            "Scoped build requires source, attempt, declaration and Git origin",
+        ));
+    }
+    let use_git = scoped || present.iter().all(|p| *p);
     if !use_git && present.iter().any(|p| *p) {
         return Err(HttpError::validation(
             "gitCommitSha, gitRemoteUrl and deployKeyPem must be supplied together",
@@ -955,7 +1012,7 @@ pub async fn build_app(
     }
     let response_revision = expected_revision.clone();
 
-    let built = tokio::task::spawn_blocking(move || {
+    let (built, source_pin, build_proof) = tokio::task::spawn_blocking(move || {
         if use_git {
             if expected_revision != git_commit_sha {
                 anyhow::bail!("build revision differs from preflight git SHA");
@@ -969,6 +1026,8 @@ pub async fn build_app(
             commit_sha: &git_commit_sha,
             remote_url: &git_remote_url,
             deploy_key_pem: &deploy_key_pem,
+            pin: body.source_pin.as_ref(),
+            http_url: build_git_http_url.as_deref(),
         });
         let push = push_body
             .as_ref()
@@ -978,6 +1037,12 @@ pub async fn build_app(
                 username: i.username.trim(),
                 password: &i.password,
             });
+        if let (Some(expected), Some(git)) = (body.expected_declaration.as_ref(), git_ctx.as_ref())
+        {
+            let (built, proof) =
+                crate::sync::app_build::build_scoped(&workdir_path, git, push.as_ref(), expected)?;
+            return Ok((built, body.source_pin, Some(proof)));
+        }
         let built = crate::sync::app_build::build_artifact_for_deploy(
             &workdir_path,
             git_ctx.as_ref(),
@@ -1000,7 +1065,7 @@ pub async fn build_app(
         {
             anyhow::bail!("imported checkout changed during build");
         }
-        Ok::<_, anyhow::Error>(built)
+        Ok::<_, anyhow::Error>((built, None, None))
     })
     .await
     .map_err(|e| HttpError::internal(format!("build task panicked: {e}")))?
@@ -1018,12 +1083,15 @@ pub async fn build_app(
     // A container build has already put its result where the deployment reads
     // it from; only an archive still has to travel.
     if let (Some(bytes), Some(presigned_put)) = (built.product.archive(), &presigned_put) {
-        let resp = reqwest::Client::new()
+        let resp = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| HttpError::internal("Cannot prepare archive upload"))?
             .put(presigned_put)
             .body(bytes)
             .send()
             .await
-            .map_err(|e| HttpError::internal(format!("upload PUT failed: {e}")))?;
+            .map_err(|e| HttpError::internal(format!("upload PUT failed: {}", e.without_url())))?;
         if resp.status() == axum::http::StatusCode::FORBIDDEN {
             return Err(HttpError::validation(
                 "presigned upload URL expired; retry deploy",
@@ -1038,6 +1106,9 @@ pub async fn build_app(
     }
 
     Ok(Json(BuildAppResponse {
+        source_pin,
+        attempt_id: body.attempt_id,
+        build_proof,
         status: "built",
         git_commit_sha,
         declaration,

@@ -30,7 +30,6 @@ import {
   loadAgentWorkspaceLookups,
   runtimeStartWorkspaceArgs,
 } from '@/lib/teamclu/resolve-runtime-start-workspace'
-import { mentionPermissionMetadata } from '@/lib/session/session-permission-mode-wire'
 import { resolveSessionWorkspacePath } from '@/lib/session/session-by-workspace'
 import { RUNTIME_START_RPC_TIMEOUT_MS } from '@/lib/teamclu/runtime-rpc-timeouts'
 
@@ -41,6 +40,8 @@ export type LocalDaemonWorkspaceBinding = {
 }
 
 interface CreateSessionShellArgs {
+  /** A shared seat is moved and verified after creating the new session. */
+  requireExactWorkspace?: boolean | 'moveAfterCreate'
   teamId: string
   creatorActorId: string
   title: string
@@ -100,6 +101,13 @@ export async function createSessionShell(
     })
     sessionId = created.sessionId
     const boundFromServer = created.participantWorkspaces?.[args.localWorkspace?.agentId ?? '']
+    if (args.requireExactWorkspace) {
+      const confirmed = args.requireExactWorkspace === 'moveAfterCreate'
+        ? args.localWorkspace === null
+        : args.localWorkspace && boundFromServer?.workspaceId === args.localWorkspace.workspaceId &&
+          boundFromServer.workspacePath === args.localWorkspace.path
+      if (sessionId !== requestedSessionId || !confirmed) throw new Error('Unconfirmed session workspace')
+    }
     if (boundFromServer?.workspaceId?.trim() && boundFromServer.workspacePath?.trim() && args.localWorkspace) {
       args = {
         ...args,
@@ -474,9 +482,6 @@ export async function createSessionWithFirstMessage(
       model: args.modelId ?? null,
       metadata: {
         mention_actor_ids: mentionActorIds,
-        // Just created here by a person, so it is interactive even though the
-        // session list has no row for it yet.
-        ...mentionPermissionMetadata(sessionId, mentionActorIds, { newInteractiveSession: true }),
         ...knowledgeRequestMetadata(trimmed),
       },
     })
@@ -631,8 +636,8 @@ export async function startAgentRuntimesAsync(
   // behind the switch so the session list stays responsive), so wait for any
   // setup still in flight for this session first.
   if (args.sessionId?.trim()) {
-    const { waitForAppSessionSetup } = await import('@/lib/apps/app-session-setup')
-    await waitForAppSessionSetup(args.sessionId)
+    const { prepareRuntimeSession } = await import('@/lib/apps/app-session-setup')
+    await prepareRuntimeSession(args.sessionId, args.teamId)
   }
   const sessionWorkspacePath = args.sessionId?.trim()
     ? (await resolveSessionWorkspacePath(args.teamId, args.sessionId).catch(() => null))?.trim() ||
@@ -792,16 +797,12 @@ export async function startAgentRuntimesAsync(
       // RPC topic is amux/{team}/{agentActorId}/rpc/req — the routing segment
       // is the agent's actor_id.
       const forkFrom = runtimeForkFromForSession(args.sessionId);
-      const { runtimePermissionStartFields } = await import(
-        '@/lib/teamclu/sync-session-permission-mode'
-      );
       const runtimeStartArgs = {
         targetActorId: agentActorId,
         ...runtimeStartWorkspaceArgs(runtimeWorkspaceId, isLocalDaemonAgent ? localWorktree : ''),
         sessionId: args.sessionId,
         agentType,
         initialPrompt: '',
-        ...runtimePermissionStartFields(args.sessionId, agentActorId),
         ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
         ...(forkFrom ? { forkFrom } : {}),
         timeoutMs: rpcTimeoutMs,

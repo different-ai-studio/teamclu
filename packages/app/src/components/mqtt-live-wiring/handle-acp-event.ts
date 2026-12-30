@@ -6,8 +6,6 @@ import { agentTurnErrorDisplay, classifyAgentTurnErrorName, formatAgentTurnError
 import { patchPersistedToolResult, patchPersistedToolUse, syncStreamingToolOutputsFromLocalCache } from "@/lib/stream/streaming-persist";
 import { streamActorIdFromLiveEvent } from "@/lib/daemon/teamclu-events";
 import { getFlushedTurn, noteTurnOpened } from "@/lib/stream/flushed-turn-registry";
-import { handleAcpPermissionRequest } from "@/lib/teamclu/handle-acp-permission-request";
-import { clearPendingPermissionsOnTurnIdle } from "@/lib/teamclu/handle-session-event-permission-resolved";
 import { isStreamInterruptible, useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { logInterruptMsgDiag, summarizePendingReplies, summarizeStreamEntry } from "@/lib/diagnostics/interrupt-msg-diag";
 import { logStreamToolDiag } from "@/lib/diagnostics/stream-tool-diag";
@@ -16,7 +14,6 @@ import { recordLatencyProbe } from "@/lib/diagnostics/latency-probe";
 import { reportSkillUsage } from "@/lib/telemetry/skill-usage";
 import { resolveOrphanSubagentParentToolId, shouldBufferUnboundChildAcpEvent, shouldRouteOrphanSubagentEvent } from "@/lib/teamclu/subagent-acp-routing";
 import { routeSubagentAcpEvent } from "@/lib/teamclu/subagent-acp-route";
-import { tryBindChildFromPermission } from "@/lib/teamclu/subagent-acp-binding";
 import { handleCompactionRawEvent } from "@/lib/stream/handle-compaction-raw-event";
 import { parseQuestionSettlementBody } from "@/lib/teamclu/question-settlement";
 import { useSessionStore } from "@/stores/session-store";
@@ -60,61 +57,14 @@ export function handleAcpEvent(
             const acpSid = decoded.amuxEnvelope?.acpSessionId?.trim() ?? "";
             if (acpSid) {
               const streamStore = useV2StreamingStore.getState();
-              const eventCase = decoded.acpEvent.event?.case;
               const parentToolId = streamStore.childAcpSessionToToolId[acpSid];
-              if (eventCase === "permissionRequest") {
-                // Subagent permission must surface on the parent actor immediately.
-                // Do NOT buffer waiting for task→child bind: opencode often asks
-                // before task rawOutput carries sessionId, and a buffered ask
-                // never renders a card (agent hangs forever).
-                // Do NOT bind via params.toolCallId — that is the child tool
-                // (e.g. bash), not the parent task tool id.
-                const pr2 = decoded.acpEvent.event?.value as {
-                  requestId?: string;
-                  toolName?: string;
-                  description?: string;
-                  params?: Record<string, string>;
-                  options?: Array<{ optionId?: string; kind?: string; name?: string }>;
-                };
-                const childSid =
-                  pr2.params?.childSessionId?.trim() || acpSid;
-                const bindTo =
-                  parentToolId ??
-                  resolveOrphanSubagentParentToolId(sid, actorId, streamStore);
-                if (bindTo && childSid) {
-                  tryBindChildFromPermission(sid, actorId, childSid, bindTo);
-                }
-                void handleAcpPermissionRequest({
-                  sessionId: sid,
-                  agentActorId: actorId,
-                  request: {
-                    requestId: pr2.requestId ?? "",
-                    toolName: pr2.toolName ?? "",
-                    description: pr2.description ?? "",
-                    params: {
-                      ...(pr2.params ?? {}),
-                      childSessionId: childSid,
-                      ...(bindTo ? {} : { _subagent_unbound_task: "1" }),
-                    },
-                    requesterActorId:
-                      pr2.params?.requester_actor_id?.trim() || undefined,
-                    options: (pr2.options ?? []).map((o) => ({
-                      optionId: o.optionId ?? "",
-                      kind: o.kind ?? "",
-                      name: o.name ?? "",
-                    })),
-                  },
-                });
+              if (parentToolId) {
+                routeSubagentAcpEvent(sid, actorId, parentToolId, decoded.acpEvent);
                 return;
-              } else {
-                if (parentToolId) {
-                  routeSubagentAcpEvent(sid, actorId, parentToolId, decoded.acpEvent);
-                  return;
-                }
-                if (shouldBufferUnboundChildAcpEvent(sid, actorId, acpSid, streamStore)) {
-                  streamStore.bufferPendingSubagentEvent(acpSid, decoded.acpEvent);
-                  return;
-                }
+              }
+              if (shouldBufferUnboundChildAcpEvent(sid, actorId, acpSid, streamStore)) {
+                streamStore.bufferPendingSubagentEvent(acpSid, decoded.acpEvent);
+                return;
               }
             } else {
               const streamStoreForOrphan = useV2StreamingStore.getState();
@@ -124,45 +74,6 @@ export function handleAcpEvent(
                 streamStoreForOrphan,
               );
               if (orphanTaskToolId) {
-                const orphanEventCase = decoded.acpEvent.event?.case;
-                if (orphanEventCase === "permissionRequest") {
-                  // Orphan subagent permission (no acpSid on envelope): route
-                  // to the single unbound calling task tool.
-                  const prO = decoded.acpEvent.event?.value as {
-                    requestId?: string;
-                    toolName?: string;
-                    description?: string;
-                    params?: Record<string, string>;
-                    options?: Array<{ optionId?: string; kind?: string; name?: string }>;
-                  };
-                  const childSid = prO.params?.childSessionId?.trim() ?? "";
-                  if (childSid) {
-                    tryBindChildFromPermission(
-                      sid,
-                      actorId,
-                      childSid,
-                      orphanTaskToolId,
-                    );
-                  }
-                  void handleAcpPermissionRequest({
-                    sessionId: sid,
-                    agentActorId: actorId,
-                    request: {
-                      requestId: prO.requestId ?? "",
-                      toolName: prO.toolName ?? "",
-                      description: prO.description ?? "",
-                      params: prO.params ?? {},
-                      requesterActorId:
-                        prO.params?.requester_actor_id?.trim() || undefined,
-                      options: (prO.options ?? []).map((o) => ({
-                        optionId: o.optionId ?? "",
-                        kind: o.kind ?? "",
-                        name: o.name ?? "",
-                      })),
-                    },
-                  });
-                  return;
-                }
                 if (shouldRouteOrphanSubagentEvent(decoded.acpEvent, orphanTaskToolId)) {
                   routeSubagentAcpEvent(
                     sid,
@@ -340,7 +251,6 @@ export function handleAcpEvent(
                 useV2StreamingStore.getState().beginPlanningPlaceholder(sid, actorId);
               } else if (sc.newStatus === AgentStatus.IDLE) {
                 useV2StreamingStore.getState().noteTurnSettled(sid, actorId);
-                clearPendingPermissionsOnTurnIdle(sid, actorId);
                 const streamKey = agentStreamKey(sid, actorId);
                 clearFollowUpActive(streamKey);
                 terminalFlushPendingRef.current[streamKey] = true;
@@ -510,53 +420,6 @@ export function handleAcpEvent(
                   console.warn("[question] raw event parse failed", e);
                 }
               }
-            } else if (event?.case === "permissionRequest") {
-              const pr = event.value as {
-                requestId?: string;
-                toolName?: string;
-                description?: string;
-                params?: Record<string, string>;
-                options?: Array<{ optionId?: string; kind?: string; name?: string }>;
-              };
-              logStreamToolDiag("mqtt.permissionRequest", {
-                sessionId: sid,
-                actorId,
-                eventId: decoded.envelope.eventId,
-                requestId: pr.requestId,
-                toolName: pr.toolName,
-                description: pr.description,
-                isDoomLoop: pr.toolName === "doom_loop",
-              });
-              // params.toolCallId is the tool that asked (bash/…), not the parent
-              // task tool — only bind when we can resolve the parent task id.
-              const childSid = pr.params?.childSessionId?.trim() ?? "";
-              if (childSid) {
-                const orphanTask = resolveOrphanSubagentParentToolId(
-                  sid,
-                  actorId,
-                  useV2StreamingStore.getState(),
-                );
-                if (orphanTask) {
-                  tryBindChildFromPermission(sid, actorId, childSid, orphanTask);
-                }
-              }
-              void handleAcpPermissionRequest({
-                sessionId: sid,
-                agentActorId: actorId,
-                request: {
-                  requestId: pr.requestId ?? "",
-                  toolName: pr.toolName ?? "",
-                  description: pr.description ?? "",
-                  params: pr.params ?? {},
-                  requesterActorId:
-                    pr.params?.requester_actor_id?.trim() || undefined,
-                  options: (pr.options ?? []).map((o) => ({
-                    optionId: o.optionId ?? "",
-                    kind: o.kind ?? "",
-                    name: o.name ?? "",
-                  })),
-                },
-              });
             } else if (event?.case === "planUpdate") {
               const pu = event.value as { entries?: Array<{ content?: string; priority?: string; status?: string }> };
               useV2StreamingStore.getState().setPlan(

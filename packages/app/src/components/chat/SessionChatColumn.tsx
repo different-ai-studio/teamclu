@@ -13,6 +13,7 @@ import type { ActiveStreamingAgent } from "./ComposerStack";
 import { interruptibleStreamsInDockOrder, useSessionStreams } from "@/lib/stream/session-streams";
 import { SessionErrorAlert } from "./SessionErrorAlert";
 import { useChatSend } from "./use-chat-send";
+import { registerDynamicUISessionSender } from "@/lib/dynamic-ui/action-bridge";
 import type { VoiceSendIntent } from "@/lib/messages/voice-send-intent";
 import type { VoiceRoute, VoiceSegment } from "@/lib/voice/local-voice-input";
 import { voiceSegmentTextForSend } from "@/lib/voice/voice-segment-text";
@@ -58,8 +59,6 @@ import {
   quickChatLocalDaemonAgent,
   useQuickChatReadiness,
 } from "@/hooks/use-quick-chat-readiness";
-import { hasVisiblePendingPermissions } from "./PermissionCard";
-import { collectAcpStreamingPermissions } from "@/lib/teamclu/acp-permission-entries";
 import { interruptAgentActor } from "@/lib/teamclu/interrupt-agent";
 import { toast } from "sonner";
 import type { AttachedAgent } from "@/packages/ai/prompt-input-insert-hooks";
@@ -112,7 +111,6 @@ export function SessionChatColumn({
   const messageQueue = useSessionStore((s) => s.messageQueue);
   const removeFromQueue = useSessionStore.getState().removeFromQueue;
   const clearSessionError = useSessionStore.getState().clearSessionError;
-  const pendingPermissions = useSessionStore((s) => s.pendingPermissions);
   const sessionError = useSessionStore((s) => s.sessionError);
   const error = useSessionStore((s) => s.error);
   const errorSessionId = useSessionStore((s) => s.errorSessionId);
@@ -140,31 +138,6 @@ export function SessionChatColumn({
     }
     return [];
   }, [v2Streams, persistedSessionPlan]);
-
-  const acpPendingForTodo = React.useMemo(
-    () => collectAcpStreamingPermissions(sessionId, useV2StreamingStore.getState().byKey),
-    // v2Streams changes whenever an entry's pending permissions do; byKey is
-    // read via getState() so a text delta does not recompute this.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessionId, v2Streams],
-  );
-
-  const showInlineTodo = React.useMemo(() => {
-    if (!sessionId) return false;
-    if (messageQueue.length === 0 && planTodos.length === 0) return false;
-    return !hasVisiblePendingPermissions(
-      sessionId,
-      useSessionStore.getState().sessions,
-      pendingPermissions,
-      acpPendingForTodo,
-    );
-  }, [
-    sessionId,
-    acpPendingForTodo,
-    messageQueue.length,
-    pendingPermissions,
-    planTodos.length,
-  ]);
 
   const combinedTodos = planTodos;
   const hasComposerPlanData =
@@ -532,6 +505,16 @@ export function SessionChatColumn({
     messageListRef,
   });
 
+  const sendIntoSessionRef = React.useRef(sendIntoSession);
+  sendIntoSessionRef.current = sendIntoSession;
+
+  React.useEffect(() => {
+    if (!sessionId) return;
+    return registerDynamicUISessionSender(sessionId, async (text) => {
+      await sendIntoSessionRef.current(sessionId, { text, mentions: [] });
+    });
+  }, [sessionId]);
+
   const handleSubmit = React.useCallback(
     async (message: PromptInputMessage) => {
       const sourceKey = composerSessionId;
@@ -609,7 +592,6 @@ export function SessionChatColumn({
 
       <ChatInputArea
         activeSessionId={composerSessionId}
-        permissionSessionId={sessionId}
         mentionSessionId={mentionSessionId}
         compact={compact}
         pendingFiles={pendingFiles}
@@ -637,7 +619,6 @@ export function SessionChatColumn({
         onComposerFocus={handleComposerFocus}
         stackTodos={hasComposerPlanData ? combinedTodos : []}
         stackQueue={hasComposerPlanData ? messageQueue : []}
-        planSlotHidden={hasComposerPlanData && !showInlineTodo}
         captureGlobalInserts={false}
         inputLayout={inputLayout}
       />

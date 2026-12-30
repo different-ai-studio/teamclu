@@ -1,3 +1,5 @@
+import { EnvironmentDownloadDialog } from '@/components/apps/EnvironmentDownloadDialog'
+import { isAppSummary } from '@/lib/apps/app-summary'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { AppWindow, ChevronRight, Download, Loader2 } from 'lucide-react'
@@ -21,7 +23,7 @@ import { useAppRelationshipLabel } from '@/lib/apps/use-app-relationship-label'
 import { AppRelationshipChips } from '@/components/apps/AppRelationshipChips'
 import { useAppSidebarFilter, useMyMemberActorId } from '@/stores/app-relationship-filter'
 import { useSessionListStore } from '@/stores/session-list-store'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 
 /** What an empty filter says — "you have none of these", not "you have no apps". */
 const EMPTY_FILTER: Record<AppSidebarFilter, { key: string; fallback: string }> = {
@@ -38,7 +40,7 @@ function AppRowButton({
   onSelect,
   onDownload,
 }: {
-  app: AppRow
+  app: AppRow | AppSummary
   /**
    * The word under the icon (Mine / Invited / Team) and what hovering it says
    * (who invited me), already resolved by the list — or null under 我的 /
@@ -52,11 +54,11 @@ function AppRowButton({
   onDownload: () => void
 }) {
   const { t } = useTranslation()
-  const deploying = isDeployInFlight(app)
-  const meta = appStatusMeta(app)
+  const deploying = !isAppSummary(app) && isDeployInFlight(app)
+  const meta = isAppSummary(app) ? null : appStatusMeta(app)
   const typeMeta = resolveAppType(app.type)
   const TypeIcon = appTypeIcon(app.type)
-  const publicLive = showsPublicBadge(app)
+  const publicLive = !isAppSummary(app) && showsPublicBadge(app)
   // Only a definite "no" changes the row. Unknown keeps the normal one.
   const away = local === false
   const awayLabel = t('apps.notDownloadedBadge', '未下载')
@@ -65,7 +67,7 @@ function AppRowButton({
     <button
       type="button"
       onClick={away ? onDownload : onSelect}
-      disabled={downloading}
+      disabled={downloading || (away && app.environmentMode === 'unknown')}
       title={
         away
           ? t('apps.notDownloadedHint', '这个应用还没下载到本机，点击下载后才能打开它的会话')
@@ -131,6 +133,7 @@ function AppRowButton({
         </span>
         <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-faint">
           <span className="shrink-0">{t(typeMeta.labelKey, typeMeta.label)}</span>
+          {meta && <>
           <span>·</span>
           <span
             className={cn(
@@ -143,6 +146,7 @@ function AppRowButton({
           <span className="truncate" data-testid="app-row-status">
             {t(meta.key, meta.fallback)}
           </span>
+          </>}
         </span>
       </span>
       {/* The row drills one level deeper into this same column, which is not
@@ -190,6 +194,7 @@ export function AppListColumn() {
   const refreshLocalApps = useAppsStore((s) => s.refreshLocalApps)
   const load = useAppsStore((s) => s.load)
   const selectApp = useAppsStore((s) => s.selectApp)
+  const [target, setTarget] = React.useState<AppSummary | null>(null)
   const download = useAppsStore((s) => s.download)
   const [downloadingId, setDownloadingId] = React.useState<string | null>(null)
   const [filter, setFilter] = useAppSidebarFilter(teamId)
@@ -212,7 +217,7 @@ export function AppListColumn() {
     )
   }, [items, localAppIds, touchedAt, sessionRows, appIdBySessionId])
 
-  const byFilter = React.useMemo<Record<AppSidebarFilter, AppRow[]>>(
+  const byFilter = React.useMemo<Record<AppSidebarFilter, (AppRow | AppSummary)[]>>(
     () => ({
       local: localItems,
       owner: items.filter((app) => appRelationship(app, myActorId) === 'owner'),
@@ -247,8 +252,9 @@ export function AppListColumn() {
    * anything.
    */
   const handleDownload = React.useCallback(
-    async (app: AppRow) => {
+    async (app: AppRow | AppSummary) => {
       if (absent || downloadingId) return
+      if (isAppSummary(app)) return setTarget(app)
       setDownloadingId(app.id)
       try {
         await download(app)
@@ -275,7 +281,7 @@ export function AppListColumn() {
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <AppWindow className="h-4 w-4 shrink-0 text-muted-foreground" />
           <div className="truncate text-[15px] font-bold tracking-tight text-foreground">
-            {t('sidebar.apps', '应用')}
+            {t('sidebar.apps', '自建应用')}
             <span className="font-mono text-[11px] font-normal text-faint"> · {items.length}</span>
           </div>
         </div>
@@ -358,6 +364,9 @@ export function AppListColumn() {
           ))
         )}
       </div>
+      {target?.environmentMode === 'multi' && target.teamId === teamId && (
+        <EnvironmentDownloadDialog app={target} onClose={() => setTarget(null)} onDownloaded={() => selectApp(target.id)} />
+      )}
     </div>
   )
 }

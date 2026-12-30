@@ -72,6 +72,12 @@ describe('AppListColumn', () => {
     })
   })
 
+  it('offers the download entry for a remote multi-environment app', () => {
+    useAppsStore.setState({ items: [mkApp('app-2', 'Beta', { environmentMode: 'multi' })] })
+    render(<AppListColumn />)
+    expect(screen.getByRole('button', { name: /Beta/ })).toBeEnabled()
+  })
+
   it('lists the team\'s apps and marks the ones that are not here', () => {
     // Hiding them was worse than marking them: the same account on a second
     // computer saw an empty column and no sign the apps existed at all.
@@ -81,6 +87,14 @@ describe('AppListColumn', () => {
     const marks = screen.getAllByTestId('app-row-not-downloaded')
     expect(marks).toHaveLength(1)
     expect(screen.getByRole('button', { name: /Beta/ })).toContainElement(marks[0])
+  })
+
+  it('never shows an unselected app runtime or its public badge', () => {
+    useAppsStore.setState({ items: [mkApp('app-1', 'Alpha', { environmentMode: 'multi', fcStatus: 'live' })] })
+    render(<AppListColumn />)
+    expect(screen.getByText('Alpha')).toBeInTheDocument()
+    expect(screen.queryByTestId('app-row-status')).not.toBeInTheDocument()
+    expect(screen.queryByText('公开')).not.toBeInTheDocument()
   })
 
   it('marks nothing while the daemon has not answered yet', () => {

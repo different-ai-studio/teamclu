@@ -43,7 +43,6 @@ import { FileInputButton, type FileInputButtonHandle } from "./FileInputButton";
 import { ComposerPlusMenu, type ComposerPlusAction } from "./ComposerPlusMenu";
 import { ContextUsageBadge } from "./ContextUsageBadge";
 import { KnowledgeModeSelect } from "./KnowledgeModeSelect";
-import { PermissionApprovalModeSelect } from "./PermissionApprovalModeSelect";
 import { type QueuedMessage } from "@/stores/session-types";
 import {
   composerDraftKey,
@@ -217,8 +216,6 @@ const REDESIGN_ON = import.meta.env.VITE_MENTION_REDESIGN !== 'false';
 
 interface ChatInputAreaProps {
   activeSessionId: string | null;
-  /** Session for permission cards / approval mode (defaults to activeSessionId). */
-  permissionSessionId?: string | null;
   /** Session for @-mention participant roster (defaults to activeSessionId). */
   mentionSessionId?: string | null;
   compact: boolean;
@@ -242,7 +239,6 @@ interface ChatInputAreaProps {
   /** Plan + queue rows rendered inside the unified composer stack (above input). */
   stackTodos?: Todo[];
   stackQueue?: QueuedMessage[];
-  planSlotHidden?: boolean;
   /** When set, question UI renders in ComposerStack and the text input is hidden. */
   pendingQuestion?: PendingQuestionState | null;
   engagedAgents: AttachedAgent[];
@@ -262,6 +258,8 @@ interface ChatInputAreaProps {
   onInterruptAgent?: (agentId: string) => void;
   /** Main composer owns voice and file-drop inserts. The thread composer does not. */
   captureGlobalInserts?: boolean;
+  /** When true, a new session is being created from the first message; blocks duplicate submits. */
+  isCreatingSession?: boolean;
   /** overlay = float over MessageList (main chat); inline = flex footer (thread panel). */
   inputLayout?: "overlay" | "inline";
 }
@@ -269,9 +267,11 @@ interface ChatInputAreaProps {
 function ComposerSubmitButton({
   inputValue,
   pendingFiles,
+  isCreatingSession = false,
 }: {
   inputValue: string;
   pendingFiles: ComposerAttachment[];
+  isCreatingSession?: boolean;
 }) {
   const { mentions } = usePromptInputContext();
   const normalizedInput = String(inputValue ?? "");
@@ -282,7 +282,12 @@ function ComposerSubmitButton({
     textHasMemberMentionTokens(normalizedInput) ||
     textHasSessionAttachmentTokens(normalizedInput);
 
-  return <PromptInputSubmit disabled={!canSend} />;
+  return (
+    <PromptInputSubmit
+      status={isCreatingSession ? "submitted" : "ready"}
+      disabled={isCreatingSession || !canSend}
+    />
+  );
 }
 
 function PageLinkInsertBridge() {
@@ -306,7 +311,6 @@ function PageLinkInsertBridge() {
 
 export function ChatInputArea({
   activeSessionId,
-  permissionSessionId: permissionSessionIdProp,
   mentionSessionId: mentionSessionIdProp,
   compact,
   pendingFiles,
@@ -322,7 +326,6 @@ export function ChatInputArea({
   bottomOffsetPx = 0,
   stackTodos = [],
   stackQueue = [],
-  planSlotHidden = false,
   pendingQuestion = null,
   engagedAgents = [],
   engagedUiEntries = [],
@@ -338,6 +341,7 @@ export function ChatInputArea({
   activeStreamingAgents = [],
   onInterruptAgent,
   captureGlobalInserts = true,
+  isCreatingSession = false,
   inputLayout = "overlay",
 }: ChatInputAreaProps) {
   const { t, i18n } = useTranslation();
@@ -367,7 +371,6 @@ export function ChatInputArea({
       agentId: agent.id,
     });
   }, []);
-  const permissionSessionId = permissionSessionIdProp ?? activeSessionId;
 
   // Subscribe to this session's draft only, so keystrokes do not re-render MessageList.
   const draftKey = composerDraftKey(activeSessionId);
@@ -531,6 +534,7 @@ export function ChatInputArea({
 
   const handleSubmit = React.useCallback(
     (message: PromptInputMessage) => {
+      if (isCreatingSession) return;
       const needsConfirm =
         engagedUiEntries.length > 0 &&
         hasAnyNonReadyEngaged(engagedUiEntries) &&
@@ -543,7 +547,7 @@ export function ChatInputArea({
       }
       onSubmit(message);
     },
-    [onSubmit, engagedUiEntries, activeSessionId, offlineDismissed],
+    [onSubmit, engagedUiEntries, activeSessionId, offlineDismissed, isCreatingSession],
   );
 
   // Measure height and report to parent via ResizeObserver
@@ -629,8 +633,6 @@ export function ChatInputArea({
           todos={stackTodos}
           queue={stackQueue}
           onRemoveFromQueue={_onRemoveFromQueue}
-          planSlotHidden={planSlotHidden}
-          permissionSessionId={permissionSessionId}
           pendingQuestion={pendingQuestion}
         >
           <PromptInput
@@ -834,10 +836,6 @@ export function ChatInputArea({
                 engagedAgents={engagedAgents}
                 onSegment={onVoiceSegment}
               />
-              <PermissionApprovalModeSelect
-                sessionId={permissionSessionId}
-                iconOnly={inputLayout === "inline"}
-              />
               <KnowledgeModeSelect
                 sessionId={activeSessionId}
                 iconOnly={inputLayout === "inline"}
@@ -863,6 +861,7 @@ export function ChatInputArea({
               <ComposerSubmitButton
                 inputValue={inputValue}
                 pendingFiles={pendingFiles}
+                isCreatingSession={isCreatingSession}
               />
             </div>
           </PromptInputFooter>

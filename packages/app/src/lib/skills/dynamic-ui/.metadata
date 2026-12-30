@@ -1,0 +1,6 @@
+{
+  "title": "Dynamic UI",
+  "title_zh": "动态界面组件",
+  "summary": "Render inline KPI cards, charts, sortable tables, forms, team declarative UI templates, and zero-iframe self-built app entry cards inside chat.",
+  "summary_zh": "在对话流内原生渲染 KPI 指标卡、图表、可筛选表格、交互表单、团队自建组件模板与零 iframe 自建应用入口卡。"
+}

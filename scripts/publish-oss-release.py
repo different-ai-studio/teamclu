@@ -266,50 +266,33 @@ def _card(d, s):
     )
 
 
-def main() -> int:
-    tag = os.environ["TAG"]
-    version = tag[1:] if tag.startswith("v") else tag
-    prefix = os.environ["OSS_PREFIX"]
-    cdn = os.environ["CDN_BASE"].rstrip("/")
-    # APP_NAME is the human-facing label (app.displayName, e.g. "Betly TeamClu");
-    # APP_PRODUCT_NAME is what the .app bundle is actually called (app.name).
-    # Anything naming a path on disk must use the latter.
-    app_name = os.environ["APP_NAME"]
-    product_name = os.environ.get("APP_PRODUCT_NAME") or app_name
-    app_slug = os.environ["APP_SLUG"]
+def publish_release_site(
+    bucket,
+    *,
+    tag,
+    version,
+    prefix,
+    cdn,
+    app_name,
+    product_name,
+    app_slug,
+    scheme,
+    build_config,
+    page_cfg,
+    public_manifest,
+    pub_date,
+    downloads,
+    amuxd_downloads,
+    write_latest_json=True,
+):
+    """Render and upload the OSS release page, install scripts, and manifests.
 
-    with open("build.config.json") as f:
-        build_config = json.load(f)
-    page_cfg = {}
-    if os.path.isfile("brand-page.json"):
-        with open("brand-page.json") as f:
-            page_cfg = json.load(f) or {}
-
-    scheme = (build_config.get("app") or {}).get("scheme") or "teamclu"
-
-    platforms, downloads, amuxd_downloads = read_fragments()
-    if not platforms:
-        print("::error::No updater fragments found — nothing to publish")
-        return 1
-
-    # Guard against version drift: the tag-derived version published in
-    # latest.json MUST match the version baked into every installer filename
-    # (<App>_<version>_<arch>.dmg / *-setup.exe). If the build jobs failed to
-    # sync the source version to the tag, fail loudly here instead of shipping a
-    # page that advertises one version but serves binaries stamped with another.
-    mismatched = [d["filename"] for d in downloads if version not in d.get("filename", "")]
-    if mismatched:
-        print(
-            "::error::Installer filename(s) do not carry the published "
-            f"version {version!r}: {mismatched}. Version sync from the tag "
-            "is broken — refusing to publish a mismatched release."
-        )
-        return 1
-    print(f"✅ All {len(downloads)} installer(s) carry version {version}")
-
+    Shared between direct releases (publish-oss-release.py) and staged rollout
+    promotion (oss_rollout.py promote) so both produce identical public assets.
+    """
     # Stable display order: macOS Apple Silicon, macOS Intel, Windows
     okey = {("macos", "aarch64"): 0, ("macos", "x86_64"): 1, ("windows", "x86_64"): 2}
-    downloads.sort(key=lambda d: okey.get((d.get("os"), d.get("arch")), 9))
+    downloads = sorted(downloads, key=lambda d: okey.get((d.get("os"), d.get("arch")), 9))
 
     # amuxd standalone daemon binaries: macOS arm64/x64, Linux arm64/x64, Windows x64
     amkey = {
@@ -317,20 +300,7 @@ def main() -> int:
         ("linux", "aarch64"): 2, ("linux", "x86_64"): 3,
         ("windows", "x86_64"): 4,
     }
-    amuxd_downloads.sort(key=lambda d: amkey.get((d.get("os"), d.get("arch")), 9))
-
-    pub_date = datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-    gated = os.environ.get("BRAND") == "teamclu" or (cdn == DOMESTIC_CDN and prefix == PREFIX)
-    if gated:
-        assert_domestic()
-        source = origin_bucket()
-        public_manifest, proof = accepted_manifest(
-            Path("candidate"), Path("upgrade-proof/upgrade-results.json"), source, tag, app_name, platforms, downloads,
-        )
-        pub_date = json.loads(public_manifest)["pub_date"]
-    else:
-        public_manifest = json_bytes(manifest_data(tag, app_name, platforms, pub_date))
+    amuxd_downloads = sorted(amuxd_downloads, key=lambda d: amkey.get((d.get("os"), d.get("arch")), 9))
 
     # The pointer a standalone amuxd polls: `amuxd update` and its background
     # check (apps/daemon/src/self_update.rs). Platform keys are "<os>-<arch>"
@@ -507,8 +477,6 @@ if (-not $claimed) {
 Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
 '''.replace("__WIN_X64__", amuxd_url("windows", "x86_64")).replace("__SCHEME__", scheme)
 
-    bucket = upload_bucket()
-
     # --- release page (logo + size + truncated sha + copy + one-liners) ---
     accent, accent2 = resolve_accent(build_config)
     css = build_css(accent, accent2)
@@ -661,8 +629,7 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
     short_cache = {"Cache-Control": "max-age=60, must-revalidate"}
     json_ct = {"Content-Type": "application/json; charset=utf-8"}
 
-    # First-party latest.json is the commit point, after the accepted release's other writes.
-    if not gated:
+    if write_latest_json:
         bucket.put_object(f"{prefix}/latest.json", public_manifest, headers={**short_cache, **json_ct})
     bucket.put_object(f"{prefix}/{tag}/latest.json", public_manifest, headers=json_ct)
     bucket.put_object(f"{prefix}/latest.txt", version.encode(),
@@ -681,10 +648,6 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
         bucket.put_object(f"{prefix}/amuxd/latest.json", amuxd_manifest_str.encode(),
                           headers={**short_cache, **json_ct})
 
-    # Everything index.html shows, as data, so another page (the brand's own
-    # website) can render its own download section without scraping the HTML.
-    # The Android APK keeps its own pointer (android/latest.json) because it
-    # ships on a different cadence.
     def _dl(d):
         return {k: d[k] for k in ("os", "arch", "filename", "url", "size", "sha256") if k in d}
 
@@ -705,19 +668,12 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
                       (json.dumps(downloads_manifest, indent=2) + "\n").encode(),
                       headers={**short_cache, **json_ct})
 
-    # Privacy policy — brand-generic template with {{APP_NAME}} substituted.
-    # Published at {cdn}/{prefix}/privacy.html so the Chrome Web Store listing can
-    # point its "Privacy policy URL" here (e.g. download.copilot361.com/releases/privacy.html).
     privacy_tpl_path = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "templates", "privacy.html"
     )
     if os.path.isfile(privacy_tpl_path):
         with open(privacy_tpl_path, encoding="utf-8") as f:
             privacy_html = f.read()
-        # Contact precedence: PRIVACY_CONTACT env → brand config
-        # (app.privacyContact / page.privacyContact) → domain-derived fallback.
-        # Contact precedence: PRIVACY_CONTACT env → brand.json's page block
-        # (page_cfg.privacyContact) → build config app block → domain fallback.
         contact = (
             os.environ.get("PRIVACY_CONTACT")
             or page_cfg.get("privacyContact")
@@ -746,6 +702,86 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
         print("::warning::No logo found — the release page will render a broken image")
 
     print(f"✅ {cdn}/{prefix}/index.html  ({app_name}, accent {accent})")
+    return amuxd_platforms
+
+
+def main() -> int:
+    tag = os.environ["TAG"]
+    version = tag[1:] if tag.startswith("v") else tag
+    prefix = os.environ["OSS_PREFIX"]
+    cdn = os.environ["CDN_BASE"].rstrip("/")
+    # APP_NAME is the human-facing label (app.displayName, e.g. "Betly TeamClu");
+    # APP_PRODUCT_NAME is what the .app bundle is actually called (app.name).
+    # Anything naming a path on disk must use the latter.
+    app_name = os.environ["APP_NAME"]
+    product_name = os.environ.get("APP_PRODUCT_NAME") or app_name
+    app_slug = os.environ["APP_SLUG"]
+
+    with open("build.config.json") as f:
+        build_config = json.load(f)
+    page_cfg = {}
+    if os.path.isfile("brand-page.json"):
+        with open("brand-page.json") as f:
+            page_cfg = json.load(f) or {}
+
+    scheme = (build_config.get("app") or {}).get("scheme") or "teamclu"
+
+    platforms, downloads, amuxd_downloads = read_fragments()
+    if not platforms:
+        print("::error::No updater fragments found — nothing to publish")
+        return 1
+
+    # Guard against version drift: the tag-derived version published in
+    # latest.json MUST match the version baked into every installer filename
+    # (<App>_<version>_<arch>.dmg / *-setup.exe). If the build jobs failed to
+    # sync the source version to the tag, fail loudly here instead of shipping a
+    # page that advertises one version but serves binaries stamped with another.
+    mismatched = [d["filename"] for d in downloads if version not in d.get("filename", "")]
+    if mismatched:
+        print(
+            "::error::Installer filename(s) do not carry the published "
+            f"version {version!r}: {mismatched}. Version sync from the tag "
+            "is broken — refusing to publish a mismatched release."
+        )
+        return 1
+    print(f"✅ All {len(downloads)} installer(s) carry version {version}")
+
+    pub_date = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    gated = os.environ.get("BRAND") == "teamclu" or (cdn == DOMESTIC_CDN and prefix == PREFIX)
+    if gated:
+        assert_domestic()
+        source = origin_bucket()
+        public_manifest, proof = accepted_manifest(
+            Path("candidate"), Path("upgrade-proof/upgrade-results.json"), source, tag, app_name, platforms, downloads,
+        )
+        pub_date = json.loads(public_manifest)["pub_date"]
+    else:
+        public_manifest = json_bytes(manifest_data(tag, app_name, platforms, pub_date))
+
+    bucket = upload_bucket()
+    short_cache = {"Cache-Control": "max-age=60, must-revalidate"}
+    json_ct = {"Content-Type": "application/json; charset=utf-8"}
+
+    amuxd_platforms = publish_release_site(
+        bucket,
+        tag=tag,
+        version=version,
+        prefix=prefix,
+        cdn=cdn,
+        app_name=app_name,
+        product_name=product_name,
+        app_slug=app_slug,
+        scheme=scheme,
+        build_config=build_config,
+        page_cfg=page_cfg,
+        public_manifest=public_manifest,
+        pub_date=pub_date,
+        downloads=downloads,
+        amuxd_downloads=amuxd_downloads,
+        write_latest_json=not gated,
+    )
+
     if gated:
         current = ensure_public_baseline(source, public_manifest, proof)
         if current != public_manifest:
@@ -757,7 +793,7 @@ Write-Host 'Done. amuxd is running as a background service. Check: amuxd status'
     print(f"✅ {cdn}/{prefix}/latest.json  |  latest.txt -> {version}")
     print(f"✅ {cdn}/{prefix}/install.sh  |  install.ps1  |  logo.png")
     print(f"✅ {cdn}/{prefix}/install-amuxd.sh  |  install-amuxd.ps1  ({len(amuxd_downloads)} amuxd binaries)")
-    if amuxd_manifest_str:
+    if amuxd_platforms:
         print(f"✅ {cdn}/{prefix}/amuxd/latest.json  ({len(amuxd_platforms)} platforms)")
     return 0
 

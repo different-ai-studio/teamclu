@@ -36,6 +36,8 @@ tags:
     description: Platform operators of this deployment. Not a team or org role.
   - name: Diagnostics
     description: Private diagnostic uploads and authenticated support retrieval.
+  - name: Memories
+    description: Team and personal operational memories, candidates, core prompt digests, and recall.
 paths:
   /v1/diagnostics:
     post:
@@ -4061,6 +4063,394 @@ paths:
       responses:
         "204": { description: Uninstalled. }
         "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/ui-templates:
+    get:
+      operationId: listUiTemplates
+      summary: List team declarative dynamic UI templates (#2815)
+      tags: [DynamicUI]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Team UI templates list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { type: object }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: upsertUiTemplate
+      summary: Create or update a team declarative dynamic UI template (#2815)
+      tags: [DynamicUI]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, name, specTemplate]
+      responses:
+        "200":
+          description: Upserted UI template.
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/ui-templates/{slug}:
+    delete:
+      operationId: deleteUiTemplate
+      summary: Delete a team declarative dynamic UI template (#2815)
+      tags: [DynamicUI]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted. }
+  /v1/apps/{appId}/views:
+    get:
+      operationId: listAppViews
+      summary: List declared chat views synced from teamclu.app.json (#2816)
+      tags: [Apps]
+      parameters:
+        - name: appId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Declared app views with runtime enabled state.
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/views/{viewId}:
+    patch:
+      operationId: setAppViewEnabled
+      summary: Enable or disable a declared chat view without redeploying (#2816)
+      tags: [Apps]
+      parameters:
+        - name: appId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: viewId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated app view record.
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/views/{viewId}/embed-token:
+    post:
+      operationId: createAppViewEmbedToken
+      summary: Mint a short-lived viewer-scoped embed token for the single-instance App Side Panel (#2816)
+      tags: [Apps]
+      parameters:
+        - name: appId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: viewId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Short-lived viewer-scoped embed token and resolved URL.
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/propose:
+    post:
+      operationId: proposeTeamMemory
+      summary: Propose a team or personal memory candidate with redaction and dedup
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                triggerSource: { type: string, enum: [explicit, correction_agent, correction_feedback, manual_message, dreaming] }
+                sessionId: { type: [string, "null"], format: uuid }
+                messageId: { type: [string, "null"], format: uuid }
+                evidenceQuote: { type: [string, "null"] }
+                confidence: { type: [number, "null"] }
+                reusable: { type: boolean }
+                autoApprove: { type: boolean }
+                pinned: { type: boolean }
+                suggestedSupersedeId: { type: [string, "null"], format: uuid }
+      responses:
+        "200": { description: "No-op (duplicate, low confidence, or cooldown)." }
+        "201": { description: Candidate created or personal memory committed. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/candidates:
+    get:
+      operationId: listTeamMemoryCandidates
+      summary: List pending memory candidates visible to the caller
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: sessionId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, rejected, expired] }
+      responses:
+        "200":
+          description: Candidate list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates]
+                properties:
+                  candidates:
+                    type: array
+                    items: { $ref: "#/components/schemas/MemoryCandidate" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/candidates/{candidateId}/approve:
+    post:
+      operationId: approveTeamMemoryCandidate
+      summary: Approve a pending memory candidate (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: candidateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                pinned: { type: boolean }
+                supersedeMemoryId: { type: [string, "null"], format: uuid }
+                keepAsNew: { type: boolean }
+      responses:
+        "200": { description: Candidate approved and committed. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/candidates/{candidateId}/reject:
+    post:
+      operationId: rejectTeamMemoryCandidate
+      summary: Reject a pending memory candidate (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: candidateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Candidate rejected. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/core:
+    get:
+      operationId: getTeamCoreMemory
+      summary: Get token-bounded core memory digest with ETag support
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: maxTokens
+          in: query
+          schema: { type: integer, minimum: 200, maximum: 3000 }
+        - name: includePersonal
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Core memory digest.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CoreMemoryResponse" }
+        "304": { description: Not modified. }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/recall:
+    post:
+      operationId: recallTeamMemories
+      summary: Search relevant team memories scoped by caller and session participants
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, minLength: 1 }
+                sessionId: { type: [string, "null"], format: uuid }
+                categories:
+                  type: array
+                  items: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                limit: { type: integer, minimum: 1, maximum: 16 }
+                maxTokens: { type: integer, minimum: 200, maximum: 6000 }
+      responses:
+        "200": { description: Matched memories. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/citations:
+    post:
+      operationId: recordTeamMemoryCitations
+      summary: Record cited memory IDs to increment hit counts
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memoryIds]
+              properties:
+                sessionId: { type: [string, "null"], format: uuid }
+                messageId: { type: [string, "null"], format: uuid }
+                memoryIds:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        "200": { description: Citations recorded. }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories:
+    get:
+      operationId: listTeamMemories
+      summary: List and filter team and personal memories
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: scope
+          in: query
+          schema: { type: string, enum: [team, personal] }
+        - name: category
+          in: query
+          schema: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, superseded, archived, all] }
+        - name: pinned
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        "200": { description: Memory list with core token budget stats. }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTeamMemory
+      summary: Directly create a memory item (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                pinned: { type: boolean }
+                sourceSessionId: { type: [string, "null"], format: uuid }
+                sourceMessageId: { type: [string, "null"], format: uuid }
+      responses:
+        "201": { description: Memory created. }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/{memoryId}:
+    get:
+      operationId: getTeamMemory
+      summary: Get a memory item with provenance and supersede chain
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: memoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Memory detail. }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchTeamMemory
+      summary: Update a memory item (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: memoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                pinned: { type: boolean }
+                status: { type: string, enum: [active, superseded, archived] }
+      responses:
+        "200": { description: Memory updated. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: archiveTeamMemory
+      summary: Soft-archive a memory item (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: memoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Memory archived. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/wiki-maintainer:
     get:
       operationId: getWikiMaintainerStatus
@@ -10215,7 +10605,10 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { $ref: "#/components/schemas/App" }
+                    items:
+                      anyOf:
+                        - $ref: "#/components/schemas/App"
+                        - $ref: "#/components/schemas/MultiEnvironmentAppSummary"
                   nextCursor:
                     type: [string, "null"]
                     description: Pass as `cursor` for the next page; null on the last page.
@@ -10330,6 +10723,7 @@ paths:
                 deployError:
                   type: string
                   description: "Reason stored alongside `fcStatus: deploy_error`. This transition atomically clears the attempt token and start time and finishes its matching non-in-flight deploy lifecycle."
+                attemptId: { type: string, format: uuid, description: Required for scoped build callbacks. }
                 deployToken:
                   type: string
                   description: "Required when reporting deploy_error; must match the current local build attempt. Active provider finalization cannot be failed by a client."
@@ -10608,6 +11002,337 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/origin:
+    get:
+      operationId: getEnvironmentApiOrigin
+      summary: Read provider key configuration and application-level acceptance for the target environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Redacted provider state. Never returns a credential or authorizes a business request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiOrigin" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/origin/recheck:
+    post:
+      operationId: recheckEnvironmentApiOrigin
+      summary: Request a fixed health check on the current deployment as the target environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Redacted provider state. Never returns a credential or authorizes a business request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiOrigin" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/origin/reset:
+    post:
+      operationId: resetEnvironmentApiOrigin
+      summary: Reset the system key as the target environment administrator. Redeployment is required and access may be interrupted.
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Redacted provider state. Never returns a credential or authorizes a business request.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision]
+                properties:
+                  revision: { type: integer, minimum: 1 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{callerAppId}/environments/{callerAppEnvironmentId}/internal-api/reauthorize:
+    get:
+      operationId: getEnvironmentApiKeyStatus
+      summary: Read the current credential reservation as caller environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: callerAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The available state confirms credential deployment only. Route access remains unverified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reservationId, status, affectedEdges]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  status: { type: string, enum: [available, disabling, pending_deployment] }
+                  affectedEdges: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: reauthorizeEnvironmentApiKey
+      summary: Replace an API key as caller environment administrator
+      description: >
+        Disabling the old key interrupts access to all current routes for this caller
+        environment on the platform-selected gateway. Only current grants can be restored.
+        The caller must separately approve and deploy the replacement credential.
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: callerAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, reservationId]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                  description: Idempotency key. Retry only with identical input.
+                reservationId:
+                  type: string
+                  format: uuid
+                  description: Expected reservation of the credential being replaced.
+      responses:
+        "202":
+          description: Request accepted. Deployment and access remain unverified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [requestId, status, affectedEdges]
+                properties:
+                  requestId: { type: string, format: uuid }
+                  status: { type: string, enum: [disabling, pending_deployment] }
+                  affectedEdges: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants:
+    get:
+      operationId: diagnoseEnvironmentApiGrant
+      summary: Check a scoped grant as the target environment administrator
+      description: |
+        Returns the active grant or its most recent withdrawal for the exact pair and operation.
+        Only configuration metadata is checked. No business request is sent. Agents cannot
+        supply an actor or confirmation. An absent grant confers no access.
+      tags: [Apps]
+      parameters:
+        - { in: path, name: targetAppId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: targetAppEnvironmentId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: callerAppId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: callerAppEnvironmentId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: operationId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Configuration receipt, or null if the pair has no grant history
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [grant]
+                properties:
+                  grant:
+                    oneOf:
+                      - { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+                      - { type: "null" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: prepareEnvironmentApiGrant
+      summary: Prepare one explicit caller grant as target environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [callerAppId, callerAppEnvironmentId, operationId, method, path, requestId]
+              properties:
+                callerAppId: { type: string, format: uuid }
+                callerAppEnvironmentId: { type: string, format: uuid }
+                operationId: { type: string, format: uuid }
+                method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS] }
+                path: { type: string, description: Exact internal API operation path }
+                requestId:
+                  type: string
+                  format: uuid
+                  description: Immutable edge ID. Retry only with identical input.
+      responses:
+        "202":
+          description: Target environment administrator receipt. Publication does not verify invocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants/{edgeId}:
+    get:
+      operationId: getEnvironmentApiGrant
+      summary: Read the status of a target environment grant
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: edgeId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Target environment administrator receipt. Publication does not verify invocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: revokeEnvironmentApiGrant
+      summary: Revoke a target environment grant and read propagation status
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: edgeId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Target environment administrator receipt. Publication does not verify invocation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/internal-api/entry-evidence:
     get:
       operationId: readInternalApiEntryEvidence
@@ -10630,6 +11355,7 @@ paths:
   /v1/apps/{appId}/internal-api/access/{operationId}/diagnose:
     get:
       operationId: diagnoseInternalApiAccess
+      description: Single-environment compatibility only. Multi-environment apps must check a scoped grant.
       summary: Read caller-specific deployment and gateway evidence without invoking the App
       tags: [Apps]
       parameters:
@@ -11029,7 +11755,7 @@ paths:
     post:
       operationId: validateApiDocument
       summary: Validate an internal OpenAPI document
-      description: Requires provider prompt or admin access. Checks the submitted document without storing it.
+      description: Checks the submitted document without storing it. APIG requires provider access and write or admin access to the selected environment.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -11055,7 +11781,7 @@ paths:
     post:
       operationId: createApiDocument
       summary: Save a private, immutable OpenAPI draft
-      description: Requires provider prompt or admin access. The platform resolves the gateway from the current deployment. Ambiguous contexts are rejected. Reusing the key with a different payload or submitting a stale version returns 409.
+      description: APIG enrollment requires the target environment administrator. Legacy registration requires provider prompt or admin access. The platform resolves the gateway from the current deployment. Ambiguous contexts are rejected. Reusing the key with a different payload or submitting a stale version returns 409.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -11082,11 +11808,15 @@ paths:
     get:
       operationId: diffApiDocument
       summary: Preview changes against the published API document
-      description: Requires provider prompt or admin access. Only provider administrators may see affected caller identities. Review compatibility with at least the last published version.
+      description: APIG requires provider access and write or admin access to the selected environment. Only target administrators may see affected caller identities. Review compatibility with at least the last published version.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/ApiDocumentId"
+        - in: query
+          name: appEnvironmentId
+          description: Explicit provider environment for APIG previews. Must match the registered document.
+          schema: { type: string, format: uuid }
       responses:
         "200":
           description: Preview changes against the published API document.
@@ -11136,6 +11866,10 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiCatalogTeamId"
         - in: query
+          name: appEnvironmentId
+          description: Provider application environment. Required for detail when multiple environments publish the same operation.
+          schema: { type: string, format: uuid }
+        - in: query
           name: appId
           schema: { type: string, format: uuid }
         - in: query
@@ -11174,6 +11908,10 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: query
+          name: appEnvironmentId
+          description: Provider application environment. Required for detail when multiple environments publish the same operation.
+          schema: { type: string, format: uuid }
         - in: path
           name: operationId
           required: true
@@ -11610,9 +12348,12 @@ paths:
       operationId: preflightAppDeploy
       summary: Validate a pinned app declaration before approval, upload, or build
       description: >-
-        Admin only. Compares the proposed declaration with the last successful
-        deployment and current provider function. For a Gitea app the revision
-        must be the exact remote HEAD; for an import it is a sha256 content
+        Scoped deployments require environment admin permission and the bound sourcePin.
+        Explicit pilot ZIP deployments require app admin and deploymentKind=pilot
+        at every phase, echoed by the server. Only the fixed initial environment of
+        a never-multi pilot qualifies. A mode change requires a fresh confirmation.
+        Both revision and gitCommitSha must equal the bound HEAD for all hosts.
+        For legacy apps, use app admin permission and the exact Gitea HEAD or an imported content
         digest. The returned token is stored on this app and must be passed to
         deploy and finalize. A new preflight cannot replace an active deploy.
         Validates origin keys and target Host before reserving
@@ -11629,6 +12370,8 @@ paths:
               type: object
               required: [revision, declaration]
               properties:
+                deploymentKind: { type: string, const: pilot }
+                sourcePin: { $ref: "#/components/schemas/SourcePin" }
                 revision: { type: string }
                 gitCommitSha: { type: string, pattern: "^[0-9a-f]{40}$" }
                 declaration:
@@ -11650,6 +12393,8 @@ paths:
                 required: [token, preview]
                 properties:
                   token: { type: string }
+                  deploymentKind: { type: string, const: pilot }
+                  sourcePin: { $ref: "#/components/schemas/SourcePin" }
                   attemptId:
                     type: [string, "null"]
                     format: uuid
@@ -11695,6 +12440,7 @@ paths:
               required: [deployToken]
               properties:
                 deployToken: { type: string, minLength: 1 }
+                attemptId: { type: string, format: uuid }
       responses:
         "409": { $ref: "#/components/responses/Error" }
         "200":
@@ -11715,8 +12461,9 @@ paths:
       operationId: deployApp
       summary: Start a deploy — mint the artifact upload handle (admin required)
       description: |
-        Requires `provisionStatus: ready` and `admin` permission on the app
-        (the creator is treated as admin). Returns 404 for an app the caller
+        Requires `provisionStatus: ready` and admin permission on the target environment
+        or the app for legacy requests. Scoped builds must repeat the preflight attemptId,
+        sourcePin, revision and gitCommitSha. Returns 404 for an app the caller
         cannot see. Moves `fcStatus` to `awaiting_build` and returns a
         short-lived presigned OSS PUT URL. The caller then kicks its local
         daemon to build the app and upload the artifact there, and calls
@@ -11733,6 +12480,9 @@ paths:
               type: object
               required: [revision, declaration, preflightToken]
               properties:
+                deploymentKind: { type: string, const: pilot }
+                sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                attemptId: { type: string, format: uuid, description: Required for scoped deployments. }
                 useAppCodeDomain:
                   type: boolean
                   default: false
@@ -11749,11 +12499,8 @@ paths:
                   type: string
                   pattern: "^[0-9a-f]{40}$"
                   description: >-
-                    Git commit SHA (7–40 hex) being deployed. Required for an
-                    app whose `gitAuthKind` is `gitea_deploy_key`; omitted for
-                    one imported from an external remote, whose deploy builds
-                    the local checkout as it sits and has no forge commit to
-                    pin itself to.
+                    Full Git commit SHA. Required for scoped builds and legacy Gitea.
+                    Legacy imports omit it.
       responses:
         "202":
           description: Deploy started.
@@ -11763,8 +12510,23 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/App"
                   - type: object
-                    required: [ossObjectName, presignedPut, deployToken]
+                    required: [deployToken]
+                    oneOf:
+                      - required: [ossObjectName, presignedPut]
+                      - required: [image]
                     properties:
+                      attemptId: { type: string, format: uuid }
+                      deploymentKind: { type: string, const: pilot }
+                      sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                      image:
+                        type: object
+                        description: Attempt-tagged registry push handle. Never log credentials.
+                        required: [reference, registry, username, password]
+                        properties:
+                          reference: { type: string }
+                          registry: { type: string }
+                          username: { type: string }
+                          password: { type: string }
                       ossObjectName: { type: string }
                       presignedPut:
                         type: string
@@ -11793,8 +12555,11 @@ paths:
       operationId: finalizeAppDeploy
       summary: Finish a deploy — provision the schema, publish the code, return the live URL
       description: |
-        Requires `admin` permission on the app (the creator is treated as
-        admin). Returns 404 for an app the caller cannot see. Provisions
+        Scoped builds require environment admin permission, attemptId, sourcePin, buildProof,
+        revision and gitCommitSha. Multi requires a sealed archive or verified image digest.
+        A pilot uses the single-environment archive and returns the confirmed source and
+        attempt with deploymentKind=pilot, without a Release ID or sealed artifact digest.
+        Legacy requests require app admin. Returns 404 for an app the caller cannot see. Provisions
         (idempotently) the app's Postgres schema and scoped role, points the
         FC function at the uploaded artifact with a matching `DATABASE_URL`,
         disables the default public URL and verifies HTTP JWT origin routing
@@ -11810,8 +12575,9 @@ paths:
         new file numbered before the latest applied one 409
         `migration_out_of_order`, and migrations on an app without a database
         409 `app_has_no_database`.
-        Failures land on `deploy_error` with the reason in `provisionError`;
-        retry by calling `/deploy` again.
+        After deploy_outcome_unknown query the same scoped app for deploymentReceipt.
+        A lost response may be replayed with the original body. Never upload again
+        or release the lock while the outcome remains unknown.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppEnvironmentId"
@@ -11824,6 +12590,10 @@ paths:
               type: object
               required: [deployToken, revision, declaration]
               properties:
+                attemptId: { type: string, format: uuid }
+                deploymentKind: { type: string, const: pilot }
+                sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                buildProof: { $ref: "#/components/schemas/BuildProof" }
                 revision: { type: string }
                 gitCommitSha:
                   type: string
@@ -11867,10 +12637,25 @@ paths:
                       sql: { type: string }
       responses:
         "200":
-          description: The app, now live.
+          description: The live app. Scoped success also includes the five receipt fields at the top level.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/App" }
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/App"
+                  - allOf:
+                      - $ref: "#/components/schemas/App"
+                      - $ref: "#/components/schemas/AppDeploymentReceipt"
+                  - allOf:
+                      - $ref: "#/components/schemas/App"
+                      - type: object
+                        required: [deploymentKind, appEnvironmentId, attemptId, sourcePin, status]
+                        properties:
+                          deploymentKind: { type: string, const: pilot }
+                          appEnvironmentId: { type: string, format: uuid }
+                          attemptId: { type: string, format: uuid }
+                          sourcePin: { $ref: "#/components/schemas/SourcePin" }
+                          status: { type: string, const: live }
         "403":
           $ref: "#/components/responses/AppAdminRequired"
         "404":
@@ -12620,9 +13405,12 @@ paths:
   /v1/apps/{appId}/git-head:
     get:
       operationId: getAppGitHead
-      summary: Default-branch HEAD commit on the app's Gitea repo
+      summary: Read the bound branch HEAD or legacy default HEAD
       description: |
-        Reads the default branch SHA via the server-side Gitea bot token.
+        With appEnvironmentId returns the authorized exact branch, repository,
+        binding revision, commit and tree in sourcePin. Comparison is unavailable
+        for this response. Without an explicit target, a legacy request
+        reads the default branch SHA via the server-side Gitea bot token.
         Visible to the same callers as `getApp`. 404 when the app is not
         Gitea-managed (`gitAuthKind` is null) — such an app's repo belongs to
         someone else and this deployment holds no credential for it.
@@ -12634,6 +13422,7 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
+        - $ref: "#/components/parameters/AppEnvironmentId"
         - name: compare
           in: query
           required: false
@@ -12643,10 +13432,16 @@ paths:
           schema: { type: string, enum: ["1"] }
       responses:
         "200":
-          description: Default branch HEAD.
+          description: Bound source or default branch HEAD.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppGitHead" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
         "503":
@@ -13138,6 +13933,63 @@ paths:
           $ref: "#/components/responses/Error"
         "404":
           $ref: "#/components/responses/Error"
+  /v1/apps/{appId}/environments/{appEnvironmentId}/variable-copy-candidates:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: listVariableCopyCandidates
+      tags: [Apps]
+      summary: List eligible ordinary key names and exact source timestamps without values.
+      responses:
+        "200":
+          description: Source write or admin access required. Preserve full timestamp precision.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [key, version]
+                      properties:
+                        key: { type: string }
+                        version: { type: string, format: date-time }
+        "403": { description: Insufficient permission }
+        "404": { description: Source unavailable }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/env/{key}/copy:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      - $ref: "#/components/parameters/AppEnvKey"
+    post:
+      operationId: copyEnvironmentVariable
+      tags: [Apps]
+      summary: Atomically insert one reviewed ordinary key into a different environment of the same app.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [sourceAppEnvironmentId, version]
+              properties:
+                sourceAppEnvironmentId: { type: string, format: uuid }
+                version: { type: string, format: date-time }
+      responses:
+        "200":
+          description: Inserted after checking source write and target admin permissions.
+          content:
+            application/json:
+              schema: { type: object, required: [copied], properties: { copied: { const: true } } }
+        "400": { description: Invalid request }
+        "403": { description: Insufficient permission }
+        "404": { description: Environment unavailable }
+        "409": { description: "Ineligible or changed source, conflicting lifecycle or destination already exists" }
   /v1/apps/{appId}/env/{key}:
     put:
       operationId: putAppEnv
@@ -13487,6 +14339,416 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/request-targets:
+    get:
+      operationId: listAppRequestTargets
+      tags: [Apps]
+      summary: Discover eligible review and submission targets without granting environment read access.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: Minimal target labels for this member's explicit paths or review assignments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [appEnvironmentId, name, bindingRevision]
+                      properties:
+                        appEnvironmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        bindingRevision: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests:
+    get:
+      operationId: listAppChangeRequests
+      tags: [Apps]
+      summary: List visible requests and target policy.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Visible requests, policy and viewer capabilities.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: submitAppChangeRequest
+      tags: [Apps]
+      summary: Freeze a verified source release and prepare the pinned Git review.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey]
+              properties:
+                kind: { type: string, enum: [promotion] }
+                sourceEnvironmentId: { type: string, format: uuid }
+                releaseId: { type: string, format: uuid }
+                markdown: { type: string, maxLength: 16000 }
+                idempotencyKey: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/policy:
+    put:
+      operationId: setAppChangePolicy
+      tags: [Apps]
+      summary: Compare and set the target policy. Disabled until execution is available.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode, expectedRevision, sourceEnvironmentIds]
+              properties:
+                mode: { type: string, enum: [direct, promotion_only, approval_required] }
+                expectedRevision: { type: integer, minimum: 0 }
+                sourceEnvironmentIds: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}:
+    get:
+      operationId: getAppChangeRequest
+      tags: [Apps]
+      summary: Read a single scoped request.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/decision:
+    post:
+      operationId: decideAppChangeRequest
+      tags: [Apps]
+      summary: Record an explicit decision without deploying.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, reason]
+              properties:
+                decision: { type: string, enum: [approve, reject, cancel] }
+                reason: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/issue:
+    post:
+      operationId: issuePromotionSession
+      tags: [Apps]
+      summary: Issue a short-lived identity check for a dedicated promotion session.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId]
+              properties:
+                purpose: { type: string, enum: [execute], description: Omit for identity verification only. }
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [executionId, grant, expiresAt]
+                properties:
+                  executionId: { type: string, format: uuid }
+                  grant: { type: string, maxLength: 8192 }
+                  expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/verify:
+    post:
+      operationId: verifyPromotionSession
+      tags: [Apps]
+      summary: Recheck the agent and current assignment without granting deployment authority.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId, executionId, grant]
+              properties:
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+                executionId: { type: string, format: uuid }
+                grant: { type: string, maxLength: 8192 }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [verified, executionId, expiresAt]
+                properties:
+                  verified: { type: boolean }
+                  executionId: { type: string, format: uuid }
+                  expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/execute:
+    post:
+      operationId: executePromotionSession
+      tags: [Apps]
+      summary: Consume an explicit execution grant to promote only the approved release.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId, executionId, grant]
+              properties:
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+                executionId: { type: string, format: uuid }
+                grant: { type: string, maxLength: 8192 }
+      responses:
+        "200":
+          description: Execution receipt. A merged or uncertain outcome does not prove deployment.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [executionId, state]
+                properties:
+                  executionId: { type: string, format: uuid }
+                  state: { type: string, enum: [released, hold, failed, review, merged] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/revoke:
+    post:
+      operationId: revokePromotionSession
+      tags: [Apps]
+      summary: Withdraw this assignment as the delegating member.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [executionId]
+              properties:
+                executionId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revoked]
+                properties:
+                  revoked: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback-preview:
+    post:
+      operationId: previewEnvironmentRollback
+      tags: [Apps]
+      summary: Check the retained deployment against current configuration, credentials and migration ledger.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        "200":
+          description: No-store preview. A rejected preview requires Agent assistance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentRollbackPreview" }
+        "400": { description: Invalid request. }
+        "401": { description: Authentication required. }
+        "403": { description: Environment Admin required. }
+        "404": { description: Target unavailable or pilot disabled. }
+        "409": { description: State changed or busy. }
+        "503": { description: Cannot verify environment. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback:
+    post:
+      operationId: rollbackEnvironmentDeployment
+      tags: [Apps]
+      summary: Switch stable to the confirmed same-environment version without rebuilding or restoring data.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnvironmentRollbackConfirmation" }
+      responses:
+        "200":
+          description: Verified switch receipt for this exact request. A replay can return an earlier generation. Refresh history to determine current serving state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SwitchReceipt" }
+        "400": { description: Invalid request. }
+        "401": { description: Authentication required. }
+        "403": { description: Environment Admin required. }
+        "404": { description: Target unavailable or pilot disabled. }
+        "409":
+          description: >-
+            rollback_cancelled (no Alias reservation) and rollback_not_written (verified FC rejection)
+            are terminal for this exact request, including replays after a later generation.
+            For provider_outcome_unknown retry only the same confirmed request. A generic conflict
+            or access error on retry cannot settle an earlier uncertain result.
+        "503": { description: Cannot verify environment. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/deployments:
+    get:
+      operationId: listEnvironmentDeployments
+      tags: [Apps]
+      summary: Read authorized deployment attempts, newest first, and the current serving attempt independently of pagination.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, format: uuid }, description: Previous page's nextCursor. }
+      responses:
+        "200":
+          description: Safe summaries only. Null evidence on older attempts is inconclusive. Never cached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentDeploymentPage" }
+        "400": { description: Invalid or duplicate query parameter or cursor. }
+        "401": { description: Verified user required. }
+        "403": { description: Access denied. }
+        "404": { description: App or environment unavailable. }
+        "503": { description: Unable to verify history. }
   /v1/apps/{appId}/environments/{appEnvironmentId}:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -13507,6 +14769,13 @@ paths:
               properties:
                 name: { type: string, minLength: 1, maxLength: 255, description: Maximum 255 UTF-8 bytes. }
                 branch: { type: string, minLength: 1 }
+                expectedBindingRevision:
+                  type: string
+                  pattern: "^(0|[1-9][0-9]{0,18})$"
+                  description: Required when rebinding a branch. Decimal int64 from the last visible environment record.
+              dependentRequired:
+                branch: [expectedBindingRevision]
+                expectedBindingRevision: [branch]
       responses:
         "200":
           description: Committed environment state.
@@ -13634,6 +14903,119 @@ paths:
         "404": { description: Unavailable target. }
         "409": { description: Lifecycle conflict or stale confirmation. }
         "503": { description: Verification unavailable. }
+  /v1/apps/{appId}/sessions/{sessionId}/work-binding:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      operationId: getAppWorkBinding
+      tags: [Apps]
+      summary: Revalidate the fixed development target without consulting defaults.
+      responses:
+        "200":
+          description: A verified binding or null for a session with no binding.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WorkBinding"
+                  - { type: "null" }
+        "403": { description: Insufficient development access. }
+        "404": { description: Session or environment unavailable. }
+        "409": { description: Binding stale or session reserved for runtime actions. }
+    put:
+      operationId: putAppWorkBinding
+      tags: [Apps]
+      summary: Pin one development target. Identical retries are idempotent.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [appEnvironmentId, expectedBindingRevision]
+              properties:
+                appEnvironmentId: { type: string, format: uuid }
+                expectedBindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      responses:
+        "200":
+          description: Verified immutable target. Branch HEAD may advance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkBinding" }
+        "400": { description: Invalid or conflicting selectors. }
+        "403": { description: Insufficient development access. }
+        "404": { description: Session or environment unavailable. }
+        "409": { description: "Missing environment, stale binding, or session already in use." }
+  /v1/apps/{appId}/environment-recycle-bin:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      operationId: listEnvironmentRecycleBin
+      tags: [Apps]
+      summary: Read recycled environments and original deadlines for a direct pilot application admin.
+      description: Requires current target admin access for each returned batch. Capacity includes hidden and recycled slots. Restore rechecks all lifecycle guards.
+      responses:
+        "200":
+          description: Authorized batches only.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [appId, items, atCapacity]
+                properties:
+                  appId: { type: string, format: uuid }
+                  atCapacity: { type: boolean }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [appEnvironmentId, name, purgeAfter, restorable]
+                      properties:
+                        appEnvironmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        purgeAfter: { type: string, format: date-time }
+                        restorable: { type: boolean }
+        "400": { description: Invalid app or unexpected selector. }
+        "403": { description: Direct application administrator required. }
+        "404": { description: Application unavailable. }
+        "503": { description: Recycle list unavailable. }
+  /v1/apps/{appId}/environment-branches:
+    parameters:
+      - $ref: "#/components/parameters/AppId"
+    get:
+      operationId: listEnvironmentBranches
+      tags: [Apps]
+      summary: Discover branches in the registered source repository.
+      description: Pilot only. Requires application source access and at least one visible environment. Pass the previous nextCursor to continue.
+      parameters:
+        - in: query
+          name: cursor
+          schema: { type: string, pattern: "^[1-9][0-9]{0,6}$" }
+      responses:
+        "200":
+          description: A page of remote branch heads.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, sha]
+                      properties:
+                        name: { type: string }
+                        sha: { type: string, pattern: "^[a-f0-9]{40}$" }
+                  nextCursor: { type: [string, "null"] }
+        "400": { description: Invalid or duplicate cursor. }
+        "403": { description: Repository access denied. }
+        "404": { description: App or environment unavailable. }
+        "409": { description: No supported remote or repository changed. }
+        "503": { description: Repository verification unavailable. }
   /v1/apps/{appId}/environment-defaults:
     parameters:
       - $ref: "#/components/parameters/AppId"
@@ -14781,6 +16163,40 @@ paths:
           $ref: "#/components/responses/Error"
 
 components:
+  x-server-only-schemas:
+    ReleaseManifest:
+      description: Server-only evidence. The pinned Git tree fixes declarations, runtime requirements and migration files. Locators contain no credentials.
+      type: object
+      additionalProperties: false
+      required: [source, buildInputDigest, declarationDigest, migrationDigest, artifact, configKeys]
+      properties:
+        source: { $ref: "#/components/schemas/SourcePin" }
+        buildInputDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        artifact:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, locator, digest, versionId, crc64, size]
+              properties:
+                kind: { type: string, enum: [zip] }
+                locator: { type: string, description: Original app-releases key in the profile artifact bucket }
+                digest: { $ref: "#/components/schemas/ReleaseDigest" }
+                versionId: { type: string, pattern: '^[!-~]{1,1024}$', not: { enum: ["null"] } }
+                crc64: { type: string, pattern: '^(0|[1-9][0-9]{0,19})$', description: Unsigned 64-bit OSS CRC in decimal }
+                size: { type: integer, minimum: 1, maximum: 9007199254740991 }
+            - type: object
+              additionalProperties: false
+              required: [kind, locator, digest]
+              properties:
+                kind: { type: string, enum: [container] }
+                locator: { type: string, description: Registry repository pinned by digest }
+                digest: { $ref: "#/components/schemas/ReleaseDigest" }
+        configKeys:
+          type: array
+          uniqueItems: true
+          items: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }
   securitySchemes:
     bearerAuth:
       type: http
@@ -15036,6 +16452,16 @@ components:
           schema:
             $ref: "#/components/schemas/AgentNotPermittedEnvelope"
   schemas:
+    EnvironmentApiGrantReceipt:
+      type: object
+      additionalProperties: false
+      required: [edgeId, status]
+      properties:
+        edgeId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [accepted, pending_deployment, publication_confirmed, revoking, revocation_confirmed, denial_verified]
+          description: revocation_confirmed means the gateway configuration no longer grants access. Only independent denial probes can establish denial_verified.
     AppRecycleReceipt:
       type: object
       required: [operationId, revision, lifecycle, deletedAt, purgeAfter]
@@ -15045,6 +16471,78 @@ components:
         lifecycle: { type: string, enum: [active, recycled, purging] }
         deletedAt: { type: [string, "null"], format: date-time }
         purgeAfter: { type: [string, "null"], format: date-time }
+    WorkBinding:
+      type: object
+      additionalProperties: false
+      required: [sessionId, appId, appEnvironmentId, repositoryId, branch, bindingRevision]
+      properties:
+        sessionId: { type: string, format: uuid }
+        appId: { type: string, format: uuid }
+        appEnvironmentId: { type: string, format: uuid }
+        repositoryId: { type: string }
+        branch: { type: string }
+        bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+    AppEnvironmentCapabilities:
+      type: object
+      required: [canManageEnvironments]
+      properties:
+        canManageEnvironments:
+          type: boolean
+          description: Pilot enabled and caller has direct App Admin access for environment management. Target permissions and lifecycle are checked on each operation.
+    MultiEnvironmentAppSummary:
+      type: object
+      description: Application identity and authorized shared checkout metadata. Runtime details require an authorized environment.
+      required: [id, name, slug, type, environmentMode, environmentCapabilities]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { type: string }
+        type: { type: string }
+        environmentCapabilities: { $ref: "#/components/schemas/AppEnvironmentCapabilities" }
+        environmentMode: { type: string, enum: [multi] }
+        multiEnvironmentEnabledAt: { type: string, format: date-time }
+        checkout:
+          type: object
+          description: App-level access only. No environment grants, secrets, or signed URLs. Credentials are authorized independently.
+          additionalProperties: false
+          required: [provisionStatus, gitRemoteUrl, gitAuthKind]
+          properties:
+            provisionStatus: { type: string }
+            gitRemoteUrl: { type: [string, "null"] }
+            gitAuthKind: { type: [string, "null"] }
+    SourcePin:
+      type: object
+      additionalProperties: false
+      required: [appId, appEnvironmentId, repositoryId, branch, bindingRevision, commitSha, treeSha]
+      properties:
+        appId: { type: string, format: uuid }
+        appEnvironmentId: { type: string, format: uuid }
+        repositoryId: { type: string, pattern: '^(github|gitea:[A-Za-z0-9.:-]+):[1-9][0-9]*$' }
+        branch: { type: string, minLength: 1 }
+        bindingRevision: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+        commitSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+        treeSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+    ReleaseDigest:
+      type: string
+      pattern: '^sha256:[0-9a-f]{64}$'
+    BuildProof:
+      description: |
+        Required for a pinned build. Hash compact UTF-8 JSON with object keys
+        sorted recursively for declarationDigest (raw declaration) and
+        migrationDigest (array of name and sql objects in ascending ASCII
+        file name order, empty array if absent). The daemon hashes its build
+        inputs without credentials or runtime configuration. The platform
+        recomputes artifactDigest from ZIP bytes or the registry manifest.
+      type: object
+      additionalProperties: false
+      required: [commitSha, treeSha, buildInputDigest, artifactDigest, declarationDigest, migrationDigest]
+      properties:
+        commitSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+        treeSha: { type: string, pattern: '^[0-9a-f]{40}$' }
+        buildInputDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        artifactDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        declarationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
+        migrationDigest: { $ref: "#/components/schemas/ReleaseDigest" }
     AppEnvironmentRecord:
       type: object
       required: [appEnvironmentId, code, name, branch, bindingRevision, lifecycle]
@@ -15055,10 +16553,12 @@ components:
         branch: { type: [string, "null"] }
         bindingRevision: { type: string, pattern: '^[0-9]+$' }
         lifecycle: { type: string }
+        frozen: { type: boolean }
     AppEnvironmentList:
       type: object
-      required: [items, defaultEnvironmentId, defaultWorkEnvironmentId]
+      required: [appId, items, defaultEnvironmentId, defaultWorkEnvironmentId]
       properties:
+        appId: { type: string, format: uuid }
         items:
           type: array
           items: { $ref: "#/components/schemas/AppEnvironmentRecord" }
@@ -15071,7 +16571,7 @@ components:
       type: string
       minLength: 1
       maxLength: 1048576
-      description: OpenAPI 3.0 or 3.1 JSON or restricted YAML. At most 1 MiB UTF-8 and 200 operations. Only local references and literal /internal/api/v1/ paths are supported.
+      description: OpenAPI 3.0 or 3.1 JSON or restricted YAML. At most 1 MiB UTF-8 and 200 operations. Only local references are supported. Use literal /internal/api/ paths up to 512 ASCII bytes for APIG with explicit appEnvironmentId. Health and v1/teamclu-readiness paths are reserved. Legacy registrations require /internal/api/v1/ paths.
     ApiDocumentDigest:
       type: string
       pattern: '^[a-f0-9]{64}$'
@@ -15081,6 +16581,7 @@ components:
       additionalProperties: false
       required: [content]
       properties:
+        appEnvironmentId: { type: string, format: uuid, description: Select the provider environment for APIG path validation. }
         content: { $ref: "#/components/schemas/ApiDocumentContent" }
     ApiDocumentValidation:
       type: object
@@ -15098,6 +16599,10 @@ components:
       additionalProperties: false
       required: [content, expectedVersion]
       properties:
+        appEnvironmentId:
+          type: string
+          format: uuid
+          description: Explicit provider environment for origin enrollment. Required for origin-managed Apps. Only the environment administrator may write.
         content: { $ref: "#/components/schemas/ApiDocumentContent" }
         expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
         sourceCommit: { type: string, pattern: '^[a-fA-F0-9]{7,64}$' }
@@ -15107,6 +16612,10 @@ components:
       additionalProperties: false
       required: [expectedVersion, digest, confirmTeamVisibility, compatibilityPolicy, migrationNotes]
       properties:
+        appEnvironmentId:
+          type: string
+          format: uuid
+          description: Explicit provider environment for origin enrollment. Required for origin-managed Apps. Only the environment administrator may write.
         expectedVersion: { type: integer, minimum: 1, maximum: 2147483647 }
         digest: { $ref: "#/components/schemas/ApiDocumentDigest" }
         confirmTeamVisibility: { type: boolean, const: true }
@@ -15137,7 +16646,7 @@ components:
           format: uuid
           description: Stable catalog identity, independent of the textual OpenAPI operationId.
         method: { $ref: "#/components/schemas/ApiCatalogMethod" }
-        path: { type: string, pattern: '^/internal/api/v1/' }
+        path: { type: string, maxLength: 512, pattern: '^/internal/api/[A-Za-z0-9_~.-]+(?:/[A-Za-z0-9_~.-]+)*$' }
     ApiDocumentDiff:
       type: object
       allOf:
@@ -15176,6 +16685,7 @@ components:
       required: [appId, appName, operationId, summary, tags, version, deploymentState]
       properties:
         appId: { type: string, format: uuid }
+        appEnvironmentId: { type: [string, "null"], format: uuid }
         appName: { type: string }
         operationId: { type: [string, "null"] }
         summary: { type: [string, "null"] }
@@ -15235,6 +16745,16 @@ components:
         action: { $ref: "#/components/schemas/ApiConfirmationAction" }
         status: { type: string, enum: [pending, approved, rejected, expired] }
         expiresAt: { type: string, format: date-time }
+    EnvironmentApiOrigin:
+      type: object
+      additionalProperties: false
+      required: [revision, deploymentId, status, checkedAt, failure]
+      properties:
+        revision: { type: [integer, "null"], minimum: 1 }
+        deploymentId: { type: [string, "null"], format: uuid }
+        status: { type: string, enum: [unconfigured, pending_deployment, pending, passed, failed, unknown] }
+        checkedAt: { type: [string, "null"], format: date-time }
+        failure: { type: [string, "null"], enum: [binding, trigger, public, missing, wrong, positive, unavailable, null] }
     ApiReview:
       allOf:
         - $ref: "#/components/schemas/ApiConfirmationReceipt"
@@ -16540,13 +18060,105 @@ components:
         hostOs: { type: string }
         hostArch: { type: string }
         unknownFiles: { type: array, items: { type: string }, maxItems: 0 }
+    EnvironmentDeploymentPage:
+      type: object
+      additionalProperties: false
+      required: [appId, appEnvironmentId, name, branch, bindingRevision, servingAttempt, items, nextCursor]
+      properties:
+        appId: { type: string, format: uuid }
+        appEnvironmentId: { type: string, format: uuid }
+        name: { type: string }
+        branch: { type: [string, "null"] }
+        bindingRevision: { type: string, pattern: '^[0-9]+$' }
+        servingAttempt:
+          oneOf:
+            - { $ref: "#/components/schemas/EnvironmentDeploymentAttempt" }
+            - { type: "null" }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/EnvironmentDeploymentAttempt" }
+        nextCursor: { type: [string, "null"], format: uuid }
+    EnvironmentRollbackPreview:
+      type: object
+      additionalProperties: false
+      required: [allowed, reasonCodes, expectedGeneration, expectedServingId, previewDigest]
+      properties:
+        expectedGeneration: { type: string, pattern: '^[0-9]+$' }
+        expectedServingId: { type: string, format: uuid }
+        previewDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        allowed: { type: boolean }
+        reasonCodes: { type: array, items: { type: string } }
+        recommendation: { type: string, enum: [ask_agent] }
+    EnvironmentRollbackConfirmation:
+      type: object
+      additionalProperties: false
+      required: [requestId, reason, expectedGeneration, expectedServingId, previewDigest]
+      properties:
+        expectedGeneration: { type: string, pattern: '^[0-9]+$' }
+        expectedServingId: { type: string, format: uuid }
+        previewDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        requestId: { type: string, format: uuid }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    SwitchReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, generation, from, to, servingDeploymentId, observedAt]
+      properties:
+        operationId: { type: string, format: uuid }
+        generation: { type: string, pattern: '^[0-9]+$' }
+        from: { type: string, pattern: '^[1-9][0-9]*$' }
+        to: { type: string, pattern: '^[1-9][0-9]*$' }
+        servingDeploymentId: { type: string, format: uuid }
+        observedAt: { type: string, format: date-time }
+    EnvironmentDeploymentAttempt:
+      type: object
+      additionalProperties: false
+      required: [appEnvironmentId, attemptId, generation, status, serving, createdAt, finishedAt, releaseId, manifestDigest, branch, gitCommitSha, artifactDigest]
+      properties:
+        appEnvironmentId: { type: string, format: uuid }
+        attemptId: { type: string, format: uuid }
+        generation: { type: string, pattern: '^[0-9]+$' }
+        status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
+        serving: { type: boolean }
+        rollbackAvailable: { type: boolean, description: Eligible to request a preview. Omitted when disabled. }
+        unavailableReason: { type: [string, "null"] }
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: [string, "null"], format: date-time }
+        releaseId: { type: [string, "null"], format: uuid }
+        manifestDigest: { type: [string, "null"], pattern: '^sha256:[0-9a-f]{64}$' }
+        branch: { type: [string, "null"] }
+        gitCommitSha: { type: [string, "null"], pattern: '^[a-f0-9]{40}([a-f0-9]{24})?$' }
+        artifactDigest: { type: [string, "null"], pattern: '^sha256:[0-9a-f]{64}$' }
+    AppDeploymentReceipt:
+      type: object
+      required: [status, appEnvironmentId, attemptId, releaseId, artifactDigest]
+      properties:
+        status: { type: string, enum: [live] }
+        appEnvironmentId: { type: string, format: uuid }
+        attemptId: { type: string, format: uuid }
+        releaseId: { type: string, format: uuid }
+        artifactDigest: { type: string, pattern: "^sha256:[0-9a-f]{64}$" }
     App:
       type: object
       required: [id, teamId, name, slug, appCode, usesAppCodeDomain, appCodeUrl, publicUrl, type, visibility, provisionStatus, createdAt, updatedAt]
       properties:
+        deploymentReceipt: { $ref: "#/components/schemas/AppDeploymentReceipt" }
         defaultEnvironmentId: { type: [string, "null"], format: uuid }
         defaultWorkEnvironmentId: { type: [string, "null"], format: uuid }
         multiEnvironmentEnabledAt: { type: [string, "null"], format: date-time }
+        environmentCapabilities: { $ref: "#/components/schemas/AppEnvironmentCapabilities" }
+        environmentMode:
+          type: string
+          enum: [legacy, pilot, multi]
+          description: Server capability on app summaries and details. Multi is sticky even after pilot removal. Treat missing or unfamiliar values as unknown.
+        appEnvironmentId:
+          type: string
+          format: uuid
+          description: Verified target on explicitly scoped detail reads.
+        canDeploy:
+          type: boolean
+          description: Direct release permission on the explicitly selected active environment. Grants no administration rights.
         canManageDeployment:
           type: boolean
           description: Whether the current caller has app administrator permission.
@@ -16962,13 +18574,14 @@ components:
       type: object
       required: [sha, branch, deployedSha, undeployedCommits]
       properties:
+        sourcePin: { $ref: "#/components/schemas/SourcePin" }
         sha:
           type: string
-          description: Default-branch HEAD commit id on the app's Gitea repo.
+          description: Bound or default branch HEAD commit id.
         branch:
           type: string
           description: >-
-            The default branch's name. Returned because "3 commits behind" is
+            The bound or default branch name. Returned because "3 commits behind" is
             much easier to act on when it also says behind what.
         deployedSha:
           type: [string, "null"]
@@ -17789,8 +19402,9 @@ components:
             format: uuid
         appId:
           description: >-
-            The app this session belongs to, when it was created from one
-            (`amux.sessions.app_id`). Served by the list RPC as of
+            The linked app ID (`amux.sessions.app_id`). Session detail returns
+            null for ordinary sessions. Older detail responses omit this field.
+            Served by the list RPC as of
             20260907000000; `null` both for ordinary sessions and for a
             database that predates that migration.
           type:
@@ -19499,3 +21113,82 @@ components:
               properties:
                 submit: { type: array, items: { type: string, format: uuid } }
                 approve: { type: array, items: { type: string, format: uuid } }
+    MemoryItem:
+      type: object
+      required: [id, teamId, scope, category, content, status, pinned, validFrom, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        scope: { type: string, enum: [team, personal, role] }
+        scopeTargetId: { type: [string, "null"], format: uuid }
+        category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+        content: { type: string }
+        status: { type: string, enum: [active, superseded, archived] }
+        pinned: { type: boolean }
+        validFrom: { type: string, format: date-time }
+        validUntil: { type: [string, "null"], format: date-time }
+        supersededById: { type: [string, "null"], format: uuid }
+        provenance:
+          type: object
+          properties:
+            sourceSessionId: { type: [string, "null"], format: uuid }
+            sourceMessageId: { type: [string, "null"], format: uuid }
+            evidenceQuote: { type: [string, "null"] }
+            proposedByActorId: { type: string, format: uuid }
+            confirmedByActorId: { type: [string, "null"], format: uuid }
+        stats:
+          type: object
+          properties:
+            hitCount: { type: integer }
+            lastUsedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    MemoryCandidate:
+      type: object
+      required: [id, teamId, triggerSource, scope, category, content, status, proposedByActorId, expiresAt, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        sessionId: { type: [string, "null"], format: uuid }
+        messageId: { type: [string, "null"], format: uuid }
+        triggerSource: { type: string, enum: [explicit, correction_agent, correction_feedback, manual_message, dreaming] }
+        scope: { type: string, enum: [team, personal, role] }
+        scopeTargetId: { type: [string, "null"], format: uuid }
+        category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+        content: { type: string }
+        evidenceQuote: { type: [string, "null"] }
+        confidence: { type: [number, "null"] }
+        suggestedSupersedeId: { type: [string, "null"], format: uuid }
+        suggestedSupersede:
+          oneOf:
+            - { $ref: "#/components/schemas/MemoryItem" }
+            - { type: "null" }
+        redactionWarnings:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string }
+              label: { type: string }
+              count: { type: integer }
+        status: { type: string, enum: [pending, approved, rejected, expired] }
+        proposedByActorId: { type: string, format: uuid }
+        reviewedByActorId: { type: [string, "null"], format: uuid }
+        committedMemoryId: { type: [string, "null"], format: uuid }
+        expiresAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CoreMemoryResponse:
+      type: object
+      required: [teamId, etag, text, tokenCount, pinnedTokenUsage, tokenBudget, totalActiveCount, items]
+      properties:
+        teamId: { type: string, format: uuid }
+        etag: { type: string }
+        text: { type: string }
+        tokenCount: { type: integer }
+        pinnedTokenUsage: { type: integer }
+        tokenBudget: { type: integer }
+        totalActiveCount: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/MemoryItem" }

@@ -148,6 +148,7 @@ export function NavRail() {
   const pendingApprovals = usePendingApprovalsStore((s) => s.items?.length ?? 0)
   const quickChatState = useQuickChatReadiness()
   const [creating, setCreating] = React.useState(false)
+  const creatingRef = React.useRef(false)
 
   const sessionsSignal = React.useMemo(() => {
     if (sessionsAttention.mention > 0) {
@@ -187,9 +188,10 @@ export function NavRail() {
   }, [moreFilterActive, setMoreExpanded])
 
   const handleQuickNewChat = React.useCallback(() => {
-    if (creating) return
+    if (creatingRef.current) return
     if (quickChatState.kind === 'no_team' || quickChatState.kind === 'no_agent') return
 
+    creatingRef.current = true
     setCreating(true)
     // Still resolving in the background: resolve here instead of making the
     // user wait for that pass and click again.
@@ -218,8 +220,11 @@ export function NavRail() {
           toast.error(title, { description })
         })
       })
-      .finally(() => setCreating(false))
-  }, [quickChatState, creating, t])
+      .finally(() => {
+        creatingRef.current = false
+        setCreating(false)
+      })
+  }, [quickChatState, t])
 
   // ⌘N — unified quick session (local agent, else effective default).
   React.useEffect(() => {

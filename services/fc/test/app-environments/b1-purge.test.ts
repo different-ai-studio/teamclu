@@ -39,13 +39,12 @@ const job = {
   oauth: null,
 };
 
-test("heartbeat claims only pilot batches, checkpoints in order and fails closed on identity drift", async (t) => {
+test("heartbeat claims only database-selected batches, checkpoints in order and fails closed on identity drift", async (t) => {
   const saved = { ...process.env };
   t.after(() => {
     process.env = saved;
   });
   Object.assign(process.env, {
-    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId,
     ALIYUN_ACCOUNT_ID: "123",
     APPS_REGION: "cn-hangzhou",
     APPS_OSS_BUCKET: "archive",
@@ -54,6 +53,7 @@ test("heartbeat claims only pilot batches, checkpoints in order and fails closed
   const calls: string[] = [];
   const db = appsSupabase({ sharedState: { app_lifecycle_operations: [] } });
   db.rpc = async (name: string, args: any) => {
+    if (name === "environment_maintenance") return { data: args.p_action === "purge" ? [appId] : [] };
     if (name !== "environment_purge") return { data: [], error: null };
     const { p_action, p_input } = args;
     calls.push(p_action + ":" + (p_input.step ?? ""));
@@ -82,7 +82,7 @@ test("heartbeat claims only pilot batches, checkpoints in order and fails closed
   assert.ok(calls.includes("invalid:manifest"));
 
   calls.length = 0;
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = "";
+  db.rpc = async () => ({ data: [], error: null });
   await tick();
   assert.deepEqual(calls, []);
 });
@@ -236,7 +236,6 @@ test("only whole-app jobs may invoke the hosted repository adapter, verification
     process.env = saved;
   });
   Object.assign(process.env, {
-    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId,
     ALIYUN_ACCOUNT_ID: "123",
     APPS_REGION: "cn-hangzhou",
     APPS_OSS_BUCKET: "archive",
@@ -249,7 +248,7 @@ test("only whole-app jobs may invoke the hosted repository adapter, verification
   };
   const db = appsSupabase({ sharedState: { app_lifecycle_operations: [] } });
   db.rpc = async (name: string, args: any) => ({
-    data: name === "environment_purge" ? (args.p_action === "claim" ? data : true) : [],
+    data: name === "environment_maintenance" && args.p_action === "purge" ? [appId] : name === "environment_purge" ? (args.p_action === "claim" ? data : true) : [],
     error: null,
   });
   const tick = () =>
@@ -332,7 +331,6 @@ test("held historical object retains its slot, foreign owner cannot reach delete
     setAppPlatformForTests(null);
   });
   Object.assign(process.env, {
-    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId,
     ALIYUN_ACCOUNT_ID: "123",
     APPS_REGION: "cn-hangzhou",
     APPS_OSS_BUCKET: "archive",
@@ -382,6 +380,7 @@ test("held historical object retains its slot, foreign owner cannot reach delete
   }));
   const db = appsSupabase({ sharedState: { app_lifecycle_operations: [] } });
   db.rpc = async (name: string, args: any) => {
+    if (name === "environment_maintenance") return { data: args.p_action === "purge" ? [appId] : [] };
     if (name !== "environment_purge") return { data: [], error: null };
     calls.push(args.p_action);
     return {
@@ -453,7 +452,7 @@ test("bounded purge yields while preserving the newest delete marker across a sp
   assert.equal(lists, 1);
 });
 
-test("durable scheduling gives the waiting third app a turn and records finish failure", async (t) => {
+test("a later heartbeat reaches the third app and records finish failure", async (t) => {
   const { purgeQueue } = await import("../../src/lib/app-environments/purge.js");
   const saved = { ...process.env };
   t.after(() => {
@@ -461,21 +460,21 @@ test("durable scheduling gives the waiting third app a turn and records finish f
   });
   const ids = [randomUUID(), randomUUID(), appId];
   Object.assign(process.env, {
-    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: ids.join(","),
     ALIYUN_ACCOUNT_ID: "123",
     APPS_REGION: "cn-hangzhou",
     APPS_OSS_BUCKET: "archive",
   });
   let failure = "";
   const queue = purgeQueue({
-    rpc: async (_: string, { p_action, p_input }: any) => {
-      if (p_action === "list") return { data: [appId, ...ids.slice(0, 2)] };
+    rpc: async (_: string, { p_action, p_input, p_after }: any) => {
+      if (p_action === "purge") return { data: p_after === ids[1] ? [appId] : ids.slice(0, 2) };
       if (p_action === "claim") return { data: { ...job, appId: p_input.appId } };
       if (p_action === "finish") throw Error("transaction rolled back");
       if (p_action === "failed") failure = p_input.step;
       return { data: true };
     },
   });
+  assert.equal((await queue.claimPurge(Date.now() + 5000, 2)).length, 2);
   const jobs = await queue.claimPurge(Date.now() + 5000, 2);
   assert.equal(jobs[0].appId, appId);
   assert.equal(await queue.runPurge(jobs[0], Date.now() + 5000), "retry");

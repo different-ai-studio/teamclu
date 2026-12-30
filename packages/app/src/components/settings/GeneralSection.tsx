@@ -13,8 +13,9 @@ import {
   PanelBottom,
   FolderGit,
   RefreshCw,
-  Shield,
   Sparkles,
+  Copy,
+  Check,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn, isTauri } from '@/lib/utils'
@@ -40,12 +41,6 @@ import { useHeaderPreferencesStore } from '@/stores/header-preferences-store'
 import { useAutoUpdatePreferenceStore } from '@/stores/auto-update-preference-store'
 import { appStoragePrefix, buildConfig } from '@/lib/config/build-config'
 import { getFeatures } from '@/lib/config/remote-features'
-import { isSoloBuild } from '@/lib/config/solo-build'
-import {
-  setSessionDefaultPermissionMode,
-  useSessionDefaultPermissionMode,
-} from '@/lib/session/session-permission-mode'
-import { reportDevicePermissionDefault } from '@/lib/teamclu/sync-session-permission-mode'
 import { NOTIFICATION_LEVEL_KEY } from '@/lib/ui/notification-service'
 import { LanguageSettingCard } from './LanguageSettingCard'
 import { PasswordCard } from './PasswordCard'
@@ -158,6 +153,31 @@ export const GeneralSection = React.memo(function GeneralSection() {
   const updateMode = useAutoUpdatePreferenceStore((s) => s.mode)
   const setUpdateMode = useAutoUpdatePreferenceStore((s) => s.setUpdateMode)
   const updaterAvailable = getFeatures().updater && !import.meta.env.DEV
+  const [updaterDeviceId, setUpdaterDeviceId] = React.useState<string | null>(null)
+  const [copiedUpdaterDeviceId, setCopiedUpdaterDeviceId] = React.useState(false)
+  React.useEffect(() => {
+    if (!isTauri() || !updaterAvailable) return
+    let cancelled = false
+    void invoke<string>('get_updater_device_id')
+      .then((id) => {
+        if (!cancelled && id) setUpdaterDeviceId(id)
+      })
+      .catch(() => { /* ignore */ })
+    return () => {
+      cancelled = true
+    }
+  }, [updaterAvailable])
+  const handleCopyUpdaterDeviceId = React.useCallback(async () => {
+    if (!updaterDeviceId) return
+    try {
+      await navigator.clipboard.writeText(updaterDeviceId)
+      setCopiedUpdaterDeviceId(true)
+      toast.success(t('settings.general.updaterDeviceIdCopied', 'Device ID copied'))
+      setTimeout(() => setCopiedUpdaterDeviceId(false), 1500)
+    } catch {
+      toast.error(t('settings.general.copyFailed', 'Could not copy to clipboard'))
+    }
+  }, [updaterDeviceId, t])
   const [closePref, setClosePref] = React.useState<'ask' | 'tray' | 'quit'>('ask')
   React.useEffect(() => {
     if (!isTauri()) return
@@ -204,15 +224,6 @@ export const GeneralSection = React.memo(function GeneralSection() {
     dark: Moon,
     system: Monitor,
   }
-
-  const defaultPermissionMode = useSessionDefaultPermissionMode()
-  const handleDefaultPermissionChange = React.useCallback((value: string) => {
-    const next = value === 'fullAccess' ? 'fullAccess' : 'default'
-    setSessionDefaultPermissionMode(next)
-    // One device-wide value for sessions that have not started yet.
-    // Sessions that already started keep the mode they started with.
-    void reportDevicePermissionDefault(next)
-  }, [])
 
   return (
     <div className="space-y-6">
@@ -337,39 +348,6 @@ export const GeneralSection = React.memo(function GeneralSection() {
 
       <LanguageSettingCard />
 
-      {!isSoloBuild() ? (
-        <SettingCard>
-          <div className="space-y-2">
-            <label className="text-[13px] font-medium flex items-center gap-2">
-              <Shield className="h-4 w-4 text-muted-foreground" />
-              {t('settings.general.defaultPermission', '默认权限')}
-            </label>
-            <p className="text-xs text-muted-foreground">
-              {t(
-                'settings.general.defaultPermissionDesc',
-                '之后新开的会话用这个权限。已经启动过的会话保持自己的权限，改这里不会动它们。',
-              )}
-            </p>
-            <Select
-              value={defaultPermissionMode}
-              onValueChange={handleDefaultPermissionChange}
-            >
-              <SelectTrigger className="h-11" data-testid="default-permission-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="default">
-                  {t('settings.general.defaultPermissionAsk', '询问')}
-                </SelectItem>
-                <SelectItem value="fullAccess">
-                  {t('settings.general.defaultPermissionFullAccess', '完全访问')}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </SettingCard>
-      ) : null}
-
       {isTauri() ? (
         <SettingCard>
           <div className="space-y-2">
@@ -419,6 +397,46 @@ export const GeneralSection = React.memo(function GeneralSection() {
                 </SelectItem>
               </SelectContent>
             </Select>
+            {updaterDeviceId ? (
+              <div className="mt-3 border-t border-border-soft pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t('settings.general.updaterDeviceId', 'Rollout device ID')}
+                    </div>
+                    <p className="text-[11.5px] text-muted-foreground">
+                      {t(
+                        'settings.general.updaterDeviceIdDesc',
+                        'Used to target this device in staged update rollouts.',
+                      )}
+                    </p>
+                    <p
+                      className="font-mono text-[11.5px] text-foreground break-all select-all"
+                      data-testid="updater-device-id"
+                    >
+                      {updaterDeviceId}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 shrink-0 px-2 text-[11px]"
+                    onClick={() => void handleCopyUpdaterDeviceId()}
+                    data-testid="copy-updater-device-id"
+                  >
+                    {copiedUpdaterDeviceId ? (
+                      <Check className="mr-1 h-3 w-3" />
+                    ) : (
+                      <Copy className="mr-1 h-3 w-3" />
+                    )}
+                    {copiedUpdaterDeviceId
+                      ? t('common.copied', 'Copied')
+                      : t('common.copy', 'Copy')}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </SettingCard>
       ) : null}

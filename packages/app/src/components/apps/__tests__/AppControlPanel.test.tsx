@@ -1,3 +1,4 @@
+import { useUIStore } from '@/stores/ui'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -6,6 +7,7 @@ import { AppControlPanel, describeCodeVersion } from '../AppControlPanel'
 import type { AppRow } from '@/lib/backend/types'
 
 const backendMocks = vi.hoisted(() => ({
+  listAppEnvironments: vi.fn(), getAppMainSession: vi.fn().mockResolvedValue(null),
   listAppAccess: vi.fn(),
   listAppDataTables: vi.fn(),
   listAppFiles: vi.fn(),
@@ -45,10 +47,12 @@ vi.mock('../AppDeployActions', () => ({ AppDeployActions: () => <div data-testid
 vi.mock('../AppLocalPathRow', () => ({ AppLocalPathRow: () => <div data-testid="app-local-path" /> }))
 
 vi.mock('@/lib/utils', () => ({
+  isTauri: () => false,
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
 }))
 
 vi.mock('@/stores/apps-store', () => ({
+  appsCacheKey: () => "account",
   useAppsStore: (sel: (s: typeof storeMocks) => unknown) => sel(storeMocks),
   // Real behaviour, not a stub: the code-version line branches on it, and a
   // stub returning true would hide the imported-app case entirely.
@@ -77,7 +81,7 @@ const toastMocks = vi.hoisted(() => ({
 vi.mock('sonner', () => ({ toast: toastMocks }))
 
 const baseApp: AppRow = {
-  id: 'app-1',
+  id: 'app-1', environmentMode: 'legacy',
   teamId: 'team-1',
   name: 'Demo App',
   slug: 'demo-app',
@@ -361,6 +365,20 @@ describe('AppControlPanel', () => {
     expect(screen.getByTestId('app-local-path')).toBeInTheDocument()
   })
 
+  it.each([false, true])('keeps the overview only when pinned (%s)', async (pinned) => {
+    const { appControlPanelOpen, sessionDrawerPinned } = useUIStore.getState()
+    try {
+      useUIStore.setState({ appControlPanelOpen: true, sessionDrawerPinned: pinned })
+      render(<AppControlPanel app={baseApp} />)
+      const settings = screen.getByTestId('app-control-open-settings')
+      expect(settings).toHaveTextContent('更多')
+      await userEvent.click(settings)
+      expect(useUIStore.getState().appControlPanelOpen).toBe(pinned)
+    } finally {
+      useUIStore.setState({ appControlPanelOpen, sessionDrawerPinned })
+    }
+  })
+
   it('opens the matching tab from each row', async () => {
     render(<AppControlPanel app={baseApp} />)
     await waitFor(() => expect(backendMocks.listAppCronJobs).toHaveBeenCalled())
@@ -555,4 +573,26 @@ it('shows the copy menu for an invited admin when the app list has no permission
   render(<AppControlPanel app={app} />)
   expect(await screen.findByRole('button', { name: 'apps.copy.actions' })).toBeVisible()
   expect(backendMocks.getApp).toHaveBeenCalledWith(app.id)
+})
+
+it('binds panel queries to the visible detail and ignores a late previous result', async () => {
+  const app = { ...baseApp, environmentMode: 'multi' as const }
+  backendMocks.listAppEnvironments.mockResolvedValue({
+    items: ['test', 'prod'].map(id => ({ appEnvironmentId: id, lifecycle: 'active', name: id })),
+    defaultEnvironmentId: 'test',
+  })
+  backendMocks.getApp.mockImplementation(async (_, target) => ({ ...app, ...target }))
+  let resolve!: (value: unknown) => void
+  backendMocks.listAppEnv.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    .mockResolvedValue({ items: [] })
+  render(<AppControlPanel app={app} />)
+  const prod = await screen.findByRole('tab', { name: 'prod' })
+  await waitFor(() => expect(backendMocks.listAppEnv).toHaveBeenLastCalledWith({ appId: app.id, appEnvironmentId: 'test' }))
+  const title = screen.getByRole('heading', { name: app.name })
+  expect(title.compareDocumentPosition(prod) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByText('apps.environmentPicker.releaseStatus')).toBeVisible()
+  await userEvent.click(prod)
+  await waitFor(() => expect(backendMocks.listAppDataTables).toHaveBeenLastCalledWith({ appId: app.id, appEnvironmentId: 'prod' }))
+  await act(async () => resolve({ items: [{ key: 'STALE' }] }))
+  expect(screen.getByText('0 个变量')).toBeTruthy()
 })

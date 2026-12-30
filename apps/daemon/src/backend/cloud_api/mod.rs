@@ -1493,6 +1493,73 @@ impl Backend for CloudApiBackend {
         Ok(true)
     }
 
+    async fn fetch_team_core_memory(
+        &self,
+        team_id: &str,
+        max_tokens: u32,
+        if_none_match: Option<&str>,
+    ) -> BackendResult<Option<super::records::TeamCoreMemorySnapshot>> {
+        let path = format!("/v1/teams/{team_id}/memories/core?maxTokens={max_tokens}");
+        for is_retry in [false, true] {
+            let token = self.access_token().await?;
+            let url = self.cloud_url(&path);
+            let resp = self
+                .send_with_doh_fallback(&url, |http| {
+                    let mut req = http
+                        .get(&url)
+                        .bearer_auth(&token)
+                        .header("x-request-id", request_id());
+                    if let Some(etag) = if_none_match {
+                        if !etag.trim().is_empty() {
+                            req = req.header("if-none-match", etag);
+                        }
+                    }
+                    req
+                })
+                .await
+                .map_err(network_error)?;
+            if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+                return Ok(None);
+            }
+            match decode_response::<super::records::TeamCoreMemorySnapshot>(resp).await {
+                Err(BackendError::Auth(_)) if !is_retry => {
+                    self.invalidate_access_token_cache();
+                }
+                Ok(snapshot) => return Ok(Some(snapshot)),
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!("cloud_api fetch_team_core_memory retry loop exhausted")
+    }
+
+    async fn recall_team_memories(
+        &self,
+        team_id: &str,
+        payload: serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        let path = format!("/v1/teams/{team_id}/memories/recall");
+        self.post(&path, &payload, None).await
+    }
+
+    async fn propose_team_memory(
+        &self,
+        team_id: &str,
+        payload: serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        let path = format!("/v1/teams/{team_id}/memories/propose");
+        self.post(&path, &payload, None).await
+    }
+
+    async fn record_team_memory_citations(
+        &self,
+        team_id: &str,
+        payload: serde_json::Value,
+    ) -> BackendResult<()> {
+        let path = format!("/v1/teams/{team_id}/memories/citations");
+        let _: serde_json::Value = self.post(&path, &payload, None).await?;
+        Ok(())
+    }
+
     async fn fetch_session_with_participants(
         &self,
         session_id: &str,

@@ -1,0 +1,10 @@
+\i fixtures/app_api_b1_entrypoints.psql
+\set b1_unprovisioned true
+\i fixtures/app_api_b1_inventory.sql
+\i fixtures/app_api_b1_joint.psql
+\i fixtures/app_api_origin_deploy.psql
+insert into amux.app_api_apig_gateways values(:'env','gw-private','123','cn-hangzhou','env','api');
+set local role service_role;
+select amux.app_api_origin_secret(:'b',:'eb',:'admin','ensure',
+ jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('B',95)||'='),null) tb \gset
+reset role;

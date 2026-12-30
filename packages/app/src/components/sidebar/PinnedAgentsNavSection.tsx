@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Pin } from 'lucide-react'
+import { Loader2, Pin } from 'lucide-react'
 import { toast } from 'sonner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useRailPopover } from '@/components/sidebar/use-rail-popover'
@@ -34,6 +34,7 @@ export function PinnedAgentsNavSection() {
   const unpin = usePinnedAgentsStore((s) => s.unpin)
   const { actors } = useActorDirectory()
   const [creatingId, setCreatingId] = React.useState<string | null>(null)
+  const creatingRef = React.useRef(false)
   const { open, onOpenChange, contentProps } = useRailPopover()
 
   React.useEffect(() => {
@@ -60,7 +61,8 @@ export function PinnedAgentsNavSection() {
 
   const openNewChat = React.useCallback(
     async (agentId: string, displayName: string) => {
-      if (creatingId) return
+      if (creatingRef.current) return
+      creatingRef.current = true
       setCreatingId(agentId)
       onOpenChange(false)
       try {
@@ -77,10 +79,11 @@ export function PinnedAgentsNavSection() {
         const { title, description } = describeQuickSessionFailure('server_error', t)
         toast.error(title, { description })
       } finally {
+        creatingRef.current = false
         setCreatingId(null)
       }
     },
-    [creatingId, onOpenChange, t],
+    [onOpenChange, t],
   )
 
   const handleUnpin = React.useCallback(
@@ -205,10 +208,10 @@ function PinnedAgentList({
           >
             <button
               type="button"
-              disabled={busy}
+              disabled={creatingId !== null}
               title={t('sidebar.pinnedAgentNewChat', 'New chat')}
               onClick={() => onOpen(actor.id, actor.display_name)}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-not-allowed"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-50"
               data-testid={`pinned-agent-${actor.id}`}
             >
               <span
@@ -216,7 +219,7 @@ function PinnedAgentList({
                 style={{ backgroundColor: colors.bg, color: colors.fg }}
                 aria-hidden
               >
-                {initial}
+                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : initial}
               </span>
               <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-foreground">
                 {actor.display_name}

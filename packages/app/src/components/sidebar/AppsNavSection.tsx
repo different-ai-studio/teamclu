@@ -27,7 +27,7 @@ export function AppsNavSection() {
 
   const active = filter.kind === 'apps'
   const mode = useNavRailMode()
-  const label = t('sidebar.apps', '应用')
+  const label = t('sidebar.apps', '自建应用')
 
   // Prefetch so column two is warm when the row is clicked. AppListColumn also
   // loads on mount; this just starts earlier from the always-mounted rail.

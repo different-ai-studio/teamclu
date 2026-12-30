@@ -1,8 +1,9 @@
+import { canManagePanel, panelTarget } from '@/lib/apps/environment-request'
+import { AppTabShell } from './AppTabShell'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Loader2 } from 'lucide-react'
 import { getBackend } from '@/lib/backend'
-import { useAppsStore } from '@/stores/apps-store'
 import { decodeAppDataTarget } from '@/lib/tabs/app-tabs'
 import { AppDataBrowser } from './AppDataBrowser'
 import type { AppDataTablesResult, AppRow } from '@/lib/backend/types'
@@ -14,10 +15,6 @@ interface AppDataTabContentProps {
 export function AppDataTabContent({ target }: AppDataTabContentProps) {
   const { t } = useTranslation()
   const decoded = decodeAppDataTarget(target)
-  const app = useAppsStore((s) =>
-    decoded ? s.items.find((a) => a.id === decoded.appId) ?? null : null,
-  )
-
   if (!decoded) {
     return (
       <p className="p-6 text-[13px] text-muted-foreground">
@@ -25,15 +22,9 @@ export function AppDataTabContent({ target }: AppDataTabContentProps) {
       </p>
     )
   }
-  if (!app) {
-    return (
-      <p className="p-6 text-[13px] text-muted-foreground">
-        {t('apps.data.appNotFound', '找不到这个应用')}
-      </p>
-    )
-  }
-
-  return <AppDataForApp key={app.id} app={app} initialTable={decoded.table} />
+  return <AppTabShell appId={decoded.appId} title={t('apps.data.title', '线上数据')} environmentAware fullHeight>
+    {app => <AppDataForApp app={app} initialTable={decoded.table} />}
+  </AppTabShell>
 }
 
 function AppDataForApp({ app, initialTable }: { app: AppRow; initialTable: string | null }) {
@@ -43,12 +34,12 @@ function AppDataForApp({ app, initialTable }: { app: AppRow; initialTable: strin
   useEffect(() => {
     let current = true
     const { apps } = getBackend()
-    void Promise.all([apps.listAppAccess(app.id), apps.listAppDataTables(app.id)]).then(
-      ([grants, listed]) => { if (current) setData({ listed, canEdit: grants !== null }) },
+    void Promise.all([canManagePanel(apps, app), apps.listAppDataTables(panelTarget(app))]).then(
+      ([canEdit, listed]) => { if (current) setData({ listed, canEdit }) },
       () => { if (current) setData({ listed: null, canEdit: false }) },
     )
     return () => { current = false }
-  }, [app.id])
+  }, [app])
 
   if (data === null) {
     return (

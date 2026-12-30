@@ -1,4 +1,5 @@
 import { CRON_ENTRY_HEADER, redeemCronEntry } from "./app-environments/cron-entry.js";
+import { APP_EMBED_TOKEN_HEADER, verifyAppEmbedToken } from "./apps-embed-token.js";
 import {
   APP_AUTH_CALLBACK_PATH,
   APP_AUTH_LOGOUT_PATH,
@@ -323,7 +324,30 @@ export async function applyAuthGate(
     app.id,
     app,
   );
-  const session = candidateSession && await liveWecomSession(candidateSession, deps) ? candidateSession : null;
+  let session = candidateSession && await liveWecomSession(candidateSession, deps) ? candidateSession : null;
+  let usedEmbedToken = false;
+
+  // Side-panel viewer-scoped embed token (#2816): bypasses cross-site SameSite=Lax
+  // cookie restrictions while still enforcing live org/role admission below.
+  if (!session) {
+    const rawEmbed = req.headers.get(APP_EMBED_TOKEN_HEADER);
+    if (rawEmbed) {
+      const embed = verifyAppEmbedToken(
+        rawEmbed,
+        { appId: app.id, orgId: app.orgId, path: url.pathname },
+        { env },
+      );
+      if (embed) {
+        session = {
+          sub: embed.sub,
+          email: embed.email,
+          appId: app.id,
+          expiresAt: embed.exp * 1000,
+        };
+        usedEmbedToken = true;
+      }
+    }
+  }
 
   if (session && app.authorizeEntry && !await app.authorizeEntry(session.sub)) {
     return answered(environmentDenied());
@@ -362,7 +386,7 @@ export async function applyAuthGate(
   return {
     response: null,
     identity: { userId: session.sub, email: session.email, orgId: admission.orgId },
-    setCookie: await renewalCookie(session, app, secure),
+    setCookie: usedEmbedToken ? null : await renewalCookie(session, app, secure),
   };
 }
 

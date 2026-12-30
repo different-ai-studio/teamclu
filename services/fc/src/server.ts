@@ -1,6 +1,7 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
-import { createKongShutdown, startDirectKongRuntime } from "./lib/app-api/direct-kong-runtime.js";
+import { startAppApiControllers } from "./lib/app-api/controller-startup.js";
+import { createControllerShutdown } from "./lib/app-api/controller-drain.js";
 import { startApprovalNotices } from "./lib/approvals/notice-runtime.js";
 import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
@@ -18,7 +19,7 @@ import {
   appActionsHook,
 } from "./index.js";
 
-const stopDirectKong = startDirectKongRuntime();
+const stopAppApiControllers = startAppApiControllers();
 const app = createApp({
   ...appCopyRuntimeFromEnv(),
   createRepository: makeBusinessRepoFactory(),
@@ -48,12 +49,12 @@ const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(`[fc] listening on http://${hostname}:${info.port}`);
 });
 
-if (stopDirectKong) {
-  const shutdown = createKongShutdown(
-    stopDirectKong,
+if (stopAppApiControllers) {
+  const shutdown = createControllerShutdown(
+    stopAppApiControllers,
     () => new Promise<void>(resolve => server.close(() => resolve())),
     () => {
-      console.error("[fc] direct Kong shutdown grace period expired");
+      console.error("[fc] App API controller shutdown grace period expired");
       process.exit(1);
     },
   );

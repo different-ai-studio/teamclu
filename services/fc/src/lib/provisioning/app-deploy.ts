@@ -1,3 +1,7 @@
+import { ORIGIN_KEY } from '../app-api/internal-variables.js';
+import type { VersionRef } from "../app-environments/fc-state.js";
+import type { VersionConfig } from "../app-platform/aliyun/versions.js";
+import { validArchiveSource, type ZipArtifact } from "../app-environments/archive-evidence.js";
 import { prepareScopedDeployment, ScopedWriteRejected, type ScopedDeploymentSource } from "../app-api/scoped-finalize.js";
 import { environmentImageTag, immutableImageDigest } from "./apps-registry.js";
 import { parseEnvKey } from "../app-env.js";
@@ -17,7 +21,7 @@ import {
   resolveAppConnectionString,
 } from "./app-postgres.js";
 import { runAppMigrations, type AppMigration } from "./app-migrations.js";
-import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
+import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionWriteRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -382,11 +386,7 @@ export async function startDeploy(deps: StartDeployDeps, input: StartDeployInput
     }
     const r = input.resources;
     if (r?.deploymentAttemptId || r?.initial === false) {
-      if (!r.deploymentAttemptId) throw new ApiError(409, "image_binding_conflict", "Missing deployment attempt");
-      const tag = environmentImageTag(r.environmentId, r.deploymentAttemptId);
-      const image = await deps.mintImagePush(input.appId, input.gitCommitSha, tag);
-      if (!image.reference.endsWith(":" + tag)) throw new ApiError(409, "image_binding_conflict", "Incorrect deployment tag");
-      return { ...base, image };
+      throw new ApiError(409, "image_binding_conflict", "Scoped uploads require a single-attempt image grant");
     }
     return { ...base, image: await deps.mintImagePush(input.appId, input.gitCommitSha) };
   }
@@ -452,6 +452,11 @@ export interface FinalizeDeps {
       a: {
         expectedFunction?: { id: string | null; account: string; region: string; log?: string };
         ossObjectName: string;
+        ossBucketName?: string;
+        archiveEvidence?: ZipArtifact;
+        beforeCandidateWrite?: (expected: VersionConfig) => Promise<void>;
+        physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
+        checkScopedArchive?: NonNullable<FinalizeInput["b1Deployment"]>["checkedArchiveChecksum"];
         env: Record<string, string>;
         declaration?: AppDeployDeclaration;
         image?: string;
@@ -465,7 +470,7 @@ export interface FinalizeDeps {
      * serves a function the moment it is written.
      */
     waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
-    ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
+    ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal, originKeyInjected?: boolean) => Promise<string>;
     readHttpTriggerId?: (name: string, signal?: AbortSignal) => Promise<string>;
     ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
@@ -488,6 +493,17 @@ export interface FinalizeDeps {
   logDestination?: () => { project: string; logstore: string } | undefined;
 }
 export interface FinalizeInput {
+  /** Internal C2 sealed source. Unrelated to the target FC operation attempt. */
+  promotionArchiveAttemptId?: string;
+  /** Server-only C1 capability. No trigger or scaling writes during preparation. */
+  fcCandidate?: {
+    physicalArchive: Pick<ZipArtifact, "versionId" | "size">;
+    beginLatest(): Promise<VersionRef | null>;
+    beforeWrite(config: VersionConfig): Promise<void>;
+    complete(evidence: FunctionDeployEvidence, desired: Record<string, string>): Promise<VersionRef>;
+  };
+  /** Internal operation capability constructed after the service claims a sealed B2 deployment. */
+  b1Deployment?: Awaited<ReturnType<typeof import("../app-api/b1-evidence.js").deploymentSource>>;
   /** Active environments may release the fence only on a known outcome. */
   requireConfirmedDeployment?: boolean;
   appCode?: string | null;
@@ -504,6 +520,8 @@ export interface FinalizeInput {
   appType: string;
   fcFunctionName: string;
   ossObjectName: string;
+  ossBucketName?: string;
+  archiveEvidence?: ZipArtifact;
   /**
    * Injected by the repo when auth_mode=platform. Convenience for the app's own
    * code only — the login wall itself lives in the proxy. Never a service role.
@@ -582,13 +600,54 @@ export function unknownDeploymentOutcome() {
     { providerOutcomeUnknown: true, providerOutcome: "unknown" as const });
 }
 
+/** Same merge for the deployment and a read-only reconstruction of desired
+ * configuration. Only pass the platform-resolved database URL. */
+export function effectiveRuntimeEnv(deps: Pick<FinalizeDeps, "extraEnv">, input: FinalizeInput, databaseUrl?: string) {
+  const env: Record<string, string> = { NODE_ENV: "production" };
+  if (input.declaration) {
+    env.PORT = String(input.declaration.start.port);
+  }
+
+  if (databaseUrl !== undefined) env.DATABASE_URL = databaseUrl;
+  // The operator's own variables go UNDER everything the platform sets, so a
+  // user key can never take DATABASE_URL or the storage token away from the
+  // app. The write endpoint also refuses the reserved names (app-env.ts), but
+  // that only guards rows written through it — this guards the rest.
+  const platform: Record<string, string> = {};
+  if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
+  if (input.storageEnv) Object.assign(platform, input.storageEnv);
+  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
+  if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
+  if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
+
+  if (input.deploymentEnvironmentId) {
+    platform.TEAMCLU_APP_ID = input.appId;
+    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
+  }
+  if (input.userEnv) {
+    for (const [k, v] of Object.entries(input.userEnv)) {
+      if (k in env || k in platform) continue; // platform wins, silently and always
+      env[k] = v;
+    }
+  }
+  Object.assign(env, platform);
+  // Only the fenced, confirmed FC write callback may provide this key.
+  delete env[ORIGIN_KEY];
+
+  return env;
+}
+
 export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): Promise<{
-  fcEndpoint: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
+  candidate?: VersionRef; fcEndpoint?: string; triggerId?: string; deploymentEvidence?: FunctionDeployEvidence; providerOutcome?: "confirmed";
 }> {
   if (!input.requireConfirmedDeployment) return applyDeployment(deps, input);
   let dispatched = false;
   try {
     const result = await applyDeployment(deps, input, () => { dispatched = true; });
+    if (input.fcCandidate) {
+      if (!("candidate" in result) || !result.candidate) throw unknownDeploymentOutcome();
+      return result;
+    }
     if (input.deploymentEnvironmentId) {
       const triggerId = await deps.fcOps.readHttpTriggerId?.(input.fcFunctionName, input.verificationSignal);
       const old = input.resources?.bindings.find(b => b.purpose === "trigger");
@@ -598,8 +657,13 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
     }
     return { ...result, providerOutcome: "confirmed" };
   } catch (error) {
-    if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {
-      throw Object.assign(new ApiError(502, "function_update_rejected", error.message),
+    if (error instanceof FunctionArchiveRejectedError && !input.verificationSignal?.aborted) {
+      throw Object.assign(new ApiError(409, "archive_unverified", "The deployment archive could not be verified"),
+        { providerOutcome: "not_written" as const });
+    }
+    if (error instanceof FunctionWriteRejectedError && !input.verificationSignal?.aborted) {
+      const code = error.operation === "create" ? "function_create_rejected" : "function_update_rejected";
+      throw Object.assign(new ApiError(502, code, error.message),
         { providerOutcome: "not_written" as const });
     }
     // Once the write was submitted, later failures (including origin
@@ -631,10 +695,31 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   // image the app's own build could not have pushed makes this a rejected
   // deploy, so it must not also be a half-provisioned one: past here a
   // Postgres schema is created and a log store ensured.
+  const scopedZip = input.deploymentEnvironmentId && input.declaration && !isContainerKind(input.declaration.build.kind);
+  if (input.fcCandidate) {
+    if (!scopedZip || !usesPrivateFcOrigin() || input.b1Deployment || deps.scopedDeployment || input.image)
+      throw new ApiError(409, "fc_candidate_unavailable", "Versioned deployment unavailable");
+    // No adapter can currently direct a private, read-only HTTP check to a
+    // numeric qualifier. Never substitute a request against the old stable.
+    if (input.declaration.start.healthCheckPath)
+      throw new ApiError(409, "fc_candidate_health_unavailable", "Candidate health check unavailable");
+  }
+  if (scopedZip) {
+    const attempt = input.fcCandidate && input.promotionArchiveAttemptId
+      ? input.promotionArchiveAttemptId : input.resources?.deploymentAttemptId;
+    if (!input.requireConfirmedDeployment || !attempt || !input.ossBucketName ||
+        input.ossBucketName !== input.resources?.artifactBucket ||
+        !validArchiveSource(input.ossBucketName, input.ossObjectName, input.archiveEvidence,
+          { appId: input.appId, attemptId: attempt })) {
+      throw new ApiError(409, "artifact_conflict", "A sealed deployment archive is required");
+    }
+  } else if (input.ossBucketName !== undefined || input.archiveEvidence !== undefined) {
+    throw new ApiError(409, "artifact_conflict", "Unexpected release archive");
+  }
   if (input.resources && input.declaration &&
       (input.resources.appId !== input.appId.toLowerCase() || (isContainerKind(input.declaration.build.kind)
         ? input.resources.artifactKey !== null
-        : !input.resources.artifactKey || input.ossObjectName !== input.resources.artifactKey))) {
+        : !input.resources.artifactKey || (!scopedZip && input.ossObjectName !== input.resources.artifactKey)))) {
     throw new ApiError(409, "stage_one_deploy_archive_conflict", "Archive reservation mismatch");
   }
   if (input.image && deps.ownsImage && !deps.ownsImage(input.appId, input.image)) {
@@ -659,11 +744,16 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
-  if (deps.scopedDeployment && !deps.fcOps.ensureScopedFunction) {
+  const scoped = input.b1Deployment ?? deps.scopedDeployment;
+  if (scoped && !deps.fcOps.ensureScopedFunction) {
     throw new ApiError(409, "app_runtime_identity_unverified", "Scoped deployment guard unavailable");
   }
-  const injectScoped = deps.scopedDeployment
-    ? await prepareScopedDeployment(deps.scopedDeployment, input, deps.env) : undefined;
+  if (input.fcCandidate) {
+    const candidate = await input.fcCandidate.beginLatest();
+    if (candidate) return { candidate };
+  }
+  const injectScoped = scoped
+    ? await prepareScopedDeployment(scoped, input, deps.env) : undefined;
 
   const target = { appId: input.appId, slug: input.slug,
     ...(input.resources?.initial === false && { originEnvironmentId: input.resources.environmentId }),
@@ -676,11 +766,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   const privateOrigin = usesPrivateFcOrigin();
   if (privateOrigin ? !deps.fcOps.ensurePrivateOrigin : !deps.fcOps.ensureCustomDomain) throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: routeConfig");
 
-  const env: Record<string, string> = { NODE_ENV: "production" };
-  if (input.declaration) {
-    env.PORT = String(input.declaration.start.port);
-  }
-
+  let databaseUrl: string | undefined;
   const migrations = input.migrations ?? [];
   if (migrations.length > 0 && !needsDatabase(input.appType)) {
     throw new ApiError(409, "app_has_no_database",
@@ -741,7 +827,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
       ...(input.databasePassword !== undefined ? { preserveExistingPassword: true, verifyLogin: true } : {}),
       workbenchReaderPassword,
     });
-    env.DATABASE_URL = resolveAppConnectionString(
+    databaseUrl = resolveAppConnectionString(
       conn.connectionString,
       appsAdminUrl,
       appsAppUrl,
@@ -749,28 +835,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     );
   }
 
-  // The operator's own variables go UNDER everything the platform sets, so a
-  // user key can never take DATABASE_URL or the storage token away from the
-  // app. The write endpoint also refuses the reserved names (app-env.ts), but
-  // that only guards rows written through it — this guards the rest.
-  const platform: Record<string, string> = {};
-  if (input.platformAuthEnv) Object.assign(platform, input.platformAuthEnv);
-  if (input.storageEnv) Object.assign(platform, input.storageEnv);
-  if (input.cronSigningEnv) Object.assign(platform, input.cronSigningEnv);
-  if (deps.extraEnv) Object.assign(platform, deps.extraEnv(input));
-  if (input.stageOneEnv) Object.assign(platform, input.stageOneEnv);
-
-  if (input.deploymentEnvironmentId) {
-    platform.TEAMCLU_APP_ID = input.appId;
-    platform.TEAMCLU_APP_ENVIRONMENT_ID = input.deploymentEnvironmentId;
-  }
-  if (input.userEnv) {
-    for (const [k, v] of Object.entries(input.userEnv)) {
-      if (k in env || k in platform) continue; // platform wins, silently and always
-      env[k] = v;
-    }
-  }
-  Object.assign(env, platform);
+  const env = effectiveRuntimeEnv(deps, input, databaseUrl);
 
   // Unbound apps may still deploy without logging. A bound app must keep
   // its confirmed destination even if this profile had a transient outage.
@@ -792,6 +857,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
+  let originKeyInjected = false;
   try {
     verificationSignal?.throwIfAborted();
     if (log) checkedLogDestination(log, deps.logDestination?.());
@@ -801,6 +867,25 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         ...(log ? { log } : {}),
       } } : {}),
       ossObjectName: input.ossObjectName,
+      ...(input.fcCandidate && {
+        physicalArchive: input.fcCandidate.physicalArchive,
+        beforeCandidateWrite: async (config: VersionConfig) => {
+          try {
+            await input.fcCandidate.beforeWrite(config);
+          } catch {
+            // The guard performs reads only. Its timeout cannot represent
+            // a lost SDK write reply. Never expose SDK or credential details.
+            throw new Error("Candidate dispatch guard failed");
+          }
+          verificationSignal?.throwIfAborted();
+          beforeWrite?.();
+        },
+      }),
+      ...(scopedZip && input.b1Deployment && {
+        physicalArchive: input.b1Deployment.physicalArchive,
+        checkScopedArchive: input.b1Deployment.checkedArchiveChecksum,
+      }),
+      ...(scopedZip ? { ossBucketName: input.ossBucketName, archiveEvidence: input.archiveEvidence } : {}),
       env,
       declaration: input.declaration,
       image: input.image,
@@ -810,16 +895,19 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (injectScoped) {
       verify = await deps.fcOps.ensureScopedFunction!(input.fcFunctionName, args, async variables => {
         await injectScoped(variables);
+        originKeyInjected = Object.hasOwn(variables, ORIGIN_KEY);
         beforeWrite?.();
       });
     } else {
-      beforeWrite?.();
+      if (!input.fcCandidate) beforeWrite?.();
       verify = await deps.fcOps.ensureFunction(input.fcFunctionName, args);
     }
     verificationSignal?.throwIfAborted();
     if (verifyDeployment) {
       if (!verify) throw new Error("Provider deployment verification unavailable");
       readyEvidence = await verify(true);
+      if (scopedZip && (readyEvidence.artifactKind !== "fc-zip-checksum" ||
+          readyEvidence.artifactIdentity !== input.archiveEvidence?.crc64)) throw new Error("Archive checksum mismatch");
       if (scopedContainer && (readyEvidence.artifactKind !== "image-sha256" ||
           readyEvidence.artifactIdentity !== digest)) throw new Error("Container digest mismatch");
     } else {
@@ -828,9 +916,19 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   } catch (error) {
     verificationSignal?.throwIfAborted();
     if (error instanceof ScopedWriteRejected) throw error;
-    if (error instanceof FunctionUpdateRejectedError && input.requireConfirmedDeployment) throw error;
+    if (input.requireConfirmedDeployment && (error instanceof FunctionWriteRejectedError ||
+        (scopedZip && error instanceof FunctionArchiveRejectedError))) throw error;
     if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);
+  }
+  if (input.fcCandidate) {
+    if (!verify || !readyEvidence) throw unknownDeploymentOutcome();
+    const evidence = await verify(false);
+    if (evidence.functionId !== readyEvidence.functionId || evidence.deployMarker !== readyEvidence.deployMarker ||
+        evidence.artifactKind !== readyEvidence.artifactKind || evidence.artifactIdentity !== readyEvidence.artifactIdentity)
+      throw unknownDeploymentOutcome();
+    const candidate = await input.fcCandidate.complete(evidence, env);
+    return { candidate, deploymentEvidence: evidence };
   }
   const complete = async (endpoint: string) => {
     verificationSignal?.throwIfAborted();
@@ -852,7 +950,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   try {
     verificationSignal?.throwIfAborted();
     if (privateOrigin) {
-      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target, verificationSignal);
+      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target, verificationSignal, originKeyInjected);
       return await complete(endpoint);
     }
     const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName, verificationSignal);

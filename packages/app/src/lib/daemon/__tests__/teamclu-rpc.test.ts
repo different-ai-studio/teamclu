@@ -140,6 +140,40 @@ describe('teamclu-rpc', () => {
     expect(final.runtimeId).toBe('rt-1')
   })
 
+  it('releases a legacy approval once RPC comes up after startup', async () => {
+    const { fromBinary } = await import('@bufbuild/protobuf')
+    const { RpcRequestSchema } = await import('@/lib/proto/teamclu_pb')
+    const { releaseLegacyPermission } = await import('@/lib/teamclu/legacy-permission-compat')
+
+    const done = releaseLegacyPermission('sess-1', 'dev-a')
+    expect(mockPublish).not.toHaveBeenCalled()
+    await acquireTeamcluRpcForTest('team-1', 'member-1')
+    await vi.waitFor(() => expect(mockPublish).toHaveBeenCalledOnce())
+
+    const [topic, bytes] = mockPublish.mock.calls[0] as [string, Uint8Array]
+    expect(topic).toBe('amux/team-1/dev-a/rpc/req')
+    const request = fromBinary(RpcRequestSchema, bytes)
+    expect(request.method.case).toBe('sessionPermissionMode')
+    expect(request.method.value).toMatchObject({
+      sessionId: 'sess-1',
+      permissionMode: 'full_access',
+      remember: true,
+      setDeviceDefault: false,
+    })
+    envelopeHandler!({
+      topic: 'amux/team-1/dev-a/rpc/res',
+      bytes: Array.from(toBinary(RpcResponseSchema, create(RpcResponseSchema, {
+        requestId: request.requestId,
+        success: true,
+        result: {
+          case: 'sessionPermissionModeResult',
+          value: { accepted: true, effectiveMode: 'full_access' },
+        },
+      }))),
+    })
+    await expect(done).resolves.toBeUndefined()
+  })
+
   it('runtimeStart rejects on timeout', async () => {
     const { runtimeStart } = await import('@/lib/daemon/teamclu-rpc')
     await acquireTeamcluRpcForTest('team-1', 'member-1')

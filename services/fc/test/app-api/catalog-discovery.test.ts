@@ -18,8 +18,17 @@ function fixture(error?: string, disabled = false) {
       getCurrentUser: async () => ({ data: { user: accessToken === 'owner' ? { id: id(4) } : null } }),
       serviceRoleClient: async () => ({
         async rpc(name, args) {
-          assert.equal(name, 'app_api_catalog');
+          assert.equal(name, args.p_action !== 'validate' ? 'app_api_origin_catalog' : 'app_api_catalog');
           calls.push(args);
+          if (!error && ['list', 'detail'].includes(args.p_action)) {
+            const { appEnvironmentId, operationId } = args.p_input;
+            const entry = { id: id(6), path: '/internal/api/v2/echo', appEnvironmentId: appEnvironmentId ?? null };
+            if (args.p_action === 'list') return { data: { items: [entry], nextCursor: null } };
+            if (operationId === id(7) && !appEnvironmentId) {
+              return { error: { code: 'PT409', message: 'app_api_ambiguous_environment' } };
+            }
+            return { data: { ...entry, id: operationId } };
+          }
           return error ? { error: { code: error, message: 'private SQL' } } : { data: { version: 1 } };
         },
       }),
@@ -41,8 +50,10 @@ test('published catalog uses authenticated identity and bounded team filters, ne
   assert.equal(calls.length, 0);
   assert.equal((await request(catalog + '?q=echo&method=GET')).status, 200);
   assert.deepEqual(calls[0], { p_action: 'list', p_caller_user_id: id(4), p_team_id: id(2), p_app_id: null,
-    p_input: { q: 'echo', method: 'GET', limit: 20 } });
-  assert.equal((await request(catalog + '/' + id(6))).status, 200);
+    p_app_environment_id: null, p_candidate: null, p_input: { q: 'echo', method: 'GET', limit: 20 } });
+  const detail = await request(catalog + '/' + id(6));
+  assert.equal(detail.status, 200);
+  assert.equal((await detail.json() as any).appEnvironmentId, null);
   assert.deepEqual(calls[1].p_input, { operationId: id(6) });
 });
 
@@ -94,4 +105,37 @@ test('catalog can be disabled independently from authorization', async () => {
     createAuthRepository: () => ({}), createRepository: () => ({}),
   });
   assert.equal((await app.request(catalog, { headers: { authorization: 'Bearer owner' } })).status, 404);
+});
+
+test('list and detail scope discovery by environment, rejecting ambiguous operations and forged parameters', async () => {
+  const { calls, request } = fixture();
+  const detail = catalog + '/' + id(7);
+  for (const path of [catalog, detail]) {
+    for (const q of ['appEnvironmentId=default', 'appEnvironmentId=', 'gatewayEnvironmentId=' + id(9),
+      'appEnvironmentId=' + id(8) + '&appEnvironmentId=' + id(9)]) {
+      assert.equal((await request(path + '?' + q)).status, 422);
+    }
+  }
+  assert.equal((await request(detail + '?limit=1')).status, 422);
+  assert.equal(calls.length, 0);
+  const conflict = await request(detail);
+  assert.equal(conflict.status, 409);
+  assert.match(await conflict.text(), /app_api_ambiguous_environment/);
+  for (const appEnvironmentId of [id(8),id(9)]) {
+    const query = '?appEnvironmentId=' + appEnvironmentId;
+    const list = await request(catalog + query + '&appId=' + id(1));
+    assert.equal(list.status, 200);
+    assert.equal((await list.json() as any).items[0].appEnvironmentId, appEnvironmentId);
+    const item = await request(detail + query);
+    assert.equal(item.status, 200);
+    assert.equal((await item.json() as any).appEnvironmentId, appEnvironmentId);
+    assert.deepEqual(calls.at(-2).p_input, { limit: 20, appId: id(1), appEnvironmentId });
+    assert.deepEqual(calls.at(-1).p_input, { operationId: id(7), appEnvironmentId });
+  }
+  for (const call of calls) {
+    assert.equal(call.p_app_environment_id, null);
+    assert.equal(call.p_candidate, null);
+    assert.equal(call.p_team_id, id(2));
+    assert.equal(call.p_app_id, null);
+  }
 });

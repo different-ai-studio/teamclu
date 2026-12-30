@@ -457,5 +457,37 @@ describe('AppSessionsColumn', () => {
       await new Promise((r) => setTimeout(r, 0))
       expect(mocks.switchToSession).toHaveBeenCalledTimes(1)
     })
+
+    it('prevents duplicate session creation on repeated clicks while request is pending and recovers after failure', async () => {
+      let rejectCreate!: (err: Error) => void
+      mocks.createAppSessionShell
+        .mockImplementationOnce(() => new Promise<string | null>((_res, rej) => { rejectCreate = rej }))
+        .mockResolvedValueOnce('recovered-session')
+
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        render(<AppSessionsColumn app={app} />)
+        const createBtn = screen.getByRole('button', { name: '新建会话' })
+
+        // Rapid clicks before React re-renders AND clicks while disabled
+        fireEvent.click(createBtn)
+        fireEvent.click(createBtn)
+        fireEvent.click(createBtn)
+
+        expect(mocks.createAppSessionShell).toHaveBeenCalledTimes(1)
+        expect(createBtn).toBeDisabled()
+
+        // Fail the first request — button must recover
+        rejectCreate(new Error('network timeout'))
+        await waitFor(() => expect(createBtn).not.toBeDisabled())
+
+        // Retry succeeds
+        fireEvent.click(createBtn)
+        await waitFor(() => expect(mocks.createAppSessionShell).toHaveBeenCalledTimes(2))
+        await waitFor(() => expect(createBtn).not.toBeDisabled())
+      } finally {
+        consoleError.mockRestore()
+      }
+    })
   })
 })

@@ -45,7 +45,7 @@ test('caller diagnosis reads a single scoped receipt without a business request'
     assert.equal(result.guardVerified,null);
     assert.equal(result.lastProbeAt,null);
     assert.ok(!('secret' in result));
-    assert.deepEqual(calls,[['app_api_diagnose',{p_caller_user_id:id(4),p_app_id:id(1),p_operation_id:id(2),p_environment_id:id(3)}]]);
+    assert.deepEqual(calls,[['app_api_diagnose_single',{p_caller_user_id:id(4),p_app_id:id(1),p_operation_id:id(2),p_environment_id:id(3)}]]);
   }
   assert.equal(fetch.mock.callCount(),0);
 });

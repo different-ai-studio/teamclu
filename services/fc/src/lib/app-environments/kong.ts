@@ -78,9 +78,7 @@ export async function verifyKongConfig(
     }
     return response;
   };
-  const admin = createKongAdminAdapter(environmentId, origin, read, async () => {
-    throw Error();
-  });
+  const admin = createKongAdminAdapter(environmentId, origin, read);
   const tags = environmentOwnerTags(environmentId);
   function owned({ tags: actual }: Record<string, unknown>) {
     return (

@@ -1,3 +1,4 @@
+import type { AppTarget, EnvironmentMode, EnvironmentPage } from "@/lib/apps/environment-target";
 import type { TeamSkillsBackend } from "@/lib/backend/cloud-api/team-skills";
 import type { MarketplaceBackend } from "@/lib/backend/cloud-api/marketplace";
 import type { TeamMcpBackend } from "@/lib/backend/cloud-api/team-mcp";
@@ -6,6 +7,7 @@ import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl"
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
 import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-trash";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
+import type { TeamMemoriesBackend } from "@/lib/backend/cloud-api/team-memories";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
 import type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
@@ -271,6 +273,7 @@ export interface SessionDisplayRow {
 }
 
 export interface SessionDetailRow {
+  app_id?: string | null;
   id: string;
   team_id: string;
   title: string;
@@ -453,10 +456,21 @@ export interface RuntimeBackend {
   listAgentDefaults(agentActorIds: string[]): Promise<AgentDefaultRow[]>;
 }
 
+export interface AttachmentUploadProgress {
+  loaded: number;
+  total: number;
+  /** 0–100 integer percentage when total is known. */
+  percent?: number;
+}
+
 export interface AttachmentUploadInput {
   file: File;
   teamId: string;
   sessionId: string;
+  signal?: AbortSignal;
+  /** Inactivity/request timeout in milliseconds. */
+  timeoutMs?: number;
+  onProgress?: (progress: AttachmentUploadProgress) => void;
 }
 
 export interface AttachmentRef {
@@ -1385,12 +1399,23 @@ export interface AppUndeployOperation {
 }
 export interface AppUndeployResult { app: AppRow; operation: AppUndeployOperation }
 
+export type AppSummary = Pick<AppRow, "id" | "teamId" | "name" | "slug" | "type" | "createdAt" | "updatedAt" |
+  "workspaceId" | "visibility" | "createdByActorId" | "multiEnvironmentEnabledAt" | "relationship" | "invitedByActorId" | "environmentCapabilities"> & {
+  environmentMode: "multi" | "unknown";
+};
+export type AppListItem = AppSummary | (AppRow & { environmentMode: "legacy" | "pilot" });
+
 export interface AppRow {
+  environmentCapabilities?: { canManageEnvironments: boolean };
+  environmentMode?: EnvironmentMode;
+  appEnvironmentId?: string;
   multiEnvironmentEnabledAt?: string | null;
   copyDeploymentPending?: true;
   /** Direct target admins only, from the pinned snapshot while setup is pending. */
   copyPendingMigrationNames?: string[];
   canManageDeployment?: boolean;
+  /** Direct publishing only. Does not grant lifecycle or policy administration. */
+  canDeploy?: boolean;
   undeployOperation?: AppUndeployOperation;
   id: string;
   teamId: string;
@@ -1509,7 +1534,10 @@ export interface AppGitHttpsCredentialInput {
   token: string;
 }
 
+export type AppSourcePin = Omit<WorkBinding, "sessionId"> & { commitSha: string; treeSha: string };
+
 export interface AppGitHead {
+  sourcePin?: AppSourcePin;
   /** Default-branch HEAD on the app's own Gitea repo. */
   sha: string;
   /** The default branch's name, so "3 commits behind" says behind what. */
@@ -1600,6 +1628,13 @@ export interface AppAccessCandidate {
 }
 
 /** `GET /v1/apps/:id/agent` — the app's main session (spec 2026-11-29 §4.1). */
+export type WorkBinding = AppTarget & {
+  sessionId: string;
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+};
+
 export interface AppMainSessionRow {
   appId: string;
   sessionId: string;
@@ -1893,6 +1928,7 @@ export interface AppCopyInput {
   sharedContentConfirmed: true;
 }
 export interface AppCopyJob {
+  source?: { appEnvironmentId: string; branch: string; sha: string; tree: string; servingSha: string | null };
   id: string;
   status: "queued" | "running" | "cleanup_pending" | "failed" | "succeeded";
   stage: "queued" | "snapshot_pinned" | "snapshot_validated" | "git_ready" | "schema_ready" | "verified" | "cleanup" | "complete";
@@ -1900,14 +1936,196 @@ export interface AppCopyJob {
   errorCode?: string;
 }
 
+export type EnvironmentPolicy = {
+  mode: "direct" | "promotion_only" | "approval_required";
+  sourceEnvironmentIds: string[];
+  revision: number;
+  protected: boolean;
+};
+
+export type EnvironmentPolicyEdit = Omit<EnvironmentPolicy, "revision" | "protected"> & {
+  expectedRevision: number;
+};
+
+export type EnvironmentRequestInput = {
+  kind: "promotion";
+  sourceEnvironmentId: string;
+  releaseId: string;
+  markdown: string;
+  idempotencyKey: string;
+};
+
+export type EnvironmentDecision = { decision: "approve" | "reject" | "cancel"; reason: string };
+
+export type EnvironmentRequest = AppTarget & {
+  id: string;
+  actorId: string;
+  kind: "promotion" | "configuration" | "uninstall";
+  state: "pending" | "rejected" | "cancelled" | "ready" | "running" | "released" | "incomplete";
+  markdown: string;
+  createdAt: string;
+  sourceEnvironmentId: string | null;
+  releaseId: string | null;
+  decision: EnvironmentDecision["decision"] | null;
+  reason: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  expiresAt: string | null;
+  targetSha: string | null;
+  reviewLinks?: { live?: string; pull?: string };
+  forgeProof: {
+    requestId: string;
+    sourceSha: string;
+    targetSha: string;
+    expectedTreeSha: string;
+    prNumber: number | null;
+    state: "open" | "contained";
+    mergeSha: string | null;
+  } | null;
+  snapshot: {
+    commitSha: string | null;
+    treeSha: string | null;
+    artifactDigest: string | null;
+    migrationDigest: string | null;
+    sourceDeploymentId: string | null;
+    targetDeploymentId: string | null;
+    sourceBranch: string | null;
+    targetBranch: string | null;
+    bindingRevision: string;
+    policyRevision: number;
+    generation: string;
+  };
+};
+
+export type RequestTarget = { appEnvironmentId: string; name: string; bindingRevision: string };
+export type DecisionReceipt = { prCleanupPending: boolean };
+
+export type EnvironmentRequestPage = {
+  canApprove: boolean;
+  canExecute: boolean;
+  submitSourceEnvironmentIds: string[];
+  viewerActorId: string;
+  policy: EnvironmentPolicy;
+  items: EnvironmentRequest[];
+  canEditPolicy: boolean;
+};
+
+export type EnvironmentBranchPage = {
+  items: {name: string; sha: string}[];
+  nextCursor: string | null;
+};
+export type EnvironmentRecycleBin = {
+  items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+  atCapacity: boolean;
+};
+export type EnvironmentPatch = { name: string; branch?: never; expectedBindingRevision?: never }
+  | { name?: string; branch: string; expectedBindingRevision: string };
+export type EnvironmentDefaults = { defaultEnvironmentId: string } | { defaultWorkEnvironmentId: string };
+
+type EnvironmentRollbackExpectation = {
+  expectedGeneration: string;
+  expectedServingId: string;
+  previewDigest: string;
+};
+
+export type EnvironmentRollbackPreview = EnvironmentRollbackExpectation & {
+  allowed: boolean;
+  reasonCodes: string[];
+  recommendation?: "ask_agent";
+};
+
+export type EnvironmentRollbackConfirmation = EnvironmentRollbackExpectation & {
+  deploymentId: string;
+  requestId: string;
+  reason: string;
+};
+
+export type EnvironmentRollbackReceipt = {
+  operationId: string;
+  generation: string;
+  from: string;
+  to: string;
+  servingDeploymentId: string;
+  observedAt: string;
+};
+
+export type EnvironmentDeploymentAttempt = {
+  rollbackAvailable?: boolean;
+  unavailableReason?: string | null;
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
+export interface AppViewRecord {
+  id: string;
+  appId: string;
+  viewId: string;
+  title: string;
+  description: string;
+  path: string;
+  paramsSchema: Record<string, unknown>;
+  enabled: boolean;
+  updatedAt: string;
+}
+
 export interface AppsBackend {
+  listRequestTargets(appId: string): Promise<RequestTarget[]>;
+  listEnvironmentRequests(target: AppTarget): Promise<EnvironmentRequestPage>;
+  submitEnvironmentRequest(target: AppTarget, input: EnvironmentRequestInput): Promise<void>;
+  decideEnvironmentRequest(target: AppTarget, requestId: string, input: EnvironmentDecision): Promise<DecisionReceipt>;
+  setEnvironmentPolicy(target: AppTarget, input: EnvironmentPolicyEdit): Promise<void>;
+  listAppViews?(appId: string): Promise<AppViewRecord[]>;
+  setAppViewEnabled?(appId: string, viewId: string, enabled: boolean): Promise<AppViewRecord>;
+  createViewEmbedToken?(appId: string, viewId: string): Promise<{
+    token: string;
+    expiresAt: string;
+    appId: string;
+    viewId: string;
+  }>;
+  previewEnvironmentRollback(target: AppTarget, deploymentId: string): Promise<EnvironmentRollbackPreview>;
+  rollbackEnvironmentDeployment(target: AppTarget, confirmation: EnvironmentRollbackConfirmation): Promise<EnvironmentRollbackReceipt>;
+  listEnvironmentDeployments(target: AppTarget, cursor?: string): Promise<EnvironmentDeploymentPage>;
   internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;
-  startAppCopy(appId: string, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
-  getAppCopy(appId: string, jobId: string): Promise<AppCopyJob>;
-  confirmAppCopyDeployment(appId: string): Promise<AppRow>;
-  getAppAuthInfo(appId: string): Promise<AppAuthInfo>;
-  listApps(teamId: string): Promise<AppRow[]>;
+  startAppCopy(target: string | AppTarget, input: AppCopyInput, idempotencyKey: string): Promise<AppCopyJob>;
+  getAppCopy(target: string | AppTarget, jobId: string): Promise<AppCopyJob>;
+  confirmAppCopyDeployment(target: string | AppTarget): Promise<AppRow>;
+  getAppAuthInfo(target: string | AppTarget): Promise<AppAuthInfo>;
+  listApps(teamId: string): Promise<AppListItem[]>;
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<EnvironmentBranchPage>;
+  listEnvironmentRecycleBin(appId: string): Promise<EnvironmentRecycleBin>;
+  listVariableCopyCandidates(source: AppTarget): Promise<{ key: string; version: string }[]>;
+  copyEnvironmentVariable(destination: AppTarget, input: {
+    sourceAppEnvironmentId: string; key: string; version: string;
+  }): Promise<void>;
+  createEnvironment(appId: string, input: {
+    name: string; branch: string; createFromSha?: string; idempotencyKey: string;
+  }): Promise<AppTarget>;
+  patchEnvironment(target: AppTarget, patch: EnvironmentPatch): Promise<void>;
+  setEnvironmentDefaults(appId: string, patch: EnvironmentDefaults): Promise<void>;
+  recycleEnvironment(target: AppTarget): Promise<void>;
+  restoreEnvironment(target: AppTarget): Promise<void>;
+  undeployEnvironment(target: AppTarget): Promise<void>;
+  listAppEnvironments(appId: string): Promise<EnvironmentPage>;
   createApp(input: {
     teamId: string;
     name: string;
@@ -1919,14 +2137,17 @@ export interface AppsBackend {
     /** Agents to grant `write` on the new app (they get nothing by default). */
     grantActorIds?: string[];
   }): Promise<AppRow>;
-  getApp(appId: string, options?: { includeOriginSecurity?: boolean }): Promise<AppRow | null>;
+  getApp(appId: string, options?: { includeOriginSecurity?: boolean; appEnvironmentId?: string }): Promise<AppRow | null>;
   listAppSessions(appId: string): Promise<AppSessionRow[]>;
   /** The app's main session, or null when it has none. */
-  getAppMainSession(appId: string): Promise<AppMainSessionRow | null>;
+  getAppWorkBinding(appId: string, sessionId: string): Promise<WorkBinding | null>;
+  putAppWorkBinding(appId: string, sessionId: string,
+    target: { appEnvironmentId: string; expectedBindingRevision: string }): Promise<WorkBinding>;
+  getAppMainSession(target: string | AppTarget): Promise<AppMainSessionRow | null>;
   /** Stop taking visitor actions. Needs admin; the session stays. */
-  disableAppMainSession(appId: string): Promise<AppMainSessionRow>;
+  disableAppMainSession(target: string | AppTarget): Promise<AppMainSessionRow>;
   /** Let the app's backend post actions, or stop it. Needs admin. */
-  setAppServerActions(appId: string, enabled: boolean): Promise<AppMainSessionRow>;
+  setAppServerActions(target: string | AppTarget, enabled: boolean): Promise<AppMainSessionRow>;
   /**
    * Report the seed lifecycle the desktop drives. `provisionError` is why an
    * `error` happened; the server stores it so the row says what went wrong.
@@ -1977,7 +2198,7 @@ export interface AppsBackend {
   revokeGitCredential(appId: string, deployKeyId: number): Promise<void>;
   /** Default-branch HEAD on the app's Gitea repo (same visibility as getApp).
    *  Null for an app that is not Gitea-managed. */
-  getGitHead(appId: string, opts?: { compare?: boolean }): Promise<AppGitHead | null>;
+  getGitHead(appId: string, opts?: { compare?: boolean; appEnvironmentId?: string }): Promise<AppGitHead | null>;
   /** Whether the caller is a member of the app's team (platform-auth templates). */
   getAppMembership(appId: string): Promise<AppMembership | null>;
   listAppEnvironmentPermissions(appId: string): Promise<AppEnvironmentPermission[]>;
@@ -2001,7 +2222,7 @@ export interface AppsBackend {
   /** Revoke a member grant (creator or app admin only). False on 404. */
   removeAppAccess(appId: string, memberId: string): Promise<boolean>;
   /** Delete an app (admin required). False on 404. */
-  undeployApp(appId: string): Promise<AppUndeployResult>;
+  undeployApp(target: string | AppTarget): Promise<AppUndeployResult>;
   deleteApp(appId: string): Promise<boolean>;
   /** Change auth mode (creator only). Returns null on 404. */
   /**
@@ -2011,7 +2232,7 @@ export interface AppsBackend {
    * pair — `paths` with nothing `required` is refused — so splitting them
    * across two PATCHes would be rejected on the intermediate state.
    */
-  updateAppAuth(appId: string, patch: AppAuthPatch): Promise<AppRow | null>;
+  updateAppAuth(target: string | AppTarget, patch: AppAuthPatch): Promise<AppRow | null>;
   /**
    * The bound domain with the DNS records to publish. Admin only: null (404)
    * for anyone who may not change it, who reads the domain off the app row.
@@ -2028,16 +2249,16 @@ export interface AppsBackend {
   // non-member, so the tier never learns the feature exists.
 
   /** Tables in the app's own database, or why there are none. Null on 404. */
-  listAppDataTables(appId: string): Promise<AppDataTablesResult | null>;
-  getAppDataTableDetails(appId: string, table: string): Promise<AppDataTableDetails>;
-  runAppDataSql(appId: string, input: AppDataSqlInput): Promise<AppDataSqlResult>;
-  cancelAppDataSql(appId: string, operationId: string): Promise<{ accepted: true }>;
+  listAppDataTables(target: string | AppTarget): Promise<AppDataTablesResult | null>;
+  getAppDataTableDetails(target: string | AppTarget, table: string): Promise<AppDataTableDetails>;
+  runAppDataSql(target: string | AppTarget, input: AppDataSqlInput): Promise<AppDataSqlResult>;
+  cancelAppDataSql(target: string | AppTarget, operationId: string): Promise<{ accepted: true }>;
   /** One page of rows, keyset-paged over the primary key. */
-  readAppDataRows(appId: string, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
+  readAppDataRows(target: string | AppTarget, table: string, query?: AppDataRowsQuery): Promise<AppDataRowsPage>;
   /** Update one row by key; returns the row **re-read after the write**, so
    *  triggers and defaults that rewrote the submitted value are visible. */
   updateAppDataRow(
-    appId: string,
+    target: string | AppTarget,
     table: string,
     rowKey: string,
     patch: Record<string, unknown>,
@@ -2045,12 +2266,12 @@ export interface AppsBackend {
   /** Insert one row; columns left out take their default. Returns the row
    *  **re-read after the write**, generated key included. */
   insertAppDataRow(
-    appId: string,
+    target: string | AppTarget,
     table: string,
     values: Record<string, unknown>,
   ): Promise<Record<string, unknown>>;
   /** Delete one row by key. */
-  deleteAppDataRow(appId: string, table: string, rowKey: string): Promise<void>;
+  deleteAppDataRow(target: string | AppTarget, table: string, rowKey: string): Promise<void>;
 
   // --- File storage (design 2026-09-09-app-storage-design) ---
   // `read` may browse and download, `write` may also upload and delete,
@@ -2058,61 +2279,61 @@ export interface AppsBackend {
   // prefix of a shared bucket; there is no bucket per app.
 
   /** One page of the app's files. Null on 404. */
-  listAppFiles(appId: string, query?: AppFilesQuery): Promise<AppFilesPage | null>;
+  listAppFiles(target: string | AppTarget, query?: AppFilesQuery): Promise<AppFilesPage | null>;
   /** Bytes used and the quota in force. `bytes` is deliberately stale. */
-  getAppStorageUsage(appId: string): Promise<AppStorageUsage | null>;
+  getAppStorageUsage(target: string | AppTarget): Promise<AppStorageUsage | null>;
   /** Re-measure now, rather than waiting for the periodic sweep. */
-  refreshAppStorageUsage(appId: string): Promise<AppStorageUsage | null>;
+  refreshAppStorageUsage(target: string | AppTarget): Promise<AppStorageUsage | null>;
   /** Signed PUT; the browser sends the bytes straight to storage. */
   createAppFileUploadUrl(
-    appId: string,
+    target: string | AppTarget,
     input: { path: string; contentType?: string | null },
   ): Promise<{ url: string; path: string; expiresIn: number } | null>;
   /** Signed GET, forced to download rather than render. */
   createAppFileDownloadUrl(
-    appId: string,
+    target: string | AppTarget,
     path: string,
   ): Promise<{ url: string; size?: number; contentType?: string | null } | null>;
   /** Delete one file. */
-  deleteAppFile(appId: string, path: string): Promise<void>;
+  deleteAppFile(target: string | AppTarget, path: string): Promise<void>;
   /** Delete every key under one folder. `prompt`+, like deleting each file. */
-  deleteAppFolder(appId: string, prefix: string): Promise<{ deleted: number } | null>;
+  deleteAppFolder(target: string | AppTarget, prefix: string): Promise<{ deleted: number } | null>;
   /** Delete every file. Irreversible, `admin` only. */
-  purgeAppFiles(appId: string): Promise<{ deleted: number } | null>;
+  purgeAppFiles(target: string | AppTarget): Promise<{ deleted: number } | null>;
   /** Set or clear (null) this app's ceiling. */
-  setAppStorageQuota(appId: string, quotaBytes: number | null): Promise<{ quotaBytes: number | null } | null>;
+  setAppStorageQuota(target: string | AppTarget, quotaBytes: number | null): Promise<{ quotaBytes: number | null } | null>;
 
   // --- Environment (design 2026-09-10-app-control-panel §9) ---
   // `prompt` may read (the tier that writes the app's code), `admin` may write.
   // A secret's value is never returned, so there is no "reveal".
 
   /** The app's variables, plus whether this caller may change them. Null on 404. */
-  listAppEnv(appId: string): Promise<AppEnvList | null>;
+  listAppEnv(target: string | AppTarget): Promise<AppEnvList | null>;
   /** Set or replace one variable. `admin` only. Null on 404. */
   putAppEnv(
-    appId: string,
+    target: string | AppTarget,
     key: string,
     input: { value: string; isSecret?: boolean },
   ): Promise<AppEnvVar | null>;
   /** Remove one variable. `admin` only. False on 404. */
-  deleteAppEnv(appId: string, key: string): Promise<boolean>;
+  deleteAppEnv(target: string | AppTarget, key: string): Promise<boolean>;
 
   // --- Scheduled tasks (design 2026-09-10-app-control-panel §5) ---
   // Any tier may read the schedule; only `admin` may change it. Null is 404,
   // which is also what "not yours" answers.
 
   /** This app's scheduled tasks, oldest first. Null on 404. */
-  listAppCronJobs(appId: string): Promise<AppCronJob[] | null>;
+  listAppCronJobs(target: string | AppTarget): Promise<AppCronJob[] | null>;
   /** Create one. `admin` only; at most 20 per app. Null on 404. */
-  createAppCronJob(appId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
+  createAppCronJob(target: string | AppTarget, input: AppCronJobInput): Promise<AppCronJob | null>;
   /** Patch one; absent fields are left alone. `admin` only. Null on 404. */
-  updateAppCronJob(appId: string, jobId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
+  updateAppCronJob(target: string | AppTarget, jobId: string, input: AppCronJobInput): Promise<AppCronJob | null>;
   /** Delete one. `admin` only. False on 404. */
-  deleteAppCronJob(appId: string, jobId: string): Promise<boolean>;
+  deleteAppCronJob(target: string | AppTarget, jobId: string): Promise<boolean>;
   /** Send the request now without advancing the schedule. `admin` only. */
-  runAppCronJobNow(appId: string, jobId: string): Promise<AppCronRunOutcome | null>;
+  runAppCronJobNow(target: string | AppTarget, jobId: string): Promise<AppCronRunOutcome | null>;
   /** Execution history, newest first. Only the last 20 are kept. */
-  listAppCronRuns(appId: string, jobId: string, limit?: number): Promise<AppCronRun[] | null>;
+  listAppCronRuns(target: string | AppTarget, jobId: string, limit?: number): Promise<AppCronRun[] | null>;
 
   /**
    * What the deployed function printed, newest first. Null on 404.
@@ -2120,9 +2341,9 @@ export interface AppsBackend {
    * Same tier as the data browser: a log line carries whatever the app decided
    * to print, which is its users' data.
    */
-  readAppFcObservability(appId: string, query: AppFcQuery): Promise<AppFcPage>;
-  readAppRdsObservability(appId: string, query: AppRdsWindow): Promise<AppRdsObservability>;
-  readAppLogs(appId: string, query?: AppLogsQuery): Promise<AppLogsResult | null>;
+  readAppFcObservability(target: string | AppTarget, query: AppFcQuery): Promise<AppFcPage>;
+  readAppRdsObservability(target: string | AppTarget, query: AppRdsWindow): Promise<AppRdsObservability>;
+  readAppLogs(target: string | AppTarget, query?: AppLogsQuery): Promise<AppLogsResult | null>;
 }
 
 export interface AppFile {
@@ -2247,6 +2468,12 @@ export interface DiagnosticsBackend {
   uploadZip(body: Blob): Promise<DiagnosticReceipt>;
 }
 
+export interface UiTemplatesBackend {
+  list(teamId: string): Promise<import("@/stores/ui-templates-store").UiTemplateRecord[]>;
+  upsert(input: import("@/stores/ui-templates-store").SaveUiTemplateInput): Promise<import("@/stores/ui-templates-store").UiTemplateRecord>;
+  remove(teamId: string, slug: string): Promise<void>;
+}
+
 export interface TeamCluBackend {
   kind: BackendKind;
   auth: AuthBackend;
@@ -2276,6 +2503,8 @@ export interface TeamCluBackend {
   documentLibraries: DocumentLibrariesBackend;
   documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
+  uiTemplates?: UiTemplatesBackend;
+  teamMemories?: TeamMemoriesBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
   approvals: ApprovalsBackend;

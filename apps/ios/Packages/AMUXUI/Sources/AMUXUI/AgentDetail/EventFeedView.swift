@@ -160,28 +160,7 @@ public struct EventBubbleView: View {
             case "error":
                 errorBlock
             case "permission_request":
-                PermissionBannerView(
-                    toolName: event.toolName ?? "",
-                    description: event.text ?? "",
-                    requestId: event.toolId ?? "",
-                    isResolved: event.isComplete == true,
-                    wasGranted: event.success,
-                    options: event.isComplete == true ? [] : (permissionOptions?(event.toolId ?? "") ?? []),
-                    onSelect: event.isComplete == true ? nil : { option in
-                        let requestID = event.toolId ?? ""
-                        if option.isReject {
-                            onDeny?(requestID, event.senderActorID)
-                        } else if let onGrantOption {
-                            onGrantOption(requestID, option.id, event.senderActorID)
-                        } else {
-                            onGrant?(requestID, event.senderActorID)
-                        }
-                    },
-                    onGrant: event.isComplete == true ? nil : { id in onGrant?(id, event.senderActorID) },
-                    onDeny: event.isComplete == true ? nil : { id in onDeny?(id, event.senderActorID) }
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 4)
+                EmptyView()
             default:
                 EmptyView()
             }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Disposable PG17 only. Start with the pre-APIG dev migrations applied.
-# Fixtures and the six forward migrations commit. Discard this cluster afterwards.
+# Fixtures and the forward migrations commit. Discard this cluster afterwards.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ ${A1_DISPOSABLE_DATABASE:-} == 1 && ${PGDATABASE:-} == postgres &&
@@ -39,7 +39,12 @@ snapshot() {
   local t
   for t in app_api_callers app_secrets app_api_stage_one_routes app_api_stage_one_route_callers \
            app_api_stage_one_deploy_receipts app_api_audit_events app_api_jobs app_api_signing_keys; do
-    db -c "select '$t',count(*),md5(string_agg(to_jsonb(r)::text,',' order by to_jsonb(r)::text)) from amux.$t r" || return 1
+    # The origin rollout adds two nullable columns. Compare all existing fields.
+    local row='to_jsonb(r)'
+    if [[ $t == app_secrets ]]; then
+      row="(to_jsonb(r)-'previous_origin_revision'-'previous_origin_ciphertext')"
+    fi
+    db -c "select '$t',count(*),md5(string_agg($row::text,',' order by $row::text)) from amux.$t r" || return 1
   done
 }
 before=$(snapshot)
@@ -63,3 +68,25 @@ for run in 1 2; do
   [[ $(db -c "select count(*) from amux.app_api_apig_legacy where kind='route' and not enabled") == 1 ]]
 done
 echo 'PASS two gateways, disabled grant, receipts, eight legacy snapshots and idempotent upgrade'
+
+# Exercise the same existing bindings through the C1 follow-ups and origin rollout.
+# Run each phase twice. Compare file names, not just ledger counts.
+for phase in c1 origin; do
+  if [[ $phase == c1 ]]; then
+    cp ../migrations/2026123110[1-4]000_*.sql "$batch/"
+  else
+    cp ../migrations/202612311*_app_api_origin_*.sql ../migrations/20261231131000_app_api_kong_retirement.sql "$batch/"
+  fi
+  expected=$(printf '%s\n' "$predecessor"; cd "$batch"; printf '%s\n' *.sql | LC_ALL=C sort)
+  for run in 1 2; do
+    APPLY_SEED=false MIGRATIONS_DIR="$batch" bash ../../../deploy/self-host/init/apply-migrations.sh >/dev/null
+    [[ $(ledger) == "$expected" ]]
+    after=$(snapshot)
+    [[ "$before" == "$after" ]]
+    [[ $(db -c 'select count(*) from amux.app_api_apig_jobs') == 0 ]]
+  done
+done
+[[ $(db -c 'select count(*) from amux.app_api_environments where kong_retired_at is not null') == 0 ]]
+[[ $(db -c 'select count(*) from amux.app_api_origin_checks') == 0 ]]
+[[ $(db -c 'select count(*) from amux.app_secrets where previous_origin_revision is not null or previous_origin_ciphertext is not null') == 0 ]]
+echo 'PASS C1 and origin upgrade preserves historical bindings without enrollment'

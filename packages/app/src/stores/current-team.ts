@@ -10,12 +10,35 @@ import { useAuthStore } from "./auth-store";
 // through one chain: a newer request is not sent until the previous invoke
 // has finished, and a rejected invoke does not stall the requests behind it.
 let gateTail: Promise<void> = Promise.resolve();
+let lastSyncedTeamGateId: string | null = null;
+const teamGateSyncListeners = new Set<(teamId: string | null) => void>();
+
+export function getLastSyncedTeamGateId(): string | null {
+  return lastSyncedTeamGateId;
+}
+
+export function subscribeLocalCacheTeamGate(
+  listener: (teamId: string | null) => void,
+): () => void {
+  teamGateSyncListeners.add(listener);
+  return () => {
+    teamGateSyncListeners.delete(listener);
+  };
+}
 
 export async function setLocalCacheTeamGate(teamId: string | null): Promise<void> {
   const run = gateTail.then(async () => {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("local_cache_set_current_team", { teamId });
+      lastSyncedTeamGateId = teamId;
+      for (const listener of teamGateSyncListeners) {
+        try {
+          listener(teamId);
+        } catch (err) {
+          console.debug("[CurrentTeam] team gate sync listener error", err);
+        }
+      }
     } catch (error) {
       // Non-fatal: browser preview or missing tauri runtime. The gate is a
       // defense-in-depth layer, not a correctness requirement.

@@ -1,3 +1,5 @@
+import { EnvironmentDownloadDialog } from '@/components/apps/EnvironmentDownloadDialog'
+import { isAppSummary } from '@/lib/apps/app-summary'
 import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { AppWindow, Check, Download, Loader2, Plus, Search } from 'lucide-react'
@@ -18,7 +20,7 @@ import { openCreateApp } from '@/lib/tabs/app-tabs'
 import { isSharedByMe } from '@/lib/apps/app-relationship'
 import { useAppRelationshipLabel, type AppRelationshipLabel } from '@/lib/apps/use-app-relationship-label'
 import { useMyMemberActorId } from '@/stores/app-relationship-filter'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 import { AppLibraryEmptyState } from './AppLibraryEmptyState'
 
 /** Both marks beside the name wear the same pill. */
@@ -33,7 +35,7 @@ function AppRowBody({
   relationLabel,
   shared,
 }: {
-  app: AppRow
+  app: AppRow | AppSummary
   creator: string | null
   relationLabel: AppRelationshipLabel
   /** My own app, visible to the whole team. */
@@ -42,7 +44,7 @@ function AppRowBody({
   const { t } = useTranslation()
   const Icon = appTypeIcon(app.type)
   const typeMeta = resolveAppType(app.type)
-  const gitMeta = appGitKind(app)
+  const gitMeta = isAppSummary(app) ? null : appGitKind(app)
   return (
     <>
       {/* Quiet, not coral: a list of coral discs is a list of accents. */}
@@ -77,8 +79,8 @@ function AppRowBody({
             </>
           )}
           <span>{t(typeMeta.labelKey, typeMeta.label)}</span>
-          <span aria-hidden>·</span>
-          <span className="truncate">{t(gitMeta.key, gitMeta.fallback)}</span>
+          {gitMeta && <><span aria-hidden>·</span>
+            <span className="truncate">{t(gitMeta.key, gitMeta.fallback)}</span></>}
         </span>
       </span>
     </>
@@ -106,6 +108,7 @@ export function AppLibraryView() {
   const localAppIds = useAppsStore((s) => s.localAppIds)
   const load = useAppsStore((s) => s.load)
   const refreshLocalApps = useAppsStore((s) => s.refreshLocalApps)
+  const [target, setTarget] = React.useState<AppSummary | null>(null)
   const download = useAppsStore((s) => s.download)
   const [downloading, setDownloading] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
@@ -128,7 +131,7 @@ export function AppLibraryView() {
   }, [teamId, load, refreshLocalApps])
 
   const creatorFor = React.useCallback(
-    (app: AppRow) => (app.createdByActorId ? creatorById.get(app.createdByActorId) ?? null : null),
+    (app: AppRow | AppSummary) => (app.createdByActorId ? creatorById.get(app.createdByActorId) ?? null : null),
     [creatorById],
   )
 
@@ -139,7 +142,7 @@ export function AppLibraryView() {
     if (!needle) return items
     return items.filter((app) => {
       const typeMeta = resolveAppType(app.type)
-      const haystack = [app.name, creatorFor(app) ?? '', typeMeta.label, formatAppCode(app.appCode) ?? '']
+      const haystack = [app.name, creatorFor(app) ?? '', typeMeta.label, isAppSummary(app) ? '' : formatAppCode(app.appCode) ?? '']
       return haystack.some((field) => field.toLowerCase().includes(needle))
     })
   }, [items, query, creatorFor])
@@ -148,7 +151,8 @@ export function AppLibraryView() {
   const localSet = React.useMemo(() => (localAppIds === null ? null : new Set(localAppIds)), [localAppIds])
 
   const handleDownload = React.useCallback(
-    async (app: AppRow) => {
+    async (app: AppRow | AppSummary) => {
+      if (isAppSummary(app)) return setTarget(app)
       setDownloading(app.id)
       try {
         await download(app)
@@ -159,7 +163,7 @@ export function AppLibraryView() {
     [download],
   )
 
-  const open = React.useCallback((app: AppRow) => {
+  const open = React.useCallback((app: AppRow | AppSummary) => {
     useAppsStore.getState().selectApp(app.id)
     useUIStore.getState().setSidebarFilter({ kind: 'apps' })
   }, [])
@@ -241,7 +245,7 @@ export function AppLibraryView() {
                       </span>
                     </button>
                   ) : body}
-                  {app.teamId === teamId && (
+                  {!isAppSummary(app) && app.teamId === teamId && (
                     <Button
                       type="button"
                       size="sm"
@@ -252,7 +256,7 @@ export function AppLibraryView() {
                       {t('internalApi.appApi')}
                     </Button>
                   )}
-                  {local === false && (
+                  {local === false && app.environmentMode !== 'unknown' && (
                     <Button
                       type="button"
                       size="sm"
@@ -271,6 +275,9 @@ export function AppLibraryView() {
           </ul>
         )}
       </div>
+      {target?.environmentMode === 'multi' && target.teamId === teamId && (
+        <EnvironmentDownloadDialog app={target} onClose={() => setTarget(null)} />
+      )}
     </div>
   )
 }

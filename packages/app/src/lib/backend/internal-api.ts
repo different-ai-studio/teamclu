@@ -3,6 +3,7 @@ type Route = { method: string; path: string }
 export type CatalogItem = Route & {
   id: string
   appId: string
+  appEnvironmentId?: string | null
   appName: string
   operationId: string | null
   version: number
@@ -26,6 +27,7 @@ export type Change = Route & {
 }
 export type DocumentDiff = DocumentVersion & { changes: Change[] }
 type Publication = {
+  appEnvironmentId?: string
   expectedVersion: number
   digest: string
   confirmTeamVisibility: true
@@ -133,13 +135,40 @@ export type EntryEvidence = {
     | 'risk_accepted'
   )[]
 }
+export type EnvironmentCaller = { callerAppId: string; callerAppEnvironmentId: string }
+export type EnvironmentProvider = { targetAppId: string; targetAppEnvironmentId: string }
+export type EnvironmentGrant = EnvironmentProvider & EnvironmentCaller & Route & { operationId: string }
+export type GrantReceipt = {
+  edgeId: string
+  status: 'accepted' | 'pending_deployment' | 'publication_confirmed' | 'revoking' | 'denial_verified' | 'revocation_confirmed'
+}
+export type KeyRotation = { requestId: string; affectedEdges: number; status: 'disabling' | 'pending_deployment' }
+export type KeyStatus = { reservationId: string; affectedEdges: number; status: 'available' | KeyRotation['status'] }
+
+export type OriginStatus = {
+  status: 'unconfigured' | 'pending_deployment' | 'pending' | 'passed' | 'failed' | 'unknown'
+  revision: number | null
+  deploymentId: string | null
+  checkedAt: string | null
+  failure: 'binding' | 'trigger' | 'public' | 'missing' | 'wrong' | 'positive' | 'unavailable' | null
+}
+
 export interface InternalApi {
+  originStatus(target: EnvironmentProvider): Promise<OriginStatus>
+  recheckOrigin(target: EnvironmentProvider): Promise<OriginStatus>
+  resetOrigin(target: EnvironmentProvider, expectedRevision: number): Promise<{ revision: number }>
+  checkEnvironmentGrant(input: EnvironmentGrant): Promise<{ grant: GrantReceipt | null }>
+  grantEnvironment(input: EnvironmentGrant): Promise<GrantReceipt>
+  environmentGrant(target: EnvironmentProvider, edgeId: string): Promise<GrantReceipt>
+  revokeEnvironment(target: EnvironmentProvider, edgeId: string): Promise<GrantReceipt>
+  environmentKeyStatus(caller: EnvironmentCaller): Promise<KeyStatus>
+  reauthorizeEnvironment(caller: EnvironmentCaller, reservationId: string): Promise<KeyRotation>
   entryEvidence(appId: string): Promise<EntryEvidence>
-  catalog(team: string, q: string, cursor: string): Promise<Page<CatalogItem>>
-  detail(team: string, id: string): Promise<CatalogDetail>
-  validate(app: string, content: string): Promise<{ version: number }>
-  draft(app: string, content: string, expectedVersion: number): Promise<DocumentVersion>
-  diff(app: string, id: string): Promise<DocumentDiff>
+  catalog(team: string, q: string, cursor: string, appEnvironmentId?: string): Promise<Page<CatalogItem>>
+  detail(team: string, id: string, appEnvironmentId?: string): Promise<CatalogDetail>
+  validate(app: string, content: string, appEnvironmentId?: string): Promise<{ version: number }>
+  draft(app: string, content: string, expectedVersion: number, appEnvironmentId?: string): Promise<DocumentVersion>
+  diff(app: string, id: string, appEnvironmentId?: string): Promise<DocumentDiff>
   publish(app: string, id: string, input: Publication): Promise<DocumentVersion>
   preview(app: string, id: string): Promise<Preview>
   change(app: string, binding: Binding, action: 'bind' | 'retire'): Promise<Preview>

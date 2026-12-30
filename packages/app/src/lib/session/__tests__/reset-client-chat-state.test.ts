@@ -50,7 +50,6 @@ describe("resetClientChatState", () => {
       },
     });
     useSessionStore.setState({
-      pendingPermissions: [{ id: "perm-1" }],
     });
     useComposerDraftStore.getState().setText("session-a", "draft");
     useComposerDraftStore.getState().setFiles("session-a", [
@@ -73,7 +72,6 @@ describe("resetClientChatState", () => {
     expect(useSessionParticipantStore.getState().participantsBySession).toEqual({});
     expect(useComposerDraftStore.getState().text("session-a")).toBe("");
     expect(useComposerDraftStore.getState().files("session-a")).toEqual([]);
-    expect(useSessionStore.getState().pendingPermissions).toEqual([]);
     expect(Object.keys(useV2StreamingStore.getState().byKey)).toHaveLength(0);
     expect(useV2StreamingStore.getState().archived).toHaveLength(0);
     expect(useEngagedAgentStore.getState().getAgents("session-a")).toEqual([]);

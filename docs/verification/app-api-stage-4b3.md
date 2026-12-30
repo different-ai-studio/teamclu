@@ -2,6 +2,16 @@
 
 **Task 7 本地部分已确认结项。** 结项证据为下文无延迟复验。2026-12-29 的[运行时与分离 owner 升级记录](app-api-stage-4b3-runtime.md)更新了下文的依赖状态。4B.2 已结项。真实部署生命周期、已切换 A2 的全量回归及杭州 dev 联合验收仍未完成。
 
+## API3 · C1 Task 11 合成契约
+
+**本地 4 组通过，真实联验待授权。** 在 services/fc 下执行 `node --import tsx --test test/app-environments/c1-api-serving.test.ts`。同团队 A.Test → B.Prod 与 A.Prod → B.Test 使用相同 ZIP 摘要、独立网关与凭据。交叉替换端点、授权或 ACK 均拒绝。撤销一条授权后另一条仍通过本地校验。回滚重选相同版本时，即使部署与 Kong 摘要未变，旧选择回执也无效。候选、重建的 Function、失效绑定、损坏或吊销的凭据、缺失部署证明与未来代次均拒绝。
+
+多环境侧应按环境读取最新已提交的成功切换，关联当前 serving 版本、原部署与操作绑定修订。将 T6 result 的 operationId、generation、servingDeploymentId、to 分别映射到 ServingSelection 的 operationId、selectionGeneration、deploymentId、versionId。deploymentGeneration 和 releaseId 取原部署，另核对 environmentId、functionId、bindingRevision。夹具中原部署代次 8 和 7，选择代次 11，后续未改变在服指针的尝试使环境代次达到 12。业务 version 保持独立。
+
+内部 API 侧需在发布时固定两端选择记录，按网关核对独立观测的 Kong ACK，禁止回放时补填当前选择。落库前在同一事务重新核对授权、两端最新选择、身份、网关和投影代次。Alias 回读仅证明版本选择。发布 ACK 和卸载逐网关撤出 ACK 分开核验。
+
+`matchSelectedEdge` 只比较合成输入。仍缺真实事务读取与复核、FC 数字版本和受保护入口读回、Kong 生效与撤出观测、真实切换回滚及连续流量证据。未接线、未改 SQL 或存量禁用路由，保留 B1 阻断和平台 invoke 关闭状态。
+
 ## API3 联合验收（Task 7 时点）
 
 多环境任务已确认以下分工和双链路夹具。D1 在 dev 已通过。D2 已验证独立部署、同名表、文件和变量隔离、跨 schema 拒绝、STS 和更新连续性。[Cron 修复 #2776](https://github.com/different-ai-studio/teamclu/pull/2776) 已合并，仍需部署复测。D3 回收和 C1.2 真实切换与回滚尚未完成。

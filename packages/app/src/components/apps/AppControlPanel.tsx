@@ -1,7 +1,9 @@
+import { useUIStore } from '@/stores/ui'
+import { panelTarget } from '@/lib/apps/environment-request'
 import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
+import { Table2, ChevronRight, Loader2, Save, Pencil, X, MoreHorizontal, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -18,6 +20,7 @@ import {
   openAppAccess,
   openAppAuth,
   openAppCron,
+  openAppViews,
   openAppData,
   openAppDataTable,
   openAppEnv,
@@ -25,13 +28,14 @@ import {
   openAppObservability,
 } from '@/lib/tabs/app-tabs'
 import { isGiteaManaged, useAppsStore } from '@/stores/apps-store'
+import { AppEnvironmentBoundary, useConfirmedApp } from './AppEnvironmentPicker'
 import { AppStatusDot } from './AppStatusDot'
 import { AppCopyDialog } from './AppCopyDialog'
 import { AppDeployActions } from './AppDeployActions'
 import { AppLocalPathRow } from './AppLocalPathRow'
 import { AppGitUrlRow, appGitCloneUrl } from './AppGitUrlRow'
 import { AppMainSessionRow } from './AppMainSessionRow'
-import type { AppGitHead, AppRow } from '@/lib/backend/types'
+import type { AppGitHead, AppRow, AppSummary } from '@/lib/backend/types'
 import { formatBytes } from '@/lib/ui/format-bytes'
 
 /**
@@ -41,12 +45,12 @@ import { formatBytes } from '@/lib/ui/format-bytes'
  * boxing every group turned it into a stack of chrome with the actual controls
  * squeezed inside. The heading and the spacing carry the grouping instead.
  */
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
+function Group({ title, children }: { title?: string; children: React.ReactNode }) {
   return (
     <section className="[&+&]:mt-6">
-      <h3 className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-2">
+      {title && <h3 className="mb-2 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-ink-2">
         {title}
-      </h3>
+      </h3>}
       {children}
     </section>
   )
@@ -196,6 +200,7 @@ interface Summary {
     | null
   files: { count: number; more: boolean; bytes: number | null } | null
   cronJobs: number | null
+  views: { total: number; enabled: number } | null
   env: { count: number; secrets: number } | null
   /** Null for an app whose repo is not ours to read (see isGiteaManaged). */
   gitHead: AppGitHead | null
@@ -212,6 +217,7 @@ function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
       tables: null,
       files: null,
       cronJobs: null,
+      views: null,
       env: null,
       gitHead: null,
     },
@@ -220,6 +226,7 @@ function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
       tables: true,
       files: true,
       cronJobs: true,
+      views: true,
       env: true,
       gitHead: managed,
     },
@@ -228,10 +235,10 @@ function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
 
 /** Each surface settles independently so one slow endpoint cannot hold the panel open. */
 function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading } {
-  const managed = isGiteaManaged(app)
+  const managed = !app.appEnvironmentId && isGiteaManaged(app)
   // Re-run when a tab reports it changed something these counts describe.
   const revision = useAppsStore((s) => s.summaryRevision)
-  const key = JSON.stringify([app.id, revision, managed])
+  const key = JSON.stringify([app.id, app.appEnvironmentId, revision, managed])
   const [snapshot, setSnapshot] = React.useState(() => emptySummarySnapshot(key, managed))
   // The first render after an app switch must not display the previous app's
   // counts before the effect has a chance to reset them.
@@ -258,7 +265,7 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
 
     settle('members', async () => (await backend.listAppAccess(app.id))?.length ?? null)
     settle('tables', async () => {
-      const result = await backend.listAppDataTables(app.id)
+      const result = await backend.listAppDataTables(panelTarget(app))
       if (!result) return null
       return result.status === 'ok'
         ? { count: result.tables.length, first: result.tables[0]?.name ?? null }
@@ -267,14 +274,14 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
     let usedBytes: number | null = null
     settle('files', async () => {
       // This count needs an ungrouped first page; usage is an optional detail.
-      const page = await backend.listAppFiles(app.id, { limit: 100 })
+      const page = await backend.listAppFiles(panelTarget(app), { limit: 100 })
       return page ? {
         count: page.items.length,
         more: Boolean(page.nextCursor),
         bytes: usedBytes,
       } : null
     })
-    void Promise.resolve().then(() => backend.getAppStorageUsage(app.id)).then(
+    void Promise.resolve().then(() => backend.getAppStorageUsage(panelTarget(app))).then(
       (usage) => {
         usedBytes = usage?.bytes ?? null
         update((state) => {
@@ -288,9 +295,17 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
       },
       () => {},
     )
-    settle('cronJobs', async () => (await backend.listAppCronJobs(app.id))?.length ?? null)
+    settle('cronJobs', async () => (await backend.listAppCronJobs(panelTarget(app)))?.length ?? null)
+    settle('views', async () => {
+      if (!backend.listAppViews) return null
+      const rows = await backend.listAppViews(app.id)
+      return {
+        total: rows.length,
+        enabled: rows.filter((r) => r.enabled).length,
+      }
+    })
     settle('env', async () => {
-      const env = await backend.listAppEnv(app.id)
+      const env = await backend.listAppEnv(panelTarget(app))
       return env ? {
         count: env.items.length,
         secrets: env.items.filter((item) => item.isSecret).length,
@@ -302,7 +317,7 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
     return () => {
       cancelled = true
     }
-  }, [app.id, revision, managed, key])
+  }, [app, revision, managed, key])
 
   return { summary: current.summary, loading: current.loading }
 }
@@ -321,7 +336,7 @@ function AppCopyMenu({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const [open, setOpen] = React.useState(false)
   const [invitedAdmin, setInvitedAdmin] = React.useState(false)
-  const needsPermission = app.canManageDeployment === undefined && app.relationship === 'invited'
+  const needsPermission = !app.appEnvironmentId && app.canManageDeployment === undefined && app.relationship === 'invited'
   React.useEffect(() => {
     if (!needsPermission) return
     let cancelled = false
@@ -358,16 +373,53 @@ function AppCopyMenu({ app }: { app: AppRow }) {
   )
 }
 
-export function AppControlPanel({ app }: AppControlPanelProps) {
+function openDetail(open: () => void) {
+  open()
+  const ui = useUIStore.getState()
+  if (ui.appControlPanelOpen && !ui.sessionDrawerPinned) ui.closeAppControlPanel()
+}
+
+export function AppEnvironmentAction({ app: row }: { app: AppRow | AppSummary }) {
+  const { t } = useTranslation()
+  const app = useConfirmedApp(row) ?? row
+  if (app.environmentMode !== 'pilot' && app.environmentMode !== 'multi') return null
+  return (
+    <button type="button" data-testid="app-control-open-settings"
+      className="flex shrink-0 items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[12px] text-muted-foreground hover:bg-panel hover:text-foreground"
+      onClick={() => openDetail(() => openAppSettings(app, t('apps.environments.manage')))}>
+      <Table2 aria-hidden="true" className="size-3.5" />
+      {t('apps.environments.manage')}
+    </button>
+  )
+}
+
+export function AppControlPanel({ app: row }: { app: AppRow | AppSummary }) {
+  const app = useConfirmedApp(row) ?? row
+  if (app.environmentMode === 'legacy') {
+    return <SelectedAppControlPanel key={app.id} app={app} />
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-auto bg-background">
+      <AppEnvironmentBoundary app={app} beforePicker={detail => (
+        <header className="shrink-0 px-3.5 pt-3">
+          {detail ? <AppIdentity key={detail.appEnvironmentId} app={detail} /> :
+            <h2 className="truncate text-[13px] font-semibold">{app.name}</h2>}
+        </header>
+      )}>
+        {detail => <SelectedAppControlPanel app={detail} />}
+      </AppEnvironmentBoundary>
+    </div>
+  )
+}
+
+function AppIdentity({ app }: AppControlPanelProps) {
   const { t } = useTranslation()
   const rename = useAppsStore((s) => s.rename)
 
-  const [apiOpen, setApiOpen] = React.useState(false)
   const [editingName, setEditingName] = React.useState(false)
   const [nameDraft, setNameDraft] = React.useState(app.name)
   const [renaming, setRenaming] = React.useState(false)
-
-  const { summary, loading: summaryLoading } = useAppSummary(app)
 
   React.useEffect(() => {
     setNameDraft(app.name)
@@ -388,6 +440,85 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
       setRenaming(false)
     }
   }
+
+  return (
+    <div className="flex items-center gap-2">
+      {!app.appEnvironmentId && <AppStatusDot tone={status.dot} />}
+      {editingName ? (
+        <form
+          className="flex min-w-0 flex-1 gap-1"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void handleRename()
+          }}
+        >
+          <Input
+            autoFocus
+            aria-label={t('apps.rename', '重命名')}
+            value={nameDraft}
+            disabled={renaming}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !renaming) setEditingName(false)
+            }}
+            className="h-7 min-w-0 text-[13px]"
+          />
+          <Button
+            type="submit"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label={t('common.save', '保存')}
+            disabled={renaming || !nameDraft.trim() || nameDraft.trim() === app.name}
+          >
+            {renaming ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            disabled={renaming}
+            aria-label={t('common.cancel', '取消')}
+            onClick={() => setEditingName(false)}
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </form>
+      ) : (
+        <>
+          <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{app.name}</h2>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 shrink-0"
+            aria-label={t('apps.rename', '重命名')}
+            onClick={() => {
+              setNameDraft(app.name)
+              setEditingName(true)
+            }}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </Button>
+        </>
+      )}
+      {isGiteaManaged(app) && (app.canManageDeployment ?? (!app.appEnvironmentId && (app.relationship === 'owner' || app.relationship === 'invited'))) && (
+        <AppCopyMenu key={app.id} app={app} />
+      )}
+    </div>
+  )
+}
+
+function SelectedAppControlPanel({ app }: AppControlPanelProps) {
+  const { t } = useTranslation()
+  const [apiOpen, setApiOpen] = React.useState(false)
+  const { summary, loading: summaryLoading } = useAppSummary(app)
+
+  const status = appStatusMeta(app)
 
   // --- what each summary row says ---------------------------------------------
 
@@ -457,6 +588,20 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
           count: summary.cronJobs,
         })
 
+  const viewsValue = (() => {
+    if (!summary.views) return t('apps.controlPanel.summaryViewsEmpty', '未声明')
+    if (summary.views.total === 0) return t('apps.controlPanel.summaryViewsEmpty', '未声明')
+    if (summary.views.enabled === summary.views.total) {
+      return t('apps.controlPanel.summaryViews', '{{count}} 个视图', {
+        count: summary.views.total,
+      })
+    }
+    return t('apps.controlPanel.summaryViewsPartial', '{{enabled}}/{{total}} 启用', {
+      enabled: summary.views.enabled,
+      total: summary.views.total,
+    })
+  })()
+
   const envValue = (() => {
     if (!summary.env) return t('apps.controlPanel.summaryRestricted', '仅创建者可见')
     const count = t('apps.controlPanel.summaryEnvVars', '{{count}} 个变量', {
@@ -479,8 +624,10 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
     if (summaryLoading.tables) return
     const tables = summary.tables
     if (tables && !('reason' in tables)) {
-      if (tables.first) openAppDataTable(app, tables.first)
-      else openAppData(app, t('apps.data.title', '线上数据'))
+      openDetail(() => {
+        if (tables.first) openAppDataTable(app, tables.first)
+        else openAppData(app, t('apps.data.title', '线上数据'))
+      })
       return
     }
     toast.info(tablesValue)
@@ -488,77 +635,18 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <header className="shrink-0 border-b border-border-soft px-3.5 py-3">
-        <div className="flex items-center gap-2">
-          <AppStatusDot tone={status.dot} />
-          {editingName ? (
-            <form
-              className="flex min-w-0 flex-1 gap-1"
-              onSubmit={(event) => {
-                event.preventDefault()
-                void handleRename()
-              }}
-            >
-              <Input
-                autoFocus
-                aria-label={t('apps.rename', '重命名')}
-                value={nameDraft}
-                disabled={renaming}
-                onChange={(event) => setNameDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape' && !renaming) setEditingName(false)
-                }}
-                className="h-7 min-w-0 text-[13px]"
-              />
-              <Button
-                type="submit"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                aria-label={t('common.save', '保存')}
-                disabled={renaming || !nameDraft.trim() || nameDraft.trim() === app.name}
-              >
-                {renaming ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Save className="h-3.5 w-3.5" />
-                )}
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                disabled={renaming}
-                aria-label={t('common.cancel', '取消')}
-                onClick={() => setEditingName(false)}
-              >
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            </form>
-          ) : (
-            <>
-              <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{app.name}</h2>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-7 w-7 shrink-0"
-                aria-label={t('apps.rename', '重命名')}
-                onClick={() => {
-                  setNameDraft(app.name)
-                  setEditingName(true)
-                }}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </Button>
-            </>
-          )}
-          {isGiteaManaged(app) && (app.canManageDeployment ?? (app.relationship === 'owner' || app.relationship === 'invited')) && (
-            <AppCopyMenu key={app.id} app={app} />
-          )}
-        </div>
-        <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
-        <div className="mt-2">
+      <header className={app.appEnvironmentId ? "shrink-0 px-3.5" : "shrink-0 border-b border-border-soft px-3.5 py-3"}>
+        {app.appEnvironmentId ? (
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="text-muted-foreground">{t('apps.environmentPicker.releaseStatus')}</span>
+            {status.key === 'apps.ready' ? <span>{t('apps.environmentPicker.unpublished')}</span> :
+              <span className="flex items-center gap-1.5"><AppStatusDot tone={status.dot} />{t(status.key, status.fallback)}</span>}
+          </div>
+        ) : <>
+          <AppIdentity app={app} />
+          <p className="mt-1 text-[11px] text-muted-foreground">{t(status.key, status.fallback)}</p>
+        </>}
+        {!app.appEnvironmentId && <div className="mt-2">
           {summaryLoading.gitHead ? (
             <div className="flex items-center gap-2 py-1 text-[12.5px] text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -577,11 +665,11 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               })()}
             </p>
           )}
-        </div>
+        </div>}
       </header>
 
       <div className="min-h-0 flex-1 overflow-auto px-3.5 py-3.5">
-        <Group title={t('apps.controlPanel.deployGroup', '部署')}>
+        <Group title={app.appEnvironmentId ? undefined : t('apps.controlPanel.deployGroup', '部署')}>
           <AppDeployActions key={app.id} app={app} />
         </Group>
         <Group title={t('apps.localPath.title', '本地路径')}>
@@ -608,60 +696,70 @@ export function AppControlPanel({ app }: AppControlPanelProps) {
               : t('apps.controlPanel.summaryNotDeployed', 'Not deployed')}
             testId="app-control-open-observability"
             disabled={!deployed}
-            onOpen={() => openAppObservability(app, t('apps.observability.title', 'Observability'))}
+            onOpen={() => openDetail(() => openAppObservability(app, t('apps.observability.title', 'Observability')))}
           />
           <SummaryRow
             label={t('apps.files.tabTitle', '应用附件')}
             value={filesValue}
             loading={summaryLoading.files}
             testId="app-control-open-files"
-            onOpen={() => openAppFiles(app, t('apps.files.tabTitle', '应用附件'))}
+            onOpen={() => openDetail(() => openAppFiles(app, t('apps.files.tabTitle', '应用附件')))}
           />
           <SummaryRow
             label={t('apps.cron.tabTitle', '定时任务')}
             value={cronValue}
             loading={summaryLoading.cronJobs}
             testId="app-control-open-cron"
-            onOpen={() => openAppCron(app, t('apps.cron.tabTitle', '定时任务'))}
+            onOpen={() => openDetail(() => openAppCron(app, t('apps.cron.tabTitle', '定时任务')))}
           />
+          {!app.appEnvironmentId && (
+            <SummaryRow
+              label={t('apps.views.tabTitle', '对话视图')}
+              description={t('apps.controlPanel.viewsHint', '在聊天中唤起的右侧分栏页')}
+              value={viewsValue}
+              loading={summaryLoading.views}
+              testId="app-control-open-views"
+              onOpen={() => openDetail(() => openAppViews(app, t('apps.views.tabTitle', '对话视图')))}
+            />
+          )}
         </Group>
         <Group title={t('apps.mainSession.group', 'Agent')}>
           <AppMainSessionRow app={app} />
         </Group>
         {apiOpen && <InternalApiDialog teamId={app.teamId} appId={app.id} close={() => setApiOpen(false)} />}
         <Group title={t('apps.controlPanel.configGroup', '访问与配置')}>
-          <SummaryRow label={t('internalApi.title', '内部 API')} value={null} onOpen={() => setApiOpen(true)} />
+          {!app.appEnvironmentId && <SummaryRow label={t('internalApi.title', '内部 API')} value={null} onOpen={() => setApiOpen(true)} />}
           <SummaryRow
             label={t('apps.access.tabTitle', '协作权限')}
             description={t('apps.controlPanel.accessHint', '谁能管理应用')}
             value={membersValue}
             loading={summaryLoading.members}
             testId="app-control-open-access"
-            onOpen={() => openAppAccess(app, t('apps.access.tabTitle', '协作权限'))}
+            onOpen={() => openDetail(() => openAppAccess(app, t('apps.access.tabTitle', '协作权限')))}
           />
           <SummaryRow
             label={t('apps.auth.tabTitle', '应用权限')}
             description={t('apps.controlPanel.authHint', '谁能访问线上页面')}
             value={rulesValue}
             testId="app-control-open-auth"
-            onOpen={() => openAppAuth(app, t('apps.auth.tabTitle', '应用权限'))}
+            onOpen={() => openDetail(() => openAppAuth(app, t('apps.auth.tabTitle', '应用权限')))}
           />
           <SummaryRow
             label={t('apps.env.tabTitle', '变量与密钥')}
             value={envValue}
             loading={summaryLoading.env}
             testId="app-control-open-env"
-            onOpen={() => openAppEnv(app, t('apps.env.tabTitle', '变量与密钥'))}
+            onOpen={() => openDetail(() => openAppEnv(app, t('apps.env.tabTitle', '变量与密钥')))}
           />
         </Group>
-        <div className="mt-5 border-t border-border-soft pt-3">
+        {!app.appEnvironmentId && <div className="mt-5 border-t border-border-soft pt-3">
           <SummaryRow
-            label={t('apps.controlPanel.settings', '应用设置')}
+            label={t('apps.controlPanel.more', '更多')}
             value={null}
             testId="app-control-open-settings"
-            onOpen={() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置'))}
+            onOpen={() => openDetail(() => openAppSettings(app, t('apps.controlPanel.settings', '应用设置')))}
           />
-        </div>
+        </div>}
       </div>
     </div>
   )

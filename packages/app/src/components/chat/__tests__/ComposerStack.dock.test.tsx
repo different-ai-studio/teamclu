@@ -1,9 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { useSessionStore } from "@/stores/session-store";
-import {
-  resetSessionPermissionModesForTests,
-} from "@/lib/session/session-permission-mode";
 import { ComposerStack } from "../ComposerStack";
 
 vi.mock("react-i18next", () => ({
@@ -23,72 +20,36 @@ vi.mock("@/hooks/use-actor-display-name", () => ({
 
 describe("ComposerStack agent dock", () => {
   beforeEach(() => {
-    resetSessionPermissionModesForTests();
     useSessionStore.setState({
       activeSessionId: "sess-1",
       sessions: [{ id: "sess-1", messages: [] }],
-      pendingPermissions: [],
-      replyPermission: vi.fn(() => Promise.resolve()),
     });
   });
 
-  it("embeds approval panel inside the streaming agent shell", () => {
-    useSessionStore.setState({
-      pendingPermissions: [
-        {
-          permission: { id: "perm-1", permission: "bash", patterns: ["ls -la"] },
-          childSessionId: null,
-          ownerSessionId: "sess-1",
-        },
-      ],
-    });
-
+  it("shows the agent shell with a working interrupt control", () => {
+    const onInterrupt = vi.fn();
     render(
       <ComposerStack
         agents={[{ actorId: "agent-1", displayName: "MACMINI" }]}
-        onInterrupt={vi.fn()}
+        onInterrupt={onInterrupt}
       />,
     );
 
     expect(screen.getByTestId("streaming-agents-dock")).toBeTruthy();
     expect(screen.getByTestId("streaming-agent-shell")).toBeTruthy();
-    expect(screen.getByTestId("pending-permission-card")).toBeTruthy();
     expect(screen.getByTestId("streaming-agent-row")).toBeTruthy();
-    expect(screen.getByText("ls -la")).toBeTruthy();
-    expect(screen.queryByTestId("streaming-agent-stop")).toBeNull();
+    fireEvent.click(screen.getByTestId("streaming-agent-stop"));
+    expect(onInterrupt).toHaveBeenCalledWith("agent-1");
   });
 
-  it("shows interrupt control when streaming without approval", () => {
+  it("renders no dock when no agent is streaming", () => {
     render(
-      <ComposerStack
-        agents={[{ actorId: "agent-1", displayName: "MACMINI" }]}
-        onInterrupt={vi.fn()}
-      />,
+      <ComposerStack agents={[]} onInterrupt={vi.fn()}>
+        <div data-testid="child-input">input</div>
+      </ComposerStack>,
     );
 
-    expect(screen.getByTestId("streaming-agent-stop")).toBeTruthy();
-    expect(screen.queryByTestId("pending-permission-card")).toBeNull();
-  });
-
-  it("hides interrupt control while approval panel is open on the agent shell", () => {
-    useSessionStore.setState({
-      pendingPermissions: [
-        {
-          permission: { id: "perm-1", permission: "bash", patterns: ["ls -la"] },
-          childSessionId: null,
-          ownerSessionId: "sess-1",
-        },
-      ],
-    });
-
-    render(
-      <ComposerStack
-        agents={[{ actorId: "agent-1", displayName: "MACMINI" }]}
-        onInterrupt={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByTestId("pending-permission-card")).toBeTruthy();
-    expect(screen.queryByTestId("streaming-agent-stop")).toBeNull();
+    expect(screen.queryByTestId("streaming-agents-dock")).toBeNull();
+    expect(screen.getByTestId("child-input")).toBeTruthy();
   });
 });

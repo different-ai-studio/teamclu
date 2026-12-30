@@ -1,10 +1,10 @@
+import { withdrawalReady } from "../app-api/b1-withdrawal.js";
 import { resumeEnvironmentRoles } from "../provisioning/app-database-retirement.js";
 import { openScoped } from "../provisioning/environment-secrets.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { infraEnv } from "../app-platform/infra.js";
-import { appDeploymentOriginHost } from "../apps-origin-auth.js";
+import { usesPrivateFcOrigin, appDeploymentOriginHost } from "../apps-origin-auth.js";
 import { CleanupOutcomeUnknown, type AppUndeployDeps } from "../provisioning/app-undeploy.js";
-import { environmentPilotEnabled } from "./access.js";
 import { uuid } from "./inventory.js";
 import type { OperationFence } from "./operations.js";
 import { environmentUnavailable } from "./resolve.js";
@@ -18,7 +18,7 @@ type Activation = Omit<OperationFence, "token"> & { activation: true };
  * Never accept a credential, role, database or endpoint from the client. */
 export async function activateEnvironmentLogin(db: any, fence: OperationFence | Activation) {
   const { appId, environmentId, generation, operationId, attemptId } = fence;
-  if (!environmentPilotEnabled(appId) || !attemptId || !uuid.test(attemptId)) environmentUnavailable();
+  if (!uuid.test(appId) || !uuid.test(environmentId) || !attemptId || !uuid.test(attemptId)) environmentUnavailable();
   const p_input = { appId, environmentId, generation, operationId, attemptId, activation: true };
   const rpc = (p_action: string) => lifecycleRpc(db, "environment_uninstall", { p_input, p_action });
   const result = await rpc("activate");
@@ -34,13 +34,17 @@ export async function activateEnvironmentLogin(db: any, fence: OperationFence | 
   if (await rpc("activated") !== true) environmentUnavailable();
 }
 
+// The heartbeat constructs a new queue each tick. A cursor is only a
+// scheduling hint. Every claim must still prove its exact fence.
+let afterApp: string | null = null;
 export function environmentQueue(db: any) {
-  const rpc = (p_action: string, p_input: object) => lifecycleRpc(db, "environment_uninstall", { p_action, p_input });
   return {
     async list() {
-      const apps = (process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS ?? "").toLowerCase().split(",")
-        .map(id => id.trim()).filter(id => uuid.test(id));
-      return apps.length ? await rpc("list", { apps }) as Array<OperationFence | Activation> : [];
+      const rows = await lifecycleRpc(db, "environment_maintenance", { p_action: "uninstall", p_after: afterApp });
+      if (!Array.isArray(rows) || rows.length > 4 ||
+          rows.some(row => !uuid.test(row?.appId) || row.appId !== rows[0].appId)) environmentUnavailable();
+      afterApp = rows[0]?.appId ?? null;
+      return rows as Array<OperationFence | Activation>;
     },
     async uninstallEnvironment(fence: OperationFence | Activation, factory: Factory, deadline: number) {
       if ("activation" in fence) {
@@ -48,7 +52,14 @@ export function environmentQueue(db: any) {
         return "activated";
       }
       const { appId, environmentId, operationId, generation } = fence;
-      if (!environmentPilotEnabled(appId) || !uuid.test(operationId) || fence.token !== null || fence.attemptId !== null) environmentUnavailable();
+      if (!uuid.test(appId) || !uuid.test(environmentId) || !uuid.test(operationId) || fence.token !== null || fence.attemptId !== null) environmentUnavailable();
+      if ((process.env.APP_API_B1_ENABLED !== undefined || process.env.APP_API_B1_DATABASE_URL !== undefined) &&
+          !await withdrawalReady(fence, (name, args) => lifecycleRpc(db, name, args))) return "pending";
+      const mode = await lifecycleRpc(db, "read_fc_mode", { p_app: appId, p_environment: environmentId });
+      const managed = mode === "stable";
+      if (managed ? !usesPrivateFcOrigin() || process.env.APPS_FC_SINGLE_WRITER !== "true" : mode !== "legacy")
+        environmentUnavailable();
+      const rpc = (p_action: string,p_input: object) => lifecycleRpc(db, managed ? "fc_uninstall" : "environment_uninstall", {p_action,p_input});
       const work = await rpc("claim", fence);
       if (!work) return "pending";
       const { lease, resources, steps, endpoint } = work;
@@ -63,6 +74,13 @@ export function environmentQueue(db: any) {
         r.bindings.some(b => b.purpose === "role" && b.external_id === r.databasePin!.instance + "/" + name)))
         environmentUnavailable();
       const deps = typeof factory === "function" ? factory(r.infraProfile) : factory;
+      const trigger = r.bindings.find(b => b.purpose === "trigger");
+      const inventory = work.inventory;
+      const t = inventory?.target;
+      if (managed !== (trigger?.evidence?.version === "stable") || (managed && (!deps.cleanupManaged ||
+          t?.appId !== appId || t.environmentId !== environmentId || t.accountId !== r.account || t.region !== r.region ||
+          t.functionName !== r.functionName || t.functionId !== r.functionId || inventory.generation !== generation ||
+          inventory.serving !== trigger?.evidence?.stableVersionId || inventory.triggerId !== trigger.external_id))) environmentUnavailable();
       const { slug, app_code: appCode } = resources.app;
       const origin = appDeploymentOriginHost({ appId, slug, appCode, functionNamingMode: r.functionNamingMode,
         environmentCode: r.environmentCode }, endpoint, infraEnv(r.infraProfile));
@@ -82,7 +100,13 @@ export function environmentQueue(db: any) {
         await rpc("start", request);
         const controller = new AbortController();
         let dispatched = false;
+        let confirmedVersion: string | undefined;
         const run = async () => {
+          const beforeDelete = () => { controller.signal.throwIfAborted(); dispatched = true; };
+          if (managed && (step === "httpTrigger" || step === "database")) {
+            await deps.cleanupManaged!(inventory, "before", controller.signal, beforeDelete);
+            controller.signal.throwIfAborted();
+          }
           if (step === "database") {
             if (!deps.suspendDatabase) environmentUnavailable();
             // The local DB adapter retries a committed NOLOGIN only after
@@ -90,15 +114,24 @@ export function environmentQueue(db: any) {
             return deps.suspendDatabase(r, slug, operationId);
           }
           if (step === "aliases" || step === "versions") {
+            if (managed) {
+              const removed = await deps.cleanupManaged!(inventory, step, controller.signal, beforeDelete);
+              if (step === "versions" && removed) confirmedVersion = removed;
+              return;
+            }
             if (!deps.deleteChildren) environmentUnavailable();
             return deps.deleteChildren(r, step, controller.signal, () => { dispatched = true; });
           }
+          // Managed private triggers have no origin domain. The provider
+          // inspection above rejects any route pointing at this function.
+          if (managed && step === "originDomain") return;
           const target = step === "originDomain" ? origin : r.functionName;
           if (!target) return;
           const remove = step === "function" ? deps.deleteFunction :
             step === "originDomain" ? deps.deleteCustomDomain : deps.deleteHttpTrigger;
           if (!remove || !deps.verifyRemoval) environmentUnavailable();
           if (!await deps.verifyRemoval(r, step, target)) return;
+          if (managed && step === "function") await deps.cleanupManaged!(inventory,"function",controller.signal,beforeDelete);
           controller.signal.throwIfAborted();
           dispatched = true;
           await remove(target);
@@ -121,6 +154,12 @@ export function environmentQueue(db: any) {
           await rpc(unknown ? "unknown" : "failed", request);
           return "pending";
         } finally { clearTimeout(timer); }
+        if (confirmedVersion) {
+          // Page completion and lease release commit together. The next
+          // heartbeat must re-claim and inspect the remaining inventory.
+          await rpc("page", { ...request, versionId: confirmedVersion });
+          return "pending";
+        }
         await rpc("complete", request);
       }
       await rpc("finish", lease);

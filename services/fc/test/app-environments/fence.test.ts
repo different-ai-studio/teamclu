@@ -8,6 +8,7 @@ import { reclaimStaleDeploy } from "../../src/lib/provisioning/app-deploy-reclai
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { preflightAppDeploy } from "../../src/lib/provisioning/app-deploy-preflight.js";
 import { appOssObjectName, finalizeDeploy, startDeploy } from "../../src/lib/provisioning/app-deploy.js";
+import { DEV_KONG_ADMIN_ORIGIN } from "../../src/lib/app-api/direct-kong-admin.js";
 import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 
 delete process.env.APPS_CLOUD_API_URL;
@@ -302,7 +303,7 @@ test("a1_fence stale active build finishes atomically without a separate lock re
   assert.equal(result, "reclaimed");
 });
 
-test("FC rejection only releases the fence for a conclusive UpdateFunction response", async t => {
+test("FC rejection only releases the fence for a conclusive create or update response", async t => {
   const cases = [
     { status: 400, code: "InvalidArgument", rejected: true },
     { status: 403, code: "AccessDenied", rejected: true, lower: true },
@@ -314,7 +315,15 @@ test("FC rejection only releases the fence for a conclusive UpdateFunction respo
     { status: 400, code: "InvalidArgument", nonSdk: true },
     { status: 400, code: "InvalidArgument", wrongCode: true },
     { status: 400, code: "InvalidArgument", readback: true },
-    { status: 400, code: "InvalidArgument", create: true },
+    { status: 400, code: "InvalidArgument", create: true, rejected: true },
+    { status: 403, code: "AccessDenied", create: true, lower: true, rejected: true },
+    { status: 400, code: "InvalidArgument", create: true, container: true, rejected: true },
+    { status: 409, code: "FunctionAlreadyExists", create: true },
+    { status: 503, code: "ServiceUnavailable", create: true },
+    { status: 408, code: "RequestTimeout", create: true },
+    { status: 400, code: "InvalidArgument", create: true, conflictingCode: true },
+    { status: 400, code: "InvalidArgument", create: true, nonSdk: true },
+    { status: 403, code: "AccessDenied", create: true, missing: true },
     { status: 503, code: "ServiceUnavailable" },
     { status: 408, code: "RequestTimeout" },
     { status: 400, code: "InvalidArgument", container: true, rejected: true },
@@ -345,7 +354,7 @@ test("FC rejection only releases the fence for a conclusive UpdateFunction respo
       async createFunctionWithOptions() { calls++; throw error; },
     };
     await assert.rejects(f.finalize(c.container ? { image: "registry.example/apps/a:v1" } : {}), (e: any) => {
-      assert.equal(e.code, c.rejected ? "function_update_rejected" : "provider_outcome_unknown");
+      assert.equal(e.code, c.rejected ? (c.create ? "function_create_rejected" : "function_update_rejected") : "provider_outcome_unknown");
       assert.ok(!JSON.stringify(e).includes("private-sdk-body"));
       assert.equal(e.cause, undefined);
       return true;
@@ -554,6 +563,7 @@ test("A2 finalize checks the serving receipt after ACK reset and rechecks Caller
   const id = "00000000-0000-4000-8000-000000000008";
   const secretId = "00000000-0000-4000-8000-000000000009";
   const settings = {
+    APP_API_DIRECT_KONG_ENABLED: "true", APP_API_DIRECT_KONG_ADMIN_ORIGIN: DEV_KONG_ADMIN_ORIGIN,
     APP_API_GATEWAY_ENVIRONMENT_ID: gateway, APP_API_KONG_MODE: "static", APP_API_STAGE_ONE_ENABLED: "true",
     APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
   };

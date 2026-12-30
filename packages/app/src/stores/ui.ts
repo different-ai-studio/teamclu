@@ -135,6 +135,17 @@ interface UIState {
   automationPanelOpen: boolean
   /** App control panel (design §2.4) — mutually exclusive with workspace RightPanel. */
   appControlPanelOpen: boolean
+  /** Single-instance right-hand App side panel (#2816) — zero-iframe chat linkage. */
+  appSidePanel: {
+    appSlug: string
+    viewId: string
+    title?: string
+    params?: Record<string, string | number | boolean>
+    sessionId?: string | null
+    cardId?: string
+    /** Optional resolved URL override (for testing or direct self-built app views). */
+    resolvedUrl?: string
+  } | null
   draftIdeaId: string | null
   /** Modal "新会话" dialog (NavRail ▾ menu + intercepted send-with-no-session). */
   newSessionDialogOpen: boolean
@@ -160,6 +171,8 @@ interface UIState {
   openAppControlPanel: () => void
   closeAppControlPanel: () => void
   toggleAppControlPanel: () => void
+  openAppSidePanel: (target: NonNullable<UIState['appSidePanel']>) => void
+  closeAppSidePanel: () => void
   setDraftIdeaId: (ideaId: string) => void
   clearDraftIdeaId: () => void
   setView: (view: View) => void
@@ -223,6 +236,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   narrowListSheetOpen: false,
   automationPanelOpen: false,
   appControlPanelOpen: false,
+  appSidePanel: null,
   draftIdeaId: null,
   newSessionDialogOpen: false,
   newSessionDialogInitialMessage: null,
@@ -355,7 +369,6 @@ export const useUIStore = create<UIState>((set, get) => ({
           messageQueue: [],
           sessionError: null,
           pendingQuestions: [],
-          pendingPermissions: [],
         })
       })
     })
@@ -453,7 +466,6 @@ export const useUIStore = create<UIState>((set, get) => ({
         messageQueue: [],
         sessionError: null,
         pendingQuestions: [],
-        pendingPermissions: [],
       })
     })()
   },
@@ -489,7 +501,7 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   openAppControlPanel: () => {
     useWorkspaceStore.getState().closePanel()
-    set({ appControlPanelOpen: true })
+    set({ appControlPanelOpen: true, appSidePanel: null })
   },
   closeAppControlPanel: () => set({ appControlPanelOpen: false }),
   toggleAppControlPanel: () => {
@@ -497,8 +509,13 @@ export const useUIStore = create<UIState>((set, get) => ({
     if (next) {
       useWorkspaceStore.getState().closePanel()
     }
-    set({ appControlPanelOpen: next })
+    set({ appControlPanelOpen: next, ...(next ? { appSidePanel: null } : {}) })
   },
+  openAppSidePanel: (target) => {
+    useWorkspaceStore.getState().closePanel()
+    set({ appControlPanelOpen: false, appSidePanel: target })
+  },
+  closeAppSidePanel: () => set({ appSidePanel: null }),
 
   setDraftIdeaId: (ideaId) => set({ draftIdeaId: ideaId }),
   clearDraftIdeaId: () => set({ draftIdeaId: null }),

@@ -141,7 +141,7 @@ public struct NewSessionSheet: View {
         let agentsConfigured = collaborators
             .filter { $0.isAgent }
             .allSatisfy { agentConfigs[$0.actorId] != nil }
-        return (textOK || !attachments.isEmpty) && hasOtherActor && agentsConfigured && appBlocker == nil
+        return (textOK || !attachments.isEmpty) && hasOtherActor && agentsConfigured && appBlocker == nil && !isSending
     }
 
     public var body: some View {
@@ -774,6 +774,7 @@ public struct NewSessionSheet: View {
     }
 
     private func sendAndCreate() {
+        guard !isSending else { return }
         let userText = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !userText.isEmpty || !attachments.isEmpty else { return }
 
@@ -811,6 +812,7 @@ public struct NewSessionSheet: View {
     }
 
     private func createSession(text: String, title: String) {
+        guard !isSending else { return }
         guard let currentActorID else {
             errorMessage = String(localized: "Current actor is not ready yet.")
             return

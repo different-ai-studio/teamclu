@@ -5,7 +5,6 @@ import { Toaster, toast } from "sonner";
 import { PageAccessConsentDialog } from "@/components/extension/PageAccessConsentDialog";
 import { SsoNamePrompt } from "@/components/auth/SsoNamePrompt";
 import { StepUpDialog } from "@/components/auth/StepUpDialog";
-import { installPermissionAttention } from "@/lib/teamclu/permission-attention";
 import { cn, isTauri, removeStartupSkeleton } from "@/lib/utils";
 import { capabilities } from "@/lib/config/platform";
 import { isSoloBuild } from "@/lib/config/solo-build";
@@ -121,9 +120,17 @@ const AutomationPanelDialog = lazyNamed(
   () => import("@/components/settings/AutomationPanelDialog"),
   "AutomationPanelDialog",
 );
+const AppEnvironmentAction = lazyNamed(
+  () => import("@/components/apps/AppControlPanel"),
+  "AppEnvironmentAction",
+);
 const AppControlPanel = lazyNamed(
   () => import("@/components/apps/AppControlPanel"),
   "AppControlPanel",
+);
+const AppSidePanel = lazyNamed(
+  () => import("@/components/apps/AppSidePanel"),
+  "AppSidePanel",
 );
 
 // The right workspace panel statically pulls the actors view and the shortcuts
@@ -226,6 +233,9 @@ function AppContent() {
   // General → "会话头部图标". See stores/header-preferences-store.ts.
   const showSkillsRefresh = useHeaderPreferencesStore((s) => s.showSkillsRefresh);
   const showAppControlPanel = appControlPanelOpen && !!controlPanelApp;
+  const appSidePanel = useUIStore((s) => s.appSidePanel);
+  const closeAppSidePanel = useUIStore((s) => s.closeAppSidePanel);
+  const showAppSidePanel = Boolean(appSidePanel);
   // The file tree reaches this machine's filesystem, so it only means
   // something for a session the local agent is in. Without this gate it kept
   // showing the previous session's directory: the workspace store is ambient
@@ -259,17 +269,20 @@ function AppContent() {
     }
     if (sessionBindingResolved && !sessionBoundPath) void ws.clearWorkspaceView();
   }, [activeSessionId, sessionRosterLoaded, sessionHasLocalAgent, sessionBindingResolved, sessionBoundPath]);
-  const showRightWorkspacePanel = isPanelOpen && !showAppControlPanel;
-  const showRightSidePanel = showRightWorkspacePanel || showAppControlPanel;
-  const sessionDrawerTitle = showAppControlPanel
-    ? t("apps.controlPanel.title", "应用设置")
-    : activeTab === "actors"
-      ? t("chat.actorSheet.title", "Actors")
-      : t("navigation.files", "files");
+  const showRightWorkspacePanel = isPanelOpen && !showAppControlPanel && !showAppSidePanel;
+  const showRightSidePanel = showRightWorkspacePanel || showAppControlPanel || showAppSidePanel;
+  const sessionDrawerTitle = showAppSidePanel
+    ? appSidePanel?.title || `${appSidePanel?.appSlug}/${appSidePanel?.viewId}`
+    : showAppControlPanel
+      ? t("apps.controlPanel.title", "应用概览")
+      : activeTab === "actors"
+        ? t("chat.actorSheet.title", "Actors")
+        : t("navigation.files", "files");
   const closeSessionDrawer = React.useCallback(() => {
+    if (useUIStore.getState().appSidePanel) closeAppSidePanel();
     if (useUIStore.getState().appControlPanelOpen) closeAppControlPanel();
     closePanel();
-  }, [closeAppControlPanel, closePanel]);
+  }, [closeAppSidePanel, closeAppControlPanel, closePanel]);
   useOneSessionSidePanel(showRightSidePanel, closeSessionDrawer);
   const settingsOpen = currentView === "settings";
   /** Extension welcome has its own empty state — skip duplicate "New Chat" header. */
@@ -676,7 +689,7 @@ function AppContent() {
               {controlPanelApp && (
                 <HeaderPanelTab
                   icon={SlidersHorizontal}
-                  label={t("apps.controlPanel.title", "应用设置")}
+                  label={t("apps.controlPanel.title", "应用概览")}
                   isActive={showAppControlPanel}
                   onClick={() => toggleAppControlPanel()}
                 />
@@ -702,6 +715,11 @@ function AppContent() {
             <SessionDrawer
               open={showRightSidePanel}
               title={sessionDrawerTitle}
+              action={showAppControlPanel && controlPanelApp && (
+                <React.Suspense fallback={null}>
+                  <AppEnvironmentAction app={controlPanelApp} />
+                </React.Suspense>
+              )}
               onClose={closeSessionDrawer}
             >
               {showRightWorkspacePanel && (
@@ -712,6 +730,11 @@ function AppContent() {
               {showAppControlPanel && controlPanelApp && (
                 <React.Suspense fallback={<PaneLoading />}>
                   <AppControlPanel app={controlPanelApp} />
+                </React.Suspense>
+              )}
+              {showAppSidePanel && appSidePanel && (
+                <React.Suspense fallback={<PaneLoading />}>
+                  <AppSidePanel target={appSidePanel} />
                 </React.Suspense>
               )}
             </SessionDrawer>
@@ -732,11 +755,6 @@ function AppContent() {
 }
 
 function App() {
-  React.useEffect(() => {
-    if (!isTauri()) return;
-    return installPermissionAttention();
-  }, []);
-
   React.useEffect(() => {
     // Test-only control surface. Behind a build-time constant and a dynamic
     // import so a normal build drops both this branch and the ~30KB module it

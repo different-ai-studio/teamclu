@@ -46,6 +46,18 @@ describe("session-message-store", () => {
     expect(useSessionMessageStore.getState().messages.s1).toHaveLength(1);
   });
 
+  it("replaces an existing message in place by messageId without changing order", () => {
+    useSessionMessageStore.getState().appendMessage("s1", fakeMessage("m1", "before"));
+    useSessionMessageStore.getState().appendMessage("s1", fakeMessage("m2", "second"));
+    useSessionMessageStore.getState().replaceMessage("s1", fakeMessage("m1", "after"));
+
+    const rows = useSessionMessageStore.getState().messages.s1 ?? [];
+    expect(rows.map((m) => [m.messageId, m.content])).toEqual([
+      ["m1", "after"],
+      ["m2", "second"],
+    ]);
+  });
+
   it("returns current messages from the v2 selection store", () => {
     useSessionSelectionStore.setState({
       activeSessionId: "s1",

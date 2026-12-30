@@ -15,6 +15,8 @@ async function injectForPiTool(toolName, params, ctx, deps = {}) {
     "manage_participants",
     "archive_session",
     "export_pi_transcript",
+    "memory_search",
+    "memory_propose",
   ]);
   const base = toolName.split("/").pop()?.trim() ?? toolName;
   if (!SESSION_SCOPED.has(base)) {
@@ -907,11 +909,10 @@ test("before_agent_start and tool_call swallow stale extension ctx", () => {
   assert.match(src, /tool_call skipped stale ctx/);
 });
 
-test("Windows hosts get pi's powershell tool, and the gate keys it on the command", () => {
+test("Windows hosts get pi's powershell tool, and the extension treats it as a shell", () => {
   // Without Git Bash, pi's bash tool fails every call and the agent had no
   // shell at all (could not even run `winget install`). The host adds the
-  // powershell tool on Windows; the permission gate must treat it like bash,
-  // or one "always allow" would approve every later PowerShell command.
+  // powershell tool on Windows; the extension must treat it like bash.
   const host = fs.readFileSync(
     fileURLToPath(new URL("../pi-host/host.mjs", import.meta.url)),
     "utf8",
@@ -923,7 +924,7 @@ test("Windows hosts get pi's powershell tool, and the gate keys it on the comman
 
   const ext = fs.readFileSync(fileURLToPath(new URL("./teamclu.ts", import.meta.url)), "utf8");
   assert.match(ext, /const SHELL_TOOLS = new Set\(\["bash", "powershell"\]\)/);
-  assert.match(ext, /SHELL_TOOLS\.has\(toolName\) && typeof input\.command === "string"\) return input\.command/);
+  assert.match(ext, /!SHELL_TOOLS\.has\(event\.toolName\)/);
 });
 
 test("extension tells the agent to read wiki/index.md first and lets the Wiki win", () => {

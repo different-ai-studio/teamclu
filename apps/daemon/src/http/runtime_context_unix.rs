@@ -67,6 +67,14 @@ pub(crate) fn router(state: HttpState) -> Router {
         // `amuxd app` over the socket, so the deploy class knows its caller
         // (docs/specs/2026-11-29-app-agent-session-design.md §4.7).
         .route("/v1/app-ops", post(super::app_ops::app_ops_unix))
+        .route(
+            "/v1/promotion-session/verify",
+            post(super::promotion_session::verify),
+        )
+        .route(
+            "/v1/promotion-session/execute",
+            post(super::promotion_session::execute),
+        )
         .with_state(state)
 }
 
@@ -210,6 +218,300 @@ mod tests {
             status,
             serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn promotion_session_is_admin_installed_but_only_used_by_its_live_process() {
+        use crate::proto::amux::AgentType::Pi;
+        use serde_json::json;
+        use wiremock::{
+            matchers::{body_json, header, method, path as exact_path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let service = Arc::new(RuntimeContextService::new());
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_with(service.clone(), dir.path());
+        let cloud = MockServer::start().await;
+        let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
+            "team", "actor",
+        ));
+        backend.state().cloud_base_url = Some(cloud.uri());
+        state.backend = Some(backend);
+        let device = state.meta.device_id.clone();
+        let mint = |scope: &str| {
+            state
+                .tokens
+                .mint(vec![scope.into()], std::time::Duration::from_secs(60), None)
+                .0
+        };
+        let admin = mint("admin");
+        let reader = mint("workspace:read");
+        let path = short_socket_path("c2");
+        let (join, shutdown) = spawn(bind(&path).unwrap(), path.clone(), state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!(
+            "http://{}/v1/promotion-session",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                crate::http::routes::build(state)
+                    .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let local =
+            |name: &str, token: &str| http.post(format!("{base}/{name}")).bearer_auth(token);
+        let socket = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(path)
+            .build()
+            .unwrap();
+        let execute = || socket.post("http://localhost/v1/promotion-session/execute");
+        assert_eq!(
+            local("execute", &admin)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            execute().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
+        let verify = || socket.post("http://localhost/v1/promotion-session/verify");
+        let session = json!({"sessionId":"s"});
+        assert_eq!(
+            local("resolve", &reader)
+                .json(&session)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        assert_eq!(
+            local("verify", &admin)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            verify().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
+        let pid = std::process::id();
+        service.register_host_process(
+            Pi,
+            "gen",
+            HostProcess {
+                pid,
+                start_time: process_info(pid).unwrap().start_time,
+            },
+        );
+        service.register_host_worktree(
+            "gen",
+            &format!(
+                "/tmp/{}/app",
+                crate::http::app_ops::main_session_worktree_dir_name()
+            ),
+        );
+        service.register_attached_session(Pi, "gen", "p", "s", "r");
+        assert_eq!(
+            local("resolve", &admin)
+                .json(&session)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        service.register_host_worktree("gen", "/tmp/work");
+        let id =
+            json!({"agentId":"actor","deviceId":device,"hostGenerationId":"gen","sessionId":"s"});
+        assert_eq!(
+            local("resolve", &admin)
+                .json(&session)
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap(),
+            id
+        );
+        let mut input = id.clone();
+        let execution = uuid::Uuid::new_v4();
+        let expiry = chrono::Utc::now().timestamp_millis() + 60000;
+        input["executionId"] = json!(execution);
+        input["grant"] = json!("secret-grant");
+        let upstream = input.clone();
+        let scope = [
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+        ];
+        for (key, value) in ["appId", "appEnvironmentId", "requestId"]
+            .into_iter()
+            .zip(scope)
+        {
+            input[key] = json!(value);
+        }
+        input["expiresAt"] = json!(expiry);
+        let mut stale = input.clone();
+        stale["hostGenerationId"] = json!("old");
+        assert_eq!(
+            local("install", &admin)
+                .json(&stale)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let installed = local("install", &admin).json(&input).send().await.unwrap();
+        assert_eq!(installed.status(), 200);
+        assert!(!installed.text().await.unwrap().contains("secret-grant"));
+        let target = format!(
+            "/v1/apps/{}/environments/{}/requests/{}/session/verify",
+            scope[0], scope[1], scope[2]
+        );
+        let receipt = json!({"verified":true,"executionId":execution,"expiresAt":expiry});
+        let mut reply = receipt.clone();
+        reply["grant"] = json!("secret-grant");
+        let mock = || {
+            Mock::given(method("POST"))
+                .and(exact_path(target.clone()))
+                .and(header("authorization", "Bearer mock-token"))
+                .and(body_json(upstream.clone()))
+        };
+        let mut wrong = receipt.clone();
+        wrong["executionId"] = json!(uuid::Uuid::new_v4());
+        for response in [
+            ResponseTemplate::new(307).insert_header("location", "/unexpected"),
+            ResponseTemplate::new(200).set_body_json(wrong),
+            ResponseTemplate::new(200).set_body_json(reply),
+        ] {
+            mock()
+                .respond_with(response)
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&cloud)
+                .await;
+        }
+        Mock::given(exact_path("/unexpected"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&cloud)
+            .await;
+        assert!(verify()
+            .json(&id)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_client_error());
+        assert_eq!(
+            verify()
+                .json(&json!({"requestId":scope[0]}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                verify().json(&json!({})).send().await.unwrap().status(),
+                403
+            );
+        }
+        assert_eq!(
+            verify()
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap(),
+            receipt
+        );
+        assert_eq!(
+            execute()
+                .json(&json!({"executionId":execution}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for (status, data, expected) in [
+            (503, json!({"message":"secret-grant"}), 503),
+            (
+                200,
+                json!({"executionId":uuid::Uuid::new_v4(),"state":"released"}),
+                503,
+            ),
+            (200, json!({"executionId":execution,"state":"invalid"}), 503),
+            (
+                200,
+                json!({"executionId":execution,"state":"released","grant":"secret-grant"}),
+                200,
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(exact_path(target.replace("/verify", "/execute")))
+                .and(header("authorization", "Bearer mock-token"))
+                .and(body_json(upstream.clone()))
+                .respond_with(ResponseTemplate::new(status).set_body_json(data))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&cloud)
+                .await;
+            let response = execute().json(&json!({})).send().await.unwrap();
+            assert_eq!(response.status(), expected);
+            let result = response.json::<serde_json::Value>().await.unwrap();
+            assert!(!result.to_string().contains("secret-grant"));
+            if expected == 200 {
+                assert_eq!(result, json!({"executionId":execution,"state":"released"}));
+            }
+        }
+        service.register_attached_session(Pi, "gen", "other", "s2", "r2");
+        assert_eq!(
+            execute().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
+        assert_eq!(
+            verify()
+                .json(&json!({"executionId":execution}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        service.unregister_backend_session(Pi, "gen", "p");
+        assert_eq!(
+            execute().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
+        service.clear_generation(Pi, "gen");
+        assert_eq!(
+            verify().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
+        let _ = shutdown.send(());
+        join.await.unwrap();
+        server.abort();
     }
 
     /// Spec 2026-11-29 §4.7: a caller descended from the host of an app's

@@ -1,6 +1,5 @@
 import { captureCopySource } from "./environment-source.js";
 import type { CopyGit, CopyScope, CopySourcePin } from "./contract.js";
-import { environmentPilotEnabled } from "../app-environments/access.js";
 import { resourceTarget } from "../app-environments/resources.js";
 import { environmentUnavailable } from "../app-environments/resolve.js";
 import { readFunctionNamingMode } from "../apps-function-identity.js";
@@ -181,7 +180,6 @@ export class CopyStore {
 
   async source(id: string, job?: CopyJob): Promise<CopySource | null> {
     if (job?.sourcePin) {
-      if (!environmentPilotEnabled(id)) throw new ApiError(403, "app_copy_not_authorized", "Source pilot disabled.");
       const scope = read(await this.client.rpc("app_copy_checked_source", {p_id:job.id,p_user:job.userId})) as CopyScope;
       if (!scope || scope.appEnvironmentId !== job.sourcePin.appEnvironmentId) environmentUnavailable();
       return this.resolveSource(id, {...scope,environmentId:scope.appEnvironmentId,repositoryId:job.sourcePin.repositoryId});

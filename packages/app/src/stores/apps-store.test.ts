@@ -1141,6 +1141,26 @@ describe("apps-store: private repo credentials", () => {
     expect(mocks.revokeGitCredential).not.toHaveBeenCalled();
   });
 
+  it.each(["gitea", "github"])("downloads the bound branch with existing %s credentials", async kind => {
+    const hosted = kind === "gitea";
+    const remote = hosted ? gitCred.remoteUrl : "https://github.com/owner/private.git";
+    const row = appRow({
+      environmentMode: "multi", appEnvironmentId: "test", provisionStatus: "ready",
+      gitAuthKind: hosted ? "gitea_deploy_key" : "https_token", gitRemoteUrl: remote,
+    });
+    mocks.getGitCredential.mockResolvedValueOnce(hosted ? gitCred :
+      { remoteUrl: remote, authKind: "https_token", username: "me", token: "tok" });
+    mocks.cloneDaemonApp.mockResolvedValueOnce(seedResult("seeded", { workdir: "/w/app-1" }));
+    const { useAppsStore } = await import("./apps-store");
+    await useAppsStore.getState().download(row, "feature/orders");
+    expect(mocks.cloneDaemonApp).toHaveBeenCalledWith(
+      "app-1", "team-1", remote, hosted ? gitCred.privateKeyPem : null,
+      hosted ? null : { username: "me", token: "tok" }, null, "feature/orders",
+    );
+    expect(mocks.seedDaemonApp).not.toHaveBeenCalled();
+    if (hosted) expect(mocks.revokeGitCredential).toHaveBeenCalledWith("app-1", 1);
+  });
+
   it("download: an import with no stored token never asks for one", async () => {
     mocks.cloneDaemonApp.mockResolvedValueOnce(seedResult("seeded", { workdir: "/w/app-1" }));
     const { ensureAppCheckout } = await import("./apps-store");

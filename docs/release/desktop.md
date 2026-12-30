@@ -108,6 +108,38 @@ TeamClu 国内 Beta 的 Windows x64 安装器写入 `beta/v<version>/sha256-<ins
 
 候选验收期间，只有 runner 启动的旧版进程信任临时回环代理的证书。代理将客户端请求的固定清单地址映射到候选地址，并从实际 HTTPS CDN 转发候选清单和安装器。客户端仍用原公钥验签。验收成功后才公开同一份 `latest.json`，并等待 CDN 刷新和读回。候选或验收失败时保留原公开清单。若发布后 CDN 刷新或读回失败，工作流确认源站仍指向本次候选后恢复并刷新旧清单。发布凭据需要 `oss:GetBucketVersioning` 和 `cdn:DescribeRefreshTasks`，OSS 版本控制须保持未启用，才能使用服务端的禁止覆盖条件。 首次启用前，用同一发布身份在授权的只读环境执行 `PYTHONPATH=scripts python3 -c 'from oss_upload import origin_bucket; print(origin_bucket().get_bucket_versioning().status or "Unversioned")'`，确认返回 `Unversioned`。同渠道 workflow 串行执行公开、刷新和回退。OSS 的 `PutObject` 没有公开的目标 ETag 比对参数，因此人工写入公开清单也需要在这个发布窗口之外协调。
 
+### 4.5 国内 Beta 灰度升级（`rollout.json`）
+
+完整操作手册（含参数表、CLI 命令、分桶查询与排查步骤）见 [桌面端灰度升级操作指南](desktop-rollout.md)。
+
+国内 Beta 渠道（`https://teamclaw.ucar.cc/beta/`）支持在不修改稳定版 `latest.json` 的前提下灰度放量：
+
+- `latest.json`：**稳定版清单**。旧客户端和未命中灰度的客户端始终只看这份清单，灰度期间不改写。
+- `rollout.json`：**灰度策略文件**。仅支持灰度的新客户端读取；文件缺失、格式错误或 `status != "rolling"` 时自动回退到 `latest.json`。
+
+客户端命中规则（满足任一且候选版本高于稳定版与本机版本）：
+
+1. 本机灰度设备 ID（落盘于 `<brand_home>/updater-install-id`，首次启动优先复用稳定设备 ID，可在「设置 → 通用 → 更新」中复制）在 `allow_device_ids` 中；
+2. 已登录且当前团队 ID 在 `allow_team_ids` 中（登录后或切换团队时自动静默重查一次）；
+3. `percentage > 0` 且分桶 `bucket < percentage`，其中 `bucket = int.from_bytes(sha256("<install_id>:https://teamclaw.ucar.cc/beta")[:8], "big") % 100`（本地可用 `python3 scripts/oss_rollout.py bucket --device-id <id>` 查询）。
+
+安装包仍使用不可变路径，并通过客户端内置公钥做 minisign 验签，灰度策略不能绕过签名校验。
+
+**操作流程：**
+
+1. **开始灰度**：在 Actions 运行 **Release TeamClu Beta (OSS)**（或 **Nightly TeamClu Beta Release**），将 `publish_mode` 设为 `rollout`（默认比例 `0`，可填 `rollout_allow_device_ids` / `rollout_allow_team_ids`）。构建与 Windows 升级验收通过后仅发布 `beta/rollout.json` 及版本目录，不改 `latest.json`、下载页和 GitHub Release `latest`。
+2. **查询 / 放量 / 暂停 / 恢复 / 撤回 / 全量**：运行 **Control TeamClu Beta Rollout (OSS)**（`.github/workflows/rollout-oss.yml`）：
+   - `status`：查看当前 `latest.json` 与 `rollout.json` 状态；
+   - `start`：对已上传 `beta/v<version>/latest.json` 的版本开启灰度；
+   - `scale`：调整 `percentage`（如 `10` → `30` → `50`）或白名单（留空保持原名单，填 `clear` 清空）；
+   - `pause` / `resume`：暂停或恢复放量；
+   - `abort`：撤回灰度（默认将 `status` 改为 `aborted` 并归零比例以保留审计记录，勾选 `delete_on_abort` 则删除 `rollout.json`）；
+   - `promote`：全量发布（将候选版本写入 `latest.json`、同步下载页与一键安装脚本，并将 `rollout.json` 标记为 `promoted`，随后刷新并读回 CDN）。
+
+每次操作都会在 `rollout.json` 的 `history` 与 Actions Job Summary 中记录操作人、时间、变更前后状态与比例。
+
+> **限制说明**：`pause` 与 `abort` 只会拦截尚未升级的客户端。已经升级到问题版本的设备**不会**自动降级，需要发布更高版本的修复包或引导用户手动重装稳定版。
+
 
 ### 5. 发布后验收
 

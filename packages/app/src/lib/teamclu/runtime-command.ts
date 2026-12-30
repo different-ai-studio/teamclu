@@ -3,8 +3,6 @@ import {
   AcpAnswerQuestionSchema,
   AcpCancelSchema,
   AcpCommandSchema,
-  AcpDenyPermissionSchema,
-  AcpGrantPermissionSchema,
   RuntimeCommandEnvelopeSchema,
 } from "@/lib/proto/amux_pb";
 import type { RuntimeCommandEnvelope } from "@/lib/proto/amux_pb";
@@ -37,17 +35,6 @@ type RuntimeCommandSenderDeps = {
   nowSeconds?: () => number;
 };
 
-export type RuntimePermissionResponseInput = {
-  targetActorId: string;
-  runtimeId: string;
-  /** Preferred address. Falls back to `runtimeId` topic routing when absent. */
-  sessionId?: string;
-  requestId: string;
-  granted: boolean;
-  /** ACP option_id when granted (e.g. OpenCode "once" / "always"). */
-  optionId?: string;
-};
-
 type RuntimeCancelInput = {
   targetActorId: string;
   runtimeId: string;
@@ -67,21 +54,9 @@ export type RuntimeAnswerQuestionInput = {
 };
 
 export type RuntimeCommandSender = {
-  sendPermissionResponse: (input: RuntimePermissionResponseInput) => Promise<void>;
   sendAnswerQuestion: (input: RuntimeAnswerQuestionInput) => Promise<void>;
   sendCancel: (input: RuntimeCancelInput) => Promise<void>;
 };
-
-export type PermissionRuntimeTarget = {
-  agentId: string;
-  actorId: string;
-  runtimeId: string;
-};
-
-export type PermissionRuntimeFallback = {
-  agentId?: string | null;
-  runtimeId?: string | null;
-} | null;
 
 /** The daemon answered and holds no attachment for the session. */
 export function isColdSessionError(error: unknown): boolean {
@@ -117,45 +92,6 @@ export function createRuntimeCommandSender(
   deps: RuntimeCommandSenderDeps,
 ): RuntimeCommandSender {
   return {
-    async sendPermissionResponse(input) {
-      const teamId = required(deps.teamId, "team id");
-      const targetActorId = required(input.targetActorId, "target actor id");
-      const runtimeId = required(input.runtimeId, "runtime id");
-      const requestId = required(input.requestId, "request id");
-      const peerId = required(deps.peerId, "peer id");
-      const grantOptionId = input.optionId?.trim() ?? "";
-      const acpCommand = input.granted
-        ? create(AcpCommandSchema, {
-            command: {
-              case: "grantPermission",
-              value: create(AcpGrantPermissionSchema, {
-                requestId,
-                optionId: grantOptionId,
-              }),
-            },
-          })
-        : create(AcpCommandSchema, {
-            command: {
-              case: "denyPermission",
-              value: create(AcpDenyPermissionSchema, { requestId }),
-            },
-          });
-      const senderActorId = deps.senderActorId?.trim() ?? "";
-      const envelope = create(RuntimeCommandEnvelopeSchema, {
-        runtimeId,
-        actorId: targetActorId,
-        peerId,
-        commandId: deps.commandId?.() ?? crypto.randomUUID(),
-        timestamp: BigInt(Math.floor(deps.nowSeconds?.() ?? Date.now() / 1000)),
-        senderActorId,
-        acpCommand,
-      });
-
-      await dispatch(deps, teamId, targetActorId, runtimeId, input.sessionId, envelope, {
-        onRpcTransportFailure: "mqtt-fallback",
-      });
-    },
-
     async sendAnswerQuestion(input) {
       const teamId = required(deps.teamId, "team id");
       const targetActorId = required(input.targetActorId, "target actor id");
@@ -221,8 +157,8 @@ type DispatchOptions = {
   /**
    * When the RPC *channel* throws (not initialized, broker down), cancel
    * stays loud (`throw`) so a stop never looks like a silent no-op.
-   * Permission / answer-question retry once then publish on the spawn-keyed
-   * MQTT topic — a stuck approval is worse than a best-effort delivery
+   * Answer-question retries once then publishes on the spawn-keyed
+   * MQTT topic — a stuck question is worse than a best-effort delivery
    * (issue #783). Cold-session (`dispatched === false`) always throws.
    */
   onRpcTransportFailure: "throw" | "mqtt-fallback";
@@ -234,7 +170,7 @@ type DispatchOptions = {
  *
  * Cold-session answers (`dispatched === false`) never fall back — that is
  * how cancel learned the session was dead. Transport errors are per-command:
- * cancel throws; permission / answer may MQTT-fallback with the spawn
+ * cancel throws; answer may MQTT-fallback with the spawn
  * `runtimeId` (never the session UUID as a topic segment).
  */
 async function dispatch(
@@ -288,68 +224,4 @@ async function publishSpawnCommands(
     toBinary(RuntimeCommandEnvelopeSchema, envelope),
     false,
   );
-}
-
-function unique(values: string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const value of values) {
-    if (seen.has(value)) continue;
-    seen.add(value);
-    out.push(value);
-  }
-  return out;
-}
-
-function fallbackRuntimeForAgent(
-  fallbackRuntime: PermissionRuntimeFallback,
-  agentId: string,
-  agentParticipantCount: number,
-): string {
-  const runtimeId = fallbackRuntime?.runtimeId?.trim() ?? "";
-  if (!runtimeId) return "";
-  const fallbackAgentId = fallbackRuntime?.agentId?.trim() ?? "";
-  if (fallbackAgentId === agentId) return runtimeId;
-  return agentParticipantCount === 1 ? runtimeId : "";
-}
-
-export function resolvePermissionRuntimeTarget(args: {
-  requestingActorId?: string | null;
-  agentParticipantIds: ReadonlyArray<string>;
-  connectedAgents: ReadonlyArray<{ agentId: string; actorId: string | null | undefined }>;
-  runtimeInfoByAgentId: ReadonlyMap<string, { runtimeId: string }>;
-  fallbackRuntime: PermissionRuntimeFallback;
-}): PermissionRuntimeTarget | null {
-  const agentParticipantIds = unique(
-    args.agentParticipantIds.map((id) => id.trim()).filter(Boolean),
-  );
-  if (agentParticipantIds.length === 0) return null;
-
-  const participantSet = new Set(agentParticipantIds);
-  const fallbackAgentId = args.fallbackRuntime?.agentId?.trim() ?? "";
-  const candidates = unique([
-    args.requestingActorId?.trim() ?? "",
-    fallbackAgentId,
-    ...agentParticipantIds,
-  ].filter((id) => id && participantSet.has(id)));
-
-  const connectedByAgentId = new Map<string, { agentId: string; actorId: string }>();
-  for (const agent of args.connectedAgents) {
-    const actorId = agent.actorId?.trim() ?? "";
-    if (agent.agentId && actorId) connectedByAgentId.set(agent.agentId, { agentId: agent.agentId, actorId });
-  }
-
-  for (const agentId of candidates) {
-    const actorId = connectedByAgentId.get(agentId)?.actorId?.trim() ?? "";
-    if (!actorId) continue;
-
-    const runtimeId =
-      args.runtimeInfoByAgentId.get(agentId)?.runtimeId?.trim() ||
-      fallbackRuntimeForAgent(args.fallbackRuntime, agentId, agentParticipantIds.length);
-    if (!runtimeId) continue;
-
-    return { agentId, actorId, runtimeId };
-  }
-
-  return null;
 }

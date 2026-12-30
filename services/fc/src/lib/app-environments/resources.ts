@@ -1,3 +1,4 @@
+import { privateFcTriggerUrl } from "../apps-origin-auth.js";
 import { isBindingRevision } from "./access.js";
 import type { OperationFence } from "./operations.js";
 import { createClient } from "@supabase/supabase-js";
@@ -16,7 +17,7 @@ import type { Resource } from "./classify.js";
 type Binding = {
   purpose: Resource["kind"] | "function_address"; external_id: string; resource_locator: string; account_id: string;
   region: string; is_exclusive: boolean; infra_profile: string | null; generation: number | string; subpath: string; manager: string;
-  evidence: { readerRevision?: string; functionName?: string; version?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
+  evidence: { readerRevision?: string; functionName?: string; version?: string; stableVersionId?: string; cleanupVersions?: Record<string, string>; permissions?: string[]; login?: boolean } | null;
 };
 type ResourceRow = {
   id: string; slug: string; org_id: string; app_code: string; infra_profile: string | null;
@@ -188,4 +189,36 @@ export function functionBinding(resources: ResourceTarget, raw: any) {
   const store = body.logConfig?.logstore;
   if (project || store) check(project && store && /^[A-Za-z0-9_-]+$/.test(project) && /^[A-Za-z0-9_-]+$/.test(store));
   return { name, account, region, profile, id: body.functionId as string, ...(project ? { log: project + "/" + store } : {}) };
+}
+
+/** Resolve the existing site from a validated resource snapshot and its
+ * serving receipt. Newly-created functions use the separate first-site path. */
+function servingFunction(r: ResourceTarget, servingDeploymentId: string, storedEndpoint: string) {
+  const { appId, environmentId, account: accountId, region, functionName, functionId } = r;
+  const endpoint = privateFcTriggerUrl(storedEndpoint, region);
+  check(endpoint && functionId && servingDeploymentId && r.currentDeploymentId === servingDeploymentId);
+  const binding = (kind: Binding["purpose"]) => r.bindings.find(b => b.purpose === kind);
+  const fn = binding("function"), trigger = binding("trigger"), address = binding("endpoint");
+  check(fn?.is_exclusive && fn.external_id === functionId);
+  if (address) check(address.is_exclusive && address.external_id === new URL(endpoint).hostname);
+  return { target: { appId, environmentId, accountId, region, functionName, functionId }, endpoint, trigger };
+}
+
+export function existingFcEntry(r: ResourceTarget, servingDeploymentId: string, storedEndpoint: string) {
+  const { target, endpoint, trigger } = servingFunction(r, servingDeploymentId, storedEndpoint);
+  check(trigger?.is_exclusive && trigger.external_id);
+  return { target, endpoint, triggerId: trigger.external_id };
+}
+
+// Single-environment receipts persisted the function but omitted the HTTP trigger.
+// Discovery is provisional. protectLatest rechecks it before the atomic publish checkpoint.
+export async function baselineEntry(r: ResourceTarget, servingId: string, storedEndpoint: string,
+  entry: Pick<import("./fc-adopt.js").StableEntry, "inspect">) {
+  const { target, endpoint, trigger } = servingFunction(r, servingId, storedEndpoint);
+  if (trigger) return existingFcEntry(r, servingId, storedEndpoint);
+  check(r.initial === true);
+  const { trigger: observed } = await entry.inspect(target);
+  check(observed?.qualifier === "LATEST" && observed.endpoint === endpoint &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(observed.triggerId));
+  return { target, endpoint, triggerId: observed.triggerId };
 }

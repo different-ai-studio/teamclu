@@ -1,9 +1,12 @@
+import { assertUuid } from '../app-api/runtime-types.js';
+import type { ServingBinding } from '../app-api/scoped-fc-readback.js';
+import { ORIGIN_KEY, isInternalApiVariable } from '../app-api/internal-variables.js';
 import { createHash } from "node:crypto";
 import { appManagedOriginHost, resolveAppFunctionName } from "../apps-function-identity.js";
 import { appFunctionTargetFromRow } from "../supabase-repo/shared.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, originJwks, readAppsOriginAuthConfig, type OriginAuthConfig, type OriginSecuritySummary, type OriginTarget } from "../apps-origin-auth.js";
 import { ApiError } from "../http-utils.js";
-import { resolveAppPlatform, type FunctionDeployEvidence } from "../app-platform/index.js";
+import { appComputeAccount, resolveAppPlatform, type FunctionDeployEvidence } from "../app-platform/index.js";
 import { appsRegion } from "../app-platform/region.js";
 import { infraEnv, type InfraProfile } from "../app-platform/infra.js";
 
@@ -63,7 +66,7 @@ export function driftFields(start: any, provider: ReturnType<typeof projectFunct
 
 const ORIGIN_FIELDS = new Set([
   "originAuth", "originEndpoint", "originHost", "providerFunction", "disableURLInternet", "protocol", "routeConfig",
-  "authConfig.authType", "authConfig.authInfo", "authConfig.TokenLookup", "authConfig.ClaimPassBy", "authConfig.JWKS",
+  "authConfig.authType", "authConfig.authInfo", "authConfig.TokenLookup", "authConfig.ClaimPassBy", "authConfig.JWKS", "authConfig.WhiteList",
   "extraHttpTriggers", "customDomainAliases",
   "getTrigger", "getCustomDomain", "listTriggers", "listCustomDomains",
 ]);
@@ -103,6 +106,53 @@ export function validateAppOrigin(target: OriginTarget, readConfig: InfraProfile
   }
 }
 
+/** A fresh management-plane read. Only the controller can supply the private
+ * health + public rejection preflight and re-check the live SQL selection. */
+export async function verifyApigOriginTrigger(
+  live: ServingBinding, accountId: string, expectedEnv: Record<string, string>, signal: AbortSignal,
+  preflight?: () => Promise<void>, env: NodeJS.ProcessEnv = process.env,
+  current?: () => Promise<boolean>,
+): Promise<{ endpoint: string; triggerId: string; exempt: boolean }> {
+  try {
+    signal.throwIfAborted();
+    const { profile, region, target, receipt, upstreamOrigin: endpoint, triggerId } = live;
+    assertUuid(live.appId);
+    assertUuid(live.appEnvironmentId);
+    const configured = infraEnv(profile, env);
+    const key = expectedEnv[ORIGIN_KEY];
+    const name = resolveAppFunctionName(target);
+    if (live.state !== "serving" || typeof live.initial !== "boolean" || target.appId !== live.appId ||
+        target.originEnvironmentId !== (live.initial ? undefined : live.appEnvironmentId) ||
+        (!live.initial && target.functionNamingMode !== "environment_code") ||
+        !usesPrivateFcOrigin(configured) || region !== "cn-hangzhou" ||
+        !accountId || appComputeAccount(region, configured) !== accountId ||
+        !triggerId || !/^[A-Za-z0-9_-]{1,128}$/.test(triggerId) ||
+        !endpoint || privateFcTriggerUrl(endpoint, region) !== endpoint ||
+        name !== target.fcFunctionName || !/^[A-Za-z0-9_-]{1,128}$/.test(name) ||
+        typeof key !== "string" || key.length !== 43 || Buffer.from(key, "base64url").toString("base64url") !== key) throw Error();
+    const { config } = validateAppOrigin(target, () => readAppsOriginAuthConfig(configured));
+    const { platform } = resolveAppPlatform(profile);
+    if (platform?.region !== region) throw Error();
+    const ops = platform.compute.ops({ region, originAuth: config });
+    if (!ops.verifyApigTrigger) throw Error();
+    const functionArn = "acs:fc:" + region + ":" + accountId + ":functions/" + name;
+    const verifyDeployment = async () => {
+      signal.throwIfAborted();
+      const observed = await platform.compute.getFunction(name, region, signal) as { functionArn?: string };
+      if (observed?.functionArn !== functionArn) throw Error();
+      verifyFunctionReceipt(observed, name, receipt, expectedEnv, "exact-internal-api");
+      signal.throwIfAborted();
+    };
+    const exempt = await ops.verifyApigTrigger(name, target, { endpoint, triggerId, functionArn },
+      verifyDeployment, signal, preflight, current);
+    signal.throwIfAborted();
+    if (typeof exempt !== "boolean" || (preflight && !exempt)) throw Error();
+    return { endpoint, triggerId, exempt };
+  } catch {
+    throw Error("APIG origin trigger unverified");
+  }
+}
+
 /** A deployment attestation must never reuse the proxy's positive trigger cache.
  * Keep the raw provider response (including other runtime secrets) inside this check. */
 export async function verifyPrivateDeployment(
@@ -115,6 +165,7 @@ export async function verifyPrivateDeployment(
   expectedEnv: Record<string, string>,
   signal: AbortSignal,
   envCheck: "subset" | "exact-internal-api" = "subset",
+  expectedTriggerId?: string,
 ): Promise<void> {
   const name = resolveAppFunctionName(target);
   const { platform } = resolveAppPlatform(profile);
@@ -125,7 +176,16 @@ export async function verifyPrivateDeployment(
     throw Error("Private trigger verification failed");
   }
   signal.throwIfAborted();
+  if (expectedTriggerId !== undefined && await ops.readHttpTriggerId?.(name, signal) !== expectedTriggerId) {
+    throw Error("Private trigger identity mismatch");
+  }
+  signal.throwIfAborted();
   const live: any = await platform.compute.getFunction(name, region, signal);
+  verifyFunctionReceipt(live, name, receipt, expectedEnv, envCheck);
+}
+
+export function verifyFunctionReceipt(live: any, name: string, receipt: FunctionDeployEvidence,
+  expectedEnv: Record<string, string>, envCheck: "subset" | "exact-internal-api") {
   const env = live?.environmentVariables;
   const { functionId, deployMarker, artifactKind, artifactIdentity } = receipt;
   const archive = artifactKind === "fc-zip-checksum";
@@ -140,7 +200,7 @@ export async function verifyPrivateDeployment(
       (live.lastUpdateStatus !== "Successful" && !(archive && live.lastUpdateStatus == null)) ||
       !/^[0-9a-f]{32}$/.test(deployMarker) || env?.TEAMCLU_DEPLOY_MARKER !== deployMarker ||
       (envCheck === "exact-internal-api" && Object.keys(env).some(key =>
-        key.startsWith("TEAMCLU_INTERNAL_API_") && !Object.hasOwn(expectedEnv, key))) ||
+        isInternalApiVariable(key) && !Object.hasOwn(expectedEnv, key))) ||
       Object.entries(expectedEnv).some(([key, value]) => env[key] !== value)) {
     throw Error("Private deployment receipt mismatch");
   }

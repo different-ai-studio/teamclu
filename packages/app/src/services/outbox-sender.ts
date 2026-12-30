@@ -25,7 +25,6 @@ import {
   sessionFlowLog,
   summarizeText,
 } from "@/lib/session/session-flow-log";
-import { mentionPermissionMetadata } from "@/lib/session/session-permission-mode-wire";
 import { knowledgeRequestMetadata } from "@/lib/knowledge/knowledge-request";
 import { bumpSessionListLastMessage } from "@/lib/session/session-list-preview";
 import { maybeAutoTitleSessionFromFirstMessage } from "@/lib/session/session-auto-title";
@@ -50,7 +49,6 @@ function buildOutgoingMetadata(entry: OutboxEntry): Record<string, unknown> {
   const displayMentionActorIds = entry.displayMentionActorIds ?? [];
   return {
     mention_actor_ids: entry.mentionActorIds,
-    ...mentionPermissionMetadata(entry.sessionId, entry.mentionActorIds),
     ...knowledgeRequestMetadata(entry.content),
     ...(displayMentionActorIds.length > 0
       ? { display_mention_actor_ids: displayMentionActorIds }
@@ -134,31 +132,54 @@ function afterCloudPersist(entry: OutboxEntry): void {
   useOutboxStore.getState().markCloudPersisted(entry.messageId);
 }
 
+type PreparedRuntimeEnsure = {
+  agentActorIds: string[];
+  workspaceIdHint: string;
+};
+
+/**
+ * Prefetch participant roster + daemon actor id + workspace hint in parallel
+ * with the Cloud message insert so `ensureAgentRuntimesForSession` can fire
+ * immediately once the row is persisted instead of paying 2-3 serial cloud
+ * round-trips after insert.
+ */
+async function prepareRuntimeEnsure(
+  entry: OutboxEntry,
+): Promise<PreparedRuntimeEnsure | null> {
+  if (entry.mentionActorIds.length === 0) return null;
+  const sessionMembers = getBackend().sessionMembers;
+  const localDaemonPromise = resolveLocalDaemonActorIdIfTauri();
+  let participants = await sessionMembers.listParticipants(entry.sessionId);
+  // The shared roster read can predate someone who just joined; never drop a mention on it.
+  if (!entry.mentionActorIds.every((id) => participants.some((p) => p.id === id))) {
+    participants = await sessionMembers.listParticipants(entry.sessionId, { fresh: true });
+  }
+  const agentActorIds = entry.mentionActorIds.filter((id) => {
+    const row = participants.find((p) => p.id === id);
+    return row ? isAgentActorType(row.actor_type) : false;
+  });
+  if (agentActorIds.length === 0) return null;
+  const localDaemonActorId = await localDaemonPromise;
+  const workspaceIdHint =
+    entry.workspaceIdHint?.trim() ||
+    (await resolveSessionWorkspaceHintForRuntimeStart({
+      teamId: entry.teamId,
+      sessionId: entry.sessionId,
+      agentActorIds,
+      localDaemonActorId,
+    }));
+  return { agentActorIds, workspaceIdHint };
+}
+
 function kickRemoteRuntimeEnsure(
   entry: OutboxEntry,
-  localDaemonActorId: string | null,
+  prepPromise: Promise<PreparedRuntimeEnsure | null>,
 ): void {
   if (entry.mentionActorIds.length === 0) return;
   void (async () => {
-    const sessionMembers = getBackend().sessionMembers;
-    let participants = await sessionMembers.listParticipants(entry.sessionId);
-    // The shared roster read can predate someone who just joined; never drop a mention on it.
-    if (!entry.mentionActorIds.every((id) => participants.some((p) => p.id === id))) {
-      participants = await sessionMembers.listParticipants(entry.sessionId, { fresh: true });
-    }
-    const agentActorIds = entry.mentionActorIds.filter((id) => {
-      const row = participants.find((p) => p.id === id);
-      return row ? isAgentActorType(row.actor_type) : false;
-    });
-    if (agentActorIds.length === 0) return;
-    const workspaceIdHint =
-      entry.workspaceIdHint?.trim() ||
-      (await resolveSessionWorkspaceHintForRuntimeStart({
-        teamId: entry.teamId,
-        sessionId: entry.sessionId,
-        agentActorIds,
-        localDaemonActorId,
-      }));
+    const prepared = await prepPromise;
+    if (!prepared || prepared.agentActorIds.length === 0) return;
+    const { agentActorIds, workspaceIdHint } = prepared;
     sessionFlowLog("outbox_sender.runtime_ensure.begin", {
       messageId: entry.messageId,
       sessionId: entry.sessionId,
@@ -187,14 +208,27 @@ function kickRemoteRuntimeEnsure(
 async function attemptSend(
   entry: OutboxEntry,
   metadata: Record<string, unknown>,
-  localDaemonActorId: string | null,
 ): Promise<void> {
   const store = useOutboxStore.getState();
 
-  // Persist first so daemon catchup (triggered by runtimeStart below) can
-  // see @-mentioned rows. Previously runtimeStart ran before insert, so
-  // dedup catchup always replayed an empty slice for the outbound message.
-  await insertOutgoingCloud(entry, metadata);
+  // Start resolving participants + workspace hint in parallel with the Cloud
+  // insert; runtimeStart itself still runs strictly AFTER insert succeeds so
+  // daemon catchup always sees the persisted row.
+  const runtimePrepPromise =
+    entry.mentionActorIds.length > 0
+      ? prepareRuntimeEnsure(entry)
+      : Promise.resolve(null);
+
+  try {
+    // Persist first so daemon catchup (triggered by runtimeStart below) can
+    // see @-mentioned rows. Previously runtimeStart ran before insert, so
+    // dedup catchup always replayed an empty slice for the outbound message.
+    await insertOutgoingCloud(entry, metadata);
+  } catch (error) {
+    // Avoid unhandled rejection from the speculatively-started prep promise.
+    void runtimePrepPromise.catch(() => {});
+    throw error;
+  }
   afterCloudPersist(entry);
 
   // No client publish on session/live: the member MQTT ACL does not allow it
@@ -204,7 +238,7 @@ async function attemptSend(
 
   // Belt-and-suspenders cold-start: ensure the mentioned agent's runtime is up.
   // Best-effort and NON-BLOCKING on purpose.
-  kickRemoteRuntimeEnsure(entry, localDaemonActorId);
+  kickRemoteRuntimeEnsure(entry, runtimePrepPromise);
 
   await store.updateState(entry.messageId, {
     state: "delivered",
@@ -270,8 +304,7 @@ async function attempt(entry: OutboxEntry): Promise<void> {
 
   try {
     const metadata = buildOutgoingMetadata(entry);
-    const localDaemonActorId = await resolveLocalDaemonActorIdIfTauri();
-    await attemptSend(entry, metadata, localDaemonActorId);
+    await attemptSend(entry, metadata);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     const nextAttempt = entry.attemptCount + 1;

@@ -16,7 +16,9 @@ function harness(mode = 'registry') {
   const calls: unknown[] = [];
   const submit = async (...args: unknown[]) => { calls.push(args); return { appId, environmentId, caller: null, provider: null }; };
   const app = createApp({
-    stageOneManagement: readStageOneManagementConfig({ ...settings, APP_API_KONG_MODE: mode }),
+    stageOneManagement: readStageOneManagementConfig({ ...settings, APP_API_KONG_MODE: mode,
+      APP_API_DIRECT_KONG_ENABLED: 'true',
+      APP_API_DIRECT_KONG_ADMIN_ORIGIN: 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001' }),
     createAuthRepository: () => ({}),
     createRepository: () => ({ getEnrollment: submit, enrollAppRole: submit, applyEnrollmentAction: submit }),
   });
@@ -96,4 +98,11 @@ test('route contract distinguishes optional GET evidence from a pending PUT rece
   assert.ok(route.properties.preparationErrorCode.enum.includes(null));
   const put = spec.paths['/v1/apps/{appId}/internal-api/routes/{routeId}'].put;
   assert.equal(put.responses['200'].content['application/json'].schema.allOf[1].properties.state.const, 'pending');
+});
+
+test('retired static and registry configurations cannot prepare deployments or new grants', () => {
+  for (const env of [settings, { ...settings, APP_API_KONG_MODE: 'static' },
+    { APP_API_GATEWAY_ENVIRONMENT_ID: environmentId, APP_API_KONG_MODE: 'static' }]) {
+    assert.equal(readStageOneManagementConfig(env)?.controllerUnavailable, true);
+  }
 });

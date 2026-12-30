@@ -1,3 +1,5 @@
+import en from '@/locales/en.json'
+import zh from '@/locales/zh-CN.json'
 import { useAuthStore } from '@/stores/auth-store'
 import * as backend from '@/lib/backend'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -83,6 +85,227 @@ describe('AppLibraryView', () => {
       download,
     })
   })
+
+  function openApi() {
+    const op = {
+      id: 'op', operationId: 'openApiInvoices', appId: 'app-2', appName: 'Teamed', method: 'GET',
+      path: '/internal/api/v1/Case', version: 1, summary: 'Invoices',
+    }
+    const api = {
+      catalog: async () => ({ items: [op] }),
+      originStatus: vi.fn().mockResolvedValue({
+        revision: null, deploymentId: null, status: 'unconfigured', checkedAt: null, failure: null,
+      }),
+      detail: async () => op,
+      checkEnvironmentGrant: vi.fn().mockResolvedValue({ grant: null }),
+      grantEnvironment: vi.fn().mockResolvedValue({ edgeId: 'edge', status: 'publication_confirmed' }),
+      revokeEnvironment: vi.fn().mockResolvedValue({ edgeId: 'edge', status: 'revoking' }),
+      environmentKeyStatus: vi.fn().mockResolvedValue({
+        reservationId: 'reservation', status: 'available', affectedEdges: 3, apiKey: 'DO_NOT_RENDER',
+      }),
+      reauthorizeEnvironment: vi.fn().mockResolvedValue({ status: 'pending_deployment', affectedEdges: 3 }),
+    }
+    const getApp = vi.fn(async (id, { appEnvironmentId }) =>
+      mkApp(id, id, { appEnvironmentId, environmentMode: 'multi', canManageDeployment: true }))
+    const listAppEnvironments = vi.fn(async (id) => ({
+      defaultEnvironmentId: 'prod',
+      items: (id === 'app-1' ? ['test', 'other'] : ['prod']).map(name =>
+        ({ name, appEnvironmentId: name, lifecycle: 'active' })),
+    }))
+    vi.spyOn(backend, 'getBackend').mockReturnValue({
+      apps: { getApp, listAppEnvironments, internalApi: api },
+    } as unknown as ReturnType<typeof backend.getBackend>)
+    useAuthStore.setState({ session: { user: { id: 'human' } }, loading: false })
+    const currentMember = { id: 'member', displayName: 'Member', role: 'member', joinedAt: null }
+    useCurrentTeamStore.setState({ currentMember, teamUserId: 'human' })
+    useAppsStore.setState({ items: [
+      mkApp('app-1', 'Mine', { environmentMode: 'multi' }),
+      mkApp('app-2', 'Teamed', { environmentMode: 'multi' }),
+      mkApp('foreign', 'Outside', { teamId: 'other' }),
+    ] })
+    render(<AppLibraryView />)
+    fireEvent.click(screen.getByRole('button', { name: '内部 API' }))
+    return { api, getApp }
+  }
+  async function choose(label: string, value: string) {
+    const el = await screen.findByLabelText('internalApi.' + label)
+    expect(el).toHaveValue('')
+    fireEvent.change(el, { target: { value } })
+  }
+  async function openGrant() {
+    fireEvent.click(await screen.findByText('Invoices'))
+    fireEvent.click(await screen.findByText('internalApi.environmentAccess'))
+    await choose('targetEnvironment', 'prod')
+  }
+  async function chooseCaller() {
+    await choose('callerApp', 'app-1')
+    expect(screen.queryByRole('option', { name: /Outside/ })).toBeNull()
+    await choose('callerEnvironment', 'test')
+  }
+  it('lets an environment admin enroll a provider without a legacy app or published operations', async () => {
+    const { api, getApp } = openApi()
+    fireEvent.click(await screen.findByText('internalApi.origin'))
+    await choose('providerApp', 'app-2')
+    expect(screen.queryByRole('option', { name: /Outside/ })).toBeNull()
+    expect(getApp).not.toHaveBeenCalled()
+    await choose('targetEnvironment', 'prod')
+    await screen.findByText('internalApi.origin_unconfigured')
+    expect(getApp).toHaveBeenCalledExactlyOnceWith('app-2', { appEnvironmentId: 'prod', includeOriginSecurity: false })
+    expect(api.originStatus).toHaveBeenCalledExactlyOnceWith({ targetAppId: 'app-2', targetAppEnvironmentId: 'prod' })
+  })
+  it('offers the download entry for a remote multi-environment app', () => {
+    useAppsStore.setState({ items: [mkApp('app-2', 'Teamed', { environmentMode: 'multi' })] })
+    render(<AppLibraryView />)
+    expect(screen.getByRole('button', { name: /下载/ })).toBeEnabled()
+  })
+
+  it('requires a selected target admin even when a team member can read the catalog', async () => {
+    const { api, getApp } = openApi()
+    getApp.mockResolvedValue(mkApp('app-2', 'Teamed', { appEnvironmentId: 'prod', canManageDeployment: false }))
+    await openGrant()
+    expect(await screen.findByText('internalApi.environmentAdminRequired')).toBeInTheDocument()
+    expect(api.checkEnvironmentGrant).not.toHaveBeenCalled()
+    expect(screen.queryByText('internalApi.grantEnvironment')).toBeNull()
+  })
+  it('grants only the confirmed Test → Prod operation and never treats 202 as confirmed', async () => {
+    const { api, getApp } = openApi()
+    await openGrant()
+    expect(api.checkEnvironmentGrant).not.toHaveBeenCalled()
+    await chooseCaller()
+    fireEvent.click(await screen.findByText('internalApi.grantEnvironment'))
+    expect(api.grantEnvironment).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('internalApi.confirminternalApi.grantEnvironment'))
+    expect(await screen.findByText('internalApi.accepted')).toBeInTheDocument()
+    expect(screen.queryByText('internalApi.confirmed')).toBeNull()
+    expect(getApp).toHaveBeenCalledExactlyOnceWith('app-2', { appEnvironmentId: 'prod', includeOriginSecurity: false })
+    expect(api.grantEnvironment).toHaveBeenCalledExactlyOnceWith({
+      targetAppId: 'app-2', targetAppEnvironmentId: 'prod', callerAppId: 'app-1',
+      callerAppEnvironmentId: 'test', operationId: 'op', method: 'GET', path: '/internal/api/v1/Case',
+    })
+    api.checkEnvironmentGrant.mockResolvedValue({ grant: { edgeId: 'edge', status: 'publication_confirmed' } })
+    fireEvent.click(screen.getByText('internalApi.checkConnection'))
+    expect(await screen.findByText('internalApi.confirmed')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('internalApi.revokeEnvironment'))
+    expect(api.revokeEnvironment).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('internalApi.confirminternalApi.revokeEnvironment'))
+    await screen.findByText('internalApi.accepted')
+    expect(api.revokeEnvironment).toHaveBeenCalledExactlyOnceWith(
+      { targetAppId: 'app-2', targetAppEnvironmentId: 'prod' }, 'edge',
+    )
+  })
+  it('discards stale receipts and blocks writes when the selected pair cannot be checked', async () => {
+    const { api } = openApi()
+    let finish!: (value: unknown) => void
+    api.checkEnvironmentGrant.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockRejectedValueOnce(new Error('DO_NOT_RENDER'))
+    await openGrant()
+    await chooseCaller()
+    fireEvent.change(screen.getByLabelText('internalApi.callerEnvironment'), { target: { value: 'other' } })
+    await screen.findByText('internalApi.environmentCheckFailed')
+    await act(async () => finish({ grant: { edgeId: 'edge', status: 'publication_confirmed' } }))
+    expect(screen.queryByText('internalApi.confirmed')).toBeNull()
+    expect(screen.queryByText('internalApi.grantEnvironment')).toBeNull()
+    expect(screen.queryByText('internalApi.revokeEnvironment')).toBeNull()
+    expect(screen.queryByText(/DO_NOT_RENDER/)).toBeNull()
+  })
+  it('shows caller impact before rotating only its credential without exposing any key', async () => {
+    const { api } = openApi()
+    fireEvent.click(await screen.findByText('internalApi.credentials'))
+    await chooseCaller()
+    expect(await screen.findByText(/internalApi.affectedEdges.*3/)).toBeInTheDocument()
+    expect(screen.queryByText(/DO_NOT_RENDER|reservation/)).toBeNull()
+    fireEvent.click(screen.getByText('internalApi.reauthorize'))
+    expect(api.reauthorizeEnvironment).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('internalApi.confirminternalApi.reauthorize'))
+    await screen.findByText('internalApi.accepted')
+    expect(api.reauthorizeEnvironment).toHaveBeenCalledExactlyOnceWith(
+      { callerAppId: 'app-1', callerAppEnvironmentId: 'test' }, 'reservation',
+    )
+    expect(api.grantEnvironment).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['accepted', 'configuring'],
+    ['pending_deployment', 'waiting_deploy'],
+    ['revoking', 'withdrawal_pending'],
+    ['denial_verified', 'denialVerified'],
+    ['revocation_confirmed', 'revoked'],
+  ])('renders a checked %s receipt without offering stale revocation', async (status, label) => {
+    const { api } = openApi()
+    api.checkEnvironmentGrant.mockResolvedValue({ grant: { edgeId: 'edge', status } })
+    await openGrant()
+    await chooseCaller()
+    await screen.findByText('internalApi.' + label)
+    for (const locale of [en, zh]) expect(locale.internalApi).toHaveProperty(label)
+    if (['denial_verified', 'revocation_confirmed'].includes(status)) {
+      expect(screen.getByText('internalApi.grantEnvironment')).toBeInTheDocument()
+      expect(api.grantEnvironment).not.toHaveBeenCalled()
+    }
+    if (['revoking', 'denial_verified', 'revocation_confirmed'].includes(status)) {
+      expect(screen.queryByText('internalApi.revokeEnvironment')).toBeNull()
+    }
+  })
+  it('rejects a credential read for another environment even when the app matches', async () => {
+    const { api, getApp } = openApi()
+    getApp.mockResolvedValue(mkApp('app-1', 'Mine', { appEnvironmentId: 'other', canManageDeployment: true }))
+    fireEvent.click(await screen.findByText('internalApi.credentials'))
+    await chooseCaller()
+    await screen.findByText('internalApi.environmentAdminRequired')
+    expect(api.environmentKeyStatus).not.toHaveBeenCalled()
+  })
+  it('does not offer reauthorization without a complete reservation and impact count', async () => {
+    const { api } = openApi()
+    api.environmentKeyStatus.mockResolvedValue({ status: 'available', affectedEdges: -1 })
+    fireEvent.click(await screen.findByText('internalApi.credentials'))
+    await chooseCaller()
+    await screen.findByText('internalApi.environmentCheckFailed')
+    expect(screen.queryByText('internalApi.reauthorize')).toBeNull()
+  })
+  it('lets a successor explicitly renew invalid approval for the same disabling reservation', async () => {
+    const { api } = openApi()
+    api.environmentKeyStatus.mockResolvedValue({ status: 'disabling', affectedEdges: 0, reservationId: 'old' })
+    fireEvent.click(await screen.findByText('internalApi.credentials'))
+    await chooseCaller()
+    fireEvent.click(await screen.findByText('internalApi.renewApproval'))
+    expect(api.reauthorizeEnvironment).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('internalApi.confirminternalApi.renewApproval'))
+    await screen.findByText('internalApi.accepted')
+    expect(api.reauthorizeEnvironment).toHaveBeenCalledExactlyOnceWith(
+      { callerAppId: 'app-1', callerAppEnvironmentId: 'test' }, 'old',
+    )
+  })
+  it('rejects an array that coerces to a confirmed status instead of showing confirmation', async () => {
+    const { api } = openApi()
+    api.checkEnvironmentGrant.mockResolvedValue({ grant: { edgeId: 'edge', status: ['publication_confirmed'] } })
+    await openGrant()
+    await chooseCaller()
+    await screen.findByText('internalApi.environmentCheckFailed')
+    expect(screen.queryByText('internalApi.confirmed')).toBeNull()
+    expect(screen.queryByText('internalApi.grantEnvironment')).toBeNull()
+    expect(screen.queryByText('internalApi.revokeEnvironment')).toBeNull()
+  })
+  it('blocks revocation if the receipt lacks an edge ID', async () => {
+    const { api } = openApi()
+    api.checkEnvironmentGrant.mockResolvedValue({ grant: { status: 'accepted' } })
+    await openGrant()
+    await chooseCaller()
+    await screen.findByText('internalApi.environmentCheckFailed')
+    expect(screen.queryByText('internalApi.revokeEnvironment')).toBeNull()
+  })
+  it.each([[403, 'changeRejected'], [409, 'changeRejected'], [503, 'writeError']] as const)(
+    'distinguishes an explicit refusal from an uncertain outcome on %i', async (status, expected) => {
+      const { api } = openApi()
+      api.grantEnvironment.mockRejectedValue({ status, message: 'DO_NOT_RENDER' })
+      await openGrant()
+      await chooseCaller()
+      fireEvent.click(await screen.findByText('internalApi.grantEnvironment'))
+      fireEvent.click(screen.getByText('internalApi.confirminternalApi.grantEnvironment'))
+      await screen.findByText('internalApi.' + expected)
+      expect(screen.queryByText(/DO_NOT_RENDER/)).toBeNull()
+      expect(screen.queryByText('internalApi.grantEnvironment')).toBeNull()
+      expect(api.grantEnvironment).toHaveBeenCalledTimes(1)
+    },
+  )
 
   it('checks a remote app without downloading or starting chat and clears on role change', async () => {
     const getApp = vi.fn().mockResolvedValue(mkApp('app-2', 'Teamed', { canManageDeployment: true }))

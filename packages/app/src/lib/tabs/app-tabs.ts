@@ -86,13 +86,14 @@ const APP_ACCESS_PREFIX = 'app-access:'
 const APP_AUTH_PREFIX = 'app-auth:'
 const APP_FILES_PREFIX = 'app-files:'
 const APP_CRON_PREFIX = 'app-cron:'
+const APP_VIEWS_PREFIX = 'app-views:'
 const APP_ENV_PREFIX = 'app-env:'
 const APP_SETTINGS_PREFIX = 'app-settings:'
 const APP_OBSERVABILITY_PREFIX = 'app-observability:'
 
 export const decodeAppSettingsTarget = (target: string) =>
   decodeAppScopedTarget(APP_SETTINGS_PREFIX, target)
-export const openAppSettings = (app: AppRow, label: string) =>
+export const openAppSettings = (app: Pick<AppRow, 'id' | 'name'>, label: string) =>
   openAppScopedTab(APP_SETTINGS_PREFIX, app, label)
 
 export const decodeAppObservabilityTarget = (target: string) =>
@@ -106,7 +107,7 @@ function decodeAppScopedTarget(prefix: string, target: string): { appId: string 
   return appId ? { appId } : null
 }
 
-function openAppScopedTab(prefix: string, app: AppRow, label: string): void {
+function openAppScopedTab(prefix: string, app: Pick<AppRow, 'id' | 'name'>, label: string): void {
   useTabsStore.getState().openTab({
     type: 'native',
     target: `${prefix}${app.id}`,
@@ -122,11 +123,13 @@ export const decodeAppFilesTarget = (target: string) =>
   decodeAppScopedTarget(APP_FILES_PREFIX, target)
 export const decodeAppCronTarget = (target: string) =>
   decodeAppScopedTarget(APP_CRON_PREFIX, target)
+export const decodeAppViewsTarget = (target: string) =>
+  decodeAppScopedTarget(APP_VIEWS_PREFIX, target)
 export const decodeAppEnvTarget = (target: string) =>
   decodeAppScopedTarget(APP_ENV_PREFIX, target)
 
 /** Who on the team may work on this app, and at which level. */
-export const openAppAccess = (app: AppRow, label: string) =>
+export const openAppAccess = (app: Pick<AppRow, 'id' | 'name'>, label: string) =>
   openAppScopedTab(APP_ACCESS_PREFIX, app, label)
 
 /** Who on the internet may open the deployed site, page by page. */
@@ -140,6 +143,10 @@ export const openAppFiles = (app: AppRow, label: string) =>
 /** Cloud-scheduled requests against the deployed site. */
 export const openAppCron = (app: AppRow, label: string) =>
   openAppScopedTab(APP_CRON_PREFIX, app, label)
+
+/** Declared chat views synced from teamclu.app.json for the right-hand side panel. */
+export const openAppViews = (app: Pick<AppRow, 'id' | 'name'>, label: string) =>
+  openAppScopedTab(APP_VIEWS_PREFIX, app, label)
 
 /** The variables and secrets the deployed app runs with. */
 export const openAppEnv = (app: AppRow, label: string) =>

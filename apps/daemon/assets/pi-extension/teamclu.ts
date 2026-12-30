@@ -1,21 +1,12 @@
 /**
- * TeamClu pi extension — permission gate + workspace MCP bridge.
+ * TeamClu pi extension — workspace MCP bridge and session tools.
  *
  * Shipped inside amuxd (include_str!), materialized to
  * `~/.amuxd/pi/extensions/teamclu.ts` at pi spawn and loaded via `-e <path>`.
- * `readonly-allow.mjs` and `knowledge-gate.mjs` are materialized beside it;
- * this file imports them, so they must stay in the same directory.
+ * `knowledge-gate.mjs` is materialized beside it; this file imports it, so
+ * they must stay in the same directory.
  *
  * ## Env contract (set by amuxd `pi_rpc/process.rs` at spawn)
- *
- * - `TEAMCLU_PI_PERMISSIONS_FILE` — absolute path to a JSON rules file:
- *       { "defaultAction": "ask" | "allow", "alwaysAllowed": ["ls *", "edit", ...] }
- *   Re-read on every tool call (the daemon appends patterns to it when the
- *   host approves a permission with option_id "always"). Missing or invalid
- *   file ⇒ { defaultAction: "ask", alwaysAllowed: [] }.
- *   Pattern semantics: for `bash` and `powershell` the match key is the command string, for
- *   every other tool it is the tool name. A pattern ending in " *" is a
- *   prefix match on the first word(s); otherwise exact string equality.
  *
  * - `TEAMCLU_MCP_SERVERS` — JSON object of every MCP server this workspace
  *   gets (device, team and workspace layers, merged by amuxd), normalized by
@@ -49,19 +40,10 @@
  * A remote server that answers 401 starts browser OAuth on a loopback
  * callback; tokens stay in `~/.amuxd/mcp-oauth/`.
  *
- * ## Permission flow
+ * ## Tool calls
  *
- * `tool_call` hook: on "ask" a built-in read-only allowlist
- * (`readonly-allow.mjs`) auto-allows workspace `read` and a fixed set of
- * bash / powershell commands. Everything else calls
- * `ctx.ui.confirm(title, message, { signal })`.
- * The turn abort signal must be wired through so a user interrupt can dismiss the
- * dialog; otherwise `session.abort()` waits forever on this await (#1331).
- * In `pi --mode rpc` that surfaces as `extension_ui_request{method:"confirm"}`
- * which amuxd translates into an AcpPermissionRequest. The message carries a
- * machine-readable trailer line `teamclu.always-pattern=<pattern>`; when the
- * host approves with "always", the daemon appends that pattern to the rules
- * file (the dialog reply itself only carries a confirmed boolean).
+ * `tool_call` blocks only the knowledge gate and the team-library rules.
+ * Tool execution itself is not held for a person to approve.
  */
 
 import * as fs from "node:fs";
@@ -73,7 +55,6 @@ import {
   messageText,
   withoutKnowledgeMark,
 } from "./knowledge-gate.mjs";
-import { isReadonlyAutoAllowed } from "./readonly-allow.mjs";
 import { withShellSession } from "./shell-session.mjs";
 import {
   headersHaveAuthorization,
@@ -219,6 +200,8 @@ const SESSION_SCOPED_TOOLS = new Set([
   "manage_participants",
   "archive_session",
   "export_pi_transcript",
+  "memory_search",
+  "memory_propose",
 ]);
 
 const KNOWLEDGE_VAULT_PROMPT =
@@ -625,73 +608,9 @@ function sessionContextUnavailableResult() {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Permission rules
-// ---------------------------------------------------------------------------
-
-interface Rules {
-  defaultAction: "ask" | "allow";
-  alwaysAllowed: string[];
-}
-
-function loadRules(): Rules {
-  const fallback: Rules = { defaultAction: "ask", alwaysAllowed: [] };
-  const path = process.env.TEAMCLU_PI_PERMISSIONS_FILE;
-  if (!path) return fallback;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(path, "utf8"));
-    return {
-      defaultAction: parsed.defaultAction === "allow" ? "allow" : "ask",
-      alwaysAllowed: Array.isArray(parsed.alwaysAllowed)
-        ? parsed.alwaysAllowed.filter((p: unknown) => typeof p === "string")
-        : [],
-    };
-  } catch {
-    return fallback; // missing/corrupt file: fail closed to "ask"
-  }
-}
-
 /** Tools whose `command` input is a shell command line. pi registers
- * `powershell` alongside `bash` on Windows (see `assets/pi-host/host.mjs`).
- * Keyed on the command, not the tool name, so "always allow" on one command
- * does not approve every later command in that shell. */
+ * `powershell` alongside `bash` on Windows (see `assets/pi-host/host.mjs`). */
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
-
-/** Match key: shell tools → the command string; other tools → the tool name. */
-function matchKey(toolName: string, input: Record<string, unknown>): string {
-  if (SHELL_TOOLS.has(toolName) && typeof input.command === "string") return input.command.trim();
-  return toolName;
-}
-
-/** Persisted "always allow" pattern for this call (what the daemon appends). */
-function alwaysPattern(toolName: string, input: Record<string, unknown>): string {
-  if (SHELL_TOOLS.has(toolName) && typeof input.command === "string") {
-    const first = input.command.trim().split(/\s+/)[0] ?? "";
-    return first ? `${first} *` : toolName;
-  }
-  return toolName;
-}
-
-/** "ls *" prefix-matches "ls -la"; a pattern without "*" is exact equality. */
-function patternMatches(pattern: string, key: string): boolean {
-  if (pattern.endsWith(" *")) {
-    const prefix = pattern.slice(0, -2);
-    return key === prefix || key.startsWith(prefix + " ");
-  }
-  if (pattern === "*") return true;
-  return pattern === key;
-}
-
-/** One-line summary for the confirm dialog title. */
-function summarize(toolName: string, input: Record<string, unknown>): string {
-  const candidates = ["command", "path", "file_path", "url", "pattern"];
-  for (const k of candidates) {
-    const v = input[k];
-    if (typeof v === "string" && v.length > 0) return v.split("\n")[0].slice(0, 120);
-  }
-  const json = JSON.stringify(input) ?? "{}";
-  return json.slice(0, 120);
-}
 
 // ---------------------------------------------------------------------------
 // Team shared LLM provider
@@ -2416,37 +2335,6 @@ export default async function (pi: ExtensionAPI) {
         return { block: true, reason: libraryBlock };
       }
 
-      const rules = loadRules(); // re-read per call: daemon appends "always" grants
-      if (rules.defaultAction === "allow") return undefined;
-
-      // Ask mode still runs read-only commands. A throw fails closed (ask).
-      let readonly = false;
-      try {
-        readonly = isReadonlyAutoAllowed(event.toolName, event.input ?? {}, process.cwd());
-      } catch (err) {
-        console.error(`[teamclu] read-only allowlist failed closed: ${err}`);
-      }
-      if (readonly) return undefined;
-
-      const key = matchKey(event.toolName, event.input ?? {});
-      if (rules.alwaysAllowed.some((p) => patternMatches(p, key))) return undefined;
-
-      const pattern = alwaysPattern(event.toolName, event.input ?? {});
-      const title = `${event.toolName}: ${summarize(event.toolName, event.input ?? {})}`;
-      // Trailer line is machine-read by amuxd (and its "always" substring makes
-      // the host offer an "Always allow" option).
-      const argsJson = (JSON.stringify(event.input ?? {}, null, 2) ?? "{}").slice(0, 2000);
-      const message = `${argsJson}\n\nteamclu.always-pattern=${pattern}`;
-
-      const confirmed = await ctx.ui.confirm(title, message, { signal: ctx.signal });
-      if (!confirmed) {
-        return {
-          block: true,
-          reason: ctx.signal?.aborted
-            ? "Permission request cancelled"
-            : "Denied by TeamClu permission gate",
-        };
-      }
       return undefined;
     } catch (e) {
       if (isStaleExtensionCtxError(e)) {
@@ -2458,8 +2346,7 @@ export default async function (pi: ExtensionAPI) {
   });
 
   // -- Shell session ----------------------------------------------------------
-  // A second handler, after the gate: the person approves, and "always" rules
-  // match, the command as the model wrote it. A blocked call never gets here.
+  // Runs after the gate above. A blocked call never gets here.
   pi.on("tool_call", async (event, ctx) => {
     if (!SHELL_TOOLS.has(event.toolName) || !event.input) return undefined;
     try {

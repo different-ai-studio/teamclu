@@ -1,3 +1,4 @@
+import { fcRetention } from "../app-environments/fc-retention.js";
 import type { AppRuntimeRepository } from "../repository-contract.js";
 import { parseEnvironmentOverride } from "../app-permission.js";
 import { validEnvironmentBranch } from "../app-environments/create.js";
@@ -8,11 +9,12 @@ import { APP_FC_QUERY_KEYS } from "../provisioning/app-fc-observability.js";
 import { MAX_APP_SQL_BODY_BYTES } from "../provisioning/app-data-sql-contract.js";
 import { makeUndeployStore, runAppUndeployTick } from "../app-undeploy-runner.js";
 import { makeAppUndeployDeps } from "../provisioning/app-undeploy-config.js";
-import { ApiError } from "../http-utils.js";
+import { ApiError, decodeBody } from "../http-utils.js";
 import { parseLimit, requireString } from "../routing-utils.js";
 import { runDueAppCronJobs } from "../app-cron-runner.js";
 import { createServiceRoleClient } from "../supabase.js";
 import { isRateLimited } from "../rate-limit.js";
+import { mintAppEmbedToken } from "../apps-embed-token.js";
 import type { ForgeHeartbeat } from "../app-platform/hooks.js";
 
 /**
@@ -548,6 +550,80 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
     return { body: out };
   });
 
+  // List declared chat views synced from teamclu.app.json (#2816).
+  router.get("/v1/apps/:appId/views", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const app = await ctx.repository.getApp(appId);
+    if (!app) throw new ApiError(404, "not_found", "app not found");
+    const items = typeof ctx.repository.listAppViews === "function"
+      ? await ctx.repository.listAppViews(appId)
+      : [];
+    return { body: { items } };
+  });
+
+  // Runtime enable/disable switch for a declared chat view without redeploying (#2816).
+  router.patch("/v1/apps/:appId/views/:viewId", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const viewId = decodeURIComponent(ctx.params.viewId).trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(viewId)) {
+      throw new ApiError(400, "validation_failed", "invalid viewId");
+    }
+    const body = ctx.json ?? {};
+    if (typeof body.enabled !== "boolean") {
+      throw new ApiError(400, "validation_failed", "enabled must be a boolean");
+    }
+    const app = await ctx.repository.getApp(appId);
+    if (!app) throw new ApiError(404, "not_found", "app not found");
+    const canManage =
+      (app as any).canManageDeployment === true ||
+      ((app as any).canManageDeployment === undefined &&
+        ((app as any).relationship === "owner" || (app as any).relationship === "admin"));
+    if (!canManage) {
+      throw new ApiError(403, "forbidden", "app admin required to toggle chat views");
+    }
+    if (typeof ctx.repository.setAppViewEnabled !== "function") {
+      throw new ApiError(501, "not_implemented", "app views store unavailable");
+    }
+    const updated = await ctx.repository.setAppViewEnabled(appId, viewId, body.enabled);
+    if (!updated) throw new ApiError(404, "not_found", "app view not found");
+    return { body: updated };
+  });
+
+  // Viewer-scoped short-lived embed token for the single-instance App Side Panel (#2816).
+  router.post("/v1/apps/:appId/views/:viewId/embed-token", async (ctx) => {
+    const appId = decodeURIComponent(ctx.params.appId);
+    const viewId = decodeURIComponent(ctx.params.viewId).trim();
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(viewId)) {
+      throw new ApiError(400, "validation_failed", "invalid viewId");
+    }
+    const membership = await ctx.repository.getAppMembership(appId);
+    if (!membership) throw new ApiError(404, "not_found", "app not found");
+    const app = await ctx.repository.getApp(appId);
+    if (!app) throw new ApiError(404, "not_found", "app not found");
+    const registeredView =
+      typeof ctx.repository.getAppView === "function"
+        ? await ctx.repository.getAppView(appId, viewId)
+        : null;
+    if (registeredView && !registeredView.enabled) {
+      throw new ApiError(403, "view_disabled", "this chat view is currently disabled");
+    }
+    const body = ctx.json ?? {};
+    const pathPrefix =
+      typeof body.pathPrefix === "string" && body.pathPrefix.startsWith("/")
+        ? body.pathPrefix
+        : "/";
+    const minted = mintAppEmbedToken({
+      sub: String(membership.userId ?? ctx.user?.id ?? ""),
+      email: String(ctx.user?.email ?? ""),
+      orgId: String((app as any).orgId ?? (app as any).org_id ?? ""),
+      appId,
+      viewId,
+      pathPrefix,
+      roles: Array.isArray((membership as any).roles) ? (membership as any).roles : [],
+    });
+    return { body: { token: minted.token, expiresAt: minted.expiresAt, appId, viewId } };
+  });
+
   router.get("/v1/apps/:appId/custom-domain", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getAppCustomDomain(appId);
@@ -593,7 +669,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       const input = { ...ctx.json };
       const allowed = {
         list: [], reserve: ["name", "branch", "createFromSha", "idempotencyKey"],
-        patch: ["name", "branch"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
+        patch: ["name", "branch", "expectedBindingRevision"], defaults: ["defaultEnvironmentId", "defaultWorkEnvironmentId"],
       }[operation] as string[];
       const keys = Object.keys(input);
       if (ctx.query.toString()
@@ -603,6 +679,8 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
           || (operation === "reserve" && (!input.name || !input.branch || !input.idempotencyKey))
           || (input.name && Buffer.byteLength(input.name, "utf8") > 255)
           || (input.idempotencyKey && Buffer.byteLength(input.idempotencyKey, "utf8") > 255)
+          || (operation === "patch" && (input.branch
+            ? !isBindingRevision(input.expectedBindingRevision) : keys.includes("expectedBindingRevision")))
           || (input.branch && !validEnvironmentBranch(input.branch))
           || (input.createFromSha && !/^[a-f0-9]{40}$/.test(input.createFromSha))) {
         throw new ApiError(400, "validation_failed", "Invalid environment request");
@@ -610,9 +688,173 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       if (operation === "patch") input.appEnvironmentId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
       if (operation === "defaults") for (const k of keys) input[k] = appUuid(input[k], k);
       const appId = appUuid(ctx.params.appId, "appId");
-      return { body: await ctx.repository.manageAppEnvironment({ appId, operation, input }) };
+      const result = await ctx.repository.manageAppEnvironment({ appId, operation, input });
+      return { body: operation === "list" || operation === "defaults" ? { ...result, appId } : result };
     };
   }
+  const workPath = "/v1/apps/:appId/sessions/:sessionId/work-binding";
+  router.get(workPath, { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected work selector");
+    return { body: await ctx.repository.appWorkBinding(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.sessionId, "sessionId"),
+    ) };
+  });
+  router.put(workPath, async (ctx) => {
+    const body = ctx.json ?? {};
+    // Only UUID and decimal string values are legal, so a colon can only
+    // separate a key from a value. JSON.parse alone collapses duplicate keys.
+    const keys = Object.keys(body);
+    const raw = decodeBody(ctx.event);
+    if (ctx.query.toString() || (raw && (raw.match(/:/g)?.length ?? 0) !== keys.length)
+        || keys.some(k => k !== "appEnvironmentId" && k !== "expectedBindingRevision")) {
+      throw new ApiError(400, "validation_failed", "Unexpected work selector");
+    }
+    if (!Object.hasOwn(body, "appEnvironmentId")) {
+      throw new ApiError(409, "app_environment_required", "Specify appEnvironmentId");
+    }
+    if (!isBindingRevision(body.expectedBindingRevision)) {
+      throw new ApiError(400, "validation_failed", "Expected a binding revision");
+    }
+    return { body: await ctx.repository.appWorkBinding(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.sessionId, "sessionId"),
+      { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
+    ) };
+  });
+  router.get("/v1/apps/:appId/request-targets", {noStore:true}, async ctx => {
+    if (ctx.query.toString() || ctx.event?.rawQueryString || decodeBody(ctx.event)) {
+      throw new ApiError(400,"validation_failed","Unexpected request target selector");
+    }
+    return {body:await ctx.repository.listAppRequestTargets(appUuid(ctx.params.appId,"appId"))};
+  });
+  const requests = "/v1/apps/:appId/environments/:appEnvironmentId/requests";
+  function changeTarget(ctx, keys: string[]) {
+    const body = ctx.json ?? {};
+    if (ctx.query.toString() || ctx.event?.rawQueryString || (!keys.length && decodeBody(ctx.event))
+        || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== keys.length
+        || keys.some(k => !Object.hasOwn(body,k))) badChange();
+    return {appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId")};
+  }
+  function badChange(): never {
+    throw new ApiError(400, "validation_failed", "Invalid change request");
+  }
+  for (const action of ["issue","verify","revoke","execute"] as const) {
+    router.post(requests + "/:requestId/session/" + action, {noStore:true}, async ctx => {
+      const keys = ["agentId","sessionId","deviceId","hostGenerationId"];
+      const execute = action === "issue" && ctx.json?.purpose === "execute";
+      if (execute) keys.push("purpose");
+      const target = changeTarget(ctx,action === "revoke" ? ["executionId"]
+        : action !== "issue" ? [...keys,"executionId","grant"] : keys);
+      const requestId = appUuid(ctx.params.requestId,"requestId");
+      if (action === "revoke") {
+        return {body:await ctx.repository.promotionSession({...target,requestId,action,
+          executionId:appUuid(ctx.json.executionId,"executionId")})};
+      }
+      const {deviceId,hostGenerationId,grant} = ctx.json;
+      if ([deviceId,hostGenerationId].some(s => typeof s !== "string" ||
+          !s.trim() || s.trim() !== s || s.length > 256 || /[\u0000-\u001f\u007f]/.test(s))) badChange();
+      const host = {agentId:appUuid(ctx.json.agentId,"agentId"),sessionId:appUuid(ctx.json.sessionId,"sessionId"),
+        deviceId,hostGenerationId};
+      if (action === "issue") return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,...(execute && {purpose:"execute" as const})})};
+      if (typeof grant !== "string" || !grant || grant.length > 8192) badChange();
+      return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,
+        executionId:appUuid(ctx.json.executionId,"executionId"),grant})};
+    });
+  }
+  router.get(requests, {noStore:true}, async ctx => ({
+    body: await ctx.repository.appChangeRequest({...changeTarget(ctx,[]), action:"list"}),
+  }));
+  router.get(requests + "/:requestId", {noStore:true}, async ctx => ({
+    body: await ctx.repository.appChangeRequest({...changeTarget(ctx,[]), action:"detail",
+      requestId:appUuid(ctx.params.requestId,"requestId")}),
+  }));
+  router.post(requests, {noStore:true}, async ctx => {
+    const target = changeTarget(ctx,["kind","sourceEnvironmentId","releaseId","markdown","idempotencyKey"]);
+    const {kind,markdown,idempotencyKey} = ctx.json;
+    const sourceEnvironmentId = appUuid(ctx.json.sourceEnvironmentId,"sourceEnvironmentId");
+    if (kind !== "promotion" || sourceEnvironmentId === target.appEnvironmentId ||
+        typeof markdown !== "string" || !markdown.trim() || markdown.length > 16000 || markdown.includes("\0") ||
+        typeof idempotencyKey !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(idempotencyKey)) badChange();
+    return {body: await ctx.repository.appChangeRequest({...target,action:"submit",kind,sourceEnvironmentId,
+      releaseId:appUuid(ctx.json.releaseId,"releaseId"),markdown,idempotencyKey})};
+  });
+  router.post(requests + "/:requestId/decision", {noStore:true}, async ctx => {
+    const target = changeTarget(ctx,["decision","reason"]);
+    const {decision,reason} = ctx.json;
+    if (!["approve","reject","cancel"].includes(decision) || typeof reason !== "string"
+        || reason.length > 2000 || reason.includes("\0")) badChange();
+    return {body:await ctx.repository.appChangeRequest({...target,action:"decide",
+      requestId:appUuid(ctx.params.requestId,"requestId"),decision,reason})};
+  });
+  router.put(requests + "/policy", {noStore:true}, async ctx => {
+    const target = changeTarget(ctx,["mode","expectedRevision","sourceEnvironmentIds"]);
+    const {mode,expectedRevision} = ctx.json;
+    if (!["direct","promotion_only","approval_required"].includes(mode) ||
+        !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) badChange();
+    const ids = (key:string) => {
+      if (!Array.isArray(ctx.json[key])) badChange();
+      const values = ctx.json[key].map(value => appUuid(value,key));
+      if (new Set(values).size !== values.length) badChange();
+      return values;
+    };
+    return {body:await ctx.repository.appChangeRequest({...target,action:"policy",mode,expectedRevision,
+      sourceEnvironmentIds:ids("sourceEnvironmentIds")})};
+  });
+  const rollbackPath = "/v1/apps/:appId/environments/:appEnvironmentId/deployments/:deploymentId/rollback";
+  for (const preview of [true, false]) {
+    router.post(rollbackPath + (preview ? "-preview" : ""), { noStore: true }, async (ctx) => {
+      const body = ctx.json ?? {};
+      const keys = preview ? [] : ["requestId", "expectedGeneration", "expectedServingId", "previewDigest", "reason"];
+      if (ctx.query.toString() || ctx.event?.rawQueryString || typeof body !== "object" || Array.isArray(body) ||
+          Object.keys(body).length !== keys.length || keys.some(k => !Object.hasOwn(body, k))) {
+        throw new ApiError(400, "validation_failed", "Unexpected rollback selector");
+      }
+      const target = { appId: appUuid(ctx.params.appId, "appId"),
+        appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") };
+      const deploymentId = appUuid(ctx.params.deploymentId, "deploymentId");
+      if (preview) return { body: await ctx.repository.previewEnvironmentRollback(target, deploymentId) };
+      if (!isBindingRevision(body.expectedGeneration) || typeof body.previewDigest !== "string" ||
+          !/^[0-9a-f]{64}$/.test(body.previewDigest) || typeof body.reason !== "string" ||
+          !body.reason.trim() || body.reason.length > 500 || /[\x00-\x1f\x7f]/.test(body.reason)) {
+        throw new ApiError(400, "validation_failed", "Invalid rollback confirmation");
+      }
+      return { body: await ctx.repository.rollbackEnvironmentDeployment(target, deploymentId, {
+        expectedGeneration: body.expectedGeneration, previewDigest: body.previewDigest, reason: body.reason,
+        requestId: appUuid(body.requestId, "requestId"), expectedServingId: appUuid(body.expectedServingId, "expectedServingId"),
+      }) };
+    });
+  }
+  router.get("/v1/apps/:appId/environments/:appEnvironmentId/deployments", { noStore: true }, async (ctx) => {
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const limit = query.get("limit") ?? "20";
+    const cursor = query.get("cursor");
+    if (query.getAll("limit").length > 1 || query.getAll("cursor").length > 1 ||
+        [...query.keys()].some(key => key !== "limit" && key !== "cursor") ||
+        !/^([1-9][0-9]?|100)$/.test(limit) || decodeBody(ctx.event)) {
+      throw new ApiError(400, "validation_failed", "Invalid deployment history query");
+    }
+    const target = { appId: appUuid(ctx.params.appId, "appId"),
+      appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") };
+    return { body: await ctx.repository.listEnvironmentDeployments(
+      target, Number(limit), cursor === null ? null : appUuid(cursor, "cursor"),
+    ) };
+  });
+  router.get("/v1/apps/:appId/environment-recycle-bin", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected recycle selector");
+    const appId = appUuid(ctx.params.appId, "appId");
+    const { items, atCapacity } = await ctx.repository.listEnvironmentRecycleBin(appId);
+    return { body: { appId, items, atCapacity } };
+  });
+  router.get("/v1/apps/:appId/environment-branches", { noStore: true }, async (ctx) => {
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const cursors = query.getAll("cursor");
+    if (cursors.length > 1 || [...query.keys()].some(key => key !== "cursor")
+        || (cursors.length && !/^[1-9][0-9]{0,6}$/.test(cursors[0]))) {
+      throw new ApiError(400, "validation_failed", "Invalid branch query");
+    }
+    const appId = appUuid(ctx.params.appId, "appId");
+    return { body: await ctx.repository.listEnvironmentBranches(appId, cursors[0]) };
+  });
   router.get("/v1/apps/:appId/environments", { noStore: true }, management("list"));
   router.post("/v1/apps/:appId/environments", management("reserve"));
   router.patch("/v1/apps/:appId/environments/:appEnvironmentId", management("patch"));
@@ -758,6 +1000,30 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   // underscores, so unlike a file path or a table row key there is nothing here
   // that needs encoding to survive one.
 
+  const scopedEnv = "/v1/apps/:appId/environments/:appEnvironmentId";
+  router.get(scopedEnv + "/variable-copy-candidates", { noStore: true }, async (ctx) => {
+    if (ctx.query.toString()) throw new ApiError(400, "validation_failed", "Unexpected selector");
+    return { body: await ctx.repository.environmentVariableCopy(
+      appUuid(ctx.params.appId, "appId"), appUuid(ctx.params.appEnvironmentId, "appEnvironmentId"),
+    ) };
+  });
+  router.post(scopedEnv + "/env/:key/copy", async (ctx) => {
+    const destinationId = appUuid(ctx.params.appEnvironmentId, "appEnvironmentId");
+    const body = ctx.json ?? {};
+    const sourceId = appUuid(body.sourceAppEnvironmentId, "sourceAppEnvironmentId");
+    const { version } = body;
+    const key = ctx.params.key;
+    if (ctx.query.toString() || sourceId === destinationId || Object.keys(body).length !== 2 ||
+        !/^[a-z_][a-z0-9_]{0,127}$/i.test(key) || typeof version !== "string" ||
+        !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(version) ||
+        !Number.isFinite(Date.parse(version))) {
+      throw new ApiError(400, "validation_failed", "Invalid variable copy request");
+    }
+    return { body: await ctx.repository.environmentVariableCopy(
+      appUuid(ctx.params.appId, "appId"), sourceId, { destinationId, key, version },
+    ) };
+  });
+
   router.get("/v1/apps/:appId/env", environmentRequest(async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.listAppEnv(appId);
@@ -884,6 +1150,9 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       ? await forgeHeartbeat.after(client, started, tickDeps.now?.() ?? new Date())
       : {};
     await copy;
+    await fcRetention(client).runFcGcTick(started + 54_500).catch(() => {
+      console.warn("FC version retention scan incomplete.");
+    });
     return { body: { ...out, cleanup, ...forgeBefore, ...forgeAfter } };
   });
 
