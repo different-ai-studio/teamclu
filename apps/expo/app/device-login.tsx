@@ -1,5 +1,5 @@
-import { Redirect, useLocalSearchParams, useRouter } from "expo-router";
-import { useMemo } from "react";
+import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useMemo, useState } from "react";
 
 import {
   createDeviceLoginClient,
@@ -20,10 +20,18 @@ export default function DeviceLoginRoute() {
   const router = useRouter();
   const { controller, state } = useOnboarding();
   const { code } = useLocalSearchParams<{ code?: string }>();
+  const [isFocused, setIsFocused] = useState(true);
   const initialCode = parseDeviceLoginCode(
     typeof code === "string" ? `device-login?code=${encodeURIComponent(code)}` : null,
   );
   const client = useMemo(() => createDeviceLoginClient({ baseUrl: cloudApiBaseUrl() }), []);
+
+  useFocusEffect(
+    useCallback(() => {
+      setIsFocused(true);
+      return () => setIsFocused(false);
+    }, []),
+  );
 
   // A cold start from the deep link lands here before the launch bootstrap
   // knows whether someone is already signed in.
@@ -38,6 +46,7 @@ export default function DeviceLoginRoute() {
       adopt={controller.signInWithDeviceLogin}
       client={client}
       initialCode={initialCode}
+      isFocused={isFocused}
       onBack={() => {
         if (router.canGoBack()) {
           router.back();

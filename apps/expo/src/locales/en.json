@@ -1158,6 +1158,8 @@
   "Camera access is off. Turn it on in Settings to scan the QR code.": "Camera access is off. Turn it on in Settings to scan the QR code.",
   "TeamClu needs the camera to scan the QR code.": "TeamClu needs the camera to scan the QR code.",
   "Allow camera": "Allow camera",
+  "Checking camera permission…": "Checking camera permission…",
+  "Switch camera": "Switch camera",
   "Checking the QR code…": "Checking the QR code…",
   "Signing in…": "Signing in…",
   "Confirm the sign-in on your computer": "Confirm the sign-in on your computer",
