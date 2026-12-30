@@ -199,5 +199,11 @@ try {
   if ($proxy -and -not $proxy.HasExited) { Stop-Process -Id $proxy.Id -ErrorAction SilentlyContinue }
   $routeFile = Join-Path $proxyDir 'route.jsonl'
   if (Test-Path $routeFile) { Copy-Item $routeFile (Join-Path $OutDir 'candidate-route.jsonl') }
+  $errorFile = Join-Path $proxyDir 'proxy-errors.jsonl'
+  if (Test-Path $errorFile) {
+    Copy-Item $errorFile (Join-Path $OutDir 'candidate-proxy-errors.jsonl')
+    Write-Host 'Candidate proxy error log:'
+    Get-Content $errorFile | ForEach-Object { Write-Host "  $_" }
+  }
   Remove-Item -Recurse -Force -LiteralPath $proxyDir -ErrorAction SilentlyContinue
 }

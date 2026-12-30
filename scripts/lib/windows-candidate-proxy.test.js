@@ -63,6 +63,7 @@ test("the legacy HTTPS CONNECT route relays only the accepted candidate and its 
   });
 
   const args = ["--fail", "--silent", "--show-error", "--max-time", "8",
+    ...(process.platform === "win32" ? ["--ssl-no-revoke"] : []),
     "--noproxy", "", "--proxy", proxy.url, "--user-agent", "teamclu-updater/test"];
   const proxyGet = (url) => exec("curl", [...args, "--cacert", proxyCa, url]);
 
@@ -94,4 +95,91 @@ test("the legacy HTTPS CONNECT route relays only the accepted candidate and its 
     assert.equal((await exec(exactClient, [info.public_feed], { env })).stdout, asset.toString());
     assert.deepEqual(audit.slice(-2).map(({ kind }) => kind), ["candidate-manifest", "candidate-installer"]);
   }
+});
+
+test("transient upstream errors retry with IPv4 + identity headers while tamper mismatches fail fast", async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-candidate-proxy-retry-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const upstreamDir = fs.mkdirSync(path.join(temp, "upstream"), { recursive: true });
+  const proxyDir = fs.mkdirSync(path.join(temp, "proxy"), { recursive: true });
+  const openssl = process.env.OPENSSL || "openssl";
+  const proxyCertificate = certificates(proxyDir, openssl);
+  const upstreamCertificate = certificates(upstreamDir, openssl);
+  const proxyCa = path.join(proxyDir, "ca.pem");
+  const upstreamCa = fs.readFileSync(path.join(upstreamDir, "ca.pem"));
+
+  const asset = Buffer.from("Retry fixture");
+  const assetHash = digest(asset);
+  const version = "0.4.1-beta.145";
+  const assetPath = `/beta/v${version}/sha256-${assetHash}/TeamClu_${version}_x64-setup.exe`;
+  const manifest = Buffer.from(JSON.stringify({
+    version, platforms: { "windows-x86_64": { url: cdn + assetPath } },
+  }));
+  const manifestHash = digest(manifest);
+  const manifestPath = `/beta/candidates/sha256-${manifestHash}/latest.json`;
+
+  let upstreamCalls = 0;
+  let mode = "transient-502";
+  const seenOptions = [];
+  const upstream = https.createServer(upstreamCertificate, (request, response) => {
+    upstreamCalls += 1;
+    if (request.url === manifestPath) {
+      if (mode === "transient-502" && upstreamCalls === 1) {
+        response.writeHead(502).end();
+      } else if (mode === "tampered") {
+        response.end("{}");
+      } else {
+        response.end(manifest);
+      }
+      return;
+    }
+    response.writeHead(404).end();
+  }).listen(0, "127.0.0.1");
+  await new Promise((resolve) => upstream.once("listening", resolve));
+
+  const audit = [];
+  const errors = [];
+  const info = {
+    version, public_feed: cdn + "/beta/latest.json", candidate_url: cdn + manifestPath,
+    candidate_sha256: manifestHash, installer_url: cdn + assetPath, installer_sha256: assetHash,
+  };
+  const proxy = await startProxy(
+    info,
+    proxyCertificate,
+    (record) => audit.push(record),
+    (url, options, onResponse) => {
+      seenOptions.push(options);
+      return https.get(url, {
+        ...options, hostname: "127.0.0.1", port: upstream.address().port,
+        servername: "teamclaw.ucar.cc", ca: upstreamCa,
+      }, onResponse);
+    },
+    (err) => errors.push(err),
+    0,
+  );
+  t.after(async () => {
+    for (const server of [proxy.proxy, proxy.tlsServer, upstream]) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  const args = ["--fail", "--silent", "--show-error", "--max-time", "8",
+    ...(process.platform === "win32" ? ["--ssl-no-revoke"] : []),
+    "--noproxy", "", "--proxy", proxy.url, "--user-agent", "teamclu-updater/test",
+    "--cacert", proxyCa];
+
+  const served = await exec("curl", [...args, info.public_feed]);
+  assert.equal(JSON.parse(served.stdout).version, version);
+  assert.equal(upstreamCalls, 2);
+  assert.equal(seenOptions[0].family, 4);
+  assert.equal(seenOptions[0].headers["Accept-Encoding"], "identity");
+  assert.equal(seenOptions[0].headers["User-Agent"], "teamclu-release-gate/1");
+  assert.equal(errors.some((e) => e.kind === "upstream-status" && e.statusCode === 502 && e.attempt === 1), true);
+  assert.equal(audit.length, 1);
+
+  mode = "tampered";
+  const callsBeforeTamper = upstreamCalls;
+  await assert.rejects(exec("curl", [...args, info.public_feed]));
+  assert.equal(upstreamCalls, callsBeforeTamper + 1, "tampered manifest must not retry");
+  assert.equal(errors.some((e) => e.kind === "candidate-sha256-mismatch"), true);
 });
