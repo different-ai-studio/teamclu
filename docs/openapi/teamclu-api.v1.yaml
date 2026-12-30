@@ -36,6 +36,8 @@ tags:
     description: Platform operators of this deployment. Not a team or org role.
   - name: Diagnostics
     description: Private diagnostic uploads and authenticated support retrieval.
+  - name: Memories
+    description: Team and personal operational memories, candidates, core prompt digests, and recall.
 paths:
   /v1/diagnostics:
     post:
@@ -4169,6 +4171,284 @@ paths:
       responses:
         "200":
           description: Short-lived viewer-scoped embed token and resolved URL.
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/propose:
+    post:
+      operationId: proposeTeamMemory
+      summary: Propose a team or personal memory candidate with redaction and dedup
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                triggerSource: { type: string, enum: [explicit, correction_agent, correction_feedback, manual_message, dreaming] }
+                sessionId: { type: [string, "null"], format: uuid }
+                messageId: { type: [string, "null"], format: uuid }
+                evidenceQuote: { type: [string, "null"] }
+                confidence: { type: [number, "null"] }
+                reusable: { type: boolean }
+                autoApprove: { type: boolean }
+                pinned: { type: boolean }
+                suggestedSupersedeId: { type: [string, "null"], format: uuid }
+      responses:
+        "200": { description: "No-op (duplicate, low confidence, or cooldown)." }
+        "201": { description: Candidate created or personal memory committed. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/candidates:
+    get:
+      operationId: listTeamMemoryCandidates
+      summary: List pending memory candidates visible to the caller
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: sessionId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [pending, approved, rejected, expired] }
+      responses:
+        "200":
+          description: Candidate list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [candidates]
+                properties:
+                  candidates:
+                    type: array
+                    items: { $ref: "#/components/schemas/MemoryCandidate" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/candidates/{candidateId}/approve:
+    post:
+      operationId: approveTeamMemoryCandidate
+      summary: Approve a pending memory candidate (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: candidateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                pinned: { type: boolean }
+                supersedeMemoryId: { type: [string, "null"], format: uuid }
+                keepAsNew: { type: boolean }
+      responses:
+        "200": { description: Candidate approved and committed. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/candidates/{candidateId}/reject:
+    post:
+      operationId: rejectTeamMemoryCandidate
+      summary: Reject a pending memory candidate (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: candidateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Candidate rejected. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/core:
+    get:
+      operationId: getTeamCoreMemory
+      summary: Get token-bounded core memory digest with ETag support
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: maxTokens
+          in: query
+          schema: { type: integer, minimum: 200, maximum: 3000 }
+        - name: includePersonal
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Core memory digest.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CoreMemoryResponse" }
+        "304": { description: Not modified. }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/recall:
+    post:
+      operationId: recallTeamMemories
+      summary: Search relevant team memories scoped by caller and session participants
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string, minLength: 1 }
+                sessionId: { type: [string, "null"], format: uuid }
+                categories:
+                  type: array
+                  items: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                limit: { type: integer, minimum: 1, maximum: 16 }
+                maxTokens: { type: integer, minimum: 200, maximum: 6000 }
+      responses:
+        "200": { description: Matched memories. }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/citations:
+    post:
+      operationId: recordTeamMemoryCitations
+      summary: Record cited memory IDs to increment hit counts
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memoryIds]
+              properties:
+                sessionId: { type: [string, "null"], format: uuid }
+                messageId: { type: [string, "null"], format: uuid }
+                memoryIds:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        "200": { description: Citations recorded. }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories:
+    get:
+      operationId: listTeamMemories
+      summary: List and filter team and personal memories
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: scope
+          in: query
+          schema: { type: string, enum: [team, personal] }
+        - name: category
+          in: query
+          schema: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, superseded, archived, all] }
+        - name: pinned
+          in: query
+          schema: { type: string, enum: ["true", "false"] }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+      responses:
+        "200": { description: Memory list with core token budget stats. }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createTeamMemory
+      summary: Directly create a memory item (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                pinned: { type: boolean }
+                sourceSessionId: { type: [string, "null"], format: uuid }
+                sourceMessageId: { type: [string, "null"], format: uuid }
+      responses:
+        "201": { description: Memory created. }
+        "403": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/memories/{memoryId}:
+    get:
+      operationId: getTeamMemory
+      summary: Get a memory item with provenance and supersede chain
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: memoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Memory detail. }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchTeamMemory
+      summary: Update a memory item (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: memoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content: { type: string, minLength: 6, maxLength: 500 }
+                scope: { type: string, enum: [team, personal] }
+                category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+                pinned: { type: boolean }
+                status: { type: string, enum: [active, superseded, archived] }
+      responses:
+        "200": { description: Memory updated. }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: archiveTeamMemory
+      summary: Soft-archive a memory item (human members only)
+      tags: [Memories]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: memoryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Memory archived. }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/wiki-maintainer:
@@ -20307,3 +20587,82 @@ components:
               properties:
                 submit: { type: array, items: { type: string, format: uuid } }
                 approve: { type: array, items: { type: string, format: uuid } }
+    MemoryItem:
+      type: object
+      required: [id, teamId, scope, category, content, status, pinned, validFrom, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        scope: { type: string, enum: [team, personal, role] }
+        scopeTargetId: { type: [string, "null"], format: uuid }
+        category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+        content: { type: string }
+        status: { type: string, enum: [active, superseded, archived] }
+        pinned: { type: boolean }
+        validFrom: { type: string, format: date-time }
+        validUntil: { type: [string, "null"], format: date-time }
+        supersededById: { type: [string, "null"], format: uuid }
+        provenance:
+          type: object
+          properties:
+            sourceSessionId: { type: [string, "null"], format: uuid }
+            sourceMessageId: { type: [string, "null"], format: uuid }
+            evidenceQuote: { type: [string, "null"] }
+            proposedByActorId: { type: string, format: uuid }
+            confirmedByActorId: { type: [string, "null"], format: uuid }
+        stats:
+          type: object
+          properties:
+            hitCount: { type: integer }
+            lastUsedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    MemoryCandidate:
+      type: object
+      required: [id, teamId, triggerSource, scope, category, content, status, proposedByActorId, expiresAt, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        sessionId: { type: [string, "null"], format: uuid }
+        messageId: { type: [string, "null"], format: uuid }
+        triggerSource: { type: string, enum: [explicit, correction_agent, correction_feedback, manual_message, dreaming] }
+        scope: { type: string, enum: [team, personal, role] }
+        scopeTargetId: { type: [string, "null"], format: uuid }
+        category: { type: string, enum: [rule, glossary, context, pitfall, preference] }
+        content: { type: string }
+        evidenceQuote: { type: [string, "null"] }
+        confidence: { type: [number, "null"] }
+        suggestedSupersedeId: { type: [string, "null"], format: uuid }
+        suggestedSupersede:
+          oneOf:
+            - { $ref: "#/components/schemas/MemoryItem" }
+            - { type: "null" }
+        redactionWarnings:
+          type: array
+          items:
+            type: object
+            properties:
+              kind: { type: string }
+              label: { type: string }
+              count: { type: integer }
+        status: { type: string, enum: [pending, approved, rejected, expired] }
+        proposedByActorId: { type: string, format: uuid }
+        reviewedByActorId: { type: [string, "null"], format: uuid }
+        committedMemoryId: { type: [string, "null"], format: uuid }
+        expiresAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CoreMemoryResponse:
+      type: object
+      required: [teamId, etag, text, tokenCount, pinnedTokenUsage, tokenBudget, totalActiveCount, items]
+      properties:
+        teamId: { type: string, format: uuid }
+        etag: { type: string }
+        text: { type: string }
+        tokenCount: { type: integer }
+        pinnedTokenUsage: { type: integer }
+        tokenBudget: { type: integer }
+        totalActiveCount: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/MemoryItem" }
