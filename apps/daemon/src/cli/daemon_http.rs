@@ -161,11 +161,7 @@ impl LocalDaemonClient {
     ) -> anyhow::Result<Result<serde_json::Value, (u16, String)>> {
         #[cfg(unix)]
         {
-            let socket = std::env::var(teamclu_runtime_env::TEAMCLU_RUNTIME_CONTEXT_SOCK_ENV)
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(DaemonConfig::runtime_context_sock_path);
+            let socket = runtime_socket();
             if socket.exists() {
                 return post_over_socket(&socket, "/v1/app-ops", &body).await;
             }
@@ -190,11 +186,20 @@ impl LocalDaemonClient {
     }
 }
 
+#[cfg(unix)]
+pub(super) fn runtime_socket() -> std::path::PathBuf {
+    std::env::var(teamclu_runtime_env::TEAMCLU_RUNTIME_CONTEXT_SOCK_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(DaemonConfig::runtime_context_sock_path)
+}
+
 /// One `POST` over a unix socket, HTTP/1.1 with `Connection: close`: the
 /// daemon's socket server is plain hyper http1, and an app operation is one
 /// request and one JSON answer.
 #[cfg(unix)]
-async fn post_over_socket(
+pub(super) async fn post_over_socket(
     socket: &std::path::Path,
     path: &str,
     body: &serde_json::Value,

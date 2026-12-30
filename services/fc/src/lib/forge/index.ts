@@ -446,3 +446,5 @@ export function forgeHeartbeatFromEnv(env: NodeJS.ProcessEnv = process.env): For
 }
 
 export { makeGitCopyForge, type GitCopyForge, type GitCopySource, type GitCopyTarget } from "./gitea/app-copy.js";
+
+export { createPromotionForge, type PromotionPin, type PromotionReceipt } from "./promotion.js";

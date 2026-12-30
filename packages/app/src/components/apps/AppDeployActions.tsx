@@ -47,16 +47,19 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         if (cancelled) return
         // A static copy can become a data app before its first deployment.
         // An absent snapshot list does not mean that no migrations will run.
-        if (!detail?.copyDeploymentPending) setPreview(null)
+        if (!detail?.copyDeploymentPending || (app.appEnvironmentId &&
+            (detail.id !== app.id || detail.teamId !== app.teamId || detail.appEnvironmentId !== app.appEnvironmentId ||
+             detail.canManageDeployment !== true))) setPreview(null)
         else setPreview(detail.copyPendingMigrationNames ?? (detail.canManageDeployment ? 'manual' : null))
       },
       () => { if (!cancelled) setPreview(null) },
     )
     return () => { cancelled = true }
-  }, [app.id, app.appEnvironmentId, setupOpen, showMigrations, previewAttempt])
+  }, [app.id, app.teamId, app.appEnvironmentId, setupOpen, showMigrations, previewAttempt])
 
   const confirmSetup = async () => {
-    if (!reviewed || !canReview || confirmingSetup || requesting) return
+    if (!reviewed || !canReview || confirmingSetup || requesting || !app.copyDeploymentPending ||
+        (app.appEnvironmentId && app.canManageDeployment !== true)) return
     setConfirmingSetup(true)
     try {
       await useAppsStore.getState().confirmAppCopyDeployment(app.appEnvironmentId ? { appId: app.id, appEnvironmentId: app.appEnvironmentId } : app.id)
@@ -70,7 +73,11 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
   const blocked = deployDisabledReason(app)
   const inFlight = isDeployInFlight(app)
-  const deployDisabled = deploy.disabled || requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
+  // Setup is not a publish. Confirmation refreshes the scoped detail via
+  // confirmAppCopyDeployment, then a separate click must pass canDeploy.
+  const actionDisabled = app.appEnvironmentId && app.copyDeploymentPending
+    ? app.canManageDeployment !== true : deploy.disabled
+  const deployDisabled = actionDisabled || requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
   const previewUrl = app.publicUrl ?? app.fcEndpoint
   const previewDisabled = !previewUrl || app.fcStatus !== 'live'
 

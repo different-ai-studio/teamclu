@@ -1,0 +1,32 @@
+\i ../manual/app-secret-cutover-functions.psql
+\i fixtures/app_api_1b.sql
+insert into amux.app_environments(app_id,name,branch) values(:'a','initial','main') returning id ea \gset
+insert into amux.app_environments(app_id,name,branch) values(:'b','initial','main') returning id eb \gset
+insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
+ select app_id,id,'active',amux.app_environment_source_revision(app_id) from amux.app_environments;
+update amux.apps set default_environment_id=amux.initial_app_environment(id),default_work_environment_id=amux.initial_app_environment(id);
+update amux.app_environment_creation set enabled=true;
+select pg_temp.cutover(true,pg_temp.secret_check_id());
+insert into amux.app_env_vars(app_id,key,value) values(:'a','COLOR','blue');
+insert into amux.app_environments(app_id,name,branch) values(:'a','test','main') returning id et \gset
+-- app_api_1b seeds a legacy live placeholder. Use a new C1 target.
+update amux.app_environment_runtime set projection=(select projection from amux.app_environment_runtime where environment_id=:'et')
+ where environment_id=:'ea';
+create function pg_temp.op(e uuid,action text,body jsonb default '{}') returns jsonb language sql as $$
+ select amux.environment_operation('00000000-0000-0010-0000-000000000201','00000000-0000-0010-0000-000000000011',e,action,body)
+$$;
+\set reader '00000000-0000-0010-0000-000000000202'
+\set reviewer '00000000-0000-0010-0000-000000000402'
+insert into amux.app_member_access(app_id,member_id,permission_level) values(:'a',:'reviewer','read');
+insert into amux.app_environment_permissions(app_id,app_environment_id,member_id,level)
+ values(:'a',:'ea',:'reviewer','admin');
+select jsonb_build_object('appId',:'a','appEnvironmentId',:'ea','userId',:'admin') base,
+ jsonb_build_object('mode','approval_required','sourceEnvironmentIds',array[:'et'],'expectedRevision',0) policy \gset
+\i fixtures/app_api_b1_entrypoints.psql
+select not amux.promotion_installed() needs_promotion \gset
+\if :needs_promotion
+select is(amux.app_change_request('list',:'base')->>'canEditPolicy','false','no policy before installation');
+select throws_ok(format('select amux.app_change_request(''policy'',%L)',:'base'::jsonb||:'policy'::jsonb),
+ 'PT409','promotion_not_installed','no irreversible protection before installation');
+\i ../manual/hangzhou-dev/app-promotion-entrypoints.sql
+\endif

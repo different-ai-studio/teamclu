@@ -20,7 +20,7 @@ insert into amux.app_member_access(app_id,member_id,permission_level) values(:'a
 select is(amux.app_work_binding(:'admin',:'a',:'sid',null,null),null::jsonb,'unbound session has no default');
 select throws_ok(format('select amux.app_work_binding(%L,%L,%L,null,null)',:'reader',:'a',:'sid'),'PT404',null,'not participating');
 insert into amux.session_participants(session_id,actor_id) values(:'sid',:'member');
-insert into amux.app_environment_permissions values(:'a',:'et',:'member','admin');
+insert into amux.app_environment_permissions values(:'a',:'et',:'member','read');
 select amux.read_app_environment_source(:'admin',:'a',:'et') ->> 'bindingRevision' rev \gset
 select throws_ok(format('select amux.app_work_binding(%L,%L,%L,%L,%L)',:'reader',:'a',:'sid',:'et','{}'),'PT403',null,'read cannot bind');
 select throws_ok(format('select amux.app_work_binding(%L,%L,%L,%L,%L)',:'admin',:'a',:'sid',:'eb','{}'),'PT404',null,'different app');

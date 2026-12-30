@@ -1,4 +1,5 @@
 import { Bot, Globe, Plus } from 'lucide-react'
+import { RequestSections } from './PromotionRequests'
 import { EnvironmentPreview } from './EnvironmentPreview'
 import { copyVariables, type VariableCopy } from '@/lib/apps/copy-environment-variables'
 import { usePanelActive } from './use-panel-target'
@@ -233,6 +234,9 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
           </Dialog>}
         {!draft && error && <p role="alert" className="text-destructive">{error}</p>}
       </section>
+      {app.environmentMode === 'multi' && <RequestSections appId={appId} current={current}
+        environments={page?.items ?? []}
+        isCurrent={() => scope.accountKey === appsCacheKey(scope.teamId)} onPolicyChange={reload} />}
       {managed && page && page.items.length > 0 && <section className={group}>
         <h2 className="text-[15px] font-bold text-foreground">{t('apps.environments.defaults')}</h2>
         {(['open', 'work'] as const).map(kind => {

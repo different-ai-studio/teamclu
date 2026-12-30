@@ -14224,6 +14224,338 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/request-targets:
+    get:
+      operationId: listAppRequestTargets
+      tags: [Apps]
+      summary: Discover eligible review and submission targets without granting environment read access.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+      responses:
+        "200":
+          description: Minimal target labels for this member's explicit paths or review assignments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [appEnvironmentId, name, bindingRevision]
+                      properties:
+                        appEnvironmentId: { type: string, format: uuid }
+                        name: { type: string }
+                        bindingRevision: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests:
+    get:
+      operationId: listAppChangeRequests
+      tags: [Apps]
+      summary: List visible requests and target policy.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Visible requests, policy and viewer capabilities.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: submitAppChangeRequest
+      tags: [Apps]
+      summary: Freeze a verified source release and prepare the pinned Git review.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey]
+              properties:
+                kind: { type: string, enum: [promotion] }
+                sourceEnvironmentId: { type: string, format: uuid }
+                releaseId: { type: string, format: uuid }
+                markdown: { type: string, maxLength: 16000 }
+                idempotencyKey: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/policy:
+    put:
+      operationId: setAppChangePolicy
+      tags: [Apps]
+      summary: Compare and set the target policy. Disabled until execution is available.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode, expectedRevision, sourceEnvironmentIds]
+              properties:
+                mode: { type: string, enum: [direct, promotion_only, approval_required] }
+                expectedRevision: { type: integer, minimum: 0 }
+                sourceEnvironmentIds: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}:
+    get:
+      operationId: getAppChangeRequest
+      tags: [Apps]
+      summary: Read a single scoped request.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/decision:
+    post:
+      operationId: decideAppChangeRequest
+      tags: [Apps]
+      summary: Record an explicit decision without deploying.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, reason]
+              properties:
+                decision: { type: string, enum: [approve, reject, cancel] }
+                reason: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/issue:
+    post:
+      operationId: issuePromotionSession
+      tags: [Apps]
+      summary: Issue a short-lived identity check for a dedicated promotion session.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId]
+              properties:
+                purpose: { type: string, enum: [execute], description: Omit for identity verification only. }
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [executionId, grant, expiresAt]
+                properties:
+                  executionId: { type: string, format: uuid }
+                  grant: { type: string, maxLength: 8192 }
+                  expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/verify:
+    post:
+      operationId: verifyPromotionSession
+      tags: [Apps]
+      summary: Recheck the agent and current assignment without granting deployment authority.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId, executionId, grant]
+              properties:
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+                executionId: { type: string, format: uuid }
+                grant: { type: string, maxLength: 8192 }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [verified, executionId, expiresAt]
+                properties:
+                  verified: { type: boolean }
+                  executionId: { type: string, format: uuid }
+                  expiresAt: { type: integer, format: int64, description: Unix milliseconds }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/execute:
+    post:
+      operationId: executePromotionSession
+      tags: [Apps]
+      summary: Consume an explicit execution grant to promote only the approved release.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agentId, sessionId, deviceId, hostGenerationId, executionId, grant]
+              properties:
+                agentId: { type: string, format: uuid }
+                sessionId: { type: string, format: uuid }
+                deviceId: { type: string, minLength: 1, maxLength: 256 }
+                hostGenerationId: { type: string, minLength: 1, maxLength: 256 }
+                executionId: { type: string, format: uuid }
+                grant: { type: string, maxLength: 8192 }
+      responses:
+        "200":
+          description: Execution receipt. A merged or uncertain outcome does not prove deployment.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [executionId, state]
+                properties:
+                  executionId: { type: string, format: uuid }
+                  state: { type: string, enum: [released, hold, failed, review, merged] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/session/revoke:
+    post:
+      operationId: revokePromotionSession
+      tags: [Apps]
+      summary: Withdraw this assignment as the delegating member.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [executionId]
+              properties:
+                executionId: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Promotion session identity only. Never cache or log the grant.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revoked]
+                properties:
+                  revoked: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback-preview:
     post:
       operationId: previewEnvironmentRollback
@@ -17689,6 +18021,9 @@ components:
           type: string
           format: uuid
           description: Verified target on explicitly scoped detail reads.
+        canDeploy:
+          type: boolean
+          description: Direct release permission on the explicitly selected active environment. Grants no administration rights.
         canManageDeployment:
           type: boolean
           description: Whether the current caller has app administrator permission.

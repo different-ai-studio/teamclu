@@ -1,3 +1,4 @@
+import { promotionApply, type PromotionApplyInput } from "../../app-environments/request-apply.js";
 import { readApigConfig } from "../../app-api/apig-controller.js";
 import { assertFcVersionConfig } from "../../app-environments/fc-adopt.js";
 import { makeRollbackRepo } from "../../app-environments/fc-rollback.js";
@@ -888,12 +889,12 @@ export function makeAppsRepo(host: any) {
     return versions.readServing(ref);
   }
 
-  async function hydrateResources(app: any, target: Target, deploymentId: string | null = null, owner?: OperationFence) {
+  async function hydrateResources(app: any, target: Target, deploymentId: string | null = null, owner?: OperationFence, client?: any) {
     if (target.mode === "legacy") {
       if (app.function_naming_mode === "environment_code") environmentUnavailable();
       return undefined;
     }
-    const admin = await serviceRoleClient("verify initial app resource bindings");
+    const admin = client ?? await serviceRoleClient("verify initial app resource bindings");
     const resources = owner
       ? await resolveRuntimeTarget(target, owner, deploymentId, admin, process.env, app)
       : await resourceTarget(target, deploymentId, admin, process.env, app);
@@ -943,14 +944,14 @@ export function makeAppsRepo(host: any) {
     });
   }
 
-  async function pinStorage(app: any, r: ResourceTarget, purpose: "storage" | "artifact", operationId: string | null) {
+  async function pinStorage(app: any, r: ResourceTarget, purpose: "storage" | "artifact", operationId: string | null, client?: any) {
     const ops: AppStorageOps = platformFor(app).appStorage;
     if (!ops?.verifyBucket) environmentUnavailable();
     const bucket = purpose === "storage" ? r.fileBucket : r.artifactBucket;
     if (purpose === "storage" && ops.bucketFor(app) !== bucket) environmentUnavailable();
     const prefix = purpose === "storage" ? r.filePrefix : r.artifactPrefix;
     await ops.verifyBucket(r, purpose).catch(() => environmentUnavailable());
-    const admin = await serviceRoleClient("reserve initial environment storage");
+    const admin = client ?? await serviceRoleClient("reserve initial environment storage");
     const { error } = await admin.rpc("reserve_environment_storage", {
       p_app: r.appId, p_environment: r.environmentId, p_generation: r.generation, p_op: operationId,
       p_pin: { purpose, bucket, prefix, account: r.account, region: r.region, profile: r.infraProfile },
@@ -983,6 +984,15 @@ export function makeAppsRepo(host: any) {
       }
       environmentUnavailable();
     }
+  }
+
+  async function canDirectDeploy(userId: string, appId: string, environmentId: string) {
+    if (!userId || !environmentId) return false;
+    const db = await serviceRoleClient("verify direct deployment policy");
+    const { data, error } = await db.rpc("can_direct_deploy", {
+      p_user: userId, p_app: appId, p_environment: environmentId,
+    });
+    return !error && data === true;
   }
 
   async function serviceAccess(app: any, id: string | null, permission: { level: AppPermissionLevel; callerUserId: string },
@@ -1050,7 +1060,376 @@ export function makeAppsRepo(host: any) {
     return { desired, database };
   }
 
+  const deploymentPolicy = (existing: any, resources: ResourceTarget, usesAppCodeDomain: boolean) => fcGatewayPolicy({
+    id: existing.id, environmentId: resources.environmentId, environmentCode: resources.environmentCode,
+    initialEnvironmentId: resources.initial ? resources.environmentId : undefined,
+    slug: existing.slug, orgId: existing.org_id, appCode: existing.app_code, usesAppCodeDomain,
+    functionNamingMode: resources.functionNamingMode, authMode: existing.auth_mode ?? "none",
+    authAudience: existing.auth_audience, authScope: existing.auth_scope, authRules: existing.auth_rules,
+    customDomain: existing.custom_domain, customDomainVerifiedAt: existing.custom_domain_verified_at,
+  }, envFor(existing));
+
+  function fcClaim(existing: any, resources: ResourceTarget, usesAppCodeDomain: boolean,
+    declaration: ReturnType<typeof parseAppDeployDeclaration>, release: PromotionApplyInput["release"],
+    requestHash: string, revision: string, gitCommitSha: string | null) {
+    const policy = { ...deploymentPolicy(existing, resources, usesAppCodeDomain),
+      minInstances: declaration.start.alwaysOn ? 1 as const : 0 as const };
+    return {
+      requestHash, revision, gitCommitSha, releaseId: release.releaseId, artifact: release.archiveEvidence, policy,
+      target: { appId: resources.appId, environmentId: resources.environmentId, functionId: resources.functionId,
+        functionName: resources.functionName, accountId: resources.account, region: resources.region },
+    };
+  }
+
+  async function reserveDeployResources(existing: any, resources: ResourceTarget,
+    fence: Parameters<typeof assertFence>[0], lifecycleAdmin: any, promotion = false) {
+    const cloud = platformFor(existing);
+    const { error } = await lifecycleAdmin.rpc("reserve_environment_function", {
+      p_op: fence.operationId, p_generation: fence.generation, p_account: resources.account,
+      p_region: resources.region, p_name: resources.functionName, p_profile: resources.infraProfile,
+    });
+    if (error?.message === "conflicting_function_binding") {
+      throw new ApiError(409, "function_binding_conflict", "The function address cannot be reserved");
+    }
+    if (error) environmentUnavailable();
+    if (resources.artifactKey) {
+      if (!promotion && !resources.bindings.some(b => b.purpose === "artifact")) environmentUnavailable();
+      await pinStorage(existing, resources, "artifact", fence.operationId, lifecycleAdmin);
+    }
+    if (cloud.appStorage && readAppsCloudApiUrl()) {
+      await pinStorage(existing, resources, "storage", fence.operationId, lifecycleAdmin);
+    }
+    if (needsDatabase(existing.type)) {
+      const pin = databaseReservation(resources, resources.infraProfile, envFor(existing));
+      const reservation = await lifecycleAdmin.rpc("reserve_environment_database", {
+        p_op: fence.operationId, p_generation: fence.generation, p_pin: pin,
+      });
+      if (reservation.error) environmentUnavailable();
+      resources.databasePin = pin;
+    }
+  }
+
+  type Enrollment = Awaited<ReturnType<typeof readStageOneDeploymentEnrollment>>;
+
+  // Direct finalization and approved promotions share target credentials,
+  // migrations, FC candidate evidence and the fenced stable-alias commit.
+  async function applyDeployment({
+    existing, resources, lifecycleAdmin, fence, ops, ownerFence, versioned, claimed, requestHash,
+    usesAppCodeDomain, release, declaration, migrations, image, deployedGitSha, artifactVerification,
+    commit, forgeHosted, b1, enrollment, readEnrollment, stageOne, archiveAttemptId, verificationSignal,
+    promotionArchiveAttemptId, onInvoke,
+  }: {
+    existing: any; resources?: ResourceTarget; lifecycleAdmin: any;
+    fence: Parameters<typeof assertFence>[0] | null; ops?: EnvironmentOperations; ownerFence?: OperationFence;
+    versioned: boolean; claimed: any; requestHash: string; usesAppCodeDomain: boolean;
+    release?: PromotionApplyInput["release"]; declaration: ReturnType<typeof parseAppDeployDeclaration>;
+    migrations: ReturnType<typeof parseAppMigrations>; image?: string; deployedGitSha: string | null;
+    artifactVerification: ReturnType<typeof parseArtifactVerification>; commit: ReturnType<typeof environmentCommit> | null;
+    forgeHosted: boolean; b1?: Awaited<ReturnType<typeof prepareB1Deployment>>;
+    enrollment: Enrollment; readEnrollment: () => Promise<Enrollment>; stageOne: boolean;
+    archiveAttemptId?: string; verificationSignal?: AbortSignal; promotionArchiveAttemptId?: string;
+    onInvoke: () => void;
+  }) {
+    const appId = existing.id;
+    const cloud = platformFor(existing);
+    // Convenience env for the app's own code. The login wall does not
+    // depend on it: the proxy gateway enforces the wall before a request
+    // reaches the function at all, so an app that has never been redeployed
+    // is still protected the moment auth_mode flips.
+    let platformAuthEnv: Record<string, string> | undefined;
+    if (resources?.initial === false || (existing.auth_mode ?? "none") === "platform") {
+      platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain,
+        functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code });
+    }
+    // Which database this app's data lives in is a fact decided once, at
+    // the first successful finalize — not a property re-derived from the
+    // team's CURRENT org. `teams.oid` is nullable and nothing guards it, so
+    // re-deriving after it changes would provision a brand-new empty schema
+    // in a different database and take the app live with no data. Deploy
+    // where the data already is.
+    const orgId = existing.org_id ?? null;
+    if (fence) await assertFence(fence, lifecycleAdmin);
+    const enabled = await secretModeEnabled(lifecycleAdmin);
+    if (ops && !enabled) environmentUnavailable();
+    if (enabled && (!resources || !fence || resources.orgId !== orgId ||
+        resources.functionName !== existing.fc_function_name || fence.appId !== appId)) environmentUnavailable();
+    const owner: OperationFence | undefined = ownerFence;
+    const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!,
+      versioned ? () => readServingFunction(resources, existing, resources!.region) : readAppFunction,
+      { exists: appFunctionExists, fence: owner }) : undefined;
+    const checkFence = async () => {
+      verificationSignal?.throwIfAborted();
+      await assertFence(fence!, lifecycleAdmin);
+    };
+    const databasePassword = runtime !== undefined && needsDatabase(existing.type)
+      ? await resolveDatabasePassword({
+        admin: lifecycleAdmin, resources: resources!, appId, orgId, slug: existing.slug, runtime, fence: owner,
+        deployedType: existing.deployed_type, env: envFor(existing), checkFence,
+      })
+      : undefined;
+    verificationSignal?.throwIfAborted();
+    if (fence) await assertFence(fence, lifecycleAdmin);
+    const callbacks = !!readAppsCloudApiUrl();
+    const credentials = runtime === undefined ? undefined : await resolveRuntimeSecrets({
+      admin: lifecycleAdmin, appId, appEnvironmentId: resources!.environmentId, runtime, checkFence, fence: owner,
+      storage: !!cloud.appStorage && callbacks, action: callbacks,
+      caller: enrollment?.caller, readEnrollment,
+      database: databasePassword === undefined ? undefined : {
+        database: resources!.database, schema: resources!.schema, role: resources!.role,
+        password: databasePassword, env: envFor(existing),
+      },
+    });
+    const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources, credentials?.values);
+    verificationSignal?.throwIfAborted();
+    const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, credentials?.values, resources?.environmentId);
+    verificationSignal?.throwIfAborted();
+    let cronSigningKey = credentials?.values[APP_CRON_SIGNING_KEY_ENV];
+    // Only the compatibility protocol permits optional unsigned Cron.
+    if (!credentials) {
+      try {
+        cronSigningKey = await ensureAppCronSigningKey(lifecycleAdmin, appId);
+      } catch (error) {
+        verificationSignal?.throwIfAborted();
+        if (error instanceof ApiError && error.code === "app_secrets_unavailable") throw error;
+        if (await secretModeEnabled(lifecycleAdmin)) environmentUnavailable();
+        console.warn("[apps] legacy deploy without a cron signing key", { appId });
+      }
+    }
+    const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
+    // Read at finalize, not at deploy start: an env edit made while a build
+    // was running belongs to the function that is about to be written, and
+    // reading it earlier would ship the previous values under a deploy the
+    // operator watched succeed after their change.
+    if (ops && (!Array.isArray(claimed.variables) || !claimed.envDeployedAt)) environmentUnavailable();
+    const userEnv = await buildUserEnvForFinalize(appId, ops ? claimed.variables : undefined, resources);
+    verificationSignal?.throwIfAborted();
+    if (stageOne) stripStageOneDeployEnv(userEnv);
+    const envDeployedAt = ops ? claimed.envDeployedAt : new Date().toISOString();
+    if (fence) await assertFence(fence, lifecycleAdmin);
+    // Only a server-owned M2 claim may opt into C1. The old B2 claim
+    // has no such field, and M1 blocks legacy claims on managed sites.
+    let fcCandidate: ReturnType<typeof candidateDeployment> | undefined;
+    let finishCandidate: (ref: import("../../app-environments/fc-state.js").VersionRef,
+      proof: ReturnType<typeof functionBinding>, deployment: object) => Promise<unknown>;
+    let fcProof: ReturnType<typeof functionBinding> | undefined;
+    if (versioned !== (claimed.fcCandidate !== undefined)) throw unknownRelease();
+    if (owner && versioned) {
+      if (!ops || !resources || !release || !forgeHosted || image || b1 || !credentials) environmentUnavailable();
+      const env = envFor(existing);
+      const compute = resolveAppPlatform(resources.infraProfile).platform?.compute;
+      const entry = compute?.ops({ originAuth: readAppsOriginAuthConfig(env) }).stableEntry?.({
+        ...appFunctionTargetFromRow(existing), appId, slug: existing.slug,
+        ...(resources.initial === false && { originEnvironmentId: owner.environmentId }),
+      });
+      if (!entry || !compute.fcVersions) environmentUnavailable();
+      fcCandidate = candidateDeployment({
+        admin: lifecycleAdmin, env, ops, release, resources, requestHash, plan: claimed.fcCandidate,
+        database: needsDatabase(existing.type) ? resources.databasePin : null,
+        fence: owner, entry, versions: config => compute.fcVersions(config), checkFence,
+      });
+      finishCandidate = async (ref, proof, deployment) => {
+        const service = createFcSwitch({
+          entry,
+          versions: compute.fcVersions(),
+          ...aliasCheckpoints(ops, requestHash),
+          load: async f => {
+            await checkFence();
+            if (!usesPrivateFcOrigin()) environmentUnavailable();
+            return fcCandidate!.entryPlan(ref);
+          },
+          step: (f, step, data) => ops.fcSwitch(f, step, {
+            ...data, requestHash, ...(step === "finish" && {
+              deployment: { ...deployment, fc_endpoint: data.entry!.endpoint },
+              functionBinding: { ...proof, triggerId: data.entry!.triggerId },
+            }),
+          }),
+        });
+        return service.switchAndCommit(owner, {
+          operationId: owner.operationId, from: claimed.fcCandidate.from, to: ref.versionId,
+        }, ref.target);
+      };
+    }
+    const providerInput = {
+      ...(fcCandidate && { fcCandidate }),
+      ...(promotionArchiveAttemptId && { promotionArchiveAttemptId }),
+      ...(fence ? { requireConfirmedDeployment: true } : {}),
+      ...appFunctionTargetFromRow(existing),
+      ...(resources ? { resources } : {}),
+      appId,
+      slug: existing.slug,
+      orgId,
+      appType: existing.type,
+      ...(databasePassword !== undefined ? { databasePassword } : {}),
+      fcFunctionName: existing.fc_function_name,
+      ossObjectName: release ? release.ossObjectName ?? "" : resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
+      ...(release?.ossBucketName ? { ossBucketName: release.ossBucketName, archiveEvidence: release.archiveEvidence } : {}),
+      platformAuthEnv,
+      ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
+      ...(b1 && { b1Deployment: b1.source, verificationSignal }),
+      // Both are platform-injected env; finalizeDeploy merges this map
+      // whole, so the action env rides it whether or not storage is on.
+      storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
+      cronSigningEnv,
+      ...(credentials ? { verifyRuntimeSecrets: credentials.verify } : {}),
+      ...(owner && { deploymentEnvironmentId: owner.environmentId }),
+      userEnv,
+      // What the daemon read out of the app's own declaration.
+      declaration,
+      image: release ? release.image : image,
+      // The repo's migrations/*.sql at the built revision; run before the
+      // function is touched (app-migrations.ts).
+      migrations,
+      gitCommitSha: deployedGitSha,
+    };
+    onInvoke();
+    const r = await cloud.finalizeDeploy(providerInput);
+    if (!!fcCandidate !== !!r.candidate) throw unknownRelease();
+    if (fence && !fcCandidate && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
+    let gateway: ReturnType<NonNullable<typeof b1>["gateway"]> | undefined;
+    if (resources && commit) {
+      const raw = await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
+      const proof = functionBinding(resources, raw);
+      if (owner && !image) {
+        const body = raw?.body ?? raw;
+        const evidence = r.deploymentEvidence;
+        if (evidence?.artifactKind !== "fc-zip-checksum" || !/^[0-9]{1,20}$/.test(evidence.artifactIdentity) ||
+            (body.state != null && body.state !== "Active") ||
+            (body.lastUpdateStatus != null && body.lastUpdateStatus !== "Successful") ||
+            body.codeChecksum !== evidence.artifactIdentity || body.customContainerConfig ||
+            !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
+            body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
+            body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
+            body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId) throw unknownRelease();
+      }
+      if (owner && image) {
+        const body = raw?.body ?? raw;
+        const evidence = r.deploymentEvidence;
+        const digest = immutableImageDigest(image);
+        if (!digest || evidence?.artifactKind !== "image-sha256" || evidence.artifactIdentity !== digest ||
+            body.state !== "Active" || body.lastUpdateStatus !== "Successful" ||
+            !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
+            body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
+            body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
+            body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId ||
+            !body.customContainerConfig?.resolvedImageUri?.endsWith("@sha256:" + digest)) throw unknownDeploymentOutcome();
+      }
+      if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
+      if (owner && !fcCandidate && (typeof r.triggerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(r.triggerId)))
+        throw unknownDeploymentOutcome();
+      gateway = b1?.gateway(r.deploymentEvidence, (raw?.body ?? raw).environmentVariables, envFor(existing));
+      if (fcCandidate) fcProof = proof;
+      else commit.bindFunction(owner ? { ...proof, triggerId: r.triggerId } : proof);
+    }
+    const deployment = {
+      fc_status: "live",
+      uses_app_code_domain: usesAppCodeDomain,
+      fc_endpoint: r.fcEndpoint,
+      // Both until P3.4 drops git_commit_sha (an older FC reads it).
+      ...(enrollment ? { deployed_revision: enrollment.appRevision, git_commit_sha: deployedGitSha }
+        : deployedGitSha ? { deployed_revision: deployedGitSha, git_commit_sha: deployedGitSha } : {}),
+      // What is now running, as opposed to what the deploy set out to
+      // build. They differ when an app's declaration changed mid-deploy.
+      runtime: declaration.build.kind,
+      start_spec: declaration.start,
+      artifact_verification: artifactVerification,
+      // The function that just went live carries this auth_mode's env.
+      // Recording it here is what lets `authModePendingRedeploy` clear —
+      // and what makes the pending state a property of the row rather
+      // than of one desktop's memory.
+      deployed_auth_mode: existing.auth_mode ?? "none",
+      // And the type this finalize actually built with — the value read
+      // above and handed to needsDatabase, not whatever the row says by
+      // now: a PATCH that lands while the function is being written did
+      // not reach it. Clears `typePendingRedeploy`.
+      deployed_type: existing.type,
+      // Same idea for the environment: what is baked into the function
+      // that just went live. Compared against env_updated_at to tell the
+      // operator their last env change is not live yet.
+      env_deployed_at: envDeployedAt,
+      // Backfill for rows created before createApp settled the tenant.
+      //
+      // This used to be gated on `needsDatabase(existing.type)`, because
+      // org_id then meant "the org database this app's schema lives in"
+      // and a static app has no schema anywhere. Under the live-tenant
+      // meaning (20260923200000) every app has a tenant, static ones
+      // included — they have a login wall like any other.
+      //
+      // The data plane does not get confused by that: it gates on the
+      // app TYPE before it ever reads org_id (the `app_has_no_database`
+      // 409 above the read in appDataTarget, and the same check in
+      // app-deploy), so a non-null org_id on a static app never sends
+      // anyone looking for a schema.
+      ...(orgId ? { org_id: orgId } : {}),
+      provision_error: null,
+      deploy_token: null,
+      deploy_use_app_code_domain: null,
+      deploy_started_at: null,
+      updated_at: new Date().toISOString(),
+    };
+    verificationSignal?.throwIfAborted();
+    if (fcCandidate) {
+      if (!r.candidate || !fcProof || !owner || !ops) throw unknownRelease();
+      await finishCandidate!(r.candidate, fcProof, deployment);
+    }
+    return { deployment, gateway, r, owner, switched: !!fcCandidate };
+  }
+
   const repository = {
+    async [promotionApply](input: PromotionApplyInput): Promise<void> {
+      const { admin, ops, fence, release, requestHash } = input;
+      const { appId, environmentId, attemptId, token } = fence;
+      const existing = { ...input.projection };
+      const { source } = release.manifest;
+      const revision = source.commitSha;
+      const declaration = parseAppDeployDeclaration(input.declaration);
+      const migrations = parseAppMigrations(input.migrations);
+      if (!attemptId || !token || existing.id !== appId || source.appId !== appId ||
+          source.appEnvironmentId === environmentId || !isHostedRepositoryId(source.repositoryId) ||
+          !release.archiveEvidence || !release.ossObjectName || !release.ossBucketName || release.image ||
+          isContainerKind(declaration.build.kind) || declaration.start.healthCheckPath ||
+          !usesPrivateFcOrigin() || !["data_app", "static_web"].includes(existing.type)) environmentUnavailable();
+      await assertFence(fence, admin);
+      const resources = await hydrateResources(existing, { appId, environmentId, mode: "active" }, attemptId, fence, admin);
+      if (!resources || resources.restoreOperationId || resources.functionName !== existing.fc_function_name ||
+          resources.artifactBucket !== release.ossBucketName) environmentUnavailable();
+      // A promotion cannot adopt LATEST. The database checks gateway dependencies
+      // under the operation lock before granting the FC candidate claim.
+      if (resources.currentDeploymentId) {
+        if (await ops.readFcMode(environmentId) !== "stable" ||
+            resources.bindings.find(b => b.purpose === "trigger")?.evidence?.version !== "stable") environmentUnavailable();
+        existingFcEntry(resources, resources.currentDeploymentId, existing.fc_endpoint);
+      } else if (resources.functionId || resources.bindings.some(b => b.purpose === "trigger")) environmentUnavailable();
+      verifyDeployLogs(resources, existing);
+      const usesAppCodeDomain = existing.uses_app_code_domain === true || existing.deploy_use_app_code_domain === true;
+      assertDeployAllowed({ ...appFunctionTargetFromRow(existing), slug: existing.slug, id: appId,
+        usesAppCodeDomain, auth_mode: existing.auth_mode, runtime: existing.runtime });
+      validateAppOrigin({ ...appFunctionTargetFromRow(existing), slug: existing.slug }, existing.infra_profile);
+      const cloud = platformFor(existing);
+      if (!cloud.finalizeDeploy) throw deployUnavailable(cloud.deployUnavailableReason);
+      const commit = environmentCommit(fence, token, attemptId, revision, requestHash, ops);
+      const claim = fcClaim(existing, resources, usesAppCodeDomain, declaration, release, requestHash, revision, revision);
+      await reserveDeployResources(existing, resources, fence, admin, true);
+      const claimed = await ops.claimFc(fence, claim);
+      let invoked = false;
+      try {
+        const { switched } = await applyDeployment({
+          existing, resources, lifecycleAdmin: admin, fence, ops, ownerFence: fence, versioned: true,
+          claimed, requestHash, usesAppCodeDomain, release, declaration, migrations, deployedGitSha: revision,
+          artifactVerification: null, commit, forgeHosted: true, enrollment: null, readEnrollment: async () => null,
+          stageOne: true, promotionArchiveAttemptId: release.archiveEvidence.locator.split("/")[5],
+          onInvoke: () => { invoked = true; },
+        });
+        if (!switched) throw unknownRelease();
+      } catch (error: any) {
+        if (error?.code === "fc_candidate_conflict" || error?.providerOutcomeUnknown) throw error;
+        if (invoked && error?.providerOutcome !== "not_written") throw unknownRelease();
+        await ops.fcSwitch(fence, "not_written", { requestHash, revision });
+        throw error;
+      }
+      invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain,
+        customDomain: existing.custom_domain });
+    },
+
     ...makeRollbackRepo({
       getCurrentUser, serviceRoleClient,
       async resolve(snapshot, admin, { appId, appEnvironmentId: environmentId }) {
@@ -1310,7 +1689,9 @@ export function makeAppsRepo(host: any) {
       }
       return { ...appView(data), ...fields[0], ...summary, canManageDeployment: permission?.level === "admin", ...extra,
         environmentMode: summary?.environmentMode ?? appEnvironmentMode(summary?.multiEnvironmentEnabledAt, !!this.appEnvironmentId || !!selectable?.has(data.id)),
-        ...(this.appEnvironmentId ? { appEnvironmentId: this.appEnvironmentId } : {}),
+        ...(this.appEnvironmentId ? { appEnvironmentId: this.appEnvironmentId,
+          canDeploy: !!permission && await canDirectDeploy(permission.callerUserId, data.id, this.appEnvironmentId).catch(() => false),
+        } : {}),
         ...(deploymentReceipt ? { deploymentReceipt } : {}),
         ...(copyPendingMigrationNames ? { copyPendingMigrationNames } : {}),
         ...(options?.includeOriginSecurity === false ? {} :
@@ -1480,7 +1861,7 @@ export function makeAppsRepo(host: any) {
             Object.keys(patch).some(k => !["fcStatus", "deployToken", "deployError", "attemptId"].includes(k))) {
           throw new ApiError(409, "lifecycle_conflict", "Report the build transition separately");
         }
-        const { operation } = await ops.read(cur);
+        const { operation } = await ops.read(cur, false, true);
         if (!patch.deployToken || patch.deployToken !== operation?.token || !patch.attemptId || patch.attemptId !== operation.attemptId) {
           throw new ApiError(409, "deploy_token_mismatch", "Build callback does not own this deployment");
         }
@@ -1494,7 +1875,10 @@ export function makeAppsRepo(host: any) {
         ? await this.resolveAppCallerPermissionForApp({ id: appId }) : await this.requireVisibleAppAdmin({ id: appId }));
       if (!callerPermission) return null;
       const auth = scopedAuth ? await serviceAccess(cur, this.appEnvironmentId, callerPermission, "admin", true) : undefined;
-      if (!auth?.persist && callerPermission.level !== "admin") {
+      const pilotBuild = deployment && callerPermission.level === "write" &&
+        ["building","deploy_error"].includes(patch.fcStatus!) &&
+        Object.keys(patch).every(k => ["fcStatus","deployToken","deployError","attemptId"].includes(k));
+      if (!auth?.persist && !pilotBuild && callerPermission.level !== "admin") {
         throw new ApiError(403, "app_admin_required", "Application admin required");
       }
       if (auth?.persist) this.assertNotInheritedFor(callerPermission, "manage_access");
@@ -1693,7 +2077,7 @@ export function makeAppsRepo(host: any) {
       // Same escalation the sibling grant write uses (see setAppAccess).
       const writer = callerIsCreator
         ? supabase
-        : await serviceRoleClient("apply an app update authorized by an admin grant");
+        : await serviceRoleClient("apply authorized app update");
       let update = writer.from("apps").update(set).eq("id", appId);
       if (activeBuild || patch.fcStatus === "deploy_error") {
         // The database clears attempt fields and finishes its lifecycle in
@@ -1872,7 +2256,7 @@ export function makeAppsRepo(host: any) {
     async appDeployWriter(app: { id: string }) {
       return (await this.isAppCreator(app))
         ? supabase
-        : await serviceRoleClient("write app deploy state authorized by an admin grant");
+        : await serviceRoleClient("write authorized deployment state");
     },
 
     // An override can promote or demote a visible app member for this
@@ -1883,7 +2267,9 @@ export function makeAppsRepo(host: any) {
         : await this.requireVisibleAppAdmin({ id: appId });
       if (!permission) throw new ApiError(404, "not_found", "App not found");
       const resolved = await resolveAuthorizedTarget(appId, this.appEnvironmentId, "write", permission.callerUserId);
-      if (!resolved.ops && permission.level !== "admin") {
+      if (!resolved.ops && permission.level !== "admin" &&
+          !(permission.level === "write" && this.appEnvironmentId && resolved.target.mode === "active" &&
+            await canDirectDeploy(permission.callerUserId,appId,this.appEnvironmentId))) {
         throw new ApiError(403, "app_admin_required", "Application admin required");
       }
       return { ...resolved, permission, callerUserId: permission.callerUserId };
@@ -1898,7 +2284,7 @@ export function makeAppsRepo(host: any) {
       const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
       const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId);
       const existing = await withRepo(found);
-      const scoped = await ops?.read(existing);
+      const scoped = await ops?.read(existing, false, true);
       // The B1 read projection still includes an expired reservation. Only
       // ignore it for this exact attempt. Begin rechecks under the DB lock.
       if (ops && ["reserved", "uploading", "awaiting_build", "building"].includes(scoped.state)) {
@@ -2015,7 +2401,7 @@ export function makeAppsRepo(host: any) {
       if (!existing) return null;
       const { ops } = await this.deploymentTarget(appId);
       if (ops) {
-        const { operation } = await ops.read(existing);
+        const { operation } = await ops.read(existing, false, true);
         if (operation?.token !== input.deployToken || (input.attemptId !== undefined && operation.attemptId !== input.attemptId)) return { cancelled: false };
         return { cancelled: await ops.transition("cancel", operation) === true };
       }
@@ -2048,7 +2434,7 @@ export function makeAppsRepo(host: any) {
       const { target: environment, ops } = await this.deploymentTarget(appId);
       const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId, found.deploy_attempt_id ?? null);
       const existing = await withRepo(found);
-      const scoped = await ops?.read(existing);
+      const scoped = await ops?.read(existing, false, true);
       if (existing.copy_deployment_pending === true) {
         throw new ApiError(409, "app_copy_setup_required", "Confirm the copied app's access settings and environment before deployment.");
       }
@@ -2245,7 +2631,7 @@ export function makeAppsRepo(host: any) {
         const { target: environment, ops, callerUserId } = await this.deploymentTarget(appId);
         const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId, found.deploy_attempt_id ?? null);
         const existing = await withRepo(found);
-        const scoped = await ops?.read(existing);
+        const scoped = await ops?.read(existing, false, true);
         // Stage One eligibility is not gateway enrollment. The database checks
         // actual gateway dependencies before granting the FC release path.
         if (scoped?.snapshot?.fcRelease === true) clearDeadline?.();
@@ -2273,14 +2659,6 @@ export function makeAppsRepo(host: any) {
             input.buildProof.artifactDigest, releaseId);
           return { ...await this.presentApp({ ...row, environment_code: row.environment_code ?? existing.environment_code }), ...receipt };
         };
-        const deploymentPolicy = (resources: ResourceTarget, usesAppCodeDomain: boolean) => fcGatewayPolicy({
-          id: appId, environmentId: resources.environmentId, environmentCode: resources.environmentCode,
-          initialEnvironmentId: resources.initial ? resources.environmentId : undefined,
-          slug: existing.slug, orgId: existing.org_id, appCode: existing.app_code, usesAppCodeDomain,
-          functionNamingMode: resources.functionNamingMode, authMode: existing.auth_mode ?? "none",
-          authAudience: existing.auth_audience, authScope: existing.auth_scope, authRules: existing.auth_rules,
-          customDomain: existing.custom_domain, customDomainVerifiedAt: existing.custom_domain_verified_at,
-        }, envFor(existing));
         if (!existing.deploy_token || existing.deploy_token !== deployToken) {
           if (environment.environmentId && !existing.deploy_token) {
             const committed = ops ? await ops.rpc("replay", { token: deployToken, requestHash })
@@ -2322,7 +2700,7 @@ export function makeAppsRepo(host: any) {
                 async verify(s) {
                   const { target, checksum, triggerId, endpoint } = s.entry;
                   const usesAppCodeDomain = existing.uses_app_code_domain === true || existing.deploy_use_app_code_domain === true;
-                  const policy = deploymentPolicy(r, usesAppCodeDomain);
+                  const policy = deploymentPolicy(existing, r, usesAppCodeDomain);
                   if (s.kind !== "deploy" || !f.attemptId || target.accountId !== r.account || target.region !== r.region ||
                       target.functionName !== r.functionName || (r.functionId && r.functionId !== target.functionId) ||
                       policy.routingDigest !== s.entry.routingDigest || policy.login !== s.entry.login ||
@@ -2400,31 +2778,7 @@ export function makeAppsRepo(host: any) {
         if (resources && String(fence?.generation) !== String(resources.generation)) environmentUnavailable();
         const release = ops ? await deploymentRelease(resources!, ops, scoped.snapshot,
           target => this.resolveBuildSource(target)).seal(scoped.operation, input) : undefined;
-        if (resources && fence) {
-          const { error } = await lifecycleAdmin.rpc("reserve_environment_function", {
-            p_op: fence.operationId, p_generation: fence.generation, p_account: resources.account,
-            p_region: resources.region, p_name: resources.functionName, p_profile: resources.infraProfile,
-          });
-          if (error?.message === "conflicting_function_binding") {
-            throw new ApiError(409, "function_binding_conflict", "The function address cannot be reserved");
-          }
-          if (error) environmentUnavailable();
-          if (resources.artifactKey) {
-            if (!resources.bindings.some(b => b.purpose === "artifact")) environmentUnavailable();
-            await pinStorage(existing, resources, "artifact", fence.operationId);
-          }
-          if (cloud.appStorage && readAppsCloudApiUrl()) {
-            await pinStorage(existing, resources, "storage", fence.operationId);
-          }
-          if (needsDatabase(existing.type)) {
-            const pin = databaseReservation(resources, resources.infraProfile, envFor(existing));
-            const reservation = await lifecycleAdmin.rpc("reserve_environment_database", {
-              p_op: fence.operationId, p_generation: fence.generation, p_pin: pin,
-            });
-            if (reservation.error) environmentUnavailable();
-            resources.databasePin = pin;
-          }
-        }
+        if (resources && fence) await reserveDeployResources(existing, resources, fence, lifecycleAdmin);
         const commit = fence && environmentCommit(fence, deployToken, existing.deploy_attempt_id, revision, requestHash, ops);
         // This supersedes the feature's token-only claim: retain that token check
         // AND main's state/lifecycle checks before FC or storage mutation.
@@ -2439,13 +2793,8 @@ export function makeAppsRepo(host: any) {
           if (!ops || !resources || !release || !forgeHosted || image || resources.restoreOperationId ||
               !usesPrivateFcOrigin() || !["data_app", "static_web"].includes(existing.type) ||
               !release.archiveEvidence || declaration.start.healthCheckPath) environmentUnavailable();
-          const policy = { ...deploymentPolicy(resources, usesAppCodeDomain),
-            minInstances: declaration.start.alwaysOn ? 1 as const : 0 as const };
-          const claim = {
-            requestHash, revision, gitCommitSha, releaseId: release.releaseId, artifact: release.archiveEvidence, policy,
-            target: { appId, environmentId: resources.environmentId, functionId: resources.functionId,
-              functionName: resources.functionName, accountId: resources.account, region: resources.region },
-          };
+          const claim = fcClaim(existing, resources, usesAppCodeDomain, declaration, release, requestHash, revision, gitCommitSha);
+          const { policy } = claim;
           if (resources.currentDeploymentId) {
             const mode = await ops.readFcMode(resources.environmentId);
             if (mode === "legacy") {
@@ -2545,244 +2894,14 @@ export function makeAppsRepo(host: any) {
             throw new ApiError(409, "stage_one_deploy_archive_conflict", "App archive requires a new deployment reservation");
           }
           const deployedGitSha = enrollment && !forgeHosted ? null : gitCommitSha;
-          // Convenience env for the app's own code. The login wall does not
-          // depend on it: the proxy gateway enforces the wall before a request
-          // reaches the function at all, so an app that has never been redeployed
-          // is still protected the moment auth_mode flips.
-          let platformAuthEnv: Record<string, string> | undefined;
-          if (resources?.initial === false || (existing.auth_mode ?? "none") === "platform") {
-            platformAuthEnv = buildPlatformAuthEnv({ appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain,
-              functionNamingMode: existing.function_naming_mode, environmentCode: existing.environment_code });
-          }
-          // Which database this app's data lives in is a fact decided once, at
-          // the first successful finalize — not a property re-derived from the
-          // team's CURRENT org. `teams.oid` is nullable and nothing guards it, so
-          // re-deriving after it changes would provision a brand-new empty schema
-          // in a different database and take the app live with no data. Deploy
-          // where the data already is.
-          const orgId = existing.org_id ?? null;
-          if (fence) await assertFence(fence, lifecycleAdmin);
-          const enabled = await secretModeEnabled(lifecycleAdmin);
-          if (ops && !enabled) environmentUnavailable();
-          if (enabled && (!resources || !fence || resources.orgId !== orgId ||
-              resources.functionName !== existing.fc_function_name || fence.appId !== appId)) environmentUnavailable();
-          const owner: OperationFence | undefined = ops ? scoped.operation : undefined;
-          const runtime = enabled ? await readBoundRuntime(lifecycleAdmin, resources!,
-            versioned ? () => readServingFunction(resources, existing, resources!.region) : readAppFunction,
-            { exists: appFunctionExists, fence: owner }) : undefined;
-          const checkFence = async () => {
-            verificationSignal?.throwIfAborted();
-            await assertFence(fence!, lifecycleAdmin);
-          };
-          const databasePassword = runtime !== undefined && needsDatabase(existing.type)
-            ? await resolveDatabasePassword({
-              admin: lifecycleAdmin, resources: resources!, appId, orgId, slug: existing.slug, runtime, fence: owner,
-              deployedType: existing.deployed_type, env: envFor(existing), checkFence,
-            })
-            : undefined;
-          verificationSignal?.throwIfAborted();
-          if (fence) await assertFence(fence, lifecycleAdmin);
-          const callbacks = !!readAppsCloudApiUrl();
-          const credentials = runtime === undefined ? undefined : await resolveRuntimeSecrets({
-            admin: lifecycleAdmin, appId, appEnvironmentId: resources!.environmentId, runtime, checkFence, fence: owner,
-            storage: !!cloud.appStorage && callbacks, action: callbacks,
-            caller: enrollment?.caller, readEnrollment,
-            database: databasePassword === undefined ? undefined : {
-              database: resources!.database, schema: resources!.schema, role: resources!.role,
-              password: databasePassword, env: envFor(existing),
-            },
+          const { deployment, gateway, r, owner, switched } = await applyDeployment({
+            existing, resources, lifecycleAdmin, fence, ops, ownerFence: ops ? scoped.operation : undefined,
+            versioned, claimed, requestHash, usesAppCodeDomain, release, declaration, migrations, image,
+            deployedGitSha, artifactVerification, commit, forgeHosted, b1, enrollment, readEnrollment,
+            stageOne: !!stageOne, archiveAttemptId, verificationSignal, onInvoke: () => { providerInvoked = true; },
           });
-          const storageEnv = await buildStorageEnvForFinalize(existing, verificationSignal, resources, credentials?.values);
-          verificationSignal?.throwIfAborted();
-          const actionEnv = await buildActionEnvForFinalize(existing, verificationSignal, credentials?.values, resources?.environmentId);
-          verificationSignal?.throwIfAborted();
-          let cronSigningKey = credentials?.values[APP_CRON_SIGNING_KEY_ENV];
-          // Only the compatibility protocol permits optional unsigned Cron.
-          if (!credentials) {
-            try {
-              cronSigningKey = await ensureAppCronSigningKey(lifecycleAdmin, appId);
-            } catch (error) {
-              verificationSignal?.throwIfAborted();
-              if (error instanceof ApiError && error.code === "app_secrets_unavailable") throw error;
-              if (await secretModeEnabled(lifecycleAdmin)) environmentUnavailable();
-              console.warn("[apps] legacy deploy without a cron signing key", { appId });
-            }
-          }
-          const cronSigningEnv = cronSigningKey ? { [APP_CRON_SIGNING_KEY_ENV]: cronSigningKey } : undefined;
-          // Read at finalize, not at deploy start: an env edit made while a build
-          // was running belongs to the function that is about to be written, and
-          // reading it earlier would ship the previous values under a deploy the
-          // operator watched succeed after their change.
-          if (ops && (!Array.isArray(claimed.variables) || !claimed.envDeployedAt)) environmentUnavailable();
-          const userEnv = await buildUserEnvForFinalize(appId, ops ? claimed.variables : undefined, resources);
-          verificationSignal?.throwIfAborted();
-          if (stageOne) stripStageOneDeployEnv(userEnv);
-          const envDeployedAt = ops ? claimed.envDeployedAt : new Date().toISOString();
-          if (fence) await assertFence(fence, lifecycleAdmin);
-          // Only a server-owned M2 claim may opt into C1. The old B2 claim
-          // has no such field, and M1 blocks legacy claims on managed sites.
-          let fcCandidate: ReturnType<typeof candidateDeployment> | undefined;
-          let finishCandidate: (ref: import("../../app-environments/fc-state.js").VersionRef,
-            proof: ReturnType<typeof functionBinding>, deployment: object) => Promise<unknown>;
-          let fcProof: ReturnType<typeof functionBinding> | undefined;
-          if (versioned !== (claimed.fcCandidate !== undefined)) throw unknownRelease();
-          if (owner && versioned) {
-            if (!ops || !resources || !release || !forgeHosted || image || b1 || !credentials) environmentUnavailable();
-            const env = envFor(existing);
-            const compute = resolveAppPlatform(resources.infraProfile).platform?.compute;
-            const entry = compute?.ops({ originAuth: readAppsOriginAuthConfig(env) }).stableEntry?.({
-              ...appFunctionTargetFromRow(existing), appId, slug: existing.slug,
-              ...(resources.initial === false && { originEnvironmentId: owner.environmentId }),
-            });
-            if (!entry || !compute.fcVersions) environmentUnavailable();
-            fcCandidate = candidateDeployment({
-              admin: lifecycleAdmin, env, ops, release, resources, requestHash, plan: claimed.fcCandidate,
-              database: needsDatabase(existing.type) ? resources.databasePin : null,
-              fence: owner, entry, versions: config => compute.fcVersions(config), checkFence,
-            });
-            finishCandidate = async (ref, proof, deployment) => {
-              const service = createFcSwitch({
-                entry,
-                versions: compute.fcVersions(),
-                ...aliasCheckpoints(ops, requestHash),
-                load: async f => {
-                  await checkFence();
-                  if (!usesPrivateFcOrigin()) environmentUnavailable();
-                  return fcCandidate!.entryPlan(ref);
-                },
-                step: (f, step, data) => ops.fcSwitch(f, step, {
-                  ...data, requestHash, ...(step === "finish" && {
-                    deployment: { ...deployment, fc_endpoint: data.entry!.endpoint },
-                    functionBinding: { ...proof, triggerId: data.entry!.triggerId },
-                  }),
-                }),
-              });
-              return service.switchAndCommit(owner, {
-                operationId: owner.operationId, from: claimed.fcCandidate.from, to: ref.versionId,
-              }, ref.target);
-            };
-          }
-          const providerInput = {
-            ...(fcCandidate && { fcCandidate }),
-            ...(fence ? { requireConfirmedDeployment: true } : {}),
-            ...appFunctionTargetFromRow(existing),
-            ...(resources ? { resources } : {}),
-            appId,
-            slug: existing.slug,
-            orgId,
-            appType: existing.type,
-            ...(databasePassword !== undefined ? { databasePassword } : {}),
-            fcFunctionName: existing.fc_function_name,
-            ossObjectName: release ? release.ossObjectName ?? "" : resources ? resources.artifactKey ?? "" : appOssObjectName(appId, archiveAttemptId),
-            ...(release?.ossBucketName ? { ossBucketName: release.ossBucketName, archiveEvidence: release.archiveEvidence } : {}),
-            platformAuthEnv,
-            ...(enrollment ? { stageOneEnv: enrollment.env, verificationSignal } : {}),
-            ...(b1 && { b1Deployment: b1.source, verificationSignal }),
-            // Both are platform-injected env; finalizeDeploy merges this map
-            // whole, so the action env rides it whether or not storage is on.
-            storageEnv: storageEnv || actionEnv ? { ...storageEnv, ...actionEnv } : undefined,
-            cronSigningEnv,
-            ...(credentials ? { verifyRuntimeSecrets: credentials.verify } : {}),
-            ...(owner && { deploymentEnvironmentId: owner.environmentId }),
-            userEnv,
-            // What the daemon read out of the app's own declaration.
-            declaration,
-            image: release ? release.image : image,
-            // The repo's migrations/*.sql at the built revision; run before the
-            // function is touched (app-migrations.ts).
-            migrations,
-            gitCommitSha: deployedGitSha,
-          };
-          providerInvoked = true;
-          const r = await cloud.finalizeDeploy(providerInput);
-          if (!!fcCandidate !== !!r.candidate) throw unknownRelease();
-          if (fence && !fcCandidate && r.providerOutcome !== "confirmed") throw unknownDeploymentOutcome();
-          let gateway: ReturnType<NonNullable<typeof b1>["gateway"]> | undefined;
-          if (resources && commit) {
-            const raw = await readAppFunction(resources.functionName, resources.region, resources.infraProfile);
-            const proof = functionBinding(resources, raw);
-            if (owner && !image) {
-              const body = raw?.body ?? raw;
-              const evidence = r.deploymentEvidence;
-              if (evidence?.artifactKind !== "fc-zip-checksum" || !/^[0-9]{1,20}$/.test(evidence.artifactIdentity) ||
-                  (body.state != null && body.state !== "Active") ||
-                  (body.lastUpdateStatus != null && body.lastUpdateStatus !== "Successful") ||
-                  body.codeChecksum !== evidence.artifactIdentity || body.customContainerConfig ||
-                  !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
-                  body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
-                  body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
-                  body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId) throw unknownRelease();
-            }
-            if (owner && image) {
-              const body = raw?.body ?? raw;
-              const evidence = r.deploymentEvidence;
-              const digest = immutableImageDigest(image);
-              if (!digest || evidence?.artifactKind !== "image-sha256" || evidence.artifactIdentity !== digest ||
-                  body.state !== "Active" || body.lastUpdateStatus !== "Successful" ||
-                  !/^[a-f0-9]{32}$/.test(evidence.deployMarker) ||
-                  body.environmentVariables?.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
-                  body.environmentVariables?.TEAMCLU_APP_ENVIRONMENT_ID !== owner.environmentId ||
-                  body.environmentVariables?.TEAMCLU_APP_ID !== owner.appId ||
-                  !body.customContainerConfig?.resolvedImageUri?.endsWith("@sha256:" + digest)) throw unknownDeploymentOutcome();
-            }
-            if (r.deploymentEvidence && proof.id !== r.deploymentEvidence.functionId) throw unknownDeploymentOutcome();
-            if (owner && !fcCandidate && (typeof r.triggerId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(r.triggerId)))
-              throw unknownDeploymentOutcome();
-            gateway = b1?.gateway(r.deploymentEvidence, (raw?.body ?? raw).environmentVariables, envFor(existing));
-            if (fcCandidate) fcProof = proof;
-            else commit.bindFunction(owner ? { ...proof, triggerId: r.triggerId } : proof);
-          }
-          const deployment = {
-            fc_status: "live",
-            uses_app_code_domain: usesAppCodeDomain,
-            fc_endpoint: r.fcEndpoint,
-            // Both until P3.4 drops git_commit_sha (an older FC reads it).
-            ...(enrollment ? { deployed_revision: enrollment.appRevision, git_commit_sha: deployedGitSha }
-              : deployedGitSha ? { deployed_revision: deployedGitSha, git_commit_sha: deployedGitSha } : {}),
-            // What is now running, as opposed to what the deploy set out to
-            // build. They differ when an app's declaration changed mid-deploy.
-            runtime: declaration.build.kind,
-            start_spec: declaration.start,
-            artifact_verification: artifactVerification,
-            // The function that just went live carries this auth_mode's env.
-            // Recording it here is what lets `authModePendingRedeploy` clear —
-            // and what makes the pending state a property of the row rather
-            // than of one desktop's memory.
-            deployed_auth_mode: existing.auth_mode ?? "none",
-            // And the type this finalize actually built with — the value read
-            // above and handed to needsDatabase, not whatever the row says by
-            // now: a PATCH that lands while the function is being written did
-            // not reach it. Clears `typePendingRedeploy`.
-            deployed_type: existing.type,
-            // Same idea for the environment: what is baked into the function
-            // that just went live. Compared against env_updated_at to tell the
-            // operator their last env change is not live yet.
-            env_deployed_at: envDeployedAt,
-            // Backfill for rows created before createApp settled the tenant.
-            //
-            // This used to be gated on `needsDatabase(existing.type)`, because
-            // org_id then meant "the org database this app's schema lives in"
-            // and a static app has no schema anywhere. Under the live-tenant
-            // meaning (20260923200000) every app has a tenant, static ones
-            // included — they have a login wall like any other.
-            //
-            // The data plane does not get confused by that: it gates on the
-            // app TYPE before it ever reads org_id (the `app_has_no_database`
-            // 409 above the read in appDataTarget, and the same check in
-            // app-deploy), so a non-null org_id on a static app never sends
-            // anyone looking for a schema.
-            ...(orgId ? { org_id: orgId } : {}),
-            provision_error: null,
-            deploy_token: null,
-            deploy_use_app_code_domain: null,
-            deploy_started_at: null,
-            updated_at: new Date().toISOString(),
-          };
           let row;
-          verificationSignal?.throwIfAborted();
-          if (fcCandidate) {
-            if (!r.candidate || !fcProof || !owner || !ops) throw unknownRelease();
-            await finishCandidate!(r.candidate, fcProof, deployment);
+          if (switched) {
             row = await ops.rpc("replay", { token: deployToken, requestHash });
           } else if (stageOne && enrollment) {
             row = await finishStageOneDeployment(commit ? commit.receiptClient(lifecycleAdmin) : lifecycleAdmin, {

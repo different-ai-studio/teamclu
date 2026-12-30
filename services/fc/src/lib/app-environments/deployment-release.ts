@@ -4,7 +4,8 @@ import { resolveAppPlatform } from "../app-platform/index.js";
 import { ApiError } from "../http-utils.js";
 import { resolveAppsRegistry } from "../provisioning/apps-registry.js";
 import type { AppTarget, SourcePin } from "../repository-contract.js";
-import { environmentArtifacts, type BuildProof } from "./artifact-proof.js";
+import { parseAppMigrations } from "../provisioning/app-migrations.js";
+import { canonical, environmentArtifacts, type BuildProof } from "./artifact-proof.js";
 import { uuid } from "./inventory.js";
 import type { EnvironmentOperations, OperationFence } from "./operations.js";
 import type { VersionRef } from "./fc-state.js";
@@ -70,7 +71,10 @@ export function deploymentRelease(resources: ResourceTarget, ops: EnvironmentOpe
       const {items} = await ops.rpc("list");
       const manifest = { source: snapshot.sourcePin, artifact, buildInputDigest, declarationDigest,
         migrationDigest, configKeys: items.map(({key}: {key: string}) => key) };
-      const {releaseId} = await ops.sealRelease(fence, manifest, snapshot.configRevision);
+      const {releaseId} = await ops.sealRelease(fence, manifest, snapshot.configRevision,
+        artifact.kind === "zip" ? {
+          declaration: canonical(input.declaration), migrations: canonical(parseAppMigrations(input.migrations)),
+        } : undefined);
       const archiveEvidence = artifact.kind === "zip" ? artifact : undefined;
       let ossObjectName: string | undefined;
       let recovery: ZipArtifact | null = null;
@@ -102,9 +106,13 @@ export function verifiedReceipt(status: any, environmentId: string, attemptId: s
 /** Use the original sealed ZIP even when this deployment recovered it under
  * another object key or reuses a Release from an earlier attempt. */
 export function releaseEvidenceAttempt(ref: VersionRef, attemptId: string,
-  release: { manifest: ReleaseManifest; configRef: string | null },
+  release: { manifest: ReleaseManifest; configRef: string | null; promotionSourceId?: string },
   desired: EvidenceAttempt["desired"], database: EvidenceAttempt["database"]): EvidenceAttempt {
-  const { artifact } = normalizeRelease(release.manifest, ref.target.appId, ref.target.environmentId);
+  // This manifest is loaded by a fenced FC claim (or its recorded deployment).
+  // A promotion keeps the source pin. Runtime evidence still uses the target.
+  const sourceId = release.promotionSourceId ?? ref.target.environmentId;
+  if (!uuid.test(sourceId)) throw unknownRelease();
+  const { artifact } = normalizeRelease(release.manifest, ref.target.appId, sourceId);
   if (artifact.kind !== "zip" || !uuid.test(attemptId)) throw unknownRelease();
   return { ...ref, attemptId, artifactDigest: artifact.digest, checksum: artifact.crc64,
     configRef: release.configRef, desired, database };

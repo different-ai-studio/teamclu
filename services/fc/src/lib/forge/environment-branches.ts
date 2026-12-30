@@ -15,6 +15,21 @@ export function isHostedRepositoryId(value: unknown): boolean {
   return typeof value === "string" && isEnvironmentRepositoryId(value) && value.startsWith("gitea:");
 }
 
+/** Only use the platform credential against a validated, managed app remote. */
+export function managedRepository(app: AppRepoRow, env: NodeJS.ProcessEnv) {
+  const config = readGiteaConfig(env).config;
+  const remote = app.git_remote_url ?? "";
+  const owner = repoOwnerFromRemote(remote);
+  const fullName = owner + "/" + appRepoName(app.id);
+  if (app.git_auth_kind !== GITEA_AUTH_KIND || !config || !owner || !/^[\w-][\w.-]*$/.test(owner) ||
+      !matchesHost(remote,fullName,config.url,env)) environmentUnavailable();
+  return {
+    fullName, namespace: "gitea:" + new URL(env.GITEA_PUBLIC_URL || config.url).host,
+    root: config.url + "/api/v1/repos/" + fullName,
+    api: config.url + "/api/v1", authorization: "token " + config.token,
+  };
+}
+
 export function environmentBranches(
   app: AppRepoRow, token?: string, env: NodeJS.ProcessEnv = process.env, request: typeof fetch = fetch,
 ): EnvironmentBranches {
@@ -25,14 +40,9 @@ export function environmentBranches(
   let fullName: string;
   let namespace: string;
   if (hosted) {
-    const config = readGiteaConfig(env).config;
-    const owner = repoOwnerFromRemote(remote);
-    fullName = owner + "/" + appRepoName(app.id);
-    if (!config || !owner || !/^[\w-][\w.-]*$/.test(owner) ||
-        !matchesHost(remote,fullName,config.url,env)) environmentUnavailable();
-    namespace = "gitea:" + new URL(env.GITEA_PUBLIC_URL || config.url).host;
-    root = config.url + "/api/v1/repos/" + fullName;
-    headers.Authorization = "token " + config.token;
+    const repo = managedRepository(app, env);
+    ({ fullName, namespace, root } = repo);
+    headers.Authorization = repo.authorization;
   } else {
     const match = /^https:\/\/github\.com\/([\w-]+)\/([\w-][\w.-]*?)(?:\.git)?$/.exec(remote);
     if (!match) throw new ApiError(409,"unsupported_remote","Unsupported application repository");

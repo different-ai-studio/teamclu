@@ -95,12 +95,36 @@ impl RuntimeContextRegistry {
     /// session is issuing a command when several are attached.
     #[cfg(unix)]
     pub fn unique_host_session(&self, host: &HostCaller) -> Option<String> {
+        self.unique_session(&host.backend_kind, &host.host_generation_id)
+    }
+
+    /// Require a one-to-one mapping in both directions. Children inherit
+    /// their parent session and are never independent candidates.
+    #[cfg(unix)]
+    pub fn promotion_host(&self, session: &str) -> Option<(&str, &str)> {
+        let mut hosts = self
+            .entries
+            .iter()
+            .filter(|(_, b)| {
+                b.lifecycle_state == LifecycleState::Active
+                    && b.parent_backend_session_id.is_none()
+                    && b.teamclu_session_id == session
+            })
+            .map(|(k, _)| (k.backend_kind.as_str(), k.host_generation_id.as_str()));
+        let host = hosts.next()?;
+        (hosts.all(|other| other == host)
+            && self.unique_session(host.0, host.1).as_deref() == Some(session))
+        .then_some(host)
+    }
+
+    #[cfg(unix)]
+    fn unique_session(&self, kind: &str, generation: &str) -> Option<String> {
         let mut active = self
             .entries
             .iter()
             .filter(|(key, b)| {
-                key.backend_kind == host.backend_kind
-                    && key.host_generation_id == host.host_generation_id
+                key.backend_kind == kind
+                    && key.host_generation_id == generation
                     && b.lifecycle_state == LifecycleState::Active
                     && b.parent_backend_session_id.is_none()
             })
@@ -363,6 +387,21 @@ impl HostProcessRegistry {
         });
     }
 
+    #[cfg(unix)]
+    pub fn live_host(&self, kind: &str, generation: &str) -> Option<HostCaller> {
+        let mut matches = self
+            .by_pid
+            .iter()
+            .filter(|(_, (k, g, _))| k == kind && g == generation);
+        let (&pid, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        self.find_in_chain(&[pid], |id| {
+            super::proc_tree::process_info(id).map(|p| p.start_time)
+        })
+    }
+
     /// The first registered host in `chain` (a process and its ancestors,
     /// nearest first) whose pid still belongs to the process that was
     /// registered. `start_time_of` reads the live start time of a pid; a
@@ -607,4 +646,20 @@ fn b2_environment_requires_a_unique_live_session() {
     assert_eq!(registry.unique_host_session(&host), None);
     registry.unregister_backend_session("test", "h", "b");
     assert_eq!(registry.unique_host_session(&host).as_deref(), Some("one"));
+}
+
+#[test]
+#[cfg(unix)]
+fn promotion_session_requires_one_host_and_one_session() {
+    let mut registry = RuntimeContextRegistry::default();
+    assert_eq!(registry.promotion_host("s"), None);
+    registry.register_parent("pi", "g", "p", "s", "r");
+    assert_eq!(registry.promotion_host("s"), Some(("pi", "g")));
+    registry.register_child("pi", "g", "c", "p");
+    assert_eq!(registry.promotion_host("s"), Some(("pi", "g")));
+    registry.register_parent("pi", "g2", "p", "s", "r2");
+    assert_eq!(registry.promotion_host("s"), None);
+    registry.unregister_backend_session("pi", "g2", "p");
+    registry.register_parent("pi", "g", "p2", "s2", "r2");
+    assert_eq!(registry.promotion_host("s"), None);
 }

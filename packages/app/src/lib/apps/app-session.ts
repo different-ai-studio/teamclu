@@ -735,3 +735,44 @@ export async function enableAppMainSession(
   if (!out.ok) return { ok: false, message: out.message }
   return { ok: true, sessionId }
 }
+
+/** Promotions require an isolated Pi host in the app checkout, but must never
+ * acquire a work-session binding (mutually exclusive with promotion authority). */
+export async function createPromotionShell(input: {
+  teamId: string; appId: string; userId: string; actorId: string; agentId: string
+  title: string; current: () => boolean
+}) {
+  const { teamId, appId, userId, actorId, agentId, title, current } = input
+  const app = (await getBackend().apps.listApps(teamId)).find(row => row.id === appId && row.teamId === teamId)
+  if (!current() || app?.environmentMode !== 'multi') throw new Error('Promotion unavailable')
+  const ctx = await loadContext(app)
+  if (!current() || ctx.teamId !== teamId || ctx.authUserId !== userId ||
+      ctx.creatorActorId !== actorId || ctx.localDaemonActorId !== agentId) throw new Error('Promotion identity changed')
+  const checkout = await resolveAppCheckout(app, ctx)
+  const localWorkspace = seatBindingFor(checkout, ctx)
+  if (!current() || !checkout?.seatWorkspaceId) throw new Error('Promotion checkout unavailable')
+  const { sessionId } = await createSessionShell({
+    teamId, appId, title, creatorActorId: actorId, additionalActorIds: [agentId],
+    localWorkspace, requireExactWorkspace: localWorkspace ? true : 'moveAfterCreate',
+  })
+  const workspaceId = checkout.seatWorkspaceId
+  if (!localWorkspace) {
+    // Older servers only accept another daemon's same-path workspace via a
+    // participant move. Never start the host on the temporary default seat.
+    if (!current()) throw new Error('Promotion unavailable')
+    const backend = getBackend()
+    await backend.sessionMembers.setParticipantWorkspace(sessionId, agentId, workspaceId)
+    const [seats, rows] = await Promise.all([
+      backend.sessions.getSessionParticipants(sessionId),
+      backend.workspaces.listWorkspacesByIds(teamId, [workspaceId]),
+    ])
+    if (!current() || seats.length !== 2 || !seats.some(s => s.session_id === sessionId && s.actor_id === actorId) ||
+        !seats.some(s => s.session_id === sessionId && s.actor_id === agentId && s.workspaceId === workspaceId) ||
+        rows.length !== 1 || rows[0].id !== workspaceId || rows[0].archived !== false || rows[0].path !== checkout.workdir) {
+      throw new Error('Unconfirmed promotion workspace')
+    }
+    await bindAppWorkspace(sessionId, ctx, checkout, true)
+  }
+  if (current()) rememberNewAppSession({ ...app, name: title }, teamId, sessionId)
+  return { sessionId, workspaceId, path: checkout.workdir }
+}
