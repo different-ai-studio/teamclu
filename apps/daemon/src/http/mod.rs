@@ -42,6 +42,8 @@ pub mod live_events;
 pub mod observ;
 pub mod pi_auth;
 pub mod pi_transcript;
+#[cfg(unix)]
+mod promotion_session;
 pub mod rpc;
 pub mod runtime_adapter;
 pub mod runtime_context;
