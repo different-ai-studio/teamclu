@@ -10612,6 +10612,94 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{callerAppId}/environments/{callerAppEnvironmentId}/internal-api/reauthorize:
+    get:
+      operationId: getEnvironmentApiKeyStatus
+      summary: Read the current credential reservation as caller environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: callerAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The available state confirms credential deployment only. Route access remains unverified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reservationId, status, affectedEdges]
+                properties:
+                  reservationId: { type: string, format: uuid }
+                  status: { type: string, enum: [available, disabling, pending_deployment] }
+                  affectedEdges: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: reauthorizeEnvironmentApiKey
+      summary: Replace an API key as caller environment administrator
+      description: >
+        Disabling the old key interrupts access to all current routes for this caller
+        environment on the platform-selected gateway. Only current grants can be restored.
+        The caller must separately approve and deploy the replacement credential.
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: callerAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: callerAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, reservationId]
+              properties:
+                requestId:
+                  type: string
+                  format: uuid
+                  description: Idempotency key. Retry only with identical input.
+                reservationId:
+                  type: string
+                  format: uuid
+                  description: Expected reservation of the credential being replaced.
+      responses:
+        "202":
+          description: Request accepted. Deployment and access remain unverified.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [requestId, status, affectedEdges]
+                properties:
+                  requestId: { type: string, format: uuid }
+                  status: { type: string, enum: [disabling, pending_deployment] }
+                  affectedEdges: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants:
     post:
       operationId: prepareEnvironmentApiGrant

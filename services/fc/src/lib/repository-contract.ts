@@ -8,7 +8,16 @@ export type EnvironmentApiGrantReceipt = {
   edgeId: string;
   status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified" | "revocation_confirmed";
 };
+export type EnvironmentApiCaller = Pick<ApiEdgeInput, "callerAppId" | "callerAppEnvironmentId">;
+export type EnvironmentApiKeyRotation = { requestId: string; status: "disabling" | "pending_deployment"; affectedEdges: number };
+export type EnvironmentApiKeyStatus = {
+  reservationId: string;
+  status: "available" | EnvironmentApiKeyRotation["status"];
+  affectedEdges: number;
+};
 export interface EnvironmentApiGrantRepository {
+  getEnvironmentApiKeyStatus(caller: EnvironmentApiCaller): Promise<EnvironmentApiKeyStatus>;
+  reauthorizeEnvironmentApiKey(input: EnvironmentApiCaller & { requestId: string; reservationId: string }): Promise<EnvironmentApiKeyRotation>;
   prepareEnvironmentApiGrant(input: ApiEdgeInput, requestId: string): Promise<EnvironmentApiGrantReceipt>;
   getEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
   revokeEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
