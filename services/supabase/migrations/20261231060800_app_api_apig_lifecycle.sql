@@ -364,22 +364,39 @@ begin
   );
 end $$;
 
+-- Rotation keeps earlier publications for audit. A delayed readback
+-- always follows the particular interrupted write that scheduled it.
+alter table amux.app_api_apig_jobs add column recheck_source_id uuid
+  references amux.app_api_apig_jobs(id) check(recheck_source_id is null or withdrawal);
+
 create or replace function amux.app_api_apig_next(p_gateway uuid,p_owner text,p_seconds integer)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare prior record; grant_job uuid; result jsonb; candidate record; e amux.app_api_environment_edges; s jsonb;
+declare prior record; result jsonb; candidate record; e amux.app_api_environment_edges; s jsonb;
 begin
-  select id,edge_id,recheck_after into prior from amux.app_api_apig_jobs where environment_id=p_gateway
-    and recheck_after<=clock_timestamp() and exists(select from amux.app_api_apig_jobs w
-      where w.edge_id=app_api_apig_jobs.edge_id and w.withdrawal and w.state='succeeded') order by recheck_after,id limit 1;
+  select due.id,due.edge_id,due.recheck_after,due.withdrawal,g.id source_id,w.id withdrawal_id
+    into prior from amux.app_api_apig_jobs due
+    join amux.app_api_apig_jobs g on g.id=coalesce(due.recheck_source_id,due.id)
+      and g.edge_id=due.edge_id and not g.withdrawal and g.state='superseded'
+    join amux.app_api_apig_rules r on r.edge_id=due.edge_id
+    join amux.app_api_apig_jobs w on w.edge_id=r.edge_id and w.generation=r.revision
+      and w.withdrawal and w.state='succeeded' and (not due.withdrawal or due.id=w.id)
+    where due.environment_id=p_gateway and due.recheck_after<=clock_timestamp()
+    order by due.recheck_after,due.id limit 1;
   if found then
     perform amux.app_api_lock_environment_edge(prior.edge_id);
-    update amux.app_api_apig_jobs set recheck_after=null where id=prior.id and recheck_after=prior.recheck_after;
+    -- A competing poll may already have scheduled a new withdrawal lease.
+    -- Never consume the interrupted write's barrier before repair succeeds.
+    perform from amux.app_api_apig_jobs due join amux.app_api_apig_jobs w on w.id=prior.withdrawal_id
+      where due.id=prior.id and due.recheck_after=prior.recheck_after and w.state='succeeded'
+      for update of due,w;
     if found then
-      -- Only interrupted grants need drift checks. Stop on a newer intent.
-      select id into grant_job from amux.app_api_apig_jobs where edge_id=prior.edge_id and not withdrawal;
-      if amux.app_api_apig_repair(grant_job) then
-        update amux.app_api_apig_jobs set recheck_after=clock_timestamp()+interval '1 hour'
-          where edge_id=prior.edge_id and withdrawal;
+      if amux.app_api_apig_repair(prior.source_id) then
+        update amux.app_api_apig_jobs set recheck_after=null where id=prior.id and not withdrawal;
+        update amux.app_api_apig_jobs set recheck_after=clock_timestamp()+interval '1 hour',
+          recheck_source_id=prior.source_id where id=prior.withdrawal_id;
+      elsif prior.withdrawal then
+        -- A newer active grant ends periodic cleanup for the old intent.
+        update amux.app_api_apig_jobs set recheck_after=null where id=prior.withdrawal_id;
       end if;
     end if;
   end if;
