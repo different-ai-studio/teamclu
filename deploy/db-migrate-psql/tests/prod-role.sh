@@ -92,6 +92,7 @@ sql <<'SQL'
 create role teamclu_platform_function_owner nologin bypassrls;
 grant teamclu_platform_function_owner to teamclu_platform_admin with set true, inherit false;
 create schema auth;
+grant usage on schema auth to teamclu_platform_admin;
 create table auth.users(id uuid);
 grant select(id) on auth.users to teamclu_platform_function_owner;
 create schema app_api_writer authorization teamclu_migration_owner;
