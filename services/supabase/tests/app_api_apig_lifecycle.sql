@@ -160,7 +160,6 @@ select ok(amux.app_api_apig_finish((:'gone'::jsonb->>'jobId')::uuid,2,(:'gone'::
 select gen_random_uuid() fresh \gset
 select amux.app_api_apig_manage('grant',:'admin',:'b',:'eb',:'fresh',:'env',:'input',gen_random_uuid(),repeat('R',95)||'=');
 select is(amux.app_api_apig_next(:'env','worker',30)->>'edgeId',:'fresh','only new intent can reuse existing delivery');
-savepoint deploying;
 reset role;
 select pg_temp.b1_joint_deploy(:'fresh','prod',true);
 select id active_op,amux.operation_fence(o)||jsonb_build_object('attempt',o.attempt_id,'revision',o.source_ref,
@@ -183,6 +182,5 @@ select ok((select state='failed' and finished_at is not null from amux.app_envir
  and (select revoked_at is not null from amux.app_api_environment_edges where id=:'fresh'),'failure keeps grant revoked');
 select is((select to_jsonb(e) from amux.app_environments e where id=:'ap'),:'sibling_before'::jsonb,'sibling unchanged');
 select is(amux.app_api_b1_serving(:'a',:'ea',:'env')#>>'{deployment,id}',:'ca','failed attempt keeps serving release');
-rollback to deploying;
 select * from finish();
 rollback;
