@@ -1033,13 +1033,15 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     }
   }
   async function writeHttpTrigger<T>(
-    stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>, signal?: AbortSignal,
+    stage: string, functionName: string, triggerConfig: string, verify: (exempt: boolean) => Promise<T>, signal?: AbortSignal,
     preserveExemption = false,
   ): Promise<T> {
     if (cfg.fcEntry) throw driftError(["fcEntry"]);
     let operation = "createTrigger";
     return originCall(stage, () => retryOriginPropagation(async () => {
       operation = "createTrigger";
+      let exempt = false;
+      let desired = triggerConfig;
       try {
         await writeOrigin(signal, () => client.createTrigger(functionName, new $fc.CreateTriggerRequest({
           body: new $fc.CreateTriggerInput({ triggerName: "http", triggerType: "http", triggerConfig }),
@@ -1053,24 +1055,32 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           const existing: any = await verificationCall(signal, () => client.getTrigger(functionName, "http"));
           const current = jsonObject(existing?.body?.triggerConfig);
           if (!current) throw driftError(["getTrigger"]);
-          if (current.authConfig != null && triggerExemption(jsonObject(current.authConfig))) return verify();
+          if (current.authConfig != null && triggerExemption(jsonObject(current.authConfig))) {
+            // Keep the exception only. Rotate JWKS from the trusted keyring.
+            const next = JSON.parse(triggerConfig);
+            next.authConfig.WhiteList = INTERNAL_WHITE_LIST;
+            desired = JSON.stringify(next);
+            exempt = true;
+          }
         }
         operation = "updateTrigger";
         await writeOrigin(signal, () => client.updateTrigger(functionName, "http",
-          new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig }) })));
+          new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig: desired }) })));
       }
       operation = "getTrigger";
-      return verify();
+      return verify(exempt);
     }, signal), () => operation);
   }
 
-  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal, bounded = false): Promise<string> {
+  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal, bounded = false, expectedExemption?: boolean): Promise<string> {
     const config = requireOriginConfig(cfg);
     resolveAppFunctionName({ ...target, fcFunctionName: functionName });
     const trigger: any = await verificationCall(signal, () => bounded
       ? client.getTriggerWithOptions(functionName, "http", {}, VERIFICATION_READ_RUNTIME)
       : client.getTrigger(functionName, "http"));
-    return inspectPrivateTrigger(trigger?.body, config, target).endpoint;
+    const { endpoint, exempt } = inspectPrivateTrigger(trigger?.body, config, target);
+    if (expectedExemption !== undefined && exempt !== expectedExemption) throw driftError(["authConfig.WhiteList"]);
+    return endpoint;
   }
 
   function inspectPrivateTrigger(body: any, config: OriginAuthConfig, target: OriginTarget) {
@@ -1334,7 +1344,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }, signal);
     },
 
-    async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
+    async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal, originKeyInjected = false): Promise<string> {
       if (cfg.fcEntry) return (await verifyManaged(functionName, target)).endpoint;
       const config = requireOriginConfig(cfg);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
@@ -1344,7 +1354,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         disableURLInternet: true,
         methods: HTTP_METHODS,
         authConfig: { JWKS: jwt.jwks, TokenLookup: jwt.tokenLookup, ClaimPassBy: jwt.claimPassBy },
-      }), () => readPrivateTrigger(functionName, target, signal), signal, true);
+      }), exempt => readPrivateTrigger(functionName, target, signal, false, exempt), signal, originKeyInjected);
       // Hangzhou's private list call can time out while the function has no
       // trigger. Write the JWT-only private trigger first, then audit every
       // entrypoint before publishing the URL.

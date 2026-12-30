@@ -122,11 +122,11 @@ test('do not attest unconfirmed writes or surface SDK credentials', async () => 
 test('redeploy preserves exact exemption and rejects an unexpected exemption', async () => {
   const { ops, config, writes, target, endpoint } = fixture();
   config.authConfig.WhiteList = ['/internal/api/*'];
-  assert.equal(await ops.ensurePrivateOrigin('demo', target), endpoint);
+  assert.equal(await ops.ensurePrivateOrigin('demo', target, undefined, true), endpoint);
   assert.deepEqual(config.authConfig.WhiteList, ['/internal/api/*']);
   config.authConfig.WhiteList = ['/*'];
   const count = writes.length;
-  await assert.rejects(ops.ensurePrivateOrigin('demo', target));
+  await assert.rejects(ops.ensurePrivateOrigin('demo', target, undefined, true));
   assert.equal(writes.length, count);
 });
 
@@ -160,4 +160,34 @@ test('a superseded lease after the last FC read prevents the write', async () =>
   const f = fixture();
   await assert.rejects(f.verify(async () => {}, async () => false));
   assert.equal(f.writes.length, 0);
+});
+
+test('unenrolled redeploy restores JWT-only even if the provider had an exact exemption', async () => {
+  const { ops, config, target, endpoint } = fixture();
+  config.authConfig.WhiteList = ['/internal/api/*'];
+  assert.equal(await ops.ensurePrivateOrigin('demo', target), endpoint);
+  assert.equal(config.authConfig.WhiteList, undefined);
+});
+
+test('enrolled redeploy rotates JWT keys and verifies the exact existing exemption survived', async () => {
+  const { ops, config, target, endpoint, originAuth, client } = fixture();
+  config.authConfig.WhiteList = ['/internal/api/*'];
+  const rotated = { ...originAuth, previousKey: originAuth.activeKey,
+    activeKey: { version: 'v2', masterKey: Buffer.alloc(32, 19) } };
+  Object.assign(originAuth, rotated);
+  assert.equal(await ops.ensurePrivateOrigin('demo', target, undefined, true), endpoint);
+  assert.deepEqual(config.authConfig.JWKS, originJwks(rotated, target.appId));
+  assert.deepEqual(config.authConfig.WhiteList, ['/internal/api/*']);
+  const update = client.updateTrigger;
+  client.updateTrigger = async (...args) => {
+    await update(...args);
+    delete config.authConfig.WhiteList;
+  };
+  await assert.rejects(ops.ensurePrivateOrigin('demo', target, undefined, true));
+});
+
+test('first enrolled deployment cannot add the exemption', async () => {
+  const { ops, config, target } = fixture();
+  await ops.ensurePrivateOrigin('demo', target, undefined, true);
+  assert.equal(config.authConfig.WhiteList, undefined);
 });

@@ -218,3 +218,24 @@ test('failed pre-dispatch archive check leaves the pending reset revision reusab
   await f.release();
   assert.equal(f.writes[0][key], value);
 });
+
+test('only trusted scoped origin injection requests preservation of the private exemption', async t => {
+  t.after(installOriginEnv());
+  const mode = process.env.APPS_FC_ORIGIN_MODE;
+  process.env.APPS_FC_ORIGIN_MODE = 'private-trigger-jwt';
+  t.after(() => {
+    if (mode === undefined) delete process.env.APPS_FC_ORIGIN_MODE;
+    else process.env.APPS_FC_ORIGIN_MODE = mode;
+  });
+  for (const enrolled of [true, false]) {
+    const f = enrolled ? provider() : deployment();
+    f.input.b1Deployment = (await f.prepare())!.source;
+    let preserve: boolean | undefined;
+    f.deps.fcOps.ensurePrivateOrigin = async (_name, _target, _signal, requested) => {
+      preserve = requested;
+      return 'https://demo.cn-hangzhou-vpc.fcapp.run';
+    };
+    await f.release();
+    assert.equal(preserve, enrolled);
+  }
+});
