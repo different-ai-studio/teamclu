@@ -40,55 +40,18 @@ The following sections document legacy integrations only.
 
 ## Legacy Stage 1 App API authorization
 
-The management routes persist direct, same-team, method/exact-path authorization
-lists. In Hangzhou dev Cloud API consumes the durable generation jobs itself.
-The Kong Controller runs in the Cloud API process. No service feed or separate worker is needed.
+The following contracts describe historical records and compatibility checks.
+The Hangzhou dev Kong controller and key writer have been retired in this
+source tree. Remove the old controller and publisher enable flags before
+starting this build. A gateway environment ID can still identify historical
+catalog data. It does not activate a controller. With no APIG configuration
+there is no background gateway worker.
 
-## Direct Kong administration (Hangzhou dev only)
+## Historical authorization list management
 
-Bind `APP_API_GATEWAY_ENVIRONMENT_ID` and the private Admin origin. Use
-`APP_API_DIRECT_KONG_ENABLED=true` with `APP_API_KONG_MODE=registry`.
-Remove both allowlists and the static inventory. Legacy deployments using
-explicit lists or static inventory must migrate as a unit. Never convert an
-incomplete scoped configuration into a global rollout.
-The controller rejects a legacy switch value other than `false`.
-`APP_API_DIRECT_KONG_ADMIN_ORIGIN` is pinned to the private HTTP service in
-`direct-kong-admin.ts`. Use only an internal ClusterIP on port 8001.
-Verify ingress policy denies other workloads before activation. Admin HTTP
-carries credentials in cleartext and must never be exposed via the ALB. Cloud API needs neither a Kong database login
-nor the provider's RS256 private key. The dev database setup is under
-`services/supabase/manual/hangzhou-dev`.
-
-All replicas claim under one stable deployment identity. Each lease still
-has a unique token. An uncertain Admin write leaves an environment marker,
-blocks further claims and requires operator investigation. Stop all direct
-writers and isolate the proxy before recovery. Drain outstanding Admin
-requests, compare the affected environment, generation, routes, ACLs and
-credentials with the latest authorized state. Only after confirming the old
-writer cannot complete any request, have the DBA clear both marker columns
-in one transaction conditional on the observed environment, timestamp and
-hash. Resume reconciliation and verify a fresh ACK and real requests before
-restoring traffic. Never clear the marker on elapsed time alone.
-
-A successful ACK records Admin readback. Verify the proxy separately. On
-rollback block private ingress first, then disable Cloud API direct mode.
-Stopping reconciliation alone does not remove previously stored routes.
-The FC origin token expires independently and is never part of a snapshot.
-
-## Authorization list management
-
-With a trusted environment binding and no lists, management defaults to
-enabled. No enrollment request is required. The provider administrator
-saves the desired callers. Each App owner confirms their own deployment
-when its credentials change. Until confirmed, check `preparationState` and
-`effectiveCallerAppIds` rather than inferring access from the PUT receipt.
-Old list-scoped routes remain only for compatibility during rollout.
-
-To disable, set `APP_API_STAGE_ONE_ENABLED=false` **with direct control and
-the environment binding still configured**. This invalidates enabled route
-intents. Keep reconciling until zero effective grants, verified proxy denial,
-no outstanding writes and expiry of the last origin token. Do not stop the
-controller as a substitute for withdrawal. Re-enabling requires a new grant.
+The old worker must finish withdrawals and confirm denial before removal.
+Do not enable the old flags on this build. Existing records remain available
+for auditing. Without a controller, new legacy grants are unavailable.
 
 - `GET /v1/apps/{appId}/internal-api/routes?environmentId=...`
 - `PUT /v1/apps/{appId}/internal-api/routes/{routeId}` with `Idempotency-Key`
@@ -156,11 +119,9 @@ is disabled. All writes require a fresh `Idempotency-Key` per intent.
   deployment receipt before ACK. Later business transactions must recheck human
   authorization within the write transaction; these callbacks alone do not
   close a permission-revocation race. No human credential-management API is supplied.
-- `direct-kong-runtime.ts` owns reconciliation, native origin token refresh
-  and shutdown. `direct-kong-controller.ts` claims each generation, verifies
-  its lease and source, and records the result through `app-api-kong-controller.ts`.
-  Published SQL function names retain the historical `app_api_stage_one_publisher_`
-  prefix for migration and rollback compatibility.
+- `controller-startup.ts` schedules APIG work only. `controller-drain.ts`
+  stops polling and waits for active work. Historical SQL names retain the
+  `app_api_stage_one_publisher_` prefix for evidence compatibility.
 - Credential host readers must filter by both environment and App; output is
   checked again before decrypting. Basic username comes from the persisted
   `app_api_callers.username = app-<caller-row-UUID>`, **not** from App UUID.
@@ -173,7 +134,7 @@ is disabled. All writes require a fresh `Idempotency-Key` per intent.
   material/unknown input fields, requires RSA >=2048 bits and exports public JWK
   using standard Node crypto. SQL key identity/material is immutable.
 
-## Publication contract
+## Historical Kong publication contract
 
 `kong-snapshot.ts` filters credentials and target origins against the trusted
 generation-bound registry or legacy static inventory. `kong-route-spec.ts` compiles exact host, method
@@ -203,7 +164,7 @@ Canonical signing identity is `<lowercase-App-UUID>-v1`, file name identical,
 private path `/run/secrets/app-jwt/<lowercase-App-UUID>-v1` **without `.pem`**.
 Only public PEM/JWK metadata belongs in control-plane rows/business responses.
 
-## Stage 1B registry mode
+## Historical Stage 1B registry mode
 
 The dev renewal budget admits eight simultaneous provider targets, with
 four concurrent renewals and a 60-second origin token lifetime. Deployment

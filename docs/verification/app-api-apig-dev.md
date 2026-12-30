@@ -271,3 +271,12 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 - [#767 发布回执](https://github.com/different-ai-studio/teamclu/actions/runs/52704205437/job/163111444691) 的 Cloud API 和 heartbeat 镜像均为 `sha256:69a25505b2e74f28d9e65312ea4371f63b69e391a80a1bbefde30bb74605f312`。GitOps 清单保留 registry 模式的 Direct Kong，未设置上述 APIG 三项。访问 healthz 返回 200，匿名团队接口 401。未独立读取运行中 Pod 环境或验证 Kong 数据面。
 - teamclu-db 对照预检脚本和 16:27 完成的权限调整，确认调整未改变本批表权限、策略或成员关系，暂无另开 DBA 窗口的需要。16:39 的 DMS 核对在该调整之后。分离 owner 测试还验证同组织不同团队成员无法使用原团队游标或操作 ID 读取文档。
 - [前序 #2838 工作流](https://github.com/different-ai-studio/teamclu/actions/runs/52711120995) 在 16:40 仍处于构建阶段。若仅增加 `20261230130000_team_memories.sql`，则前置清单预计为 `352 / f0a56bd8d564bebed67b8ce4d822c033`，再加本批 9 份预计为 `361 / e739516e7b3e2c1f589956b60073940d`。这些是清单预测，发布前需按当时已入账的完整文件名和候选版本重算，避免把其他发布的迁移混入本批。
+
+### 杭州 dev 内网 Kong 退役
+
+本次清理取代上文兼容阶段“保留内网 Kong”的安排，仅涉及 Stage 1 新增的内网实例及配套写入器。保留现有公网入口、共享 ALB、历史迁移、审计和凭据归属。平台 invoke 与 APIG 均保持关闭。
+
+- 2026-12-30 16:48–16:53（北京时间）Dev DMS 只读复核，代次 190/190，162 条成功、28 条被替代，4 条路由全部禁用，路由与调用方关联为零。两类密钥任务、环境级授权与尝试、撤出队列、APIG 网关均为空。仍有 3 个历史调用方。申请记录中的 partial 表示部分批准，不能用来判断网关是否已发布。
+- Kong 实际 4 条路由均要求请求方法同时等于 GET 和 POST。服务虽启用，规则不可匹配。不能单凭访问日志判断无流量，现场日志已关闭。
+- 先停止旧控制器并冻结授权写入。仅保留旧网关 ID 用于目录，配置 `APP_API_CATALOG_ACCESS_ENABLED=false`，不得重新打开旧控制器。确认 Cloud API 健康、任务队列仍为空后再移除专用工作负载和无引用的 Secret。保留共享基础设施和数据库记录。
+- 后续启用 APIG 前须撤掉旧的 `APP_API_GATEWAY_ENVIRONMENT_ID`，避免目录选中旧绑定。重新检查旧授权关联与逐网关撤出证据，缺失证据时保持阻断。禁止直接重放历史授权。

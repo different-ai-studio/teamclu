@@ -5,7 +5,7 @@ import { runApigOnce } from '../../src/lib/app-api/apig-controller.js';
 import { makeB1GrantRepo } from '../../src/lib/app-api/b1-runtime.js';
 import { openOriginKey, originCandidate, type SecretRow } from '../../src/lib/provisioning/environment-secrets.js';
 import { fixture } from './apig-fixture.js';
-import { platform } from './b1-kong-pg.js';
+import { platform } from './apig-joint-pg.js';
 
 // Offline PG17 and a simulated APIG. No FC calls or external database URLs.
 test('PG17 DNS grants share a pinned origin, replay a lost ACK and revoke independently during reset', {

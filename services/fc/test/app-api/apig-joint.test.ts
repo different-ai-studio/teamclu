@@ -8,11 +8,11 @@ import { startAppApiControllers } from '../../src/lib/app-api/controller-startup
 import { runApigOnce } from '../../src/lib/app-api/apig-controller.js';
 import { makeDiagnosticRepo } from '../../src/lib/supabase-repo/app-api-diagnostics.js';
 import { fixture } from './apig-fixture.js';
-import { platform } from './b1-kong-pg.js';
+import { platform } from './apig-joint-pg.js';
 import { interruptGrant } from './apig-interrupt.js';
 
 // Run from services/fc with APP_API_APIG_JOINT=1 node --import tsx --test test/app-api/apig-joint.test.ts.
-// Uses the offline PG17 runner shared with b1-kong-joint. No database URL or cloud credentials.
+// Uses the offline PG17 runner shared with the DNS origin tests. No database URL or cloud credentials.
 test('Hono + PG17: restart after APIG accepted a rule recovers its lease without replay, then revokes', {
   skip: process.env.APP_API_APIG_JOINT === undefined, timeout: 240_000,
 }, async t => {

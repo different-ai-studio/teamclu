@@ -3,7 +3,10 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createApigClient } from '../../src/lib/app-api/apig-client.js';
 import { runApigOnce } from '../../src/lib/app-api/apig-controller.js';
-import { startDirectKongRuntime } from '../../src/lib/app-api/direct-kong-runtime.js';
+import { startAppApiControllers } from '../../src/lib/app-api/controller-startup.js';
+import { readStageOneManagementConfig } from '../../src/lib/app-api/stage-one.js';
+import { registerApiCatalog } from '../../src/lib/routes/app-api-catalog.js';
+import { registerApiRequests } from '../../src/lib/routes/app-api-requests.js';
 import { fixture } from './apig-fixture.js';
 
 const gatewayEnvironmentId = randomUUID(), targetAppEnvironmentId = randomUUID();
@@ -49,25 +52,32 @@ for (const state of ['migrating', 'cut-over']) {
   });
 }
 
-test('paused APIG admission keeps scoped Kong denial discovery running without a legacy database URL', async t => {
-  const original = process.env;
-  process.env = { SUPABASE_URL: 'https://database.invalid', SUPABASE_SERVICE_ROLE_KEY: 'local' };
-  t.after(() => { process.env = original; });
+test('retirement keeps catalog discovery and withdrawal without starting workers or granting access', () => {
+  const env = { APP_API_GATEWAY_ENVIRONMENT_ID: gatewayEnvironmentId, APP_API_CATALOG_ACCESS_ENABLED: 'false' };
+  const management = readStageOneManagementConfig(env);
+  assert.ok(management?.controllerUnavailable);
+  assert.equal(startAppApiControllers(env), null);
+  const routes = new Set<string>();
+  const router = Object.fromEntries(['get', 'post', 'delete'].map(method =>
+    [method, (path: string) => routes.add(method + ' ' + path)]));
+  registerApiCatalog(router, management);
+  registerApiRequests(router, management);
+  assert.ok(routes.has('get /v1/teams/:teamId/api-catalog'));
+  assert.ok([...routes].some(r => r.startsWith('delete ') && r.endsWith('/grants/:callerId')));
+  assert.ok(![...routes].some(r => r.startsWith('post ') && /\/(grants|bind)$/.test(r)));
+});
+
+test('retired gateway starts no worker and never claims a Kong job', async () => {
   const calls: string[] = [];
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    const name = new URL(url).pathname.split('/').at(-1)!;
-    calls.push(name);
-    return Response.json(name === 'app_api_withdrawal_metrics' ? { pendingCount: 0, oldestPendingAt: null } : []);
-  });
-  const stop = startDirectKongRuntime({ APP_API_APIG_CONFIG: JSON.stringify(config),
-    APP_API_APIG_ADMISSION_ENABLED: 'false', APP_API_DIRECT_KONG_ENABLED: 'true',
-    APP_API_GATEWAY_ENVIRONMENT_ID: '84e6a790-f9ff-47e5-926b-a7c977bd0b37',
-    APP_API_DIRECT_KONG_ADMIN_ORIGIN: 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001',
-    APP_API_SCOPED_EVIDENCE_TOKEN: randomBytes(32).toString('base64url') });
+  const rpc = async (name: string) => { calls.push(name); return null; };
+  assert.equal(startAppApiControllers({}, rpc), null);
+  assert.throws(() => startAppApiControllers({ APP_API_DIRECT_KONG_ENABLED: 'true' }, rpc), /retired/);
+  assert.throws(() => startAppApiControllers({ APP_API_STAGE_ONE_PUBLISHER_ENABLED: 'true' }, rpc), /retired/);
+  assert.deepEqual(calls, []);
+  const stop = startAppApiControllers({ APP_API_APIG_CONFIG: JSON.stringify(config) }, rpc);
   assert.ok(stop);
-  await new Promise(resolve => setImmediate(resolve));
   await stop();
-  assert.ok(calls.includes('app_api_b1_denial_challenges'));
+  assert.deepEqual(calls.sort(), ['app_api_apig_exit_next', 'app_api_apig_next', 'app_api_apig_origin_next']);
 });
 
 test('FC3 rollback cannot republish a revoked route with confirmed or unacknowledged DNS history', async () => {

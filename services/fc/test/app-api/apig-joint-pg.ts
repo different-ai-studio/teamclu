@@ -20,7 +20,7 @@ function literal(value: unknown): string {
 }
 
 export async function platform(t: TestContext) {
-  const proc = spawn('bash', [fileURLToPath(new URL('./b1-kong-db.sh', import.meta.url))], {
+  const proc = spawn('bash', [fileURLToPath(new URL('./apig-joint-db.sh', import.meta.url))], {
     env: {
       PATH: process.env.PATH, HOME: process.env.HOME, APP_API_SCOPED_LIVE: '1',
       APP_API_LIMA_CONFIG: process.env.APP_API_LIMA_CONFIG,
