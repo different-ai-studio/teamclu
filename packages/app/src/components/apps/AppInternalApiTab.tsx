@@ -667,7 +667,7 @@ function GrantCheck({ caller, op, target }: { caller: EnvironmentCaller; op: Cat
       const receipt = await api().checkEnvironmentGrant(input)
       const grant = receipt.grant
       if (grant !== null && (typeof grant.edgeId !== 'string' || !grant.edgeId ||
-        !Object.prototype.hasOwnProperty.call(grantLabels, grant.status))) throw new Error('Invalid grant receipt')
+        typeof grant.status !== 'string' || !Object.prototype.hasOwnProperty.call(grantLabels, grant.status))) throw new Error('Invalid grant receipt')
       return receipt
     }}>
       {({ grant }) => (

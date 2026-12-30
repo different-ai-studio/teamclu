@@ -88,7 +88,7 @@ describe('AppLibraryView', () => {
 
   function openApi() {
     const op = {
-      id: 'op', appId: 'app-2', appName: 'Teamed', method: 'GET',
+      id: 'op', operationId: 'openApiInvoices', appId: 'app-2', appName: 'Teamed', method: 'GET',
       path: '/internal/api/v1/Case', version: 1, summary: 'Invoices',
     }
     const api = {
@@ -253,6 +253,16 @@ describe('AppLibraryView', () => {
     expect(api.reauthorizeEnvironment).toHaveBeenCalledExactlyOnceWith(
       { callerAppId: 'app-1', callerAppEnvironmentId: 'test' }, 'old',
     )
+  })
+  it('rejects an array that coerces to a confirmed status instead of showing confirmation', async () => {
+    const { api } = openApi()
+    api.checkEnvironmentGrant.mockResolvedValue({ grant: { edgeId: 'edge', status: ['publication_confirmed'] } })
+    await openGrant()
+    await chooseCaller()
+    await screen.findByText('internalApi.environmentCheckFailed')
+    expect(screen.queryByText('internalApi.confirmed')).toBeNull()
+    expect(screen.queryByText('internalApi.grantEnvironment')).toBeNull()
+    expect(screen.queryByText('internalApi.revokeEnvironment')).toBeNull()
   })
   it('blocks revocation if the receipt lacks an edge ID', async () => {
     const { api } = openApi()
