@@ -997,6 +997,12 @@ function OriginPanel({ target }: { target: EnvironmentProvider }) {
               !data || !validOrigin(data) ? <p role="alert">{l('environmentCheckFailed')}</p> : (
                 <>
                   <p role="status">{l('origin_' + data.status)}</p>
+                  {data.revision !== null && (
+                    <p><span>{l('originRevision')}</span> <span className={mono}>{data.revision}</span></p>
+                  )}
+                  {data.deploymentId && (
+                    <p className="break-all">{l('originDeployment')} <span className={mono}>{data.deploymentId}</span></p>
+                  )}
                   {data.checkedAt && <p>{l('checkedAt')} <time className={mono}>{new Date(data.checkedAt).toLocaleString()}</time></p>}
                   {data.failure && <p>{l('origin_' + data.failure)}</p>}
                   {(data.status === 'failed' || data.status === 'unknown') && <p role="alert">{l('originRisk')}</p>}

@@ -3,6 +3,8 @@
     "appApi": "内部 API",
     "origin": "环境登记与验收",
     "originRequired": "首次发布或新增接口前，请先通过当前环境的回源验收，再刷新验收状态。",
+    "originRevision": "凭据修订号",
+    "originDeployment": "匹配的部署 ID",
     "originCheck": "应用级回源验收",
     "refreshOrigin": "刷新验收状态",
     "recheckOrigin": "重新验收",

@@ -172,6 +172,8 @@ describe('internal API workspace', () => {
     const picker = await selectOrigin()
     await screen.findByText('internalApi.origin_missing')
     expect(screen.queryByText(/private-value/)).toBeNull()
+    expect(screen.getByText(failed.deploymentId)).toBeInTheDocument()
+    expect(screen.getByText('internalApi.originRevision').parentElement).toHaveTextContent('3')
     expect(api.originStatus).toHaveBeenCalledWith(target)
     expect(screen.getByText('internalApi.originRisk')).toBeInTheDocument()
     api.recheckOrigin.mockResolvedValue({ ...failed, status: 'pending', failure: null })
@@ -190,6 +192,8 @@ describe('internal API workspace', () => {
     fireEvent.click(await button('confirminternalApi.resetOrigin'))
     expect(api.resetOrigin).toHaveBeenCalledWith({ ...target, targetAppEnvironmentId: 'prod' }, 3)
     await screen.findByText('internalApi.origin_pending_deployment')
+    expect(screen.queryByText(failed.deploymentId)).toBeNull()
+    expect(screen.getByText('internalApi.originRevision').parentElement).toHaveTextContent('4')
   })
   it('discards late checks after switching environments and requires fresh confirmation after conflicts', async () => {
     let finish!: (value: unknown) => void

@@ -3,6 +3,8 @@
     "appApi": "Internal API",
     "origin": "Environment setup",
     "originRequired": "Before publishing for the first time or adding operations, pass the origin check in this environment and refresh the status.",
+    "originRevision": "Key revision",
+    "originDeployment": "Matching deployment ID",
     "originCheck": "Application origin check",
     "refreshOrigin": "Refresh status",
     "recheckOrigin": "Recheck origin",

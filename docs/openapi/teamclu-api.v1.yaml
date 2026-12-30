@@ -10722,6 +10722,109 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/origin:
+    get:
+      operationId: getEnvironmentApiOrigin
+      summary: Read provider key configuration and application-level acceptance for the target environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Redacted provider state. Never returns a credential or authorizes a business request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiOrigin" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/origin/recheck:
+    post:
+      operationId: recheckEnvironmentApiOrigin
+      summary: Request a fixed health check on the current deployment as the target environment administrator
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Redacted provider state. Never returns a credential or authorizes a business request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentApiOrigin" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/origin/reset:
+    post:
+      operationId: resetEnvironmentApiOrigin
+      summary: Reset the system key as the target environment administrator. Redeployment is required and access may be interrupted.
+      tags: [Apps]
+      parameters:
+        - in: path
+          name: targetAppId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: targetAppEnvironmentId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedRevision]
+              properties:
+                expectedRevision: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Redacted provider state. Never returns a credential or authorizes a business request.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [revision]
+                properties:
+                  revision: { type: integer, minimum: 1 }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{callerAppId}/environments/{callerAppEnvironmentId}/internal-api/reauthorize:
     get:
       operationId: getEnvironmentApiKeyStatus
@@ -11372,7 +11475,7 @@ paths:
     post:
       operationId: validateApiDocument
       summary: Validate an internal OpenAPI document
-      description: Requires provider prompt or admin access. Checks the submitted document without storing it.
+      description: Checks the submitted document without storing it. APIG requires provider access and write or admin access to the selected environment.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -11398,7 +11501,7 @@ paths:
     post:
       operationId: createApiDocument
       summary: Save a private, immutable OpenAPI draft
-      description: Requires provider prompt or admin access. The platform resolves the gateway from the current deployment. Ambiguous contexts are rejected. Reusing the key with a different payload or submitting a stale version returns 409.
+      description: APIG enrollment requires the target environment administrator. Legacy registration requires provider prompt or admin access. The platform resolves the gateway from the current deployment. Ambiguous contexts are rejected. Reusing the key with a different payload or submitting a stale version returns 409.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
@@ -11425,11 +11528,15 @@ paths:
     get:
       operationId: diffApiDocument
       summary: Preview changes against the published API document
-      description: Requires provider prompt or admin access. Only provider administrators may see affected caller identities. Review compatibility with at least the last published version.
+      description: APIG requires provider access and write or admin access to the selected environment. Only target administrators may see affected caller identities. Review compatibility with at least the last published version.
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/AppId"
         - $ref: "#/components/parameters/ApiDocumentId"
+        - in: query
+          name: appEnvironmentId
+          description: Explicit provider environment for APIG previews. Must match the registered document.
+          schema: { type: string, format: uuid }
       responses:
         "200":
           description: Preview changes against the published API document.
@@ -11479,6 +11586,10 @@ paths:
       parameters:
         - $ref: "#/components/parameters/ApiCatalogTeamId"
         - in: query
+          name: appEnvironmentId
+          description: Provider application environment. Required for detail when multiple environments publish the same operation.
+          schema: { type: string, format: uuid }
+        - in: query
           name: appId
           schema: { type: string, format: uuid }
         - in: query
@@ -11517,6 +11628,10 @@ paths:
       tags: [Apps]
       parameters:
         - $ref: "#/components/parameters/ApiCatalogTeamId"
+        - in: query
+          name: appEnvironmentId
+          description: Provider application environment. Required for detail when multiple environments publish the same operation.
+          schema: { type: string, format: uuid }
         - in: path
           name: operationId
           required: true
@@ -15958,6 +16073,7 @@ components:
       required: [appId, appName, operationId, summary, tags, version, deploymentState]
       properties:
         appId: { type: string, format: uuid }
+        appEnvironmentId: { type: [string, "null"], format: uuid }
         appName: { type: string }
         operationId: { type: [string, "null"] }
         summary: { type: [string, "null"] }
@@ -16017,6 +16133,16 @@ components:
         action: { $ref: "#/components/schemas/ApiConfirmationAction" }
         status: { type: string, enum: [pending, approved, rejected, expired] }
         expiresAt: { type: string, format: date-time }
+    EnvironmentApiOrigin:
+      type: object
+      additionalProperties: false
+      required: [revision, deploymentId, status, checkedAt, failure]
+      properties:
+        revision: { type: [integer, "null"], minimum: 1 }
+        deploymentId: { type: [string, "null"], format: uuid }
+        status: { type: string, enum: [unconfigured, pending_deployment, pending, passed, failed, unknown] }
+        checkedAt: { type: [string, "null"], format: date-time }
+        failure: { type: [string, "null"], enum: [binding, trigger, public, missing, wrong, positive, unavailable, null] }
     ApiReview:
       allOf:
         - $ref: "#/components/schemas/ApiConfirmationReceipt"

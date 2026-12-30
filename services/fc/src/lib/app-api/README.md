@@ -1,14 +1,24 @@
 # Internal API authorization
 
-## Private APIG deployments
+## Serverless private APIG
 
-Start with the [architecture and rollout gates](../../../../../docs/specs/2026-11-02-app-gateway-fc-authorization-paths.md)
-and [registration, discovery, requests and caller examples](../../../../../examples/internal-api/README.md).
-Publish the operation contract for team discovery. Check the previous version,
-warn affected callers, keep one version compatible where possible and register
-each change. Publication and requests grant no access. Agents must respect
-delegated permissions and human confirmation, keep credentials out of output
-and leave platform invoke disabled.
+Follow the [Agent specification](../../../../../docs/specs/2026-12-30-internal-api-agent-spec.md)
+and [caller example](../../../../../examples/internal-api/README.md). Providers
+implement their own Origin Key check before business logic for all
+`/internal/api/*`. Only this namespace is exempt from the single FC HTTP
+trigger's HS256 verification. Block it on public ingress. APIG uses HTTPS to
+the private HTTP backend, removes X-Api-Key and overwrites X-TeamClu-Origin-Key.
+Do not expose either credential to users, logs or Agents.
+
+Pass the same explicit appEnvironmentId through validation, draft, diff and
+publication. First registration provisions a reserved secret on demand.
+Confirm deployment and check GET /internal/api/health through the fixed
+acceptance workflow. Reuse a pass only for the same environment, serving
+deployment, key revision and spec version. Target environment admins can
+recheck or reset by revision. Reset may interrupt calls and requires redeploy.
+Failed updates warn existing users without withdrawing grants. Gate new
+publication and grants on acceptance. Agents test business operations
+(T01–T11) separately. Keep platform invoke disabled.
 
 Verify both App IDs, callerAppEnvironmentId, targetAppEnvironmentId, team,
 one common gateway, method and exact path. Only the target environment admin
@@ -20,12 +30,13 @@ prove enforcement. Verify separately from the approved caller.
 `deploy-receipt.ts` emits v2 `TEAMCLU_INTERNAL_API_GATEWAYS` keyed by gateway
 UUID. Match `TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID` to the reviewed caller,
 then select the unique APIG caller target by its target environment UUID DNS
-label. Use that same binding's API key in X-Api-Key. Never print the mapping.
-Pin the private listener protocol at deployment. HTTP exposes credentials in
-transit. HTTPS requires certificate verification. Preserve business Authorization
-and strip X-Api-Key before the FC3 backend (ServiceTls SIMPLE). Never switch to
-Basic, another transport or another gateway on failure. Retain required legacy
-signature checks until source isolation and migration have been verified.
+label. Connect to that private endpoint with the same binding's
+`caller.hostHeaders[endpoint]` as Host and `caller.apiKey` as X-Api-Key.
+Reject missing or ambiguous bindings. Pin the protocol. HTTP exposes
+credentials in transit. Verify TLS against the endpoint for HTTPS.
+Never fall back to another gateway, direct FC or Basic on failure.
+
+The following sections document legacy integrations only.
 
 ## Legacy Stage 1 App API authorization
 
