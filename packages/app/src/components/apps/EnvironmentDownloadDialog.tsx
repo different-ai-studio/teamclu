@@ -96,7 +96,11 @@ export function EnvironmentDownloadDialog({ app, onClose, onDownloaded }: {
             <span className="text-[11.5px] text-muted-foreground">{t('apps.branchDownload.work')}</span>}
         </label>)}
       </fieldset> : !error && <p role="status">{t(page ? 'apps.branchDownload.empty' : 'apps.branchDownload.loading')}</p>}
-      {error && <p role="alert" className="text-[12px] text-destructive">{t(`apps.branchDownload.${error}`)}</p>}
+      {error && <p role="alert" className="text-[12px] text-destructive">
+        {error === 'changed' ? t('apps.branchDownload.changed')
+          : error === 'loadFailed' ? t('apps.branchDownload.loadFailed')
+          : t('apps.branchDownload.failed')}
+      </p>}
       <DialogFooter>
         <Button variant="outline" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
         <Button disabled={!choice || busy} onClick={() => void confirm()}>
