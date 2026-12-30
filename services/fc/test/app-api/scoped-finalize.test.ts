@@ -91,6 +91,22 @@ test('restored ZIP keeps the original scoped identity and rejects a drifting phy
   }
 });
 
+test('sealed ZIP writes propagate direct parameter and permission denials without exposing the SDK error', async t => {
+  t.after(installOriginEnv());
+  for (const update of [false, true]) {
+    for (const [statusCode, code] of [[400, 'InvalidArgument'], [403, 'AccessDenied']] as const) {
+      const f = setup(false, update);
+      f.fc.error = Object.assign(new Error('private'), {
+        name: 'ClientError', statusCode, code, data: { Code: code, Message: 'Invalid args' },
+      });
+      await assert.rejects(f.release(), {
+        providerOutcome: 'not_written', code: update ? 'function_update_rejected' : 'function_create_rejected',
+      });
+      assert.ok(f.events.includes(update ? 'update' : 'write'));
+    }
+  }
+});
+
 test('only an explicit SDK rejection of the submitted ZIP checksum proves no write', async (t) => {
   t.after(installOriginEnv());
   const message = "The code checksum '34044184860920542' calculated by server does not match client provided checksum '1234567890'";
