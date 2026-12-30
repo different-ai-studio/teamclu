@@ -170,3 +170,48 @@ test("read serving config by numeric version after rollback, reject alias drift"
   assert.equal(serving.functionArn, arn);
   await assert.rejects(ops.readServing!({ target, versionId: "77" }));
 });
+
+const latestVars = { TEAMCLU_APP_ID: "a", TEAMCLU_APP_ENVIRONMENT_ID: "e", TEAMCLU_DEPLOY_MARKER: "old" };
+const latest = {
+  ...current, functionArn: "acs:fc:cn-hangzhou:123:functions/demo", environmentVariables: latestVars,
+  handler: "index.handler", cpu: 0.5, memorySize: 512, timeout: 60, diskSize: 512, internetAccess: true,
+  layers: [{ arn: "layer-a", size: 10 }], role: "role-a", vpcConfig: { vpcId: "vpc-a" },
+};
+
+test("readLatestBaseline reads only the bound LATEST ZIP without historical input", async t => {
+  const { resolveAliyunAppPlatform } = await import("../../src/lib/app-platform/aliyun/index.js");
+  const calls = [];
+  t.mock.method(FcClient.default.prototype, "callApi", async function (params, request, options) {
+    once(options);
+    calls.push([params.action, params.pathname, request.query.qualifier]);
+    return { body: { ...latest, functionArn: latest.functionArn + "/LATEST" } };
+  });
+  const { platform } = resolveAliyunAppPlatform({
+    ALIYUN_ACCOUNT_ID: "123", APPS_REGION: target.region, APPS_OSS_BUCKET: "fixture",
+    APPS_ACCESS_KEY_ID: "fixture", APPS_ACCESS_KEY_SECRET: "fixture",
+  });
+  const baseline = await platform!.compute.fcVersions!().readLatestBaseline!(target);
+  assert.deepEqual(calls, [["GetFunction", "/2023-03-30/functions/demo", "LATEST"]]);
+  assert.deepEqual(baseline, { checksum: "123", config: {
+    runtime: "nodejs20", handler: "index.handler", environmentVariables: latestVars,
+    cpu: 0.5, memorySize: 512, timeout: 60, diskSize: 512, internetAccess: true, role: "role-a",
+    vpcConfig: { vpcId: "vpc-a" }, logConfig: undefined, customRuntimeConfig: undefined, layers: ["layer-a"],
+  } });
+});
+
+test("LATEST rejects ambiguous ownership, unready functions and unsupported configs without SDK details", async () => {
+  for (const drift of [
+    { functionName: "other" }, { functionId: "recreated" }, { functionArn: latest.functionArn + "/7" },
+    { functionArn: "acs:fc:cn-hangzhou:321:functions/demo" }, { codeChecksum: "unknown" },
+    { state: "Creating" }, { lastUpdateStatus: "Failed" }, { customContainerConfig: {} }, { nasConfig: {} },
+    { runtime: "custom-container" }, { handler: "" }, { layers: [{}] },
+    ...[{ MASKED: null }, { TEAMCLU_APP_ID: "b" }, { TEAMCLU_APP_ENVIRONMENT_ID: undefined }, { TEAMCLU_APP_ENVIRONMENT_ID: "sibling" },
+      { TEAMCLU_DEPLOY_MARKER: undefined }, { TEAMCLU_DEPLOY_MARKER: " " }, { TEAMCLU_INTERNAL_API_KEY: "secret" }]
+      .map(vars => ({ environmentVariables: { ...latestVars, ...vars } })),
+  ]) {
+    const { ops } = fixture({ getFunctionWithOptions: async () => ({ body: { ...latest, ...drift } }) });
+    await assert.rejects(ops.readLatestBaseline!(target), /^Error: fc_version_unverified$/);
+  }
+  const { ops } = fixture({ getFunctionWithOptions: async () => { throw Error("secret"); } });
+  await assert.rejects(ops.readLatestBaseline!(target), /^Error: fc_version_unverified$/);
+});

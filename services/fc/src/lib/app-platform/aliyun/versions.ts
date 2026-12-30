@@ -2,9 +2,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { RuntimeOptions } from "@alicloud/tea-util";
 import FcClient, * as fc from "@alicloud/fc20230330";
 import type { FcTarget, SwitchIntent, VersionRef } from "../../app-environments/fc-state.js";
+import { assertFcVersionConfig } from "../../app-environments/fc-adopt.js";
 import { AliasWriteOutcomeUnknownError } from "../provider.js";
 import { ambiguousWriteFailure, FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIME,
-  functionMatchesWrite, validArchiveChecksum } from "./fc.js";
+  functionMatchesWrite, supportedEntryFunction, validArchiveChecksum } from "./fc.js";
 
 const WRITE = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
 const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
@@ -25,6 +26,8 @@ export interface FcVersions {
     signal: AbortSignal, beforeDelete: () => void): Promise<void | string>;
   /** Server-only readback for evidence. Never serialize the variable map. */
   verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string, markerDigest?: string | null): Promise<void>;
+  /** Private adoption snapshot. Keep the configuration in memory only. */
+  readLatestBaseline?(target: FcTarget): Promise<{ checksum: string; config: VersionConfig }>;
   readVersionConfig?(ref: VersionRef): Promise<VersionConfig>;
   readServing?(ref: VersionRef): Promise<fc.Function>;
   readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
@@ -39,6 +42,13 @@ export interface FcVersions {
 export type VersionConfig = Pick<fc.UpdateFunctionInput, "runtime" | "environmentVariables" | "handler" |
   "internetAccess" | "role" | "memorySize" | "cpu" | "timeout" | "diskSize" | "vpcConfig" |
   "logConfig" | "customRuntimeConfig" | "layers">;
+
+function versionConfig(fn: fc.Function): VersionConfig {
+  const { runtime, handler, environmentVariables, internetAccess, role, memorySize, cpu, timeout,
+    diskSize, vpcConfig, logConfig, customRuntimeConfig, layers } = fn;
+  return { runtime, handler, environmentVariables, internetAccess, role, memorySize, cpu, timeout,
+    diskSize, vpcConfig, logConfig, customRuntimeConfig, layers: layers?.map(layer => layer.arn) };
+}
 
 function check(condition: unknown): asserts condition {
   if (!condition) throw Error("fc_version_unverified");
@@ -300,12 +310,19 @@ export function makeFcVersions(
       // functionBinding checks the owner ARN without the numeric suffix.
       return Object.assign(new fc.Function({}), body, { functionArn: arn });
     }),
-    readVersionConfig: ({ target, versionId }) => read(async () => {
-      const { runtime, handler, environmentVariables, internetAccess, role, memorySize, cpu, timeout,
-        diskSize, vpcConfig, logConfig, customRuntimeConfig, layers } = await identity(target, numeric(versionId));
-      return { runtime, handler, environmentVariables, internetAccess, role, memorySize, cpu, timeout,
-        diskSize, vpcConfig, logConfig, customRuntimeConfig, layers: layers?.map(layer => layer.arn) };
+    readLatestBaseline: target => read(async () => {
+      const fn = await identity(target, "LATEST");
+      const arn = "acs:fc:" + target.region + ":" + target.accountId + ":functions/" + target.functionName;
+      check(target.accountId && target.region && target.appId && target.environmentId &&
+        (fn.functionArn === arn || fn.functionArn === arn + "/LATEST") &&
+        validArchiveChecksum(fn.codeChecksum) && supportedEntryFunction(fn));
+      // Detach SDK model prototypes for comparisons across fenced reads.
+      const config = structuredClone(versionConfig(fn));
+      assertFcVersionConfig(config, target);
+      return { checksum: fn.codeChecksum, config };
     }),
+    readVersionConfig: ({ target, versionId }) => read(async () =>
+      versionConfig(await identity(target, numeric(versionId)))),
     readVersion: ({ target, versionId }) => read(async () => {
       const { functionId, functionName, codeChecksum, environmentVariables } = await identity(target, numeric(versionId));
       check(validArchiveChecksum(codeChecksum) && environmentVariables);
