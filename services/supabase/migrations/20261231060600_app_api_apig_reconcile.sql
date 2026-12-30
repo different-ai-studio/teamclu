@@ -75,7 +75,7 @@ begin
       update amux.app_api_apig_jobs set interrupted=interrupted or state='running',state='running',lease_owner=p_owner,lease_token=gen_random_uuid(),
         lease_until=clock_timestamp()+make_interval(secs=>p_seconds)
         where id=j.id returning * into j;
-      return (select jsonb_build_object('jobId',j.id,'edgeId',j.edge_id,'revision',j.generation::text,
+      return (select jsonb_build_object('jobId',j.id,'reservationId',r.reservation_id,'edgeId',j.edge_id,'revision',j.generation::text,
         'lease',j.lease_token,'withdrawal',j.withdrawal,'gatewayEnvironmentId',p_gateway,'instanceId',g.instance_id,
         'namespace',jsonb_build_object('accountId',g.account_id,'region',g.region,
           'environmentId',g.apig_environment_id,'httpApiId',g.http_api_id),

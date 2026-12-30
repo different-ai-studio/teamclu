@@ -38,6 +38,8 @@ create role teamclu_migration_owner nologin noinherit nobypassrls;
 grant usage on schema amux to teamclu_platform_admin,teamclu_migration_owner;
 grant create on schema amux to teamclu_migration_owner;
 alter function amux.environment_operation(uuid,uuid,uuid,text,jsonb) owner to teamclu_platform_admin;
+-- 4B.2 and 4B.3 objects were created by the migration owner on Dev.
+alter function amux.api_retirement_guard() owner to teamclu_migration_owner;
 alter function amux.assert_environment_fence(uuid,uuid,uuid,bigint) owner to teamclu_platform_admin;
 grant execute on function amux.assert_initial_environment_fence(uuid,uuid,uuid,bigint),
   amux.bind_environment_result(uuid,bigint,amux.apps,jsonb),
@@ -72,7 +74,7 @@ from pg_class where relnamespace='amux'::regnamespace and relkind in ('r','p')
    'actors','app_secrets','app_releases','app_release_archive_recoveries','app_environment_bindings',
    'app_environment_migrations','app_api_scoped_origins','app_api_environments','app_api_gateway_releases',
    'app_api_callers','app_api_stage_one_routes','app_api_jobs','app_api_scoped_observations','app_api_environment_edge_attempts',
-   'app_api_scoped_key_jobs','app_api_scoped_withdrawals') order by oid \gexec
+   'app_api_withdrawal_queue','app_api_environment_edge_audit','app_api_scoped_key_jobs','app_api_scoped_withdrawals') order by oid \gexec
 -- app_api_actor checks the active member under FOR SHARE. Allow the
 -- fixture team's membership check only, without permitting writes.
 grant select,update(status) on amux.members to teamclu_migration_owner;

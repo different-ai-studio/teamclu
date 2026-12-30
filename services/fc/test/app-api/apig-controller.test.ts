@@ -28,7 +28,7 @@ function work(gateway = fixture(host)) {
     ciphertext: sealV2(scope, secretId, randomBytes(32).toString('base64url'), env) },
     backend: { accountId: '123', region: 'cn-hangzhou', functionName: 'provider', qualifier: '4',
       teamId, appId: edge.targetAppId, appEnvironmentId: targetAppEnvironmentId, deploymentId: context.targetDeploymentId } };
-  const job = { ...edge, context, edgeId: randomUUID(), jobId: randomUUID(), lease: randomUUID(), revision: '9007199254740993',
+  const job = { ...edge, context, reservationId: context.callerIdentity.reservationId, edgeId: randomUUID(), jobId: randomUUID(), lease: randomUUID(), revision: '9007199254740993',
     namespace: { accountId: '123', region: 'cn-hangzhou', environmentId: 'env', httpApiId: 'api' },
     withdrawal: false, instanceId: 'gw', routeKey: [gatewayEnvironmentId,targetAppEnvironmentId,'GET',edge.path].join(':'),
     ruleId: null, serviceId: null, consumerId: null, routeId: null };

@@ -5,7 +5,7 @@ import { createApigClient, type ApigCall, type ApigConfig, type ApigIds, type Ap
 import { check, id } from './apig-client-transport.js';
 import { compileBoundApigRoute, type ApigRouteContext } from './apig-routes.js';
 import type { ScopedBinding } from './scoped-bindings.js';
-import { scopedCallerCredentials } from './caller-credentials.js';
+import { apigCallerCredentials } from './caller-credentials.js';
 import { assertUuid, type ServiceRpc } from './runtime-types.js';
 import { isInternalApiRoute } from './stage-one.js';
 
@@ -46,7 +46,7 @@ export function readApigConfig(env: NodeJS.ProcessEnv): Config | null {
 }
 
 function verifyClaim(job: Claim, config: Config) {
-  for (const key of ['jobId','edgeId','lease','teamId','callerAppId','callerAppEnvironmentId',
+  for (const key of ['reservationId','jobId','edgeId','lease','teamId','callerAppId','callerAppEnvironmentId',
     'targetAppId','targetAppEnvironmentId','operationId'] as const) assertUuid(job[key]);
   // After a lost create receipt, absence is meaningful only in the original
   // namespace. Check it even for withdrawals with no pinned resource IDs.
@@ -65,11 +65,11 @@ function grantMaterial(job: Claim, config: Config, { secret, backend }: Material
     'targetAppId','targetAppEnvironmentId','operationId','method','path'] as const) check(context[key] === job[key]);
   assertUuid(context.callerDeploymentId);
   const binding = context.callerIdentity;
-  check(context.apigReady === true && binding.role === 'caller' && binding.teamId === job.teamId &&
+  check(context.apigReady === true && binding.reservationId === job.reservationId && binding.role === 'caller' && binding.teamId === job.teamId &&
     binding.appId === job.callerAppId && binding.appEnvironmentId === job.callerAppEnvironmentId &&
     binding.gatewayEnvironmentId === job.gatewayEnvironmentId);
   const route = compileBoundApigRoute(job, config, backend, context.targetDeploymentId);
-  const { password: apiKey } = scopedCallerCredentials(binding, secret, env);
+  const { apiKey } = apigCallerCredentials(binding, secret, env);
   return { route, apiKey };
 }
 

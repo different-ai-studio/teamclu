@@ -12,7 +12,7 @@ export type ApigConfig = {
 };
 export type ApigIds = { consumerId: string; serviceId: string; routeId: string; ruleId: string };
 export type ApigWithdrawal = { [K in keyof ApigIds]: string | null } & {
-  gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; routeKey: string;
+  gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; reservationId?: string; routeKey: string;
   current: () => Promise<boolean>;
 };
 export type ApigGrant = ApigWithdrawal & { route: ApigRoute; apiKey: string };
@@ -49,6 +49,37 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
   const scope = { gatewayId: id(gatewayId), environmentId: id(environmentId) };
   const invoke = call ?? resolveApigTransport(region, accountId);
 
+    const owner = (kind: string, key: string) => {
+      const token = hash('teamclu-apig-v1', accountId, region, gatewayEnvironmentId, gatewayId, environmentId, httpApiId, kind, key);
+      return { name: 'tc-' + kind + '-' + token.slice(0, 24), description: 'teamclu-apig-v1:' + token };
+    };
+
+  function consumerOwner(environment: string, reservation?: string) {
+    stageOneUuid(environment);
+    // Each issuance owns a distinct Consumer. Never re-enable a retired key.
+    return owner('consumer', reservation ? environment + ':' + stageOneUuid(reservation) : environment);
+  }
+
+  async function disable(environment: string, reservation: string, pinned: string | null, current: ApigWithdrawal['current']) {
+    const expected = consumerOwner(environment, stageOneUuid(reservation));
+    const {get,list,write} = transport(invoke,current);
+    const rows = await list('ListConsumers','consumers','consumerId',{gatewayType:'API',nameLike:expected.name});
+    const row = one(rows.filter(c => c.name===expected.name || c.description===expected.description || c.consumerId===pinned));
+    if (!row) { check(pinned===null); return; }
+    assertPinned(row.consumerId,pinned);
+    const path = 'consumers/'+row.consumerId;
+    async function enabled() {
+      const detail = confirmed(await get('GetConsumer',path));
+      check(detail.consumerId===row!.consumerId && detail.name===expected.name &&
+        detail.description===expected.description && typeof detail.enable==='boolean');
+      return detail.enable;
+    }
+    if (await enabled()) {
+      await write('UpdateConsumer',path,{enable:false},{},'PUT');
+      check(await enabled()===false);
+    }
+  }
+
   function session(input: ApigWithdrawal) {
     check(input.gatewayEnvironmentId === gatewayEnvironmentId && input.instanceId === gatewayId);
     const [gw, target, method, path, extra] = input.routeKey.split(':');
@@ -60,11 +91,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       if (input[key] !== null) id(input[key]);
     }
     const { get, list, write } = transport(invoke, input.current);
-    const owner = (kind: string, key: string) => {
-      const token = hash('teamclu-apig-v1', accountId, region, gw, gatewayId, environmentId, httpApiId, kind, key);
-      return { name: 'tc-' + kind + '-' + token.slice(0, 24), description: 'teamclu-apig-v1:' + token };
-    };
-    const consumer = owner('consumer', input.callerAppEnvironmentId);
+    const consumer = consumerOwner(input.callerAppEnvironmentId, input.reservationId);
     const route = owner('route', input.routeKey);
     function owned(rows: Row[], metadata: typeof route, field: string, pinned: string | null) {
       const row = one(rows.filter(r => r.name === metadata.name || r.description === metadata.description || r[field] === pinned));
@@ -284,6 +311,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
     return { grant, revoke };
   }
   return {
+    disable,
     async grant(input: ApigGrant) { return session(input).grant(input.route, input.apiKey); },
     async revoke(input: ApigWithdrawal) { return session(input).revoke(); },
   };

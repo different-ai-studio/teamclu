@@ -20,6 +20,9 @@ export function fixture(host: string, apiKey = 'x'.repeat(43)) {
       const consumerId = rows.ListConsumers.length ? 'cs' + rows.ListConsumers.length : 'cs';
       rows.ListConsumers.push({ ...b, apiKeyIdentityConfig: b.apikeyIdentityConfig, consumerId });
       data = { consumerId };
+    } else if (action === 'UpdateConsumer') {
+      if (method!=='PUT' || b.enable!==false) throw Error('unexpected consumer change');
+      rows.ListConsumers.find(c => pathname === '/v1/consumers/' + c.consumerId).enable=false;
     } else if (action === 'CreateService') {
       rows.ListServices.push({ ...b.serviceConfigs[0], gatewayId: b.gatewayId, sourceType: b.sourceType, serviceId: 'svc' });
       data = { serviceIds: ['svc'] };
