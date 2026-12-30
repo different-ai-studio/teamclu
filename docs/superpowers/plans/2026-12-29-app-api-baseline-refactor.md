@@ -101,11 +101,13 @@ node --import tsx --test --test-concurrency=1 test/app-api/apig-routes.test.ts
 
 ### Task 7: 管理界面、Agent 和调用示例
 
-- [ ] 在 U/lib/backend/cloud-api/__tests__/internal-api.test.ts 和新建 T/apig-management.test.ts 覆盖提供方管理员、调用方管理员、普通成员、受托 Agent、跨团队及不带环境的旧请求。先跑红。
-- [ ] 先更新 docs/openapi/teamclu-api.v1.yaml，再改 L/repository-contract.ts、routes/app-api-environment-grants.ts、routes/app-api-diagnostics.ts、supabase-repo/app-api-diagnostics.ts。沿用 grants POST、GET、DELETE 和 202。补齐连接检查与重新授权，按原角色和环境校验。仅凭据所有方可更换自己的凭据，不能借此增加权限。多环境旧入口不得静默选择默认环境。
-- [ ] 更新 U/lib/backend/internal-api.ts、U/lib/backend/cloud-api/internal-api.ts、U/components/apps/AppInternalApiTab.tsx 和 U/locales/{zh-CN,en}.json。显式选择两端环境，分开显示待部署、配置处理中、配置已确认、失败和撤销状态。检查只读元数据，不展示 Key，不通过平台代发业务请求。
-- [ ] 更新 A/README.md、E/README.md、caller.mjs、verify-once.mjs 和 verify-once.test.mjs。提供按环境读取私网地址和 X-Api-Key 的示例。保留接口登记、团队发现、申请、变更影响提示和兼容一版的指引。Agent 不得绕过确认或输出凭据。
-- [ ] 复跑管理测试、node --test examples/internal-api/*.test.mjs 和 pnpm --filter @teamclu/app test:unit。核对用户 Authorization 原样传递，提交管理与示例变更。
+- [x] 在 U/lib/backend/cloud-api/__tests__/internal-api.test.ts 和新建 T/apig-management.test.ts 覆盖提供方管理员、调用方管理员、普通成员、受托 Agent、跨团队及不带环境的旧请求。先跑红。
+- [x] 先更新 docs/openapi/teamclu-api.v1.yaml，再改 L/repository-contract.ts、routes/app-api-environment-grants.ts、routes/app-api-diagnostics.ts、supabase-repo/app-api-diagnostics.ts。沿用 grants POST、GET、DELETE 和 202。补齐连接检查与重新授权，按原角色和环境校验。仅凭据所有方可更换自己的凭据，不能借此增加权限。多环境旧入口不得静默选择默认环境。
+- [x] 更新 U/lib/backend/internal-api.ts、U/lib/backend/cloud-api/internal-api.ts、U/components/apps/AppInternalApiTab.tsx 和 U/locales/{zh-CN,en}.json。显式选择两端环境，分开显示待部署、配置处理中、配置已确认、失败和撤销状态。检查只读元数据，不展示 Key，不通过平台代发业务请求。
+- [x] 更新 A/README.md、E/README.md、caller.mjs、verify-once.mjs 和 verify-once.test.mjs。提供按环境读取私网地址和 X-Api-Key 的示例。保留接口登记、团队发现、申请、变更影响提示和兼容一版的指引。Agent 不得绕过确认或输出凭据。
+- [x] 复跑管理测试、node --test examples/internal-api/*.test.mjs 和 pnpm --filter @teamclu/app test:unit。核对用户 Authorization 原样传递，提交管理与示例变更。
+
+本地验收见 [Task 7 记录](../../verification/app-api-apig-dev.md#task-7-本地管理界面agent-与调用示例)。新增只读诊断迁移 20261231061000。部署前核对旧操作表的两列读取权限和业务行可见性。
 
 ### Task 8: 本地集成与杭州 dev 发布准备
 
