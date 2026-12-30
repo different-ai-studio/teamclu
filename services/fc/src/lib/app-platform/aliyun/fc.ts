@@ -23,7 +23,7 @@ import {
   type AppStartSpec,
 } from "../../provisioning/app-runtime-spec.js";
 import type { FunctionDeployVerifier } from "../provider.js";
-import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionReadiness } from "../provider.js";
+import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionWriteRejectedError, type FunctionReadiness } from "../provider.js";
 
 type FcClientInstance = InstanceType<typeof FcClient.default>;
 
@@ -542,7 +542,7 @@ const RECONCILE_DELAYS_MS = [0, 500, 1_000, 2_000];
 
 // Only the direct response to a single FC write can establish rejection.
 // FC SDK ClientError carries HTTP status on the exception and the service code in data.
-function checkWriteRejection(error: unknown, update: boolean, pinnedChecksum?: string): void {
+function checkWriteRejection(error: unknown, operation: "create" | "update" | undefined, pinnedChecksum?: string): void {
   if (!(error instanceof Error) || error.name !== "ClientError") return;
   const { statusCode, code, data } = error as { statusCode?: unknown; code?: unknown; data?: Record<string, unknown> };
   if (!data || (data.statusCode !== undefined && data.statusCode !== statusCode) ||
@@ -557,10 +557,12 @@ function checkWriteRejection(error: unknown, update: boolean, pinnedChecksum?: s
     const match = /^The code checksum '([0-9]{1,20})' calculated by server does not match client provided checksum '([0-9]{1,20})'$/.exec(message);
     if (match && validArchiveChecksum(match[1]) && match[2] === pinnedChecksum &&
         BigInt(match[1]) !== BigInt(pinnedChecksum)) throw new FunctionArchiveRejectedError();
-    return;
+    // Never downgrade an uncorrelated checksum rejection to a generic
+    // invalid parameter. Other parameter errors also occur on pinned ZIPs.
+    if (/checksum/i.test(message)) return;
   }
-  if (update && (invalid || (statusCode === 403 && code === "AccessDenied"))) {
-    throw new FunctionUpdateRejectedError();
+  if (operation && (invalid || (statusCode === 403 && code === "AccessDenied"))) {
+    throw new FunctionWriteRejectedError(operation);
   }
 }
 
@@ -1209,7 +1211,9 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
             new $fc.CreateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
           ));
         } catch (error) {
-          if (args.archiveEvidence && !signal?.aborted) checkWriteRejection(error, false, body.code?.checksum);
+          if (!signal?.aborted) {
+            checkWriteRejection(error, expected ? "create" : undefined, args.archiveEvidence && body.code?.checksum);
+          }
           await reconcileTimedOutWrite(client, functionName, body, error, signal);
         }
         return args.verifyDeployment ? deploymentVerifier(client, functionName, body, response, signal) : undefined;
@@ -1247,7 +1251,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         ));
       } catch (error) {
         if (!signal?.aborted) {
-          checkWriteRejection(error, !!args.expectedFunction?.id, args.archiveEvidence && body.code?.checksum);
+          checkWriteRejection(error, args.expectedFunction?.id ? "update" : undefined, args.archiveEvidence && body.code?.checksum);
         }
         await reconcileTimedOutWrite(client, functionName, body, error, signal);
       }
