@@ -1,3 +1,14 @@
+-- One sealed predecessor, only for the current serving attempt. A second
+-- reset must not evict it in favour of a candidate that never went live.
+alter table amux.app_secrets
+ add column previous_origin_revision integer,
+ add column previous_origin_ciphertext text,
+ add constraint origin_predecessor check(
+   (previous_origin_revision is null and previous_origin_ciphertext is null)
+   or (kind='app_api_origin_key' and previous_origin_revision is not null
+     and previous_origin_revision between 1 and credential_revision-1
+     and previous_origin_ciphertext is not null and previous_origin_ciphertext ~ '^[A-Za-z0-9+/]{95}=$'));
+
 -- Extend A2 both on upgraded installations and when the manual cutover
 -- runs later. Keep the original guard for every existing kind. The only
 -- exception is an Origin Key update under this migration's definer.
@@ -95,10 +106,33 @@ create trigger origin_uninstall_resume after update of current_deployment_id on 
  for each row when (old.current_deployment_id is not null and new.current_deployment_id is null)
  execute function amux.app_api_origin_uninstall();
 
+-- A first provider deployment has no grant edges to pin yet. Record only
+-- the operation's identity reference. Do not invent a gateway or an edge.
+create table amux.app_api_origin_deployments(
+ operation_id uuid primary key references amux.app_environment_operations(id) on delete cascade,
+ secret_id uuid not null, credential_revision integer not null check(credential_revision>0)
+);
+alter table amux.app_api_origin_deployments enable row level security;
+revoke all on amux.app_api_origin_deployments from public,anon,authenticated,service_role;
+
+-- Adoption and registration share the app and environment lock order.
+-- Guard the first state write even when entry is through a legacy RPC.
+create function amux.app_api_origin_block_adoption() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ perform amux.lock_environment_snapshots(array[new.app_id],array[new.environment_id]);
+ if exists(select from amux.app_secrets where app_id=new.app_id and app_environment_id=new.environment_id
+   and kind='app_api_origin_key') then raise exception 'fc_operation_blocked' using errcode='PT409'; end if;
+ return new;
+end $$;
+revoke all on function amux.app_api_origin_block_adoption() from public,anon,authenticated,service_role;
+create trigger origin_block_adoption before insert on amux.app_environment_fc_state
+ for each row execute function amux.app_api_origin_block_adoption();
+
 create function amux.app_api_origin_secret(p_app_id uuid,p_app_environment_id uuid,p_user_id uuid,
  p_action text,p_candidate jsonb,p_expected_revision bigint)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare actor uuid; snapshot jsonb; s amux.app_secrets;
+declare actor uuid; snapshot jsonb; s amux.app_secrets; serving integer;
 begin
  if p_action is null or p_action not in ('ensure','reset','read') then
    raise exception 'app_api_invalid_input' using errcode='PT422';
@@ -113,6 +147,7 @@ begin
      raise exception 'app_api_forbidden' using errcode='PT403';
    end if;
    if (snapshot @> '{"lifecycle":"active","frozen":false,"protected":false}') is not true
+     or exists(select from amux.app_environment_fc_state where environment_id=p_app_environment_id)
      or not exists(select from amux.app_secret_mode where singleton and enabled)
      or exists(select from amux.app_environment_operations where environment_id=p_app_environment_id and finished_at is null)
    then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
@@ -129,7 +164,16 @@ begin
      or (p_expected_revision between greatest(1,s.credential_revision-1) and s.credential_revision) is not true
    then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
    if p_expected_revision=s.credential_revision then
+     select pin.credential_revision into serving from amux.app_api_origin_deployments pin
+       join amux.app_api_b1_receipts r on r.operation_id=pin.operation_id
+       where r.app_id=p_app_id and r.environment_id=p_app_environment_id and pin.secret_id=s.id
+         and r.attempt_id=(snapshot->>'currentDeploymentId')::uuid;
+     if serving is not null and serving<>s.credential_revision and serving is distinct from s.previous_origin_revision
+     then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
      update amux.app_secrets set ciphertext=p_candidate->>'ciphertext',credential_revision=credential_revision+1,
+       previous_origin_revision=serving,
+       previous_origin_ciphertext=case serving when s.credential_revision then s.ciphertext
+         when s.previous_origin_revision then s.previous_origin_ciphertext end,
        updated_at=clock_timestamp() where id=s.id returning * into s;
    end if;
  end if;
@@ -145,10 +189,25 @@ end $$;
 -- environment in the same transaction, including retries by idempotency key.
 create table amux.app_api_origin_documents(
  document_id uuid primary key,app_id uuid not null,app_environment_id uuid not null,
+ publish_xid xid8,
  foreign key(app_id,document_id) references amux.app_api_documents(app_id,id) on delete cascade
 );
 alter table amux.app_api_origin_documents enable row level security;
 revoke all on amux.app_api_origin_documents from public,anon,authenticated,service_role;
+
+-- Legacy confirmations call app_api_catalog directly. Only a transaction
+-- which passed the environment checks may publish a bound draft.
+create function amux.app_api_origin_publication() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+ if exists(select from amux.app_api_origin_documents where document_id=new.document_id
+    and publish_xid is distinct from pg_current_xact_id())
+ then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
+ return new;
+end $$;
+revoke all on function amux.app_api_origin_publication() from public,anon,authenticated,service_role;
+create trigger origin_publication before insert on amux.app_api_document_publications
+ for each row execute function amux.app_api_origin_publication();
 
 create function amux.app_api_origin_catalog(p_caller_user_id uuid,p_action text,p_team_id uuid,p_app_id uuid,
  p_input jsonb,p_app_environment_id uuid,p_candidate jsonb)
@@ -169,9 +228,19 @@ begin
  then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
  perform amux.app_api_origin_secret(p_app_id,p_app_environment_id,p_caller_user_id,'ensure',
    case when p_action='draft' then p_candidate end,null);
- result:=amux.app_api_catalog(p_caller_user_id,p_action,p_team_id,p_app_id,p_input);
+ if p_action='publish' then
+   update amux.app_api_origin_documents set publish_xid=pg_current_xact_id()
+     where document_id=(p_input->>'documentId')::uuid;
+ end if;
+ -- Include the environment in the original receipt fingerprint. A replay
+ -- must not turn a historical App-wide publication into a scoped one.
+ result:=amux.app_api_catalog(p_caller_user_id,p_action,p_team_id,p_app_id,
+   p_input||jsonb_build_object('originAppEnvironmentId',p_app_environment_id));
+ if p_action='publish' then
+   update amux.app_api_origin_documents set publish_xid=null where document_id=(p_input->>'documentId')::uuid;
+ end if;
  if p_action='draft' then
-   insert into amux.app_api_origin_documents values((result->>'documentId')::uuid,p_app_id,p_app_environment_id)
+   insert into amux.app_api_origin_documents(document_id,app_id,app_environment_id) values((result->>'documentId')::uuid,p_app_id,p_app_environment_id)
      on conflict do nothing;
    if not exists(select from amux.app_api_origin_documents where document_id=(result->>'documentId')::uuid
      and app_id=p_app_id and app_environment_id=p_app_environment_id)
@@ -183,15 +252,6 @@ revoke all on function amux.app_api_origin_secret(uuid,uuid,uuid,text,jsonb,bigi
  amux.app_api_origin_catalog(uuid,text,uuid,uuid,jsonb,uuid,jsonb) from public,anon,authenticated;
 grant execute on function amux.app_api_origin_secret(uuid,uuid,uuid,text,jsonb,bigint),
  amux.app_api_origin_catalog(uuid,text,uuid,uuid,jsonb,uuid,jsonb) to service_role;
-
--- A first provider deployment has no grant edges to pin yet. Record only
--- the operation's identity reference. Do not invent a gateway or an edge.
-create table amux.app_api_origin_deployments(
- operation_id uuid primary key references amux.app_environment_operations(id) on delete cascade,
- secret_id uuid not null, credential_revision integer not null check(credential_revision>0)
-);
-alter table amux.app_api_origin_deployments enable row level security;
-revoke all on amux.app_api_origin_deployments from public,anon,authenticated,service_role;
 
 create or replace function amux.app_api_b1_lock(p_app uuid,p_environment uuid) returns boolean
 language plpgsql security definer set search_path=pg_catalog as $$
@@ -407,10 +467,13 @@ begin
    h:='sha256:'||encode(sha256(convert_to(jsonb_build_array(o.id,o.attempt_id,c,p)::text,'UTF8')),'hex');
  end if;
  select jsonb_build_object('id',s.id,'app_id',s.app_id,'app_environment_id',s.app_environment_id,
-   'kind',s.kind,'ciphertext',s.ciphertext,'encryption_version',s.encryption_version,
-   'credential_revision',s.credential_revision,'revoked_at',s.revoked_at) into k
+   'kind',s.kind,'ciphertext',case when s.credential_revision=pin.credential_revision then s.ciphertext
+     else s.previous_origin_ciphertext end,'encryption_version',s.encryption_version,
+   'credential_revision',pin.credential_revision,'revoked_at',s.revoked_at) into k
  from amux.app_api_origin_deployments pin join amux.app_secrets s
-   on s.id=pin.secret_id and s.credential_revision=pin.credential_revision
+   on s.id=pin.secret_id and (s.credential_revision=pin.credential_revision or
+      (s.previous_origin_revision=pin.credential_revision and exists(select from amux.app_environments
+        where id=o.environment_id and current_deployment_id=o.attempt_id)))
  where pin.operation_id=o.id and s.app_id=o.app_id and s.app_environment_id=o.environment_id
    and s.kind='app_api_origin_key' and s.revoked_at is null and s.encryption_version=2;
  if k is not null then
