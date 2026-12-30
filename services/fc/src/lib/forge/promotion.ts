@@ -168,8 +168,9 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
     check(await branches.head(head) === pin.sourceSha && await branches.head(pin.targetBranch) === pin.targetSha);
     if (action === "prepare") return {...pin,prNumber:number,state:"open",mergeSha:null};
     check(pr.mergeable === true && pr.draft === false);
-    await checkPolicy(pin.targetSha);
+    // Human approval can precede CI. Only merge consumes repository write authority.
     if (action === "review") return {...pin,prNumber:number,state:"open",mergeSha:null};
+    await checkPolicy(pin.targetSha);
     // Never force or enqueue an automatic merge. The repository enforces its required reviews.
     try {
       await send(path + "/merge","POST",{Do:"merge",head_commit_id:pin.sourceSha,force_merge:false,

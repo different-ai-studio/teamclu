@@ -1505,7 +1505,16 @@ export type EnvironmentDeploymentPage = AppTarget & {
   nextCursor: string | null;
 };
 
+export type ChangeRequestCommand = {appId: string; appEnvironmentId: string} & (
+  | {action:"list"}
+  | {action:"detail"; requestId:string}
+  | {action:"submit"; kind:"promotion"; sourceEnvironmentId:string; releaseId:string; markdown:string; idempotencyKey:string}
+  | {action:"decide"; requestId:string; decision:"approve"|"reject"|"cancel"; reason:string}
+  | {action:"policy"; mode:"direct"|"promotion_only"|"approval_required"; expectedRevision:number; approverIds:string[]; sourceEnvironmentIds:string[]}
+);
+
 export interface EnvironmentManagementRepository {
+  appChangeRequest(input: ChangeRequestCommand): Promise<Record<string, unknown>>;
   listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;
   environmentVariableCopy(appId: string, sourceId: string, write?: {
     destinationId: string; key: string; version: string;

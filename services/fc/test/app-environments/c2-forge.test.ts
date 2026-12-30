@@ -169,3 +169,12 @@ test("merged receipt cannot bypass CI or policy recheck",async()=>{
   state.protected = false;
   await assert.rejects(forge.merge(receipt));
 });
+
+test("human review does not merge or bypass a pending repository check",async()=>{
+  const {state,forge} = fixture();
+  const receipt = await forge.prepare(pin);
+  state.ci = "pending";
+  assert.equal((await forge.review(receipt!))?.state,"open");
+  await assert.rejects(forge.merge(receipt!));
+  assert.deepEqual(state.writes,["/branches","/pulls"]);
+});

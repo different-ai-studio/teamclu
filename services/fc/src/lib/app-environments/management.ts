@@ -1,3 +1,4 @@
+import { appChangeRequest } from "./requests.js";
 import { deploymentHistory } from "./releases.js";
 import { appWorkBinding } from "./work-session.js";
 import { ApiError } from "../http-utils.js";
@@ -13,9 +14,10 @@ export function appEnvironmentMode(enabledAt: string | null | undefined, selecta
   return selectable ? "pilot" : "legacy";
 }
 
-export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }: {
+export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge, promotionForge }: {
   getCurrentUser: () => Promise<any>;
   serviceRoleClient: (purpose: string) => Promise<any>;
+  promotionForge?: typeof import("../forge/promotion.js").createPromotionForge;
   forge: Pick<TeamCluForge, "environmentBranches">;
 }): EnvironmentManagementRepository {
   async function actor() {
@@ -25,6 +27,7 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
     return {userId, service:await serviceRoleClient("manage app environments"), forge};
   }
   return {
+    async appChangeRequest(input) { return appChangeRequest(await actor(),input,promotionForge); },
     async environmentVariableCopy(appId, sourceId, write) {
       const {userId, service} = await actor();
       const {data, error} = await service.rpc("copy_environment_variable", {

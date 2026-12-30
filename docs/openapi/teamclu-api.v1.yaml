@@ -14224,6 +14224,145 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests:
+    get:
+      operationId: listAppChangeRequests
+      tags: [Apps]
+      summary: List visible requests and target policy.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Visible requests, policy and viewer capabilities.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: submitAppChangeRequest
+      tags: [Apps]
+      summary: Freeze a verified source release and prepare the pinned Git review.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind, sourceEnvironmentId, releaseId, markdown, idempotencyKey]
+              properties:
+                kind: { type: string, enum: [promotion] }
+                sourceEnvironmentId: { type: string, format: uuid }
+                releaseId: { type: string, format: uuid }
+                markdown: { type: string, maxLength: 16000 }
+                idempotencyKey: { type: string, maxLength: 128 }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/policy:
+    put:
+      operationId: setAppChangePolicy
+      tags: [Apps]
+      summary: Compare and set the target policy. Disabled until execution is available.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mode, expectedRevision, approverIds, sourceEnvironmentIds]
+              properties:
+                mode: { type: string, enum: [direct, promotion_only, approval_required] }
+                expectedRevision: { type: integer, minimum: 0 }
+                approverIds: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+                sourceEnvironmentIds: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}:
+    get:
+      operationId: getAppChangeRequest
+      tags: [Apps]
+      summary: Read a single scoped request.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/requests/{requestId}/decision:
+    post:
+      operationId: decideAppChangeRequest
+      tags: [Apps]
+      summary: Record an explicit decision without deploying.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, reason]
+              properties:
+                decision: { type: string, enum: [approve, reject, cancel] }
+                reason: { type: string, maxLength: 2000 }
+      responses:
+        "200":
+          description: Current server-side record.
+          content:
+            application/json:
+              schema: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback-preview:
     post:
       operationId: previewEnvironmentRollback
