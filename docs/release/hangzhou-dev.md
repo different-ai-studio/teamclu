@@ -53,6 +53,20 @@ Check the run summary for the GitOps PRs and rollout verification. If the run
 fails, check current Argo and ledger state before retrying. Use **Re-run all
 jobs** so the image artifacts match the new run attempt.
 
+After the GitOps release tooling supports on-demand refresh, set the
+`hangzhou-dev-release` environment variable
+`HANGZHOU_DEV_ARGO_REFRESH_ENABLED=true` to enable it for protected `dev`
+pushes. The release asks Argo CD for a normal refresh after merging a new
+Platform DB preflight, DB apply, or Cloud API PR. Argo CD writes the refresh
+annotation using its API server identity. The release token keeps its
+Application read permissions. The release falls back to polling if the
+request fails and still verifies the GitOps revision, migration result and
+ledger, or workload digest and smoke checks for the corresponding phase.
+Set the variable to `false` to restore polling alone.
+
+See the [release timing baseline](../verification/hangzhou-dev-release-timing.md)
+for the sampled runs and the checks to repeat when enabling refresh.
+
 To preview the Cloud API and Platform DB release plan, dispatch from `dev`
 with `hangzhou_dev_dry_run` enabled and select `cloud-api` or `db-migrate`.
 The build still publishes selected images to ACR. Dry-run applies only to
