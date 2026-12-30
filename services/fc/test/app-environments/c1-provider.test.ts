@@ -215,3 +215,18 @@ test("LATEST rejects ambiguous ownership, unready functions and unsupported conf
   const { ops } = fixture({ getFunctionWithOptions: async () => { throw Error("secret"); } });
   await assert.rejects(ops.readLatestBaseline!(target), /^Error: fc_version_unverified$/);
 });
+
+test("only an initial baseline can omit the environment marker without rewriting its configuration", async () => {
+  const vars: Record<string, string> = { ...latestVars };
+  delete vars.TEAMCLU_APP_ENVIRONMENT_ID;
+  const { ops } = fixture({ getFunctionWithOptions: async () => ({ body: { ...latest, environmentVariables: vars } }) });
+  await assert.rejects(ops.readLatestBaseline!(target));
+  const baseline = await ops.readLatestBaseline!(target, true);
+  assert.deepEqual(baseline.config.environmentVariables, vars);
+  assert.equal(Object.hasOwn(baseline.config.environmentVariables!, "TEAMCLU_APP_ENVIRONMENT_ID"), false);
+  for (const drift of [{ TEAMCLU_APP_ID: "other" }, { TEAMCLU_DEPLOY_MARKER: "" },
+    { TEAMCLU_APP_ENVIRONMENT_ID: "" }, { TEAMCLU_APP_ENVIRONMENT_ID: "sibling" }]) {
+    const bad = fixture({ getFunctionWithOptions: async () => ({ body: { ...latest, environmentVariables: { ...vars, ...drift } } }) });
+    await assert.rejects(bad.ops.readLatestBaseline!(target, true));
+  }
+});

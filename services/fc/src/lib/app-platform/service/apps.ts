@@ -2454,6 +2454,9 @@ export function makeAppsRepo(host: any) {
               });
               if (!entry || !compute?.fcVersions || existing.runtime === "container") environmentUnavailable();
               const adopted = await protectLatest({
+                // B1 resolves the immutable A1 mapping under the deployment fence.
+                // The current default and the client selection cannot grant this exception.
+                initialBaseline: resources.initial === true,
                 fence: scoped.operation, bound, policy, deploymentId: resources.currentDeploymentId,
                 entry, versions: config => compute.fcVersions!(config),
                 checkpoint: async (f, step, data) => {

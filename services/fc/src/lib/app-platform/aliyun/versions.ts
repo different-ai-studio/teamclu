@@ -27,7 +27,7 @@ export interface FcVersions {
   /** Server-only readback for evidence. Never serialize the variable map. */
   verifySwitchOwner?(ref: VersionRef, operationId: string, versionOperationId: string, markerDigest?: string | null): Promise<void>;
   /** Private adoption snapshot. Keep the configuration in memory only. */
-  readLatestBaseline?(target: FcTarget): Promise<{ checksum: string; config: VersionConfig }>;
+  readLatestBaseline?(target: FcTarget, initialBaseline?: boolean): Promise<{ checksum: string; config: VersionConfig }>;
   readVersionConfig?(ref: VersionRef): Promise<VersionConfig>;
   readServing?(ref: VersionRef): Promise<fc.Function>;
   readVersion(ref: VersionRef): Promise<Pick<fc.Function, "functionId" | "functionName" | "codeChecksum" | "environmentVariables">>;
@@ -310,7 +310,7 @@ export function makeFcVersions(
       // functionBinding checks the owner ARN without the numeric suffix.
       return Object.assign(new fc.Function({}), body, { functionArn: arn });
     }),
-    readLatestBaseline: target => read(async () => {
+    readLatestBaseline: (target, initialBaseline) => read(async () => {
       const fn = await identity(target, "LATEST");
       const arn = "acs:fc:" + target.region + ":" + target.accountId + ":functions/" + target.functionName;
       check(target.accountId && target.region && target.appId && target.environmentId &&
@@ -318,7 +318,7 @@ export function makeFcVersions(
         validArchiveChecksum(fn.codeChecksum) && supportedEntryFunction(fn));
       // Detach SDK model prototypes for comparisons across fenced reads.
       const config = structuredClone(versionConfig(fn));
-      assertFcVersionConfig(config, target);
+      assertFcVersionConfig(config, target, initialBaseline);
       return { checksum: fn.codeChecksum, config };
     }),
     readVersionConfig: ({ target, versionId }) => read(async () =>

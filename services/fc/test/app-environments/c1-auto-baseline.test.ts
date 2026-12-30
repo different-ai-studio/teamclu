@@ -8,22 +8,23 @@ const config = { runtime:"nodejs20", handler:"main", memorySize:512, cpu:1, time
   environmentVariables:{TEAMCLU_APP_ID:"app",TEAMCLU_APP_ENVIRONMENT_ID:"env",TEAMCLU_DEPLOY_MARKER:"private"} };
 const bound = { target, endpoint:"https://example.test", triggerId:"trigger" };
 const policy = { minInstances:0 as const, login:"none" as const, routingDigest:"a".repeat(64) };
-function setup(failAt = "") {
+function setup(failAt = "", initialBaseline = false, vars: Record<string, string> = config.environmentVariables) {
+  const snapshot = { ...config, environmentVariables: vars };
   let stable = false, attached = false;
   const events: string[] = [];
   let publisher = "";
   const run = () => protectLatest({
-    fence, bound, policy, deploymentId: "old",
+    initialBaseline, fence, bound, policy, deploymentId: "old",
     entry:{
       inspect:async()=>({latest:0,stable:null,trigger:{endpoint:bound.endpoint,triggerId:"trigger",
         qualifier:attached && failAt!=="attach"?"stable" as const:"LATEST" as const,policyDigest:"b".repeat(64)}}),
-      verify:async(p,id)=>{assert.deepEqual(p.config,config); events.push("verify-"+id)},
+      verify:async(p,id)=>{assert.deepEqual(p.config,snapshot); events.push("verify-"+id)},
       scale:async()=>assert.fail(),attach:async()=>{attached=true;events.push("attach")},
     },
     versions: expected => ({
-      readLatestBaseline:async()=>({checksum:"456",config}),
+      readLatestBaseline:async()=>({checksum:"456",config:snapshot}),
       publish:async(t,id,crc)=>{assert.equal(id,publisher);assert.notEqual(id,fence.operationId);assert.equal(crc,"456");
-        assert.deepEqual(expected,config);events.push("pin");return {target:t,versionId:"3"}},
+        assert.deepEqual(expected,snapshot);events.push("pin");return {target:t,versionId:"3"}},
       readStable:async()=>stable?{primary:failAt==="alias"?"4":"3",weighted:[]}:null,
       switchStable:async()=>{stable=true;events.push("route")},
     }),
@@ -47,4 +48,16 @@ for(const failure of ["publish","alias","update","attach","verified"])test("no c
   await assert.rejects(run());
   if(failure==="publish")assert.ok(!events.includes("pin"));
   if(["alias","update"].includes(failure))assert.ok(!events.includes("attach"));
+});
+
+test("a missing marker is limited to the original environment, independent of the provider", async () => {
+  const old = { TEAMCLU_APP_ID: "app", TEAMCLU_DEPLOY_MARKER: "private" };
+  const initial = setup("", true, old);
+  assert.equal((await initial.run()).fcCandidate.from, "3");
+  assert.ok(!Object.hasOwn(old, "TEAMCLU_APP_ENVIRONMENT_ID"));
+  for (const rejected of [setup("", false, old),
+    setup("", true, { ...old, TEAMCLU_APP_ENVIRONMENT_ID: "sibling" })]) {
+    await assert.rejects(rejected.run(), /fc_entry_unverified/);
+    assert.deepEqual(rejected.events, []);
+  }
 });

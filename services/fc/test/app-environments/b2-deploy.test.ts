@@ -112,7 +112,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     fc_function_name: "a-k7m2q9vx4n8p", fc_region: region, oss_bucket: null, provision_status: "ready",
     git_remote_url: "https://github.com/example/demo.git", deploy_attempt_id: randomUUID() };
   const priorDeployment = randomUUID();
-  let baseline: "success" | "lost" | undefined;
+  let baseline: "initial" | "success" | "lost" | undefined;
   let publisherId: string | undefined;
   const secrets: any[] = [];
   const db = appsSupabase({ sharedState: { apps: [app], app_secrets: secrets, app_secret_mode: [{ singleton: true, enabled: true }],
@@ -185,7 +185,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     }
     const resources = { app: { id: appId, org_id: app.org_id, slug: app.slug, app_code: app.app_code, infra_profile: null,
       function_naming_mode: "environment_code", fc_function_name: code, fc_region: region, oss_bucket: null },
-      code, environmentId: appEnvironmentId, initial: false, generation: "1", bindings, currentDeploymentId: live ? op.attemptId : baseline ? priorDeployment : null };
+      code, environmentId: appEnvironmentId, initial: baseline === "initial", generation: "1", bindings, currentDeploymentId: live ? op.attemptId : baseline ? priorDeployment : null };
     if (baseline && name === "read_fc_mode") return { data: "legacy" };
     if (baseline && name === "fc_baseline") {
       const { p_step: step, p_input: body } = args;
@@ -612,8 +612,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     assert.deepEqual(await service.finalizeDeploy(appId, next), live);
     assert.deepEqual(calls, []);
 
-    const oldBody = { ...functionBody, codeChecksum: "456" };
-    for (const outcome of ["success", "lost"] as const) {
+    const previous = structuredClone(functionBody);
+    for (const outcome of ["success", "initial", "lost"] as const) {
+      const oldBody = { ...structuredClone(previous), codeChecksum: "456" };
+      if (outcome === "initial") delete oldBody.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID;
       await sub.test("adopt existing LATEST before ZIP update: " + outcome, async () => {
         baseline = outcome;
         attached = false;

@@ -26,6 +26,7 @@ export interface StableEntry {
 export type Step = "publish" | "alias" | "scale" | "create" | "update" | "verified";
 export type Evidence = Omit<EntryPlan, "config"> & { policyDigest: string | null };
 type Dependencies = {
+  initialBaseline?: boolean;
   entry: StableEntry;
   versions: Pick<FcVersions, "readStable" | "switchStable" | "publish">;
   /** Read under the original operation fence. Server-side admission only. */
@@ -58,19 +59,22 @@ export function sameExecutionConfig(selected: VersionConfig, live: VersionConfig
 }
 
 /** Rollback must validate the numeric version before any Alias write. */
-export function assertFcVersionConfig(config: VersionConfig, target: FcTarget) {
+export function assertFcVersionConfig(config: VersionConfig, target: FcTarget, initialBaseline = false) {
   check(config?.runtime && config.runtime !== "custom-container" && config.handler &&
     config.memorySize > 0 && config.cpu > 0 && config.timeout > 0 && config.diskSize > 0 &&
     typeof config.internetAccess === "boolean" &&
     config.environmentVariables?.TEAMCLU_APP_ID === target.appId &&
-    config.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID === target.environmentId &&
+    // Pre-B1 deployments omitted this key. Never patch the observed bytes or
+    // accept a conflicting marker, even when adopting the initial environment.
+    (config.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID === target.environmentId ||
+      (initialBaseline && !Object.hasOwn(config.environmentVariables, "TEAMCLU_APP_ENVIRONMENT_ID"))) &&
     typeof config.environmentVariables.TEAMCLU_DEPLOY_MARKER === "string" &&
     config.environmentVariables.TEAMCLU_DEPLOY_MARKER.trim() &&
     Object.entries(config.environmentVariables).every(([key, value]) =>
       !key.startsWith("TEAMCLU_INTERNAL_API_") && typeof value === "string"));
 }
 
-export function createFcAdoption({ entry, versions, load, checkpoint }: Dependencies) {
+export function createFcAdoption({ entry, versions, load, checkpoint, initialBaseline }: Dependencies) {
   async function preflight(plan: EntryPlan, target: FcTarget, candidate?: VersionRef) {
     const { mode, config, minInstances, login, routingDigest } = plan;
     const first = mode === "first", existing = mode === "stable";
@@ -78,7 +82,7 @@ export function createFcAdoption({ entry, versions, load, checkpoint }: Dependen
       Object.keys(target).length === 6 && isDeepStrictEqual(plan.target, target) && (first || existing || mode === "adopt") &&
       (login === "platform" || login === "none") && /^[a-f0-9]{64}$/.test(routingDigest) &&
       (minInstances === 0 || minInstances === 1));
-    assertFcVersionConfig(config, target);
+    assertFcVersionConfig(config, target, mode === "adopt" && initialBaseline);
     check(first ? candidate && plan.endpoint === null && plan.triggerId === null : plan.endpoint && plan.triggerId);
     check(mode === "adopt" ? !candidate && plan.versionId === null :
       typeof plan.versionId === "string" && /^[1-9]\d*$/.test(plan.versionId) &&

@@ -100,6 +100,7 @@ export function createFcSwitch({ versions, entry, load, step, dispatched, aliasD
 
 type BaselinePolicy = Pick<EntryPlan, "login" | "routingDigest" | "minInstances">;
 type BaselineInput = {
+  initialBaseline?: boolean;
   fence: OperationFence;
   bound: Pick<EntryPlan, "target" | "triggerId" | "endpoint">;
   policy: BaselinePolicy;
@@ -112,11 +113,11 @@ type BaselineInput = {
 /** Pin the old bytes under the pending B1 deploy, before any LATEST update.
  * The baseline and candidate have different publisher markers, but share a
  * single operation. Only the sanitized entry can leave this process. */
-export async function protectLatest({ fence, bound, policy, deploymentId, entry, versions, checkpoint }: BaselineInput) {
+export async function protectLatest({ initialBaseline, fence, bound, policy, deploymentId, entry, versions, checkpoint }: BaselineInput) {
   const { target } = bound;
   check(fence.appId === target.appId && fence.environmentId === target.environmentId &&
     fence.attemptId && fence.token && deploymentId && deploymentId !== fence.attemptId);
-  const latest = await versions().readLatestBaseline?.(target);
+  const latest = await versions().readLatestBaseline?.(target, initialBaseline);
   check(latest && /^[0-9]{1,20}$/.test(latest.checksum));
   const plan: EntryPlan = { ...bound, ...policy, mode: "adopt", versionId: null,
     checksum: latest.checksum, config: latest.config };
@@ -124,7 +125,7 @@ export async function protectLatest({ fence, bound, policy, deploymentId, entry,
   let claimed;
   const provider = versions(plan.config);
   const adoption = createFcAdoption({
-    entry, versions: {
+    initialBaseline, entry, versions: {
       readStable: (t, proof) => provider.readStable(t, proof),
       switchStable: (t, intent) => provider.switchStable(t, intent),
       publish: (t, _, crc) => provider.publish(t, publisherId, crc),
