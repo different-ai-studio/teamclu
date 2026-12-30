@@ -242,3 +242,25 @@ test("FC returns explicit empty NAS and OSS mount lists for ordinary ZIP functio
     }
   }
 });
+
+test("FC SDK preserves explicit empty scaling results without accepting incomplete inventory", async t => {
+  const { getFcClient } = await import("../../src/lib/app-platform/aliyun/fc.js");
+  const { ListScalingConfigsRequest } = await import("@alicloud/fc20230330");
+  let body: object = { scalingConfigs: null };
+  t.mock.method(FcClient.default.prototype, "callApi", async params => {
+    assert.equal(params.action, "ListScalingConfigs");
+    return { statusCode: 200, body };
+  });
+  const client = getFcClient({ region: target.region, accessKeyId: "fixture", accessKeySecret: "fixture",
+    bucket: "fixture", env: { ALIYUN_ACCOUNT_ID: "123" } } as any);
+  const read = async (nextToken?: string) => (await client.listScalingConfigsWithOptions(
+    new ListScalingConfigsRequest({ functionName: target.functionName, nextToken }), {}, {} as any)).body?.scalingConfigs;
+  assert.deepEqual(await read(), []);
+  assert.equal(await read("another-page"), undefined);
+  body = { scalingConfigs: null, nextToken: "more" };
+  assert.equal(await read(), undefined);
+  body = {};
+  assert.equal(await read(), undefined);
+  body = { scalingConfigs: [{ functionArn: latest.functionArn + "/LATEST", minInstances: 1 }] };
+  assert.equal((await read())?.[0].minInstances, 1);
+});

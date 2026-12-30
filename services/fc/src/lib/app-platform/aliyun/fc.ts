@@ -84,6 +84,22 @@ export function fcEndpoint(region?: string, env: NodeJS.ProcessEnv = process.env
   return endpoint;
 }
 
+// FC serializes "no scaling configured" as an explicit null. The SDK cast
+// drops null fields, making this indistinguishable from a malformed response.
+// Normalize only a successful, single-page, function-scoped read before cast.
+class AppFcClient extends FcClient.default {
+  override async callApi(...args: Parameters<FcClientInstance["callApi"]>) {
+    const [params, request] = args;
+    const result = await super.callApi(...args);
+    if (params.action === "ListScalingConfigs" && request.query?.functionName &&
+        request.query.nextToken == null && result.statusCode === 200 &&
+        result.body?.nextToken == null && result.body?.scalingConfigs === null) {
+      return { ...result, body: { ...result.body, scalingConfigs: [] } };
+    }
+    return result;
+  }
+}
+
 /**
  * `profile` carries the Alibaba credentials the app artifacts live under. It is
  * optional only so tests and any legacy caller keep working; production passes
@@ -93,7 +109,7 @@ export function fcEndpoint(region?: string, env: NodeJS.ProcessEnv = process.env
 export function getFcClient(profile?: AppsOssProfile): FcClientInstance {
   const env = profile?.env ?? process.env;
   const endpoint = fcEndpoint(profile?.region, env);
-  return new FcClient.default(new Config({
+  return new AppFcClient(new Config({
     ...appsOpenApiCredentials(profile),
     regionId: profile?.region ?? REGION(env),
     endpoint,
