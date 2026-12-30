@@ -57,12 +57,33 @@ declare
   snap jsonb;
   ts timestamptz;
   reviewer boolean;
+  remote jsonb;
 begin
-  if p_action is null or p_action not in ('policy','list','detail','submit','decide','pin','attach')
+  if p_action is null or p_action not in ('targets','remote','policy','list','detail','submit','decide','pin','attach')
     or uid is null then raise exception 'invalid_request' using errcode='PT400'; end if;
-  perform amux.lock_environment_snapshots(array[aid],array[eid]);
+  if p_action='targets' then
+    perform from amux.apps where id=aid for no key update;
+  else
+    perform amux.lock_environment_snapshots(array[aid],array[eid]);
+  end if;
   select actor,level into who,rights from amux.change_member(aid,uid,null);
   if rights is null or rights='none' then raise exception 'not_found' using errcode='PT404'; end if;
+  -- Review and source-path authority do not confer runtime visibility.
+  -- Resolve only the newest policy per target, never a superseded grant.
+  if p_action='targets' then
+    if not exists(select from amux.app_environment_migrations where app_id=aid and phase='active' for share)
+      then raise exception 'not_found' using errcode='PT404'; end if;
+    return jsonb_build_object('items',coalesce((
+      select jsonb_agg(jsonb_build_object('appEnvironmentId',t.id,'name',t.name,
+        'bindingRevision',t.binding_revision::text) order by t.id)
+      from amux.app_environments t cross join lateral (
+        select p.approvers,p.sources from amux.app_change_policies p
+        where p.environment_id=t.id order by p.revision desc limit 1
+      ) current_policy
+      where t.app_id=aid and t.lifecycle='active' and (who=any(current_policy.approvers)
+        or exists(select from unnest(current_policy.sources) x where amux.effective_environment_role(who,aid,x)='admin'))
+    ),'[]'));
+  end if;
   select * into e from amux.app_environments where id=eid and app_id=aid and lifecycle='active';
   if not found or not exists(select from amux.app_environment_migrations where app_id=aid and phase='active' for share)
     then raise exception 'not_found' using errcode='PT404'; end if;
@@ -77,10 +98,17 @@ begin
   policy:=jsonb_build_object('mode',pol.mode,'revision',pol.revision,'approverIds',pol.approvers,
     'sourceEnvironmentIds',pol.sources,'protected',e.protected);
   reviewer:=who=any(pol.approvers);
-  if p_action='list' then
+  if p_action in ('list','remote') then
     if target_role='none' and not reviewer and rights<>'admin' and not exists(
       select from unnest(pol.sources) x where amux.effective_environment_role(who,aid,x)='admin'
     ) then raise exception 'not_found' using errcode='PT404'; end if;
+    if p_action='remote' then
+      -- Internal Forge verification only. No credential columns or runtime records.
+      select jsonb_build_object('remoteUrl',f.remote_url,'authKind',f.auth_kind) into remote
+        from amux.app_forge_repos f where f.app_id=aid and btrim(f.remote_url)<>'';
+      if not found then raise exception 'remote_required' using errcode='PT409'; end if;
+      return jsonb_build_object('appId',aid,'appEnvironmentId',eid,'remote',remote);
+    end if;
     return jsonb_build_object('policy',policy,'viewerActorId',who,'canEditPolicy',rights='admin',
       'items',coalesce((select jsonb_agg(amux.change_request_json(q) order by q.created_at desc)
         from amux.app_change_requests q where q.environment_id=eid
@@ -91,6 +119,14 @@ begin
       and (actor_id=who or reviewer or target_role='admin' or rights='admin');
     if not found then raise exception 'not_found' using errcode='PT404'; end if;
     return amux.change_request_json(r);
+  end if;
+  -- Replay the recorded decision after a lost response or failed PR close.
+  -- No second write, release mutation or fresh approval is permitted here.
+  if p_action='decide' and response in ('reject','cancel') then
+    select * into r from amux.app_change_requests where environment_id=eid and id=(p_payload->>'requestId')::uuid
+      and decided_by=who and decision=response and reason is not distinct from (p_payload->>'reason')
+      and state=case response when 'reject' then 'rejected' else 'cancelled' end;
+    if found then return amux.change_request_json(r); end if;
   end if;
   if e.frozen or (e.protected and pol.revision=0) or (pol.mode<>'direct')<>e.protected
     or exists(select from amux.apps where id=aid and copy_deployment_pending)

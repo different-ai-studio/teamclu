@@ -62,6 +62,16 @@ savepoint cancelled;
 select is(amux.app_change_request('decide',:'ref'::jsonb||'{"decision":"cancel"}')->>'state','cancelled','applicant cancels');
 select ok(not exists(select from amux.app_release_references where release_id=:'rid' and kind='approval'),
  'cancel releases the hold');
+select is(amux.app_change_request('decide',:'ref'::jsonb||'{"decision":"cancel"}'),
+ amux.app_change_request('detail',:'ref'),'exact cancellation retry');
+select throws_ok(format('select amux.app_change_request(''decide'',%L)',:'ref'::jsonb||
+ '{"decision":"cancel","reason":"changed"}'),'PT409',null,'reason change rejected');
+rollback to cancelled;
+select :'approve'::jsonb||'{"decision":"reject","reason":"blocked"}' rejection \gset
+select amux.app_change_request('decide',:'rejection') rejected \gset
+select is(amux.app_change_request('decide',:'rejection'),:'rejected'::jsonb,'exact rejection retry');
+select throws_ok(format('select amux.app_change_request(''decide'',%L)',:'rejection'::jsonb||
+ jsonb_build_object('userId',:'admin')),'PT409',null,'another actor cannot replay');
 rollback to cancelled;
 select amux.app_change_request('pin',:'ref'::jsonb||jsonb_build_object('targetSha',repeat('a',40)));
 select throws_ok(format('select amux.app_change_request(''pin'',%L)',:'ref'::jsonb||
