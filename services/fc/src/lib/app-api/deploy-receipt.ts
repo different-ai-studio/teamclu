@@ -1,6 +1,8 @@
+import { originHostFor } from './apig-routes.js';
+import { isInternalApiVariable, ORIGIN_KEY } from './internal-variables.js';
 import type { ScopedBinding } from './scoped-bindings.js';
 import { scopedProviderJwks, type ScopedProvider } from './scoped-key-jobs.js';
-import type { SecretRow } from '../provisioning/environment-secrets.js';
+import { openOriginKey, type SecretRow } from '../provisioning/environment-secrets.js';
 import type { StageOneManagementConfig } from "./stage-one.js";
 import { createHash } from "node:crypto";
 import type { FunctionDeployEvidence } from "../app-platform/provider.js";
@@ -20,7 +22,7 @@ const BUILD_REVISION = "TEAMCLU_INTERNAL_API_BUILD_REVISION";
 
 export function stripStageOneDeployEnv(env: Record<string, string>) {
   for (const key of Object.keys(env)) {
-    if (key.startsWith("TEAMCLU_INTERNAL_API_")) delete env[key];
+    if (isInternalApiVariable(key)) delete env[key];
   }
 }
 
@@ -154,17 +156,18 @@ function unknownReceiptOutcome() {
 export type ScopedDeployment = {
   teamId: string; appId: string; appEnvironmentId: string; attemptId: string; revision: string;
 };
-type ScopedCaller = {mode?: 'apig'; binding: ScopedBinding; secret: SecretRow; targets: readonly string[]};
+type ScopedCaller = {mode?: 'apig' | 'apig-dns'; originHosts?: Record<string, string>; binding: ScopedBinding; secret: SecretRow; targets: readonly string[]};
 
 /** Trusted deployment worker only. Targets come from resolved placements.
  * The returned environment is secret material, never a deployment receipt. */
 export function buildScopedDeployment(
   deployment: ScopedDeployment, callers: ScopedCaller[], providers: ScopedProvider[], env = process.env, apigTargets: string[] = [],
+  originSecret?: SecretRow,
 ) {
   const {appId,appEnvironmentId,teamId,attemptId,revision} = deployment;
   for (const id of [appId,appEnvironmentId,teamId,attemptId]) assertUuid(id);
   const fail = () => Error('invalid scoped deployment');
-  if (typeof revision !== 'string' || !revision.trim() || !(callers.length || providers.length || apigTargets.length)) throw fail();
+  if (typeof revision !== 'string' || !revision.trim() || !(callers.length || providers.length || apigTargets.length || originSecret)) throw fail();
   const gateways = new Map<string, Record<string,unknown>>();
   const hosts = new Set<string>();
   const reservations = new Set<string>();
@@ -191,12 +194,24 @@ export function buildScopedDeployment(
     if (gateways.has(gateway)) throw fail();
     gateways.set(gateway, {provider: {mode: 'apig'}});
   }
-  for (const {binding,secret,targets,mode} of callers) {
+  for (const {binding,secret,targets,mode,originHosts} of callers) {
     if (!Array.isArray(targets) || !targets.length) throw fail();
     if (mode === 'apig') {
-      const destinations = targets.map(id => apigHost(binding.gatewayEnvironmentId, id)).sort();
+      if (!config || (originHosts !== undefined && (!originHosts || typeof originHosts !== 'object' ||
+          Array.isArray(originHosts) || Object.keys(originHosts).some(id => !targets.includes(id))))) throw fail();
+      const hostHeaders: Record<string,string> = {};
+      const destinations = [...targets].sort().map(id => {
+        const endpoint = apigHost(binding.gatewayEnvironmentId, id);
+        // Delivery is bound to the exact Host captured in the deployment scope.
+        // Old FC3 targets have neither a pinned Host nor a DNS mapping.
+        const host = originHostFor(config, endpoint);
+        if (host !== originHosts?.[id]) throw fail();
+        if (host) hostHeaders[endpoint] = host;
+        return endpoint;
+      });
       if (new Set(destinations).size !== destinations.length) throw fail();
-      put(binding,'caller',{...apigCallerCredentials(binding,secret,env),targets:destinations});
+      put(binding,'caller',{...apigCallerCredentials(binding,secret,env),targets:destinations,
+        ...(Object.keys(hostHeaders).length && {hostHeaders})});
       continue;
     }
     if (mode !== undefined || binding.gatewayEnvironmentId === config?.gatewayEnvironmentId) throw fail();
@@ -218,6 +233,7 @@ export function buildScopedDeployment(
     put(provider.binding,'provider',{keyId,thumbprint,jwks:scopedProviderJwks(provider)});
   }
   return {
+    ...(originSecret && { [ORIGIN_KEY]: openOriginKey({ appId, appEnvironmentId }, originSecret, env) }),
     TEAMCLU_INTERNAL_API_VERSION:'2', TEAMCLU_INTERNAL_API_ATTEMPT_ID:attemptId, [APP_ID]:appId, TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID:appEnvironmentId,
     ...(legacy && {[ISSUER]:APP_INTERNAL_JWT_ISSUER}), [REVISION]:revision,
     TEAMCLU_INTERNAL_API_GATEWAYS:JSON.stringify(Object.fromEntries([...gateways].sort(([a],[b])=>a.localeCompare(b)))),

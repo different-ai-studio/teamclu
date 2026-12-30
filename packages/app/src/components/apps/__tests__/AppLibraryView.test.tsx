@@ -93,6 +93,9 @@ describe('AppLibraryView', () => {
     }
     const api = {
       catalog: async () => ({ items: [op] }),
+      originStatus: vi.fn().mockResolvedValue({
+        revision: null, deploymentId: null, status: 'unconfigured', checkedAt: null, failure: null,
+      }),
       detail: async () => op,
       checkEnvironmentGrant: vi.fn().mockResolvedValue({ grant: null }),
       grantEnvironment: vi.fn().mockResolvedValue({ edgeId: 'edge', status: 'publication_confirmed' }),
@@ -139,6 +142,17 @@ describe('AppLibraryView', () => {
     expect(screen.queryByRole('option', { name: /Outside/ })).toBeNull()
     await choose('callerEnvironment', 'test')
   }
+  it('lets an environment admin enroll a provider without a legacy app or published operations', async () => {
+    const { api, getApp } = openApi()
+    fireEvent.click(await screen.findByText('internalApi.origin'))
+    await choose('providerApp', 'app-2')
+    expect(screen.queryByRole('option', { name: /Outside/ })).toBeNull()
+    expect(getApp).not.toHaveBeenCalled()
+    await choose('targetEnvironment', 'prod')
+    await screen.findByText('internalApi.origin_unconfigured')
+    expect(getApp).toHaveBeenCalledExactlyOnceWith('app-2', { appEnvironmentId: 'prod', includeOriginSecurity: false })
+    expect(api.originStatus).toHaveBeenCalledExactlyOnceWith({ targetAppId: 'app-2', targetAppEnvironmentId: 'prod' })
+  })
   it('offers the download entry for a remote multi-environment app', () => {
     useAppsStore.setState({ items: [mkApp('app-2', 'Teamed', { environmentMode: 'multi' })] })
     render(<AppLibraryView />)

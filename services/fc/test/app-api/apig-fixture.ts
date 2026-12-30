@@ -1,6 +1,6 @@
 import type { ApigCall } from '../../src/lib/app-api/apig-client.js';
 
-export function fixture(host: string, apiKey = 'x'.repeat(43)) {
+export function fixture(host: string, apiKey = 'x'.repeat(43), domainNames: Record<string,string> = {}) {
   const rows: Record<string, any[]> = { ListConsumers: [], ListServices: [], ListHttpApiRoutes: [],
     ListPolicies: [], QueryConsumerAuthorizationRules: [] };
   const writes: string[] = [];
@@ -10,7 +10,8 @@ export function fixture(host: string, apiKey = 'x'.repeat(43)) {
     if (settings.throttle-- > 0) throw { statusCode: 429 };
     if (method === 'GET') {
       if (action === 'GetConsumer') return { data: rows.ListConsumers.find(c => pathname === '/v1/consumers/' + c.consumerId) };
-      const all = rows[action];
+      const all = action === 'QueryConsumerAuthorizationRules'
+        ? rows[action].filter(rule => rule.resourceId === query.resourceId) : rows[action];
       const offset = Number(query.pageNumber) - 1;
       return { code: 'Ok', data: { items: all.slice(offset, offset + 1), totalSize: all.length } };
     }
@@ -33,21 +34,28 @@ export function fixture(host: string, apiKey = 'x'.repeat(43)) {
       route.backend = b.backendConfig;
       route.deployStatus = 'DeployedWithChanges';
     } else if (action === 'CreateHttpApiRoute') {
+      const routeId = rows.ListHttpApiRoutes.length ? 'rt' + rows.ListHttpApiRoutes.length : 'rt';
       rows.ListHttpApiRoutes.push({ name: b.name, description: b.description, match: b.match,
-        domainInfos: [{ domainId: b.domainIds[0], name: host }], backend: b.backendConfig,
-        routeId: 'rt', deployStatus: 'NotDeployed' });
-      data = { routeId: 'rt' };
+        domainInfos: [{ domainId: b.domainIds[0], name: domainNames[b.domainIds[0]] ?? host }], backend: b.backendConfig,
+        routeId, deployStatus: 'NotDeployed' });
+      data = { routeId };
     } else if (action === 'CreateAndAttachPolicy') {
       rows.ListPolicies.push({ name: b.name, policyId: b.className + (b.attachResourceIds[0] === 'svc' ? '' : b.attachResourceIds[0]), className: b.className, config: b.config,
         attachments: [{ policyAttachmentId: 'pa', attachResourceType: b.attachResourceType,
           attachResourceId: b.attachResourceIds[0], gatewayId: b.gatewayId, environmentId: b.environmentId }] });
       data = { policyId: rows.ListPolicies.at(-1).policyId };
+    } else if (action === 'UpdatePolicy') {
+      const policy = rows.ListPolicies.find(p => pathname === '/v2/policies/' + p.policyId);
+      if (!policy || method !== 'PUT' || policy.name !== b.name) throw Error('unexpected policy update');
+      policy.config = b.config;
     } else if (action === 'DeployHttpApi') {
-      rows.ListHttpApiRoutes[0].deployStatus = 'Deployed';
-      rows.ListHttpApiRoutes[0].environmentInfo = { environmentId: 'env', gatewayInfo: { gatewayId: b.httpApiConfig.gatewayId } };
+      const published = rows.ListHttpApiRoutes.find(r => r.routeId === b.routeId);
+      published.deployStatus = 'Deployed';
+      published.environmentInfo = { environmentId: 'env', gatewayInfo: { gatewayId: b.httpApiConfig.gatewayId } };
     } else if (action === 'CreateConsumerAuthorizationRules') {
       const rule = b.authorizationRules[0];
-      const ruleId = rule.consumerId === 'cs' ? 'rule' : 'rule-' + rule.consumerId;
+      const ruleId = (rule.consumerId === 'cs' ? 'rule' : 'rule-' + rule.consumerId) +
+        (rule.resourceIdentifier.resourceId === 'rt' ? '' : '-' + rule.resourceIdentifier.resourceId);
       rows.QueryConsumerAuthorizationRules.push({ ...rule, consumerAuthorizationRuleId: ruleId,
         resourceId: rule.resourceIdentifier.resourceId, apiInfo: { httpApiId: rule.resourceIdentifier.parentResourceId },
         environmentInfo: { environmentId: rule.resourceIdentifier.environmentId },

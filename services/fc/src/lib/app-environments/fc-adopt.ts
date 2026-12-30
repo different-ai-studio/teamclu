@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from '../app-api/internal-variables.js';
 import { isDeepStrictEqual } from "node:util";
 import type { FcVersions, VersionConfig } from "../app-platform/aliyun/versions.js";
 import type { FcTarget, VersionRef } from "./fc-state.js";
@@ -71,7 +72,7 @@ export function assertFcVersionConfig(config: VersionConfig, target: FcTarget, i
     typeof config.environmentVariables.TEAMCLU_DEPLOY_MARKER === "string" &&
     config.environmentVariables.TEAMCLU_DEPLOY_MARKER.trim() &&
     Object.entries(config.environmentVariables).every(([key, value]) =>
-      !key.startsWith("TEAMCLU_INTERNAL_API_") && typeof value === "string"));
+      !isInternalApiVariable(key) && typeof value === "string"));
 }
 
 export function createFcAdoption({ entry, versions, load, checkpoint, initialBaseline }: Dependencies) {

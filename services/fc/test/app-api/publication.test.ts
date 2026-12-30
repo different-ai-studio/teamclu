@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { compileKongRoute } from '../../src/lib/app-api/kong-route-spec.js';
-import { prepareKongSnapshot, hashKongSnapshot, publishApprovedKongSnapshot, type KongPublicationAdmin, type ApprovedKongSnapshot, type PublicationFence } from '../../src/lib/app-api/kong-publication.js';
+import { prepareKongSnapshot, hashKongSnapshot, type ApprovedKongSnapshot } from '../../src/lib/app-api/kong-publication.js';
 import { appJwtSigningKey } from '../../src/lib/app-api/runtime-types.js';
 const E='11111111-1111-4111-8111-111111111111', A='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',B='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',T='dddddddd-dddd-4ddd-8ddd-dddddddddddd',C='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 export const route={environmentId:E,teamId:T,targetAppId:B,gatewayHost:'b.apps.internal',upstreamOrigin:'https://fc.example.com',method:'POST',path:'/internal/api/v1/items',callerAppIds:[A],...appJwtSigningKey(B)};
@@ -31,33 +31,6 @@ test('snapshot validates complete scope/team/membership before writes; hash excl
  assert.notEqual(hashKongSnapshot({...s,callers:[{...caller,credentialRevision:2}]}),s.snapshotHash);
  for(const patch of [{snapshotHash:'0'.repeat(64)},{callers:[{...caller,teamId:C}]},{callers:[{...caller,environmentId:C}]},{callers:[]},{routes:[route,route]},{routes:[{...route,environmentId:C}]},{callers:[{...caller,username:A}]}])assert.throws(()=>prepareKongSnapshot({...s,...patch}));
 });
-function fixture(fail?:string) {
- const events:string[]=[];let current=true;
- const act=(name:string)=>async()=>{events.push(name);if(fail===name)throw Error('failure');};
- const admin:KongPublicationAdmin={environmentId:E,listManaged:async kind=>kind==='routes'?['old-route']:[],withdrawRoute:act('withdraw-route'),putService:act('service'),replaceServicePlugins:act('plugins'),putConsumer:act('consumer'),replaceCallerCredential:act('credential'),replaceCallerGroups:act('groups'),putRoute:act('route'),readService:async()=>{events.push('read-service');return fail!=='read-service';},readCaller:async()=>{events.push('read-caller');return fail!=='read-caller';},readRoute:async()=>{events.push('read-route');return fail!=='read-route';}};
- const fence:PublicationFence={withExclusivePublication:async(_environment,_generation,run)=>run(async()=>{if(!current)throw Error('stale fence');})};
- return {admin,fence,events,stale:()=>{current=false;}};
-}
-test('controller withdraws entry routes before configuring and reads security before reopening',async()=>{
- const f=fixture();const result=await publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence);
- assert.equal(f.events[0],'withdraw-route');assert.ok(f.events.indexOf('read-service')<f.events.indexOf('route'));assert.ok(f.events.indexOf('read-caller')<f.events.indexOf('route'));assert.equal(f.events.at(-1),'read-caller');assert.equal(result.generation,1);
-});
-test('publication refuses invalid snapshot or wrong adapter scope without writes; fence mandatory',async()=>{
- const f=fixture();await assert.rejects(publishApprovedKongSnapshot({...snapshot(),snapshotHash:'bad'},()=>f.admin,f.fence));assert.deepEqual(f.events,[]);
- await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>({...f.admin,environmentId:C}),f.fence));assert.deepEqual(f.events,[]);
- await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>f.admin,undefined as any));assert.deepEqual(f.events,[]);
-});
-test('failed mutation/readback never returns applied and readback failure withdraws newly opened routes',async()=>{
- for(const step of ['service','plugins','consumer','credential','groups','read-service','read-caller','read-route']) {
- const f=fixture(step); await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence));
- if(step==='read-route')assert.equal(f.events.at(-1),'withdraw-route');else assert.equal(f.events.includes('route'),false);
- }
-});
-test('stale external fence after withdrawal never reopens any route',async()=>{
- const f=fixture();f.admin.withdrawRoute=async()=>{f.events.push('withdraw-route');f.stale();};
- await assert.rejects(publishApprovedKongSnapshot(snapshot(),()=>f.admin,f.fence),/stale/);assert.deepEqual(f.events,['withdraw-route']);
-});
-
 test('snapshot rejects colliding exact host method path across different targets',()=>{
  const s=snapshot();const other={...route,targetAppId:C,...appJwtSigningKey(C)};
  const input={...s,routes:[route,other]};input.snapshotHash=hashKongSnapshot(input);
@@ -79,33 +52,10 @@ test('registry binds native origin to exact attempt and host', () => {
   assert.notEqual(hashKongSnapshot({...snapshot(),routes:[input]}), hashKongSnapshot({...snapshot(),routes:[{...input,attemptId:B}]}));
 });
 
-test('incremental publication leaves unchanged service, credential and route untouched even if C proof fails',async()=>{
-  const desired = snapshot();
-  const next = { ...route, targetAppId:C, gatewayHost:'c.apps.internal', ...appJwtSigningKey(C) };
-  desired.routes.push(next);
-  desired.snapshotHash = hashKongSnapshot(desired);
-  const old = compileKongRoute(route).route.name, added = compileKongRoute(next).route.name;
-  for (const fail of [true,false]) {
-    const {admin,fence,events} = fixture();
-    admin.listManaged = async kind => kind === 'consumers' ? [A] : [old];
-    admin.putService = async s=>{assert.equal(s.name,added)};
-    admin.putRoute = async s=>{assert.equal(s.name,added)};
-    const run = publishApprovedKongSnapshot(desired,()=>admin,fence,{
-      incremental:true, beforeOpeningRoutes: async()=>{if(fail)throw Error('proof');}
-    });
-    if(fail) await assert.rejects(run,/proof/);
-    else await run;
-    assert.deepEqual(events.filter(e=>!e.startsWith('read-')),['plugins']);
-  }
-});
-
-test('shared credential drift withdraws every dependent route before replacement',async()=>{
-  const desired = snapshot();
-  desired.routes.push({...route,path:route.path+'-2'});
-  desired.snapshotHash = hashKongSnapshot(desired);
-  const {admin,fence,events} = fixture();
-  admin.listManaged = async kind => kind === 'consumers' ? [A] : desired.routes.map(r=>compileKongRoute(r).route.name);
-  admin.readCaller = async()=>events.includes('credential');
-  await publishApprovedKongSnapshot(desired,()=>admin,fence,{incremental:true});
-  assert.deepEqual(events.filter(e=>!e.startsWith('read-')),['withdraw-route','withdraw-route','consumer','credential','groups','route','route']);
+test('the retired adapter cannot create grants, services, consumers or credentials', async () => {
+  const { createKongAdminAdapter } = await import('../../src/lib/app-api/kong-admin.js');
+  const fail = async (): Promise<never> => { throw Error('unexpected network or write'); };
+  const admin = createKongAdminAdapter(E, 'http://localhost:8001', fail);
+  for (const name of ['putService', 'replaceServicePlugins', 'putConsumer', 'replaceCallerCredential',
+    'replaceCallerGroups', 'putRoute', 'withdrawRoute', 'narrowScopedGrants']) assert.equal(name in admin, false, name);
 });

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isInternalPath } from "./app-api/internal-path.js";
 import { resolvePathPolicy } from "./apps-auth-paths.js";
 import { CRON_ENTRY_HEADER } from "./app-environments/cron-entry.js";
 import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
@@ -419,28 +420,20 @@ export function httpsRedirect(request: Request, host: string): Response | null {
 
 const internalHeaders = ["x-mse-consumer", "x-teamclu-origin-token", "x-teamclu-readiness-nonce", "x-teamclu-caller-app"];
 
-function isInternalPath(path: string, remainingDecodes = 3): boolean {
-  try {
-    // Routers may drop matrix parameters before decoding a separator inside
-    // the value. Check that interpretation at each bounded decoding layer.
-    if (/;|%3b/i.test(path)) {
-      const stripped = path.replace(/(?:;|%3b)[^/]*/gi, "");
-      if (isInternalPath(stripped, remainingDecodes)) return true;
-      // Other routers recognize backslashes as separators before stripping.
-      if (path.includes("\\") && isInternalPath(path.replace(/\\/g, "/"), remainingDecodes)) return true;
-    }
-    if (/%[0-9a-f]{2}/i.test(path)) {
-      return remainingDecodes === 0 || isInternalPath(decodeURIComponent(path), remainingDecodes - 1);
-    }
-    const normalized = path.replace(/[\\/]+/g, "/");
-    const canonical = new URL("https://internal.invalid" + normalized);
-    return /^\/internal\/api\/v1(?:\/|$)/i.test(canonical.pathname);
-  } catch { return true; }
+/** One decision per request, shared by the pre-login gate and the final proxy. */
+export function namespaceReservation(app: Pick<VanityApp, "id" | "environmentId">) {
+  let decision: Promise<boolean> | undefined;
+  return (appId: string) => {
+    if (!appId || appId !== app.id) throw Error("Invalid internal scope");
+    return decision ??= internalNamespaceReserved(appId, app.environmentId);
+  };
 }
 
-async function internalNamespaceReserved(appId: string) {
-  const { makeKongControllerRpc } = await import("./supabase-repo/app-api-kong-controller.js");
-  const result = await makeKongControllerRpc()("app_api_internal_namespace_reserved", {p_app_id:appId});
+async function internalNamespaceReserved(appId: string, environmentId?: string) {
+  const { makeControllerRpc } = await import("./supabase-repo/app-api-controller.js");
+  const result = await makeControllerRpc()("app_api_origin_namespace_reserved", {
+    p_app_id: appId, p_app_environment_id: environmentId ?? null,
+  });
   if (typeof result !== "boolean") throw Error("Internal scope unavailable");
   return result;
 }
@@ -491,6 +484,7 @@ export async function proxyToApp(
   headers.delete("host");
   headers.delete(CRON_ENTRY_HEADER);
   if (registryApp) for (const name of internalHeaders) headers.delete(name);
+  headers.delete("x-teamclu-origin-key");
   headers.delete("x-teamclu-origin-authorization");
   // Reserve this for FC's fixed signed-version mapping, including legacy apps.
   headers.delete(ORIGIN_VERSION_HEADER);
@@ -558,6 +552,7 @@ export async function proxyToApp(
   }
 
   const responseHeaders = stripForcedDownload(strip(res.headers));
+  responseHeaders.delete("x-teamclu-origin-key");
   responseHeaders.delete("x-teamclu-origin-authorization");
   responseHeaders.delete(ORIGIN_VERSION_HEADER);
   return new Response(res.body, { status: res.status, headers: responseHeaders });

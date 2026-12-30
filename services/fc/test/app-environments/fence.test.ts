@@ -8,6 +8,7 @@ import { reclaimStaleDeploy } from "../../src/lib/provisioning/app-deploy-reclai
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { preflightAppDeploy } from "../../src/lib/provisioning/app-deploy-preflight.js";
 import { appOssObjectName, finalizeDeploy, startDeploy } from "../../src/lib/provisioning/app-deploy.js";
+import { DEV_KONG_ADMIN_ORIGIN } from "../../src/lib/app-api/direct-kong-admin.js";
 import { ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 
 delete process.env.APPS_CLOUD_API_URL;
@@ -554,6 +555,7 @@ test("A2 finalize checks the serving receipt after ACK reset and rechecks Caller
   const id = "00000000-0000-4000-8000-000000000008";
   const secretId = "00000000-0000-4000-8000-000000000009";
   const settings = {
+    APP_API_DIRECT_KONG_ENABLED: "true", APP_API_DIRECT_KONG_ADMIN_ORIGIN: DEV_KONG_ADMIN_ORIGIN,
     APP_API_GATEWAY_ENVIRONMENT_ID: gateway, APP_API_KONG_MODE: "static", APP_API_STAGE_ONE_ENABLED: "true",
     APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
   };

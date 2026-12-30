@@ -55,9 +55,10 @@ function checkLegacyOperation(method, path) {
 export async function callApigProvider({
   callerAppEnvironmentId, targetAppEnvironmentId, protocol, method, path, authorization,
 }, env = process.env) {
-  // Match createApigGuard's literal paths, retaining this caller's GET/HEAD restriction.
+  // Match the registry's literal paths, retaining this caller's GET/HEAD restriction.
   if (typeof path !== 'string' || !['GET', 'HEAD'].includes(method) ||
-      !/^\/internal\/api\/v1\/[A-Za-z0-9_~-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path) ||
+      path.length > 512 || path === '/internal/api/health' ||
+      !/^\/internal\/api\/[A-Za-z0-9_~.-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path) ||
       path.split('/').some(segment => segment === '.' || segment === '..') ||
       path === '/internal/api/v1/teamclu-readiness')
     throw new CallerConfigurationError('Invalid internal request');
@@ -84,7 +85,11 @@ export async function callApigProvider({
         if (!isUuid(environment) || !suffix.length ||
             !suffix.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) throw Error();
         if (environment !== targetAppEnvironmentId) continue;
-        if (hostname) throw Error();
+        const hosts = caller.hostHeaders;
+        if (hostname || target.endsWith('.fcapp.run') || !hosts || !Object.hasOwn(hosts, target) ||
+            typeof hosts[target] !== 'string' ||
+            !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?-vpc\.fcapp\.run$/.test(hosts[target])) throw Error();
+        headers.host = hosts[target];
         hostname = target;
         headers['X-Api-Key'] = apiKey;
       }
@@ -99,7 +104,7 @@ export async function callApigProvider({
     throw new CallerConfigurationError('Invalid internal request');
   }
   const options = {hostname, headers, method, path};
-  if (protocol === 'https') return send(secureRequest, {...options, rejectUnauthorized: true}, false);
+  if (protocol === 'https') return send(secureRequest, {...options, servername: hostname, rejectUnauthorized: true}, false);
   return send(request, options, false);
 }
 

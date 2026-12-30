@@ -35,13 +35,14 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
   // Preserve the original App-scoped static rollout. An incomplete registry
   // scope or an explicitly empty list must never become unrestricted access.
   const mode = env.APP_API_KONG_MODE ?? (hasApps && !hasTeams ? 'static' : 'registry');
+  // The retired worker cannot service static or allowlisted deployments either.
+  const availability = env.APP_API_DIRECT_KONG_ENABLED === 'true' &&
+    env.APP_API_DIRECT_KONG_ADMIN_ORIGIN === DEV_KONG_ADMIN_ORIGIN ? {} : { controllerUnavailable: true };
   if (mode === 'registry' && !hasApps && !hasTeams) {
-    const controllerUnavailable = env.APP_API_DIRECT_KONG_ENABLED !== 'true' ||
-      env.APP_API_DIRECT_KONG_ADMIN_ORIGIN !== DEV_KONG_ADMIN_ORIGIN;
     return { environmentId, defaultAccess: true,
       ...(env.APP_API_CATALOG_ACCESS_ENABLED !== undefined && env.APP_API_CATALOG_ACCESS_ENABLED !== 'true' && { catalogAccessDisabled: true }),
       ...(env.APP_API_CATALOG_ENABLED !== undefined && env.APP_API_CATALOG_ENABLED !== 'true' && { catalogDisabled: true }), ...(enabled === 'false' && { disabled: true }),
-      ...(controllerUnavailable && { controllerUnavailable: true }) };
+      ...availability };
   }
   if (enabled === 'false') return null;
   if (mode !== 'static' && mode !== 'registry') throw Error('Invalid APP_API_KONG_MODE');
@@ -53,10 +54,10 @@ export function readStageOneManagementConfig(env: NodeJS.ProcessEnv = process.en
     }
     return scope;
   }
-  if (mode === 'static' && env.APP_API_STAGE_ONE_APP_ALLOWLIST === undefined) return { environmentId };
+  if (mode === 'static' && env.APP_API_STAGE_ONE_APP_ALLOWLIST === undefined) return { environmentId, ...availability };
   const appAllowlist = allowlist('APP_API_STAGE_ONE_APP_ALLOWLIST');
-  if (mode === 'static') return { environmentId, appAllowlist };
-  return { environmentId, appAllowlist, teamAllowlist: allowlist('APP_API_KONG_TEAM_ALLOWLIST') };
+  if (mode === 'static') return { environmentId, ...availability, appAllowlist };
+  return { environmentId, ...availability, appAllowlist, teamAllowlist: allowlist('APP_API_KONG_TEAM_ALLOWLIST') };
 }
 
 export function registryGatewayHost(appId: string, appCode: string): string {

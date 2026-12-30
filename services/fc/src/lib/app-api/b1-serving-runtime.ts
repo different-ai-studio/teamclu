@@ -11,9 +11,11 @@ import type { ServingFacts } from './b1-serving.js';
 import type { ServiceRpc } from './runtime-types.js';
 import { createScopedFcReadback, type ServingBinding } from './scoped-fc-readback.js';
 import type { Scope } from './scoped-observer.js';
-import { originTarget } from './scoped-origin-refresh.js';
+import { originTarget } from './origin-target.js';
 
 type ServingRow = {
+  originGatewayEnvironmentId?: string | null;
+  usesAppCodeDomain?: boolean;
   apiServingEpoch?: string;
   snapshot: ServingEvidence['snapshot'];
   deployment: ServingFacts['deployment'];
@@ -23,7 +25,7 @@ type ServingRow = {
     appId: string; appEnvironmentId: string; attemptId: string; generation: string;
     source: ServingFacts['source']; releaseId: string;
   };
-  material: Pick<ServingBinding, 'callers' | 'providers' | 'teamId' | 'apigTargets'> & {
+  material: Pick<ServingBinding, 'callers' | 'providers' | 'teamId' | 'apigTargets' | 'originSecret'> & {
     manifest: ReleaseManifest; manifestDigest: string; configRef: string | null;
   };
   receipt: ServingBinding['receipt'];
@@ -71,10 +73,12 @@ export function b1ServingReader(rpc: ServiceRpc, env: NodeJS.ProcessEnv) {
       target: originTarget({ ...row, targetAppId: appId, targetAppEnvironmentId: appEnvironmentId }),
       artifact: [deployment.generation, deployment.artifactDigest, row.version, deployment.gitSha],
       region: 'cn-hangzhou', receipt: row.receipt, callers, providers,
+      ...(material.originSecret && { originSecret: material.originSecret,
+        originGatewayEnvironmentId: row.originGatewayEnvironmentId ?? undefined, usesAppCodeDomain: row.usesAppCodeDomain }),
       ...(material.apigTargets && { apigTargets: material.apigTargets }),
       ...(row.apiServingEpoch !== undefined && { apiServingEpoch: row.apiServingEpoch }),
     };
-    return { facts, expected, snapshot, scopedBindings: scopedBindings === null && material.apigTargets ? [] : scopedBindings, sealed, binding,
+    return { facts, expected, snapshot, scopedBindings: scopedBindings === null && (material.apigTargets || material.originSecret) ? [] : scopedBindings, sealed, binding,
       receipt: { appEnvironmentId, attemptId, releaseId, artifactDigest: artifact.digest,
         artifactLocator: artifact.locator, status: 'succeeded', configRef, manifestDigest } };
   });

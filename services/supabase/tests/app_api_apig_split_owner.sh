@@ -41,5 +41,6 @@ for f in ../migrations/2026123109*_app_api_apig_*.sql; do
   echo "Applying ${f##*/} as teamclu_migration_owner"
   as_owner "$f"
 done
-bash run.sh app_api_apig*.sql
+# This historical stage ends before provider Origin Keys exist.
+PSQL='psql -v pre_origin=1' bash run.sh app_api_apig*.sql
 bash app_api_apig_race.sh

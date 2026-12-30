@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from '../../app-api/internal-variables.js';
 import { validArchiveSource, type ZipArtifact } from "../../app-environments/archive-evidence.js";
 import { checkedLogDestination } from "../../provisioning/app-logs.js";
 import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-function-identity.js";
@@ -503,7 +504,7 @@ function deploymentVerifier(
         (await getFunctionForVerification(client, functionName, signal))?.body);
       const currentEnv = current?.environmentVariables;
       const noSurplusStageOneEnv = Object.keys(currentEnv ?? {}).every(key =>
-        !key.startsWith("TEAMCLU_INTERNAL_API_") || Object.hasOwn(expected.environmentVariables, key));
+        !isInternalApiVariable(key) || Object.hasOwn(expected.environmentVariables, key));
       // Nullable ZIP status fields are admissible only for an acknowledged
       // write with the same provider identity and archive in both readbacks.
       const matchesArchiveWrite = archive !== undefined && current?.functionId === archive.functionId &&
@@ -768,6 +769,16 @@ function jwtDrift(authType: unknown, raw: unknown, config: OriginAuthConfig, tar
   if (!Array.isArray(keys) || JSON.stringify(normalize(keys)) !== JSON.stringify(normalize(originJwks(config, target.appId, target.originEnvironmentId).keys))) fields.push("authConfig.JWKS");
   return fields;
 }
+const INTERNAL_WHITE_LIST = ["/internal/api/*"];
+function triggerExemption(auth: any): boolean {
+  if (!auth || Object.keys(auth).some(key => key.toLowerCase() === "whitelist" && key !== "WhiteList")) {
+    throw driftError(["authConfig.WhiteList"]);
+  }
+  if (!Object.hasOwn(auth, "WhiteList") || isDeepStrictEqual(auth.WhiteList, [])) return false;
+  if (!isDeepStrictEqual(auth.WhiteList, INTERNAL_WHITE_LIST)) throw driftError(["authConfig.WhiteList"]);
+  return true;
+}
+
 function domainDrift(domain: any, functionName: string, config: OriginAuthConfig, target: OriginTarget, alias = false): string[] {
   const fields: string[] = [];
   if (domain?.protocol !== "HTTP") fields.push("protocol");
@@ -927,7 +938,7 @@ function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginT
         (triggers[0].qualifier ?? "LATEST") === qualifier);
       const endpoint = privateFcTriggerUrl(body.httpTrigger?.urlIntranet, cfg.region);
       const actual = jsonObject(body.triggerConfig), info = jsonObject(actual?.authConfig);
-      check(endpoint && actual?.disableURLInternet === true && Array.isArray(actual.methods) &&
+      check(endpoint && !triggerExemption(info) && actual?.disableURLInternet === true && Array.isArray(actual.methods) &&
         isDeepStrictEqual([...actual.methods].sort(), [...HTTP_METHODS].sort()) &&
         !jwtDrift(actual.authType, info && {
           jwks: info.JWKS, tokenLookup: info.TokenLookup, claimPassBy: info.ClaimPassBy,
@@ -1022,47 +1033,74 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     }
   }
   async function writeHttpTrigger<T>(
-    stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>, signal?: AbortSignal,
+    stage: string, functionName: string, triggerConfig: string, verify: (exempt: boolean) => Promise<T>, signal?: AbortSignal,
+    preserveExemption = false,
   ): Promise<T> {
     if (cfg.fcEntry) throw driftError(["fcEntry"]);
     let operation = "createTrigger";
     return originCall(stage, () => retryOriginPropagation(async () => {
       operation = "createTrigger";
+      let exempt = false;
+      let desired = triggerConfig;
       try {
         await writeOrigin(signal, () => client.createTrigger(functionName, new $fc.CreateTriggerRequest({
           body: new $fc.CreateTriggerInput({ triggerName: "http", triggerType: "http", triggerConfig }),
         })));
       } catch (e) {
         if (!isAlreadyExists(e)) throw e;
+        if (preserveExemption) {
+          // The controller owns exemptions. A normal redeploy must neither
+          // create one nor overwrite a previously verified exception.
+          operation = "getTrigger";
+          const existing: any = await verificationCall(signal, () => client.getTrigger(functionName, "http"));
+          const current = jsonObject(existing?.body?.triggerConfig);
+          if (!current) throw driftError(["getTrigger"]);
+          if (current.authConfig != null && triggerExemption(jsonObject(current.authConfig))) {
+            // Keep the exception only. Rotate JWKS from the trusted keyring.
+            const next = JSON.parse(triggerConfig);
+            next.authConfig.WhiteList = INTERNAL_WHITE_LIST;
+            desired = JSON.stringify(next);
+            exempt = true;
+          }
+        }
         operation = "updateTrigger";
         await writeOrigin(signal, () => client.updateTrigger(functionName, "http",
-          new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig }) })));
+          new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig: desired }) })));
       }
       operation = "getTrigger";
-      return verify();
+      return verify(exempt);
     }, signal), () => operation);
   }
 
-  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal, bounded = false): Promise<string> {
+  async function readPrivateTrigger(functionName: string, target: OriginTarget, signal?: AbortSignal, bounded = false, expectedExemption?: boolean): Promise<string> {
     const config = requireOriginConfig(cfg);
     resolveAppFunctionName({ ...target, fcFunctionName: functionName });
     const trigger: any = await verificationCall(signal, () => bounded
       ? client.getTriggerWithOptions(functionName, "http", {}, VERIFICATION_READ_RUNTIME)
       : client.getTrigger(functionName, "http"));
-    const actual = jsonObject(trigger?.body?.triggerConfig);
+    const { endpoint, exempt } = inspectPrivateTrigger(trigger?.body, config, target);
+    if (expectedExemption !== undefined && exempt !== expectedExemption) throw driftError(["authConfig.WhiteList"]);
+    return endpoint;
+  }
+
+  function inspectPrivateTrigger(body: any, config: OriginAuthConfig, target: OriginTarget) {
+    const actual = jsonObject(body?.triggerConfig);
     const auth = jsonObject(actual?.authConfig);
     const fields = jwtDrift(actual?.authType, auth && {
       jwks: auth.JWKS, tokenLookup: auth.TokenLookup, claimPassBy: auth.ClaimPassBy,
     }, config, target);
     if (actual?.disableURLInternet !== true) fields.push("disableURLInternet");
-    const endpoint = privateFcTriggerUrl(trigger?.body?.httpTrigger?.urlIntranet, cfg.region);
+    const endpoint = privateFcTriggerUrl(body?.httpTrigger?.urlIntranet, cfg.region);
     if (!endpoint) fields.push("originEndpoint");
     if (fields.length || !endpoint) {
       const error = driftError(fields);
       if (typeof actual?.disableURLInternet === "boolean") error.internetUrlDisabled = actual.disableURLInternet;
       throw error;
     }
-    return endpoint;
+    const exempt = triggerExemption(auth);
+    if (exempt && (!Array.isArray(actual.methods) ||
+        !isDeepStrictEqual([...actual.methods].sort(), [...HTTP_METHODS].sort()))) throw driftError(["getTrigger"]);
+    return { endpoint, actual, auth, exempt };
   }
 
   async function verifyExtraEntrypoints(
@@ -1071,6 +1109,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     drift?: string[],
     signal?: AbortSignal,
     bounded = false,
+    expectedTriggerId?: string,
   ): Promise<void> {
     const fields = drift ?? [];
     // Lists are account scoped: scan every page, match routes, and never mutate aliases.
@@ -1089,17 +1128,25 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     }
     // Temporary workaround for cn-shenzhen signed list timeouts with limit > 1.
     // Keep full nextToken traversal; see docs/testing/2026-10-05-fc-list-timeout.md.
+    let matched = false;
     await pages("listTriggers", "triggers", token => {
       const request = new $fc.ListTriggersRequest({ limit: 1, nextToken: token });
       return bounded ? client.listTriggersWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
         : client.listTriggers(functionName, request);
     }, async item => {
       if (!item || typeof item.triggerType !== "string" || typeof item.triggerName !== "string") throw new OriginProviderError("listTriggers");
-      if (item.triggerType !== "http" || item.triggerName === "http") return;
+      if (item.triggerType !== "http") return;
+      if (item.triggerName === "http") {
+        if (expectedTriggerId && (matched || item.triggerId !== expectedTriggerId ||
+            (item.qualifier ?? "LATEST") !== "LATEST")) throw driftError(["listTriggers"]);
+        matched = true;
+        return;
+      }
       // The normal deploy owns only the standard HTTP trigger; every extra
       // HTTP entrypoint is drift, even when it appears independently protected.
       fields.push("extraHttpTriggers");
     });
+    if (expectedTriggerId && !matched) throw driftError(["listTriggers"]);
     await pages("listCustomDomains", "customDomains", token => {
       const request = new $fc.ListCustomDomainsRequest({ limit: 1, nextToken: token });
       return bounded ? client.listCustomDomainsWithOptions(request, {}, VERIFICATION_READ_RUNTIME)
@@ -1297,7 +1344,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }, signal);
     },
 
-    async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
+    async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal, originKeyInjected = false): Promise<string> {
       if (cfg.fcEntry) return (await verifyManaged(functionName, target)).endpoint;
       const config = requireOriginConfig(cfg);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
@@ -1307,7 +1354,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         disableURLInternet: true,
         methods: HTTP_METHODS,
         authConfig: { JWKS: jwt.jwks, TokenLookup: jwt.tokenLookup, ClaimPassBy: jwt.claimPassBy },
-      }), () => readPrivateTrigger(functionName, target, signal), signal);
+      }), exempt => readPrivateTrigger(functionName, target, signal, false, exempt), signal, originKeyInjected);
       // Hangzhou's private list call can time out while the function has no
       // trigger. Write the JWT-only private trigger first, then audit every
       // entrypoint before publishing the URL.
@@ -1318,6 +1365,47 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal) {
       if (cfg.fcEntry) return verifyManaged(functionName, target).then(e => e.endpoint);
       return originCall("getTrigger", () => readPrivateTrigger(functionName, target, signal, signal !== undefined));
+    },
+
+    async verifyApigTrigger(
+      functionName: string, target: OriginTarget, expected: { endpoint: string; triggerId: string; functionArn: string },
+      verifyDeployment: () => Promise<void>, signal: AbortSignal, preflight?: () => Promise<void>,
+      current?: () => Promise<boolean>,
+    ): Promise<boolean> {
+      const config = requireOriginConfig(cfg);
+      if (cfg.fcEntry || !validFunctionId(expected.triggerId)) throw driftError(["getTrigger"]);
+      const inspect = async () => {
+        await verifyExtraEntrypoints(functionName, async () => false, undefined, signal, true, expected.triggerId);
+        const { body } = await verificationCall<any>(signal, () =>
+          client.getTriggerWithOptions(functionName, "http", {}, VERIFICATION_READ_RUNTIME));
+        if (body?.triggerName !== "http" || body.triggerType !== "http" || body.triggerId !== expected.triggerId ||
+            (body.qualifier ?? "LATEST") !== "LATEST" ||
+            (body.status != null && !["Enable", "Enabled"].includes(body.status)) ||
+            (body.targetArn != null && body.targetArn !== expected.functionArn)) throw driftError(["getTrigger"]);
+        const result = inspectPrivateTrigger(body, config, target);
+        if (result.endpoint !== expected.endpoint || !Array.isArray(result.actual.methods) ||
+            !isDeepStrictEqual([...result.actual.methods].sort(), [...HTTP_METHODS].sort())) throw driftError(["getTrigger"]);
+        await verifyDeployment();
+        return result;
+      };
+      return originCall("verifyApigTrigger", async () => {
+        const original = await inspect();
+        if (!preflight || original.exempt) return original.exempt;
+        await preflight();
+        const latest = await inspect();
+        if (!isDeepStrictEqual(original.actual, latest.actual)) throw driftError(["getTrigger"]);
+        const triggerConfig = JSON.stringify({
+          ...latest.actual, authConfig: { ...latest.auth, WhiteList: INTERNAL_WHITE_LIST },
+        });
+        // Provider pagination and GetFunction can outlive the SQL selection.
+        if (!current || await current() !== true) throw driftError(["providerFunction"]);
+        // No create, fallback, or automatic retry. Reconcile a lost reply
+        // through a fresh read on the next controller pass.
+        await writeOrigin(signal, () => client.updateTriggerWithOptions(functionName, "http",
+          new $fc.UpdateTriggerRequest({ body: new $fc.UpdateTriggerInput({ triggerConfig }) }), {}, VERIFICATION_READ_RUNTIME));
+        if (!(await inspect()).exempt) throw driftError(["authConfig.WhiteList"]);
+        return true;
+      });
     },
 
     async readPrivateOriginSecurity(functionName: string, target: OriginTarget, storedEndpoint: string, signal?: AbortSignal): Promise<OriginSecuritySummary> {

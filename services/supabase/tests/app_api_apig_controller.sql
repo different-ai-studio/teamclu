@@ -72,6 +72,10 @@ select is(amux.app_api_apig_manage('get',:'admin',:'b',:'eb',:'req',null,null,nu
 select throws_ok(replace(:'grant_sql',:'req',gen_random_uuid()::text),'PT409','apig_withdrawal_pending','block fresh edge until second readback');
 select throws_ok(:'grant_sql','PT409',null,'cannot resurrect revoked edge');
 select is(amux.app_api_apig_material(:'jid',1,:'lease'),null::jsonb,'withdrawal fences secret');
+select ok(not amux.app_api_apig_finish(:'jid',1,:'lease',repeat('a',64),'consumer','service','route','rule'),
+ 'late publication ACK cannot restore a withdrawn lease');
+select ok(not amux.app_api_apig_finish((:'job'::jsonb->>'jobId')::uuid,2,(:'job'::jsonb->>'lease')::uuid,
+ repeat('b',64),null,null,null,null),'replaying a withdrawal ACK cannot count as a second readback');
 savepoint lost_process;
 reset role;
 select ok((select recheck_after is not null from amux.app_api_apig_jobs where id=:'jid'),'remember interrupted grant on disk');

@@ -220,3 +220,135 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 ### 兼容发布候选核对
 
 2026-12-30 合入 dev `e0ca50171`。#2819 使用 20261231080000，六份未发布 APIG 迁移整体顺延至 090000–090500，SQL 内容未改。以杭州 dev GitOps 过滤规则为准，主仓本地全量 339 → 345 与杭州 dev 的数量不同。杭州 dev 包含九份专用文件，排除七份生产专用文件。#2819 完成后应为 341 / `565e7b229bc0ba2232e5ccbdaae8c914`，本次目标 347 / `0d87c1c8604da0e3d793c88dd96093ac`，以实际 Job 与独立回读为验收依据。兼容发布不要求创建 APIG 或新增 RAM 授权，暂不开启私网 APIG。
+
+## Serverless APIG 单 Trigger · Task 7 本地集成与杭州 dev 预检（2026-12-30）
+
+本节适用于 DNS 后端和 App 自验 Origin Key。前文 FC3 属于旧兼容路径。基于 dev `916fbe1bf`，本地合并 `0e6f0d44d`，FC 修复 `32c66c221`。本轮只做本地验证和线上只读复核。未发布，未切换流量，未启用平台 invoke。
+
+### 本地测试与修复
+
+| 证据 | 结果和边界 |
+|---|---|
+| PostgreSQL 17 空库 | 本地自托管 359 份迁移，`services/supabase/tests/run.sh` 230 组通过，0 隔离。杭州 dev 使用独立发布账本。 |
+| 旧库升级 | `app_api_apig_upgrade.sh` 从 340 份开始，依次增加 6、4、9 份，每批重复执行。按完整文件名核对。两网关、禁用路由、回执等 8 表原字段摘要不变，两个新增前代密钥字段均为空，未自动登记。 |
+| 分离 owner | `app_api_apig_split_owner.sh` 旧阶段 7 组通过。旧阶段无 Origin Key 函数，保留调用方退役断言。新增阶段 `app_api_origin_split_owner.sh` 10 组通过，额外验证调用方退役不改变其提供方密钥。 |
+| 并发 | `app_api_origin_race.sh` 并发登记得到同一凭据。`app_api_apig_race.sh` 两次并发授权仅创建一个身份和一条 APIG 任务，Kong 任务为零。 |
+| 联合验证 | 在 services/fc 运行 `APP_API_APIG_JOINT=1 node --import tsx --test test/app-api/apig-joint*.test.ts`，6/6。真实 PG17、Hono 和 service_role RPC，模拟网关、部署证据。覆盖进程重启、丢失回执、关闭准入后选择性撤权、兄弟规则持续、两类队列隔离及回退。 |
+| 客户端与 Cloud API | Cloud API 全量 4,303 通过、62 跳过、0 失败，含本地 Supabase 不可用及单独开启的集成项。前端 4 个文件 126 通过，FC 和前端类型检查及目标文件 ESLint 通过。前端复用 app-api-apig 依赖及 app-env-c1 的 json-render 类型，未改依赖清单。OpenAPI 生成成功，Redocly 21 个警告。 |
+
+- 历史登记可含保留的 readiness 路径。修复前 resolve 和 prepare 两项拒绝断言失败且新增一条授权。修复后两项返回 PT409，未写入授权。原记录保留以便退役。
+- 历史或待确认的 DNS 回执不能用于 FC3 授权重建。修复前模拟客户端未拒绝，修复后拒绝，撤权照常处理。未证明线上出现过这种混合状态。
+- [预检](../../services/supabase/manual/hangzhou-dev/app-api-origin-precheck.sql)在迁移前以实际迁移角色运行，核对表、函数、行锁和策略。与 DBA 在同一快照对比五表行数。缺 Agent 行锁或旧 Kong 公钥函数 EXECUTE 的反例会被拦截。
+- [迁移后检查](../../services/supabase/manual/hangzhou-dev/app-api-origin-postcheck.sql)核对 3 张新表的 owner、RLS、直接访问限制，19 个服务端签名及内部函数边界。撤销旧队列 RPC 执行权的反例会失败。各负例只在临时库运行。不要在 dev 执行夹具或负例。
+
+### 兼容发布依赖
+
+目标为杭州 dev `teamclu_platform`。相对 `916fbe1bf` 仅新增以下迁移。逐名核对前序发布，不能按日期前缀或历史 347 条推断。
+
+```text
+20261231105000_app_api_origin_paths.sql
+20261231110000_app_api_origin_secret.sql
+20261231120000_app_api_origin_namespace.sql
+20261231121000_app_api_origin_placement.sql
+20261231122000_app_api_origin_binding.sql
+20261231123000_app_api_origin_acceptance.sql
+20261231124000_app_api_origin_delivery.sql
+20261231125000_app_api_origin_caller_hosts.sql
+20261231130000_app_api_origin_status.sql
+```
+
+- 内网 Kong 和专用写入器已退役。保留原始审计和撤出证据，保持 `APP_API_APIG_CONFIG`、`APP_API_APIG_ADMISSION_ENABLED`、`APP_API_APIG_VERSIONS` 未设置。只关闭准入不保证控制器停转。禁止直接迁移旧授权、自动回退到 FC3 或开放平台代调。
+- 发布获批后先核实前序账本，再跑迁移、独立回读和 Cloud API 滚动验收。核对旧调用和撤权后，再单独准入隔离样例。需另验私网 DNS、HTTPS 回源、凭据覆盖与剥离、公网阻断、普通路径 HS256、固定 health 四项、真实请求与撤权及兄弟环境连续性。
+- 回退先冻结新增，保留撤权执行及核对。未知结果保留引用，禁止恢复旧授权快照。撤掉路径豁免前须先恢复并确认完整 HS256 保护。未执行线上回退或真实数据面测试。
+
+### 杭州 dev 只读证据
+
+2026-12-30 16:38:20–16:39:14（北京时间）Dev DMS 只读回读，账本按 C 排序为 `351 / 22cc8b610fa476f73eb48f19dc7bdcad`，对应 [GitOps #767](https://github.com/different-ai-studio/teamclu-k8s/pull/767)。101000–104000 四份均在，团队记忆与 9 份 Origin 均未入账。
+
+- 12/12 个旧函数属主、21/21 项 EXECUTE、5/5 张 DDL 表属主和 RLS、8/8 项 TRIGGER、4/4 项 REFERENCES 及依赖视图 SELECT 通过。未发现需额外授予的权限。
+- `app_api_catalog` 为旧管理员的 DEFINER，`app_api_catalog_provider`、`app_api_actor` 均为迁移角色的 INVOKER。旧管理员可执行两者。八张依赖表均归迁移角色，RLS 开且未 FORCE，两个角色都有读取和行锁所需的 UPDATE 权限。旧管理员适用 ALL USING (true)。DBA 无过滤计数 teams、app_links、actors、members、agents 分别为 12、22、37、19、18。
+- 现场仅查询目录和聚合，未 SET ROLE、锁行、执行整份预检或发业务请求。实际预检与发布后检查仍待发布窗口。未读取密钥内容。
+- [#767 发布回执](https://github.com/different-ai-studio/teamclu/actions/runs/52704205437/job/163111444691) 的 Cloud API 和 heartbeat 镜像均为 `sha256:69a25505b2e74f28d9e65312ea4371f63b69e391a80a1bbefde30bb74605f312`。GitOps 清单保留 registry 模式的 Direct Kong，未设置上述 APIG 三项。访问 healthz 返回 200，匿名团队接口 401。未独立读取运行中 Pod 环境或验证 Kong 数据面。
+- teamclu-db 对照预检脚本和 16:27 完成的权限调整，确认调整未改变本批表权限、策略或成员关系，暂无另开 DBA 窗口的需要。16:39 的 DMS 核对在该调整之后。分离 owner 测试还验证同组织不同团队成员无法使用原团队游标或操作 ID 读取文档。
+- [前序 #2838 工作流](https://github.com/different-ai-studio/teamclu/actions/runs/52711120995) 在 16:40 仍处于构建阶段。若仅增加 `20261230130000_team_memories.sql`，则前置清单预计为 `352 / f0a56bd8d564bebed67b8ce4d822c033`，再加本批 9 份预计为 `361 / e739516e7b3e2c1f589956b60073940d`。这些是清单预测，发布前需按当时已入账的完整文件名和候选版本重算，避免把其他发布的迁移混入本批。
+
+### 杭州 dev 内网 Kong 退役
+
+本次清理取代上文兼容阶段“保留内网 Kong”的安排，仅涉及 Stage 1 新增的内网实例及配套写入器。保留现有公网入口、共享 ALB、历史迁移、审计和凭据归属。平台 invoke 与 APIG 均保持关闭。
+
+- 2026-12-30 16:48–16:53（北京时间）Dev DMS 只读复核，代次 190/190，162 条成功、28 条被替代，4 条路由全部禁用，路由与调用方关联为零。两类密钥任务、环境级授权与尝试、撤出队列、APIG 网关均为空。仍有 3 个历史调用方。申请记录中的 partial 表示部分批准，不能用来判断网关是否已发布。
+- Kong 实际 4 条路由均要求请求方法同时等于 GET 和 POST。服务虽启用，规则不可匹配。不能单凭访问日志判断无流量，现场日志已关闭。
+- 先停止旧控制器并冻结授权写入。仅保留旧网关 ID 用于目录，配置 `APP_API_CATALOG_ACCESS_ENABLED=false`，不得重新打开旧控制器。确认 Cloud API 健康、任务队列仍为空后再移除专用工作负载和无引用的 Secret。保留共享基础设施和数据库记录。
+- 后续启用 APIG 前须撤掉旧的 `APP_API_GATEWAY_ENVIRONMENT_ID`，避免目录选中旧绑定。重新检查旧授权关联与逐网关撤出证据，缺失证据时保持阻断。禁止直接重放历史授权。
+
+#### 退役执行记录
+
+- [GitOps #770](https://github.com/different-ai-studio/teamclu-k8s/pull/770) 停止直管和新增授权，保留目录。Cloud API 镜像不变，Recreate 期间健康检查短暂 503，恢复后为 200，匿名目录 401。
+- [GitOps #771](https://github.com/different-ai-studio/teamclu-k8s/pull/771) 将两个 Deployment 缩至 0，Service 无端点。17:01 北京时间 Dev DMS 复核三个专用登录均无会话、无预备事务。发布代次 190/190，密钥和撤出队列、实际重叠、已启用路由和环境级授权均为 0。历史依赖仍有 6 个 Caller 引用、10 个 Provider 引用。
+- [GitOps #773](https://github.com/different-ai-studio/teamclu-k8s/pull/773) 定向移除专用工作负载、服务、引导 Job、旧签名 ConfigMap、写入器及准入规则。三个专属 DB 连接 Secret 已删除，需要恢复时由 DBA 重发口令。未实测恢复。原签名私钥未证实有备份，保留 `dev-apps-internal-kong-origin-keys`。数据库角色仍可登录，未删除 schema、改口令或修改 ACL。
+- [GitOps #774](https://github.com/different-ai-studio/teamclu-k8s/pull/774) 清理空 Application 声明和项目许可。共享 ALB 18080 监听器保留，旧入口规则已移除。对比渲染未改变平台和 Supabase 网关、公网网关和 Prod。
+- 本地提交 `bce6faf65` 和 `5b7aa84b3` 未随 GitOps 发布。FC 全套 4267 通过、58 跳过、0 失败，含跳过的本地依赖测试。隔离 PG17 联合 6/6，后续覆盖保留目录、拒绝新授权及旧配置的定向回归 166/166。未验登录后的目录写入或实际 APIG 流量。
+- 最终版本 `670cb1a966`。四个 PR 的 CI 均通过，Argo 共定向移除 19 项，原 Application 为 NotFound。Root、Dev Edge、Foundation、Cloud API 均 Synced/Healthy，未开启全局自动清理。最终健康检查 200、匿名目录 401。外部网关另有三个待清理 ConfigMap，保持原状。
+
+#### 专用数据库登录停用与源码清理
+
+2026-12-30 17:12:35（北京时间）杭州 dev DMS 单事务停用三个废弃登录。执行连接 PID 2666654，独立回读 PID 2660308。下列三个角色均为 `rolcanlogin=false`，连接、预备事务均为 0。
+
+- `kong_app_internal_runtime`
+- `kong_app_internal_migrator`
+- `teamclu_app_api_key_writer`
+
+仅改变登录属性，未修改口令、成员关系、对象归属或权限。迁移账本保持 351 条，文件名摘要 `22cc8b610fa476f73eb48f19dc7bdcad`。前后平台任务 190、Caller 3、签名 3、旧路由 4、操作 4、writer 绑定 1，Kong 路由 4、服务 4、消费者 3、插件 20。以上核验为计数比对。未完成任务、启用路由和撤出队列均为 0。原签名 Secret 保留。若需恢复，须重新评估登录权限并重新签发数据库连接凭据。
+
+本地移除旧快照生成、Admin 写入、签名探测和令牌刷新。保留环境审计所需的 GET 读取、撤出证据校验与 FC 函数身份绑定。原证据模拟服务仅在测试夹具中使用。历史迁移未改动。
+
+本地 FC 测试 4,222 项通过、58 项跳过（含本地 Supabase 不可达）、0 失败。隔离 PG17 联合测试 7/7 通过，生产和测试 TypeScript 检查通过。未将本批代码发布到线上。
+
+### 2026-12-30 杭州 dev 发布前复核
+
+**结论为暂缓发布。** 本地候选 `9dcfeafb3` 已整合 `origin/dev d3c05184e`，保留 AppLibraryView 的环境管理员接入与新设备下载两组测试。只读检查不包含线上迁移、开关、APIG 资源创建或真实流量验收。
+
+#### 杭州 dev 现场
+
+- [前序发布 #2838](https://github.com/different-ai-studio/teamclu/actions/runs/52711120995/job/163158830236) 的数据库预检通过，apply 失败。Argo CD 的 db-migrations 为 OutOfSync/Degraded，Job `db-migrate-39217c8633dda25d-apply-5271112099502` 报 `Business reader can still execute a non-system routine`。
+- DBA 17:22（北京时间）查到三名 reader 中仅 `teamclu_studio_reader` 对 `amux.list_my_teams_current_org()` 有直接 EXECUTE。该函数是 SECURITY DEFINER。权限在本批迁移前已存在。仅撤 PUBLIC 授权无法解决。先由 DBA 与 Studio 确认读路径，核对 [历史测试](../../services/supabase/tests/studio_write_routines.test.sql#L70) 对该权限的相反预期。若 Studio 无依赖，获批后由属主只收回这一项，保留表读和其他调用方。复核三名 reader 的非系统例程执行数均为 0，再由前序任务重跑发布。
+- DMS 账本 351 / `22cc8b610fa476f73eb48f19dc7bdcad`。团队记忆迁移和上列九份均未入账。待前序单独成功后，若无其他变更，预期 352 / `f0a56bd8d564bebed67b8ce4d822c033` → 361 / `e739516e7b3e2c1f589956b60073940d`。正式执行前重算完整清单，差集必须仅含本批九份。
+- 本批 12 个旧函数属主、21 项执行权限、5 张 DDL 表属主与 RLS、8 项 TRIGGER、4 项 REFERENCES、13 列 SELECT、3 项行锁 UPDATE、依赖视图及 8 张跨属主表的权限和策略均通过只读核对。没有在真实迁移身份下执行整份预检或实际锁行。
+- [最新 dev 的发布工作流](https://github.com/different-ai-studio/teamclu/actions/runs/52714824589/job/163150311577) 因验证期间 GitOps main 前移停止。[同提交 pgTAP](https://github.com/different-ai-studio/teamclu/actions/runs/52714824574/job/163145705480) 在 app_secret_callers.test.sql 获取 app_environment_bindings 锁失败。本地完整套件通过，仍须以候选 PR 的 CI 为准。
+- Cloud API Synced/Healthy，1/1，镜像仍为上文 #767 的 69a25505，heartbeat 模板一致。healthz 200、匿名目录 401。仅保留目录网关 ID 和 `APP_API_CATALOG_ACCESS_ENABLED=false`，未配置 APIG，未注册平台 invoke。专属 Kong 和写入器无工作负载、Job、Service、Ingress 或网络策略。平台、Supabase 和公网网关不属于本次退役。公网网关另有三个历史 ConfigMap 待清理，OutOfSync/Healthy。
+
+#### 退役残留与兼容性
+
+未发现可写 Kong Admin 的运行路径。历史只读核对保留。**旧任务仍可入队**，不能据清理时的零队列认定持续为零。
+
+1. 旧网关 ID 仍注册 [Stage One 管理入口](../../services/fc/src/lib/routes/app-api-stage-one.ts#L45)。暂停和禁用绕过控制器可用性检查。在隔离 PG17 完整迁移库中，使用单环境合成 App 直接调用 `app_api_default_put_route` 新建 disabled、空调用方路由，结果 pending，代次 0/0 → 1/0，queued 1。更新该 App 的 fc_status 后代次 2/0，queued 1，APIG 任务 0。事务已回滚，未在 dev 发业务请求。
+2. [生命周期触发器](../../services/supabase/migrations/20261227100000_app_api_default_access.sql#L237) 可因旧 App 部署字段变化重新入队。旧网关无消费者，可能使相关环境证据等待或阻止物理删除。新 APIG 队列独立。多环境和 scoped 身份已有额外门禁，不能将该结果外推到所有 App。
+3. 17:24:34 Dev DMS 查到 app_api_app_lifecycle、app_api_app_delete 和 a2_check_withdrawal 均启用，前两个函数仍含旧队列 INSERT，第三个有 gateway_not_withdrawn 校验。当前代次 190/190，非终态任务和待确认写入均为 0。仅查定义和计数，未更新或删除线上 App。
+4. 建议在兼容发布前为明确退役的旧网关禁止旧授权写操作、阻止生命周期创建无人消费的旧任务。保留目录、历史、真实撤出校验和 APIG 撤权。验证无旧写入、旧身份不会复活、证据不全继续拒绝。禁止用伪造 ACK、清空任务或重新启动 Kong 处理。正式切换时移除旧目录 ID，避免无环境参数继续走旧入口。
+
+#### 合并后验证
+
+- FC 4,222 通过，58 跳过（含本地 Supabase 不可达），0 失败。前端 8 文件 241 项通过，FC 生产、测试和前端类型检查通过。
+- 隔离 PG17 空库 359 份本地迁移、230 组 pgTAP 全过，包括上游锁失败用例。旧库升级、分离 owner 10 组、并发凭据登记通过。真实 PG17 与模拟 APIG 联合测试 7/7。自托管账本与杭州 dev 账本独立。
+- STS 已核对 teamclu-dev 账号 1664167993086068，cn-hangzhou 的 APIG ListGateways 返回 totalSize=0。未验证登录后目录、私网 DNS、真实回源或授权撤权。兼容发布不配置网关，后续隔离准入须另验。
+
+### 2026-12-30 旧任务修复与杭州 dev 再复核
+
+**暂缓发布。** 以下结论更新上节的 Studio 处理建议和九份迁移计划。远端 dev 仍为 `d3c05184e`。本地修改未推送，未对杭州 dev 执行退役 SQL。
+
+- 17:38:18（北京时间），teamclu-db 在独立 DMS 连接回读确认，Studio [历史测试](../../services/supabase/tests/studio_write_routines.test.sql#L70) 要求的列表函数 EXECUTE 保留。对账函数仅允许 Studio 无转授权的这一签名，并检查原 owner、SECURITY DEFINER 和定义。其他例程冲突为 0。三名 reader 的表写权限均为 0。未改应用 ACL 与 RLS。账本仍为 351，摘要未变。DMS 回滚演练不能代替实际 Job 的 session_user。
+- 17:39:35，DBA 复核两项生命周期函数均为 teamclu_platform_admin 所有的 DEFINER，正文摘要与安装脚本一致。旧任务表、两类密钥任务表及网关表均属 teamclu_migration_owner，四表 TRIGGER、SELECT 均有效，RLS 已开启且该角色无行过滤。
+- 17:39:54，ACK 仍是原失败 Job，无后继 Job。Cloud API 1/1、镜像 69a25505，未配置 APIG 或平台 invoke。先由前序发布负责人按授权重新验证 #2838。确认真实对账通过、账本及发布健康，再跑[完整预检](../../services/supabase/manual/hangzhou-dev/app-api-origin-precheck.sql)，包括新增依赖可见性。若无插队，预期 352 加十份到 362。按发布时文件名及实际账本重新计算摘要。
+
+#### 退役顺序
+
+1. 前九份 Origin 迁移后追加 [131000](../../services/supabase/migrations/20261231131000_app_api_kong_retirement.sql)。默认保留所有网关行为。旧任务、新旧密钥任务在入队时锁定对应网关。手动重试可能只改身份，因此同事务插入旧操作回执时也检查退役状态。退役后拒绝旧写入，Cloud API 对该冲突返回 409。APIG 队列独立。
+2. 确认迁移、Cloud API 发布和旧 owner 权限后，由 DBA 按批准窗口以原 owner 执行[生命周期替换](../../services/supabase/manual/hangzhou-dev/app-api-kong-lifecycle.sql)。两项定义一起替换，保留 owner 和 ACL。若需临时 CREATE，须在同一受控事务中收回并独立回读。核对旧 owner 的表权限、RLS、触发器及普通网关的撤权路径。失败停止，不标记退役。
+3. 再次核对目标账号、库、旧网关 ID、工作负载下线及无活动连接。仅在授权后以迁移角色执行[杭州 dev 标记脚本](../../services/supabase/manual/hangzhou-dev/app-api-kong-retire.sql)。脚本限定三个 NOLOGIN 角色、190/190 代次和四条历史路由。未确认写入、未完成撤权或仍有关联均阻断。不得清队列、补造成功或跳过 A2 删除校验。
+4. 独立回读仅目标有退役时间，核对历史任务、审计、身份、路由、未完成数和 APIG 队列。用隔离样例验证旧 PUT 和暂停返回 409，卸载不产生旧任务，其他网关仍能撤权。退役后保留标记和兼容函数，发生异常时暂停切换并按真实状态对账。不得通过清除标记恢复流量。
+
+#### 本地验证范围
+
+- 隔离 PostgreSQL 17 空库执行 360 份迁移，231 组 pgTAP 通过，凭据并发测试通过。历史库升级重复执行后保留原绑定，无网关自动标记。分离 owner 11 组通过，旧函数由夹具 supabase_admin 持有。退役测试覆盖待确认写入、未完成任务、活动路由、密钥任务、禁用 PUT、暂停、重试不得恢复已暂停身份、正常卸载、审计和兄弟网关继续撤权。
+- FC 测试 4,224 通过、58 跳过、0 失败。生产及测试类型检查通过。真实 PG17 与模拟 APIG 联合测试 7/7 通过。中间一轮分离角色测试中 origin_acceptance 出现一次 psql 变量语法错误，后续两次分离角色和空库均通过，未定位偶发原因。
+- 未执行杭州 dev 标记脚本、真实旧 owner 替换、线上物理删除或实际流量验收。未重跑前序发布，未开启平台 invoke，未部署香蕉。

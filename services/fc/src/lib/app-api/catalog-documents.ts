@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isAlias, isMap, isScalar, isSeq, parseDocument as parseYaml } from 'yaml';
 import { ApiError } from '../http-utils.js';
-import { isInternalApiRoute } from './stage-one.js';
+import { operationValidator } from './catalog-input.js';
 
 type Fields = Record<string, any>;
 const maxBytes = 1024 * 1024;
@@ -253,7 +253,8 @@ function operation(method: string, path: string, op: Fields, inherited: unknown,
   return { ...visible, structureHash: hash(contract(true)), contentHash: hash(visible) };
 }
 
-export function parseDocument(content: string) {
+export function parseDocument(content: string, mode: 'kong' | 'apig' = 'kong') {
+  const validOperation = operationValidator(mode);
   try {
     const raw = read(content);
     const root = expanded(raw);
@@ -267,12 +268,12 @@ export function parseDocument(content: string) {
     for (const [path, item] of Object.entries(object(root.paths))) {
       if (path.startsWith('x-')) continue;
       if (Buffer.byteLength(path) > 512) invalid('Catalog paths cannot exceed 512 bytes');
-      if (!isInternalApiRoute('GET', path)) invalid('Expected literal internal API path');
+      if (!validOperation('GET', path)) invalid('Expected literal internal API path');
       const methods = object(item, 'pathItems');
       for (const [key, value] of Object.entries(methods)) {
         if (key.startsWith('x-') || ['summary', 'description', 'servers', 'parameters'].includes(key)) continue;
         const method = key.toUpperCase();
-        if (key !== method.toLowerCase() || !isInternalApiRoute(method, path)) invalid('Unsupported HTTP method');
+        if (key !== method.toLowerCase() || !validOperation(method, path)) invalid('Unsupported HTTP method');
         if (operations.length >= 200) invalid('Maximum 200 operations');
         const result = operation(method, path, object(value), methods.parameters, root.openapi.startsWith('3.1.'));
         if (result.operationId) {

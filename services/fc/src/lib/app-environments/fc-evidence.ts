@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from '../app-api/internal-variables.js';
 import { isDeepStrictEqual } from "node:util";
 import type { FcVersions } from "../app-platform/aliyun/versions.js";
 import { constantTimeEquals, APP_ACTION_TOKEN_KIND, APP_STORAGE_TOKEN_KIND } from "../provisioning/app-secrets.js";
@@ -59,7 +60,7 @@ export class FcConfigChanged extends Error {
 function configEntries(t: FcTarget, vars: Variables) {
   check(vars?.TEAMCLU_APP_ID === t.appId && vars.TEAMCLU_APP_ENVIRONMENT_ID === t.environmentId);
   return Object.keys(vars).sort().filter(name => name !== "TEAMCLU_DEPLOY_MARKER").map(name => {
-    check(!name.startsWith("TEAMCLU_INTERNAL_API_") && typeof vars[name] === "string");
+    check(!isInternalApiVariable(name) && typeof vars[name] === "string");
     return [name, vars[name]];
   });
 }

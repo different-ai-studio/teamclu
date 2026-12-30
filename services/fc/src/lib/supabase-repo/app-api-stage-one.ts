@@ -22,16 +22,16 @@ export function makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }
         ...await candidates?.(service) });
       if (result.error) throw result.error;
     } catch (error) {
-      const code = (error as { code?: string })?.code;
+      const { code, message: reason } = (error ?? {}) as { code?: string, message?: unknown };
       if (code === 'PT403') throw new ApiError(403, 'forbidden', 'Internal API authorization denied');
       if (code === 'PT404') throw new ApiError(404, 'not_found', 'App not found');
       if (name === 'app_api_default_put_route' && code === 'PT409' &&
-          (error as { message?: unknown }).message === 'app_api_provider_limit') {
+          reason === 'app_api_provider_limit') {
         console.error('[fc] Internal API provider capacity reached');
         throw new ApiError(409, 'conflict', 'Internal API provider capacity reached');
       }
-      if (code === 'PT409' && (error as { message?: unknown }).message === 'app_api_route_managed') {
-        throw new ApiError(409, 'conflict', 'app_api_route_managed');
+      if (code === 'PT409' && (reason === 'app_api_route_managed' || reason === 'app_api_gateway_retired')) {
+        throw new ApiError(409, 'conflict', reason);
       }
       if (code === 'PT409') throw new ApiError(409, 'conflict', 'Internal API authorization conflict');
       if (code === 'PT422') throw new ApiError(422, 'validation_failed', 'Invalid internal API authorization input');

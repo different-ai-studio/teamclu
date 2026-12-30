@@ -1326,7 +1326,7 @@ function compareMessageRows(left, right) {
 
 export type CatalogAction = 'validate' | 'draft' | 'diff' | 'publish' | 'list' | 'detail';
 export interface CatalogRepository {
-  catalog(action: CatalogAction, scope: { appId: string } | { teamId: string },
+  catalog(action: CatalogAction, scope: { appId: string; appEnvironmentId?: string } | { teamId: string },
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 
@@ -1423,7 +1423,17 @@ export type EntryEvidence = {
 };
 
 export type EnvironmentApiGrantLookup = Omit<ApiEdgeInput, "method" | "path">;
+export type EnvironmentApiOrigin = {
+  revision: number | null;
+  deploymentId: string | null;
+  status: 'unconfigured' | 'pending_deployment' | 'pending' | 'passed' | 'failed' | 'unknown';
+  checkedAt: string | null;
+  failure: 'binding' | 'trigger' | 'public' | 'missing' | 'wrong' | 'positive' | 'unavailable' | null;
+};
+type OriginScope = { appId: string; appEnvironmentId: string };
 export interface DiagnosticRepository {
+  environmentApiOrigin(scope: OriginScope, action: 'status' | 'recheck'): Promise<EnvironmentApiOrigin>;
+  resetEnvironmentApiOrigin(scope: OriginScope, expectedRevision: number): Promise<{ revision: number }>;
   diagnoseEnvironmentApiGrant(input: EnvironmentApiGrantLookup): Promise<{ grant: EnvironmentApiGrantReceipt | null }>;
   readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;

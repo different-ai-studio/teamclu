@@ -6,6 +6,9 @@ import zh from '@/locales/zh-CN.json'
 import { AppInternalApiTab } from '../AppInternalApiTab'
 
 const api = vi.hoisted(() => ({
+  originStatus: vi.fn(),
+  resetOrigin: vi.fn(),
+  recheckOrigin: vi.fn(),
   entryEvidence: vi.fn(),
   catalog: vi.fn(),
   detail: vi.fn(),
@@ -24,7 +27,8 @@ const api = vi.hoisted(() => ({
   decision: vi.fn(),
 }))
 const getApp = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/backend', () => ({ getBackend: () => ({ apps: { internalApi: api, getApp } }) }))
+const listAppEnvironments = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/backend', () => ({ getBackend: () => ({ apps: { internalApi: api, getApp, listAppEnvironments } }) }))
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 
 const operation = {
@@ -66,6 +70,158 @@ describe('internal API workspace', () => {
   })
 
   const admin = { id: 'provider', teamId: 'team', canManageDeployment: true }
+  const target = { targetAppId: 'provider', targetAppEnvironmentId: 'test' }
+  const failed = {
+    status: 'failed', revision: 3, deploymentId: 'a6726823-7d21-494c-af79-bf478a410842', failure: 'missing',
+    checkedAt: '2026-10-12T10:11:12Z',
+  }
+  async function selectOrigin(allowed = true) {
+    listAppEnvironments.mockResolvedValue({ items: ['test', 'prod'].map(appEnvironmentId => ({
+      appEnvironmentId, name: appEnvironmentId, lifecycle: 'active', frozen: false,
+    })) })
+    getApp.mockImplementation(async (_, { appEnvironmentId }) => ({
+      ...admin, appEnvironmentId, canManageDeployment: !!appEnvironmentId && allowed,
+    }))
+    render(<AppInternalApiTab teamId="team" userId="human" appId="provider" />)
+    fireEvent.click(await button('origin'))
+    const picker = await screen.findByLabelText('internalApi.targetEnvironment')
+    expect(api.originStatus).not.toHaveBeenCalled()
+    fireEvent.change(picker, { target: { value: 'test' } })
+    return picker
+  }
+  it('keeps origin metadata and registration private to the selected environment admin', async () => {
+    await selectOrigin(false)
+    await screen.findByText('internalApi.environmentAdminRequired')
+    expect(api.originStatus).not.toHaveBeenCalled()
+    expect(screen.queryByText('internalApi.resetOrigin')).toBeNull()
+    expect(screen.queryByLabelText('internalApi.content')).toBeNull()
+    fireEvent.click(await button('catalog'))
+    expect(await screen.findByText(operation.summary)).toBeInTheDocument()
+  })
+  it('opens the selected environment publication only and never offers a sibling grant', async () => {
+    const test = { ...operation, appEnvironmentId: 'test' }
+    const prod = { ...operation, appEnvironmentId: 'prod' }
+    api.catalog.mockResolvedValue({ items: [test, prod] })
+    api.detail.mockResolvedValueOnce(prod).mockResolvedValueOnce(test)
+    listAppEnvironments.mockResolvedValue({ items: ['test', 'prod'].map(appEnvironmentId => ({
+      appEnvironmentId, name: appEnvironmentId, lifecycle: 'active',
+    })) })
+    render(<AppInternalApiTab teamId="team" userId="human" />)
+    fireEvent.click(await screen.findByRole('button', { name: /prod/ }))
+    await button('environmentAccess')
+    expect(api.detail).toHaveBeenCalledWith('team', 'op', 'prod')
+    fireEvent.click(await button('environmentAccess'))
+    await screen.findByRole('option', { name: /prod/ })
+    expect(screen.queryByRole('option', { name: /test/ })).toBeNull()
+    fireEvent.click(await button('back'))
+    fireEvent.click(await screen.findByRole('button', { name: /prod/ }))
+    await screen.findByText('internalApi.readError')
+    expect(screen.queryByText('internalApi.environmentAccess')).toBeNull()
+  })
+  it('preserves the selected environment and draft on a rejected documentation correction', async () => {
+    api.originStatus.mockResolvedValue(failed)
+    api.validate.mockResolvedValue({ version: 3 })
+    api.draft.mockResolvedValue({ documentId: 'doc' })
+    api.diff.mockResolvedValue({ documentId: 'doc', baseVersion: 3, version: 4, digest: 'digest',
+      changes: [{ ...operation, change: 'documentation', affectedCallerCount: 0 }] })
+    api.publish.mockRejectedValue({ status: 409, message: 'private-value' })
+    await selectOrigin()
+    fireEvent.change(await screen.findByLabelText('internalApi.content'), { target: { value: 'correction' } })
+    fireEvent.click(await button('draft'))
+    await screen.findByText('internalApi.origin_failed')
+    for (const key of ['policy', 'notes']) fireEvent.change(await screen.findByLabelText('internalApi.' + key), { target: { value: 'ok' } })
+    fireEvent.click(screen.getByRole('checkbox'))
+    fireEvent.click(await button('publish'))
+    await screen.findByText('internalApi.changeRejected')
+    expect(screen.getByLabelText('internalApi.targetEnvironment')).toHaveValue('test')
+    expect(screen.getByLabelText('internalApi.content')).toHaveValue('correction')
+    expect(screen.getByLabelText('internalApi.notes')).toHaveValue('ok')
+    expect(screen.getByText(/digest/)).toBeInTheDocument()
+    expect(screen.queryByText(/private-value/)).toBeNull()
+  })
+  it.each([0, 3])('requires acceptance for a first registration or addition at base %i and retains the diff', async baseVersion => {
+    api.originStatus.mockResolvedValueOnce({
+      status: 'unconfigured', revision: null, deploymentId: null, checkedAt: null, failure: null,
+    }).mockResolvedValue({ status: 'pending_deployment', revision: 1, deploymentId: null, checkedAt: null, failure: null })
+    api.validate.mockResolvedValue({ version: baseVersion })
+    api.draft.mockResolvedValue({ documentId: 'doc' })
+    api.diff.mockResolvedValue({ documentId: 'doc', version: baseVersion + 1, baseVersion, digest: 'digest',
+      changes: baseVersion ? [{ ...operation, change: 'added', affectedCallerCount: 0 }] : [] })
+    await selectOrigin()
+    await screen.findByText('internalApi.origin_unconfigured')
+    expect(screen.queryByText('internalApi.resetOrigin')).toBeNull()
+    fireEvent.change(screen.getByLabelText('internalApi.content'), { target: { value: 'spec' } })
+    fireEvent.click(await button('draft'))
+    await screen.findByText('internalApi.origin_pending_deployment')
+    expect(api.validate).toHaveBeenCalledWith('provider', 'spec', 'test')
+    expect(api.draft).toHaveBeenCalledWith('provider', 'spec', baseVersion, 'test')
+    expect(api.diff).toHaveBeenCalledWith('provider', 'doc', 'test')
+    expect(await button('publish')).toBeDisabled()
+    expect(screen.queryByText('internalApi.recheckOrigin')).toBeNull()
+    for (const key of ['policy', 'notes']) fireEvent.change(screen.getByLabelText('internalApi.' + key), { target: { value: 'ok' } })
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(await button('publish')).toBeDisabled()
+    api.originStatus.mockResolvedValue({ ...failed, status: 'passed', failure: null })
+    fireEvent.click(await button('refreshOrigin'))
+    await screen.findByText('internalApi.origin_passed')
+    fireEvent.click(await button('publish'))
+    expect(api.publish).toHaveBeenCalledWith('provider', 'doc', expect.objectContaining({ appEnvironmentId: 'test' }))
+  })
+  it('redacts evidence, confirms reset for the displayed revision and rechecks the selected target', async () => {
+    api.originStatus.mockResolvedValue({ ...failed, secret: 'private-value' })
+    const picker = await selectOrigin()
+    await screen.findByText('internalApi.origin_missing')
+    expect(screen.queryByText(/private-value/)).toBeNull()
+    expect(screen.getByText(failed.deploymentId)).toBeInTheDocument()
+    expect(screen.getByText('internalApi.originRevision').parentElement).toHaveTextContent('3')
+    expect(api.originStatus).toHaveBeenCalledWith(target)
+    expect(screen.getByText('internalApi.originRisk')).toBeInTheDocument()
+    api.recheckOrigin.mockResolvedValue({ ...failed, status: 'pending', failure: null })
+    fireEvent.click(await button('recheckOrigin'))
+    await screen.findByText('internalApi.origin_pending')
+    expect(api.recheckOrigin).toHaveBeenCalledWith(target)
+    fireEvent.click(await button('resetOrigin'))
+    expect(api.resetOrigin).not.toHaveBeenCalled()
+    expect(screen.getByText('internalApi.originImpact')).toBeInTheDocument()
+    fireEvent.change(picker, { target: { value: 'prod' } })
+    await screen.findByText('internalApi.origin_failed')
+    api.resetOrigin.mockResolvedValue({ revision: 4 })
+    api.originStatus.mockResolvedValueOnce({ ...failed, revision: 4, deploymentId: null, status: 'pending_deployment', failure: null })
+    fireEvent.click(await button('resetOrigin'))
+    expect(api.resetOrigin).not.toHaveBeenCalled()
+    fireEvent.click(await button('confirminternalApi.resetOrigin'))
+    expect(api.resetOrigin).toHaveBeenCalledWith({ ...target, targetAppEnvironmentId: 'prod' }, 3)
+    await screen.findByText('internalApi.origin_pending_deployment')
+    expect(screen.queryByText(failed.deploymentId)).toBeNull()
+    expect(screen.getByText('internalApi.originRevision').parentElement).toHaveTextContent('4')
+  })
+  it('discards late checks after switching environments and requires fresh confirmation after conflicts', async () => {
+    let finish!: (value: unknown) => void
+    api.originStatus.mockResolvedValue({ ...failed, status: 'unknown', failure: 'unavailable' })
+    api.recheckOrigin.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    api.resetOrigin.mockRejectedValue({ status: 409, message: 'private-value' })
+    const picker = await selectOrigin()
+    fireEvent.click(await button('recheckOrigin'))
+    fireEvent.change(picker, { target: { value: 'prod' } })
+    await screen.findByText('internalApi.origin_unknown')
+    await act(async () => finish({ ...failed, status: 'passed', failure: null }))
+    expect(screen.queryByText('internalApi.origin_passed')).toBeNull()
+    fireEvent.click(await button('resetOrigin'))
+    fireEvent.click(await button('confirminternalApi.resetOrigin'))
+    await screen.findByText('internalApi.changeRejected')
+    expect(await button('resetOrigin')).toBeEnabled()
+    expect(screen.queryByText(/private-value/)).toBeNull()
+    expect(api.resetOrigin).toHaveBeenCalledTimes(1)
+  })
+  it('does not expose malformed status fields or raw errors', async () => {
+    api.originStatus.mockResolvedValueOnce({ ...failed, failure: 'private-value' }).mockRejectedValue(new Error('private-value'))
+    await selectOrigin()
+    await screen.findByText('internalApi.environmentCheckFailed')
+    fireEvent.click(await button('refreshOrigin'))
+    await screen.findByText('internalApi.environmentCheckFailed')
+    expect(screen.queryByText(/private-value/)).toBeNull()
+    expect(screen.queryByText('internalApi.resetOrigin')).toBeNull()
+  })
   const report = {
     namespaceReserved: true, originStatus: 'drift', guardStatus: 'risk_accepted',
     checkedAt: '2026-10-12T10:11:12Z', reasons: ['extra_trigger', 'risk_accepted'],
@@ -562,6 +718,15 @@ describe('internal API workspace', () => {
     fireEvent.click(await button('inspect'))
     return button('approve')
   }
+  it.each(['/internal/api/v2/orders', '/internal/api/orders'])('reviews published paths without a v1 filter %s', async path => {
+    api.confirmation.mockResolvedValue({
+      ...proposal, action: 'publish',
+      preview: { ...proposal.preview, documentOperations: [{ ...operation, path }], operations: [] },
+    })
+    const approve = await inspect()
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(approve).toBeEnabled()
+  })
   it.each([[undefined], [[]], [[{}]], [[operation]]])(
     'requires a valid publication snapshot %j',
     async (documentOperations) => {

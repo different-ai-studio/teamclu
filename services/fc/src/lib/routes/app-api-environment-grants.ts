@@ -1,4 +1,5 @@
-import { isInternalApiRoute, stageOneUuid, STAGE_ONE_MAX_BODY_BYTES } from '../app-api/stage-one.js';
+import { isApigOperation } from '../app-api/internal-path.js';
+import { stageOneUuid, STAGE_ONE_MAX_BODY_BYTES } from '../app-api/stage-one.js';
 import { ApiError } from '../http-utils.js';
 
 export const environmentGrantsPath = '/v1/apps/:targetAppId/environments/:targetAppEnvironmentId/internal-api/grants';
@@ -50,8 +51,7 @@ export function registerEnvironmentApiGrants(router) {
   router.post(environmentGrantsPath, options, async ctx => {
     const provider = target(ctx);
     const value = readBody(ctx, fields);
-    if (!isInternalApiRoute(value.method, value.path) ||
-        value.path === '/internal/api/v1/teamclu-readiness') throw invalid();
+    if (!isApigOperation(value.method, value.path)) throw invalid();
     const input = {
       ...provider, callerAppId: stageOneUuid(value.callerAppId),
       callerAppEnvironmentId: stageOneUuid(value.callerAppEnvironmentId),
