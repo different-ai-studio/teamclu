@@ -10,7 +10,8 @@ import { createHonoRouterAdapter } from "./lib/hono-adapter.js";
 import { isRateLimited, resolveClientIp } from "./lib/rate-limit.js";
 import { handleSyncRequest } from "./lib/legacy-sync.js";
 import * as admin from "./lib/admin-handlers.js";
-import { httpsRedirect, isServable, proxyToApp, type LookupVanityApp } from "./lib/apps-vanity.js";
+import { isInternalPath } from "./lib/app-api/internal-path.js";
+import { httpsRedirect, isServable, namespaceReservation, proxyToApp, type LookupVanityApp } from "./lib/apps-vanity.js";
 import { appsFcRouteDomain, parseAppPublicHost } from "./lib/apps-public-host.js";
 import { handleLoginRequest, isLoginHost, type LookupLoginApp, type LoginServiceDeps } from "./lib/apps-login-service.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, readAppsOriginAuthConfig, type OriginAuthConfig } from "./lib/apps-origin-auth.js";
@@ -222,6 +223,16 @@ export function createApp(deps: AppDeps): Hono {
         }
         return c.text("app is not deployed yet", 404);
       }
+      // Internal requests must be denied at ingress, before either redirect.
+      const path = new URL(c.req.url).pathname;
+      const reserved = namespaceReservation(target);
+      if (isInternalPath(path)) {
+        try {
+          if (await reserved(target.id)) return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+        } catch {
+          return new Response(null, { status: 503 });
+        }
+      }
       // After the lookup, so an HTTP link to a hostname that is not an app
       // still gets its 404 rather than a redirect to an HTTPS 404.
       const toHttps = httpsRedirect(c.req.raw, host!);
@@ -230,7 +241,6 @@ export function createApp(deps: AppDeps): Hono {
       // The action path (spec 2026-11-29 §4.2). Ahead of the wall because it
       // names the visitor itself, whatever the app's auth mode: an action is
       // attributed to a person even on a public app.
-      const path = new URL(c.req.url).pathname;
       if (isActionGatewayPath(path)) {
         return handleActionGateway(c.req.raw, target, {
           checkWecomLink: async (userId, scope) => (await deps.wecomApps?.()?.checkLink?.(userId, scope)) ?? false,
@@ -280,7 +290,7 @@ export function createApp(deps: AppDeps): Hono {
         return c.text("app origin is unavailable", 503);
       }
       if (target.multi && !origin) return c.text("app origin is unavailable", 503);
-      const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin, target.id);
+      const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin, target.id, reserved);
       logReservedPrefixForward(target.id, path, res.status);
       // Sliding renewal rides along on whatever the app answered.
       if (gate.setCookie) res.headers.append("Set-Cookie", gate.setCookie);

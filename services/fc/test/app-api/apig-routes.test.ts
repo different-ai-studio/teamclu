@@ -118,3 +118,36 @@ test('missing or mismatched grant, unverified private host or stale serving reco
     }
   }
 });
+
+test('APIG accepts literal versioned and unversioned operations while Kong remains v1-only', async () => {
+  const { isInternalApiRoute } = await import('../../src/lib/app-api/stage-one.js');
+  for (const raw of ['/internal/api/v2/Orders', '/internal/api/orders', '/internal/api/logs.json', '/internal/api/' + 'x'.repeat(498)]) {
+    assert.equal(isInternalApiRoute('GET', raw), false);
+    const compiled = route(22, 'GET', raw);
+    assert.equal(compiled.path, raw);
+    assert.ok(matchesApigRoute(compiled, compiled.host, 'GET', raw + '?q=2'));
+  }
+});
+
+test('APIG refuses ambiguous paths, method aliases and platform probes', () => {
+  for (const raw of ['/internal/api', '/internal/api/', '/internal/apix/orders', '/Internal/api/name',
+    '/internal/api/health', '/internal/api/v1/teamclu-readiness', '/internal/api/' + 'x'.repeat(499),
+    ...['{id}', '*', ':id', 'a%2fb', 'a?x=1', 'a#b', 'a//b', 'a\\b', './b', 'a/../b'].map(tail => path + '/' + tail)]) {
+    assert.throws(() => route(22, 'POST', raw), raw);
+  }
+  for (const method of ['TRACE', 'get', 'CONNECT']) assert.throws(() => route(22, method));
+});
+
+test('only explicitly scoped catalog documents accept APIG paths and exclude probe endpoints', async () => {
+  const { parseDocument } = await import('../../src/lib/app-api/catalog-documents.js');
+  const doc = (raw: string) => JSON.stringify({
+    openapi: '3.1.0', info: { title: 'Orders', version: '1' },
+    paths: { [raw]: { get: { responses: { 200: { description: 'OK' } } } } },
+  });
+  const raw = '/internal/api/v2/Orders';
+  assert.throws(() => parseDocument(doc(raw)));
+  assert.equal(parseDocument(doc(raw), 'apig').operations[0].path, raw);
+  for (const probe of ['/internal/api/health', '/internal/api/v1/teamclu-readiness']) {
+    assert.throws(() => parseDocument(doc(probe), 'apig'));
+  }
+});

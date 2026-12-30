@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isApigOperation } from './internal-path.js';
 import { resolveApigTransport } from '../app-platform/index.js';
 import type { SecretRow } from '../provisioning/environment-secrets.js';
 import { createApigClient, type ApigCall, type ApigConfig, type ApigIds, type ApigWithdrawal } from './apig-client.js';
@@ -7,7 +8,6 @@ import { compileBoundApigRoute, type ApigRouteContext } from './apig-routes.js';
 import type { ScopedBinding } from './scoped-bindings.js';
 import { apigCallerCredentials } from './caller-credentials.js';
 import { assertUuid, type ServiceRpc } from './runtime-types.js';
-import { isInternalApiRoute } from './stage-one.js';
 
 type Config = ApigConfig & NonNullable<ApigRouteContext['gateway']>;
 type Edge = Parameters<typeof compileBoundApigRoute>[0];
@@ -55,7 +55,7 @@ function verifyClaim(job: Claim, config: Config) {
   }
   check(typeof job.revision === 'string' && /^[1-9][0-9]{0,18}$/.test(job.revision) &&
     typeof job.withdrawal === 'boolean' && job.gatewayEnvironmentId === config.gatewayEnvironmentId &&
-    job.instanceId === config.instanceId && isInternalApiRoute(job.method, job.path) &&
+    job.instanceId === config.instanceId && isApigOperation(job.method, job.path) &&
     job.routeKey === [job.gatewayEnvironmentId, job.targetAppEnvironmentId, job.method, job.path].join(':'));
 }
 

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
+import { isApigOperation } from './internal-path.js';
 import { resolveApigTransport, type ApigCall } from '../app-platform/index.js';
 import { check, id, transport } from './apig-client-transport.js';
 import type { ApigRoute } from './apig-routes.js';
-import { isInternalApiRoute, stageOneUuid } from './stage-one.js';
+import { stageOneUuid } from './stage-one.js';
 
 export type { ApigCall };
 export type ApigConfig = {
@@ -86,7 +87,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
     check(input.gatewayEnvironmentId === gatewayEnvironmentId && input.instanceId === gatewayId);
     const [gw, target, method, path, extra] = input.routeKey.split(':');
     check(gw === gatewayEnvironmentId && !extra && input.routeKey === [gw,target,method,path].join(':') &&
-      isInternalApiRoute(method, path) && path !== '/internal/api/v1/teamclu-readiness');
+      isApigOperation(method, path));
     stageOneUuid(target);
     stageOneUuid(input.callerAppEnvironmentId);
     for (const key of ['consumerId','serviceId','routeId','ruleId'] as const) {

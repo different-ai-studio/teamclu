@@ -156,7 +156,7 @@ test('mismatched evidence or route, stale material and unavailable readback neve
 
 test('authenticated RPC seals a scoped candidate and keeps revocation available with admission off', async () => {
   const user = randomUUID(), edgeId = randomUUID(), callerAppId = randomUUID(), callerAppEnvironmentId = randomUUID();
-  const input = { ...operation, callerAppId, callerAppEnvironmentId };
+  const input = { ...operation, path: '/internal/api/v2/check', callerAppId, callerAppEnvironmentId };
   const { targetAppId, targetAppEnvironmentId, ...p_input } = input;
   const calls = [];
   const settings = { ...env };
@@ -215,4 +215,13 @@ test('production grant and revoke use service PostgREST without a database URL o
   await repo.revokeEnvironmentApiGrant({ ...operation, edgeId });
   assert.deepEqual(calls, ['grant','revoke'].map(action =>
     ['https://platform.invalid/rest/v1/rpc/app_api_apig_manage', 'amux', action, user]));
+});
+
+test('APIG reconciles and withdraws an unversioned literal path through the client', async () => {
+  const { job, run, retry, state } = work();
+  job.path = job.context.path = '/internal/api/check';
+  job.routeKey = [gatewayEnvironmentId, targetAppEnvironmentId, 'GET', job.path].join(':');
+  assert.equal(await run(), true);
+  assert.equal(state.finishes[0].p_rule, 'rule');
+  assert.equal(await retry(true), true);
 });

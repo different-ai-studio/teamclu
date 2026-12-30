@@ -1,7 +1,8 @@
+import { isApigOperation } from './internal-path.js';
 import { readApigConfig } from './apig-controller.js';
 import { sealedCallerCandidate } from './caller-credentials.js';
 import type { ApiEdgeInput } from './environment-scope.js';
-import { isInternalApiRoute, stageOneUuid } from './stage-one.js';
+import { stageOneUuid } from './stage-one.js';
 
 /** The trusted gateway pins AAD. SQL checks the unique live intersection and
  * issues the candidate only after validating the provider administrator. */
@@ -10,7 +11,7 @@ export function grantArguments(input: ApiEdgeInput, env: NodeJS.ProcessEnv) {
   const { callerAppId, callerAppEnvironmentId, targetAppEnvironmentId, operationId, method, path } = input;
   if (!config || env.APP_API_APIG_ADMISSION_ENABLED !== 'true' ||
       !config.domainIds[targetAppEnvironmentId + '.' + config.privateSuffix]) throw Error('Admission unavailable');
-  if (!isInternalApiRoute(method, path) || path === '/internal/api/v1/teamclu-readiness') {
+  if (!isApigOperation(method, path)) {
     throw Object.assign(Error('Invalid grant'), { code: 'PT422' });
   }
   const { secretId, ciphertext } = sealedCallerCandidate(config.gatewayEnvironmentId,

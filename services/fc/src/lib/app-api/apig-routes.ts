@@ -1,7 +1,8 @@
+import { isApigOperation } from './internal-path.js';
 import { ApiError } from '../http-utils.js';
 import { resolveApiEdge, type ApiEdgeInput, type ApiEdgeInventory } from './environment-scope.js';
 import { operationView } from './operation-routes.js';
-import { stageOneUuid, isInternalApiRoute } from './stage-one.js';
+import { stageOneUuid } from './stage-one.js';
 
 type FcLocation = { accountId: string; region: string };
 
@@ -30,7 +31,7 @@ const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 /** A shared route identifies a provider operation. Consumer rules stay separate. */
 export function compileApigRoute(input: ApiEdgeInput, context: ApigRouteContext) {
   const { inventory, grant, gateway, serving } = context;
-  const edge = resolveApiEdge(input, inventory);
+  const edge = resolveApiEdge(input, inventory, 'apig');
   if (!grant || !gateway || !serving) throw conflict();
 
   for (const key of ['teamId', 'gatewayEnvironmentId', 'callerAppId', 'callerAppEnvironmentId',
@@ -52,7 +53,7 @@ export function compileBoundApigRoute(
   currentDeploymentId: string,
 ) {
   const { gatewayEnvironmentId, targetAppEnvironmentId, method, path } = edge;
-  if (!isInternalApiRoute(method, path) || path === '/internal/api/v1/teamclu-readiness') throw conflict();
+  if (!isApigOperation(method, path)) throw conflict();
   const { privateSuffix } = gateway;
   if (gateway.gatewayEnvironmentId !== gatewayEnvironmentId || gateway.quotaVerified !== true ||
       gateway.privateDnsVerified !== true || typeof privateSuffix !== 'string' ||
@@ -70,7 +71,7 @@ export function compileBoundApigRoute(
       typeof qualifier !== 'string' || !/^(?:[1-9][0-9]{0,19}|[a-zA-Z][a-zA-Z0-9_-]{0,127})$/.test(qualifier) ||
       qualifier.toUpperCase() === 'LATEST') throw conflict();
 
-  // Canonical UUIDs and the stage-one method/path grammar cannot contain ':'.
+  // Canonical UUIDs and the APIG method/path grammar cannot contain ':'.
   return {
     routeKey: [gatewayEnvironmentId, targetAppEnvironmentId, method, path].join(':'),
     gatewayEnvironmentId, targetAppEnvironmentId, host, method, path,

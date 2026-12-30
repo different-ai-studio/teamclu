@@ -6,6 +6,7 @@ import { APP_COOKIE, mintAppSession } from '../../src/lib/apps-auth-session.js';
 import { originJwks, readAppsOriginAuthConfig } from '../../src/lib/apps-origin-auth.js';
 
 const id = '18e4ecad-6189-495b-a873-7fe09179a5f5';
+const environmentId = '18e4ecad-6189-495b-a873-7fe09179a5f6';
 const customDomain = 'shop.example.org';
 const appCode = 'a-k7m2q9vx4n8p';
 const hosts = [appCode + '.apps.example.com', 'website-18e4ecad.apps.example.com', customDomain];
@@ -25,24 +26,24 @@ async function fixture(t: TestContext, login: boolean) {
   let reserved: boolean | null = true;
   t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.hostname === 'db.invalid' && url.pathname.endsWith('/rpc/app_api_internal_namespace_reserved')) {
-      assert.deepEqual(JSON.parse(String(init?.body)), { p_app_id: id });
+    if (url.hostname === 'db.invalid' && url.pathname.endsWith('/rpc/app_api_origin_namespace_reserved')) {
+      assert.deepEqual(JSON.parse(String(init?.body)), { p_app_id: id, p_app_environment_id: environmentId });
       return Response.json(reserved);
     }
     sent.push(new Headers(init?.headers));
-    return new Response('page');
+    return new Response('page', { headers: { 'x-teamclu-origin-key': 'sensitive' } });
   });
   const app = createApp({
     createRepository: () => ({}), createAuthRepository: () => ({}),
     lookupVanityApp: async host => hosts.includes(host) ? {
-      id, appCode, slug: 'website', teamId: null, orgId: null, fcStatus: 'live', fcEndpoint: 'https://' + origin,
+      id, environmentId, initialEnvironmentId: environmentId, usesAppCodeDomain: true, appCode, slug: 'website', teamId: null, orgId: null, fcStatus: 'live', fcEndpoint: 'https://' + origin,
       authMode: login ? 'platform' : 'none', authScope: 'all', authAudience: 'any', authRules: null,
       customDomain, customDomainVerifiedAt: '2026-12-01',
     } : null,
   });
   const cookie = login ? APP_COOKIE + '=' + (await mintAppSession({ sub: 'visitor', email: 'visitor@example.com', appId: id })).token : '';
   return {
-    sent, offline() { reserved = null; },
+    sent, setReserved(value: boolean) { reserved = value; }, offline() { reserved = null; },
     read(host: string, path: string, headers: Record<string, string> = {}) {
       return app.request('https://' + host + path, { headers: { host, 'x-forwarded-proto': 'https', cookie, ...headers } });
     },
@@ -54,13 +55,15 @@ for (const login of [false, true]) {
     const { sent, read, offline } = await fixture(t, login);
     for (const host of hosts) {
       if (login) {
-        const redirect = await read(host, '/internal/api/v1/items', { cookie: '' });
-        assert.equal(redirect.status, 302);
-        assert.equal(new URL(redirect.headers.get('location')!).hostname, 'login.example.com');
+        const denied = await read(host, '/internal/api/v1/items', { cookie: '' });
+        assert.equal(denied.status, 404);
+        assert.equal(denied.headers.get('location'), null);
         assert.equal(sent.length, 0);
       }
       for (const path of [
-        '/internal/api/v1/items?public=true', '/internal/api/v1', '/internal/api/v1/teamclu-readiness',
+        '/internal/api/v2/items', '/internal/api', '/internal/api/', '/internal/api/health',
+        '/internal/api/orders', '/internal/api/..%2Foutside', '/internal%252fapi/orders', '//internal//api/v2/items',
+        '/other%2f..%2finternal%5capi/orders', '/internal/api/v1/items?public=true', '/internal/api/v1', '/internal/api/v1/teamclu-readiness',
         '/%69nternal%252fapi/v1/items', '//internal//api/v1/items', '/INTERNAL%5Capi/v1/items',
         '/public%2f..%2finternal/api/v1/items', '/internal;jsessionid=x/api/v1/items',
         '/internal/api%3Bparam=1/v1/items', '/internal/api/v1;param=1/items', '/;param=1/internal/api/v1/items',
@@ -69,9 +72,7 @@ for (const login of [false, true]) {
       ]) {
         const response = await read(host, path);
         assert.equal(sent.length, 0, path);
-        // The login wall rejects ambiguous separators before the proxy runs.
-        const rejectedByWall = login && /%5c|%2f/i.test(path);
-        assert.equal(response.status, rejectedByWall ? 503 : 404, path);
+        assert.equal(response.status, 404, path);
       }
     }
     if (!login) {
@@ -95,11 +96,13 @@ for (const login of [false, true]) {
     const key = originJwks(readAppsOriginAuthConfig(process.env), id).keys[0].k;
     for (const host of hosts) {
       const response = await read(host, '/page?next=/internal/api/v1/items', {
-        'x-mse-consumer': 'forged', authorization: 'Bearer business', 'x-api-key': 'business',
+        'X-TeamClu-Origin-Key': 'forged', 'x-mse-consumer': 'forged', authorization: 'Bearer business', 'x-api-key': 'business',
       });
       assert.equal(response.status, 200);
       const headers = sent.pop()!;
       assert.equal(headers.get('x-mse-consumer'), null);
+      assert.equal(headers.get('x-teamclu-origin-key'), null);
+      assert.equal(response.headers.get('x-teamclu-origin-key'), null);
       assert.equal(headers.get('authorization'), 'Bearer business');
       assert.equal(headers.get('x-api-key'), 'business');
       assert.equal(headers.get('x-teamclu-user-id'), login ? 'visitor' : null);
@@ -110,3 +113,22 @@ for (const login of [false, true]) {
     }
   });
 }
+
+test('first registration blocks public access before login even with zero grants, leaving neighboring paths alone', async t => {
+  const { read, sent, setReserved, offline } = await fixture(t, true);
+  setReserved(false);
+  const path = '/internal/api/orders';
+  assert.equal((await read(customDomain, path, { 'x-teamclu-origin-key': 'forged' })).status, 200);
+  assert.equal(sent.pop()!.has('x-teamclu-origin-key'), false);
+  setReserved(true);
+  for (const cookie of ['', 'invalid']) {
+    const result = await read(customDomain, path, { cookie, accept: 'text/html', 'x-forwarded-proto': 'http' });
+    assert.equal(result.status, 404);
+    assert.equal(result.headers.has('location'), false);
+  }
+  assert.equal(sent.length, 0);
+  offline();
+  assert.equal((await read(customDomain, path, { cookie: '' })).status, 503);
+  assert.equal((await read(customDomain, '/internal/apix/orders')).status, 200);
+  assert.equal((await read(customDomain, '/internal/api-public', { cookie: '' })).status, 302);
+});
