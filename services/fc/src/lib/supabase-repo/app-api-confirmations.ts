@@ -54,11 +54,14 @@ export function makeConfirmationRepo({ getCurrentUser, serviceRoleClient }: Depe
         return project(data,teamId,actor,input,action !== 'status' && action !== 'propose');
       } catch (e) {
         if (e instanceof ApiError) throw e;
-        const code = (e as {code?:string})?.code;
+        const {code, message} = (e ?? {}) as {code?:string, message?:unknown};
         if (code === 'PT403') throw new ApiError(403,'forbidden','Proposal access denied');
         if (code === 'PT404') throw new ApiError(404,'not_found','Proposal not found');
-        if (code === 'PT409' && (e as {message?:string}).message === 'app_api_provider_limit' && action === 'approve') {
+        if (code === 'PT409' && message === 'app_api_provider_limit' && action === 'approve') {
           throw new ApiError(409,'conflict','app_api_provider_limit');
+        }
+        if (code === 'PT409' && message === 'app_api_gateway_retired') {
+          throw new ApiError(409,'conflict','app_api_gateway_retired');
         }
         if (code === 'PT409') throw new ApiError(409,'conflict','Proposal expired or state changed. Refresh before continuing.');
         if (code === 'PT422') throw new ApiError(422,'validation_failed','Invalid proposal');

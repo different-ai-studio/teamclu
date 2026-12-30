@@ -102,14 +102,6 @@ export function resolveInitialAgentType(
 }
 
 /**
- * Wire values for `RuntimeStartRequest.permission_mode` — the desktop's
- * "询问 / 完全访问" switch. `default` asks before each tool call.
- */
-export type PermissionMode = "default" | "full_access";
-
-export const PERMISSION_MODE_ORDER: readonly PermissionMode[] = ["default", "full_access"];
-
-/**
  * What a workspace picker shows for one row: the full path. Two checkouts
  * that end in the same folder name (`~/a/app`, `~/b/app`) are otherwise
  * indistinguishable, so the name is only a fallback for a row with no path.

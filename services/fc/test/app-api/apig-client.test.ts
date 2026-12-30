@@ -11,13 +11,13 @@ const config = { gatewayEnvironmentId, instanceId: 'gw', httpApiId: 'api', envir
   accountId: '123', region: 'cn-hangzhou', domainIds: { [host]: 'dom' } };
 const path = '/internal/api/v1/check';
 const routeKey = [gatewayEnvironmentId, targetAppEnvironmentId, 'GET', path].join(':');
-const input: ApigGrant = {
+const input = {
   gatewayEnvironmentId, instanceId: 'gw', callerAppEnvironmentId: '00000000-0000-0000-0000-000000000003',
   consumerId: null, serviceId: null, routeId: null, ruleId: null, routeKey, current: async () => true,
   route: { gatewayEnvironmentId, targetAppEnvironmentId, method: 'GET', path, host, routeKey,
     backend: { region: config.region, accountId: '123', functionName: 'provider', qualifier: '4', serviceTls: 'SIMPLE' } },
   apiKey: 'x'.repeat(43),
-};
+} satisfies ApigGrant;
 const ids = { consumerId: 'cs', serviceId: 'svc', routeId: 'rt', ruleId: 'rule' };
 
 function fixture() {
@@ -389,4 +389,201 @@ test('an interrupted Service 3 without TLS cannot block rollback from 2 or serve
   assert.deepEqual(await client.grant(rollback), first);
   assert.equal(route.deployStatus, 'Deployed');
   assert.deepEqual(writes.slice(count), ['UpdateHttpApiRoute', 'DeployHttpApi']);
+});
+
+const privateHost = 'provider-abc.cn-hangzhou-vpc.fcapp.run';
+const firstKey = Buffer.alloc(32, 1).toString('base64url');
+const nextKey = Buffer.alloc(32, 2).toString('base64url');
+function dnsGrant(originHost = privateHost, target = targetAppEnvironmentId, key = firstKey): ApigGrant {
+  const routeKey = [gatewayEnvironmentId, target, 'GET', path].join(':');
+  return { ...input, dns: true, routeKey, resolveOriginKey: async () => key,
+    route: { ...input.route, routeKey, targetAppEnvironmentId: target, host: originHost,
+      backend: { sourceType: 'DNS', originHost, serviceTls: 'SIMPLE', region: config.region,
+        accountId: config.accountId, functionName: 'provider' } } };
+}
+
+function dnsFixture() {
+  const other = 'peer.cn-hangzhou-vpc.fcapp.run';
+  const gateway = fakeGateway(privateHost, input.apiKey, { dom2: other });
+  const cfg = { ...config, domainIds: { ...config.domainIds, '00000000-0000-0000-0000-000000000005.internal.example': 'dom2' },
+    originDomainIds: { [privateHost]: 'dom', [other]: 'dom2' } };
+  return { ...gateway, cfg, other, client: createApigClient(cfg, gateway.call) };
+}
+
+test('private DNS deploys exact HTTPS/SNI and replaces origin headers before granting a rule', async () => {
+  const {client, rows, writes} = dnsFixture();
+  const result = await client.grant(dnsGrant());
+  assert.deepEqual(result, ids);
+  assert.equal(rows.ListServices[0].sourceType, 'DNS');
+  assert.deepEqual(rows.ListServices[0].addresses, [privateHost + ':443']);
+  assert.deepEqual(rows.ListHttpApiRoutes[0].backend.services, [
+    {serviceId:'svc',sourceType:'DNS',protocol:'HTTPS',port:443,weight:100}]);
+  const policies = Object.fromEntries(rows.ListPolicies.map(p => [p.className, JSON.parse(p.config)]));
+  assert.deepEqual(policies.ServiceTls, { mode: 'SIMPLE', enable: true, sni: privateHost });
+  assert.deepEqual(policies.HeaderModify, {enable:true, headerOpItems:[
+    {directionType:'Request',opType:'Remove',key:'X-Api-Key',value:'',policyValueGenerateMode:'Custom'},
+    {directionType:'Request',opType:'Update',key:'X-TeamClu-Origin-Key',value:firstKey,policyValueGenerateMode:'Custom'},
+  ]});
+  assert.ok(writes.lastIndexOf('CreateAndAttachPolicy') < writes.indexOf('DeployHttpApi'));
+  assert.ok(writes.indexOf('DeployHttpApi') < writes.indexOf('CreateConsumer'));
+  // Apply the configured operations to a case-insensitive HTTP header bag.
+  // This checks the contract locally, not the gateway's wire implementation.
+  const forwarded = new Headers([
+    ['Authorization', 'Bearer business'], ['X-API-KEY',input.apiKey],
+    ['X-TEAMCLU-ORIGIN-KEY', 'wrong'], ['x-teamclu-origin-key', 'second'],
+  ]);
+  for (const op of policies.HeaderModify.headerOpItems) {
+    if (op.opType === 'Remove') forwarded.delete(op.key);
+    if (op.opType === 'Update') forwarded.set(op.key, op.value);
+  }
+  assert.equal(forwarded.get('x-teamclu-origin-key'), firstKey);
+  assert.equal(forwarded.get('x-api-key'), null);
+  assert.equal(forwarded.get('authorization'), 'Bearer business');
+  const before = writes.slice();
+  assert.deepEqual(await client.grant({...dnsGrant(), ...result}), result);
+  assert.deepEqual(writes, before);
+});
+
+test('DNS same method/path has separate destinations and selective withdrawal never needs the key', async () => {
+  const {client, rows, other, writes} = dnsFixture();
+  const first = await client.grant(dnsGrant());
+  const second = await client.grant(dnsGrant(other, '00000000-0000-0000-0000-000000000005', nextKey));
+  assert.notEqual(first.routeId, second.routeId);
+  assert.notEqual(first.serviceId, second.serviceId);
+  const before = writes.length;
+  await client.revoke({...input, ...first, dns:true});
+  await client.revoke({...input, ...first, dns:true});
+  assert.deepEqual(writes.slice(before), ['RemoveConsumerAuthorizationRule']);
+  assert.deepEqual(rows.QueryConsumerAuthorizationRules.map(r=>r.resourceId), [second.routeId]);
+});
+
+test('DNS reset rereads an uncertain policy update without rewriting rules', async () => {
+  const {client, rows, settings, writes} = dnsFixture();
+  const first = await client.grant(dnsGrant());
+  const reset = {...dnsGrant(privateHost,targetAppEnvironmentId,nextKey), ...first};
+  settings.timeout = 'UpdatePolicy';
+  const before = writes.length;
+  await client.grant(reset);
+  await client.grant(reset);
+  assert.deepEqual(writes.slice(before), ['UpdatePolicy']);
+  assert.equal(JSON.parse(rows.ListPolicies.find(p=>p.className==='HeaderModify').config).headerOpItems[1].value,nextKey);
+});
+
+test('DNS never accepts an old key after lost update or exposes the attempted key', async () => {
+  const {client, cfg, call} = dnsFixture();
+  const first = await client.grant(dnsGrant());
+  const uncertain = createApigClient(cfg, async req => {
+    if (req.action === 'UpdatePolicy') throw {code:'ETIMEDOUT',message:nextKey};
+    return call(req);
+  });
+  await assert.rejects(uncertain.grant({...dnsGrant(privateHost,targetAppEnvironmentId,nextKey), ...first}),
+    /^Error: apig_(conflict|unconfirmed)$/);
+  await assert.rejects(client.grant({...dnsGrant(), resolveOriginKey:async () => { throw Error(firstKey); }}),
+    /^Error: apig_(conflict|unconfirmed|denied)$/);
+});
+
+for (const field of ['address','sni','header','attachment','owner','name']) {
+  test('DNS must not repair unrelated drift during key reset: '+field, async () => {
+    const {client, rows, writes} = dnsFixture();
+    const first = await client.grant(dnsGrant());
+    const header = rows.ListPolicies.find(p=>p.className==='HeaderModify');
+    if (field==='address') rows.ListServices[0].addresses.push('other:443');
+    if (field==='name') rows.ListServices[0].name = 'foreign';
+    if (field==='sni') rows.ListPolicies[0].config = JSON.stringify({mode:'SIMPLE',enable:true,sni:'other'});
+    if (field==='header') header.config = header.config.replace('X-Api-Key','Authorization');
+    if (field==='attachment') header.attachments[0].environmentId='foreign';
+    if (field==='owner') header.name='foreign';
+    const before = writes.length;
+    await assert.rejects(client.grant({...dnsGrant(privateHost,targetAppEnvironmentId,nextKey), ...first}),/conflict/);
+    assert.equal(writes.length,before);
+  });
+}
+
+test('DNS refuses an uncorroborated same-name service after a lost response', async () => {
+  const {client, settings, writes} = dnsFixture();
+  settings.timeout = 'CreateService';
+  await assert.rejects(client.grant(dnsGrant()));
+  await assert.rejects(client.grant(dnsGrant()));
+  assert.deepEqual(writes,['CreateService']);
+});
+
+test('DNS refuses a sibling domain even if configured on the same gateway', async () => {
+  const {client, other, writes} = dnsFixture();
+  await assert.rejects(client.grant(dnsGrant(other)), /conflict/);
+  assert.deepEqual(writes, []);
+});
+
+test('DNS rechecks policies after creating the consumer and before binding', async () => {
+  const {client, rows, settings, writes} = dnsFixture();
+  settings.mutate = () => {
+    if (writes.at(-1) === 'CreateConsumer') rows.ListPolicies.find(p=>p.className==='Authentication').config = '{}';
+  };
+  await assert.rejects(client.grant(dnsGrant()), /conflict/);
+  assert.equal(rows.QueryConsumerAuthorizationRules.length, 0);
+});
+
+test('DNS lost grant withdrawal can inspect the deployed backend without prior IDs or key', async () => {
+  const {client, rows} = dnsFixture();
+  await client.grant(dnsGrant());
+  await client.revoke(input);
+  assert.equal(rows.QueryConsumerAuthorizationRules.length, 0);
+});
+
+for (const drift of ['service','path','domain','status']) {
+  test('DNS rechecks route after consumer creation: ' + drift, async () => {
+    const { client, settings, writes, rows } = dnsFixture();
+    settings.mutate = () => {
+      if (writes.at(-1) !== 'CreateConsumer') return;
+      const row = rows.ListHttpApiRoutes[0];
+      if (drift === 'service') row.backend.services[0].serviceId = 'other';
+      if (drift === 'path') row.match.path.type = 'Prefix';
+      if (drift === 'domain') row.domainInfos[0].domainId = 'other';
+      if (drift === 'status') row.deployStatus = 'DeployedWithChanges';
+    };
+    await assert.rejects(client.grant(dnsGrant()), /conflict|unconfirmed/);
+    assert.deepEqual(rows.QueryConsumerAuthorizationRules, []);
+  });
+}
+
+const priorOrigin = {
+  endpoint: 'https://' + privateHost, appEnvironmentId: targetAppEnvironmentId,
+  appId: '00000000-0000-0000-0000-000000000011', secretId: '00000000-0000-0000-0000-000000000012',
+  attemptId: '00000000-0000-0000-0000-000000000013', bindingRevision: '17',
+  functionName: 'provider', triggerId: 'trigger', specVersion: 1, credentialRevision: 1,
+};
+const resetOrigin = { ...priorOrigin, credentialRevision: 2, attemptId: '00000000-0000-0000-0000-000000000014' };
+
+for (const draft of [true,false]) {
+  test('first DNS grant loses ACK and rotates from verified prior origin: draft=' + draft, async () => {
+    const { client, settings, writes, rows } = dnsFixture();
+    const grant = { ...dnsGrant(), originBinding: priorOrigin };
+    if (draft) {
+      settings.deny = 'DeployHttpApi';
+      await assert.rejects(client.grant(grant), /denied/);
+      settings.deny = '';
+    } else await client.grant(grant);
+    const before = writes.length;
+    const reset = { ...dnsGrant(privateHost, targetAppEnvironmentId, nextKey), originBinding: resetOrigin };
+    for (const mismatch of [{appEnvironmentId:priorOrigin.appId}, {appId:priorOrigin.secretId}, {triggerId:'other'},
+      {endpoint:'https://other.cn-hangzhou-vpc.fcapp.run'}, {secretId:priorOrigin.appId}, {functionName:'other'},
+      {credentialRevision:2}, {credentialRevision:3}, {specVersion:2}, {attemptId: ''}, {bindingRevision: '0'}]) {
+      await assert.rejects(client.grant({...reset, previousPendingOrigins: [{...priorOrigin, ...mismatch}]}), /conflict/);
+    }
+    await assert.rejects(client.grant({...reset, previousPendingOrigins: []}), /conflict/);
+    assert.equal(writes.length, before);
+    settings.timeout = 'UpdatePolicy';
+    assert.deepEqual(await client.grant({...reset, previousPendingOrigins: [priorOrigin]}), ids);
+    assert.equal(writes.filter(w => w === 'UpdatePolicy').length, 1);
+    const header = rows.ListPolicies.find(p => p.className === 'HeaderModify');
+    assert.equal(JSON.parse(header.config).headerOpItems[1].value, nextKey);
+  });
+}
+
+test('DNS refuses to confirm a rule if its route changed during the bind', async () => {
+  const { client, settings, writes, rows } = dnsFixture();
+  settings.mutate = () => {
+    if (writes.at(-1) === 'CreateConsumerAuthorizationRules') rows.ListHttpApiRoutes[0].match.path.type = 'Prefix';
+  };
+  await assert.rejects(client.grant(dnsGrant()), /conflict/);
+  assert.equal(rows.QueryConsumerAuthorizationRules.length, 0);
 });

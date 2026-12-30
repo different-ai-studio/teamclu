@@ -30,7 +30,6 @@ import {
   loadAgentWorkspaceLookups,
   runtimeStartWorkspaceArgs,
 } from '@/lib/teamclu/resolve-runtime-start-workspace'
-import { mentionPermissionMetadata } from '@/lib/session/session-permission-mode-wire'
 import { resolveSessionWorkspacePath } from '@/lib/session/session-by-workspace'
 import { RUNTIME_START_RPC_TIMEOUT_MS } from '@/lib/teamclu/runtime-rpc-timeouts'
 
@@ -483,9 +482,6 @@ export async function createSessionWithFirstMessage(
       model: args.modelId ?? null,
       metadata: {
         mention_actor_ids: mentionActorIds,
-        // Just created here by a person, so it is interactive even though the
-        // session list has no row for it yet.
-        ...mentionPermissionMetadata(sessionId, mentionActorIds, { newInteractiveSession: true }),
         ...knowledgeRequestMetadata(trimmed),
       },
     })
@@ -801,16 +797,12 @@ export async function startAgentRuntimesAsync(
       // RPC topic is amux/{team}/{agentActorId}/rpc/req — the routing segment
       // is the agent's actor_id.
       const forkFrom = runtimeForkFromForSession(args.sessionId);
-      const { runtimePermissionStartFields } = await import(
-        '@/lib/teamclu/sync-session-permission-mode'
-      );
       const runtimeStartArgs = {
         targetActorId: agentActorId,
         ...runtimeStartWorkspaceArgs(runtimeWorkspaceId, isLocalDaemonAgent ? localWorktree : ''),
         sessionId: args.sessionId,
         agentType,
         initialPrompt: '',
-        ...runtimePermissionStartFields(args.sessionId, agentActorId),
         ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
         ...(forkFrom ? { forkFrom } : {}),
         timeoutMs: rpcTimeoutMs,

@@ -1,13 +1,10 @@
 import { fromBinary } from "@bufbuild/protobuf";
 import { RuntimeCommandEnvelopeSchema } from "@/lib/proto/amux_pb";
 import { describe, expect, it, vi } from "vitest";
-import {
-  createRuntimeCommandSender,
-  resolvePermissionRuntimeTarget,
-} from "@/lib/teamclu/runtime-command";
+import { createRuntimeCommandSender } from "@/lib/teamclu/runtime-command";
 
 describe("runtime command sender", () => {
-  it("publishes a grant_permission ACP command to the runtime command topic", async () => {
+  it("publishes an answer_question ACP command to the runtime command topic", async () => {
     const mqtt = { publish: vi.fn().mockResolvedValue(undefined) };
     const sender = createRuntimeCommandSender({
       mqtt,
@@ -18,12 +15,11 @@ describe("runtime command sender", () => {
       nowSeconds: () => 1_779_430_400,
     });
 
-    await sender.sendPermissionResponse({
+    await sender.sendAnswerQuestion({
       targetActorId: "actor-1",
       runtimeId: "rt-abcd",
-      requestId: "perm-1",
-      granted: true,
-      optionId: "always",
+      requestId: "q-1",
+      answers: [["yes"]],
     });
 
     expect(mqtt.publish).toHaveBeenCalledTimes(1);
@@ -42,12 +38,12 @@ describe("runtime command sender", () => {
     expect(envelope.commandId).toBe("command-1");
     expect(envelope.timestamp).toBe(1_779_430_400n);
     expect(envelope.senderActorId).toBe("member-actor-1");
-    expect(envelope.acpCommand?.command.case).toBe("grantPermission");
-    if (envelope.acpCommand?.command.case !== "grantPermission") {
-      throw new Error("expected grantPermission command");
+    expect(envelope.acpCommand?.command.case).toBe("answerQuestion");
+    if (envelope.acpCommand?.command.case !== "answerQuestion") {
+      throw new Error("expected answerQuestion command");
     }
-    expect(envelope.acpCommand.command.value.requestId).toBe("perm-1");
-    expect(envelope.acpCommand.command.value.optionId).toBe("always");
+    expect(envelope.acpCommand.command.value.requestId).toBe("q-1");
+    expect(envelope.acpCommand.command.value.answersJson).toBe('[["yes"]]');
   });
 
   it("publishes a cancel ACP command to the runtime command topic", async () => {
@@ -80,29 +76,5 @@ describe("runtime command sender", () => {
     expect(envelope.actorId).toBe("actor-1");
     expect(envelope.commandId).toBe("command-2");
     expect(envelope.acpCommand?.command.case).toBe("cancel");
-  });
-});
-
-describe("resolvePermissionRuntimeTarget", () => {
-  it("chooses the requesting agent live runtime and actor when available", () => {
-    const target = resolvePermissionRuntimeTarget({
-      requestingActorId: "agent-2",
-      agentParticipantIds: ["agent-1", "agent-2"],
-      connectedAgents: [
-        { agentId: "agent-1", actorId: "agent-1" },
-        { agentId: "agent-2", actorId: "agent-2" },
-      ],
-      runtimeInfoByAgentId: new Map([
-        ["agent-1", { runtimeId: "rt-1" }],
-        ["agent-2", { runtimeId: "rt-2" }],
-      ]),
-      fallbackRuntime: null,
-    });
-
-    expect(target).toEqual({
-      agentId: "agent-2",
-      actorId: "agent-2",
-      runtimeId: "rt-2",
-    });
   });
 });

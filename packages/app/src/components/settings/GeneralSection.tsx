@@ -13,7 +13,6 @@ import {
   PanelBottom,
   FolderGit,
   RefreshCw,
-  Shield,
   Sparkles,
   Copy,
   Check,
@@ -42,12 +41,6 @@ import { useHeaderPreferencesStore } from '@/stores/header-preferences-store'
 import { useAutoUpdatePreferenceStore } from '@/stores/auto-update-preference-store'
 import { appStoragePrefix, buildConfig } from '@/lib/config/build-config'
 import { getFeatures } from '@/lib/config/remote-features'
-import { isSoloBuild } from '@/lib/config/solo-build'
-import {
-  setSessionDefaultPermissionMode,
-  useSessionDefaultPermissionMode,
-} from '@/lib/session/session-permission-mode'
-import { reportDevicePermissionDefault } from '@/lib/teamclu/sync-session-permission-mode'
 import { NOTIFICATION_LEVEL_KEY } from '@/lib/ui/notification-service'
 import { LanguageSettingCard } from './LanguageSettingCard'
 import { PasswordCard } from './PasswordCard'
@@ -232,15 +225,6 @@ export const GeneralSection = React.memo(function GeneralSection() {
     system: Monitor,
   }
 
-  const defaultPermissionMode = useSessionDefaultPermissionMode()
-  const handleDefaultPermissionChange = React.useCallback((value: string) => {
-    const next = value === 'fullAccess' ? 'fullAccess' : 'default'
-    setSessionDefaultPermissionMode(next)
-    // One device-wide value for sessions that have not started yet.
-    // Sessions that already started keep the mode they started with.
-    void reportDevicePermissionDefault(next)
-  }, [])
-
   return (
     <div className="space-y-6">
       <SectionHeader
@@ -363,39 +347,6 @@ export const GeneralSection = React.memo(function GeneralSection() {
       </SettingCard>
 
       <LanguageSettingCard />
-
-      {!isSoloBuild() ? (
-        <SettingCard>
-          <div className="space-y-2">
-            <label className="text-[13px] font-medium flex items-center gap-2">
-              <Shield className="h-4 w-4 text-muted-foreground" />
-              {t('settings.general.defaultPermission', '默认权限')}
-            </label>
-            <p className="text-xs text-muted-foreground">
-              {t(
-                'settings.general.defaultPermissionDesc',
-                '之后新开的会话用这个权限。已经启动过的会话保持自己的权限，改这里不会动它们。',
-              )}
-            </p>
-            <Select
-              value={defaultPermissionMode}
-              onValueChange={handleDefaultPermissionChange}
-            >
-              <SelectTrigger className="h-11" data-testid="default-permission-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="default">
-                  {t('settings.general.defaultPermissionAsk', '询问')}
-                </SelectItem>
-                <SelectItem value="fullAccess">
-                  {t('settings.general.defaultPermissionFullAccess', '完全访问')}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </SettingCard>
-      ) : null}
 
       {isTauri() ? (
         <SettingCard>

@@ -192,6 +192,8 @@ pub enum MsgKey<'a> {
     ApprovalRecordAllowedOnce(&'a str),
     ApprovalRecordAllowedAlways(&'a str),
     ApprovalRecordDenied(&'a str),
+    /// Outcomes shared with the `question` tool, the only thing a chat is
+    /// still asked. The names predate the removal of tool approval.
     ApprovalAlreadyHandled,
     ApprovalNothingPending,
     ApprovalFailed(&'a str),
@@ -421,8 +423,8 @@ pub fn t(key: MsgKey, locale: Locale) -> String {
             /new - Start a new session (the current one stays in /sessions)\n\
             /reset - Clear the agent's context, staying in this session\n\
             /stop - Stop current processing\n\
-            /allow, /always, /deny - Answer a pending tool approval\n\
             /answer <n or text> - Answer the agent's question\n\
+            /deny - Skip the agent's question\n\
             /ctx <text> - Inject context without reply".into(),
         (GatewayMetaHelpStatic, ZhCN) => "\
             网关命令:\n\
@@ -435,8 +437,8 @@ pub fn t(key: MsgKey, locale: Locale) -> String {
             /new - 开始新会话（当前会话仍保留在 /sessions 中）\n\
             /reset - 清空 Agent 上下文，但留在当前会话\n\
             /stop - 停止当前处理\n\
-            /allow、/always、/deny - 允许本次、始终允许、拒绝等待中的工具审批\n\
             /answer <序号或答案> - 回答 Agent 的提问\n\
+            /deny - 跳过 Agent 的提问\n\
             /ctx <文本> - 注入上下文但不回复".into(),
 
         (AgentCommandsHeader, En) => "\n\nAgent commands:".into(),
@@ -589,15 +591,15 @@ pub fn t(key: MsgKey, locale: Locale) -> String {
         (ApprovalRecordDenied(tool), En) => format!("⛔ Denied: {tool}"),
         (ApprovalRecordDenied(tool), ZhCN) => format!("⛔ 拒绝：{tool}"),
         (ApprovalAlreadyHandled, En) => {
-            "That approval was already handled (possibly on the computer).".into()
+            "That question was already handled (possibly on the computer).".into()
         }
-        (ApprovalAlreadyHandled, ZhCN) => "这条审批已经处理过了（可能已在电脑上处理）。".into(),
-        (ApprovalNothingPending, En) => "Nothing is waiting for approval.".into(),
-        (ApprovalNothingPending, ZhCN) => "当前没有等待审批的请求。".into(),
-        (ApprovalFailed(tool), En) => {
-            format!("⚠️ The approval did not take effect; please handle it on the computer: {tool}")
+        (ApprovalAlreadyHandled, ZhCN) => "这个提问已经处理过了（可能已在电脑上处理）。".into(),
+        (ApprovalNothingPending, En) => "No question is waiting for an answer.".into(),
+        (ApprovalNothingPending, ZhCN) => "当前没有等待回答的提问。".into(),
+        (ApprovalFailed(q), En) => {
+            format!("⚠️ Your reply did not go through; please handle it on the computer: {q}")
         }
-        (ApprovalFailed(tool), ZhCN) => format!("⚠️ 审批没有生效，请到电脑上处理：{tool}"),
+        (ApprovalFailed(q), ZhCN) => format!("⚠️ 回复没有生效，请到电脑上处理：{q}"),
         (ApprovalCardTitle, En) => "Approval needed".into(),
         (ApprovalCardTitle, ZhCN) => "需要审批".into(),
         (ApprovalChoiceOnce, En) => "Allow once".into(),

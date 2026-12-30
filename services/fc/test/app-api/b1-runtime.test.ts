@@ -10,7 +10,7 @@ const targetAppId = randomUUID(), targetAppEnvironmentId = randomUUID(), edgeId 
 const userId = randomUUID();
 const base = `/v1/apps/${targetAppId}/environments/${targetAppEnvironmentId}/internal-api/grants`;
 const body = { requestId: edgeId, callerAppId: randomUUID(), callerAppEnvironmentId: randomUUID(),
-  method: 'GET', path: '/internal/api/v1/items', operationId: randomUUID() };
+  method: 'GET', path: '/internal/api/v2/items', operationId: randomUUID() };
 const key = { targetAppId, targetAppEnvironmentId, edgeId };
 const identity = async () => ({ data: { user: { id: userId } } });
 const config = {

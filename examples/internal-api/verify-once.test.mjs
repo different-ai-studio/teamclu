@@ -11,7 +11,8 @@ const uuid = n => '12345678-1234-4234-8234-' + String(n).padStart(12, '0');
 const callerAppEnvironmentId = uuid(1), targetAppEnvironmentId = uuid(2);
 const host = targetAppEnvironmentId + '.internal.example';
 const apiKey = Buffer.alloc(32, 42).toString('base64url');
-const caller = {mode: 'apig', apiKey, version: 1, targets: [uuid(6) + '.internal.example', host],
+const origin = 'sample.cn-hangzhou-vpc.fcapp.run';
+const caller = {mode: 'apig', hostHeaders: {[host]:origin}, apiKey, version: 1, targets: [uuid(6) + '.internal.example', host],
   fingerprint: createHash('sha256').update(apiKey).digest('hex')};
 const env = {
   TEAMCLU_INTERNAL_API_VERSION: '2',
@@ -47,9 +48,9 @@ async function fixture(t, respond) {
     import {request as http, validateHeaderValue} from 'node:http';
     export {validateHeaderValue};
     export function request(options, callback) {
-      if (transport === 'https' && options.rejectUnauthorized !== true) throw Error('Unverified TLS');
+      if (transport === 'https' && (options.rejectUnauthorized !== true || options.servername !== options.hostname)) throw Error('Unverified TLS');
       return http({...options, hostname: '127.0.0.1', port: ${server.address().port},
-        headers: {host: options.hostname, ...options.headers, 'x-test-transport': transport}}, callback);
+        headers: {host: options.hostname, 'x-test-endpoint': options.hostname, ...options.headers, 'x-test-transport': transport}}, callback);
     }
   `);
   await writeFile(join(dir, 'caller.mjs'), (await read('caller.mjs')).replaceAll(/node:(https?)/g, './$1.mjs'));
@@ -79,8 +80,10 @@ test('manual check sends one fixed GET and suppresses all response data and cred
   assert.deepEqual(result, {startedAt: result.startedAt, status: 200, requestId: null});
   assert.equal(calls.length, 1);
   const [{method, path, headers, body}] = calls;
-  assert.deepEqual([method, path, headers.host, body], ['GET', '/internal/api/v1/items', host, '']);
+  assert.deepEqual([method, path, headers.host, body], ['GET', '/internal/api/v1/items', origin, '']);
   assert.equal(headers['x-api-key'], apiKey);
+  assert.equal(headers['x-test-endpoint'], host);
+  assert.equal(headers['x-teamclu-origin-key'], undefined);
   assert.equal(headers.authorization, undefined);
   assert.equal(headers['x-test-transport'], 'http');
 });
@@ -94,7 +97,7 @@ test('APIG preserves dots in nested literal path segments', async t => {
 
 test('APIG rejects reserved readiness and invalid dot segments before sending credentials', async t => {
   const {calls, callApigProvider} = await fixture(t, res => res.end());
-  for (const suffix of ['teamclu-readiness', 'items.json', 'items/./report', 'items/../report']) {
+  for (const suffix of ['teamclu-readiness', 'items/./report', 'items/../report']) {
     await assert.rejects(callApigProvider({...operation, path: '/internal/api/v1/' + suffix}, env), /Invalid/);
   }
   assert.equal(calls.length, 0);
@@ -111,7 +114,7 @@ test('mixed deployment passes business Authorization intact, denial never falls 
   const result = await callApigProvider({...operation, authorization}, mixed);
   assert.equal(result.status, 403);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].headers.host, host);
+  assert.equal(calls[0].headers.host, origin);
   assert.equal(calls[0].headers['x-test-transport'], 'https');
   assert.equal(calls[0].headers.authorization, authorization);
   assert.equal(calls[0].headers['x-api-key'], apiKey);
@@ -160,3 +163,28 @@ for (const [name, respond] of [
     assert.equal(calls.length, 1);
   });
 }
+
+test('DNS caller accepts exact v2 and unversioned paths, never probes a reserved endpoint', async t => {
+  const {calls, callApigProvider} = await fixture(t, res => res.end());
+  for (const path of ['/internal/api/health', '/internal/api/', '/internal/api/v1/teamclu-readiness',
+    '/internal/api/items?a=b', '/internal/api/' + 'a'.repeat(500)]) {
+    await assert.rejects(callApigProvider({...operation, path}, env), /Invalid/);
+  }
+  for (const path of ['/internal/api/v2/items.json', '/internal/api/items']) {
+    await callApigProvider({...operation, path}, env);
+  }
+  assert.deepEqual(calls.map(c => c.path), ['/internal/api/v2/items.json', '/internal/api/items']);
+});
+
+test('missing, public or malformed Host never falls back to the endpoint hostname', async t => {
+  const {calls, callApigProvider} = await fixture(t, res => res.end());
+  for (const hostHeaders of [undefined, {}, {[host]: 'demo.cn-hangzhou.fcapp.run'}, {[host]: origin + ':443'},
+    {[host]: 'https://' + origin}, {[host]: origin + '\r\nX-Extra: value'}]) {
+    const groups = {[uuid(5)]: {caller: {...caller, hostHeaders}}};
+    await assert.rejects(callApigProvider(operation, {...env, TEAMCLU_INTERNAL_API_GATEWAYS: JSON.stringify(groups)}), /Invalid/);
+  }
+  const direct = host.split('.')[0] + '.cn-hangzhou-vpc.fcapp.run';
+  const groups = {[uuid(5)]: {caller: {...caller, targets: [direct], hostHeaders: {[direct]: origin}}}};
+  await assert.rejects(callApigProvider(operation, {...env, TEAMCLU_INTERNAL_API_GATEWAYS: JSON.stringify(groups)}), /Invalid/);
+  assert.equal(calls.length, 0);
+});

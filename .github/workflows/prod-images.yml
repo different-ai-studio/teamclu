@@ -10,7 +10,7 @@ on:
       image:
         description: Images to build from the selected branch (the fixed App FC patch is main-only)
         type: choice
-        options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp, dev-cloud-api-app-fc, app-api-key-writer]
+        options: [all, cloud-api, db-migrate, ai-gateway, amuxd, ops-mcp, dev-cloud-api-app-fc]
         default: all
       hangzhou_dev_dry_run:
         description: On dev, verify the selected builds and release plan without updating GitOps
@@ -64,9 +64,6 @@ jobs:
               "amuxd": (".", "deploy/self-host/amuxd/Dockerfile"),
           }
           dev = os.environ["GITHUB_REF"] == "refs/heads/dev"
-          # Dev-only image. The gateway owner pins its digest separately in GitOps.
-          if dev:
-              images["app-api-key-writer"] = ("services/app-api-key-writer", "services/app-api-key-writer/Dockerfile")
           standard_images = [service for service in images if service != "dev-cloud-api-app-fc"]
           if os.environ["EVENT"] == "push":
               before = os.environ["BEFORE"]
@@ -98,8 +95,6 @@ jobs:
                       else:
                           if any(path.startswith(b"services/ai-gateway/") for path in changed):
                               selected.append("ai-gateway")
-                          if any(path.startswith(b"services/app-api-key-writer/") for path in changed):
-                              selected.append("app-api-key-writer")
                           if any(
                               path.startswith((b"apps/daemon/", b"crates/", b"deploy/self-host/amuxd/", b"vendor/"))
                               or path in (b"Cargo.toml", b"Cargo.lock", b"rust-toolchain.toml", b".dockerignore")
@@ -108,8 +103,6 @@ jobs:
                               selected.append("amuxd")
           else:
               requested = os.environ["SELECTED"] or "all"
-              if not dev and requested == "app-api-key-writer":
-                  raise SystemExit("The app-api-key-writer build must run from dev")
               if dev and requested == "dev-cloud-api-app-fc":
                   raise SystemExit("The fixed dev-cloud-api-app-fc patch build must run from main")
               selected = standard_images if requested == "all" else [requested]

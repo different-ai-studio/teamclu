@@ -1,7 +1,7 @@
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { startAppApiControllers } from "./lib/app-api/controller-startup.js";
-import { createKongShutdown } from "./lib/app-api/direct-kong-runtime.js";
+import { createControllerShutdown } from "./lib/app-api/controller-drain.js";
 import { startApprovalNotices } from "./lib/approvals/notice-runtime.js";
 import { startLowBalanceAlertDrain } from "./lib/low-balance-alert-runtime.js";
 import {
@@ -50,7 +50,7 @@ const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
 });
 
 if (stopAppApiControllers) {
-  const shutdown = createKongShutdown(
+  const shutdown = createControllerShutdown(
     stopAppApiControllers,
     () => new Promise<void>(resolve => server.close(() => resolve())),
     () => {

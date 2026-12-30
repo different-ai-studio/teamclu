@@ -1,3 +1,4 @@
+import { ORIGIN_KEY } from '../app-api/internal-variables.js';
 import type { VersionRef } from "../app-environments/fc-state.js";
 import type { VersionConfig } from "../app-platform/aliyun/versions.js";
 import { validArchiveSource, type ZipArtifact } from "../app-environments/archive-evidence.js";
@@ -469,7 +470,7 @@ export interface FinalizeDeps {
      * serves a function the moment it is written.
      */
     waitUntilReady?: (name: string, opts?: { requireReportedState?: boolean }) => Promise<{ status: string; reason?: string }>;
-    ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal) => Promise<string>;
+    ensurePrivateOrigin?: (name: string, target: OriginTarget, signal?: AbortSignal, originKeyInjected?: boolean) => Promise<string>;
     readHttpTriggerId?: (name: string, signal?: AbortSignal) => Promise<string>;
     ensureHttpTrigger: (name: string, signal?: AbortSignal) => Promise<{ internetUrlDisabled: true }>;
     /** Absent on a deployment that has no route domain configured. */
@@ -630,6 +631,8 @@ export function effectiveRuntimeEnv(deps: Pick<FinalizeDeps, "extraEnv">, input:
     }
   }
   Object.assign(env, platform);
+  // Only the fenced, confirmed FC write callback may provide this key.
+  delete env[ORIGIN_KEY];
 
   return env;
 }
@@ -854,6 +857,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   if (input.verifyRuntimeSecrets) await input.verifyRuntimeSecrets(env);
   let verify: void | FunctionDeployVerifier;
   let readyEvidence: FunctionDeployEvidence | undefined;
+  let originKeyInjected = false;
   try {
     verificationSignal?.throwIfAborted();
     if (log) checkedLogDestination(log, deps.logDestination?.());
@@ -891,6 +895,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     if (injectScoped) {
       verify = await deps.fcOps.ensureScopedFunction!(input.fcFunctionName, args, async variables => {
         await injectScoped(variables);
+        originKeyInjected = Object.hasOwn(variables, ORIGIN_KEY);
         beforeWrite?.();
       });
     } else {
@@ -945,7 +950,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   try {
     verificationSignal?.throwIfAborted();
     if (privateOrigin) {
-      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target, verificationSignal);
+      const endpoint = await deps.fcOps.ensurePrivateOrigin!(input.fcFunctionName, target, verificationSignal, originKeyInjected);
       return await complete(endpoint);
     }
     const trigger = await deps.fcOps.ensureHttpTrigger(input.fcFunctionName, verificationSignal);

@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { assertUuid, scopedSigningKey, environmentOwnerTags } from './runtime-types.js';
 import { consumerName, consumerGroup, type KongPublicationAdmin, type ApprovedCaller } from './kong-publication.js';
-import { SCOPED_PREFIX, SCOPED_TAG, type KongRouteSpec } from './kong-route-spec.js';
+import { SCOPED_PREFIX, SCOPED_TAG } from './kong-route-spec.js';
 const INERT_ROUTE_EXPRESSION = 'http.method == "GET" && http.method == "POST"';
 export const ADMIN_BODY_LIMIT = 4 * 1024 * 1024;
 const segment=(value:string)=>encodeURIComponent(value);
@@ -19,33 +19,25 @@ function matchesConfig(actual: unknown, desired: unknown): boolean {
 /** Shared entity policy. Only trusted deployment adapters supply the origin and transport. */
 export function createKongAdminAdapter(
   environmentId: string, origin: string, send: (url: string, init: RequestInit) => Promise<Response>,
-  assertCurrent: () => Promise<void>,
 ): KongPublicationAdmin {
   assertUuid(environmentId);
-  if(typeof assertCurrent!=='function')throw Error('publication assertion required');
   const tags=environmentOwnerTags(environmentId);
   const owned=(row:Row)=>Array.isArray(row.tags)&&tags.every(t=>row.tags.includes(t))&&!row.tags.some((t:unknown)=>typeof t!=='string'||(t.startsWith('teamclu-app-api-env-')&&!tags.includes(t)));
   const requireOwned=(row:Row)=>{if(!owned(row))throw Error('Kong entity ownership mismatch');};
-  const scopedTags=[...tags,SCOPED_TAG];
-  const versionTags=(scoped:boolean)=>scoped?scopedTags:tags;
   const requireVersion=(row:Row,scoped:boolean)=>{
     requireOwned(row);
     const versions=row.tags.filter((t:string)=>t.startsWith('teamclu-app-api-v'));
     if(!isDeepStrictEqual(versions,scoped?[SCOPED_TAG]:[]))throw Error('Kong entity version ownership mismatch');
   };
   const managedName=/^tc-app-api-(?:[a-f0-9]{24}|v2-[a-f0-9]{32})$/;
-  const tagSpec=(row:Row)=>{requireOwned(row);const name=row.service?.name??row.name;
-    const scoped=typeof name==='string'?name.startsWith(SCOPED_PREFIX):row.tags.includes(SCOPED_TAG);
-    if(!isDeepStrictEqual([...row.tags].sort(),[...versionTags(scoped)].sort()))throw Error('Kong entity ownership mismatch');};
   function urlFor(path:string):URL {
     const url=new URL(path,origin);
     if(url.origin!==origin||url.username||url.password||url.hash||!url.pathname.startsWith('/'))throw Error('invalid Kong Admin path');
     return url;
   }
-  async function request(path:string,init:RequestInit={},allowMissing=false):Promise<Response> {
+  async function request(path:string,allowMissing=false):Promise<Response> {
     const url=urlFor(path);
-    if(init.method&&init.method!=='GET')await assertCurrent();
-    const response=await send(url.toString(),{...init,redirect:'error',signal:AbortSignal.timeout(10000)});
+    const response=await send(url.toString(),{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000)});
     if(allowMissing&&response.status===404)return response;
     // Never consume an error body (it can contain credentials or private configuration).
     if(!response.ok||response.redirected) {
@@ -54,8 +46,8 @@ export function createKongAdminAdapter(
     }
     return response;
   }
-  async function json(path:string,init?:RequestInit,allowMissing=false):Promise<Row|null> {
-    const response=await request(path,init,allowMissing);
+  async function json(path:string,allowMissing=false):Promise<Row|null> {
+    const response=await request(path,allowMissing);
     if (allowMissing && response.status === 404) {
       void response.body?.cancel().catch(() => {});
       return null;
@@ -106,13 +98,8 @@ export function createKongAdminAdapter(
     }
     throw Error('Kong pagination limit exceeded');
   }
-  async function write(method:string,path:string,body?:unknown): Promise<void> {
-    const response = await request(path, { method, ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
-    void response.body?.cancel().catch(() => {});
-  }
-  const writeJson=(method:string,path:string,body:unknown)=>json(path,{method,headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   async function entity(kind:string,name:string,missing=false):Promise<Row|null> {
-    const row=await json(`/${kind}/${segment(name)}`,undefined,missing);
+    const row=await json(`/${kind}/${segment(name)}`,missing);
     if(row) {
       requireOwned(row);
       if(kind!=='consumers')requireVersion(row,name.startsWith(SCOPED_PREFIX));
@@ -126,12 +113,8 @@ export function createKongAdminAdapter(
     if(!object(reference)||Object.keys(reference).length!==1||typeof reference.id!=='string'||!reference.id)throw Error('invalid Kong dependent relation');
     return reference.id;
   }
-  async function put(kind:string,name:string,spec:Row):Promise<void>{tagSpec(spec);const old=await entity(kind,name,true);
-    if(old)requireVersion(old,spec.tags.includes(SCOPED_TAG));
-    await write('PUT',`/${kind}/${segment(name)}`,spec);}
   async function collection(path:string):Promise<Row[]>{const rows=await pages(path);for(const row of rows){requireOwned(row);if(typeof row.id!=='string'||!row.id)throw Error('invalid Kong child entity');}return rows;}
   // The ACL tag persists proof of the opaque Kong creation receipt across controller restarts.
-  const receipts = new Map<string,string>();
   function receiptTag(caller: ApprovedCaller, credential: Row) {
     return 'tc-receipt-' + createHmac('sha256',caller.password).update(JSON.stringify([
       environmentId,caller.teamId,caller.appId,caller.credentialRevision,caller.username,
@@ -196,80 +179,11 @@ export function createKongAdminAdapter(
         requireVersion(row,name.startsWith(SCOPED_PREFIX));
       }return name;});
     },
-    async withdrawRoute(name) {
-      if (!managedName.test(name)) throw Error('invalid managed Kong route');
-      const route = await entity('routes', name, true);
-      if (!route) return;
-      if (route.name !== name || typeof route.id !== 'string' || !route.id) throw Error('invalid Kong route identity');
-      if (route.expression === INERT_ROUTE_EXPRESSION) return;
-      await write('PATCH', `/routes/${segment(route.id)}`, { expression: INERT_ROUTE_EXPRESSION });
-      const readback = await requireEntity('routes', name);
-      if (readback.id !== route.id || readback.name !== name || readback.expression !== INERT_ROUTE_EXPRESSION) throw Error('Kong route withdrawal readback failed');
-    },
-    putService:spec=>put('services',spec.name,spec),
-    async replaceServicePlugins(name,plugins){
-      const service=await requireEntity('services',name),path=`/services/${segment(name)}/plugins`;
-      for(const plugin of plugins){tagSpec(plugin);if(plugin.service.name!==name)throw Error('plugin service mismatch');}
-      const old=await collection(path);
-      const byName = new Map<string, Row>();
-      for (const row of old) {
-        requireVersion(row,name.startsWith(SCOPED_PREFIX));
-        if (!plugins.some(plugin => plugin.name === row.name) || byName.has(row.name) ||
-            relation(row, 'service') !== service.id || !inert(row.route) || !inert(row.consumer)) {
-          throw Error('unexpected Kong service plugin');
-        }
-        byName.set(row.name, row);
-      }
-      for (const plugin of plugins) {
-        const existing = byName.get(plugin.name);
-        const body = { name: plugin.name, config: plugin.config, enabled: true, protocols: plugin.protocols, tags:plugin.tags, service: { id: service.id } };
-        if (existing) await write('PATCH', `/plugins/${segment(existing.id)}`, body);
-        else await write('POST', path, body);
-      }
-    },
-    async putConsumer(caller){
-      const username=checkCaller(caller);
-      await put('consumers',username,{username,tags:versionTags(!!caller.binding)});
-    },
-    async replaceCallerCredential(caller){
-      const name=checkCaller(caller), scoped=!!caller.binding;
-      const parent=await requireEntity('consumers',name);
-      requireVersion(parent,scoped);
-      const path=`/consumers/${segment(name)}/basic-auth`,old=await collection(path);
-      for(const row of old){
-        requireVersion(row,scoped);
-        if(relation(row,'consumer')!==parent.id)throw Error('Kong credential ownership mismatch');
-      }
-      receipts.delete(name);
-      for(const row of old)await write('DELETE',`${path}/${segment(row.id)}`);
-      const receipt=await writeJson('POST',path,{username:caller.username,password:caller.password,tags:versionTags(scoped)});
-      // The opaque Kong response is bound to the immutable credential identity.
-      if(!receipt||typeof receipt.id!=='string'||receipt.username!==caller.username||typeof receipt.password!=='string'||!receipt.password)throw Error('Kong credential receipt unavailable');
-      requireVersion(receipt,scoped);receipts.set(name,receiptTag(caller,receipt));
-    },
-    async replaceCallerGroups(name,replacement){
-      assertUuid(name);
-      const parent=await requireEntity('consumers',name),scoped=parent.tags.includes(SCOPED_TAG);
-      if(!isDeepStrictEqual(replacement,[(scoped?'env-':'app-')+name]))throw Error('invalid caller ACL');
-      const path=`/consumers/${segment(name)}/acls`,old=await collection(path),tag=receipts.get(name);
-      if (!tag) throw Error('Missing credential receipt');
-      for(const row of old){
-        requireVersion(row,scoped);
-        if(relation(row,'consumer')!==parent.id)throw Error('Kong ACL ownership mismatch');
-      }
-      for(const row of old)await write('DELETE',`${path}/${segment(row.id)}`);
-      await write('POST',path,{group:replacement[0],tags:[...versionTags(scoped),tag]});
-    },
-    async putRoute(spec){
-      const service=await requireEntity('services',spec.service.name);
-      await put('routes',spec.name,{...spec,service:{id:service.id}});
-    },
-    async checkScopedWithdrawal(binding,current) {
-      const {reservationId:id,role,keyId,appId,appEnvironmentId}=binding;
+    async checkScopedWithdrawal(binding) {
+      const {reservationId:id,role,keyId}=binding;
       const group='env-'+id, caller=role==='caller';
       const blocked=()=>Error('unresolved Kong withdrawal dependency');
       const plugins=await pages('/plugins');
-      const candidates=new Set<string>();
       for (const plugin of plugins) {
         const config=plugin.config;
         if (plugin.name==='acl' && caller) {
@@ -283,161 +197,20 @@ export function createKongAdminAdapter(
           if (caller) {
             if (config.version!==2 && config.callers==null) continue;
             if (!Array.isArray(config.callers) || !config.callers.every(object)) throw blocked();
-            const hits=config.callers.filter(c=>c.reservation_id===id);
-            if (!hits.length) continue;
-            if (hits.length!==1 || hits[0].app_id!==appId || hits[0].app_environment_id!==appEnvironmentId)
-              throw blocked();
+            if (!config.callers.some(c=>c.reservation_id===id)) continue;
           } else {
             const path=scopedSigningKey(keyId!).privateKeyPath;
             if (config.key_id!==keyId && config.private_key_location!==path) continue;
-            if (config.target_app_id!==appId || config.target_app_environment_id!==appEnvironmentId ||
-                config.key_id!==keyId || config.private_key_location!==path) throw blocked();
           }
         } else continue;
-        requireVersion(plugin,true);
-        candidates.add(relation(plugin,'service'));
+        // Any remaining reference prevents a withdrawal acknowledgement.
+        throw blocked();
       }
-      if (candidates.size>1000 || (candidates.size && !current)) throw blocked();
-
-      // Preflight every dependent before issuing the first DELETE. Never rely
-      // on cascading parent deletion for unknown Kong plugin schemas.
-      const parent=caller?await entity('consumers',id,true):null;
-      const base='/consumers/'+id;
-      const children:string[]=[];
-      if (caller) {
-        const consumers=(await pages('/consumers')).filter(r=>r.username===id || r.id===id);
-        if (!isDeepStrictEqual(consumers,parent?[parent]:[])) throw blocked();
-        if (parent) {
-          if (!current) throw blocked();
-          requireVersion(parent,true);
-          assertUuid(parent.id);
-          const enabled=(await json('/plugins/enabled'))?.enabled_plugins;
-          const supported=['acl','basic-auth','kong-upstream-jwt','request-transformer','teamclu-fc-origin'];
-          if (!Array.isArray(enabled) || !enabled.includes('acl') || !enabled.includes('basic-auth') ||
-              !enabled.every(p=>supported.includes(p)) || (await pages(base+'/plugins')).length) throw blocked();
-        }
-        for (const kind of ['basic-auth','acls']) {
-          const field=kind==='acls'?'group':'username', expected=kind==='acls'?group:id;
-          const global=(await pages(kind==='acls'?'/acls':'/basic-auths')).filter(row=>
-            row[field]===expected || (parent && row.consumer?.id===parent.id));
-          const local=parent?await collection(base+'/'+kind):[];
-          if (local.length>1 || !isDeepStrictEqual(local,global)) throw blocked();
-          for(const row of local) {
-            requireVersion(row,true);
-            assertUuid(row.id);
-            if (row[field]!==expected || relation(row,'consumer')!==parent!.id) throw blocked();
-            children.push(base+'/'+kind+'/'+row.id);
-          }
-        }
-      }
-      const removals:string[]=[];
-      if (candidates.size) {
-        const services=await pages('/services'), routes=await pages('/routes');
-        for (const serviceId of candidates) {
-          assertUuid(serviceId);
-          const matches=services.filter(s=>s.id===serviceId);
-          if (matches.length!==1) throw blocked();
-          const service=matches[0];
-          requireVersion(service,true);
-          if (!managedName.test(service.name) || !service.name.startsWith(SCOPED_PREFIX)) throw blocked();
-          for (const r of routes.filter(r=>r.service?.id===serviceId)) {
-            requireVersion(r,true);
-            if (r.name!==service.name || r.expression!==INERT_ROUTE_EXPRESSION ||
-                relation(r,'service')!==serviceId) throw blocked();
-          }
-          const attached=plugins.filter(p=>p.service?.id===serviceId);
-          const acl=attached.filter(p=>p.name==='acl'), jwt=attached.filter(p=>p.name==='kong-upstream-jwt');
-          if (acl.length>1 || jwt.length>1) throw blocked();
-          const config=jwt[0]?.config;
-          if (jwt.length && (config?.version!==2 || config.gateway_environment_id!==environmentId ||
-              !Array.isArray(config.callers) || !config.callers.length || config.callers.length>100 ||
-              !config.callers.every(object))) throw blocked();
-          const groups=jwt.length?config.callers.map(c=>'env-'+c.reservation_id):[];
-          // Publication writes the ACL before the signer. An interrupted write
-          // can strand an ACL on an inert service with no signer or an older one.
-          const stranded=caller && !groups.includes(group);
-          const allow=acl[0]?.config?.allow;
-          if (stranded ? !acl.length : !jwt.length) throw blocked();
-          if (acl.length) {
-            if (!Array.isArray(allow) || !allow.length || (stranded && !allow.includes(group)) || allow.length>100 ||
-                !inert(acl[0].config.deny)) throw blocked();
-            for (const g of allow) {
-              if (typeof g!=='string' || !g.startsWith('env-')) throw blocked();
-              assertUuid(g.slice(4));
-            }
-          }
-          // Dedicated inert services only. ACL first so a retry can still
-          // identify the exact signer after the first deletion succeeds.
-          for (const p of [...acl,...jwt]) {
-            requireVersion(p,true);
-            assertUuid(p.id);
-            if (relation(p,'service')!==serviceId || !inert(p.route) || !inert(p.consumer)) throw blocked();
-            if (!stranded || p.name==='acl') removals.push('/plugins/'+p.id);
-          }
-        }
-      }
-      for (const path of [...removals,...children]) {
-        await current!();
-        await write('DELETE',path);
-      }
-      if (parent) {
-        for (const path of ['/plugins','/basic-auth','/acls']) if ((await pages(base+path)).length) throw blocked();
-        const latest=await requireEntity('consumers',id);
-        requireVersion(latest,true);
-        if (latest.id!==parent.id) throw blocked();
-        await current!();
-        await write('DELETE','/consumers/'+parent.id);
-        receipts.delete(id);
-      }
-    },
-    async narrowScopedGrants(spec) {
-      const name=spec.service.name;
-      if (!managedName.test(name) || !name.startsWith(SCOPED_PREFIX)) throw Error('invalid scoped service');
-      const plugins=await collection('/services/'+segment(name)+'/plugins');
-      const acl=plugins.find(p=>p.name==='acl'), signer=plugins.find(p=>p.name==='kong-upstream-jwt');
-      const groups=acl?.config?.allow, callers=signer?.config?.callers;
-      if (!acl || !signer || !Array.isArray(groups) || !groups.length || !Array.isArray(callers) ||
-          callers.length>100 || !callers.every(object) || new Set(groups).size!==groups.length ||
-          !groups.every(g=>callers.some(c=>'env-'+c.reservation_id===g))) return false;
-      // The ACL can already be narrower after a lost response. Never restore a
-      // caller present in just one policy, even if a later grant would allow it.
-      const prior=structuredClone(spec);
-      prior.plugins.find(p=>p.name==='acl')!.config.allow=groups;
-      prior.plugins.find(p=>p.name==='kong-upstream-jwt')!.config.callers=callers;
-      if (!await this.readService(prior)) return false;
-      const next=structuredClone(spec);
-      const policy=next.plugins.find(p=>p.name==='acl')!.config;
-      const signing=next.plugins.find(p=>p.name==='kong-upstream-jwt')!.config;
-      const kept=(signing.callers as Row[]).filter(c=>groups.includes('env-'+c.reservation_id) &&
-        callers.some(row=>isDeepStrictEqual(row,c)));
-      if (!kept.length) return false;
-      policy.allow=kept.map(c=>'env-'+c.reservation_id).sort();
-      signing.callers=kept;
-      for (const [plugin,config] of [[acl,policy],[signer,signing]] as const) {
-        if (matchesConfig(plugin.config,config)) continue;
-        assertUuid(plugin.id);
-        await write('PATCH','/plugins/'+plugin.id,{config});
-      }
-      return await this.readService(next) && await this.readRoute(next.route);
-    },
-    async readGrantSubset(spec){
-      // A pending addition may leave the old ACL narrower. Only that delta is
-      // permitted. Re-read all service, TLS, origin and plugin facts together.
-      const name=spec.service.name;
-      const plugins=await collection('/services/'+segment(name)+'/plugins');
-      const acl=plugins.filter(p=>p.name==='acl');
-      const groups=acl[0]?.config?.allow;
-      if(acl.length!==1||!Array.isArray(groups)||!groups.length)return false;
-      const subset=structuredClone(spec);
-      const allowed=subset.plugins.find(p=>p.name==='acl')!.config;
-      const granted=(allowed.allow as string[]).filter(group=>groups.includes(group));
-      if(!isDeepStrictEqual(groups,granted))return false;
-      allowed.allow=granted;
-      if(name.startsWith(SCOPED_PREFIX)){
-        const signer=subset.plugins.find(p=>p.name==='kong-upstream-jwt')!.config;
-        signer.callers=(signer.callers as Row[]).filter(c=>granted.includes('env-'+c.reservation_id));
-      }
-      return this.readService(subset);
+      if (!caller) return;
+      if (await entity('consumers', id, true) ||
+          (await pages('/consumers')).some(row => row.username === id || row.id === id) ||
+          (await pages('/basic-auths')).some(row => row.username === id) ||
+          (await pages('/acls')).some(row => row.group === group)) throw blocked();
     },
     async readService(spec){
       const row=await requireEntity('services',spec.service.name),url=new URL(spec.service.url);
@@ -469,8 +242,7 @@ export function createKongAdminAdapter(
         if(relation(child,'consumer')!==row.id)return false;
       }
       const tag = receiptTag(caller, credentials[0]);
-      return (!receipts.has(name) || receipts.get(name) === tag) &&
-        isDeepStrictEqual(acl[0].tags.filter((t:string)=>t.startsWith('tc-receipt-')), [tag]);
+      return isDeepStrictEqual(acl[0].tags.filter((t:string)=>t.startsWith('tc-receipt-')), [tag]);
     },
     async readRoute(spec){
       const row=await requireEntity('routes',spec.name),service=await requireEntity('services',spec.service.name);

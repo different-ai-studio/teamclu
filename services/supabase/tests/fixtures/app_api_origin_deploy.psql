@@ -1,0 +1,59 @@
+create function pg_temp.deploy_provider(fence jsonb) returns void language plpgsql as $$
+declare
+ admin_id constant uuid:='00000000-0000-0010-0000-000000000201';
+ git constant text:=repeat('a',40);
+ e amux.app_environments; fname text; attempt uuid; origin text; artifact jsonb; hash text;
+ manifest jsonb; claim jsonb; material jsonb; pin jsonb;
+begin
+ select * into strict e from amux.app_environments where id=(fence->>'environmentId')::uuid;
+ select snapshot->'sourcePin',attempt_id into strict pin,attempt
+   from amux.app_environment_operations where id=(fence->>'operationId')::uuid;
+ select coalesce(projection->>'fc_function_name',e.code) into strict fname
+   from amux.app_environment_runtime where environment_id=e.id;
+ artifact:=pg_temp.b1_joint_zip(e.app_id,e.id,attempt);
+ hash:=split_part(artifact->>'digest',':',2);
+ origin:='https://'||case when e.id=amux.initial_app_environment(e.app_id) then 'prod' else 'test' end||'.cn-hangzhou-vpc.fcapp.run';
+ manifest:=jsonb_build_object('source',pin,'buildInputDigest','sha256:'||hash,
+    'migrationDigest','sha256:'||hash,'declarationDigest','sha256:'||hash,'configKeys','[]'::jsonb,
+    'artifact',artifact);
+  perform amux.environment_operation(admin_id,e.app_id,e.id,'upload',
+    fence||jsonb_build_object('gitCommitSha',git,'archiveAttemptId',attempt));
+  perform amux.environment_operation(admin_id,e.app_id,e.id,'uploaded',
+    fence||jsonb_build_object('fc_function_name',fname,'fc_region','cn-hangzhou'));
+  perform amux.seal_release(admin_id,e.app_id,e.id,fence,manifest,e.desired_config_ref);
+  perform amux.pin_environment_address(e.id,'123','cn-hangzhou',fname,null,(fence->>'generation')::bigint);
+  claim:=fence||jsonb_build_object('gitCommitSha',git,'revision',git,'requestHash',hash);
+  perform amux.environment_operation(admin_id,e.app_id,e.id,'claim',claim||'{"b1Enabled":true}'::jsonb);
+  material:=amux.app_api_b1_material((fence->>'operationId')::uuid);
+  if material is null then raise exception 'missing B1 deployment credentials'; end if;
+  perform amux.environment_operation(admin_id,e.app_id,e.id,'finish',claim||jsonb_build_object(
+    'gateway',jsonb_build_object('identityDigest',material->>'identityDigest','releaseId',material->>'releaseId',
+     'recovery',null,'receipt',jsonb_build_object('functionId','fc-'||e.code,'deployMarker',replace(attempt::text,'-',''),
+      'artifactKind','fc-zip-checksum','artifactIdentity',artifact->>'crc64')),
+    'status','succeeded','deployment',jsonb_build_object('runtime','zip','fc_endpoint',origin,
+     'fc_status','live','git_commit_sha',git),
+    'functionBinding',jsonb_build_object('name',fname,'id','fc-'||e.code,'triggerId','http-'||e.code,
+     'account','123','region','cn-hangzhou')));
+end $$;
+
+create function pg_temp.deploy_origin(app uuid,env uuid) returns void language plpgsql as $$
+declare s jsonb; fence jsonb;
+begin
+ s:=amux.read_environment_snapshot('00000000-0000-0010-0000-000000000401',app,env);
+ fence:=amux.begin_environment_release('00000000-0000-0010-0000-000000000201',app,env,jsonb_build_object('kind','deploy',
+   'expectedRevision',s->>'revision','idempotencyKey',gen_random_uuid(),'attemptId',gen_random_uuid(),
+   'token',gen_random_uuid(),'revision',repeat('a',40),'gitCommitSha',repeat('a',40),
+   'sourcePin',jsonb_build_object('appId',app,'appEnvironmentId',env,'branch','main',
+    'bindingRevision',s->>'bindingRevision','repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40))));
+ perform pg_temp.deploy_provider(fence);
+end $$;
+
+create function pg_temp.accept_origin(app uuid,env uuid,gateway uuid) returns void language plpgsql as $$
+declare job jsonb;
+begin
+ perform pg_temp.deploy_origin(app,env);
+ job:=amux.app_api_origin_next(gateway,30);
+ if job->>'appEnvironmentId' is distinct from env::text
+   or not amux.app_api_origin_finish(env,(job->>'lease')::uuid,'passed',null)
+ then raise exception 'missing acceptance job'; end if;
+end $$;

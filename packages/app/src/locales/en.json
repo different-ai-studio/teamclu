@@ -1,6 +1,30 @@
 {
   "internalApi": {
     "appApi": "Internal API",
+    "origin": "Environment setup",
+    "originRequired": "Before publishing for the first time or adding operations, pass the origin check in this environment and refresh the status.",
+    "originRevision": "Key revision",
+    "originDeployment": "Matching deployment ID",
+    "originCheck": "Application origin check",
+    "refreshOrigin": "Refresh status",
+    "recheckOrigin": "Recheck origin",
+    "resetOrigin": "Reset origin key",
+    "origin_unconfigured": "No origin credential yet. Register the API document below.",
+    "origin_pending_deployment": "Credential ready. Confirm deployment to this environment, then refresh the status.",
+    "origin_pending": "Check pending. Refresh shortly.",
+    "origin_passed": "The current deployment passed. Verify business requests separately.",
+    "origin_failed": "The current deployment failed the origin check.",
+    "origin_unknown": "The result for the current deployment is unknown.",
+    "originRisk": "First publication, new operations and new grants are blocked. Existing grants may still work. Review them and revoke access in the catalog if needed.",
+    "originImpact": "Resetting keeps existing grants and may interrupt calls to this environment. Redeploy and pass the check. If deployment fails, retry it without resetting again.",
+    "originNotice": "Check for public endpoints at /internal/api and below before registration. Public access to these paths is blocked after enrollment. Save a draft to register, confirm deployment, then pass the check before publishing and granting access. You can reuse a deployment that already passed.",
+    "origin_binding": "Verify the active deployment binding for this environment and recheck.",
+    "origin_trigger": "Verify the private trigger on this deployment and recheck.",
+    "origin_public": "Public denial was not confirmed. Check domains and proxy settings.",
+    "origin_missing": "Denial without a key was not confirmed. Check that the app returns 401.",
+    "origin_wrong": "Denial with an invalid key was not confirmed. Check that the app returns 401.",
+    "origin_positive": "The valid credential check failed. Verify the deployment and health response.",
+    "origin_unavailable": "The check is unavailable. Try again later.",
     "checkEntry": "Check provider entry points",
     "entryFailed": "Entry evidence is unavailable. Check access and server version before retrying. Revocation is independent of this check.",
     "checkedAt": "Checked at",
@@ -41,6 +65,7 @@
     "single": "Legacy app-level controls",
     "environmentAccess": "Environment access",
     "credentials": "Caller credentials",
+    "providerApp": "Provider app",
     "callerApp": "Caller app",
     "chooseApp": "Select an app",
     "chooseEnvironment": "Select an environment",
@@ -62,7 +87,7 @@
     "renewApproval": "Renew approval",
     "disabling": "Disabling the previous credential. Renew approval only if the prior administrator or environment revision changed. The server rejects duplicate approvals.",
     "catalog": "Team catalog",
-    "documents": "Documents",
+    "documents": "Legacy publishing",
     "requests": "Sent requests",
     "inbox": "Incoming requests",
     "confirmations": "Agent proposals",
@@ -112,7 +137,7 @@
     "impact": "Affected callers",
     "policy": "Compatibility policy",
     "notes": "Migration notes",
-    "namespaceNotice": "Drafts do not reserve public paths. First publication reserves the entire /internal/api/v1 prefix on this app’s public proxy. Existing public endpoints there will return 404. Past publications keep the prefix reserved even after disabling, revoking access or retiring operations. Reinstalling does not restore grants. Publish the contract before deploying code. If deploying first, verify signatures before business logic and deny access by default.",
+    "namespaceNotice": "Environment enrollment affects public access to /internal/api and its descendants. Legacy app publication reserves /internal/api/v1 and existing public endpoints there will return 404. Review affected endpoints first. Disabling, revoking or retiring operations does not automatically restore public access. Reinstalling does not restore grants.",
     "visibility": "I confirm publication to the entire team, including APIs of personal apps. Removed operations will retire.",
     "selection": "Only selected operations will be granted. Unselected items will be rejected.",
     "expires": "Expires",
@@ -1209,41 +1234,11 @@
     "showLess": "Show less",
     "streamingBar": {
       "streamingActive": "Replying",
-      "waitingApproval": "Waiting for your approval…",
       "waitingQuestion": "Waiting for your answer",
       "expand": "Expand",
       "collapse": "Collapse",
       "enlarge": "Enlarge",
       "restore": "Restore"
-    },
-    "permissionCard": {
-      "requestExecuteCommand": "requests to execute a command",
-      "requestWriteFile": "requests to write a file",
-      "requestEditFile": "requests to edit a file",
-      "requestReadFile": "requests to read a file",
-      "requestAccessExternalPath": "requests to access an external path",
-      "requestRunSkill": "requests to run a skill",
-      "requestedSkill": "Requested skill",
-      "sourceToolInvocation": "From {{tool}} tool call",
-      "waitingExternalPathApproval": "Confirmation is required before accessing a path outside the workspace",
-      "childSessionWaitingApproval": "A subagent is waiting for your approval",
-      "subagentUnboundTaskWaitingApproval": "A subagent task is waiting for approval (specific task not yet identified)",
-      "toolInvocationWaitingApproval": "A tool call is waiting for your approval",
-      "waitingForApproval": "Waiting for {{name}} to approve",
-      "queuePosition": "{{current}} / {{total}}",
-      "approvalSectionAria": "Permission approval",
-      "approve": "Allow",
-      "outcomeColdAria": "Approval unavailable",
-      "outcomeColdTitle": "Approval could not be submitted",
-      "outcomeColdBody": "The agent connection has ended. This request will not run.",
-      "outcomeDismiss": "Got it",
-      "outcomeContinue": "Continue in chat",
-      "sendFailed": "Could not send your response. Try again.",
-      "retry": "Retry"
-    },
-    "permissionNotify": {
-      "waitingTitle": "The local agent is waiting for your approval",
-      "fallbackTool": "a tool call"
     },
     "todo": {
       "stackSummary": "{{count}} tasks · {{completed}} done"
@@ -1284,10 +1279,6 @@
         "title": "Bash",
         "defaultDescription": "Execute command",
         "noOutput": "No output"
-      },
-      "permission": {
-        "bash": "Bash",
-        "tool": "Tool"
       },
       "pageNav": {
         "title": "Page Links",
@@ -1332,7 +1323,6 @@
       "task": {
         "title": "Subagent",
         "defaultDescription": "Subagent task",
-        "waitingPermission": "Waiting for authorization",
         "collapsePrompt": "Show less"
       },
       "roleLoad": {
@@ -1398,10 +1388,6 @@
       "installed": "Installed",
       "modelSettings": "Voice model settings",
       "unsupported": "Local voice input is not supported on this device"
-    },
-    "permissionMode": {
-      "default": "Ask",
-      "fullAccess": "Full Access"
     },
     "knowledgeMode": {
       "title": "Knowledge",
@@ -1950,7 +1936,6 @@
     "unpin": "Unpin",
     "moreActions": "More actions",
     "closeActions": "Close actions",
-    "awaitingConfirmation": "Awaiting confirmation",
     "sessionRunning": "Running",
     "loadMore": "Load More",
     "archive": "Archive",
@@ -2057,12 +2042,7 @@
     "retry": "Retry"
   },
   "permission": {
-    "request": "Permission Request",
-    "deny": "Deny",
-    "alwaysAllow": "Always Allow",
-    "read": "Read",
-    "write": "Write",
-    "edit": "Edit"
+    "deny": "Deny"
   },
   "app": {
     "fileUpdated": "File updated",
@@ -2197,7 +2177,7 @@
       "enableFailed": "Could not turn on the main session: {{message}}",
       "serverActions": "Let the app's backend post actions",
       "serverActionsHint": "Visitors need no platform sign-in, e.g. the backend starts an evaluation when an applicant uploads a resume",
-      "serverActionsConfirm": "Once on, anyone who can make this app's backend send a request (anyone at all, for a public app) can indirectly wake your agent, and what it reads may come from strangers. The main session has full access; run it on a dedicated machine. Turn it on?"
+      "serverActionsConfirm": "Once on, anyone who can make this app's backend send a request (anyone at all, for a public app) can indirectly wake your agent, and what it reads may come from strangers. The agent runs tools without asking you first; run it on a dedicated machine. Turn it on?"
     },
     "emptyHero": {
       "title": "Describe it in a sentence, get an app your team can use",
@@ -3134,8 +3114,10 @@
       "details": "Version details",
       "title": "Release history",
       "head": "Branch HEAD",
-      "live": "Serving commit",
-      "different": "Different commits",
+      "live": "Live version source",
+      "different": "Commit IDs differ. Source comparison unavailable.",
+      "sameTree": "Branch source matches the live version",
+      "changedTree": "Branch source differs from the live version",
       "same": "Same commit",
       "incomplete": "Incomplete comparison",
       "none": "No serving deployment",
@@ -3384,10 +3366,6 @@
       "appearance": "Appearance",
       "language": "Language",
       "languageDesc": "Choose the app display language",
-      "defaultPermission": "Default permission",
-      "defaultPermissionDesc": "Used by sessions that start after this change. Sessions that have already started keep their own mode.",
-      "defaultPermissionAsk": "Ask",
-      "defaultPermissionFullAccess": "Full access",
       "closeWindow": "When closing the window",
       "closeWindowAsk": "Ask every time",
       "closeWindowTray": "Minimize to tray (keep agent)",
@@ -4546,9 +4524,6 @@
       "noJobs": "No scheduled jobs yet",
       "noJobsDesc": "Create your first automated task to have your AI agent perform actions on a schedule. For example, check your approval platform every 30 minutes.",
       "createFirstJob": "Create Your First Job",
-      "fullAccess": "Full access",
-      "fullAccessDesc": "Approve tool use automatically. Scheduled runs have nobody to answer a prompt.",
-      "fullAccessOffDesc": "Ask for approval. The run waits until someone answers, or times out.",
       "reuseSession": "Reuse one session",
       "reuseSessionOnDesc": "Continue in the same cloud conversation on every run; the agent keeps context.",
       "reuseSessionOffDesc": "Start a new session on each run (default).",

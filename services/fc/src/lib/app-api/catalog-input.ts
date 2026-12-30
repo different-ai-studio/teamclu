@@ -1,5 +1,6 @@
 import { ApiError } from '../http-utils.js';
-import { stageOneUuid } from './stage-one.js';
+import { isApigOperation } from './internal-path.js';
+import { isInternalApiRoute, stageOneUuid } from './stage-one.js';
 
 export function invalid(): never {
   throw new ApiError(422, 'validation_failed', 'Invalid API catalog request');
@@ -34,4 +35,9 @@ export function previewToken(value: unknown): string {
 export function retirementPreviews(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 200) invalid();
   return Object.fromEntries(Object.entries(value).map(([id, token]) => [stageOneUuid(id), previewToken(token)]));
+}
+
+// Only the trusted environment-specific adapter selects the wider grammar.
+export function operationValidator(mode: 'kong' | 'apig') {
+  return mode === 'apig' ? isApigOperation : isInternalApiRoute;
 }

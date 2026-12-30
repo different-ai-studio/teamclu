@@ -47,12 +47,12 @@ const question = (method: string, json: object) =>
   });
 
 describe("decodeLiveSignal", () => {
-  it("maps status, progress, permission and question events", () => {
+  it("maps status, progress and question events, and ignores permission requests", () => {
     expect(decodeLiveSignal(status(AgentStatus.ACTIVE))).toEqual({ kind: "turnStarted" });
     expect(decodeLiveSignal(status(AgentStatus.IDLE))).toEqual({ kind: "turnEnded" });
     expect(decodeLiveSignal(status(AgentStatus.STARTING))).toEqual({ kind: "idleChatter" });
     expect(decodeLiveSignal(output())).toEqual({ kind: "progress" });
-    expect(decodeLiveSignal(permission("p1"))).toEqual({ kind: "attentionRequested", id: "p1" });
+    expect(decodeLiveSignal(permission("p1"))).toEqual({ kind: "idleChatter" });
     expect(decodeLiveSignal(question("question_asked", { id: "q1" }))).toEqual({ kind: "attentionRequested", id: "q1" });
     expect(decodeLiveSignal(question("question_replied", { requestID: "q1" }))).toEqual({ kind: "attentionResolved", id: "q1" });
   });
@@ -116,7 +116,7 @@ describe("live activity store", () => {
     fire("s1", output());
     expect(store.activity("s1")).toBe("running");
     expect(notified).toBe(1);
-    fire("s1", permission("p"));
+    fire("s1", question("question_asked", { id: "q1" }));
     expect(store.activity("s1")).toBe("needsAttention");
     expect([...store.litSessions().keys()]).toEqual(["s1"]);
   });
@@ -124,7 +124,7 @@ describe("live activity store", () => {
   it("releases a quiet session after the grace period but keeps a waiting one", () => {
     const { store, handlers, fire, tick } = setup();
     store.seed(["quiet", "waiting"]);
-    fire("waiting", permission("p"));
+    fire("waiting", question("question_asked", { id: "q1" }));
     tick(121_000);
     store.sweep();
     expect(handlers.has(sessionLiveTopic("t1", "quiet"))).toBe(false);

@@ -1284,7 +1284,7 @@ test('first publication protects every public alias without a provider enrollmen
   const upstream: string[] = [];
   t.mock.method(globalThis,'fetch',async (request: Parameters<typeof fetch>[0],init?: RequestInit) => {
     const url = new URL(request instanceof Request ? request.url : String(request));
-    if (url.hostname === 'db.invalid' && url.pathname.endsWith('/rpc/app_api_internal_namespace_reserved')) {
+    if (url.hostname === 'db.invalid' && url.pathname.endsWith('/rpc/app_api_origin_namespace_reserved')) {
       checks.push(JSON.parse(String(init?.body)));
       return Response.json(reserved);
     }
@@ -1310,7 +1310,7 @@ test('first publication protects every public alias without a provider enrollmen
       reserved=null;
       assert.equal((await read(hosts[2])).status,503);
       assert.equal((await read(hosts[2],'/ordinary')).status,200);
-      assert.deepEqual(checks,Array(5).fill({p_app_id:APP_ID}));
+      assert.deepEqual(checks,Array(5).fill({ p_app_id: APP_ID, p_app_environment_id: null }));
       assert.deepEqual(upstream,['https://right.example/internal/api/v1/items','https://right.example/ordinary']);
     } finally {
       __resetVanityCache();

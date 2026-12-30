@@ -141,31 +141,6 @@ describe('notification-service', () => {
     expect(sendNotificationMock).toHaveBeenCalledOnce()
   })
 
-  it('requestApprovalAttention flashes until focus when the window is in the background', async () => {
-    isFocusedMock.mockResolvedValue(false)
-    await notificationService.requestApprovalAttention()
-    expect(requestUserAttentionMock).toHaveBeenCalledWith(1)
-  })
-
-  it('requestApprovalAttention bounces the Dock once on macOS', async () => {
-    isMacMock.mockReturnValue(true)
-    isFocusedMock.mockResolvedValue(false)
-    await notificationService.requestApprovalAttention()
-    expect(requestUserAttentionMock).toHaveBeenCalledWith(2)
-  })
-
-  it('requestApprovalAttention skips when the page has focus', async () => {
-    isFocusedMock.mockResolvedValue(false)
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
-    await notificationService.requestApprovalAttention()
-    expect(requestUserAttentionMock).not.toHaveBeenCalled()
-  })
-
-  it('clearApprovalAttention stops the taskbar flash', async () => {
-    await notificationService.clearApprovalAttention()
-    expect(requestUserAttentionMock).toHaveBeenCalledWith(null)
-  })
-
   it('requestDockAttention bounces dock when window is in background', async () => {
     isFocusedMock.mockResolvedValue(false)
     await notificationService.requestDockAttention()

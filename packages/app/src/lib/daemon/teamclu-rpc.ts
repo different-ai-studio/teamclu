@@ -563,12 +563,6 @@ export interface RuntimeStartArgs {
   resetBackendBinding?: boolean
   /** Lazy thread fork from parent session at anchor agent_reply. */
   forkFrom?: { parentSessionId: string; rootMessageId: string }
-  /** `default` | `full_access` — empty lets daemon derive from session kind. */
-  permissionMode?: string
-  /** Store permissionMode on this session. False applies it for this start only. */
-  rememberPermission?: boolean
-  /** Device-wide default. Sent only to this machine's daemon. Empty leaves the stored default alone. */
-  defaultPermissionMode?: string
   timeoutMs?: number
 }
 
@@ -589,9 +583,6 @@ export async function runtimeStart(args: RuntimeStartArgs): Promise<RuntimeStart
             rootMessageId: args.forkFrom.rootMessageId,
           }
         : undefined,
-      permissionMode: args.permissionMode ?? '',
-      rememberPermission: args.rememberPermission ?? false,
-      defaultPermissionMode: args.defaultPermissionMode ?? '',
     })
     req.method = { case: 'runtimeStart', value: start }
   }, args.targetActorId, args.timeoutMs)
@@ -682,16 +673,24 @@ export async function runtimeCommand(args: RuntimeCommandArgs): Promise<boolean>
 
 // ---------------------------------------------------------------------------
 // Public helper: sessionPermissionMode
+// Only for older daemons; see lib/teamclu/legacy-permission-compat.ts.
 // ---------------------------------------------------------------------------
+
+/** Poll until a request to `targetActorId` has a transport, or timeout. */
+export async function waitForTeamcluRpcTarget(targetActorId: string, timeoutMs = 15_000): Promise<boolean> {
+  return waitForRpc(
+    () => isTeamcluRpcReady() || (isTeamcluRpcIdentityReady() && shouldTryLocalRpc(targetActorId)),
+    timeoutMs,
+    'wait-target',
+  )
+}
 
 export interface SessionPermissionModeArgs {
   targetActorId: string
   sessionId: string
   permissionMode: string
-  /** Store this mode on the session. The composer dropdown sets this. */
+  /** Store this mode on the session. */
   remember?: boolean
-  /** permissionMode is also the device-wide default. An empty sessionId updates only that default. */
-  setDeviceDefault?: boolean
   timeoutMs?: number
 }
 
@@ -703,7 +702,6 @@ export async function sessionPermissionMode(
       sessionId: args.sessionId,
       permissionMode: args.permissionMode,
       remember: args.remember ?? false,
-      setDeviceDefault: args.setDeviceDefault ?? false,
     })
     req.method = { case: 'sessionPermissionMode', value: body }
   }, args.targetActorId, args.timeoutMs)

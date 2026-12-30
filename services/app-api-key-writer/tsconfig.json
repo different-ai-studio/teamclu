@@ -1,1 +1,0 @@
-{"compilerOptions":{"module":"NodeNext","target":"ES2022","strict":true,"skipLibCheck":true,"outDir":"dist"},"include":["src/**/*.ts","test/**/*.ts"]}

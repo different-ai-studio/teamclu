@@ -45,20 +45,6 @@ export interface StreamingPlanEntry {
   status: "pending" | "in_progress" | "completed";
 }
 
-export interface StreamingPermissionRequest {
-  requestId: string;
-  toolName: string;
-  description: string;
-  params: Record<string, string>;
-  /** ACP PermissionOption list from the agent (OpenCode: once / always / reject). */
-  options?: Array<{ optionId: string; kind: string; name: string }>;
-  /**
-   * Human actor that started this agent turn (from params.requester_actor_id).
-   * Empty/undefined = legacy daemon; interactive UI shown to everyone.
-   */
-  requesterActorId?: string;
-}
-
 /** streaming: pi 还没 settled。awaiting_reply: 已收到 Idle，等终稿。closed: 直播条撤掉。 */
 export type StreamTurnPhase = "streaming" | "awaiting_reply" | "closed";
 
@@ -70,7 +56,6 @@ export interface AgentStreamEntry {
   parts: MessagePart[];         // ordered live render parts: text/tool-call as ACP events arrive
   toolCalls: ToolCall[];        // pushed on AcpToolUse, completed on AcpToolResult
   planEntries: StreamingPlanEntry[]; // replaced wholesale on AcpPlanUpdate
-  pendingPermissionsByRequestId: Record<string, StreamingPermissionRequest>;
   errorMessage: string | null;  // set on AcpError
   errorDetails: string | null;
   lastUpdate: number;           // ms epoch
@@ -178,18 +163,6 @@ interface State {
   ) => void;
   setPlan: (sessionId: string, actorId: string, entries: StreamingPlanEntry[]) => void;
   setError: (sessionId: string, actorId: string, message: string, details: string) => void;
-  setPermissionRequest: (
-    sessionId: string,
-    actorId: string,
-    req: StreamingPermissionRequest,
-  ) => void;
-  clearPermissionRequest: (
-    sessionId: string,
-    actorId: string,
-    requestId: string,
-  ) => void;
-  /** Drop every pending ACP permission for one session actor (turn ended). */
-  clearAllPermissionRequests: (sessionId: string, actorId: string) => string[];
   replaceParts: (sessionId: string, actorId: string, parts: MessagePart[]) => void;
   ingestReplyPreview: (sessionId: string, actorId: string, text: string) => void;
   finalize: (sessionId: string, actorId: string, finalText?: string) => void;
@@ -346,7 +319,6 @@ function emptyEntry(sessionId: string, actorId: string): AgentStreamEntry {
     parts: [],
     toolCalls: [],
     planEntries: [],
-    pendingPermissionsByRequestId: {},
     errorMessage: null,
     errorDetails: null,
     lastUpdate: Date.now(),
@@ -1221,72 +1193,6 @@ export const useV2StreamingStore = create<State>((set, get) => ({
     });
   },
 
-  setPermissionRequest: (sessionId, actorId, req) => {
-    const requestId = req.requestId?.trim();
-    if (!requestId) return;
-    console.info("[notify-diag] v2-stream:setPermissionRequest", {
-      sessionId,
-      actorId,
-      requestId,
-      toolName: req.toolName ?? null,
-    });
-    const state = get();
-    const { entry, toArchive } = prepareMutation(state, sessionId, actorId);
-    set({
-      byKey: {
-        ...state.byKey,
-        [k(sessionId, actorId)]: {
-          ...entry,
-          pendingPermissionsByRequestId: {
-            ...entry.pendingPermissionsByRequestId,
-            [requestId]: req,
-          },
-          lastUpdate: Date.now(),
-          active: true,
-        },
-      },
-      archived: toArchive ? [...state.archived, toArchive] : state.archived,
-      revisionBySession: bumpRevision(state.revisionBySession, sessionId),
-    });
-  },
-
-  clearPermissionRequest: (sessionId, actorId, requestId) => {
-    const trimmed = requestId.trim();
-    if (!trimmed) return;
-    const key = k(sessionId, actorId);
-    const state = get();
-    const existing = state.byKey[key];
-    if (!existing?.pendingPermissionsByRequestId[trimmed]) return;
-    const pendingPermissionsByRequestId = {
-      ...existing.pendingPermissionsByRequestId,
-    };
-    delete pendingPermissionsByRequestId[trimmed];
-    set({
-      byKey: {
-        ...state.byKey,
-        [key]: { ...existing, pendingPermissionsByRequestId },
-      },
-      revisionBySession: bumpRevision(state.revisionBySession, sessionId),
-    });
-  },
-
-  clearAllPermissionRequests: (sessionId, actorId) => {
-    const key = k(sessionId, actorId);
-    const state = get();
-    const existing = state.byKey[key];
-    if (!existing) return [];
-    const ids = Object.keys(existing.pendingPermissionsByRequestId).filter(Boolean);
-    if (ids.length === 0) return [];
-    set({
-      byKey: {
-        ...state.byKey,
-        [key]: { ...existing, pendingPermissionsByRequestId: {} },
-      },
-      revisionBySession: bumpRevision(state.revisionBySession, sessionId),
-    });
-    return ids;
-  },
-
   replaceParts: (sessionId, actorId, parts) => {
     const key = k(sessionId, actorId);
     const state = get();
@@ -1646,7 +1552,6 @@ export const useV2StreamingStore = create<State>((set, get) => ({
           parts: [],
           toolCalls: [],
           planEntries: entry.planEntries,
-          pendingPermissionsByRequestId: {},
           errorMessage: null,
           errorDetails: null,
           lastUpdate: Date.now(),

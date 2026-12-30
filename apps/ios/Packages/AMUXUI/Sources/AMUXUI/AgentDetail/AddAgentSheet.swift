@@ -21,8 +21,6 @@ public struct AddAgentSheet: View {
     let teamID: String
     let workspacesRepository: (any WorkspaceRepository)?
     let agentPresenceStore: AgentPresenceStore?
-    /// The session's current mode; the permission choice starts on it.
-    let permissionMode: SessionPermissionMode
     let onConfirm: (AddAgentSelection) -> Void
 
     @State private var workspaceStore: WorkspaceStore?
@@ -35,13 +33,11 @@ public struct AddAgentSheet: View {
                 teamID: String,
                 workspacesRepository: (any WorkspaceRepository)? = nil,
                 agentPresenceStore: AgentPresenceStore? = nil,
-                permissionMode: SessionPermissionMode = .ask,
                 onConfirm: @escaping (AddAgentSelection) -> Void) {
         self.candidates = candidates
         self.teamID = teamID
         self.workspacesRepository = workspacesRepository
         self.agentPresenceStore = agentPresenceStore
-        self.permissionMode = permissionMode
         self.onConfirm = onConfirm
     }
 
@@ -102,16 +98,14 @@ public struct AddAgentSheet: View {
                     workspaces: workspaceChoices(for: agent),
                     isLoadingWorkspaces: workspacesByAgent[agent.id] == nil,
                     models: agentPresenceStore?.catalogModels(forAgent: agent.id) ?? [],
-                    initialWorkspaceID: defaultWorkspace(for: agent)?.id,
-                    initialPermission: permissionMode
-                ) { workspace, modelID, permission in
+                    initialWorkspaceID: defaultWorkspace(for: agent)?.id
+                ) { workspace, modelID in
                     onConfirm(AddAgentSelection(
                         actorID: agent.id,
                         workspaceID: workspace.id,
                         workspacePath: workspace.path,
                         agentType: agentType(for: agent),
-                        modelID: modelID,
-                        permissionMode: permission
+                        modelID: modelID
                     ))
                     dismiss()
                 }
@@ -197,13 +191,12 @@ public struct AddAgentSelection: Sendable, Equatable {
     public let agentType: AgentConfigSheet.AgentType
     /// Nil = the agent's own default model.
     public let modelID: String?
-    public let permissionMode: SessionPermissionMode
 }
 
 // MARK: - AddAgentConfigView
 
-/// Second step of Add Agent: where the agent works, which model it runs and
-/// whether it asks before using tools. Workspaces are listed by full path —
+/// Second step of Add Agent: where the agent works and which model it runs.
+/// Workspaces are listed by full path —
 /// two checkouts that end in the same folder name are otherwise the same row.
 struct AddAgentConfigView: View {
     let agent: ConnectedAgent
@@ -211,15 +204,10 @@ struct AddAgentConfigView: View {
     let isLoadingWorkspaces: Bool
     let models: [AvailableModel]
     let initialWorkspaceID: String?
-    let initialPermission: SessionPermissionMode
-    let onAdd: (WorkspaceRecord, String?, SessionPermissionMode) -> Void
+    let onAdd: (WorkspaceRecord, String?) -> Void
 
     @State private var selectedWorkspaceID: String?
     @State private var selectedModelID: String?
-    @State private var permission: SessionPermissionMode?
-
-    /// Starts on the session's mode, so inviting does not quietly change it.
-    private var selectedPermission: SessionPermissionMode { permission ?? initialPermission }
 
     private var selectedWorkspace: WorkspaceRecord? {
         let id = selectedWorkspaceID ?? initialWorkspaceID
@@ -274,24 +262,6 @@ struct AddAgentConfigView: View {
                 }
             }
 
-            Section("Permissions") {
-                ForEach(SessionPermissionMode.allCases) { mode in
-                    checkRow(isSelected: selectedPermission == mode) {
-                        permission = mode
-                    } label: {
-                        Image(systemName: mode.symbolName)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(mode.title).foregroundStyle(Color.amux.onyx)
-                            Text(mode.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityIdentifier("addAgent.permission.\(mode.rawValue)")
-                }
-            }
         }
         .scrollContentBackground(.hidden)
         .background(Color.amux.mist)
@@ -301,7 +271,7 @@ struct AddAgentConfigView: View {
             ToolbarItem(placement: .confirmationAction) {
                 ToolbarIconButton(.confirm, "Add") {
                     guard let workspace = selectedWorkspace else { return }
-                    onAdd(workspace, selectedModelID, selectedPermission)
+                    onAdd(workspace, selectedModelID)
                 }
                 .disabled(selectedWorkspace == nil)
                 .accessibilityIdentifier("addAgent.confirm")

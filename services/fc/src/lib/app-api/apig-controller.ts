@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
+import { isApigOperation } from './internal-path.js';
 import { resolveApigTransport } from '../app-platform/index.js';
-import type { SecretRow } from '../provisioning/environment-secrets.js';
+import { privateFcTriggerUrl } from '../apps-origin-auth.js';
+import { openOriginKey, type SecretRow } from '../provisioning/environment-secrets.js';
 import { createApigClient, type ApigCall, type ApigConfig, type ApigIds, type ApigWithdrawal } from './apig-client.js';
 import { check, id } from './apig-client-transport.js';
-import { compileBoundApigRoute, type ApigRouteContext } from './apig-routes.js';
+import { compileBoundApigRoute, compileOriginRoute, type OriginBackend, type ApigRouteContext } from './apig-routes.js';
 import type { ScopedBinding } from './scoped-bindings.js';
 import { apigCallerCredentials } from './caller-credentials.js';
 import { assertUuid, type ServiceRpc } from './runtime-types.js';
-import { isInternalApiRoute } from './stage-one.js';
 
 type Config = ApigConfig & NonNullable<ApigRouteContext['gateway']>;
 type Edge = Parameters<typeof compileBoundApigRoute>[0];
@@ -17,9 +18,13 @@ type Claim = Edge & Omit<ApigWithdrawal, 'current'> & {
   context: Edge & {
     callerDeploymentId: string; targetDeploymentId: string; apigReady: boolean;
     callerIdentity: ScopedBinding;
+    originBinding?: ApigWithdrawal['previousOrigin'];
   };
 };
-type Material = { secret: SecretRow; backend: Parameters<typeof compileBoundApigRoute>[2] };
+type Material = { secret: SecretRow } & (
+  { backend: Parameters<typeof compileBoundApigRoute>[2] } |
+  { backend: OriginBackend; originSecret: SecretRow }
+);
 
 export function readApigConfig(env: NodeJS.ProcessEnv): Config | null {
   if (env.APP_API_APIG_CONFIG === undefined && env.APP_API_APIG_ADMISSION_ENABLED !== 'true') return null;
@@ -38,11 +43,29 @@ export function readApigConfig(env: NodeJS.ProcessEnv): Config | null {
       check(host.slice(36) === '.' + cfg.privateSuffix && host.length <= 253);
       id(domain);
     }
+    if (cfg.originDomainIds !== undefined) {
+      const origins = cfg.originDomainIds;
+      check(origins && typeof origins === 'object' && !Array.isArray(origins));
+      const aliases = Object.values(cfg.domainIds);
+      const domains = Object.values(origins);
+      check(new Set(aliases).size === aliases.length && new Set(domains).size === domains.length);
+      for (const [host, domain] of Object.entries(origins)) {
+        const url = 'https://' + host;
+        check(aliases.includes(domain) && privateFcTriggerUrl(url, cfg.region) === url);
+      }
+    }
     check(env.APP_API_DIRECT_KONG_ENABLED !== 'true' || env.APP_API_GATEWAY_ENVIRONMENT_ID !== cfg.gatewayEnvironmentId);
     return cfg;
   } catch {
     throw Error('Invalid APIG controller configuration');
   }
+}
+
+export function admittedApigGateway(env: NodeJS.ProcessEnv, appEnvironmentId: string): string | null {
+  if (env.APP_API_APIG_ADMISSION_ENABLED !== 'true') return null;
+  const config = readApigConfig(env);
+  return config && Object.hasOwn(config.domainIds, appEnvironmentId + '.' + config.privateSuffix)
+    ? config.gatewayEnvironmentId : null;
 }
 
 function verifyClaim(job: Claim, config: Config) {
@@ -55,11 +78,11 @@ function verifyClaim(job: Claim, config: Config) {
   }
   check(typeof job.revision === 'string' && /^[1-9][0-9]{0,18}$/.test(job.revision) &&
     typeof job.withdrawal === 'boolean' && job.gatewayEnvironmentId === config.gatewayEnvironmentId &&
-    job.instanceId === config.instanceId && isInternalApiRoute(job.method, job.path) &&
+    job.instanceId === config.instanceId && isApigOperation(job.method, job.path) &&
     job.routeKey === [job.gatewayEnvironmentId, job.targetAppEnvironmentId, job.method, job.path].join(':'));
 }
 
-function grantMaterial(job: Claim, config: Config, { secret, backend }: Material, env: NodeJS.ProcessEnv) {
+function grantMaterial(job: Claim, config: Config, material: Material, env: NodeJS.ProcessEnv, dns: boolean, current: () => Promise<boolean>) {
   const { context } = job;
   for (const key of ['teamId','gatewayEnvironmentId','callerAppId','callerAppEnvironmentId',
     'targetAppId','targetAppEnvironmentId','operationId','method','path'] as const) check(context[key] === job[key]);
@@ -68,21 +91,40 @@ function grantMaterial(job: Claim, config: Config, { secret, backend }: Material
   check(context.apigReady === true && binding.reservationId === job.reservationId && binding.role === 'caller' && binding.teamId === job.teamId &&
     binding.appId === job.callerAppId && binding.appEnvironmentId === job.callerAppEnvironmentId &&
     binding.gatewayEnvironmentId === job.gatewayEnvironmentId);
-  const route = compileBoundApigRoute(job, config, backend, context.targetDeploymentId);
-  const { apiKey } = apigCallerCredentials(binding, secret, env);
+  const { apiKey } = apigCallerCredentials(binding, material.secret, env);
+  const proof = context.originBinding;
+  if (dns) {
+    check(proof && proof.specVersion === 1 && proof.appId === job.targetAppId && 'originSecret' in material);
+    const { backend, originSecret } = material;
+    check(backend.sourceType === 'DNS' && originSecret.id === proof.secretId &&
+      originSecret.app_id === job.targetAppId && originSecret.app_environment_id === job.targetAppEnvironmentId &&
+      originSecret.kind === 'app_api_origin_key' && originSecret.revoked_at === null && originSecret.encryption_version === 2 &&
+      Number.isSafeInteger(proof.credentialRevision) && proof.credentialRevision > 0 &&
+      proof.credentialRevision === originSecret.credential_revision);
+    assertUuid(proof.secretId);
+    for (const key of ['appEnvironmentId','attemptId','bindingRevision','functionName','triggerId','endpoint'] as const)
+      check(backend[key] === proof[key]);
+    const route = compileOriginRoute(job, config, backend, context.targetDeploymentId);
+    return { route, apiKey, originBinding: proof, resolveOriginKey: async () => {
+      check(await current());
+      return openOriginKey({ appId: job.targetAppId, appEnvironmentId: job.targetAppEnvironmentId }, originSecret, env);
+    } };
+  }
+  check(!proof && !('originSecret' in material));
+  const route = compileBoundApigRoute(job, config, material.backend, context.targetDeploymentId);
   return { route, apiKey };
 }
 
 /** One lease only. Unconfirmed work remains durable and retryable after expiry. */
-export async function runApigOnce({ config, rpc, owner, call, env = process.env, signal }: {
-  config: Config; rpc: ServiceRpc; owner: string; call?: ApigCall; env?: NodeJS.ProcessEnv; signal?: AbortSignal;
+export async function runApigOnce({ config, rpc, owner, call, env = process.env, signal, dns = false }: {
+  config: Config; rpc: ServiceRpc; owner: string; dns?: boolean; call?: ApigCall; env?: NodeJS.ProcessEnv; signal?: AbortSignal;
 }): Promise<boolean> {
   let repairJob: string | undefined;
   try {
     const deadline = AbortSignal.timeout(45_000);
     const running = () => !signal?.aborted && !deadline.aborted;
     check(running());
-    const job = await rpc('app_api_apig_next', {
+    const job = await rpc(dns ? 'app_api_apig_origin_next' : 'app_api_apig_next', {
       p_gateway: config.gatewayEnvironmentId, p_owner: owner, p_seconds: 60,
     }) as Claim | null;
     if (job === null) return false;
@@ -96,13 +138,13 @@ export async function runApigOnce({ config, rpc, owner, call, env = process.env,
       if (!job.withdrawal && request.method !== 'GET') repairJob = job.jobId;
       return send(request);
     });
-    const input = { ...job, current };
+    const input = { ...job, current, dns };
     let ids: ApigIds | null = null;
     if (job.withdrawal) {
       await client.revoke(input);
     } else {
       const material = await rpc('app_api_apig_material', lease) as Material;
-      ids = await client.grant({ ...input, ...grantMaterial(job, config, material, env) });
+      ids = await client.grant({ ...input, ...grantMaterial(job, config, material, env, dns, current) });
     }
     const hash = createHash('sha256').update(JSON.stringify([
       job.gatewayEnvironmentId, job.instanceId, job.routeKey, job.callerAppEnvironmentId,

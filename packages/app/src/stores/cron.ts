@@ -148,10 +148,8 @@ export interface CronPayload {
   backend?: string
   /** @deprecated Compatibility only. Runtime ignores this and new saves omit it. */
   timeoutSeconds?: number
-  /** Permission mode for the run. `'full_access'` (the default, including for
-   *  jobs saved before this field existed) skips every approval prompt: a cron
-   *  run is unattended, so an approval nobody answers just burns the timeout.
-   *  `'default'` keeps asking — only useful while watching the run live. */
+  /** @deprecated Legacy tool-approval mode. New saves omit it; an older daemon
+   *  treats an absent value as full access. */
   permissionMode?: CronPermissionMode
 }
 

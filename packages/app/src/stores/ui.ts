@@ -369,7 +369,6 @@ export const useUIStore = create<UIState>((set, get) => ({
           messageQueue: [],
           sessionError: null,
           pendingQuestions: [],
-          pendingPermissions: [],
         })
       })
     })
@@ -467,7 +466,6 @@ export const useUIStore = create<UIState>((set, get) => ({
         messageQueue: [],
         sessionError: null,
         pendingQuestions: [],
-        pendingPermissions: [],
       })
     })()
   },

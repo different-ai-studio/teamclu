@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
 import test from 'node:test';
-import { runApigOnce } from '../../src/lib/app-api/apig-controller.js';
+import { readApigConfig, runApigOnce } from '../../src/lib/app-api/apig-controller.js';
 import { makeB1GrantRepo } from '../../src/lib/app-api/b1-runtime.js';
 import { sealV2, openScoped } from '../../src/lib/provisioning/environment-secrets.js';
 import { fixture } from './apig-fixture.js';
@@ -16,7 +16,7 @@ const env = { APP_SECRETS_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
 const operation = { targetAppEnvironmentId, targetAppId: randomUUID(), operationId: randomUUID(),
   method: 'GET', path: '/internal/api/v1/check' };
 
-function work(gateway = fixture(host)) {
+function work(gateway = fixture(host), dns = false) {
   const callerAppId = randomUUID(), callerAppEnvironmentId = randomUUID(), secretId = randomUUID();
   const edge = { ...operation, callerAppId, callerAppEnvironmentId, gatewayEnvironmentId, teamId };
   const scope = { appId: callerAppId, appEnvironmentId: callerAppEnvironmentId,
@@ -34,7 +34,7 @@ function work(gateway = fixture(host)) {
     ruleId: null, serviceId: null, consumerId: null, routeId: null };
   const state = { actions: [] as string[], available: true, current: true, ack: true, repairs: 0, finishes: [] as Record<string,unknown>[] };
   async function rpc(name: string, args: Record<string,unknown>) {
-    if (name === 'app_api_apig_next') {
+    if (name === (dns ? 'app_api_apig_origin_next' : 'app_api_apig_next')) {
       assert.equal(args.p_gateway, gatewayEnvironmentId);
       if (!state.available) return null;
       state.available = false;
@@ -51,7 +51,7 @@ function work(gateway = fixture(host)) {
     state.finishes.push(args);
     return state.ack;
   }
-  const run = (settings = config) => runApigOnce({ config: settings, env, rpc, owner: randomUUID(), call: request => {
+  const run = (settings = config) => runApigOnce({ dns, config: settings, env, rpc, owner: randomUUID(), call: request => {
     state.actions.push(request.action);
     return gateway.call(request);
   } });
@@ -156,7 +156,7 @@ test('mismatched evidence or route, stale material and unavailable readback neve
 
 test('authenticated RPC seals a scoped candidate and keeps revocation available with admission off', async () => {
   const user = randomUUID(), edgeId = randomUUID(), callerAppId = randomUUID(), callerAppEnvironmentId = randomUUID();
-  const input = { ...operation, callerAppId, callerAppEnvironmentId };
+  const input = { ...operation, path: '/internal/api/v2/check', callerAppId, callerAppEnvironmentId };
   const { targetAppId, targetAppEnvironmentId, ...p_input } = input;
   const calls = [];
   const settings = { ...env };
@@ -188,14 +188,16 @@ test('worker defaults off, rejects conflicting gateways, drains queued work with
     { ...env, APP_API_APIG_CONFIG: JSON.stringify({ ...config, privateDnsVerified: false }) },
     { APP_API_APIG_ADMISSION_ENABLED: 'true' },
   ]) assert.throws(() => startAppApiControllers(settings), /Invalid APIG/);
-  let claims = 0;
+  let claims = 0, dnsClaims = 0;
   const stop = startAppApiControllers({ ...env, APP_API_APIG_ADMISSION_ENABLED: 'false' }, async name => {
     if (name === 'app_api_apig_next') claims++;
+    if (name === 'app_api_apig_origin_next') dnsClaims++;
     return null;
   });
   assert.ok(stop);
   await stop();
   assert.equal(claims, 1);
+  assert.equal(dnsClaims, 1);
 });
 
 test('production grant and revoke use service PostgREST without a database URL or client actor', async t => {
@@ -215,4 +217,86 @@ test('production grant and revoke use service PostgREST without a database URL o
   await repo.revokeEnvironmentApiGrant({ ...operation, edgeId });
   assert.deepEqual(calls, ['grant','revoke'].map(action =>
     ['https://platform.invalid/rest/v1/rpc/app_api_apig_manage', 'amux', action, user]));
+});
+
+test('APIG reconciles and withdraws an unversioned literal path through the client', async () => {
+  const { job, run, retry, state } = work();
+  job.path = job.context.path = '/internal/api/check';
+  job.routeKey = [gatewayEnvironmentId, targetAppEnvironmentId, 'GET', job.path].join(':');
+  assert.equal(await run(), true);
+  assert.equal(state.finishes[0].p_rule, 'rule');
+  assert.equal(await retry(true), true);
+});
+
+const originHost = 'demo.cn-hangzhou-vpc.fcapp.run';
+const dnsConfig = { ...config, originDomainIds: { [originHost]: 'dom' } };
+function dnsWork() {
+  const f = work(fixture(originHost), true);
+  const scope = { appId: operation.targetAppId, appEnvironmentId: targetAppEnvironmentId, kind: 'app_api_origin_key' };
+  const key = randomBytes(32).toString('base64url');
+  const secretId = randomUUID();
+  const originSecret = { id: secretId, app_id: scope.appId, app_environment_id: scope.appEnvironmentId,
+    kind: scope.kind, credential_revision: 2, revoked_at: null, encryption_version: 2,
+    ciphertext: sealV2(scope, secretId, key, env) };
+  const backend = { sourceType: 'DNS', endpoint: 'https://' + originHost, triggerId: 'tr-1',
+    functionName: 'provider', appEnvironmentId: targetAppEnvironmentId,
+    attemptId: f.job.context.targetDeploymentId, bindingRevision: '42' };
+  const originBinding = { ...backend, appId: scope.appId, secretId, credentialRevision: 2, specVersion: 1 };
+  Object.assign(f.material, { originSecret, backend });
+  Object.assign(f.job.context, { originBinding });
+  Object.assign(f.job, { previousOrigin: null, previousPendingOrigins: [], previousQualifier: null });
+  return { ...f, key, originSecret, backend, originBinding };
+}
+
+test('DNS lease binds environment, trigger, deployment, revision and origin credential before any cloud operation', async () => {
+  for (const change of ['appId','appEnvironmentId','endpoint','triggerId','attemptId','bindingRevision','secretId',
+    'credentialRevision','functionName','specVersion','domain','public','revoked']) {
+    const f = dnsWork();
+    if (change === 'revoked') Object.assign(f.originSecret, { revoked_at: 'now' });
+    else if (change === 'public') f.originBinding.endpoint = f.backend.endpoint = 'https://demo.cn-hangzhou.fcapp.run';
+    else if (change !== 'domain') Object.assign(f.originBinding, { [change]: randomUUID() });
+    await assert.rejects(f.run(change === 'domain' ? config : dnsConfig), /apig_unconfirmed/);
+    assert.deepEqual(f.state.actions, ['app_api_apig_material'], change);
+    assert.equal(f.state.finishes.length, 0);
+  }
+});
+
+test('DNS cannot share a domain ID across two environments or two upstream hosts', () => {
+  const parse = (overrides: object) => readApigConfig({ APP_API_APIG_CONFIG: JSON.stringify({ ...dnsConfig, ...overrides }) });
+  assert.deepEqual(parse({}), dnsConfig);
+  for (const overrides of [
+    { domainIds: { ...config.domainIds, [randomUUID() + '.internal.example']: 'dom' } },
+    { originDomainIds: { ...dnsConfig.originDomainIds, ['b.cn-hangzhou-vpc.fcapp.run']: 'dom' } },
+    { originDomainIds: { 'demo.cn-hangzhou.fcapp.run': 'dom' } },
+    { originDomainIds: { [originHost]: 'other' } },
+  ]) assert.throws(() => parse(overrides));
+});
+
+test('DNS publication recovers lost ACK and revokes without opening the reset credential', async () => {
+  const f = dnsWork();
+  f.state.ack = false;
+  await assert.rejects(f.run(dnsConfig), /apig_unconfirmed/);
+  assert.equal(f.gateway.rows.QueryConsumerAuthorizationRules.length, 1);
+  const writes = [...f.gateway.writes];
+  assert.equal(await f.retry(false, dnsConfig), true);
+  assert.deepEqual(f.gateway.writes, writes);
+  f.originSecret.ciphertext = 'unavailable';
+  Object.assign(f.job, { previousOrigin: f.originBinding, context: null });
+  assert.equal(await f.retry(true, dnsConfig), true);
+  assert.equal(f.gateway.rows.QueryConsumerAuthorizationRules.length, 0);
+  assert.equal(f.gateway.rows.ListServices.length, 1);
+  assert.ok(!JSON.stringify(f.state).includes(f.key));
+});
+
+test('DNS invalidation during policy setup prevents caller access and schedules repair', async () => {
+  const f = dnsWork();
+  f.gateway.settings.mutate = () => {
+    if (f.gateway.rows.ListPolicies.some(p => p.className === 'Authentication')) f.state.current = false;
+  };
+  await assert.rejects(f.run(dnsConfig), /apig_unconfirmed/);
+  assert.equal(f.state.repairs, 1);
+  assert.equal(f.state.finishes.length, 0);
+  assert.equal(f.gateway.rows.QueryConsumerAuthorizationRules.length, 0);
+  assert.equal(f.gateway.rows.ListPolicies.some(p => p.className === 'HeaderModify'), false);
+  assert.ok(!JSON.stringify(f.gateway.rows).includes(f.key));
 });

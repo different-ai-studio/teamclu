@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useSessionStore } from "@/stores/session-store";
-import { resetSessionPermissionModesForTests } from "@/lib/session/session-permission-mode";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { ComposerStack, type ActiveStreamingAgent } from "../ComposerStack";
 
@@ -37,7 +36,6 @@ function makeEntry(actorId: string, lastUpdate: number) {
     parts: [],
     toolCalls: [] as unknown[],
     planEntries: [],
-    pendingPermissionsByRequestId: {},
     errorMessage: null,
     errorDetails: null,
     lastUpdate,
@@ -61,12 +59,9 @@ function live(displayName: string, entry: ReturnType<typeof makeEntry>): ActiveS
 describe("ComposerStack", () => {
   beforeEach(() => {
     useV2StreamingStore.setState({ byKey: {} });
-    resetSessionPermissionModesForTests();
     useSessionStore.setState({
       activeSessionId: "sess-1",
       sessions: [{ id: "sess-1", messages: [] }],
-      pendingPermissions: [],
-      replyPermission: vi.fn(() => Promise.resolve()),
     });
   });
 
@@ -86,30 +81,6 @@ describe("ComposerStack", () => {
     expect(screen.getByTestId("composer-plan-slot")).toBeTruthy();
     expect(screen.getByTestId("composer-input-zone")).toBeTruthy();
     expect(screen.getByTestId("child-input")).toBeTruthy();
-  });
-
-  it("embeds approval inside the same shell and hides interrupt", () => {
-    useSessionStore.setState({
-      pendingPermissions: [
-        {
-          permission: { id: "perm-1", permission: "bash", patterns: ["ls -la"] },
-          childSessionId: null,
-          ownerSessionId: "sess-1",
-        },
-      ],
-    });
-
-    render(
-      <ComposerStack
-        agents={[{ actorId: "agent-1", displayName: "MACMINI" }]}
-        onInterrupt={vi.fn()}
-      >
-        <div>input</div>
-      </ComposerStack>,
-    );
-
-    expect(screen.getByTestId("pending-permission-card")).toBeTruthy();
-    expect(screen.queryByTestId("streaming-agent-stop")).toBeNull();
   });
 
   it("expands at most one live panel and renders dock bubble", () => {

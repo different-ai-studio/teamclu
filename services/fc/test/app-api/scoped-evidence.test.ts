@@ -2,7 +2,7 @@ import { callerCredentialKind } from '../../src/lib/app-api/caller-credentials.j
 import { buildScopedDeployment } from '../../src/lib/app-api/deploy-receipt.js';
 import { sealV2 } from '../../src/lib/provisioning/environment-secrets.js';
 import { servingFixture } from './scoped-fc-fixture.js';
-import { startScopedEvidencePeer } from '../../src/lib/app-api/scoped-evidence-peer.js';
+import { startScopedEvidencePeer } from './scoped-evidence-peer.js';
 import { createScopedFcReadback } from '../../src/lib/app-api/scoped-fc-readback.js';
 
 import { test, type TestContext } from 'node:test';
@@ -232,7 +232,7 @@ async function realPeer(t: TestContext) {
     () => ({ routeDomain: 'origin.test', activeKey: { version: 'a', masterKey: key } }),
   );
   const seen = new Set<string>();
-  const signals: import('../../src/lib/app-api/scoped-evidence-peer.js').EvidenceSources = {
+  const signals: import('./scoped-evidence-peer.js').EvidenceSources = {
     readDeployment,
     observeProvider: deps.observeProvider,
     isolatedProxy: deps.isolatedProxy,

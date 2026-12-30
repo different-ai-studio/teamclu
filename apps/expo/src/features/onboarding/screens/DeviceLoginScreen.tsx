@@ -1,23 +1,39 @@
 import { Ionicons } from "@expo/vector-icons";
-import { CameraView, useCameraPermissions, type BarcodeScanningResult } from "expo-camera";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  CameraView,
+  useCameraPermissions,
+  type BarcodeScanningResult,
+  type CameraMountError,
+  type CameraType,
+} from "expo-camera";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  AppState,
   Linking,
+  PermissionsAndroid,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
+  type LayoutChangeEvent,
 } from "react-native";
 
+import { captureCameraMountError } from "../../../lib/telemetry/sentry";
 import { colors, spacing, typography } from "../../../ui/theme";
 import {
   createDeviceLoginFlow,
   type DeviceLoginClient,
   type DeviceLoginEndedOutcome,
 } from "../device-login";
+import {
+  requestDeviceLoginCameraPermission,
+  resolveDeviceLoginCameraState,
+  type ScannerFrameSize,
+} from "../device-login-camera";
 
 /** Shown to the desktop when it asks the user to confirm ("iPhone", "Pixel 8"). */
 export function deviceLoginLabel(): string {
@@ -37,6 +53,8 @@ type DeviceLoginScreenProps = {
    * been planted by someone else.
    */
   initialCode?: string | null;
+  /** Whether this route currently holds navigation focus (gates CameraView). */
+  isFocused?: boolean;
   onBack: () => void;
   /** Adopts the approved session (onboarding controller `signInWithDeviceLogin`). */
   adopt: (refreshToken: string) => Promise<void>;
@@ -48,15 +66,51 @@ type DeviceLoginScreenProps = {
  * Leaving the screen (back / cancel) stops polling; nothing is adopted
  * afterwards. The phases live in `createDeviceLoginFlow`.
  */
-export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }: DeviceLoginScreenProps) {
+export function DeviceLoginScreen({
+  client,
+  initialCode = null,
+  isFocused = true,
+  onBack,
+  adopt,
+}: DeviceLoginScreenProps) {
   const { t } = useTranslation();
-  const [permission, requestPermission] = useCameraPermissions();
+  const [permission, requestPermission, getPermission] = useCameraPermissions();
+  const [isAppActive, setIsAppActive] = useState(AppState.currentState === "active");
+  const [isRequestingPermission, setIsRequestingPermission] = useState(false);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [frameSize, setFrameSize] = useState<ScannerFrameSize | null>(null);
+  const [facing, setFacing] = useState<CameraType>("back");
+  const [cameraKey, setCameraKey] = useState(0);
+  const [cameraReady, setCameraReady] = useState(false);
+  const [mountError, setMountError] = useState<string | null>(null);
   const [flow] = useState(() =>
     createDeviceLoginFlow({ client, adopt, initialCode, deviceLabel: deviceLoginLabel() }),
   );
   const phase = useSyncExternalStore(flow.subscribe, flow.getPhase, flow.getPhase);
 
   useEffect(() => () => flow.dispose(), [flow]);
+
+  // Refresh camera permission and cleanly pause/remount CameraView when the
+  // app leaves and returns to the foreground (e.g. after toggling permission
+  // in Android/iOS Settings).
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const active = nextState === "active";
+      setIsAppActive(active);
+      if (active) {
+        void getPermission().catch(() => {});
+      } else {
+        setCameraReady(false);
+      }
+    });
+    return () => subscription.remove();
+  }, [getPermission]);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setCameraReady(false);
+    }
+  }, [isFocused]);
 
   const cancel = () => {
     flow.dispose();
@@ -66,6 +120,78 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
   const onBarcodeScanned = (result: BarcodeScanningResult) => {
     flow.scanned(result.data);
   };
+
+  const handleScannerLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = Math.floor(event.nativeEvent.layout.width);
+    const height = Math.floor(event.nativeEvent.layout.height);
+    if (width <= 0 || height <= 0) return;
+    setFrameSize((prev) =>
+      prev && prev.width === width && prev.height === height ? prev : { width, height },
+    );
+  }, []);
+
+  const handleAllowCamera = useCallback(async () => {
+    if (isRequestingPermission) return;
+    setIsRequestingPermission(true);
+    setPermissionError(null);
+    try {
+      const result = await requestDeviceLoginCameraPermission({
+        permission,
+        requestCameraPermission: requestPermission,
+        getCameraPermission: getPermission,
+        openSettings: () => Linking.openSettings(),
+        requestAndroidFallback:
+          Platform.OS === "android"
+            ? async () => {
+                const granted = await PermissionsAndroid.request(
+                  PermissionsAndroid.PERMISSIONS.CAMERA,
+                );
+                return granted === PermissionsAndroid.RESULTS.GRANTED;
+              }
+            : undefined,
+      });
+      if (result.kind === "failed") {
+        setPermissionError(result.message || t("Couldn't open the camera."));
+      }
+    } finally {
+      setIsRequestingPermission(false);
+    }
+  }, [getPermission, isRequestingPermission, permission, requestPermission, t]);
+
+  const handleCameraMountError = useCallback(
+    (event: CameraMountError) => {
+      const reason = event?.message?.trim() || "";
+      captureCameraMountError(reason || "unknown", {
+        facing,
+        platform: Platform.OS,
+        deviceLabel: deviceLoginLabel(),
+      });
+      setCameraReady(false);
+      setMountError(reason || t("Couldn't open the camera."));
+    },
+    [facing, t],
+  );
+
+  const retryCamera = useCallback(() => {
+    setMountError(null);
+    setCameraReady(false);
+    setCameraKey((k) => k + 1);
+  }, []);
+
+  const switchCameraFacing = useCallback(() => {
+    setMountError(null);
+    setCameraReady(false);
+    setFacing((prev) => (prev === "back" ? "front" : "back"));
+    setCameraKey((k) => k + 1);
+  }, []);
+
+  const cameraState = resolveDeviceLoginCameraState({
+    permission,
+    mountError,
+    isFocused,
+    isAppActive,
+    frameSize,
+  });
 
   const outcomeMessage = (outcome: DeviceLoginEndedOutcome) => {
     switch (outcome.kind) {
@@ -77,6 +203,8 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
         return outcome.message || t("Sign-in failed. Please try again.");
     }
   };
+
+  const isAndroid = Platform.OS === "android";
 
   return (
     <View style={styles.screen}>
@@ -90,7 +218,7 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
         <Ionicons color={colors.onyx} name="chevron-back" size={26} />
       </Pressable>
 
-      <View style={styles.content}>
+      <ScrollView bounces={false} contentContainerStyle={styles.content}>
         <View style={styles.header}>
           <Text style={styles.title}>{t("Scan to sign in")}</Text>
           <Text style={styles.subtitle}>
@@ -99,38 +227,93 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
         </View>
 
         {phase.kind === "scanning" ? (
-          permission?.granted ? (
-            <View style={styles.scannerFrame} testID="deviceLogin.scanner">
-              <CameraView
-                barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-                facing="back"
-                onBarcodeScanned={onBarcodeScanned}
-                style={StyleSheet.absoluteFill}
-              />
+          cameraState.kind === "loadingPermission" ? (
+            <View style={styles.card}>
+              <ActivityIndicator color={colors.cinnabar} />
+              <Text style={styles.body}>{t("Checking camera permission…")}</Text>
             </View>
-          ) : (
+          ) : cameraState.kind === "needsPermission" ? (
             <View style={styles.card}>
               <Text style={styles.body}>
-                {permission && !permission.canAskAgain
+                {!cameraState.canAskAgain
                   ? t("Camera access is off. Turn it on in Settings to scan the QR code.")
                   : t("TeamClu needs the camera to scan the QR code.")}
               </Text>
+              {permissionError ? <Text style={styles.error}>{permissionError}</Text> : null}
               <Pressable
                 accessibilityRole="button"
+                disabled={isRequestingPermission}
                 onPress={() => {
-                  if (permission && !permission.canAskAgain) {
-                    void Linking.openSettings();
-                  } else {
-                    void requestPermission();
-                  }
+                  void handleAllowCamera();
                 }}
-                style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
+                style={({ pressed }) => [
+                  styles.primaryButton,
+                  (pressed || isRequestingPermission) && styles.pressed,
+                ]}
                 testID="deviceLogin.allowCamera"
               >
                 <Text style={styles.primaryButtonLabel}>
-                  {permission && !permission.canAskAgain ? t("Open Settings") : t("Allow camera")}
+                  {!cameraState.canAskAgain ? t("Open Settings") : t("Allow camera")}
                 </Text>
               </Pressable>
+            </View>
+          ) : cameraState.kind === "mountError" ? (
+            <View style={styles.card} testID="deviceLogin.mountError">
+              <Text style={styles.cardTitle}>{t("Couldn't open the camera.")}</Text>
+              <Text style={styles.body}>{cameraState.message}</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={retryCamera}
+                style={({ pressed }) => [styles.primaryButton, pressed && styles.pressed]}
+                testID="deviceLogin.retryCamera"
+              >
+                <Text style={styles.primaryButtonLabel}>{t("Retry")}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={switchCameraFacing}
+                style={({ pressed }) => [styles.linkButton, pressed && styles.pressed]}
+                testID="deviceLogin.switchCamera"
+              >
+                <Text style={styles.linkText}>{t("Switch camera")}</Text>
+              </Pressable>
+            </View>
+          ) : (
+            // Android's CameraX PreviewView uses a SurfaceView (PERFORMANCE
+            // mode) behind the window. Putting borderRadius + overflow:"hidden"
+            // + an opaque background on its wrapper breaks SurfaceView
+            // compositing on Android 15 / Fabric / Mali GPUs (rendering a solid
+            // black box). Keep the Android wrapper transparent and unclipped,
+            // and mount CameraView only after onLayout provides concrete pixel
+            // dimensions so PreviewView never lays out its SurfaceView at 0×0.
+            <View
+              onLayout={handleScannerLayout}
+              style={[styles.scannerFrame, isAndroid ? styles.scannerFrameAndroid : styles.scannerFrameIos]}
+              testID="deviceLogin.scanner"
+            >
+              {cameraState.shouldMountCamera && frameSize ? (
+                <CameraView
+                  barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+                  facing={facing}
+                  key={`${facing}-${cameraKey}`}
+                  onBarcodeScanned={onBarcodeScanned}
+                  onCameraReady={() => setCameraReady(true)}
+                  onMountError={handleCameraMountError}
+                  style={
+                    isAndroid
+                      ? { height: frameSize.height, width: frameSize.width }
+                      : StyleSheet.absoluteFill
+                  }
+                />
+              ) : null}
+
+              <View pointerEvents="none" style={styles.scannerOverlay}>
+                <View style={[styles.corner, styles.cornerTopLeft]} />
+                <View style={[styles.corner, styles.cornerTopRight]} />
+                <View style={[styles.corner, styles.cornerBottomLeft]} />
+                <View style={[styles.corner, styles.cornerBottomRight]} />
+                {!cameraReady ? <ActivityIndicator color={colors.cinnabar} /> : null}
+              </View>
             </View>
           )
         ) : null}
@@ -213,10 +396,13 @@ export function DeviceLoginScreen({ client, initialCode = null, onBack, adopt }:
             </Pressable>
           </View>
         ) : null}
-      </View>
+      </ScrollView>
     </View>
   );
 }
+
+const CORNER_SIZE = 24;
+const CORNER_WIDTH = 3;
 
 const styles = StyleSheet.create({
   backButton: {
@@ -254,6 +440,36 @@ const styles = StyleSheet.create({
     paddingBottom: 36,
     paddingHorizontal: 24,
     paddingTop: 72,
+  },
+  corner: {
+    borderColor: colors.cinnabar,
+    height: CORNER_SIZE,
+    position: "absolute",
+    width: CORNER_SIZE,
+  },
+  cornerBottomLeft: {
+    borderBottomWidth: CORNER_WIDTH,
+    borderLeftWidth: CORNER_WIDTH,
+    bottom: 10,
+    left: 10,
+  },
+  cornerBottomRight: {
+    borderBottomWidth: CORNER_WIDTH,
+    borderRightWidth: CORNER_WIDTH,
+    bottom: 10,
+    right: 10,
+  },
+  cornerTopLeft: {
+    borderLeftWidth: CORNER_WIDTH,
+    borderTopWidth: CORNER_WIDTH,
+    left: 10,
+    top: 10,
+  },
+  cornerTopRight: {
+    borderRightWidth: CORNER_WIDTH,
+    borderTopWidth: CORNER_WIDTH,
+    right: 10,
+    top: 10,
   },
   error: {
     color: colors.cinnabarDeep,
@@ -301,11 +517,28 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   scannerFrame: {
+    alignSelf: "center",
     aspectRatio: 1,
+    maxWidth: 400,
+    width: "100%",
+  },
+  scannerFrameAndroid: {
+    backgroundColor: "transparent",
+  },
+  scannerFrameIos: {
     backgroundColor: colors.onyx,
     borderRadius: 18,
     overflow: "hidden",
-    width: "100%",
+  },
+  scannerOverlay: {
+    alignItems: "center",
+    backgroundColor: "transparent",
+    bottom: 0,
+    justifyContent: "center",
+    left: 0,
+    position: "absolute",
+    right: 0,
+    top: 0,
   },
   screen: {
     backgroundColor: colors.mist,

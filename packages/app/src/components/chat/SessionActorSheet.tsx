@@ -40,7 +40,6 @@ import {
   resolveAgentRuntimeWorkspaceId,
   runtimeStartWorkspaceArgs,
 } from '@/lib/teamclu/resolve-runtime-start-workspace'
-import { runtimePermissionStartFields } from '@/lib/teamclu/sync-session-permission-mode'
 
 /** Temporarily disabled — re-enable when session kick/remove is ready to ship. */
 const SESSION_REMOVE_PARTICIPANT_ENABLED = false
@@ -750,7 +749,6 @@ export function SessionActorPanel({ sessionId, teamId }: SessionActorPanelProps)
           sessionId,
           agentType,
           initialPrompt: '',
-          ...runtimePermissionStartFields(sessionId, candidate.id),
         })
         if (!result.accepted) {
           // Tolerate "already running"-style rejections — log and proceed.

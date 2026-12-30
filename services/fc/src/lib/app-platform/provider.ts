@@ -99,8 +99,14 @@ export interface ComputeOps {
   readHttpTriggerId?(name: string, signal?: AbortSignal): Promise<string>;
   deleteHttpTrigger(functionName: string): Promise<void>;
   ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }>;
-  ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
+  ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal, originKeyInjected?: boolean): Promise<string>;
   readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
+  verifyApigTrigger?(
+    functionName: string, target: OriginTarget,
+    expected: { endpoint: string; triggerId: string; functionArn: string },
+    verifyDeployment: () => Promise<void>, signal: AbortSignal, preflight?: () => Promise<void>,
+    current?: () => Promise<boolean>,
+  ): Promise<boolean>;
   readPrivateOriginSecurity(
     functionName: string,
     target: OriginTarget,

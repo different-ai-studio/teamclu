@@ -1644,6 +1644,9 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
                 );
               }
               const msg = item.message;
+              if (msg.kind.trim().toLowerCase() === "permission_request") {
+                return null;
+              }
               const isOwn = ownActorId ? msg.senderActorId === ownActorId : false;
               const replyToMessage =
                 msg.replyToMessageId && msg.replyToMessageId.length > 0

@@ -1,6 +1,30 @@
 {
   "internalApi": {
     "appApi": "内部 API",
+    "origin": "环境登记与验收",
+    "originRequired": "首次发布或新增接口前，请先通过当前环境的回源验收，再刷新验收状态。",
+    "originRevision": "凭据修订号",
+    "originDeployment": "匹配的部署 ID",
+    "originCheck": "应用级回源验收",
+    "refreshOrigin": "刷新验收状态",
+    "recheckOrigin": "重新验收",
+    "resetOrigin": "重置回源密钥",
+    "origin_unconfigured": "尚未配置回源凭据。请在下方登记接口文档。",
+    "origin_pending_deployment": "凭据已就绪。请确认部署到当前环境，部署后刷新验收状态。",
+    "origin_pending": "等待应用验收结果，请稍后刷新。",
+    "origin_passed": "当前部署已通过回源验收。请另行验证实际业务调用。",
+    "origin_failed": "当前部署未通过回源验收。",
+    "origin_unknown": "暂时无法确认当前部署的验收结果。",
+    "originRisk": "首次发布、新增接口和新增授权受限。已有授权仍可能生效，请核对风险，必要时从团队目录撤权。",
+    "originImpact": "重置会保留已有授权，可能中断此环境的调用。请重新部署并通过验收。部署失败时请重试部署，无需再次重置。",
+    "originNotice": "登记前请检查 /internal/api 及其子路径是否已有公网业务。接入后公网入口会拒绝这些路径。保存草稿以登记接口，确认部署并通过验收后再发布和授权。当前部署已通过验收时可直接复用。",
+    "origin_binding": "请核对当前环境与在服部署的绑定，再重新验收。",
+    "origin_trigger": "请核对当前部署的私网触发器，再重新验收。",
+    "origin_public": "未确认公网入口已拒绝访问。请检查域名和代理配置。",
+    "origin_missing": "未确认应用拒绝缺少密钥的请求。请检查应用是否返回 401。",
+    "origin_wrong": "未确认应用拒绝错误密钥。请检查应用是否返回 401。",
+    "origin_positive": "有效凭据检测未通过。请核对部署与健康检查响应。",
+    "origin_unavailable": "验收服务暂不可用，请稍后重试。",
     "checkEntry": "核对提供方入口",
     "entryFailed": "无法获取入口证据。请确认权限和服务版本后重试，仍可单独撤权。",
     "checkedAt": "核对时间",
@@ -41,6 +65,7 @@
     "single": "旧版应用级管理",
     "environmentAccess": "环境授权",
     "credentials": "调用方凭据",
+    "providerApp": "提供方应用",
     "callerApp": "调用方应用",
     "chooseApp": "选择应用",
     "chooseEnvironment": "选择环境",
@@ -62,7 +87,7 @@
     "renewApproval": "重新确认更换凭据",
     "disabling": "旧凭据停用中。仅在原管理员或环境修订发生变更时重新确认。服务端会拒绝重复审批。",
     "catalog": "团队目录",
-    "documents": "文档发布",
+    "documents": "旧版文档发布",
     "requests": "我的申请",
     "inbox": "收到的申请",
     "confirmations": "Agent 待确认",
@@ -112,7 +137,7 @@
     "impact": "受影响调用方",
     "policy": "兼容策略",
     "notes": "迁移说明",
-    "namespaceNotice": "草稿不保留公网路径。首次发布会在此应用的公网代理上保留整个 /internal/api/v1 前缀，已有的同前缀公网接口将返回 404。历史发布也会保留此前缀，停用、撤权或退役均不会自动解除。卸载重装不继承旧授权。建议先发布契约再部署代码。若先部署，须在业务处理前验签并默认拒绝访问。",
+    "namespaceNotice": "环境登记会影响 /internal/api 及其子路径的公网访问。旧版应用级发布会保留整个 /internal/api/v1 前缀，已有的同前缀公网接口将返回 404。请先核对受影响的公网接口。停用、撤权或退役不会自动恢复公网访问，重装不会恢复旧授权。",
     "visibility": "我确认向团队所有成员公开文档，包括个人应用的接口。移除的接口将退役。",
     "selection": "仅授权勾选的接口，未选中的申请项将被拒绝。",
     "expires": "过期时间",
@@ -1209,41 +1234,11 @@
     "showLess": "收起",
     "streamingBar": {
       "streamingActive": "正在回复",
-      "waitingApproval": "等待你审批后继续…",
       "waitingQuestion": "等待你的回答",
       "expand": "展开",
       "collapse": "收起",
       "enlarge": "放大",
       "restore": "还原"
-    },
-    "permissionCard": {
-      "requestExecuteCommand": "请求执行命令",
-      "requestWriteFile": "请求写入文件",
-      "requestEditFile": "请求编辑文件",
-      "requestReadFile": "请求读取文件",
-      "requestAccessExternalPath": "请求访问外部路径",
-      "requestRunSkill": "请求运行技能",
-      "requestedSkill": "请求的技能",
-      "sourceToolInvocation": "来自 {{tool}} 工具调用",
-      "waitingExternalPathApproval": "读取工作区外路径前需要你的确认",
-      "childSessionWaitingApproval": "子智能体正在等待你的审批",
-      "subagentUnboundTaskWaitingApproval": "子智能体任务等待审批（未能定位具体任务）",
-      "toolInvocationWaitingApproval": "工具调用正在等待你的审批",
-      "waitingForApproval": "等待 {{name}} 批准",
-      "queuePosition": "第 {{current}} / {{total}} 条",
-      "approvalSectionAria": "权限审批",
-      "approve": "允许",
-      "outcomeColdAria": "审批不可用",
-      "outcomeColdTitle": "无法提交审批",
-      "outcomeColdBody": "智能体连接已结束，此请求不会执行。",
-      "outcomeDismiss": "知道了",
-      "outcomeContinue": "在会话中继续",
-      "sendFailed": "未能发送你的选择，请重试。",
-      "retry": "重试"
-    },
-    "permissionNotify": {
-      "waitingTitle": "本机智能体等你批准",
-      "fallbackTool": "一个工具调用"
     },
     "todo": {
       "stackSummary": "{{count}} 项任务 · {{completed}} 已完成"
@@ -1284,10 +1279,6 @@
         "title": "Bash",
         "defaultDescription": "执行命令",
         "noOutput": "无输出"
-      },
-      "permission": {
-        "bash": "Bash",
-        "tool": "工具"
       },
       "pageNav": {
         "title": "页面链接",
@@ -1332,7 +1323,6 @@
       "task": {
         "title": "子助手",
         "defaultDescription": "子助手任务",
-        "waitingPermission": "等待授权",
         "collapsePrompt": "收起"
       },
       "roleLoad": {
@@ -1398,10 +1388,6 @@
       "installed": "已安装",
       "modelSettings": "语音模型设置",
       "unsupported": "本机暂不支持本地语音输入"
-    },
-    "permissionMode": {
-      "default": "询问",
-      "fullAccess": "完全访问权限"
     },
     "knowledgeMode": {
       "title": "知识库",
@@ -1950,7 +1936,6 @@
     "unpin": "取消固定",
     "moreActions": "更多操作",
     "closeActions": "关闭操作",
-    "awaitingConfirmation": "等待确认",
     "sessionRunning": "运行中",
     "loadMore": "加载更多",
     "archive": "归档",
@@ -2057,12 +2042,7 @@
     "retry": "重试"
   },
   "permission": {
-    "request": "权限请求",
-    "deny": "拒绝",
-    "alwaysAllow": "始终允许",
-    "read": "读取",
-    "write": "写入",
-    "edit": "编辑"
+    "deny": "拒绝"
   },
   "app": {
     "fileUpdated": "文件已更新",
@@ -2197,7 +2177,7 @@
       "enableFailed": "没能开启主会话：{{message}}",
       "serverActions": "允许 App 后端投递动作",
       "serverActionsHint": "访客不用登录平台，比如求职者上传简历后由后端触发评估",
-      "serverActionsConfirm": "打开后，任何能让这个 App 的后端发请求的人（公开 App 就是任何人）都可以间接唤醒你的智能体，它要读的内容可能来自陌生人。主会话是完全访问，建议放在一台专用机器上。确定打开吗？"
+      "serverActionsConfirm": "打开后，任何能让这个 App 的后端发请求的人（公开 App 就是任何人）都可以间接唤醒你的智能体，它要读的内容可能来自陌生人。智能体执行工具前不会再询问你，建议放在一台专用机器上。确定打开吗？"
     },
     "emptyHero": {
       "title": "说一句话，做一个团队用得上的应用",
@@ -3133,9 +3113,11 @@
     "deploymentHistory": {
       "details": "版本详情",
       "title": "发布记录",
-      "head": "分支 HEAD",
-      "live": "在服提交",
-      "different": "提交不同",
+      "head": "分支最新提交",
+      "live": "在服版本来源",
+      "different": "提交编号不同，无法确认源码是否一致",
+      "sameTree": "分支源码与在服版本一致",
+      "changedTree": "分支源码与在服版本不同",
       "same": "提交相同",
       "incomplete": "无法完整比较",
       "none": "暂无在服部署",
@@ -3384,10 +3366,6 @@
       "appearance": "外观",
       "language": "语言",
       "languageDesc": "选择应用界面语言",
-      "defaultPermission": "默认权限",
-      "defaultPermissionDesc": "之后新开的会话用这个权限。已经启动过的会话保持自己的权限，改这里不会动它们。",
-      "defaultPermissionAsk": "询问",
-      "defaultPermissionFullAccess": "完全访问",
       "closeWindow": "关闭窗口时",
       "closeWindowAsk": "每次询问",
       "closeWindowTray": "最小化到托盘（保持智能体）",
@@ -4546,9 +4524,6 @@
       "noJobs": "暂无定时作业",
       "noJobsDesc": "创建您的第一个自动化任务，让 AI 助手按计划执行操作。例如，每 30 分钟检查一次审批平台。",
       "createFirstJob": "创建您的第一个作业",
-      "fullAccess": "完全访问权限",
-      "fullAccessDesc": "自动批准工具调用。定时任务无人值守，弹出审批也没人处理。",
-      "fullAccessOffDesc": "需要人工审批。任务会一直等待，直到有人处理或超时。",
       "reuseSession": "复用同一会话",
       "reuseSessionOnDesc": "每次运行在同一条云端会话里继续对话，共享上下文。",
       "reuseSessionOffDesc": "每次运行新建一条会话（默认）。",

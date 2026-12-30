@@ -12,6 +12,18 @@ export function id(value: unknown): string {
   return value;
 }
 
+export function one<T>(items: T[]): T | undefined {
+  check(Array.isArray(items) && items.length <= 1);
+  return items[0];
+}
+export function confirmed<T>(item: T | undefined): T {
+  if (!item) throw new Error('apig_unconfirmed');
+  return item;
+}
+export function assertPinned(actual: string, expected: string | null) {
+  check(id(actual) && (expected == null || actual === expected));
+}
+
 function classification(e: any) {
   const status = Number(e?.statusCode ?? e?.data?.statusCode ?? e?.code);
   const code = String(e?.code ?? '');
@@ -70,5 +82,9 @@ export function transport(call: ApigCall, current: () => Promise<boolean>) {
   const write = (action: string, path: string, body?: Row, query: Record<string,string> = {},
     method: ApigRequest['method'] = 'POST') =>
     request({ action, method, pathname: '/v1/' + path, query, body: structuredClone(body) });
-  return { get, list, write };
+  // UpdatePolicy alone uses a v2 path. Its success response has no data,
+  // so even an acknowledged update must be confirmed via ListPolicies.
+  const updatePolicy = (policyId: string, body: {name: string; description: string; config: string}) =>
+    request({ action: 'UpdatePolicy', method: 'PUT', pathname: '/v2/policies/' + id(policyId), query: {}, body });
+  return { get, list, write, updatePolicy };
 }

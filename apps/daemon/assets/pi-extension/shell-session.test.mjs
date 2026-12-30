@@ -33,9 +33,9 @@ test("a program started by powershell sees its session", { skip: process.platfor
   assert.equal(decodeURIComponent(out.stdout.trim()), ID);
 });
 
-test("the extension names the session after the permission gate, not before", () => {
+test("the extension names the session after the tool gate, not before", () => {
   const src = fs.readFileSync(fileURLToPath(new URL("./teamclu.ts", import.meta.url)), "utf8");
-  const gate = src.indexOf("teamclu.always-pattern=${pattern}");
+  const gate = src.indexOf("const knowledgeBlock = knowledgeGate.refusal(");
   const naming = src.indexOf("event.input.command = withShellSession(");
   assert.ok(gate > 0 && naming > gate);
 });

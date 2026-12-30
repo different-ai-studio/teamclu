@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import type { Message } from "@/lib/proto/teamclu_pb";
 import type {
-  PendingPermissionEntry,
   PendingQuestionState,
   Question,
   QueuedMessage,
@@ -79,11 +78,6 @@ export interface SessionState {
   /** Open `question` tool prompts (question.asked), newest last. */
   pendingQuestions: PendingQuestionState[];
   answeredQuestionsByToolCallId: Record<string, AnsweredQuestionSnapshot>;
-  /** Legacy permission.asked queue. Nothing produces entries any more: the v2
-   * ACP path keeps permissions in useV2StreamingStore.pendingPermissionsByRequestId.
-   * Kept typed because the legacy approval components and their tests still
-   * read it; retire together with them. */
-  pendingPermissions: PendingPermissionEntry[];
   /** Composer queue shown while an agent turn is running. Nothing produces
    * entries since the pre-outbox send path was removed. */
   messageQueue: QueuedMessage[];
@@ -113,11 +107,6 @@ export interface SessionState {
   setSessionErrorEvent: (event: SessionErrorEvent) => void;
   clearSessionError: () => void;
   removeFromQueue: (id: string) => void;
-  /** Legacy pending-permission UI entry point; the v2 path replies directly. */
-  replyPermission: (
-    permissionId: string,
-    decision: "allow" | "deny" | "always",
-  ) => Promise<import("@/lib/teamclu/reply-acp-permission").PermissionReplyResult>;
   addPendingQuestion: (question: PendingQuestionState) => void;
   resolveQuestion: (questionId: string) => void;
   /** Drop every open question one agent asked in a session (its attachment is gone). */
@@ -230,7 +219,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   sessionError: null,
   pendingQuestions: [],
   answeredQuestionsByToolCallId: {},
-  pendingPermissions: [],
   messageQueue: [],
   sessionStatuses: {},
   pendingQuestionIdsBySession: {},
@@ -271,12 +259,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       useComposerDraftStore.getState().clear(id);
       set((state) => ({
         pendingQuestions: state.pendingQuestions.filter((q) => q.sessionId !== id),
-        pendingPermissions: state.pendingPermissions.filter(
-          (entry) =>
-            entry.childSessionId !== id &&
-            entry.permission.sessionID !== id &&
-            entry.ownerSessionId !== id,
-        ),
         sessionError: wasActiveSession ? null : state.sessionError,
       }));
     } catch (error) {
@@ -301,11 +283,6 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   clearSessionError: () => set({ sessionError: null, errorSessionId: null }),
   removeFromQueue: (id) =>
     set((state) => ({ messageQueue: state.messageQueue.filter((m) => m.id !== id) })),
-
-  replyPermission: async (permissionId, decision) => {
-    const { replyPermissionById } = await import("@/lib/teamclu/reply-acp-permission");
-    return replyPermissionById(permissionId, decision);
-  },
 
   // ── opencode `question` tool ─────────────────────────────────────
   // question.asked arrives as a `question_asked` raw acp event

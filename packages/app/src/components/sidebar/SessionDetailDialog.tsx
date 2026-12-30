@@ -129,7 +129,6 @@ function activityLabel(
 ) {
   if (!activity) return null
   if (activity.state === 'running') return t('sidebar.sessionRunning', 'Running')
-  if (activity.kind === 'permission') return t('sidebar.awaitingConfirmation', 'Awaiting confirmation')
   if (activity.kind === 'question') return t('sessions.detail.awaitingQuestion', 'Awaiting answer')
   return t('sessions.detail.waiting', 'Waiting')
 }

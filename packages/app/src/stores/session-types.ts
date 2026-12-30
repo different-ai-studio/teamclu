@@ -35,18 +35,6 @@ export interface SessionStatusInfo {
   type: string;
 }
 
-/** Permission request as carried by a legacy permission.asked event. */
-export interface PermissionAskedEvent {
-  id: string;
-  permission: string;
-  sessionID?: string;
-  patterns?: string[];
-  always?: string[];
-  alwaysAllow?: boolean;
-  decision?: "pending" | "approved" | "denied" | "allowlisted";
-  metadata?: Record<string, unknown>;
-}
-
 /** Structured agent-turn error rendered by SessionErrorAlert. */
 interface SessionErrorEventDetail {
   name?: string;
@@ -61,14 +49,6 @@ interface SessionErrorEventDetail {
 export interface SessionErrorEvent {
   sessionId?: string | null;
   error?: SessionErrorEventDetail;
-}
-
-export interface PendingPermissionEntry {
-  permission: PermissionAskedEvent;
-  childSessionId: string | null;
-  ownerSessionId?: string | null;
-  sourceToolName?: string | null;
-  sourceToolCallId?: string | null;
 }
 
 export interface ToolCallPermission {
@@ -229,7 +209,6 @@ export interface Message {
     cache: { read: number; write: number };
   };
   cost?: number;
-  permissionRequest?: PermissionAskedEvent;
   // Model information (stored per-message)
   modelID?: string;
   providerID?: string;

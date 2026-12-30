@@ -15,6 +15,8 @@ export async function runApigRetirement({config, rpc, call, signal, env=process.
   config: ApigConfig; rpc: ServiceRpc; call?: ApigCall; signal?: AbortSignal; env?: NodeJS.ProcessEnv;
 }) {
   try {
+    const running = () => !signal?.aborted;
+    check(running());
     const proof = await rpc('app_api_apig_exit_next',{p_gateway:config.gatewayEnvironmentId}) as Exit | null;
     if (proof === null) return false;
     check(['rotate','undeploy'].includes(proof.kind) && proof.gatewayEnvironmentId===config.gatewayEnvironmentId &&
@@ -22,7 +24,10 @@ export async function runApigRetirement({config, rpc, call, signal, env=process.
     for (const field of ['region','accountId','environmentId','httpApiId'] as const)
       check(proof.namespace[field]===config[field]);
     for (const value of [proof.appId, proof.appEnvironmentId, proof.operationId]) assertUuid(value);
-    const current = async () => !signal?.aborted && await rpc('app_api_apig_exit_current',{p_proof:proof})===true;
+    // A shutdown can race the proof RPC itself. Leave the exit pending for
+    // replay if it arrives before either the disable or its final ACK.
+    const current = async () => running() &&
+      await rpc('app_api_apig_exit_current',{p_proof:proof})===true && running();
     check(await current());
     if (proof.reservationId !== null) {
       assertUuid(proof.reservationId);

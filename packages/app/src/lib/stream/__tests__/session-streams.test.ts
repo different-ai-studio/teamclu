@@ -33,8 +33,8 @@ describe("useSessionStreams", () => {
     });
   });
 
-  // ChatPanel and SessionChatColumn derive the dock's agent list, the plan and
-  // the permission queue from this. Subscribing them to the session revision
+  // ChatPanel and SessionChatColumn derive the dock's agent list and the plan
+  // from this. Subscribing them to the session revision
   // re-rendered the whole column and composer on every frame of a reply.
   it("does not re-render on text deltas", () => {
     delta("first");
@@ -70,7 +70,7 @@ describe("useSessionStreams", () => {
     expect(result.current.map((entry) => entry.actorId)).toEqual(order);
   });
 
-  it("re-renders when the plan, a permission or liveness changes", () => {
+  it("re-renders when the plan or liveness changes", () => {
     delta("first");
     const { result } = renderHook(() => useSessionStreams(SID));
 
@@ -79,17 +79,6 @@ describe("useSessionStreams", () => {
       flushPendingSessionRevisionsForTests();
     });
     expect(result.current[0]?.planEntries).toHaveLength(1);
-
-    act(() => {
-      store().setPermissionRequest(SID, ACTOR, {
-        requestId: "r1",
-        toolName: "bash",
-        description: "",
-        params: {},
-      });
-      flushPendingSessionRevisionsForTests();
-    });
-    expect(Object.keys(result.current[0]?.pendingPermissionsByRequestId ?? {})).toEqual(["r1"]);
 
     act(() => {
       store().finalize(SID, ACTOR);
@@ -111,7 +100,6 @@ describe("useSessionStreams", () => {
       parts: [],
       toolCalls: [],
       planEntries: [],
-      pendingPermissionsByRequestId: {},
       errorMessage: null,
       errorDetails: null,
       lastUpdate,

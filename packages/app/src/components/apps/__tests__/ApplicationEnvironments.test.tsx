@@ -439,3 +439,32 @@ it('does not duplicate visible targets and reads only the visible source when ap
   expect(apps.listEnvironmentDeployments).toHaveBeenLastCalledWith({ appId: 'a', appEnvironmentId: 'test' })
   expect(apps.getApp).not.toHaveBeenCalledWith('a', { appEnvironmentId: 'prod' })
 })
+
+it.each(['refresh', 'reopen'])('refreshes only the released target in place on %s', async mode => {
+  let released = false
+  apps.listEnvironmentDeployments.mockImplementation(async target => ({
+    ...target, bindingRevision: '17', branch: 'main', items: [],
+    servingAttempt: { ...target, serving: true, status: 'succeeded',
+      generation: target.appEnvironmentId === 'test' ? '9' : released ? '12' : '11' },
+  }))
+  apps.listEnvironmentRequests.mockImplementation(async () => ({
+    viewerActorId: 'owner', submitSourceEnvironmentIds: [],
+    policy: { mode: 'direct', revision: 0, protected: false, sourceEnvironmentIds: [] },
+    items: [{ id: 'one', kind: 'promotion', state: released ? 'released' : 'running',
+      actorId: 'other', createdAt: '2026-12-30T12:00:00Z', snapshot: { policyRevision: 0, bindingRevision: '17' } }],
+  }))
+  show()
+  const table = await screen.findByRole('table')
+  expect(await within(table).findByText('#11')).toBeVisible()
+  fireEvent.click(await screen.findByRole('button', { name: 'apps.requests.title · Prod' }))
+  const section = (await screen.findByText('apps.requests.running')).closest('section')!
+  apps.listEnvironmentDeployments.mockClear()
+  const toggle = screen.getByRole('button', { name: 'apps.requests.title · Prod' })
+  if (mode === 'reopen') fireEvent.click(toggle)
+  released = true
+  fireEvent.click(mode === 'reopen' ? toggle : within(section).getByText(label('refresh')))
+  expect(await within(table).findByText('#12')).toBeVisible()
+  expect(within(table).getByText('#9')).toBeVisible()
+  expect(within(section).getByText('apps.requests.released')).toBeVisible()
+  expect(apps.listEnvironmentDeployments).toHaveBeenCalledTimes(1)
+})

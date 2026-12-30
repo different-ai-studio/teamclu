@@ -64,6 +64,14 @@ grant execute on function amux.lock_environment_snapshots(uuid[],uuid[]),
  amux.app_api_actor(uuid,uuid,text) to scoped_placement_fixture;
 grant execute on function amux.app_api_lock_grant_pair(uuid,uuid,uuid,uuid,uuid) to scoped_placement_fixture;
 set local role service_role;
+-- The historical scoped upgrade harness also runs this file before origin enrollment exists.
+select to_regclass('amux.app_api_origin_documents') is not null as origin_installed \gset
+\if :origin_installed
+select throws_ok(:'lookup','42501',null,'missing publication scope read denies placement');
+reset role;
+grant select (app_id, document_id, app_environment_id) on amux.app_api_origin_documents to scoped_placement_fixture;
+set local role service_role;
+\endif
 select lives_ok(:'lookup','separate owner can resolve through explicit helper grant');
 reset role;
 rollback to split_owner;

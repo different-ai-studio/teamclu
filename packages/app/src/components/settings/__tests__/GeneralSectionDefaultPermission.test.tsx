@@ -1,9 +1,8 @@
 import * as React from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 
 const mockInvoke = vi.fn()
-const mockReportDevicePermissionDefault = vi.fn()
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: mockInvoke,
@@ -102,10 +101,6 @@ vi.mock('../TeamDefaultAgentCard', () => ({
   TeamDefaultAgentCard: () => null,
 }))
 
-vi.mock('@/lib/teamclu/sync-session-permission-mode', () => ({
-  reportDevicePermissionDefault: mockReportDevicePermissionDefault,
-}))
-
 const findSelectByValue = (value: string) =>
   screen
     .getAllByTestId('app-select')
@@ -116,8 +111,6 @@ describe('GeneralSection default permission setting', () => {
     vi.resetModules()
     mockInvoke.mockReset()
     mockInvoke.mockResolvedValue(null)
-    mockReportDevicePermissionDefault.mockReset()
-    mockReportDevicePermissionDefault.mockResolvedValue(undefined)
     window.localStorage.clear()
 
     Object.defineProperty(window, 'matchMedia', {
@@ -130,38 +123,12 @@ describe('GeneralSection default permission setting', () => {
     })
   })
 
-  it('renders the default permission card with ask and full-access options', async () => {
+  it('does not offer a default tool-permission setting', async () => {
     const { GeneralSection } = await import('../GeneralSection')
 
     render(<GeneralSection />)
 
-    expect(screen.getByText('默认权限')).toBeInTheDocument()
-    expect(
-      screen.getByText(
-        '之后新开的会话用这个权限。已经启动过的会话保持自己的权限，改这里不会动它们。',
-      ),
-    ).toBeInTheDocument()
-    expect(screen.getAllByText('询问').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('完全访问').length).toBeGreaterThan(0)
-
-    const select = findSelectByValue('default')
-    expect(select).toBeTruthy()
-  })
-
-  it('persists the choice and reports it as the device default', async () => {
-    const { GeneralSection } = await import('../GeneralSection')
-
-    render(<GeneralSection />)
-
-    const select = findSelectByValue('default')
-    expect(select).toBeTruthy()
-    fireEvent.change(select!, { target: { value: 'fullAccess' } })
-
-    expect(window.localStorage.getItem('teamclu-default-session-permission-mode')).toBe(
-      'fullAccess',
-    )
-    expect(mockReportDevicePermissionDefault).toHaveBeenCalledTimes(1)
-    expect(mockReportDevicePermissionDefault).toHaveBeenCalledWith('fullAccess')
-    expect(findSelectByValue('fullAccess')).toBeTruthy()
+    expect(screen.queryByText('默认权限')).not.toBeInTheDocument()
+    expect(findSelectByValue('default')).toBeUndefined()
   })
 })

@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from './internal-variables.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isBindingRevision } from '../app-environments/access.js';
 import { ApiError } from '../http-utils.js';
@@ -21,6 +22,7 @@ export type ScopedDeploymentSource = {
   read(signal?: AbortSignal): Promise<{
     target: DeploymentTarget;
     apigTargets?: string[];
+    originSecret?: Parameters<typeof buildScopedDeployment>[5];
     callers: Parameters<typeof buildScopedDeployment>[1];
     providers: Parameters<typeof buildScopedDeployment>[2];
   } | null>;
@@ -86,7 +88,7 @@ export async function prepareScopedDeployment(
             sealedArchive.locator !== input.archiveEvidence.locator
       )
         unavailable();
-      return { material, variables: buildScopedDeployment(target, callers, providers, env, material.apigTargets) };
+      return { material, variables: buildScopedDeployment(target, callers, providers, env, material.apigTargets, material.originSecret) };
     } catch {
       // Neither reader errors nor credential details may escape to the client.
       unavailable();
@@ -97,7 +99,7 @@ export async function prepareScopedDeployment(
     const current = await snapshot();
     if (
       !isDeepStrictEqual(first, current) ||
-      Object.keys(variables).some((key) => key.startsWith('TEAMCLU_INTERNAL_API_'))
+      Object.keys(variables).some((key) => isInternalApiVariable(key))
     )
       unavailable();
     Object.assign(variables, current.variables);

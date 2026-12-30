@@ -2,7 +2,7 @@
 
 ## 当前架构基线
 
-**2026-12-29 已选定阿里云私网云原生 API 网关（APIG）替代内网 Kong。** 公网入口保持现状。杭州 dev 仅完成隔离 PoC，现有 App 仍走原链路。目标架构不启用 FC 入站 VPC 绑定，保留 FC 出站 VPC 配置。
+**2026-12-30 基线**　私网 Serverless APIG 使用 DNS 后端，通过 HTTPS 访问 App 唯一的 FC 私网 HTTP Trigger。杭州 dev 的内部 Kong 和密钥写入器已退役。APIG 尚未启用。平台 invoke 关闭。
 
 ### 调用与管理路径
 
@@ -10,18 +10,20 @@
 flowchart LR
   U[公网用户] --> X[app-external-gateway]
   X -->|普通路径| L[Cloud API · 现有登录策略]
+  X -->|内部路径| D[拒绝]
   L -->|HS256| T[FC 私网 HTTP Trigger]
-  T --> B[App B · Prod · FC]
-  A[App A · Test · FC] -->|API Key| G[私网云原生 API 网关]
-  G -->|路由授权通过 · TLS| F[原生 FC3 后端]
-  F -->|服务关联角色调用| B
+  A[App A · Test] -->|私网 HTTP · X-API-Key| G[私网 Serverless APIG]
+  G -->|精确授权 · DNS 后端 HTTPS 443 · 覆盖 Origin Key| T
+  T -->|普通路径需 HS256| B[App B · Prod]
+  T -->|内部路径豁免 HS256| V[App B 在业务逻辑前验证 Origin Key]
+  V -->|通过| B
   M[管理员或获授权的 Agent] --> C[Cloud API · 授权管理]
   C <-->|RPC| P[(Platform DB · 授权、任务、回执)]
   C -.->|阿里云 OpenAPI 配置| G
 ```
 
-- **公网业务**保留登录策略、私网 HTTP Trigger 和 HS256，关闭默认公网 URL。公网链路必须拒绝内部路径。隔离测试中，持有有效 HS256 可通过 Trigger 请求内部路径，不能只靠 Trigger 区分业务入口。
-- **内网业务**从调用方直接请求私网网关，逐请求校验 Consumer 凭据与路由授权。网关按目标环境的函数名和版本或别名选择 FC3 服务，通过 `AliyunServiceRoleForNativeApiGwInvokeFC` 调用。不依赖 HTTP Trigger、每 App 的 FC 内网自定义域名或 Kong 签发的 RS256。网关路由域名与 FC 回源域名是两个概念。
+- **公网业务**保留现有登录策略和普通路径的 HS256 验证，关闭 FC 默认公网 URL。公网默认域名和自定义域名都必须在登录跳转前拒绝内部命名空间。
+- **内网业务**调用方直接访问私网 APIG。网关验证调用方环境的 Consumer 和路由授权，移除 API Key，覆盖 `X-TeamClu-Origin-Key`，保留业务 `Authorization`。提供方 App 自行验证 Origin Key，不能以来源 IP、Host 或调用方自报身份代替。平台只提供[开发规范](2026-12-30-internal-api-agent-spec.md)，不提供 SDK 或中间件。
 - **管理面**由 Cloud API 复用现有 RPC 保存授权和持久任务，调用 APIG OpenAPI 管理配置。保留审计、部署回执、失败恢复和重新授权。无需新增数据库登录、直连、独立 Publisher、Key Writer 或 Attestor。
 
 ### 授权边界
@@ -29,8 +31,8 @@ flowchart LR
 | TeamClu 对象 | APIG 映射与约束 |
 | --- | --- |
 | 调用方应用环境 | 在网关上下文内独立的 Consumer。API Key 按需生成，通过调用方 App Secrets 交付，部署按调用方策略确认。 |
-| 提供方应用环境 | FC3 Service 指向平台核实的目标函数和版本或别名。服务关联角色的调用权限覆盖整个账号，禁止客户端任意指定函数 ARN。 |
-| 接口 | 按网关、目标环境、HTTP 方法和大小写敏感的精确路径区分。仅发布 `/internal/api/v1/` 下已登记的接口。不同目标的同名路径必须可区分，查询参数不参与授权。 |
+| 提供方应用环境 | 使用受信部署回读的 FC 私网域名和同一 HTTP Trigger。Origin Key 为该环境的系统 Secret，管理员只能查看状态和重置。 |
+| 接口 | 按网关、目标环境、HTTP 方法和大小写敏感的精确路径区分。仅发布 `/internal/api/*` 下已登记的业务接口，版本号可选。查询参数不参与授权，不支持通配符授权。 |
 | 授权 | Consumer 仅授权到指定路由。每个独立授权的方法和路径使用独立路由。启用消费者认证后才开放流量。撤权只移除对应关系，保留其他有效授权。 |
 
 功能默认可用、默认零授权。提供方目标环境管理员决定授权。两端应用环境 ID 必须显式指定，核对 App 归属、同团队与唯一共同网关。允许 A.Test → B.Prod。新环境不继承凭据或授权，改名和切换默认环境不转移权限。受保护环境在审批接入前拒绝变更。
@@ -39,11 +41,14 @@ Cloud API 按最新意图对账，遇到超时先读回，再决定是否重试�
 
 ### 回源与切换条件
 
-1. FC3 后端显式配置 `ServiceTls` 的 `SIMPLE` 模式。以 `HeaderModify` 移除 `X-Api-Key`，保留业务 `Authorization`。实测 `X-MSE-Consumer` 携带消费者名称。它没有原 RS256 的签名声明，切换前须验证身份头覆盖与来源隔离。依赖旧验签的 App 保留原链路直至完成兼容迁移。
-2. **FC 不限制入站来源 VPC。** 调用方通过私网访问 APIG，APIG 使用服务关联角色调用 FC3。保留 FC 出站 `vpcConfig`，默认公网 URL 继续关闭。切换前核查普通 App 的运行角色不能越权直调目标函数，并验证其他入口不能绕过内部接口授权。
-3. 切换前保留 Kong 和回滚配置。迁移后目标架构不依赖 Kong 数据库、Admin API、回源令牌刷新、签名插件或专用私钥卷。平台 invoke 保持关闭，不部署香蕉。
+1. 仅在目标环境明确接入后对单 Trigger 配置 `/internal/api/*` 豁免。普通路径保持 HS256。App 必须保护整个内部命名空间。FC 保留出站 VPC 配置，不要求入站 VPC 绑定。
+2. 调用方至网关的私网 HTTP 会明文传输凭据。网关回源使用 FC 托管证书与 HTTPS 443。隔离验证中错误 CA 或 SAN 仍可能成功，不能假设网关严格校验证书。禁止客户指定任意回源地址、重定向或 HTTP 降级。
+3. 平台只验固定 `GET /internal/api/health` 的公网拒绝、缺少密钥、错误密钥和正确密钥。通过记录绑定环境、在服部署、密钥修订及规范版本。首次验收通过才可发布文档和新增授权。更新复验失败时提示风险，保留已有授权，暂停新增。具体业务接口由 Agent 自测。
+4. 杭州 dev 兼容发布保持 APIG 关闭。启用前核对旧目录绑定、历史撤出证据、私网资源及真实公网阻断。禁止自动回退到原生 FC3 或已退役的 Kong。详见[验收记录](../verification/app-api-apig-dev.md)。
 
-### 杭州 dev 隔离 PoC 记录
+### 历史 PoC · 杭州 dev 原生 FC3 后端
+
+以下结果仅适用于旧方案，不能作为 Serverless DNS 回源的验收证据。
 
 测试使用私网 `apigw.dev.x1`、两只临时 FC、消费者 A/C 和两条精确路由。测试与 TeamClu 正式授权流程分开进行。
 
@@ -55,7 +60,7 @@ Cloud API 按最新意图对账，遇到超时先读回，再决定是否重试�
 | 两轮指定 VPC 绑定 | 均出现 FC 403 `Resource access is bound by VPC`。第二轮约 16 秒后首次观测拒绝，删除 Trigger 仍拒绝。两次解绑后约 22 秒和 38 秒首次观测恢复。采样时间不代表 SLA。 |
 | 清理 | 临时网关、托管负载均衡、安全组、路由、策略、消费者、域名映射、后端服务和测试 FC 已清理。两个服务关联角色在依赖检查后删除并独立回读。 |
 
-后续工作见[迁移计划](../superpowers/plans/2026-12-29-app-api-baseline-refactor.md)。下文为历史方案，保留早期授权图和验收依据。
+下文为历史方案，保留早期授权图和验收依据。
 
 ## 历史方案及背景
 

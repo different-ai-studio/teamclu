@@ -176,8 +176,8 @@ export async function deploymentSource(
       const current = await snapshot(signal);
       if (!current || !isDeepStrictEqual(first, current)) return null;
       if (preparing) phase = archive ? 'checksum' : 'write';
-      const { target, callers, providers, apigTargets } = current;
-      return { target, callers, providers, ...(apigTargets && { apigTargets }) };
+      const { target, callers, providers, apigTargets, originSecret } = current;
+      return { target, callers, providers, ...(apigTargets && { apigTargets }), ...(originSecret && { originSecret }) };
     },
   };
 }
@@ -210,7 +210,9 @@ function currentSnapshot(snapshot: ServingEvidence['snapshot'], facts: ServingFa
 function currentIdentities(current: readonly ScopedBinding[], live: ServingBinding, scope: Scope) {
   const deployed = [...live.callers, ...live.providers]
     .map(entry => entry.binding).filter(b => b.gatewayEnvironmentId === scope.gatewayEnvironmentId);
-  if (!Array.isArray(current) || (!deployed.length && !live.apigTargets?.includes(scope.gatewayEnvironmentId)) || current.length !== deployed.length ||
+  // Before the first grant, require the platform placement for this provider.
+  const enrolled = live.originSecret && live.originGatewayEnvironmentId === scope.gatewayEnvironmentId;
+  if (!Array.isArray(current) || (!deployed.length && !enrolled && !live.apigTargets?.includes(scope.gatewayEnvironmentId)) || current.length !== deployed.length ||
       new Set(current.map(b => b.role)).size !== current.length) return false;
   return deployed.every(b => b.teamId === live.teamId && b.appId === scope.appId &&
     b.appEnvironmentId === scope.appEnvironmentId &&

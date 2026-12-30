@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import { entryFromPersistedSubagentSnapshot } from "@/lib/agent/subagent-snapshot";
 import { StreamingAgentBubble } from "@/components/chat/StreamingAgentBubble";
 import { ToolCall } from "@/stores/session-types";
-import { useSessionStore } from "@/stores/session-store";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { ToolCallStatusGlyph } from "./ToolCallStatusGlyph";
 import { ToolCallDisclosure } from "./ToolCallDisclosure";
@@ -134,13 +133,6 @@ export function TaskToolCard({ toolCall }: { toolCall: ToolCall }) {
     args?.description || t("chat.toolCall.task.defaultDescription", "Subagent task");
   const subagentType = args?.subagent_type || "explorer";
   const prompt = args?.prompt?.trim() ?? "";
-  const boundChildSessionId = useV2StreamingStore((s) => {
-    for (const [childSid, toolId] of Object.entries(s.childAcpSessionToToolId)) {
-      if (toolId === toolCall.id) return childSid;
-    }
-    return "";
-  });
-  const persistedChildSessionId = toolCall.metadata?.childAcpSessionId ?? "";
 
   const liveSubEntry = useV2StreamingStore((s) => s.subagentByToolId[toolCall.id]);
   const archivedSubEntry = useV2StreamingStore((s) => s.archivedSubagentByToolId[toolCall.id]);
@@ -150,15 +142,6 @@ export function TaskToolCard({ toolCall }: { toolCall: ToolCall }) {
   );
   const subEntry = liveSubEntry ?? archivedSubEntry ?? persistedSubEntry;
   const hasNestedStream = Boolean(subEntry);
-
-  const permissionWaiting = useSessionStore((s) =>
-    s.pendingPermissions.some(
-      (entry) =>
-        Boolean(entry.childSessionId) &&
-        (entry.childSessionId === boundChildSessionId ||
-          entry.childSessionId === persistedChildSessionId),
-    ),
-  );
 
   const isRunning = toolCall.status === "calling";
   const [expanded, setExpanded] = React.useState(isRunning);
@@ -213,10 +196,6 @@ export function TaskToolCard({ toolCall }: { toolCall: ToolCall }) {
     }
   }, [isRunning, toolCall.status]);
 
-  const waitingLabel = permissionWaiting
-    ? t("chat.toolCall.task.waitingPermission", "Waiting for authorization")
-    : null;
-
   const promptFolds = prompt.length > 96 || prompt.split("\n").length > 2;
   const promptTextClass =
     "text-[12.5px] leading-[1.6] text-ink-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere]";
@@ -251,11 +230,6 @@ export function TaskToolCard({ toolCall }: { toolCall: ToolCall }) {
           <div className="mt-[3px] truncate text-[12px] leading-5 text-ink-2">
             {description}
           </div>
-          {waitingLabel ? (
-            <div className="mt-[3px] text-[11px] font-mono text-faint">
-              {waitingLabel}
-            </div>
-          ) : null}
         </div>
       </button>
 

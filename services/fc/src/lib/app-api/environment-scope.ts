@@ -1,6 +1,7 @@
 import { ApiError } from '../http-utils.js';
 import { resolveApiScope } from './catalog-scope.js';
-import { isInternalApiRoute, stageOneUuid } from './stage-one.js';
+import { operationValidator } from './catalog-input.js';
+import { stageOneUuid } from './stage-one.js';
 
 type Operation = { operationId: string; method: string; path: string };
 export type ApiEdgeInput = Operation & {
@@ -44,7 +45,7 @@ function environment(inventory: ApiEdgeInventory, appId: string, appEnvironmentI
 }
 
 /** Preflight for new provider grants only. Recheck the snapshot in the eventual write transaction. */
-export function resolveApiEdge(input: ApiEdgeInput, inventory: ApiEdgeInventory): ResolvedApiEdge {
+export function resolveApiEdge(input: ApiEdgeInput, inventory: ApiEdgeInventory, mode: 'kong' | 'apig' = 'kong'): ResolvedApiEdge {
   const { callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId, operationId, method, path } = input;
   if (!callerAppEnvironmentId || !targetAppEnvironmentId) throw conflict();
   const caller = environment(inventory, callerAppId, callerAppEnvironmentId);
@@ -72,7 +73,7 @@ export function resolveApiEdge(input: ApiEdgeInput, inventory: ApiEdgeInventory)
     op.operationId === operationId && op.gatewayEnvironmentId === gatewayEnvironmentId);
   const [operation] = matches;
   if (matches.length !== 1 || operation.active !== true || operation.method !== method ||
-      operation.path !== path || !isInternalApiRoute(method, path)) throw conflict();
+      operation.path !== path || !operationValidator(mode)(method, path)) throw conflict();
 
   return {
     callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId,

@@ -25,7 +25,6 @@ const stream = (
   parts: [],
   toolCalls: [],
   planEntries: [],
-  pendingPermissionsByRequestId: {},
   errorMessage: null,
   errorDetails: null,
   active: true,
