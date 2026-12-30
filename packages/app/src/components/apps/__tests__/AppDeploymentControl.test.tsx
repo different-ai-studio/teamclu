@@ -55,11 +55,42 @@ it('keeps the scoped undeploy failure visible across a successful poll until ret
   fireEvent.click(await screen.findByRole('button', { name: '卸载部署' }))
   fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
   await waitFor(() => expect(mocks.getApp.mock.calls.length).toBeGreaterThan(1))
-  expect(await screen.findByRole('alert')).toHaveTextContent('下线请求失败')
+  expect(await screen.findByRole('alert')).toHaveTextContent('尚未确认下线结果')
   expect(screen.queryByText('private')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '卸载部署' }))
   fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
   await waitFor(() => expect(mocks.refreshApp).toHaveBeenCalled())
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('shows accepted cleanup after losing the scoped POST response', async () => {
+  const app = { ...row, environmentMode: 'multi', appEnvironmentId: 'target' }
+  mocks.getApp.mockResolvedValue(app)
+  mocks.undeployApp.mockImplementationOnce(async () => {
+    mocks.getApp.mockResolvedValue({ ...app, fcStatus: 'uninstalling' })
+    throw new Error('lost response')
+  })
+  render(<AppDeploymentControl app={app} />)
+  fireEvent.click(await screen.findByRole('button', { name: '卸载部署' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  expect(screen.queryByText(/下线请求失败|尚未确认下线结果/)).toBeNull()
+  expect(mocks.undeployApp).toHaveBeenCalledTimes(1)
+})
+
+it('reports one unknown outcome if both submission and readback fail', async () => {
+  const app = { ...row, environmentMode: 'multi', appEnvironmentId: 'target' }
+  mocks.getApp.mockResolvedValue(app)
+  mocks.undeployApp.mockImplementationOnce(async () => {
+    mocks.getApp.mockRejectedValue(new Error('offline'))
+    throw new Error('lost response')
+  })
+  render(<AppDeploymentControl app={app} />)
+  fireEvent.click(await screen.findByRole('button', { name: '卸载部署' }))
+  fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('暂时无法确认卸载状态'))
+  expect(screen.getByRole('button', { name: '卸载部署' })).toBeDisabled()
+  expect(mocks.undeployApp).toHaveBeenCalledTimes(1)
 })
 
 const selected = {...row,environmentMode:'multi',appEnvironmentId:'test',canManageDeployment:false}

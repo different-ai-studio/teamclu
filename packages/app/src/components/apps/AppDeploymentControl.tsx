@@ -23,10 +23,10 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
   const [open, setOpen] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [undeployFailed, setUndeployFailed] = React.useState(false)
-  const failure = undeployFailed && <p role="alert" className="text-[12px] text-destructive">
-    {t('apps.undeploy.requestFailed', '下线请求失败，请重试。')}
-  </p>
   const [readError, setReadError] = React.useState(false)
+  const failure = undeployFailed && !readError && <p role="alert" className="text-[12px] text-destructive">
+    {t('apps.undeploy.requestFailed', '尚未确认下线结果，请先查看当前状态。')}
+  </p>
   React.useEffect(() => { setCurrent(app) }, [app])
   React.useEffect(() => {
     let stopped = false
@@ -39,13 +39,17 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
         if (stopped) return
         if (row) {
           setCurrent(row)
+          if (row.fcStatus === 'uninstalling' || row.fcStatus === 'uninstalled') {
+            setUndeployFailed(false)
+            setOpen(false)
+          }
           if (!app.appEnvironmentId) syncApp(row)
           setReadError(false)
         } else if (app.appEnvironmentId) setReadError(true)
         if (row?.fcStatus === 'uninstalling') timer = setTimeout(read, 2000)
       } catch { if (!stopped) setReadError(true) }
     }
-    void read()
+    if (!busy) void read()
     return () => { stopped = true; clearTimeout(timer) }
   }, [app.id, app.appEnvironmentId, app.fcStatus, busy, syncApp])
   const pending = disabled || busy || current.fcStatus === 'uninstalling'
@@ -62,7 +66,10 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
       } else if (!await undeploy(app.id)) { setUndeployFailed(true); return }
       setOpen(false)
       try { await refresh(app.id) } catch { setReadError(true) }
-    } catch { setUndeployFailed(true) }
+    } catch {
+      setUndeployFailed(true)
+      setOpen(false)
+    }
     finally { setBusy(false) }
   }
   const history = app.appEnvironmentId && !readError && !busy ? (
@@ -97,7 +104,7 @@ export function AppDeploymentControl({ app, compact = false, disabled = false }:
     </details>}
     {current.undeployOperation?.error && <p role="alert">{current.undeployOperation.error}</p>}
     {!open && failure}
-    {readError && <p role="alert">{t('apps.undeploy.checkFailed', '无法读取卸载状态，请刷新重试。')}</p>}
+    {readError && <p role="alert">{t('apps.undeploy.checkFailed', '暂时无法确认卸载状态，请刷新查看进度。')}</p>}
     {!compact && deploying && current.fcStatus !== 'uninstalled' && <p role="status" className="flex items-center gap-1.5 font-medium text-foreground">
       <Loader2 className="h-3.5 w-3.5 animate-spin" />
       {t('apps.deploying', '部署中…')}
