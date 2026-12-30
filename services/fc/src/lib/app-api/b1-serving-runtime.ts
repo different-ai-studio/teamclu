@@ -23,7 +23,7 @@ type ServingRow = {
     appId: string; appEnvironmentId: string; attemptId: string; generation: string;
     source: ServingFacts['source']; releaseId: string;
   };
-  material: Pick<ServingBinding, 'callers' | 'providers' | 'teamId' | 'apigTargets'> & {
+  material: Pick<ServingBinding, 'callers' | 'providers' | 'teamId' | 'apigTargets' | 'originSecret'> & {
     manifest: ReleaseManifest; manifestDigest: string; configRef: string | null;
   };
   receipt: ServingBinding['receipt'];
@@ -71,6 +71,7 @@ export function b1ServingReader(rpc: ServiceRpc, env: NodeJS.ProcessEnv) {
       target: originTarget({ ...row, targetAppId: appId, targetAppEnvironmentId: appEnvironmentId }),
       artifact: [deployment.generation, deployment.artifactDigest, row.version, deployment.gitSha],
       region: 'cn-hangzhou', receipt: row.receipt, callers, providers,
+      ...(material.originSecret && { originSecret: material.originSecret }),
       ...(material.apigTargets && { apigTargets: material.apigTargets }),
       ...(row.apiServingEpoch !== undefined && { apiServingEpoch: row.apiServingEpoch }),
     };

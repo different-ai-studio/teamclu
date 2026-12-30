@@ -1326,7 +1326,7 @@ function compareMessageRows(left, right) {
 
 export type CatalogAction = 'validate' | 'draft' | 'diff' | 'publish' | 'list' | 'detail';
 export interface CatalogRepository {
-  catalog(action: CatalogAction, scope: { appId: string } | { teamId: string },
+  catalog(action: CatalogAction, scope: { appId: string; appEnvironmentId?: string } | { teamId: string },
     input: Record<string, unknown>): Promise<Record<string, unknown>>;
 }
 

@@ -1,6 +1,7 @@
+import { isInternalApiVariable, ORIGIN_KEY } from './internal-variables.js';
 import type { ScopedBinding } from './scoped-bindings.js';
 import { scopedProviderJwks, type ScopedProvider } from './scoped-key-jobs.js';
-import type { SecretRow } from '../provisioning/environment-secrets.js';
+import { openOriginKey, type SecretRow } from '../provisioning/environment-secrets.js';
 import type { StageOneManagementConfig } from "./stage-one.js";
 import { createHash } from "node:crypto";
 import type { FunctionDeployEvidence } from "../app-platform/provider.js";
@@ -20,7 +21,7 @@ const BUILD_REVISION = "TEAMCLU_INTERNAL_API_BUILD_REVISION";
 
 export function stripStageOneDeployEnv(env: Record<string, string>) {
   for (const key of Object.keys(env)) {
-    if (key.startsWith("TEAMCLU_INTERNAL_API_")) delete env[key];
+    if (isInternalApiVariable(key)) delete env[key];
   }
 }
 
@@ -160,11 +161,12 @@ type ScopedCaller = {mode?: 'apig'; binding: ScopedBinding; secret: SecretRow; t
  * The returned environment is secret material, never a deployment receipt. */
 export function buildScopedDeployment(
   deployment: ScopedDeployment, callers: ScopedCaller[], providers: ScopedProvider[], env = process.env, apigTargets: string[] = [],
+  originSecret?: SecretRow,
 ) {
   const {appId,appEnvironmentId,teamId,attemptId,revision} = deployment;
   for (const id of [appId,appEnvironmentId,teamId,attemptId]) assertUuid(id);
   const fail = () => Error('invalid scoped deployment');
-  if (typeof revision !== 'string' || !revision.trim() || !(callers.length || providers.length || apigTargets.length)) throw fail();
+  if (typeof revision !== 'string' || !revision.trim() || !(callers.length || providers.length || apigTargets.length || originSecret)) throw fail();
   const gateways = new Map<string, Record<string,unknown>>();
   const hosts = new Set<string>();
   const reservations = new Set<string>();
@@ -218,6 +220,7 @@ export function buildScopedDeployment(
     put(provider.binding,'provider',{keyId,thumbprint,jwks:scopedProviderJwks(provider)});
   }
   return {
+    ...(originSecret && { [ORIGIN_KEY]: openOriginKey({ appId, appEnvironmentId }, originSecret, env) }),
     TEAMCLU_INTERNAL_API_VERSION:'2', TEAMCLU_INTERNAL_API_ATTEMPT_ID:attemptId, [APP_ID]:appId, TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID:appEnvironmentId,
     ...(legacy && {[ISSUER]:APP_INTERNAL_JWT_ISSUER}), [REVISION]:revision,
     TEAMCLU_INTERNAL_API_GATEWAYS:JSON.stringify(Object.fromEntries([...gateways].sort(([a],[b])=>a.localeCompare(b)))),

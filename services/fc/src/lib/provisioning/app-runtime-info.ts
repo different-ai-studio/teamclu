@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from '../app-api/internal-variables.js';
 import { createHash } from "node:crypto";
 import { appManagedOriginHost, resolveAppFunctionName } from "../apps-function-identity.js";
 import { appFunctionTargetFromRow } from "../supabase-repo/shared.js";
@@ -150,7 +151,7 @@ export function verifyFunctionReceipt(live: any, name: string, receipt: Function
       (live.lastUpdateStatus !== "Successful" && !(archive && live.lastUpdateStatus == null)) ||
       !/^[0-9a-f]{32}$/.test(deployMarker) || env?.TEAMCLU_DEPLOY_MARKER !== deployMarker ||
       (envCheck === "exact-internal-api" && Object.keys(env).some(key =>
-        key.startsWith("TEAMCLU_INTERNAL_API_") && !Object.hasOwn(expectedEnv, key))) ||
+        isInternalApiVariable(key) && !Object.hasOwn(expectedEnv, key))) ||
       Object.entries(expectedEnv).some(([key, value]) => env[key] !== value)) {
     throw Error("Private deployment receipt mismatch");
   }

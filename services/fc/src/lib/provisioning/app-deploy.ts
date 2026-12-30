@@ -1,3 +1,4 @@
+import { ORIGIN_KEY } from '../app-api/internal-variables.js';
 import type { VersionRef } from "../app-environments/fc-state.js";
 import type { VersionConfig } from "../app-platform/aliyun/versions.js";
 import { validArchiveSource, type ZipArtifact } from "../app-environments/archive-evidence.js";
@@ -628,6 +629,8 @@ export function effectiveRuntimeEnv(deps: Pick<FinalizeDeps, "extraEnv">, input:
     }
   }
   Object.assign(env, platform);
+  // Only the fenced, confirmed FC write callback may provide this key.
+  delete env[ORIGIN_KEY];
 
   return env;
 }

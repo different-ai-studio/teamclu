@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from './internal-variables.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { ZipArtifact } from '../app-environments/archive-evidence.js';
 import type { OperationFence } from '../app-environments/operations.js';
@@ -12,7 +13,7 @@ import { ScopedWriteRejected } from './scoped-finalize.js';
 
 type Client = { rpc(name: string, args: Record<string, unknown>): PromiseLike<{data: unknown; error: unknown}> };
 type Seal = { releaseId: string; manifest: ReleaseManifest; configRef: string | null; recovery: ZipArtifact | null };
-type Enrollment = Pick<OperationMaterial, 'callers' | 'providers' | 'apigTargets'> & Pick<Seal, 'manifest' | 'configRef' | 'releaseId'> & {
+type Enrollment = Pick<OperationMaterial, 'callers' | 'providers' | 'apigTargets' | 'originSecret'> & Pick<Seal, 'manifest' | 'configRef' | 'releaseId'> & {
   teamId: string; manifestDigest: string; identityDigest: string | null;
 };
 
@@ -51,11 +52,11 @@ export async function prepareB1Deployment(db: Client, user: string, fence: Opera
   }
 
   const first = await read();
-  const { identityDigest, teamId, manifestDigest, callers, providers, apigTargets = [] } = first;
+  const { identityDigest, teamId, manifestDigest, callers, providers, apigTargets = [], originSecret } = first;
   if (!Array.isArray(apigTargets) || (!allowLegacy && (providers.length || callers.some(c => c.mode !== 'apig')))) reject();
-  if (!callers.length && !providers.length && !apigTargets.length && identityDigest === null) return undefined;
+  if (!callers.length && !providers.length && !apigTargets.length && !originSecret && identityDigest === null) return undefined;
   if (typeof identityDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(identityDigest) ||
-      !(callers.length || providers.length || apigTargets.length)) reject();
+      !(callers.length || providers.length || apigTargets.length || originSecret)) reject();
   const operation = { appId, appEnvironmentId, teamId, generation, operationId, attemptId,
     bindingRevision: source.bindingRevision };
   const target = { appId, appEnvironmentId, teamId, generation, attemptId, artifactKey,
@@ -70,7 +71,7 @@ export async function prepareB1Deployment(db: Client, user: string, fence: Opera
   const scoped = await deploymentSource(operation, async () => {
     if (!initial && !isDeepStrictEqual(first, await read())) return null;
     initial = false;
-    return { operation, target, source, sealed, receipt, callers, providers, apigTargets };
+    return { operation, target, source, sealed, receipt, callers, providers, apigTargets, originSecret };
   });
   return {
     source: scoped,
@@ -78,8 +79,8 @@ export async function prepareB1Deployment(db: Client, user: string, fence: Opera
       if (!evidence || !variables || variables.TEAMCLU_DEPLOY_MARKER !== evidence.deployMarker ||
           (artifact.kind === 'zip' ? evidence.artifactKind !== 'fc-zip-checksum' || evidence.artifactIdentity !== artifact.crc64
             : evidence.artifactKind !== 'image-sha256' || 'sha256:' + evidence.artifactIdentity !== artifact.digest)) reject();
-      const actual = Object.fromEntries(Object.entries(variables).filter(([name]) => name.startsWith('TEAMCLU_INTERNAL_API_')));
-      if (!isDeepStrictEqual(actual, buildScopedDeployment(target, callers, providers, env, apigTargets))) reject();
+      const actual = Object.fromEntries(Object.entries(variables).filter(([name]) => isInternalApiVariable(name)));
+      if (!isDeepStrictEqual(actual, buildScopedDeployment(target, callers, providers, env, apigTargets, originSecret))) reject();
       const { functionId, deployMarker, artifactKind, artifactIdentity } = evidence;
       return { identityDigest, releaseId, recovery, receipt: { functionId, deployMarker, artifactKind, artifactIdentity } };
     },

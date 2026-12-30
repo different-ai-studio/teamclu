@@ -1,3 +1,4 @@
+import { ORIGIN_KEY } from './internal-variables.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { FunctionDeployEvidence, InfraProfile } from '../app-platform/index.js';
 import { isBindingRevision } from '../app-environments/access.js';
@@ -19,6 +20,7 @@ export type ServingBinding = Omit<DeploymentReadback, 'variables' | 'upstreamOri
   target: OriginTarget & { fcFunctionName: string };
   receipt: FunctionDeployEvidence;
   apigTargets?: string[];
+  originSecret?: Parameters<typeof buildScopedDeployment>[5];
   apiServingEpoch?: string;
   callers: Parameters<typeof buildScopedDeployment>[1];
   providers: Parameters<typeof buildScopedDeployment>[2];
@@ -86,6 +88,7 @@ export function createScopedFcReadback(
         live.providers,
         env,
         live.apigTargets,
+        live.originSecret,
       );
       const group = JSON.parse(variables.TEAMCLU_INTERNAL_API_GATEWAYS)[gatewayEnvironmentId];
       if (!group || group.caller?.mode === 'apig' || group.provider?.mode === 'apig') throw Error();
@@ -108,6 +111,7 @@ export function createScopedFcReadback(
       signal.throwIfAborted();
       if (!isDeepStrictEqual(live, await lookup())) throw Error();
       signal.throwIfAborted();
+      delete variables[ORIGIN_KEY];
       variables.TEAMCLU_INTERNAL_API_GATEWAYS = JSON.stringify({ [gatewayEnvironmentId]: group });
       return {
         teamId,

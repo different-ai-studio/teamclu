@@ -18,7 +18,7 @@ function fixture(error?: string, disabled = false) {
       getCurrentUser: async () => ({ data: { user: accessToken === 'owner' ? { id: id(4) } : null } }),
       serviceRoleClient: async () => ({
         async rpc(name, args) {
-          assert.equal(name, 'app_api_catalog');
+          assert.equal(name, ['draft', 'publish'].includes(args.p_action) ? 'app_api_origin_catalog' : 'app_api_catalog');
           calls.push(args);
           return error ? { error: { code: error, message: 'private SQL' } } : { data: { version: 1 } };
         },

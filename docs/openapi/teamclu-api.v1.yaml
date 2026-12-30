@@ -15844,7 +15844,7 @@ components:
       type: string
       minLength: 1
       maxLength: 1048576
-      description: OpenAPI 3.0 or 3.1 JSON or restricted YAML. At most 1 MiB UTF-8 and 200 operations. Only local references and literal /internal/api/v1/ paths are supported.
+      description: OpenAPI 3.0 or 3.1 JSON or restricted YAML. At most 1 MiB UTF-8 and 200 operations. Only local references are supported. Use literal /internal/api/ paths up to 512 ASCII bytes for APIG with explicit appEnvironmentId. Health and v1/teamclu-readiness paths are reserved. Legacy registrations require /internal/api/v1/ paths.
     ApiDocumentDigest:
       type: string
       pattern: '^[a-f0-9]{64}$'
@@ -15854,6 +15854,7 @@ components:
       additionalProperties: false
       required: [content]
       properties:
+        appEnvironmentId: { type: string, format: uuid, description: Select the provider environment for APIG path validation. }
         content: { $ref: "#/components/schemas/ApiDocumentContent" }
     ApiDocumentValidation:
       type: object
@@ -15871,6 +15872,10 @@ components:
       additionalProperties: false
       required: [content, expectedVersion]
       properties:
+        appEnvironmentId:
+          type: string
+          format: uuid
+          description: Explicit provider environment for origin enrollment. Required for origin-managed Apps. Only the environment administrator may write.
         content: { $ref: "#/components/schemas/ApiDocumentContent" }
         expectedVersion: { type: integer, minimum: 0, maximum: 2147483647 }
         sourceCommit: { type: string, pattern: '^[a-fA-F0-9]{7,64}$' }
@@ -15880,6 +15885,10 @@ components:
       additionalProperties: false
       required: [expectedVersion, digest, confirmTeamVisibility, compatibilityPolicy, migrationNotes]
       properties:
+        appEnvironmentId:
+          type: string
+          format: uuid
+          description: Explicit provider environment for origin enrollment. Required for origin-managed Apps. Only the environment administrator may write.
         expectedVersion: { type: integer, minimum: 1, maximum: 2147483647 }
         digest: { $ref: "#/components/schemas/ApiDocumentDigest" }
         confirmTeamVisibility: { type: boolean, const: true }
@@ -15910,7 +15919,7 @@ components:
           format: uuid
           description: Stable catalog identity, independent of the textual OpenAPI operationId.
         method: { $ref: "#/components/schemas/ApiCatalogMethod" }
-        path: { type: string, pattern: '^/internal/api/v1/' }
+        path: { type: string, maxLength: 512, pattern: '^/internal/api/[A-Za-z0-9_~.-]+(?:/[A-Za-z0-9_~.-]+)*$' }
     ApiDocumentDiff:
       type: object
       allOf:

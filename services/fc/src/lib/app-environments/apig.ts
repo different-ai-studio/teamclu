@@ -52,6 +52,7 @@ export async function verifyApigDeployment(rpc: ServiceRpc, env: NodeJS.ProcessE
           live.providers,
           env,
           live.apigTargets,
+          live.originSecret,
         );
         const { platform } = resolveAppPlatform(profile);
         if (platform?.region !== region || !platform.compute.getFunctionVersion) throw Error();

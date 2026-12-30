@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from '../../app-api/internal-variables.js';
 import { validArchiveSource, type ZipArtifact } from "../../app-environments/archive-evidence.js";
 import { checkedLogDestination } from "../../provisioning/app-logs.js";
 import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-function-identity.js";
@@ -503,7 +504,7 @@ function deploymentVerifier(
         (await getFunctionForVerification(client, functionName, signal))?.body);
       const currentEnv = current?.environmentVariables;
       const noSurplusStageOneEnv = Object.keys(currentEnv ?? {}).every(key =>
-        !key.startsWith("TEAMCLU_INTERNAL_API_") || Object.hasOwn(expected.environmentVariables, key));
+        !isInternalApiVariable(key) || Object.hasOwn(expected.environmentVariables, key));
       // Nullable ZIP status fields are admissible only for an acknowledged
       // write with the same provider identity and archive in both readbacks.
       const matchesArchiveWrite = archive !== undefined && current?.functionId === archive.functionId &&

@@ -1,3 +1,4 @@
+import { isInternalApiVariable } from '../app-api/internal-variables.js';
 import { isHostedRepositoryId } from "../app-platform/deps.js";
 import { ApiError } from "../http-utils.js";
 import type { EntryPlan, StableEntry } from "./fc-adopt.js";
@@ -139,7 +140,7 @@ export function candidateDeployment(s: DeploymentSources) {
     },
     async beforeWrite(config: VersionConfig) {
       check(ownsLatest && !expected && config.environmentVariables?.TEAMCLU_DEPLOY_MARKER &&
-        !Object.keys(config.environmentVariables).some(k => k.startsWith("TEAMCLU_INTERNAL_API_")));
+        !Object.keys(config.environmentVariables).some(k => isInternalApiVariable(k)));
       const provider = s.versions(config);
       if (!first) await detached(targetFor(r.functionId), provider);
       await s.checkFence();

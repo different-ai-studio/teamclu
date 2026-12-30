@@ -176,8 +176,8 @@ export async function deploymentSource(
       const current = await snapshot(signal);
       if (!current || !isDeepStrictEqual(first, current)) return null;
       if (preparing) phase = archive ? 'checksum' : 'write';
-      const { target, callers, providers, apigTargets } = current;
-      return { target, callers, providers, ...(apigTargets && { apigTargets }) };
+      const { target, callers, providers, apigTargets, originSecret } = current;
+      return { target, callers, providers, ...(apigTargets && { apigTargets }), ...(originSecret && { originSecret }) };
     },
   };
 }

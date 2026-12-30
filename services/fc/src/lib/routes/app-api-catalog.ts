@@ -1,3 +1,4 @@
+import { readApigConfig } from '../app-api/apig-controller.js';
 import { parseDocument } from '../app-api/catalog-documents.js';
 import { stageOneIdempotencyKey, stageOneUuid, type StageOneManagementConfig } from '../app-api/stage-one.js';
 import { invalid, body, text, version, retirementPreviews } from '../app-api/catalog-input.js';
@@ -25,18 +26,25 @@ function search(raw: string) {
   return { limit: 20, ...input };
 }
 
-// Single-environment adapter. No client-controlled actor, team or gateway on provider writes.
+// Provider writes never accept a client-controlled actor, team or gateway.
 export function registerApiCatalog(router, config: StageOneManagementConfig | null) {
-  if (!config?.defaultAccess || config.disabled || config.catalogDisabled) return;
-  const gatewayEnvironmentId = stageOneUuid(config.environmentId);
+  const legacy = config?.defaultAccess && !config.disabled && !config.catalogDisabled;
+  if (!legacy && (config?.catalogDisabled || (process.env.APP_API_CATALOG_ENABLED ?? 'true') !== 'true' ||
+      process.env.APP_API_APIG_ADMISSION_ENABLED !== 'true')) return;
+  const gatewayEnvironmentId = stageOneUuid(legacy ? config.environmentId : readApigConfig(process.env)?.gatewayEnvironmentId);
+  function providerScope(ctx, data) {
+    const appId = stageOneUuid(ctx.params.appId);
+    if (data.appEnvironmentId === undefined && legacy) return { appId };
+    return { appId, appEnvironmentId: stageOneUuid(data.appEnvironmentId) };
+  }
   const documents = '/v1/apps/:appId/internal-api/documents';
   const directory = '/v1/teams/:teamId/api-catalog';
   const read = { noStore: true };
   const write = { ...read, rawBody: true, maxBodyBytes: 2 * 1024 * 1024 + 4096 };
   for (const draft of [false, true]) {
     router.post(documents + (draft ? '' : '/validate'), write, async ctx => {
-      const scope = { appId: stageOneUuid(ctx.params.appId) };
-      const data = body(ctx, draft ? ['content','expectedVersion','sourceCommit','deploymentId'] : ['content']);
+      const data = body(ctx, draft ? ['content','expectedVersion','sourceCommit','deploymentId','appEnvironmentId'] : ['content','appEnvironmentId']);
+      const provider = providerScope(ctx, data);
       const content = text(data.content, 1048576);
       const metadata = draft ? {
         idempotencyKey: stageOneIdempotencyKey(ctx.getHeader('idempotency-key')),
@@ -46,10 +54,10 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
       } : undefined;
       if (metadata?.sourceCommit && !/^[a-f0-9]{7,64}$/i.test(metadata.sourceCommit)) invalid();
       // Authenticate before parsing untrusted YAML. The draft RPC checks again under lock.
-      const { version: currentVersion } = await ctx.repository.catalog('validate', scope, { gatewayEnvironmentId });
-      const { digest, operations } = parseDocument(content);
+      const { version: currentVersion } = await ctx.repository.catalog('validate', provider, { gatewayEnvironmentId });
+      const { digest, operations } = parseDocument(content, 'appEnvironmentId' in provider ? 'apig' : 'kong');
       if (!draft) return { body: { digest, operationCount: operations.length, version: currentVersion } };
-      return { body: await ctx.repository.catalog('draft', scope, { gatewayEnvironmentId, ...metadata, digest, operations }) };
+      return { body: await ctx.repository.catalog('draft', provider, { gatewayEnvironmentId, ...metadata, digest, operations }) };
     });
   }
   router.get(documents + '/:id/diff', read, async ctx => {
@@ -58,10 +66,10 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
       { gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id) }) };
   });
   router.post(documents + '/:id/publish', { ...write, maxBodyBytes: 65536 }, async ctx => {
-    const data = body(ctx, ['expectedVersion','digest','confirmTeamVisibility','compatibilityPolicy','migrationNotes',
-      ...(config.catalogAccessDisabled ? [] : ['retirementPreviews'])]);
+    const data = body(ctx, ['appEnvironmentId','expectedVersion','digest','confirmTeamVisibility','compatibilityPolicy','migrationNotes',
+      ...(config?.catalogAccessDisabled ? [] : ['retirementPreviews'])]);
     if (data.expectedVersion === 0 || data.confirmTeamVisibility !== true || !/^[0-9a-f]{64}$/.test(text(data.digest, 64))) invalid();
-    return { body: await ctx.repository.catalog('publish', { appId: stageOneUuid(ctx.params.appId) }, {
+    return { body: await ctx.repository.catalog('publish', providerScope(ctx, data), {
       gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id), digest: data.digest,
       ...(data.retirementPreviews !== undefined && { retirementPreviews: retirementPreviews(data.retirementPreviews) }),
       confirmTeamVisibility: true, expectedVersion: version(data.expectedVersion),
