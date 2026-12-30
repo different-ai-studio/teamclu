@@ -4,17 +4,11 @@ import FcClient, * as fc from "@alicloud/fc20230330";
 import type { FcTarget, SwitchIntent, VersionRef } from "../../app-environments/fc-state.js";
 import { assertFcVersionConfig } from "../../app-environments/fc-adopt.js";
 import { AliasWriteOutcomeUnknownError } from "../provider.js";
-import { ambiguousWriteFailure, FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIME,
+import { ambiguousWriteFailure, EMPTY_TRIGGER_LIST_RUNTIME, FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIME,
   functionMatchesWrite, supportedEntryFunction, validArchiveChecksum } from "./fc.js";
 
 const WRITE = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
 const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
-// FC can take over 8s to list an empty trigger set after deletion. Keep
-// this read inside the queue's 20s step and preserve single-attempt reads.
-const OFFLINE_TRIGGERS = new RuntimeOptions({
-  ...VERIFICATION_READ_RUNTIME, connectTimeout: 18_000, readTimeout: 18_000,
-});
-
 type AliasProof = { operationId: string; digest: string };
 type DispatchProof = (step: "prepare" | "rejected", digest: string) => Promise<void>;
 const markerHash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -221,7 +215,7 @@ export function makeFcVersions(
     if (stage === "before" || stage === "aliases" || stage === "versions") check(ids.size === Object.keys(plan.versions).length);
     if (stage === "function") check(ids.size === 0);
     const triggers = await pages(token => client.listTriggersWithOptions(t.functionName,
-      new fc.ListTriggersRequest({ limit: 1, nextToken: token }), {}, live ? READ : OFFLINE_TRIGGERS), b => b.triggers);
+      new fc.ListTriggersRequest({ limit: 1, nextToken: token }), {}, live ? READ : EMPTY_TRIGGER_LIST_RUNTIME), b => b.triggers);
     check(triggers.length === (live ? 1 : 0));
     for (const row of triggers) check(row.triggerType === "http" && row.triggerName === "http" &&
       row.qualifier === "stable" && !!plan.triggerId && row.triggerId === plan.triggerId);

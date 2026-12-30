@@ -376,6 +376,12 @@ function isNotFound(e: any): boolean {
 // writes with up to four reads at the defaults and 3.5 s of backoff.
 export const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
 export const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
+// FC can take ~13s to report no triggers before first attach or after deletion.
+// Keep a single attempt within the uninstall queue's 20s step.
+export const EMPTY_TRIGGER_LIST_RUNTIME = new RuntimeOptions({
+  ...VERIFICATION_READ_RUNTIME, connectTimeout: 18_000, readTimeout: 18_000,
+});
+
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
 const MAX_ARCHIVE_CHECKSUM = (1n << 64n) - 1n;
 type ArchiveWriteEvidence = { functionId: string; checksum: string; allowNullStatus: boolean };
@@ -914,7 +920,7 @@ function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginT
       }
       const limits = { latest: capacity.get("LATEST") ?? 0, stable: capacity.get("stable") ?? null };
       const triggers = await list(nextToken => client.listTriggersWithOptions(name,
-        new $fc.ListTriggersRequest({ limit: 1, nextToken }), {}, read), body => body.triggers);
+        new $fc.ListTriggersRequest({ limit: 1, nextToken }), {}, EMPTY_TRIGGER_LIST_RUNTIME), body => body.triggers);
       if (!triggers.length) return { ...limits, trigger: null };
       check(triggers.length === 1 && triggers[0].triggerName === "http" && triggers[0].triggerType === "http");
       const { body } = await client.getTriggerWithOptions(name, "http", {}, read);
