@@ -28,6 +28,19 @@ set local role service_role;
 select lives_ok(replace(replace(:'rotate_sql',:'admin',:'writer'),:'rot',gen_random_uuid()::text),
  'new admin can recover when the original deployer has left the team');
 rollback to deployer_lost;
+savepoint dual_role;
+select amux.app_api_origin_secret(:'a',:'ea',:'admin','ensure',
+ jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('A',95)||'='),null) origin_key \gset
+select amux.app_api_apig_rotate(:'admin',:'a',:'ea',:'env',:'rot',:'rid');
+select amux.app_api_apig_exit_next(:'env') dual_proof \gset
+select amux.app_api_revoke_environment_edge(:'actor',:'req');
+select ok(amux.app_api_apig_exit_finish(:'dual_proof',:'fresh',repeat('X',95)||'='),'retire final caller identity');
+select ok(not amux.app_api_apig_exit_finish(:'dual_proof',:'fresh',repeat('X',95)||'='),'stale retirement cannot reissue');
+select ok(amux.app_api_origin_secret(:'a',:'ea',null,'read',null,null)=:'origin_key'::jsonb,
+ 'retiring a caller does not delete or change its own provider secret');
+reset role;
+select ok(not exists(select from amux.app_secrets where id in (:'fresh',:'sid')),'only caller key retired');
+rollback to dual_role;
 savepoint recover;
 select amux.app_api_apig_rotate(:'admin',:'a',:'ea',:'env',:'req',:'rid');
 select amux.app_api_apig_exit_next(:'env') proof \gset

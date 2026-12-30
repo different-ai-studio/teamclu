@@ -59,6 +59,30 @@ select amux.app_api_apig_origin_next(:'env','worker',30) denial \gset
 select is(:'denial'::jsonb#>>'{previousOrigin,attemptId}',:'ta','withdrawal pins actual serving attempt');
 select ok(amux.app_api_apig_finish((:'denial'::jsonb->>'jobId')::uuid,2,(:'denial'::jsonb->>'lease')::uuid,
  repeat('a',64),null,null,null,null),'withdrawal allowed while reset pending');
+select is(amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req',null,null,null,null)->>'status',
+ 'revocation_confirmed','replayed revoke observes confirmation');
+select is(amux.app_api_apig_origin_next(:'env','replay',30),null::jsonb,'replayed revoke schedules no new grant');
+reset role;
+select ok(exists(select from amux.app_api_apig_rules r join amux.app_api_apig_routes t using(gateway_environment_id,target_environment_id,method,path)
+ join amux.app_api_environment_edges e on e.id=r.edge_id
+ where r.edge_id=:'req2' and e.revoked_at is null and r.rule_id is not null
+   and t.route_id='r' and t.bound_service_id='s' and t.bound_origin->>'attemptId'=:'ta'),
+ 'sibling consumer retains the shared route, DNS service and serving deployment');
+set local role service_role;
+select amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req2',null,null,null,null);
+select amux.app_api_apig_origin_next(:'env','last',30) last_job \gset
+select is(:'last_job'::jsonb->>'serviceId','s','last withdrawal still identifies the shared DNS service');
+select ok(amux.app_api_apig_finish((:'last_job'::jsonb->>'jobId')::uuid,2,(:'last_job'::jsonb->>'lease')::uuid,
+ repeat('b',64),null,null,null,null),'last consumer removed during reset');
+select ok(amux.app_api_origin_secret(:'b',:'eb',null,'read',null,null)=:'candidate_b'::jsonb,
+ 'final withdrawal preserves pending provider key');
+select ok(amux.app_api_b1_serving(:'b',:'eb',:'env')#>'{material,originSecret}'=:'tb'::jsonb,
+ 'final withdrawal also preserves the serving key');
+reset role;
+select pg_temp.accept_origin(:'b',:'eb',:'env');
+set local role service_role;
+select is(amux.app_api_apig_origin_next(:'env','recovered',30),null::jsonb,
+ 'late successful redeployment after reset cannot resurrect either authorization');
 reset role;
 select * from finish();
 rollback;
