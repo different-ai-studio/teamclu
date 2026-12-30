@@ -74,10 +74,10 @@ export async function appChangeRequest(
   if (action === "detail") return rpc(action,input);
 
   async function repository() {
-    const {data,error} = await service.rpc("read_app_environment_source",{
-      p_caller_user_id:userId,p_app_id:appId,p_app_environment_id:null,
+    const {data,error} = await service.rpc("app_change_request",{
+      p_action:"remote",p_payload:target,
     });
-    if (error || data?.appId !== appId || data.appEnvironmentId !== null ||
+    if (error || data?.appId !== appId || data.appEnvironmentId !== appEnvironmentId ||
         !data.remote?.remoteUrl) environmentUnavailable();
     return {id:appId,git_remote_url:data.remote.remoteUrl,git_auth_kind:data.remote.authKind};
   }
@@ -87,14 +87,22 @@ export async function appChangeRequest(
       targetBranch:s.targetBranch,sourceSha:s.commitSha,expectedTreeSha:s.treeSha,
       targetSha:row.targetSha,prNumber:row.forgeProof?.prNumber ?? null};
   }
+  function withdrawn(row:any) {
+    return row.kind === "promotion" && (row.state === "cancelled" || row.state === "rejected");
+  }
+  async function reconcile(row:any) {
+    // A terminal decision can commit while Gitea is creating the PR, before
+    // attach stores its number. The persisted request pin still identifies it.
+    if (row.targetSha) {
+      try { await promotionForge(await repository()).close(pin(row)); }
+      catch { return {...row,prCleanupPending:true}; }
+    }
+    return row;
+  }
   if (command.action === "decide" && command.decision !== "approve") {
     const result = await rpc("decide",input);
-    if (result.forgeProof?.prNumber) {
-      // A provider outage must not undo the decision or imply the PR was closed.
-      try { await promotionForge(await repository()).close(pin(result)); }
-      catch { return {...result,prCleanupPending:true}; }
-    }
-    return result;
+    if (!withdrawn(result) || result.state !== (command.decision === "cancel" ? "cancelled" : "rejected")) stale();
+    return reconcile(result);
   }
 
   try {
@@ -118,9 +126,17 @@ export async function appChangeRequest(
       if (!targetSha) stale();
       row = await rpc("pin",{requestId,targetSha});
     }
-    const proof = await forge.prepare(pin(row));
-    if (!proof || proof.state === "merged") stale();
-    return await rpc("attach",{requestId,forgeProof:proof});
+    try {
+      const proof = await forge.prepare(pin(row));
+      if (!proof || proof.state === "merged") stale();
+      return await rpc("attach",{requestId,forgeProof:proof});
+    } catch (error) {
+      // A lost attach response can also mean success. Only a scoped, persisted
+      // withdrawal permits cleanup, never an exception or an optimistic local pin.
+      const current = await rpc("detail",{requestId}).catch(() => null);
+      if (current && withdrawn(current)) return reconcile(current);
+      throw error;
+    }
   } catch (e) {
     if (e instanceof ApiError) throw e;
     environmentUnavailable();

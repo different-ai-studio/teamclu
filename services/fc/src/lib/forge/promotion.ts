@@ -34,7 +34,7 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
   const repo = managedRepository(app, env);
   const branches = environmentBranches(app, undefined, env, request);
 
-  async function send(path: string, method = "GET", data?: object) {
+  async function sendRequest(path: string, method = "GET", data?: object) {
     const response = await request((path === "/user" ? repo.api : repo.root) + path, {
       method, redirect: "error", signal: AbortSignal.timeout(10000),
       headers: { Authorization: repo.authorization, "Content-Type": "application/json" },
@@ -42,6 +42,11 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
     });
     if ([401,403].includes(response.status)) throw new ApiError(403, "forbidden", "Repository access denied");
     if (!response.ok) environmentUnavailable();
+    return response;
+  }
+
+  async function send(path: string, method = "GET", data?: object) {
+    const response = await sendRequest(path, method, data);
     return method === "GET" ? await response.json() as any : null;
   }
 
@@ -106,17 +111,36 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
       return pr.number as number;
     }
     async function find() {
-      // Do not assume the provider honors head filters or returns every result on page one.
+      // Scan oldest first so new PRs append rather than shifting earlier
+      // pages. Never treat a short page or a repeated page as proof of absence.
       let found: number | null = null;
-      for (let page = 1; page <= 20; page++) {
-        const rows = await send("/pulls?state=all&limit=30&page=" + page);
+      let total: number | undefined;
+      const seen = new Set<number>();
+      const deadline = Date.now() + 30000;
+      for (let page = 1; Date.now() < deadline; page++) {
+        const response = await sendRequest("/pulls?state=all&sort=oldest&limit=30&page=" + page);
+        const count = response.headers.get("x-total-count");
+        if (count !== null) {
+          check(/^\d+$/.test(count) && Number.isSafeInteger(Number(count)));
+          check(total === undefined || total === Number(count));
+          total = Number(count);
+        }
+        const next = /rel="?next"?/i.test(response.headers.get("link") ?? "");
+        const rows = await response.json();
         check(Array.isArray(rows));
         for (const row of rows) {
+          check(positive(row?.number) && !seen.has(row.number));
+          check(typeof row.title === "string" && typeof row.head?.ref === "string");
+          seen.add(row.number);
           if (row?.head?.ref !== head && row?.title !== title) continue;
           check(!found);
           found = owned(row);
         }
-        if (!rows.length) return found;
+        check(total === undefined || seen.size <= total);
+        if (!rows.length || seen.size === total) {
+          check(!next && (total === undefined || seen.size === total));
+          return found;
+        }
       }
       environmentUnavailable();
     }

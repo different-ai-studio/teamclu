@@ -10,7 +10,7 @@ const pin = { requestId:id, repositoryId:"gitea:forge.test:7", sourceBranch:"tes
   sourceSha:"a".repeat(40), targetSha:"b".repeat(40), expectedTreeSha:"c".repeat(40) };
 const merged = "d".repeat(40), other = "e".repeat(40);
 
-function fixture() {
+function fixture(list?: (page:number,pull:any)=>Response) {
   const state = {
     requests: [] as string[], writes: [] as string[], branch:null as string|null, target:pin.targetSha,
     pull:null as any, timeout:false, badTree:false, badParent:false, ci:"success", protected:true, canMerge:true,
@@ -44,6 +44,7 @@ function fixture() {
       const sha = name === "main" ? state.target : name === "test" ? other : name === state.branch ? pin.sourceSha : null;
       return sha ? json({name,commit:{id:sha},protected:state.protected,user_can_merge:state.canMerge}) : new Response(null,{status:404});
     }
+    if (route.startsWith("/pulls?") && list) return list(Number(new URL(String(url)).searchParams.get("page")),state.pull);
     if (route.startsWith("/pulls?")) return json(state.pull && route.endsWith("page=1") ? [state.pull] : []);
     if (route === "/pulls") {
       assert.equal(body.head,state.branch);
@@ -177,4 +178,40 @@ test("human review does not merge or bypass a pending repository check",async()=
   assert.equal((await forge.review(receipt!))?.state,"open");
   await assert.rejects(forge.merge(receipt!));
   assert.deepEqual(state.writes,["/branches","/pulls"]);
+});
+
+test("long history reconciles lost creates and closes only the pinned PR beyond page 20",async()=>{
+  const history=Array.from({length:615},(_,i)=>({number:i+10,title:"other",head:{ref:"other"}}));
+  const {state,forge}=fixture((page,pull)=>{
+    const rows=pull ? [...history,pull] : history;
+    return Response.json(rows.slice((page-1)*30,page*30),{headers:{"X-Total-Count":String(rows.length)}});
+  });
+  state.timeout=true;
+  const receipt=await forge.prepare(pin);
+  assert.deepEqual(await forge.prepare(pin),receipt);
+  state.pull.user.id=23;
+  await assert.rejects(forge.close(pin));
+  state.pull.user.id=42;
+  await forge.close(pin);
+  assert.deepEqual(state.writes,["/branches","/pulls","/pulls/8"]);
+});
+
+test("missing or repeated pages never establish PR absence",async()=>{
+  for(const repeat of [true,false]){
+    const {state,forge}=fixture(page=>Response.json(page===1 || (page===2 && repeat)
+      ? [{number:9,title:"other",head:{ref:"other"}}] : [],{headers:{"X-Total-Count":"2"}}));
+    await assert.rejects(forge.prepare(pin));
+    assert.deepEqual(state.writes,[]);
+  }
+});
+
+test("contradictory pagination metadata and malformed entries fail before creation",async()=>{
+  for(const list of [
+    ()=>Response.json([],{headers:{Link:'</pulls?page=2>; rel="next"'}}),
+    (page:number)=>Response.json(page===1 ? [{number:9}] : []),
+  ]){
+    const {state,forge}=fixture(list);
+    await assert.rejects(forge.prepare(pin));
+    assert.deepEqual(state.writes,[]);
+  }
 });

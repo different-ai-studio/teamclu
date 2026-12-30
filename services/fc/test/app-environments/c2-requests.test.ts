@@ -44,19 +44,26 @@ function fixture() {
     commitSha:"a".repeat(40),treeSha:"b".repeat(40)
   }};
   const service={async rpc(name:string,args:any){
-    if(name==="read_app_environment_source")return {data:{appId,appEnvironmentId:null,remote:{remoteUrl:"synthetic",authKind:"gitea_deploy_key"}}};
+    assert.equal(name,"app_change_request");
     const {p_action:action,p_payload:p}=args;
     assert.equal(p.userId,id(8));
+    if(action==="remote"){
+      assert.deepEqual(p,{appId,appEnvironmentId,userId:id(8)});
+      return {data:{appId,appEnvironmentId,remote:{remoteUrl:"synthetic",authKind:"gitea_deploy_key"}}};
+    }
     events.push(action);
     if(action==="pin") request.targetSha=p.targetSha;
-    if(action==="attach") request.forgeProof=p.forgeProof;
-    if(action==="decide") request.state=p.decision==="approve"?"ready":"cancelled";
+    if(action==="attach") {
+      if(request.state!=="pending")return {data:null,error:{code:"PT409"}};
+      request.forgeProof=p.forgeProof;
+    }
+    if(action==="decide") request.state=p.decision==="approve"?"ready":p.decision==="reject"?"rejected":"cancelled";
     return {data:{...request}};
   }};
   const adapter={
     async prepare(pin:any){events.push("prepare");return {...pin,prNumber:1,state:"open",mergeSha:null};},
     async review(pin:any){events.push("review");return {...pin,state:"open",mergeSha:null};},
-    async close(){events.push("close");}
+    async close(_pin:any){events.push("close");}
   };
   const repo=makeEnvironmentManagementRepo({
     getCurrentUser:async()=>({data:{user:{id:id(8)}}}),serviceRoleClient:async()=>service,
@@ -108,4 +115,55 @@ test("policy stays closed until trusted execution and recovery are wired",async(
     expectedRevision:0,mode:"approval_required",approverIds:[id(6)],sourceEnvironmentIds:[id(4)]}),
     {code:"policy_unavailable"});
   assert.deepEqual(events,[]);
+});
+
+test("terminal decision retries cleanup by request pin before attach",async()=>{
+  const {request,repo,adapter,events}=fixture();
+  request.targetSha="c".repeat(40);
+  const retry={...decision,decision:"reject" as const};
+  const pins:any[]=[];
+  adapter.close=async pin=>{
+    pins.push(pin);
+    if(pins.length===1) throw Error("offline");
+  };
+  assert.equal((await repo.appChangeRequest(retry)).prCleanupPending,true);
+  assert.equal((await repo.appChangeRequest(retry)).prCleanupPending,undefined);
+  assert.deepEqual(events,["decide","decide"]);
+  assert.equal(pins.length,2);
+  assert.equal(pins[0].requestId,requestId);
+  assert.equal(pins[0].prNumber,null);
+  assert.deepEqual(pins[0],pins[1]);
+});
+
+for (const stage of ["prepare","attach"]) test("cancellation during "+stage+" reconciles the late PR",async()=>{
+  const {request,repo,adapter,events}=fixture();
+  const prepare=adapter.prepare;
+  adapter.prepare=async pin=>{
+    request.state="cancelled";
+    if(stage==="prepare") throw Error("lost reply");
+    return prepare(pin);
+  };
+  adapter.close=async pin=>{
+    assert.equal(pin.requestId,requestId);
+    events.push("close");
+    if(stage==="attach") throw Error("offline");
+  };
+  const result=await repo.appChangeRequest(command);
+  assert.equal(result.state,"cancelled");
+  assert.equal(result.prCleanupPending,stage==="attach" ? true : undefined);
+  assert.deepEqual(events.slice(-2),["detail","close"]);
+});
+
+test("unknown or live attach outcome never authorizes cleanup",async()=>{
+  for(const state of ["pending","ready","running","incomplete","cancelled"]){
+    const {request,repo,adapter,events}=fixture();
+    adapter.prepare=async()=>{
+      request.state=state;
+      if(state==="cancelled")request.id=id(9);
+      throw Error("unknown outcome");
+    };
+    await assert.rejects(repo.appChangeRequest(command));
+    assert.equal(events.at(-1),"detail");
+    assert.ok(!events.includes("close"));
+  }
 });
