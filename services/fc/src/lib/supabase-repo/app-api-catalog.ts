@@ -26,8 +26,9 @@ export function makeCatalogRepo({ getCurrentUser, serviceRoleClient, env = proce
           input = { ...input, gatewayEnvironmentId };
           if (action === 'draft') candidate = originCandidate({ appId: scope.appId, appEnvironmentId }, env);
         }
-        // Even a legacy diff must reject an environment-bound draft.
-        const originCatalog = write || action === 'diff' || appEnvironmentId !== undefined;
+        // Discovery resolves each environment's latest publication. Even an
+        // unscoped detail or diff must detect ambiguity before returning data.
+        const originCatalog = action !== 'validate' || appEnvironmentId !== undefined;
         const { data, error } = await client.rpc(originCatalog ? 'app_api_origin_catalog' : 'app_api_catalog', {
           ...(originCatalog && { p_app_environment_id: appEnvironmentId ?? null, p_candidate: candidate }),
           p_caller_user_id: actor, p_action: action, p_input: input,

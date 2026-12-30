@@ -3,11 +3,19 @@ import { parseDocument } from '../app-api/catalog-documents.js';
 import { stageOneIdempotencyKey, stageOneUuid, type StageOneManagementConfig } from '../app-api/stage-one.js';
 import { invalid, body, text, version, retirementPreviews } from '../app-api/catalog-input.js';
 
+function environmentQuery(raw: string) {
+  const query = new URLSearchParams(raw);
+  if (!query.size) return {};
+  if (query.size !== 1 || !query.has('appEnvironmentId')) invalid();
+  return { appEnvironmentId: stageOneUuid(query.get('appEnvironmentId')) };
+}
+
 function search(raw: string) {
   const input: Record<string, unknown> = {};
   for (const [key, value] of new URLSearchParams(raw)) {
     if (Object.hasOwn(input, key)) invalid();
     switch (key) {
+      case 'appEnvironmentId': input.appEnvironmentId = stageOneUuid(value); break;
       case 'appId': input.appId = stageOneUuid(value); break;
       case 'q': input.q = text(value, 200); break;
       case 'method':
@@ -63,9 +71,7 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
     });
   }
   router.get(documents + '/:id/diff', read, async ctx => {
-    const query = new URLSearchParams(ctx.event.rawQueryString);
-    if (query.size > 1 || (query.size && !query.has('appEnvironmentId'))) invalid();
-    const provider = providerScope(ctx, { appEnvironmentId: query.get('appEnvironmentId') ?? undefined });
+    const provider = providerScope(ctx, environmentQuery(ctx.event.rawQueryString));
     return { body: await ctx.repository.catalog('diff', provider,
       { gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id) }) };
   });
@@ -85,8 +91,7 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
     body: await ctx.repository.catalog('list', { teamId: stageOneUuid(ctx.params.teamId) }, search(ctx.event.rawQueryString)),
   }));
   router.get(directory + '/:operationId', read, async ctx => {
-    if (ctx.event.rawQueryString) invalid();
     return { body: await ctx.repository.catalog('detail', { teamId: stageOneUuid(ctx.params.teamId) },
-      { operationId: stageOneUuid(ctx.params.operationId) }) };
+      { operationId: stageOneUuid(ctx.params.operationId), ...environmentQuery(ctx.event.rawQueryString) }) };
   });
 }
