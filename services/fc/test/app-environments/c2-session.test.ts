@@ -4,6 +4,7 @@ import {randomUUID} from "node:crypto";
 import {Hono} from "hono";
 import {registerApps} from "../../src/lib/routes/apps.js";
 import {createHonoRouterAdapter} from "../../src/lib/hono-adapter.js";
+import {promotionApply} from "../../src/lib/app-environments/request-apply.js";
 import {makeEnvironmentManagementRepo} from "../../src/lib/app-environments/management.js";
 import {mintAgentManagementGrant,verifyAgentManagementGrant} from "../../src/lib/agent-management-grant.js";
 
@@ -17,6 +18,7 @@ function fixture(){
   let active:any;
   const calls:string[]=[];
   async function rpc(name:string,{p_action:op,p_payload:p}:any){
+    if(name==="app_promotion_execution"){assert.equal(op,"claim");assert.equal(Object.hasOwn(p,"grant"),false);calls.push(op);return {error:{code:"PT409"}};}
     assert.equal(name,"app_promotion_session");
     assert.equal(Object.hasOwn(p,"grant"),false);
     calls.push(op);
@@ -32,8 +34,8 @@ function fixture(){
     return {data:active};
   }
   registerApps(createHonoRouterAdapter(api,{createAuthRepository:()=>({}),createRepository:({accessToken})=>
-    makeEnvironmentManagementRepo({forge:{},getCurrentUser:async()=>({data:{user:{id:accessToken}}}),
-      serviceRoleClient:async()=>({rpc})})}));
+    ({[promotionApply]:async()=>assert.fail("claim denied"),...makeEnvironmentManagementRepo({forge:{},getCurrentUser:async()=>({data:{user:{id:accessToken}}}),
+      serviceRoleClient:async()=>({rpc})})})}));
   const call=(op:string,body:any,caller=daemon,base=path)=>api.request(base+op,{method:"POST",
     headers:{authorization:"Bearer "+caller,"content-type":"application/json"},body:JSON.stringify(body)});
   return {call,calls,get row(){return active;}};
@@ -87,4 +89,25 @@ test("C2 identity-only grant is bounded by approval and accepts only its assigne
   assert.equal((await f.call("verify",proof)).status,409);
   assert.deepEqual(await (await f.call("revoke",{executionId:next.executionId},userId)).json(),{revoked:true});
   assert.equal((await f.call("verify",{...host,executionId:next.executionId,grant:next.grant})).status,409);
+});
+
+test("only explicit execution tickets can reach the execution claim",async t=>{
+  const previous=process.env.AGENT_MANAGEMENT_GRANT_SECRET;
+  t.after(()=>{if(previous===undefined)delete process.env.AGENT_MANAGEMENT_GRANT_SECRET;else process.env.AGENT_MANAGEMENT_GRANT_SECRET=previous;});
+  process.env.AGENT_MANAGEMENT_GRANT_SECRET=randomUUID();
+  const f=fixture();
+  const issue=async (extra:object)=>{
+    const response=await f.call("issue",{...host,...extra},userId);
+    assert.equal(response.status,200);
+    const {executionId,grant}=await response.json() as {executionId:string;grant:string};
+    return {...host,executionId,grant};
+  };
+  assert.equal((await f.call("execute",await issue({}))).status,403);
+  const proof=await issue({purpose:"execute"});
+  assert.equal((await f.call("execute",proof,userId)).status,403);
+  assert.equal((await f.call("execute",{...proof,sessionId:randomUUID()})).status,403);
+  assert.equal((await f.call("execute",{...proof,releaseId:randomUUID()})).status,400);
+  assert.equal((await f.call("execute",{...proof,sql:"select 1"})).status,400);
+  assert.equal((await f.call("execute",proof)).status,409);
+  assert.equal(f.calls.filter(v=>v==="claim").length,1);
 });

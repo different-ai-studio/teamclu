@@ -1,3 +1,4 @@
+import { promotionApply } from "./request-apply.js";
 import { promotionSession } from "./promotion-session.js";
 import { uuid } from "./inventory.js";
 import { isBindingRevision } from "./access.js";
@@ -20,7 +21,7 @@ export function appEnvironmentMode(enabledAt: string | null | undefined, selecta
 export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge, promotionForge }: {
   getCurrentUser: () => Promise<any>;
   serviceRoleClient: (purpose: string) => Promise<any>;
-  promotionForge?: typeof import("../forge/promotion.js").createPromotionForge;
+  promotionForge?: typeof import("../app-platform/deps.js").createPromotionForge;
   forge: Pick<TeamCluForge, "environmentBranches">;
 }): EnvironmentManagementRepository {
   async function actor() {
@@ -45,7 +46,7 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
         return {appEnvironmentId:row.appEnvironmentId,name:row.name,bindingRevision:row.bindingRevision};
       })};
     },
-    async promotionSession(input) { return promotionSession(await actor(),input); },
+    async promotionSession(input) { return promotionSession(await actor(),input,this[promotionApply]?.bind(this)); },
     async appChangeRequest(input) { return appChangeRequest(await actor(),input,promotionForge); },
     async environmentVariableCopy(appId, sourceId, write) {
       const {userId, service} = await actor();

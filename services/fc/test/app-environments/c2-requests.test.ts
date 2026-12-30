@@ -52,6 +52,7 @@ function fixture() {
       return {data:{appId,appEnvironmentId,remote:{remoteUrl:"synthetic",authKind:"gitea_deploy_key"}}};
     }
     events.push(action);
+    if(action==="policy") return {data:{...p,revision:p.expectedRevision+1,protected:p.mode!=="direct"}};
     if(action==="pin") request.targetSha=p.targetSha;
     if(action==="attach") {
       if(request.state!=="pending")return {data:null,error:{code:"PT409"}};
@@ -109,12 +110,15 @@ test("review links use the public forge with immutable commits, no credentials o
   assert.deepEqual(requestReviewLinks(app,row,{...env,GITEA_PUBLIC_URL:"https://user:token@forge.test"}),{});
 });
 
-test("policy stays closed until trusted execution and recovery are wired",async()=>{
+test("policy uses environment admins and rejects a supplied approver list",async()=>{
   const {events,repo}=fixture();
-  await assert.rejects(repo.appChangeRequest({action:"policy",appId,appEnvironmentId,
-    expectedRevision:0,mode:"approval_required",approverIds:[id(6)],sourceEnvironmentIds:[id(4)]}),
-    {code:"policy_unavailable"});
-  assert.deepEqual(events,[]);
+  const input={expectedRevision:0,mode:"approval_required" as const,sourceEnvironmentIds:[id(4)]};
+  const policy=await repo.appChangeRequest({action:"policy",appId,appEnvironmentId,...input});
+  assert.equal(policy.protected,true);
+  assert.deepEqual(events,["policy"]);
+  const {call}=setup();
+  assert.equal((await call("PUT","/policy",input)).status,200);
+  assert.equal((await call("PUT","/policy",{...input,approverIds:[id(6)]})).status,400);
 });
 
 test("terminal decision retries cleanup by request pin before attach",async()=>{

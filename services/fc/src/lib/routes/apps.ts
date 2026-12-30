@@ -738,11 +738,13 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
   function badChange(): never {
     throw new ApiError(400, "validation_failed", "Invalid change request");
   }
-  for (const action of ["issue","verify","revoke"] as const) {
+  for (const action of ["issue","verify","revoke","execute"] as const) {
     router.post(requests + "/:requestId/session/" + action, {noStore:true}, async ctx => {
       const keys = ["agentId","sessionId","deviceId","hostGenerationId"];
+      const execute = action === "issue" && ctx.json?.purpose === "execute";
+      if (execute) keys.push("purpose");
       const target = changeTarget(ctx,action === "revoke" ? ["executionId"]
-        : action === "verify" ? [...keys,"executionId","grant"] : keys);
+        : action !== "issue" ? [...keys,"executionId","grant"] : keys);
       const requestId = appUuid(ctx.params.requestId,"requestId");
       if (action === "revoke") {
         return {body:await ctx.repository.promotionSession({...target,requestId,action,
@@ -753,7 +755,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
           !s.trim() || s.trim() !== s || s.length > 256 || /[\u0000-\u001f\u007f]/.test(s))) badChange();
       const host = {agentId:appUuid(ctx.json.agentId,"agentId"),sessionId:appUuid(ctx.json.sessionId,"sessionId"),
         deviceId,hostGenerationId};
-      if (action === "issue") return {body:await ctx.repository.promotionSession({...target,requestId,action,...host})};
+      if (action === "issue") return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,...(execute && {purpose:"execute" as const})})};
       if (typeof grant !== "string" || !grant || grant.length > 8192) badChange();
       return {body:await ctx.repository.promotionSession({...target,requestId,action,...host,
         executionId:appUuid(ctx.json.executionId,"executionId"),grant})};
@@ -785,7 +787,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       requestId:appUuid(ctx.params.requestId,"requestId"),decision,reason})};
   });
   router.put(requests + "/policy", {noStore:true}, async ctx => {
-    const target = changeTarget(ctx,["mode","expectedRevision","approverIds","sourceEnvironmentIds"]);
+    const target = changeTarget(ctx,["mode","expectedRevision","sourceEnvironmentIds"]);
     const {mode,expectedRevision} = ctx.json;
     if (!["direct","promotion_only","approval_required"].includes(mode) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) badChange();
@@ -796,7 +798,7 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       return values;
     };
     return {body:await ctx.repository.appChangeRequest({...target,action:"policy",mode,expectedRevision,
-      approverIds:ids("approverIds"),sourceEnvironmentIds:ids("sourceEnvironmentIds")})};
+      sourceEnvironmentIds:ids("sourceEnvironmentIds")})};
   });
   const rollbackPath = "/v1/apps/:appId/environments/:appEnvironmentId/deployments/:deploymentId/rollback";
   for (const preview of [true, false]) {

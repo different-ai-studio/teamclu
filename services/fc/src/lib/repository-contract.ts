@@ -1510,16 +1510,18 @@ export type ChangeRequestCommand = {appId: string; appEnvironmentId: string} & (
   | {action:"detail"; requestId:string}
   | {action:"submit"; kind:"promotion"; sourceEnvironmentId:string; releaseId:string; markdown:string; idempotencyKey:string}
   | {action:"decide"; requestId:string; decision:"approve"|"reject"|"cancel"; reason:string}
-  | {action:"policy"; mode:"direct"|"promotion_only"|"approval_required"; expectedRevision:number; approverIds:string[]; sourceEnvironmentIds:string[]}
+  | {action:"policy"; mode:"direct"|"promotion_only"|"approval_required"; expectedRevision:number; sourceEnvironmentIds:string[]}
 );
 
 type PromotionHost = {agentId:string;sessionId:string;deviceId:string;hostGenerationId:string};
 export type PromotionSessionCommand = {appId:string;appEnvironmentId:string;requestId:string} & (
-  | ({action:"issue"} & PromotionHost)
-  | ({action:"verify";grant:string;executionId:string} & PromotionHost)
+  | ({action:"issue";purpose?:"execute"} & PromotionHost)
+  | ({action:"verify"|"execute";grant:string;executionId:string} & PromotionHost)
   | {action:"revoke";executionId:string}
 );
+export type PromotionExecutionReceipt = {executionId:string;state:"released"|"hold"|"failed"|"review"|"merged"};
 export type PromotionSessionReceipt =
+  | PromotionExecutionReceipt
   | {executionId:string;grant:string;expiresAt:number}
   | {verified:true;executionId:string;expiresAt:number}
   | {revoked:true};

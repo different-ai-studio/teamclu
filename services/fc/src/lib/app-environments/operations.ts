@@ -37,8 +37,13 @@ export function environmentOperations(db: Client, user: string, target: Target) 
   return {
     ...fcOperations(db, appId, environmentId),
     rpc,
-    async read(row: any, runtime = false) {
-      const current = await rpc(runtime ? "runtime" : "read");
+    async read(row: any, runtime = false, deploy = false) {
+      // Retain the old admin path during rollout. Only deployment call sites
+      // may retry a permission denial against the narrower writer projection.
+      const current = await rpc(runtime ? "runtime" : "read").catch(error => {
+        if (!deploy || runtime || !(error instanceof ApiError) || error.statusCode !== 403) throw error;
+        return rpc("deployRead");
+      });
       if (!current.revision || !current.projection?.environment_code) environmentUnavailable();
       if (current.operation) validate(current.operation);
       if (current.snapshot?.fcRelease) current.fcRequestHash = current.snapshot.fcRequestHash;
@@ -69,10 +74,11 @@ export function environmentOperations(db: Client, user: string, target: Target) 
       if (!isZipArtifact(data?.artifact)) environmentUnavailable();
       return data.artifact as ZipArtifact;
     },
-    async sealRelease(fence: OperationFence, manifest: ReleaseManifest, configRevision: string | null): Promise<{ releaseId: string }> {
+    async sealRelease(fence: OperationFence, manifest: ReleaseManifest, configRevision: string | null, inputs?: {declaration:string; migrations:string}): Promise<{ releaseId: string }> {
       validate(fence);
       if (!fence.attemptId || !fence.token || (configRevision !== null && !configRevision)) environmentUnavailable();
-      const data = await lifecycleRpc(db, "seal_release", {
+      const data = await lifecycleRpc(db, inputs ? "seal_release_inputs" : "seal_release", {
+        ...(inputs && {p_declaration:inputs.declaration,p_migrations:inputs.migrations}),
         p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence,
         p_manifest: normalizeRelease(manifest, appId, environmentId), p_config_revision: configRevision,
       });

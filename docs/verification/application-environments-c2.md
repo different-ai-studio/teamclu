@@ -1,31 +1,38 @@
-# C2 第一批 · 上线申请与真人审批
+# C2 上线申请与 Agent 执行验收
 
-本地基于 dev 的 d3c05184e。验收边界止于「待上线」。不派发 Agent，不合并业务 PR，不变更 FC、数据库业务内容或流量。
+当前结论为本地分层验证通过。尚未在 Dev 串联 Desktop、Gitea、OSS、FC 与数据库。
 
-## 本地验证
+## 权限基线
 
-| 场景 | 验证入口 | 预期 |
-|---|---|---|
-| 提交与冻结 | services/supabase/tests/app_promotion_requests.test.sql | 只接受仍在服的源 Release。固定目标部署、策略、分支、树、制品和迁移摘要。同键异内容拒绝。后续开发不能替换候选 |
-| 真人与审批目标 | services/supabase/tests/app_promotion_policy.test.sql | 无环境读取权的指定审批人只发现授权的目标。撤权后消失。禁止自批与重复决定。批准有效期 168 小时 |
-| 源码评审 | services/fc/test/app-environments/c2-forge.test.ts | 托管 Gitea 使用固定快照，已包含则免建 PR。校验仓库、作者、源和目标。CI 和分支保护在合并时独立复核。合并工具不对客户端开放 |
-| 终态对账 | services/fc/test/app-environments/c2-requests.test.ts | 拒绝或撤回与创建 PR 并发时只关闭本申请专建的 PR。确认失败可按原决定重试。无法证明已撤回则不关闭 |
-| Desktop | packages/app/src/components/apps/__tests__/PromotionRequests.test.tsx | 选择在服来源，查看说明、版本和原生仓库差异入口。审批不会发起执行。无源码权限时 Gitea 仍须独立鉴权 |
+按每个环境的有效权限判断，保留应用权限继承和环境覆盖。
 
-运行 Cloud API 测试时进入 services/fc，执行 `node_modules/.bin/tsc -p tsconfig.test.json` 和 `node --import tsx --test test/app-environments/*.test.ts test/repository-contract.test.ts test/routes-apps.test.ts`。数据库用断网的一次性 PostgreSQL 全量迁移后运行三组 C2 pgTAP，另测分离 owner。Desktop 用 Vitest 和 tsc。
+| 操作 | 条件 |
+|---|---|
+| 直接发布 | 自由发布模式下目标 Write 或 Admin。Read 无权发布。受保护环境禁止直接发布 |
+| 提交上线申请 | 允许的来源环境 Write 或 Admin。无需目标环境读写权限，目标发现仅返回必要标签 |
+| 批准或拒绝 | 目标环境真人 Admin，禁止自批。批准后有效期 168 小时 |
+| 选择执行 Agent | 需审批时由批准人发起。免审时仍需目标发布权限。提交申请不会获得目标写权限 |
+| 修改发布策略 | 同时具备应用和目标环境 Admin，且没有未决操作。保留旧保护和冻结限制 |
 
-## C2 会话验证 MVP
+自由发布允许直接部署。仅晋升模式必须使用源 Release。审批模式还需人工批准。未配置来源的自由发布环境仅允许具备目标发布权的成员从有写权的来源晋升。
 
-1. 审批人选择本机 Agent 和新建的专用会话。调用方通过 Desktop 的 `bindPromotionSession` 交给本机 amuxd 解析。会话需关联该应用，且仅含委派人与 Agent，首次绑定限创建后十分钟。工作会话和主会话不可用。
-2. Cloud API 的 `requests/{requestId}/session/issue` 复核申请、目标、真人权限及 Agent 共享范围。复用现有 Agent 签名配置，独立 audience，最长 60 秒，同时受审批有效期限制。授权仅经可信 Desktop 传入 amuxd 内存，禁止进入聊天、日志或持久化存储。
-3. 本机进程通过 Unix socket 请求 `POST /v1/promotion-session/verify`。amuxd 依靠内核提供的进程身份和当前宿主注册记录判定唯一会话。Cloud 用 Agent 登录身份和授权复核数据库中的当前委派。信任边界包括本机 Desktop 与 amuxd，Cloud 不独立证明 PID。回执只用于身份预检，未来的上线操作仍需在写入时复核。
-4. 安装失败时尝试撤销，原委派人也可用 `revokePromotionSession` 撤销。取消申请同步关闭身份记录。真实执行仍受恢复流程限制。
+## 执行边界
 
-本地验证覆盖 Cloud 路由与授权隔离、真实 Unix socket 对模拟 Cloud、Desktop 绑定服务及隔离 PostgreSQL。各层分别验证，未串联真实 Dev。运行时目前仅 Pi 注册必要的 PID 和工作树，其他后端、远程 Agent、Windows 或会话归属不明确时拒绝。Desktop 尚未接入选择和派发界面。
+1. 固定在服源 Release、Git 提交和树、目标基线、策略、配置引用、迁移摘要与 ZIP。源环境可以继续开发。旧 Release 缺少封存输入时先在来源重新发布。
+2. 内置 Gitea 使用固定快照和 PR。若目标已包含候选则核验对应证据。执行前复核分支、CI、制品版本和权限。制品被覆盖时在合并前停止。
+3. Desktop 选择本人或共享的本机 Pi Agent，创建专用会话。执行授权最长 60 秒，仅在内存传递。身份校验授权不能用于执行。信任 Desktop 和 amuxd 通过 Unix socket 识别进程和会话，Cloud API 复核 Agent 身份、委派和申请，不独立证明 PID。
+4. 单次认领后合并前再次校验权限。使用已批准的源制品和目标环境自己的配置、凭据与操作锁发布。沿用 B2 封存和 C1 版本切换。仅完成目标回执后标记上线成功。
+5. 合并前校验失败需复核。合并或云写入结果不明时暂停，禁止自动重试或回滚。只允许释放能确认尚未写入的本次预留。PR 已合并不能证明目标已上线。数据库迁移兼容性及恢复由 Agent 处理。
 
-## 未开放与待验证
+## 本地证据
 
-- 现有环境保持原策略。新策略写入口和编辑按钮关闭。人工审批在隔离库预设策略下验证。默认自由发布可由双端管理员提交免审晋升；单环境沿用现有发布。
-- Git 使用模拟 Gitea 响应。上线前应在真实私有样本核对分支、PR 归属、Diff 语义、CI、重试和并发撤回。GitHub 暂不支持自动建单。真实 Desktop、线上角色和 Dev 迁移未验。
-- Dev 联验前核对既有 AGENT_MANAGEMENT_GRANT_SECRET 配置及迁移角色在 app_agent_sessions、action_session_scopes、app_environment_work_sessions 上的 TRIGGER 权限。两个会话共用一个 Agent 时，错误会话、过期设备代次、撤销共享后均须拒绝。单凭 bearer 和客户端传入的 Session ID 不得授权。
-- 实际上线、配置及下线申请的执行、通知与到期自动收尾、网关联验另行验收。未打通恢复前不能以新保护策略阻断现有用户的正常操作。
+- 隔离 PostgreSQL 全量迁移后 26 组 pgTAP 通过，模拟分离 owner 安装后 6 组通过。覆盖来源写权、目标审批、冻结、撤权、重复执行及失败收尾。
+- Desktop 应用相关 53 个测试文件、834 项通过。daemon 定向测试覆盖会话隔离和发布能力。Cloud API 与 Desktop 类型检查通过。
+- Cloud API 全量 4310 项，首轮 4214 通过、61 跳过、35 项失败。放开本机监听后复跑相关 5 个文件，45 通过、5 跳过、零失败。跳过项不计通过。OpenAPI 校验通过，仍有 21 条警告。
+
+## Dev 前置条件与最小联验
+
+- 核对 20261231110000 至 20261231114000 五份迁移均未入账。若已入账，先比对差异并追加修复。检查 B2/C1 替换函数 owner、REFERENCES、SELECT、会话表 TRIGGER、DML 和 RLS 权限。
+- B1.API 和 C2 迁移完成后，由 B1 原 owner 执行 [入口安装脚本](../../services/supabase/manual/hangzhou-dev/app-promotion-entrypoints.sql)，核验 PG17 函数定义、ACL 和网关保护。核对 AGENT_MANAGEMENT_GRANT_SECRET 配置。
+- 用私有双环境样本验证自由模式 Write 发布、来源 Write 无目标权限提交、目标 Admin 独立审批、指定 Agent 执行、目标在服版本与源快照一致。验证 Read、自批、同 Agent 错误会话、撤权与重复请求被拒绝。
+- 真实 Git 合并后部署失败、人工恢复与晋升后快速回滚尚未实测。MVP 不覆盖远程 Agent、Windows、GitHub、镜像晋升、网关联动、旧 LATEST 目标接管、配置及下线申请的自动执行。

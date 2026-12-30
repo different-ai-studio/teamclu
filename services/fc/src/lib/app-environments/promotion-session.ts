@@ -1,3 +1,4 @@
+import {executePromotion, type PromotionApplyInput} from "./request-apply.js";
 import {randomUUID} from "node:crypto";
 import {SignJWT, jwtVerify} from "jose";
 import {AGENT_GRANT_TTL_SECONDS, agentGrantSigningKey} from "../agent-management-grant.js";
@@ -21,13 +22,13 @@ function deny():never {
 }
 
 export async function promotionSession(
-  {userId,service}:Caller, cmd:PromotionSessionCommand,
+  {userId,service}:Caller, cmd:PromotionSessionCommand, apply?:(input:PromotionApplyInput)=>Promise<void>,
 ):Promise<PromotionSessionReceipt> {
   const {appId,appEnvironmentId,requestId,action} = cmd;
   const executionId = action === "issue" ? randomUUID() : cmd.executionId;
   const target = {appId,appEnvironmentId,requestId,executionId,userId};
   async function rpc(fields:object) {
-    const {data,error} = await service.rpc("app_promotion_session",{p_action:action,p_payload:{...target,...fields}});
+    const {data,error} = await service.rpc("app_promotion_session",{p_action:action === "execute" ? "verify" : action,p_payload:{...target,...fields}});
     if (error?.code === "PT403" || error?.code === "PT404") deny();
     if (["PT409","55P03","23505","40001","55000"].includes(error?.code)) {
       throw new ApiError(409,"promotion_session_changed","Refresh the promotion session");
@@ -49,12 +50,13 @@ export async function promotionSession(
 
   let signed:Binding | undefined;
   let end = Date.now() + AGENT_GRANT_TTL_SECONDS * 1000;
-  if (action === "verify") {
+  if (action === "verify" || action === "execute") {
     try {
       const {payload} = await jwtVerify(cmd.grant,key,{
         algorithms:["HS256"],issuer,audience,typ,maxTokenAge:AGENT_GRANT_TTL_SECONDS,
         requiredClaims:["iat","exp","jti","sub"],
       });
+      if (action === "execute" && payload.purpose !== "execute") deny();
       signed = payload.binding as Binding;
       if (payload.jti !== executionId || payload.sub !== agentId || !matches(signed)) deny();
       end = payload.exp! * 1000;
@@ -75,11 +77,12 @@ export async function promotionSession(
   const exp = Math.floor(deadline/1000);
   const expiresAt = exp*1000;
   if (expiresAt <= now) deny();
+  if (action === "execute") return executePromotion(service,{...target,...host},apply);
   if (action === "verify") return {verified:true,executionId,expiresAt};
   // Only sign the contract fields. The JWT is readable by its holder.
   const {teamId,generation,attempt,digest} = row.assignment;
   const binding:Binding = {...expected,userId,teamId,generation,attempt,digest};
-  const grant = await new SignJWT({binding})
+  const grant = await new SignJWT({binding,purpose:cmd.action === "issue" && cmd.purpose === "execute" ? "execute" : "verify"})
     .setProtectedHeader({alg:"HS256",typ}).setIssuer(issuer).setAudience(audience)
     .setSubject(agentId).setJti(executionId).setIssuedAt().setExpirationTime(exp).sign(key);
   return {executionId,grant,expiresAt};

@@ -9,7 +9,7 @@ const appId="10000000-0000-4000-8000-000000000001";
 const userId="10000000-0000-4000-8000-000000000002";
 const item={appEnvironmentId:"10000000-0000-4000-8000-000000000003",name:"Live",bindingRevision:"2"};
 
-test("assigned reviewer without environment read gets only labels for verified account",async()=>{
+test("request targets expose only labels for the verified account",async()=>{
   const api=new Hono();
   let calls=0;
   const repo=makeEnvironmentManagementRepo({

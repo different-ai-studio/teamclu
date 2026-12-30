@@ -79,7 +79,7 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
     throw new ApiError(409,"promotion_history_unverified","Cannot establish promotion ancestry");
   }
 
-  async function run(pin: PromotionPin, action: "prepare" | "review" | "merge" | "close"): Promise<PromotionReceipt | null> {
+  async function run(pin: PromotionPin, action: "prepare" | "review" | "merge" | "close", beforeMerge?: () => Promise<void>): Promise<PromotionReceipt | null> {
     check(typeof pin.requestId === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(pin.requestId));
     check(sha(pin.sourceSha) && sha(pin.targetSha) && sha(pin.expectedTreeSha));
     check([pin.sourceBranch,pin.targetBranch].every(b => typeof b === "string" && validEnvironmentBranch(b)));
@@ -195,6 +195,7 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
     // Human approval can precede CI. Only merge consumes repository write authority.
     if (action === "review") return {...pin,prNumber:number,state:"open",mergeSha:null};
     await checkPolicy(pin.targetSha);
+    await beforeMerge?.();
     // Never force or enqueue an automatic merge. The repository enforces its required reviews.
     try {
       await send(path + "/merge","POST",{Do:"merge",head_commit_id:pin.sourceSha,force_merge:false,
@@ -207,8 +208,8 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
     return merged(await read());
   }
 
-  async function perform(pin: PromotionPin, action: Parameters<typeof run>[1]) {
-    try { return await run({...pin},action); }
+  async function perform(pin: PromotionPin, action: Parameters<typeof run>[1], beforeMerge?: () => Promise<void>) {
+    try { return await run({...pin},action,beforeMerge); }
     catch (error) {
       if (error instanceof ApiError) throw error;
       environmentUnavailable();
@@ -217,7 +218,28 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
   return {
     prepare: (pin: PromotionPin) => perform(pin,"prepare"),
     review: (pin: PromotionPin) => perform(pin,"review"),
-    merge: (pin: PromotionPin) => perform(pin,"merge"),
+    merge: (pin: PromotionPin, beforeMerge?: () => Promise<void>) => perform(pin,"merge",beforeMerge),
     async close(pin: PromotionPin) { await perform(pin,"close"); },
   };
+}
+
+// Gitea authenticates the viewer itself. Do not proxy a privileged code diff or
+// turn a private API origin into a Desktop link.
+export function requestReviewLinks(app:AppRepoRow, row:any, env:NodeJS.ProcessEnv = process.env) {
+  const links:{live?:string;pull?:string} = {};
+  if (!env.GITEA_PUBLIC_URL || row.kind !== "promotion") return links;
+  try {
+    const base = new URL(env.GITEA_PUBLIC_URL);
+    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return links;
+    const {fullName,namespace} = managedRepository(app,env);
+    const {repositoryId,targetCommitSha,commitSha} = row.snapshot;
+    if (!repositoryId.startsWith(namespace + ":")) return links;
+    const root = base.href.replace(/\/+$/, "") + "/" + fullName;
+    const number = row.forgeProof?.prNumber;
+    if (Number.isSafeInteger(number) && number > 0) links.pull = root + "/pulls/" + number;
+    if ([targetCommitSha,commitSha].every(s=>typeof s === "string" && /^[a-f0-9]{40}$/.test(s))) {
+      links.live = root + "/compare/" + targetCommitSha + ".." + commitSha;
+    }
+  } catch { return {}; }
+  return links;
 }

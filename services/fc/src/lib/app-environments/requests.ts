@@ -1,8 +1,6 @@
-import { managedRepository } from "../forge/environment-branches.js";
-import type { AppRepoRow } from "../app-platform/hooks.js";
 import { ApiError } from "../http-utils.js";
 import type { ChangeRequestCommand } from "../repository-contract.js";
-import { createPromotionForge, type PromotionPin } from "../forge/promotion.js";
+import { createPromotionForge, requestReviewLinks, type PromotionPin } from "../app-platform/deps.js";
 import type { TeamCluForge } from "../teamclu-apps/forge.js";
 import { environmentUnavailable } from "./resolve.js";
 import { uuid } from "./inventory.js";
@@ -16,26 +14,7 @@ function stale(): never {
   throw new ApiError(409,"app_change_conflict","Refresh the application change request");
 }
 
-// Gitea authenticates the viewer itself. Do not proxy a privileged code diff or
-// turn a private API origin into a Desktop link.
-export function requestReviewLinks(app:AppRepoRow, row:any, env:NodeJS.ProcessEnv = process.env) {
-  const links:{live?:string;pull?:string} = {};
-  if (!env.GITEA_PUBLIC_URL || row.kind !== "promotion") return links;
-  try {
-    const base = new URL(env.GITEA_PUBLIC_URL);
-    if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) return links;
-    const {fullName,namespace} = managedRepository(app,env);
-    const {repositoryId,targetCommitSha,commitSha} = row.snapshot;
-    if (!repositoryId.startsWith(namespace + ":")) return links;
-    const root = base.href.replace(/\/+$/, "") + "/" + fullName;
-    const number = row.forgeProof?.prNumber;
-    if (Number.isSafeInteger(number) && number > 0) links.pull = root + "/pulls/" + number;
-    if ([targetCommitSha,commitSha].every(s=>typeof s === "string" && /^[a-f0-9]{40}$/.test(s))) {
-      links.live = root + "/compare/" + targetCommitSha + ".." + commitSha;
-    }
-  } catch { return {}; }
-  return links;
-}
+export { requestReviewLinks } from "../app-platform/deps.js";
 
 export async function appChangeRequest(
   actor: Caller, command: ChangeRequestCommand, promotionForge = createPromotionForge,
@@ -55,21 +34,25 @@ export async function appChangeRequest(
       environmentUnavailable();
     }
     if (!data || typeof data !== "object") environmentUnavailable();
-    if (op !== "list" && (data.appId !== appId || data.appEnvironmentId !== appEnvironmentId ||
+    if (op !== "list" && op !== "policy" && (data.appId !== appId || data.appEnvironmentId !== appEnvironmentId ||
         typeof data.id !== "string" || !uuid.test(data.id) ||
         ("requestId" in fields && fields.requestId !== data.id))) environmentUnavailable();
     return data;
   }
 
-  // Never unlock protected targets before scoped execution and recovery are available.
-  if (action === "policy") throw new ApiError(409,"policy_unavailable","Protection setup unavailable");
+  if (command.action === "policy") {
+    const policy = await rpc("policy",input);
+    if (policy.mode !== command.mode || policy.revision !== command.expectedRevision + 1 ||
+        policy.protected !== (command.mode !== "direct")) environmentUnavailable();
+    return policy;
+  }
   if (action === "list") {
     const page = await rpc("list",{});
     if (!Array.isArray(page.items) || page.items.some(r => r?.appId !== appId ||
         r?.appEnvironmentId !== appEnvironmentId)) environmentUnavailable();
     const app = page.items.length ? await repository().catch(() => null) : null;
     const items = app ? page.items.map(row => ({...row,reviewLinks:requestReviewLinks(app,row)})) : page.items;
-    return {...page,items,canEditPolicy:false};
+    return {...page,items,canEditPolicy:page.canEditPolicy === true};
   }
   if (action === "detail") return rpc(action,input);
 
