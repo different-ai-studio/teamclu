@@ -2327,6 +2327,17 @@
     "sourceLocalDaemonOffline": "本机服务未连接，无法检查这个目录。",
     "libraryTitle": "所有应用",
     "localAgentBlocked": "未安装本机智能体，暂时不能下载、打开或新建应用。",
+    "branchDownload": {
+      "title": "下载「{{name}}」",
+      "hint": "选择要下载的源码分支。应用的默认环境和已有会话不会改变。",
+      "work": "Agent 默认工作环境",
+      "empty": "暂无可下载的环境，请检查权限和分支绑定。",
+      "loading": "正在读取环境…",
+      "loadFailed": "无法读取环境，请重新打开。",
+      "changed": "环境或分支绑定已变更，请重新选择。",
+      "failed": "下载未完成，请检查分支、仓库权限和本机服务版本。",
+      "downloading": "下载中…"
+    },
     "libraryDownload": "下载",
     "libraryHere": "已在本机",
     "notDownloadedBadge": "未下载",
