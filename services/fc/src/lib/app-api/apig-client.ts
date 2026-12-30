@@ -14,7 +14,7 @@ export type ApigIds = { consumerId: string; serviceId: string; routeId: string; 
 export type ApigWithdrawal = { [K in keyof ApigIds]: string | null } & {
   gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; reservationId?: string; routeKey: string;
   previousQualifier?: string | null;
-  previousPendingQualifier?: string | null;
+  previousPendingQualifiers?: string[];
   current: () => Promise<boolean>;
 };
 export type ApigGrant = ApigWithdrawal & { route: ApigRoute; apiKey: string };
@@ -174,14 +174,17 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       await checkPending(rows, observedService);
     }
     async function checkPending(rows: Row[], observedService?: string) {
-      const { previousQualifier, previousPendingQualifier } = input;
-      // SQL may still pin the last ACK when a superseded update reached the
-      // gateway. Only its independently verified version can explain drift.
-      check(typeof previousPendingQualifier === 'string' && /^[1-9][0-9]{0,19}$/.test(previousPendingQualifier) &&
-        previousPendingQualifier !== previousQualifier);
-      const candidate = confirmed(one(rows.filter(s => s.qualifier === previousPendingQualifier)));
-      check(observedService === undefined || candidate.serviceId === observedService);
-      await tls(candidate.serviceId, false);
+      const { previousQualifier, previousPendingQualifiers: pending } = input;
+      check(Array.isArray(pending) && pending.every(q => typeof q === 'string' && /^[1-9][0-9]{0,19}$/.test(q)));
+      // A newer lease may never have written. Match the observed backend, not
+      // the last lease. After a rollback draft, recheck existing candidates.
+      const candidates = rows.filter(s => s.qualifier !== previousQualifier && pending.includes(s.qualifier) &&
+        (observedService === undefined || s.serviceId === observedService));
+      check(candidates.length > 0);
+      for (const candidate of candidates) {
+        check(one(rows.filter(s => s.qualifier === candidate.qualifier)) === candidate);
+        await tls(candidate.serviceId, false);
+      }
     }
     async function service(backend: ApigRoute['backend'], create: boolean, pinned: string | null) {
       const { functionName: name, qualifier } = backend;

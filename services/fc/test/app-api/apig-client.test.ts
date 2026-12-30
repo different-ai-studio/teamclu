@@ -313,7 +313,7 @@ for (const interrupted of ['DeployedWithChanges', 'DeployFailed', 'Deployed']) {
       await assert.rejects(client.grant(version('2', first)), /denied/);
       route.deployStatus = interrupted;
     }
-    const rollback = version('1', {...first, previousQualifier: '1', previousPendingQualifier: '2'});
+    const rollback = version('1', {...first, previousQualifier: '1', previousPendingQualifiers: ['2']});
     settings.deny = 'DeployHttpApi';
     await assert.rejects(client.grant(rollback), /denied/);
     assert.equal(route.backend.services[0].serviceId, first.serviceId);
@@ -329,12 +329,12 @@ test('rollback rejects untrusted pending version, service, owner, TLS, and route
     const {client, rows, writes} = fixture();
     const first = await client.grant(version('1'));
     const second = await client.grant(version('2', first));
-    const rollback = version('1', {...first, previousQualifier: '1', previousPendingQualifier: '2'});
+    const rollback = version('1', {...first, previousQualifier: '1', previousPendingQualifiers: ['2']});
     const service = rows.ListServices.find(s => s.serviceId === second.serviceId);
     const policy = rows.ListPolicies.find(p => p.attachments[0].attachResourceId === second.serviceId);
-    if (drift === 'absent') rollback.previousPendingQualifier = null;
-    if (drift === 'third') rollback.previousPendingQualifier = '3';
-    if (drift === 'alias') rollback.previousPendingQualifier = service.qualifier = 'LATEST';
+    if (drift === 'absent') rollback.previousPendingQualifiers = [];
+    if (drift === 'third') rollback.previousPendingQualifiers = ['3'];
+    if (drift === 'alias') { service.qualifier = 'LATEST'; rollback.previousPendingQualifiers = ['LATEST']; }
     if (drift === 'id') service.serviceId = 'foreign';
     if (drift === 'name') service.name = 'foreign';
     if (drift === 'duplicate') rows.ListServices.push({...service,serviceId:'foreign'});
@@ -348,4 +348,21 @@ test('rollback rejects untrusted pending version, service, owner, TLS, and route
     await assert.rejects(client.grant(rollback), drift);
     assert.equal(writes.length, count, drift);
   }
+});
+
+test('a later lease that never created version 3 cannot strand version 2 during rollback and retry', async () => {
+  const {client, rows, writes, settings} = fixture();
+  const first = await client.grant(version('1'));
+  const second = await client.grant(version('2', first));
+  const route = rows.ListHttpApiRoutes[0];
+  assert.equal(route.backend.services[0].serviceId, second.serviceId);
+  const rollback = version('1', {...first, previousQualifier:'1', previousPendingQualifiers:['3','2']});
+  settings.deny = 'DeployHttpApi';
+  await assert.rejects(client.grant(rollback), /denied/);
+  assert.equal(route.backend.services[0].serviceId, first.serviceId);
+  settings.deny = '';
+  assert.deepEqual(await client.grant(rollback), first);
+  assert.equal(route.deployStatus, 'Deployed');
+  assert.deepEqual(rows.ListServices.map(s => s.qualifier), ['1','2']);
+  assert.equal(writes.filter(a => a === 'UpdateHttpApiRoute').length, 2);
 });
