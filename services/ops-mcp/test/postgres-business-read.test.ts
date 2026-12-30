@@ -37,6 +37,28 @@ describe('PostgreSQL business reader', { skip: !databaseUrl }, () => {
     await owner?.end();
   });
 
+  for (const login of ['teamclu_prod_ops_mcp_reader', 'teamclu_ops_mcp_reader']) {
+    it(`checks the exact login and enforces read-only access for ${login}`, async () => {
+      const url = new URL(databaseUrl!);
+      url.username = login;
+      url.password = '';
+      await owner.begin(async (sql) => {
+        await sql`create role ${sql(login)} login`;
+        await sql`alter role ${sql(login)} set default_transaction_read_only = on`;
+        await sql`grant usage on schema mcp_business_fixture to ${sql(login)}`;
+        await sql`grant select on mcp_business_fixture.new_table to ${sql(login)}`;
+      });
+      const client = createPostgresBusinessRead(url.href, login);
+      await client.checkReady();
+      await assert.rejects(createPostgresBusinessRead(url.href, reader).checkReady(), /not read-only/);
+      const result = await client.tool.call({ query: 'select id from mcp_business_fixture.new_table' });
+      assert.equal(result.content[0]?.type, 'text');
+      assert.match(result.content[0]?.text ?? '', /{"id":100}/);
+      const write = await client.tool.call({ query: 'delete from mcp_business_fixture.new_table returning id' });
+      assert.equal(write.isError, true);
+    });
+  }
+
   it('reads business tables and new columns through the dedicated identity', async () => {
     await db.checkReady();
     const result = await db.tool.call({ query: 'select * from mcp_business_fixture.teams;' });

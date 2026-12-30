@@ -37,6 +37,21 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
     }
   });
 
+  it('rejects a mismatched login or a read-only session before serving OAuth', async () => {
+    const readonly = new URL(databaseUrl!);
+    readonly.searchParams.set('default_transaction_read_only', 'on');
+    for (const client of [
+      createPostgresOAuthState(databaseUrl!, 'unexpected_fixture_login'),
+      createPostgresOAuthState(readonly.href),
+    ]) {
+      try {
+        await assert.rejects(client.checkReady(), { message: 'OAuth state database permissions are incomplete' });
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
   it('finds records after closing and reopening storage', async () => {
     await storage.checkReady();
     const first = createPostgresOAuthState(databaseUrl!);

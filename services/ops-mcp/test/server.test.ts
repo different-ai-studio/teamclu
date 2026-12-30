@@ -117,25 +117,85 @@ test('HTTP MCP challenges unauthenticated requests and denies hidden direct call
   }
 });
 
-test('configuration reads a private Studio endpoint from the environment', () => {
-  const prodStudioUrl = 'http://studio-reader.prod.svc.cluster.local:3000/api/mcp';
-  const env = {
-    OPS_MCP_RESOURCE: 'https://mcp.example.test/mcp',
-    OPS_MCP_WECOM_AGENT_ID: '123',
-    OPS_MCP_WECOM_SECRET: 'test-secret',
-    OPS_MCP_OAUTH_COOKIE_KEY: 'a'.repeat(43),
-    OPS_MCP_OAUTH_JWKS_PATH: '/jwks.json',
-    OPS_MCP_CORP_ID: 'ww_test'.replace('_', ''),
-    OPS_MCP_POLICY_PATH: '/policy.json',
-    OPS_MCP_STUDIO_URL: prodStudioUrl,
-    OPS_MCP_CIMD_PROXY: codexMetadataProxy,
+const prodStudioUrl = 'http://studio-reader.prod.svc.cluster.local:3000/api/mcp';
+const env = {
+  OPS_MCP_RESOURCE: 'https://mcp.example.test/mcp',
+  OPS_MCP_WECOM_AGENT_ID: '123',
+  OPS_MCP_WECOM_SECRET: 'test-secret',
+  OPS_MCP_OAUTH_COOKIE_KEY: 'a'.repeat(43),
+  OPS_MCP_OAUTH_JWKS_PATH: '/jwks.json',
+  OPS_MCP_CORP_ID: 'ww_test'.replace('_', ''),
+  OPS_MCP_POLICY_PATH: '/policy.json',
+  OPS_MCP_STUDIO_URL: prodStudioUrl,
+  OPS_MCP_CIMD_PROXY: codexMetadataProxy,
+};
+
+const prodHost = 'pgm-bp1n4sjje3fnz86a.rwlb.rds.aliyuncs.com';
+const devHost = 'pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com';
+const devStudio = 'http://studio-replica.teamclu-dev.svc.cluster.local:8080/api/mcp';
+const production = {
+  ...env,
+  OPS_MCP_RESOURCE: 'https://ops-mcp.teamclu.cn/mcp',
+  OPS_MCP_OAUTH_DATABASE_URL: `postgresql://teamclu_prod_ops_mcp@${prodHost}/teamclu_platform`,
+  OPS_MCP_READ_DATABASE_URL: `postgresql://teamclu_prod_ops_mcp_reader@${prodHost}/teamclu_platform`,
+};
+
+for (const stage of ['prod', 'dev'] as const) {
+  const host = stage === 'prod' ? prodHost : devHost;
+  const otherHost = stage === 'prod' ? devHost : prodHost;
+  const config = stage === 'prod' ? production : {
+    ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp', OPS_MCP_STUDIO_URL: devStudio,
   };
+  const old = `teamclu_${stage}_ops_mcp`;
+  const other = stage === 'prod' ? 'teamclu_dev_ops_mcp' : 'teamclu_prod_ops_mcp';
+  const unified = 'teamclu_ops_mcp';
+  const url = (role: string) => `postgres://${role}:fixture%40marker@${host}:5432/teamclu_platform?sslmode=disable`;
+
+  for (const oauth of [old, unified]) {
+    for (const reader of [old + '_reader', unified + '_reader']) {
+      test(`${stage} accepts ${oauth} and ${reader} independently`, () => {
+        const cfg = loadConfig({ ...config, OPS_MCP_OAUTH_DATABASE_URL: url(oauth), OPS_MCP_READ_DATABASE_URL: url(reader) });
+        assert.equal(cfg.oauthDatabaseRole, oauth);
+        assert.equal(cfg.readDatabaseRole, reader);
+      });
+    }
+  }
+
+  for (const key of ['OPS_MCP_OAUTH_DATABASE_URL', 'OPS_MCP_READ_DATABASE_URL'] as const) {
+    test(`${stage} rejects misdirected or malformed ${key} without exposing credentials`, () => {
+      const read = key === 'OPS_MCP_READ_DATABASE_URL';
+      const suffix = read ? '_reader' : '';
+      const valid = url(unified + suffix);
+      const invalid = [
+        '', 'not-a-url', url('teamclu_platform_admin'), url(other + suffix),
+        url(old + (read ? '' : '_reader')), url(unified + (read ? '' : '_reader')),
+        url(old + suffix).replace(host, otherHost), valid.replace(host, otherHost),
+        valid.replace(host, host + '.example.test'), valid.replace(':5432', ':5433'),
+        valid.replace('teamclu_platform', 'postgres'), valid.replace('postgres:', 'https:'),
+        valid.replace(host, 'other.test@' + host), valid.replace('/teamclu_platform', '/other/../teamclu_platform'),
+        valid + '#fragment', valid + '&user=other', valid + '&host=other',
+        valid + '&sslmode=disable', valid.replace('sslmode=disable', 'options=-crole%3Dother'),
+      ];
+      for (const input of invalid) {
+        assert.throws(() => loadConfig({ ...config, [key]: input }), { message: 'invalid ' + key });
+      }
+      assert.throws(() => loadConfig({ ...env, [key]: valid }), { message: 'invalid ' + key });
+    });
+  }
+}
+
+test('production requires both connections instead of falling back to in-memory OAuth or Studio', () => {
+  for (const key of ['OPS_MCP_OAUTH_DATABASE_URL', 'OPS_MCP_READ_DATABASE_URL']) {
+    assert.throws(() => loadConfig({ ...production, [key]: undefined }), { message: 'missing ' + key });
+  }
+});
+
+test('configuration reads a private Studio endpoint from the environment', () => {
   assert.equal(loadConfig(env).issuer, 'https://mcp.example.test');
   assert.equal(loadConfig(env).studioUrl.href, prodStudioUrl);
   assert.equal(loadConfig(env).cimdProxy, codexMetadataProxy);
   assert.equal(loadConfig(env).workloadImages, undefined);
   assert.throws(() => loadConfig({ ...env, OPS_MCP_WORKLOAD_IMAGES_ENABLED: 'true' }), /Hangzhou Dev or Prod/);
-  const production = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...production, OPS_MCP_WORKLOAD_IMAGES_ENABLED: 'true' }).workloadImages, 'prod');
   assert.equal(loadConfig({
     ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp',
@@ -145,38 +205,9 @@ test('configuration reads a private Studio endpoint from the environment', () =>
     /OPS_MCP_WORKLOAD_IMAGES_ENABLED/);
   assert.equal(loadConfig(env).sls, undefined);
   assert.equal(loadConfig(env).oauthDatabaseUrl, undefined);
-  const databaseUrl = 'postgresql://ops_mcp:fixture-password@postgres.example.test:5432/teamclu_platform?sslmode=require';
-  assert.equal(loadConfig({ ...env, OPS_MCP_OAUTH_DATABASE_URL: databaseUrl }).oauthDatabaseUrl, databaseUrl);
-  assert.throws(() => loadConfig({ ...env, OPS_MCP_OAUTH_DATABASE_URL: 'https://fixture-password@example.test' }),
-    { message: 'invalid OPS_MCP_OAUTH_DATABASE_URL' });
-  const devStudio = 'http://studio-replica.teamclu-dev.svc.cluster.local:8080/api/mcp';
   const dev = { ...env, OPS_MCP_RESOURCE: 'https://ops-mcp.dev.teamclu.cn/mcp' };
   assert.equal(loadConfig({ ...dev, OPS_MCP_STUDIO_URL: devStudio }).studioUrl.href, devStudio);
   assert.throws(() => loadConfig(dev), /teamclu-dev/);
-  const prodRead = 'postgresql://teamclu_prod_ops_mcp_reader@prod.example.test/teamclu_platform';
-  const devConfig = { ...dev, OPS_MCP_STUDIO_URL: devStudio };
-  const endpoint = 'pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com:5432/teamclu_platform';
-  const devRead = `postgresql://teamclu_dev_ops_mcp_reader@${endpoint}`;
-  const reader = `postgresql://teamclu_ops_mcp_reader@${endpoint}?sslmode=disable`;
-  const oauth = `postgresql://teamclu_ops_mcp@${endpoint}`;
-  assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: reader,
-    OPS_MCP_OAUTH_DATABASE_URL: oauth }).readDatabaseRole, 'teamclu_ops_mcp_reader');
-  for (const invalid of [oauth, reader.replace(endpoint, 'prod.example.test/teamclu_platform'),
-    reader.replace('5432', '5433'), reader.replace('teamclu_platform', 'postgres'), reader + '&host=other']) {
-    assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: invalid }), /OPS_MCP_READ_DATABASE_URL/);
-  }
-  assert.throws(() => loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: reader }), /OPS_MCP_READ_DATABASE_URL/);
-  const oldOAuth = oauth.replace('teamclu_ops_mcp@', 'teamclu_dev_ops_mcp@');
-  assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: reader,
-    OPS_MCP_OAUTH_DATABASE_URL: oldOAuth }).oauthDatabaseUrl, oldOAuth);
-  for (const invalid of [reader, devRead, oauth.replace('5432', '5433'), oauth + '?user=other',
-    oldOAuth.replace(endpoint, 'prod.example.test/teamclu_platform'), oauth.replace('teamclu_ops_mcp@', 'teamclu_prod_ops_mcp@')]) {
-    assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_OAUTH_DATABASE_URL: invalid }), /OPS_MCP_OAUTH_DATABASE_URL/);
-  }
-  assert.equal(loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: devRead }).readDatabaseUrl, devRead);
-  assert.equal(loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: prodRead }).readDatabaseUrl, prodRead);
-  assert.throws(() => loadConfig({ ...devConfig, OPS_MCP_READ_DATABASE_URL: prodRead }), /OPS_MCP_READ_DATABASE_URL/);
-  assert.throws(() => loadConfig({ ...production, OPS_MCP_READ_DATABASE_URL: devRead }), /OPS_MCP_READ_DATABASE_URL/);
   const devWithSls = { ...dev, OPS_MCP_STUDIO_URL: devStudio, OPS_MCP_SLS_ENABLED: 'true' };
   assert.throws(() => loadConfig(devWithSls), /OPS_MCP_SLS_PROJECT/);
   assert.throws(() => loadConfig({ ...devWithSls, OPS_MCP_SLS_PROJECT: 'teamclu-prod-logs-1664167993086068' }),

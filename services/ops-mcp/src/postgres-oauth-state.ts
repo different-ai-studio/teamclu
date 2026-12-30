@@ -18,11 +18,14 @@ function hash(value: string) {
 
 function openDatabase(databaseUrl: string) {
   try {
-    const { protocol } = new URL(databaseUrl);
+    const url = new URL(databaseUrl);
+    const { protocol } = url;
     if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
       throw new Error('Unsupported database protocol');
     }
-    return postgres(databaseUrl, {
+    const username = decodeURIComponent(url.username);
+    const database = decodeURIComponent(url.pathname.slice(1));
+    const sql = postgres(databaseUrl, {
       max: 4,
       connect_timeout: 5,
       idle_timeout: 20,
@@ -30,6 +33,7 @@ function openDatabase(databaseUrl: string) {
       onnotice: () => {},
       connection: { application_name: 'teamclu-ops-mcp-oauth', statement_timeout: 5000 },
     });
+    return { sql, username, database };
   } catch {
     throw new Error('OAuth state database configuration is invalid');
   }
@@ -44,8 +48,9 @@ async function databaseOperation<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-export function createPostgresOAuthState(databaseUrl: string): PostgresOAuthState {
-  const sql = openDatabase(databaseUrl);
+export function createPostgresOAuthState(databaseUrl: string, expectedRole?: string): PostgresOAuthState {
+  const { sql, username, database } = openDatabase(databaseUrl);
+  const role = expectedRole ?? username;
   const adapter: AdapterFactory = (model) => ({
     async upsert(id, payload, ttl) {
       const idHash = hash(id);
@@ -143,7 +148,10 @@ export function createPostgresOAuthState(databaseUrl: string): PostgresOAuthStat
     },
     async checkReady() {
       const [row] = await databaseOperation(() => sql<{ ready: boolean }[]>`
-        select has_schema_privilege('ops_mcp', 'USAGE') and bool_and(has_table_privilege(relation, privilege))
+        select current_user = ${role} and session_user = current_user
+          and current_database() = ${database}
+          and current_setting('transaction_read_only') = 'off'
+          and has_schema_privilege('ops_mcp', 'USAGE') and bool_and(has_table_privilege(relation, privilege))
           as ready
         from (values
           ('ops_mcp.oauth_records', 'SELECT'),
