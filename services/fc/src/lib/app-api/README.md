@@ -1,4 +1,33 @@
-# Stage 1 App API authorization
+# Internal API authorization
+
+## Private APIG deployments
+
+Start with the [architecture and rollout gates](../../../../../docs/specs/2026-11-02-app-gateway-fc-authorization-paths.md)
+and [registration, discovery, requests and caller examples](../../../../../examples/internal-api/README.md).
+Publish the operation contract for team discovery. Check the previous version,
+warn affected callers, keep one version compatible where possible and register
+each change. Publication and requests grant no access. Agents must respect
+delegated permissions and human confirmation, keep credentials out of output
+and leave platform invoke disabled.
+
+Verify both App IDs, callerAppEnvironmentId, targetAppEnvironmentId, team,
+one common gateway, method and exact path. Only the target environment admin
+grants or revokes. The caller environment admin separately controls credential
+deployment and rotation. Reject protected changes until approvals are wired.
+A 202 accepts work. Read-only diagnostics and confirmed configuration do not
+prove enforcement. Verify separately from the approved caller.
+
+`deploy-receipt.ts` emits v2 `TEAMCLU_INTERNAL_API_GATEWAYS` keyed by gateway
+UUID. Match `TEAMCLU_INTERNAL_API_APP_ENVIRONMENT_ID` to the reviewed caller,
+then select the unique APIG caller target by its target environment UUID DNS
+label. Use that same binding's API key in X-Api-Key. Never print the mapping.
+Pin the private listener protocol at deployment. HTTP exposes credentials in
+transit. HTTPS requires certificate verification. Preserve business Authorization
+and strip X-Api-Key before the FC3 backend (ServiceTls SIMPLE). Never switch to
+Basic, another transport or another gateway on failure. Retain required legacy
+signature checks until source isolation and migration have been verified.
+
+## Legacy Stage 1 App API authorization
 
 The management routes persist direct, same-team, method/exact-path authorization
 lists. In Hangzhou dev Cloud API consumes the durable generation jobs itself.
