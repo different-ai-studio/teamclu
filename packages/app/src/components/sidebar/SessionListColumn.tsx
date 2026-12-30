@@ -490,7 +490,7 @@ export function SessionListColumn({
       case 'channel':
         return t('settings.nav.channels', 'Channels')
       case 'app':
-        return t('sidebar.apps', 'Apps')
+        return t('sidebar.apps', 'Custom apps')
       case 'cron':
         return t('settings.nav.automation', 'Automation')
       default:

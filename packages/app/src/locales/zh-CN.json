@@ -1935,7 +1935,7 @@
     "refresh": "重新生成二维码"
   },
   "sidebar": {
-    "apps": "应用",
+    "apps": "自建应用",
     "searchSessions": "搜索会话",
     "searchDescription": "搜索并导航到会话",
     "searchPlaceholder": "搜索会话...",
