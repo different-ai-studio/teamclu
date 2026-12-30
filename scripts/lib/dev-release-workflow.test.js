@@ -57,20 +57,17 @@ test("independent dev workloads release only their own image", () => {
   }
 });
 
-test("key writer publishes only on dev and waits for a separate GitOps rollout", () => {
-  const service = "app-api-key-writer";
+test("retired key writer paths never schedule an image or interfere with Cloud API", () => {
   const inputs = ["services/app-api-key-writer/src/main.ts"];
-  const imageOnly = { built: [service], released: "" };
-  assert.deepEqual(releasePlan("dev", inputs), imageOnly);
-  assert.deepEqual(releasePlan("dev", [], service), imageOnly);
+  for (const ref of ["dev", "main"]) {
+    assert.deepEqual(releasePlan(ref, inputs), { built: [], released: "" });
+    assert.ok(!releasePlan(ref, [], "all").built.includes("app-api-key-writer"));
+  }
   assert.deepEqual(releasePlan("dev", [...inputs, "services/fc/src/app.ts"]), {
-    built: ["cloud-api", service, "db-migrate"],
+    built: ["cloud-api", "db-migrate"],
     released: "cloud-api,db-migrate",
   });
-  assert.ok(releasePlan("dev", [".github/workflows/prod-images.yml"]).built.includes(service));
-  assert.deepEqual(releasePlan("main", inputs), { built: [], released: "" });
-  assert.ok(!releasePlan("main", [], "all").built.includes(service));
-  assert.throws(() => releasePlan("main", [], service), /must run from dev/);
+  assert.ok(!releasePlan("dev", [".github/workflows/prod-images.yml"]).built.includes("app-api-key-writer"));
 });
 
 test("platform inputs retain the paired images alongside independent workloads", () => {
