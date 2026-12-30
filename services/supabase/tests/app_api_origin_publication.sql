@@ -25,12 +25,25 @@ set local role service_role;
 select throws_ok(format('select pg_temp.scoped(''draft'',%L,%L)',:'bt',
  pg_temp.single(0,'wrong-target')||jsonb_build_object('deploymentId',gen_random_uuid())),
  'PT409','app_api_deployment_stale','draft cannot pin an unverified deployment');
+select is(pg_temp.scoped('validate',:'bt','{}')->>'version','0','environment validation before registration');
+select throws_ok(format('select pg_temp.scoped(''validate'',%L,''{}'')',:'ea'),
+ 'PT404',null,'validate rejects another application environment');
 select pg_temp.scoped('draft',:'bt',pg_temp.single(0,'a')) a_doc \gset
 reset role;
 select pg_temp.accept_origin(:'b',:'bt',:'env');
 set local role service_role;
 select pg_temp.scoped('publish',:'bt',pg_temp.publish(:'a_doc')) first_pub \gset
 select pg_temp.scoped('draft',:'eb',pg_temp.single(1,'b')) b_doc \gset
+select ok(pg_temp.scoped('diff',:'eb',:'b_doc')#>'{changes,0}' ? 'callerAppIds','target admin sees impact');
+select ok(not (amux.app_api_origin_catalog(:'writer','diff',:'team',:'b',
+ :'b_doc'::jsonb||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',null)#>'{changes,0}' ? 'callerAppIds'),
+ 'writer sees no caller identities');
+select is(jsonb_array_length(pg_temp.scoped('diff',:'eb',:'b_doc')->'changes'),1,
+ 'Prod diff excludes Test operations');
+select throws_ok(format('select pg_temp.scoped(''diff'',%L,%L)',:'bt',:'b_doc'),
+ 'PT409','app_api_context_conflict','sibling diff blocked');
+select throws_ok(format('select pg_temp.scoped(''diff'',null,%L)',:'b_doc'),
+ 'PT409','app_api_context_conflict','legacy diff cannot omit environment');
 select throws_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'bt',pg_temp.publish(:'b_doc')),
  'PT409',null,'document belongs to Prod only');
 select throws_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'eb',
@@ -62,6 +75,8 @@ select throws_ok(format('select amux.app_api_origin_catalog(%L,''publish'',%L,%L
  :'writer',:'team',:'b',pg_temp.publish(:'a_doc')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'bt'),
  'PT403',null,'writer cannot replay an administrator receipt');
 select pg_temp.scoped('draft',:'bt',pg_temp.single(2,'c')) removal \gset
+select is(pg_temp.scoped('diff',:'bt',:'removal')#>>'{changes,0,path}','/internal/api/v1/a',
+ 'Test compares against its own last published version');
 select throws_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'bt',pg_temp.publish(:'removal')),
  'PT409','app_api_removal_blocked','own path removal waits for environment-specific retirement');
 reset role;
