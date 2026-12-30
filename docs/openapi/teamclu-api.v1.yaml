@@ -16483,6 +16483,9 @@ components:
       type: object
       required: [providers]
       properties:
+        readOnlyConfig:
+          type: boolean
+          description: True when provider config is mounted read-only from catalog.yaml.
         providers:
           type: array
           items:
@@ -16490,9 +16493,39 @@ components:
             required: [providerId, keys]
             properties:
               providerId: { type: string }
+              apiBase: { type: string }
+              apiKeyEnv: { type: string, description: "Environment variable name holding the key pool (never raw secrets)." }
+              usageMode: { type: string, enum: [always, needs_stream_options] }
+              usageProbe:
+                type: [object, "null"]
+                properties:
+                  kind: { type: string, enum: [opencode_go] }
+                  url: { type: string }
+                  intervalSeconds: { type: integer }
+                  softLimitPercent: { type: integer }
+              backends:
+                type: array
+                items:
+                  type: object
+                  required: [backendId, upstreamModel, routes]
+                  properties:
+                    backendId: { type: string }
+                    upstreamModel: { type: string }
+                    routes:
+                      type: array
+                      items:
+                        type: object
+                        required: [tierId, tierName, kind, routing, position]
+                        properties:
+                          tierId: { type: string }
+                          tierName: { type: string }
+                          kind: { type: string, enum: [chat, image] }
+                          routing: { type: string, enum: [priority, weighted, failover] }
+                          position: { type: integer, minimum: 0 }
+                          weight: { type: number }
               keys:
                 type: array
-                description: In priority order. The gateway tries a lower `position` first.
+                description: In priority order. The gateway tries a lower `position` first, or lower usage watermark when `usageProbe` is enabled.
                 items: { $ref: "#/components/schemas/ProviderPoolKey" }
     ProviderPoolKey:
       type: object
@@ -16504,9 +16537,32 @@ components:
         ok: { type: integer, minimum: 0, description: "Successful calls since the gateway started." }
         failed: { type: integer, minimum: 0, description: "Calls that benched this key since the gateway started." }
         lastUsedAt: { type: [string, "null"], format: date-time }
+        draining: { type: boolean, description: "True when usage reached the provider's softLimitPercent and cooler keys are preferred." }
+        usage:
+          oneOf:
+            - $ref: "#/components/schemas/ProviderPoolKeyUsage"
+            - type: "null"
         cooldowns:
           type: array
           items: { $ref: "#/components/schemas/ProviderPoolCooldown" }
+    ProviderPoolUsageWindow:
+      type: object
+      required: [status, percent, resetsAt]
+      properties:
+        status: { type: string }
+        percent: { type: integer, minimum: 0, maximum: 100 }
+        resetsAt: { type: [string, "null"], format: date-time }
+    ProviderPoolKeyUsage:
+      type: object
+      required: [maxPercent, exhaustedResetsAt, checkedAt, error]
+      properties:
+        rolling: { $ref: "#/components/schemas/ProviderPoolUsageWindow" }
+        weekly: { $ref: "#/components/schemas/ProviderPoolUsageWindow" }
+        monthly: { $ref: "#/components/schemas/ProviderPoolUsageWindow" }
+        maxPercent: { type: integer, minimum: 0, maximum: 100 }
+        exhaustedResetsAt: { type: [string, "null"], format: date-time }
+        checkedAt: { type: string, format: date-time }
+        error: { type: [string, "null"] }
     ProviderPoolCooldown:
       type: object
       description: |
