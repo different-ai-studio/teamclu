@@ -1,10 +1,16 @@
 begin;
 select no_plan();
+\i fixtures/app_api_b1_entrypoints.psql
+\i fixtures/app_api_b1_joint.psql
+\i fixtures/app_api_origin_deploy.psql
 \i fixtures/app_api_catalog.sql
 \set name_a 'initial'
 \set name_b 'Prod'
 \i fixtures/app_api_scoped_initial.sql
 insert into amux.app_environments(app_id,name,branch) values(:'b','Test','main') returning id bt \gset
+insert into amux.app_api_apig_gateways values(:'env','gw-private','123','cn-hangzhou','env','api');
+insert into amux.app_api_scoped_placements(gateway_environment_id,app_id,app_environment_id,private_suffix)
+ select :'env',app_id,id,'gateway.test' from amux.app_environments where id in (:'eb',:'bt');
 create function pg_temp.scoped(action text,env uuid,input jsonb) returns jsonb language sql as $$
  select amux.app_api_origin_catalog('00000000-0000-0010-0000-000000000201',action,
   '00000000-0000-0010-0000-000000000001','00000000-0000-0010-0000-000000000012',
@@ -20,6 +26,9 @@ select throws_ok(format('select pg_temp.scoped(''draft'',%L,%L)',:'bt',
  pg_temp.single(0,'wrong-target')||jsonb_build_object('deploymentId',gen_random_uuid())),
  'PT409','app_api_deployment_stale','draft cannot pin an unverified deployment');
 select pg_temp.scoped('draft',:'bt',pg_temp.single(0,'a')) a_doc \gset
+reset role;
+select pg_temp.accept_origin(:'b',:'bt',:'env');
+set local role service_role;
 select pg_temp.scoped('publish',:'bt',pg_temp.publish(:'a_doc')) first_pub \gset
 select pg_temp.scoped('draft',:'eb',pg_temp.single(1,'b')) b_doc \gset
 select throws_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'bt',pg_temp.publish(:'b_doc')),
@@ -38,6 +47,9 @@ select throws_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'eb',pg_temp
  'PT409','app_api_deployment_stale','deployment no longer matches the approved draft');
 reset role;
 update amux.app_api_documents set deployment_id=null where id=(:'b_doc'::jsonb->>'documentId')::uuid;
+set local role service_role;
+reset role;
+select pg_temp.accept_origin(:'b',:'eb',:'env');
 set local role service_role;
 select lives_ok(format('select pg_temp.scoped(''publish'',%L,%L)',:'eb',pg_temp.publish(:'b_doc')),
  'Prod may publish a disjoint path without retiring Test');

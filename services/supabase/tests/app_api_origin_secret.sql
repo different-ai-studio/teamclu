@@ -57,9 +57,9 @@ select throws_ok(format('select amux.app_api_origin_catalog(%L,''publish'',%L,%L
  :'admin',:'team',:'b',pg_temp.publish(:'draft')),'PT409',null,'legacy publish cannot bypass registration');
 select throws_ok(format('select pg_temp.catalog(''publish'',%L)',pg_temp.publish(:'draft')),
  'PT409',null,'direct confirmation path cannot publish a scoped draft');
-select lives_ok(format('select amux.app_api_origin_catalog(%L,''publish'',%L,%L,%L,%L,null)',
+select throws_ok(format('select amux.app_api_origin_catalog(%L,''publish'',%L,%L,%L,%L,null)',
  :'admin',:'team',:'b',pg_temp.publish(:'draft')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb'),
- 'scoped publish checks the environment administrator');
+ 'PT409','app_api_origin_not_passed','scoped publish needs acceptance even for an administrator');
 reset role;
 select throws_ok(format('insert into amux.app_environment_fc_state values(%L,%L,''123'',''cn-hangzhou'',''fn1'',''fn1'',''adopting'')',
  :'a',:'ea'),'PT409',null,'registration blocks adoption before deployment');
@@ -95,43 +95,7 @@ select ok(amux.app_api_b1_scope_allowed(:'a',:'ea','deploy',(:'fence'::jsonb->>'
  'zero-grant deployment survives a second fence check');
 select throws_ok(format('select amux.app_api_origin_secret(%L,%L,%L,''reset'',pg_temp.candidate(''F'',%L),2)',
  :'a',:'ea',:'admin',:'rotated'::jsonb->>'id'),'PT409',null,'in-flight deployment blocks rotation');
-create function pg_temp.deploy_provider(fence jsonb) returns void language plpgsql as $$
-declare
- admin_id constant uuid:='00000000-0000-0010-0000-000000000201';
- git constant text:=repeat('a',40);
- e amux.app_environments; fname text; attempt uuid; origin text; artifact jsonb; hash text;
- manifest jsonb; claim jsonb; material jsonb; pin jsonb;
-begin
- select * into strict e from amux.app_environments where id=(fence->>'environmentId')::uuid;
- select snapshot->'sourcePin',attempt_id into strict pin,attempt
-   from amux.app_environment_operations where id=(fence->>'operationId')::uuid;
- select coalesce(projection->>'fc_function_name',e.code) into strict fname
-   from amux.app_environment_runtime where environment_id=e.id;
- artifact:=pg_temp.b1_joint_zip(e.app_id,e.id,attempt);
- hash:=split_part(artifact->>'digest',':',2);
- origin:='https://prod.cn-hangzhou-vpc.fcapp.run';
- manifest:=jsonb_build_object('source',pin,'buildInputDigest','sha256:'||hash,
-    'migrationDigest','sha256:'||hash,'declarationDigest','sha256:'||hash,'configKeys','[]'::jsonb,
-    'artifact',artifact);
-  perform amux.environment_operation(admin_id,e.app_id,e.id,'upload',
-    fence||jsonb_build_object('gitCommitSha',git,'archiveAttemptId',attempt));
-  perform amux.environment_operation(admin_id,e.app_id,e.id,'uploaded',
-    fence||jsonb_build_object('fc_function_name',fname,'fc_region','cn-hangzhou'));
-  perform amux.seal_release(admin_id,e.app_id,e.id,fence,manifest,e.desired_config_ref);
-  perform amux.pin_environment_address(e.id,'123','cn-hangzhou',fname,null,(fence->>'generation')::bigint);
-  claim:=fence||jsonb_build_object('gitCommitSha',git,'revision',git,'requestHash',hash);
-  perform amux.environment_operation(admin_id,e.app_id,e.id,'claim',claim||'{"b1Enabled":true}'::jsonb);
-  material:=amux.app_api_b1_material((fence->>'operationId')::uuid);
-  if material is null then raise exception 'missing B1 deployment credentials'; end if;
-  perform amux.environment_operation(admin_id,e.app_id,e.id,'finish',claim||jsonb_build_object(
-    'gateway',jsonb_build_object('identityDigest',material->>'identityDigest','releaseId',material->>'releaseId',
-     'recovery',null,'receipt',jsonb_build_object('functionId','fc-'||e.code,'deployMarker',replace(attempt::text,'-',''),
-      'artifactKind','fc-zip-checksum','artifactIdentity',artifact->>'crc64')),
-    'status','succeeded','deployment',jsonb_build_object('runtime','zip','fc_endpoint',origin,
-     'fc_status','live','git_commit_sha',git),
-    'functionBinding',jsonb_build_object('name',fname,'id','fc-'||e.code,'triggerId','http-'||e.code,
-     'account','123','region','cn-hangzhou')));
-end $$;
+\i fixtures/app_api_origin_deploy.psql
 select pg_temp.deploy_provider(:'fence');
 select is((select m->'originSecret' from amux.app_api_b1_material((:'fence'::jsonb->>'operationId')::uuid) m),
  :'rotated'::jsonb,'provider deployment pins the selected revision before any grants');

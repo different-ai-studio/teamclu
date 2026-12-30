@@ -1,5 +1,8 @@
 begin;
 select no_plan();
+\i fixtures/app_api_b1_entrypoints.psql
+\i fixtures/app_api_b1_joint.psql
+\i fixtures/app_api_origin_deploy.psql
 \set b1_unprovisioned true
 \i fixtures/app_api_b1_inventory.sql
 insert into amux.app_api_apig_gateways values(:'env','gw-private','123','cn-hangzhou','env','api');
@@ -25,6 +28,9 @@ set local role service_role;
 select amux.app_api_origin_catalog(:'admin','draft',:'team',:'b',
  pg_temp.draft(1,'prod')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',
  jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('P',95)||'=')) prod \gset
+reset role;
+select pg_temp.accept_origin(:'b',:'eb',:'env');
+set local role service_role;
 select amux.app_api_origin_catalog(:'admin','publish',:'team',:'b',
  pg_temp.publish(:'prod')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',null);
 select lives_ok(:'grant_sql','Prod grant succeeds after its own publication');
@@ -33,6 +39,9 @@ select is(:'before_update'::jsonb->>'documentId',:'prod'::jsonb->>'documentId','
 select amux.app_api_origin_catalog(:'admin','draft',:'team',:'b',
  pg_temp.draft(2,'test')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'bt',
  jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('T',95)||'=')) test_doc \gset
+reset role;
+select pg_temp.accept_origin(:'b',:'bt',:'env');
+set local role service_role;
 select amux.app_api_origin_catalog(:'admin','publish',:'team',:'b',
  pg_temp.publish(:'test_doc')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'bt',null);
 select is(amux.app_api_resolve_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path'),

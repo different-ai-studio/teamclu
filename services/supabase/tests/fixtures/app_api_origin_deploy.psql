@@ -12,7 +12,7 @@ begin
    from amux.app_environment_runtime where environment_id=e.id;
  artifact:=pg_temp.b1_joint_zip(e.app_id,e.id,attempt);
  hash:=split_part(artifact->>'digest',':',2);
- origin:='https://prod.cn-hangzhou-vpc.fcapp.run';
+ origin:='https://'||case when e.id=amux.initial_app_environment(e.app_id) then 'prod' else 'test' end||'.cn-hangzhou-vpc.fcapp.run';
  manifest:=jsonb_build_object('source',pin,'buildInputDigest','sha256:'||hash,
     'migrationDigest','sha256:'||hash,'declarationDigest','sha256:'||hash,'configKeys','[]'::jsonb,
     'artifact',artifact);
@@ -46,4 +46,14 @@ begin
    'sourcePin',jsonb_build_object('appId',app,'appEnvironmentId',env,'branch','main',
     'bindingRevision',s->>'bindingRevision','repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40))));
  perform pg_temp.deploy_provider(fence);
+end $$;
+
+create function pg_temp.accept_origin(app uuid,env uuid,gateway uuid) returns void language plpgsql as $$
+declare job jsonb;
+begin
+ perform pg_temp.deploy_origin(app,env);
+ job:=amux.app_api_origin_next(gateway,30);
+ if job->>'appEnvironmentId' is distinct from env::text
+   or not amux.app_api_origin_finish(env,(job->>'lease')::uuid,'passed',null)
+ then raise exception 'missing acceptance job'; end if;
 end $$;
