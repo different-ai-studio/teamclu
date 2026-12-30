@@ -162,6 +162,8 @@ SET LOCAL ROLE NONE;
 DO $$ BEGIN IF session_user <> 'teamclu_platform_admin' OR current_user <> session_user
       THEN RAISE EXCEPTION 'wrong ledger identity'; END IF; END $$;
 \else
+SELECT current_user AS migration_role;
+\endif
 \if :prod_adapters
 DO $$ BEGIN
     IF NOT pg_has_role(session_user,'teamclu_platform_function_owner','SET')
@@ -177,8 +179,6 @@ DO $$ BEGIN
                       AND extnamespace='extensions'::regnamespace)
     THEN RAISE EXCEPTION 'production adapter prerequisite drift'; END IF;
 END $$;
-\endif
-SELECT current_user AS migration_role;
 \endif
 ROLLBACK;
 \if :apply
