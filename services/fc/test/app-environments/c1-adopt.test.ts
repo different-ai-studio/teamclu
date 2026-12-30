@@ -269,3 +269,24 @@ test("only missing initial HTTP bindings may be discovered from the matching LAT
   r.bindings[1].is_exclusive = true;
   assert.equal((await baselineEntry(r, "serving", endpoint, { inspect })).triggerId, "prior");
 });
+
+test("first publish waits for empty trigger inventory once and fails closed on timeout", async () => {
+  const { client, deps, writes } = fixture();
+  let calls = 0;
+  Object.assign(client, {
+    listTriggersWithOptions: async (_name, req, _headers, runtime) => {
+      calls++;
+      assert.equal(req.limit, 1);
+      assert.equal(runtime.connectTimeout, 18_000);
+      assert.equal(runtime.readTimeout, 18_000);
+      assert.equal(runtime.maxAttempts, 1);
+      assert.equal(runtime.autoretry, false);
+      if (calls > 1) throw new Error("RequestTimeoutError");
+      return { body: { triggers: [] } };
+    },
+  });
+  assert.equal((await deps.entry.inspect(target)).trigger, null);
+  await assert.rejects(deps.entry.inspect(target), /fc_entry_unverified/);
+  assert.equal(calls, 2);
+  assert.deepEqual(writes, []);
+});
