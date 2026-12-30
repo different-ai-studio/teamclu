@@ -1,3 +1,4 @@
+import { privateFcTriggerUrl } from '../apps-origin-auth.js';
 import { isApigOperation } from './internal-path.js';
 import { ApiError } from '../http-utils.js';
 import { resolveApiEdge, type ApiEdgeInput, type ApiEdgeInventory } from './environment-scope.js';
@@ -79,7 +80,48 @@ export function compileBoundApigRoute(
   };
 }
 
-export type ApigRoute = ReturnType<typeof compileApigRoute>;
+type LegacyRoute = ReturnType<typeof compileApigRoute>;
+export type ApigRoute = Omit<LegacyRoute, 'backend'> & {
+  backend: (LegacyRoute['backend'] & { sourceType?: 'FC3'; originHost?: never }) |
+    (FcLocation & { sourceType: 'DNS'; originHost: string; functionName: string; serviceTls: 'SIMPLE'; qualifier?: never });
+};
+
+export type OriginBackend = {
+  sourceType: 'DNS'; endpoint: string; triggerId: string; functionName: string;
+  appEnvironmentId: string; attemptId: string; bindingRevision: string;
+};
+type Domains = { domainIds: Record<string,string>; originDomainIds?: Record<string,string> };
+
+// The endpoint is a private DNS alias pointing to PrivateLink. Only the HTTP
+// Host uses FC's private name. Never send the caller credential to FC directly.
+export function originHostFor(gateway: Domains, endpoint: string) {
+  const domain = gateway.domainIds[endpoint];
+  if (!domain) throw conflict();
+  return Object.entries(gateway.originDomainIds ?? {}).find(([, id]) => id === domain)?.[0];
+}
+
+export function compileOriginRoute(
+  edge: Parameters<typeof compileBoundApigRoute>[0],
+  gateway: NonNullable<ApigRouteContext['gateway']> & Domains,
+  backend: OriginBackend, currentDeploymentId: string,
+): ApigRoute {
+  const { gatewayEnvironmentId, targetAppEnvironmentId, method, path } = edge;
+  const { region, accountId } = gateway;
+  const { endpoint, triggerId, functionName, attemptId } = backend;
+  const host = originHostFor(gateway, targetAppEnvironmentId + '.' + gateway.privateSuffix);
+  if (!isApigOperation(method, path) || gateway.gatewayEnvironmentId !== gatewayEnvironmentId ||
+      gateway.quotaVerified !== true || gateway.privateDnsVerified !== true || region !== 'cn-hangzhou' ||
+      backend.appEnvironmentId !== targetAppEnvironmentId || stageOneUuid(attemptId) !== currentDeploymentId ||
+      !host || endpoint !== 'https://' + host || privateFcTriggerUrl(endpoint, region) !== endpoint ||
+      typeof functionName !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(functionName) ||
+      typeof triggerId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(triggerId) ||
+      typeof backend.bindingRevision !== 'string' || !/^[1-9][0-9]{0,18}$/.test(backend.bindingRevision)) throw conflict();
+  return {
+    routeKey: [gatewayEnvironmentId, targetAppEnvironmentId, method, path].join(':'),
+    gatewayEnvironmentId, targetAppEnvironmentId, host, method, path,
+    backend: { sourceType: 'DNS', originHost: host, accountId, region, functionName, serviceTls: 'SIMPLE' },
+  };
+}
 
 /** Compare the raw request target before any URL parsing or path normalization. */
 export function matchesApigRoute(route: ApigRoute, host: string, method: string, requestTarget: string) {

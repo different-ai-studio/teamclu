@@ -20,6 +20,11 @@ export function startAppApiControllers(env: NodeJS.ProcessEnv = process.env, rpc
   drain.schedule(async () => {
     await runApigOnce({ config, call, rpc: rpc ?? makeControllerRpc(), owner, env, signal: shutdown.signal });
   }, 2_000, '[fc] APIG reconciliation unconfirmed');
+  // The DNS queue is distinct even during rollback. Revocations must
+  // continue when admission is closed and no Origin Key can be read.
+  drain.schedule(async () => {
+    await runApigOnce({ config, call, rpc: rpc ?? makeControllerRpc(), owner, env, signal: shutdown.signal, dns: true });
+  }, 2_000, '[fc] APIG origin reconciliation unconfirmed');
   drain.schedule(async () => {
     await runApigRetirement({ config, call, rpc: rpc ?? makeControllerRpc(), env, signal: shutdown.signal });
   }, 5_000, '[fc] APIG retirement unconfirmed');

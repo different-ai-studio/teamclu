@@ -43,7 +43,16 @@ export async function prepareB1Deployment(db: Client, user: string, fence: Opera
           typeof row.manifestDigest === 'string' && /^sha256:[a-f0-9]{64}$/.test(row.manifestDigest) &&
           isDeepStrictEqual(row.manifest, expected) && Array.isArray(row.callers) && Array.isArray(row.providers)) {
         assertUuid(row.teamId);
-        return structuredClone(row);
+        // The RPC labels DNS callers separately so a pre-DNS worker rejects
+        // their deployment instead of acknowledging a missing Host header.
+        const material = structuredClone(row);
+        for (const caller of material.callers) {
+          if (caller.mode === 'apig-dns') {
+            if (!caller.originHosts || !Object.keys(caller.originHosts).length) reject();
+            caller.mode = 'apig';
+          } else if (caller.originHosts !== undefined) reject();
+        }
+        return material;
       }
     } catch {
       // Do not leak secrets or backend exception text.

@@ -348,6 +348,16 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         }] });
         mine = confirmed((await rules(consumerId, routeId)).mine);
         if (result?.consumerAuthorizationRuleIds) check(one(result.consumerAuthorizationRuleIds) === mine.consumerAuthorizationRuleId);
+        try {
+          await verifyPublished?.();
+        } catch (error) {
+          // A route may change during rule creation. Undo only this newly
+          // observed rule, subject to the same live lease as any other write.
+          await write('RemoveConsumerAuthorizationRule', 'authorization-rules/' + id(mine.consumerAuthorizationRuleId),
+            undefined, {}, 'DELETE');
+          check(!(await rules(consumerId, routeId)).mine);
+          throw error;
+        }
       }
       check(mine.expireMode === 'LongTerm');
       return mine.consumerAuthorizationRuleId as string;

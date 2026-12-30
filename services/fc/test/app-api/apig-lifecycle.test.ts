@@ -259,3 +259,41 @@ test('the legacy Kong readback cannot export an APIG Key', async (t) => {
   );
   await assert.rejects(legacy(scope, AbortSignal.timeout(2000)), /unavailable/);
 });
+
+test('DNS caller deploys the private endpoint and its distinct HTTP Host together', async t => {
+  t.after(installOriginEnv());
+  const f = lifecycle();
+  const upstream = 'opaque.cn-hangzhou-vpc.fcapp.run';
+  Object.assign(f.row.callers[0], { mode: 'apig-dns', originHosts: { [f.targetEnvironment]: upstream } });
+  const endpoint = f.targetEnvironment + '.internal.example';
+  f.env.APP_API_APIG_CONFIG = JSON.stringify({ ...JSON.parse(f.env.APP_API_APIG_CONFIG), originDomainIds: { [upstream]: 'dom' } });
+  const op = await f.prepare(false);
+  f.input.b1Deployment = op!.source;
+  await f.release();
+  const caller = JSON.parse(f.writes[0].TEAMCLU_INTERNAL_API_GATEWAYS)[f.gateway].caller;
+  assert.deepEqual(caller.targets, [endpoint]);
+  assert.deepEqual(caller.hostHeaders, { [endpoint]: upstream });
+  assert.equal(f.writes[0].TEAMCLU_INTERNAL_ORIGIN_KEY, undefined);
+});
+
+test('DNS caller requires the pinned origin and the configured domain to agree before deployment', async t => {
+  t.after(installOriginEnv());
+  for (const mismatch of ['unconfigured', 'missing', 'changed', 'foreign']) {
+    const f = lifecycle();
+    const host = 'demo.cn-hangzhou-vpc.fcapp.run';
+    Object.assign(f.row.callers[0], { mode: 'apig-dns' });
+    if (mismatch !== 'missing') Object.assign(f.row.callers[0], {
+      originHosts: { [mismatch === 'foreign' ? randomUUID() : f.targetEnvironment]: host },
+    });
+    if (mismatch !== 'unconfigured') {
+      const expected = mismatch === 'changed' ? 'other.cn-hangzhou-vpc.fcapp.run' : host;
+      f.env.APP_API_APIG_CONFIG = JSON.stringify({ ...JSON.parse(f.env.APP_API_APIG_CONFIG), originDomainIds: { [expected]: 'dom' } });
+    }
+    await assert.rejects(async () => {
+      const op = await f.prepare(false);
+      f.input.b1Deployment = op!.source;
+      await f.release();
+    }, mismatch);
+    assert.equal(f.writes.length, 0);
+  }
+});

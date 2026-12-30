@@ -578,3 +578,12 @@ for (const draft of [true,false]) {
     assert.equal(JSON.parse(header.config).headerOpItems[1].value, nextKey);
   });
 }
+
+test('DNS refuses to confirm a rule if its route changed during the bind', async () => {
+  const { client, settings, writes, rows } = dnsFixture();
+  settings.mutate = () => {
+    if (writes.at(-1) === 'CreateConsumerAuthorizationRules') rows.ListHttpApiRoutes[0].match.path.type = 'Prefix';
+  };
+  await assert.rejects(client.grant(dnsGrant()), /conflict/);
+  assert.equal(rows.QueryConsumerAuthorizationRules.length, 0);
+});
