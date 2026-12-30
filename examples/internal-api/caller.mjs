@@ -45,7 +45,7 @@ function credentials(host, env) {
   }
 }
 
-function checkOperation(method, path) {
+function checkLegacyOperation(method, path) {
   if (typeof path !== 'string' || !['GET','HEAD'].includes(method) ||
       !/^\/internal\/api\/v1\/[a-zA-Z0-9_~-]+(?:\/[a-zA-Z0-9_~-]+)*$/.test(path))
     throw new CallerConfigurationError('Invalid internal request');
@@ -55,7 +55,12 @@ function checkOperation(method, path) {
 export async function callApigProvider({
   callerAppEnvironmentId, targetAppEnvironmentId, protocol, method, path, authorization,
 }, env = process.env) {
-  checkOperation(method, path);
+  // Match createApigGuard's literal paths, retaining this caller's GET/HEAD restriction.
+  if (typeof path !== 'string' || !['GET', 'HEAD'].includes(method) ||
+      !/^\/internal\/api\/v1\/[A-Za-z0-9_~-]+(?:\/[A-Za-z0-9_~.-]+)*$/.test(path) ||
+      path.split('/').some(segment => segment === '.' || segment === '..') ||
+      path === '/internal/api/v1/teamclu-readiness')
+    throw new CallerConfigurationError('Invalid internal request');
   let hostname;
   const headers = {};
   try {
@@ -100,7 +105,7 @@ export async function callApigProvider({
 
 // Explicit legacy Kong path only.
 export async function callProvider(host, method, path, env = process.env) {
-  checkOperation(method, path);
+  checkLegacyOperation(method, path);
   if (typeof host !== 'string') throw new CallerConfigurationError('Invalid internal request');
   const {username, password} = credentials(host, env);
   return send(request, {

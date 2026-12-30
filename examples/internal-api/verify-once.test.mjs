@@ -85,6 +85,21 @@ test('manual check sends one fixed GET and suppresses all response data and cred
   assert.equal(headers['x-test-transport'], 'http');
 });
 
+test('APIG preserves dots in nested literal path segments', async t => {
+  const {calls, callApigProvider} = await fixture(t, res => res.end());
+  const path = '/internal/api/v1/items/report.json';
+  await callApigProvider({...operation, path}, env);
+  assert.deepEqual(calls.map(call => call.path), [path]);
+});
+
+test('APIG rejects reserved readiness and invalid dot segments before sending credentials', async t => {
+  const {calls, callApigProvider} = await fixture(t, res => res.end());
+  for (const suffix of ['teamclu-readiness', 'items.json', 'items/./report', 'items/../report']) {
+    await assert.rejects(callApigProvider({...operation, path: '/internal/api/v1/' + suffix}, env), /Invalid/);
+  }
+  assert.equal(calls.length, 0);
+});
+
 test('mixed deployment passes business Authorization intact, denial never falls back to Basic', async t => {
   const {calls, callApigProvider} = await fixture(t, res => res.writeHead(403).end(apiKey));
   const authorization = 'Bearer user.token';
