@@ -720,6 +720,12 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
     ) };
   });
+  router.get("/v1/apps/:appId/request-targets", {noStore:true}, async ctx => {
+    if (ctx.query.toString() || ctx.event?.rawQueryString || decodeBody(ctx.event)) {
+      throw new ApiError(400,"validation_failed","Unexpected request target selector");
+    }
+    return {body:await ctx.repository.listAppRequestTargets(appUuid(ctx.params.appId,"appId"))};
+  });
   const requests = "/v1/apps/:appId/environments/:appEnvironmentId/requests";
   function changeTarget(ctx, keys: string[]) {
     const body = ctx.json ?? {};

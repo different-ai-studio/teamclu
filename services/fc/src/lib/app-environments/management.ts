@@ -1,3 +1,5 @@
+import { uuid } from "./inventory.js";
+import { isBindingRevision } from "./access.js";
 import { appChangeRequest } from "./requests.js";
 import { deploymentHistory } from "./releases.js";
 import { appWorkBinding } from "./work-session.js";
@@ -27,6 +29,21 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
     return {userId, service:await serviceRoleClient("manage app environments"), forge};
   }
   return {
+    async listAppRequestTargets(appId) {
+      const {userId, service} = await actor();
+      const {data,error} = await service.rpc("app_change_request", {
+        p_action:"targets",p_payload:{appId,userId},
+      });
+      if (error?.code === "PT403" || error?.code === "PT404") {
+        throw new ApiError(404,"not_found","Application unavailable");
+      }
+      if (error || !Array.isArray(data?.items)) environmentUnavailable();
+      return {items:data.items.map(row => {
+        if (typeof row?.appEnvironmentId !== "string" || !uuid.test(row.appEnvironmentId) ||
+            typeof row.name !== "string" || !isBindingRevision(row.bindingRevision)) environmentUnavailable();
+        return {appEnvironmentId:row.appEnvironmentId,name:row.name,bindingRevision:row.bindingRevision};
+      })};
+    },
     async appChangeRequest(input) { return appChangeRequest(await actor(),input,promotionForge); },
     async environmentVariableCopy(appId, sourceId, write) {
       const {userId, service} = await actor();

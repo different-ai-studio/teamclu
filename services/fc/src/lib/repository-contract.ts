@@ -1514,6 +1514,7 @@ export type ChangeRequestCommand = {appId: string; appEnvironmentId: string} & (
 );
 
 export interface EnvironmentManagementRepository {
+  listAppRequestTargets(appId:string):Promise<{items:{appEnvironmentId:string;name:string;bindingRevision:string}[]}>;
   appChangeRequest(input: ChangeRequestCommand): Promise<Record<string, unknown>>;
   listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;
   environmentVariableCopy(appId: string, sourceId: string, write?: {
