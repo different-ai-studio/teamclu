@@ -20,6 +20,7 @@ export type ScopedDeploymentSource = {
   target: DeploymentTarget;
   read(signal?: AbortSignal): Promise<{
     target: DeploymentTarget;
+    apigTargets?: string[];
     callers: Parameters<typeof buildScopedDeployment>[1];
     providers: Parameters<typeof buildScopedDeployment>[2];
   } | null>;
@@ -85,7 +86,7 @@ export async function prepareScopedDeployment(
             sealedArchive.locator !== input.archiveEvidence.locator
       )
         unavailable();
-      return { material, variables: buildScopedDeployment(target, callers, providers, env) };
+      return { material, variables: buildScopedDeployment(target, callers, providers, env, material.apigTargets) };
     } catch {
       // Neither reader errors nor credential details may escape to the client.
       unavailable();

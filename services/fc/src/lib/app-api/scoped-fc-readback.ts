@@ -18,6 +18,8 @@ export type ServingBinding = Omit<DeploymentReadback, 'variables' | 'upstreamOri
   profile: InfraProfile;
   target: OriginTarget & { fcFunctionName: string };
   receipt: FunctionDeployEvidence;
+  apigTargets?: string[];
+  apiServingEpoch?: string;
   callers: Parameters<typeof buildScopedDeployment>[1];
   providers: Parameters<typeof buildScopedDeployment>[2];
 };
@@ -83,9 +85,10 @@ export function createScopedFcReadback(
         live.callers,
         live.providers,
         env,
+        live.apigTargets,
       );
       const group = JSON.parse(variables.TEAMCLU_INTERNAL_API_GATEWAYS)[gatewayEnvironmentId];
-      if (!group) throw Error();
+      if (!group || group.caller?.mode === 'apig' || group.provider?.mode === 'apig') throw Error();
       const { config } = validateAppOrigin(target, originConfig ? () => originConfig(profile) : profile);
       signal.throwIfAborted();
       // This performs fresh protected-trigger + GetFunction reads and compares

@@ -1,3 +1,5 @@
+import { verifyApigDeployment } from '../app-environments/apig.js';
+import { runApigRetirement } from './apig-retirement.js';
 import { randomUUID } from 'node:crypto';
 import { makeControllerRpc } from '../supabase-repo/app-api-controller.js';
 import { readApigConfig, runApigOnce } from './apig-controller.js';
@@ -17,6 +19,12 @@ export function startAppApiControllers(env: NodeJS.ProcessEnv = process.env, rpc
   drain.schedule(async () => {
     await runApigOnce({ config, rpc: rpc ?? makeControllerRpc(), owner, env, signal: shutdown.signal });
   }, 2_000, '[fc] APIG reconciliation unconfirmed');
+  drain.schedule(async () => {
+    await runApigRetirement({ config, rpc: rpc ?? makeControllerRpc(), env, signal: shutdown.signal });
+  }, 5_000, '[fc] APIG retirement unconfirmed');
+  if (env.APP_API_APIG_VERSIONS !== undefined) drain.schedule(async () => {
+    await verifyApigDeployment(rpc ?? makeControllerRpc(), env, shutdown.signal);
+  }, 30_000, '[fc] APIG deployment unverified');
   return async () => {
     shutdown.abort();
     await Promise.all([drain.stop(), stopKong?.()]);

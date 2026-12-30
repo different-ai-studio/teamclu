@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { seal, open, openScoped, requireAppSecretsEncryptionKey, secretModeEnabled, sealV2, type SecretRow } from '../provisioning/environment-secrets.js';
 import { assertUuid, assertServiceEnvironment, type CallerBinding, type CallerRow, type CredentialMetadata, type ServiceIdentity, type ServiceRpc } from './runtime-types.js';
 export function callerCredentialKind(environmentId: string, appId: string): string {
@@ -168,4 +168,15 @@ export function scopedCallerCredentials(
   const password = openScoped({appId,appEnvironmentId,kind:callerCredentialKind(gatewayEnvironmentId,appId)},row,env);
   if (!/^[\w-]{43}$/.test(password)) throw Error('credential unavailable');
   return {username:binding.reservationId,password};
+}
+
+/** A verified V2 caller in APIG mode is a custom key, never HTTP Basic. */
+export function apigCallerCredentials(
+  binding: import('./scoped-bindings.js').ScopedBinding, row: SecretRow, env: NodeJS.ProcessEnv,
+) {
+  const { password: apiKey } = scopedCallerCredentials(binding, row, env);
+  if (Buffer.from(apiKey, 'base64url').toString('base64url') !== apiKey || binding.keyId || binding.thumbprint)
+    throw Error('credential unavailable');
+  const fingerprint = createHash('sha256').update(apiKey).digest('hex');
+  return { mode: 'apig', apiKey, version: binding.revision, fingerprint };
 }

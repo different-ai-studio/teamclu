@@ -1,3 +1,4 @@
+import { readApigConfig } from "../../app-api/apig-controller.js";
 import { b1Enabled } from "../../app-api/b1-gate.js";
 import { prepareB1Deployment } from "../../app-api/b1-deployment.js";
 import { deploymentRelease, requireSource, unknownRelease, verifiedReceipt, type DeploySource } from "../../app-environments/deployment-release.js";
@@ -2231,7 +2232,8 @@ export function makeAppsRepo(host: any) {
         verificationSignal?.throwIfAborted();
         if (ops || pilot) requireSource(input, appId, environment.environmentId!,
           await this.resolveBuildSource({ appId, appEnvironmentId: environment.environmentId! }));
-        const scopedApi = !!ops && b1Enabled();
+        const legacyScopedApi = !!ops && b1Enabled();
+        const scopedApi = legacyScopedApi || (!!ops && !!readApigConfig(process.env));
         const claimRelease = async () => {
           try {
             const claim = await ops!.transition("claim", scoped.operation, {
@@ -2264,7 +2266,7 @@ export function makeAppsRepo(host: any) {
         try {
           verificationSignal?.throwIfAborted();
           const b1 = scopedApi
-            ? await prepareB1Deployment(lifecycleAdmin, callerUserId, scoped.operation, requestHash, release!, resources!)
+            ? await prepareB1Deployment(lifecycleAdmin, callerUserId, scoped.operation, requestHash, release!, resources!, legacyScopedApi)
             : undefined;
           const readEnrollment = async () => stageOne && !ops
             ? await readStageOneDeploymentEnrollment(lifecycleAdmin, stageOne, appId,
