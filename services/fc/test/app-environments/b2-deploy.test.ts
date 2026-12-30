@@ -632,6 +632,18 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       remove: async () => assert.fail(), references: async () => new Set(),
     });
     expired = false;
+    // APIG may run on the same Cloud API replica for other apps. The
+    // versioned claim must never enroll this release through the B1 RPC.
+    const oldConfig = process.env.APP_API_APIG_CONFIG;
+    sub.after(() => {
+      if (oldConfig === undefined) delete process.env.APP_API_APIG_CONFIG;
+      else process.env.APP_API_APIG_CONFIG = oldConfig;
+    });
+    process.env.APP_API_APIG_CONFIG = JSON.stringify({
+      gatewayEnvironmentId: randomUUID(), instanceId: "gw", httpApiId: "api", environmentId: "env",
+      accountId: "123", region: "cn-hangzhou", domainIds: {},
+      privateSuffix: "internal.example", privateDnsVerified: true, quotaVerified: true,
+    });
     c1 = true;
     secrets.push(secret);
     calls.length = 0;

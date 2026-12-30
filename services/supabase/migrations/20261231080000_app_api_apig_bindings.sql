@@ -147,6 +147,40 @@ create trigger apig_edge_queue after insert or update of revoked_at on amux.app_
 revoke all on function amux.app_api_apig_classify(),amux.app_api_apig_enqueue()
   from public,anon,authenticated,service_role;
 
+-- Match the exact caller and endpoint across gateway generations. An
+-- operation can be retired and recreated under a different operation ID.
+-- A prior scoped edge can still be reachable after its intent was withdrawn.
+-- Its original revoke already enqueued the fenced Kong snapshot. Use the
+-- existing denial worker, never infer absence from placement or a flag.
+create function amux.app_api_apig_old_entries_clear(p_edge uuid)
+returns boolean language sql stable security definer set search_path=pg_catalog as $$
+ select e.revoked_at is not null and not exists(
+   select from amux.app_api_environment_edges prior
+   where prior.scoped_projection and
+     (prior.team_id,prior.caller_app_id,prior.caller_app_environment_id,
+      prior.target_app_id,prior.target_app_environment_id,prior.method,prior.path)
+     =(e.team_id,e.caller_app_id,e.caller_app_environment_id,
+       e.target_app_id,e.target_app_environment_id,e.method,e.path)
+     -- The old manifest records an attempt before handing the worker
+     -- any publishable material. A lost ACK still leaves that attempt.
+     and (prior.revoked_at is null or (
+       exists(select from amux.app_api_environment_edge_attempts a where a.edge_id=prior.id)
+       and not exists(
+         select from amux.app_api_b1_denials d where d.edge_id=prior.id
+           and amux.app_api_b1_denial_challenges(prior.gateway_environment_id,prior.id)=jsonb_build_array(d.challenge)))))
+   -- App-level identities cannot coexist with scoped issuance. If inventory
+   -- nevertheless overlaps, do not mutate an independently managed route or
+   -- claim success without an unambiguous migration and withdrawal record.
+   and not exists(
+     select from amux.app_api_stage_one_routes r join amux.environment_gateway_dependencies c
+       on c.environment_id=r.environment_id and c.role='caller' and c.app_id=e.caller_app_id
+     where (r.team_id,r.target_app_id,r.method,r.path)=(e.team_id,e.target_app_id,e.method,e.path)
+       and (r.target_app_environment_id=e.target_app_environment_id or r.target_app_environment_id is null)
+       and (c.app_environment_id=e.caller_app_environment_id or c.app_environment_id is null))
+ from amux.app_api_environment_edges e join amux.app_api_apig_rules r on r.edge_id=e.id where e.id=p_edge
+$$;
+revoke all on function amux.app_api_apig_old_entries_clear(uuid) from public,anon,authenticated,service_role;
+
 -- p_gateway is the trusted AAD pin used to seal the candidate, never a
 -- routing choice. Resolve both placement sets and authorize under B1 locks.
 create function amux.app_api_apig_grant(p_actor uuid,p_caller uuid,p_ce uuid,p_target uuid,p_te uuid,
@@ -158,6 +192,11 @@ begin
   scope:=amux.app_api_bootstrap_environment_edge(p_actor,p_caller,p_ce,p_target,p_te,p_op,p_method,p_path,
     array(select jsonb_array_elements_text(placement#>'{caller,gatewayEnvironmentIds}'))::uuid[],
     array(select jsonb_array_elements_text(placement#>'{target,gatewayEnvironmentIds}'))::uuid[]);
+  -- C1 refuses deploy and rollback for an entire app with gateway bindings.
+  -- Mirror that scope under the bootstrap locks, including sibling environments.
+  if row_security_active('amux.app_environment_fc_state'::regclass)
+    or exists(select from amux.app_environment_fc_state where app_id in (p_caller,p_target))
+  then raise exception 'apig_versioned_app' using errcode='PT409'; end if;
   if p_gateway is distinct from (scope->>'gatewayEnvironmentId')::uuid or not exists(
     select from amux.app_api_apig_gateways where gateway_environment_id=p_gateway for share)
   then raise exception 'apig_gateway_unavailable' using errcode='PT409'; end if;
@@ -169,7 +208,8 @@ begin
       on j.edge_id=r.edge_id and j.generation=r.revision
       where (r.gateway_environment_id,r.caller_environment_id,r.target_environment_id,r.method,r.path)
         =(p_gateway,p_ce,p_te,p_method,p_path) and j.withdrawal
-        and (j.state<>'succeeded' or exists(select from amux.app_api_apig_jobs prior
+        and (j.state<>'succeeded' or amux.app_api_apig_old_entries_clear(j.edge_id) is not true
+          or exists(select from amux.app_api_apig_jobs prior
           where prior.edge_id=j.edge_id and not prior.withdrawal and prior.recheck_after is not null)))
   then raise exception 'apig_withdrawal_pending' using errcode='PT409'; end if;
   -- Even an unprovisioned Kong edge could later pick up this identity.

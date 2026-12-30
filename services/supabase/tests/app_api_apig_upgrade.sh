@@ -8,8 +8,12 @@ cd "$(dirname "$0")"
 db() { psql -XqtA -v ON_ERROR_STOP=1 "$@"; }
 [[ $(db -c "select current_user='supabase_admin' and inet_server_addr() is null
   and current_setting('server_version_num')::int/10000=17 and not exists(select from amux.apps)
-  and (select max(filename)='20261231060400_app_api_b1_serving.sql' from _selfhost.schema_migrations)
   and to_regclass('amux.app_api_apig_jobs') is null") == t ]] || exit 2
+# Compare all predecessor filenames. A matching last C1 file alone can
+# hide a missing dependency or a partially applied APIG batch.
+ledger() { db -c 'select filename from _selfhost.schema_migrations order by filename collate "C"'; }
+predecessor=$(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | LC_ALL=C awk '$0 < "20261231080000_"')
+[[ $(ledger) == "$predecessor" ]] || exit 2
 db -1 <<'SQL' >/dev/null
 \i fixtures/app_api_1b.sql
 select pg_temp.enroll('provider','p')#>>'{provider,state}';
@@ -41,17 +45,18 @@ snapshot() {
 before=$(snapshot)
 batch=$(mktemp -d)
 trap 'rm -rf -- "$batch"' EXIT
-cp ../migrations/20261231060500_app_api_apig_bindings.sql \
-   ../migrations/20261231060600_app_api_apig_reconcile.sql \
-   ../migrations/20261231060700_app_api_apig_management.sql \
-   ../migrations/20261231060800_app_api_apig_lifecycle.sql \
-   ../migrations/20261231060900_app_api_apig_retirement.sql \
-   ../migrations/20261231061000_app_api_apig_diagnostics.sql "$batch/"
+cp ../migrations/20261231080000_app_api_apig_bindings.sql \
+   ../migrations/20261231080100_app_api_apig_reconcile.sql \
+   ../migrations/20261231080200_app_api_apig_management.sql \
+   ../migrations/20261231080300_app_api_apig_lifecycle.sql \
+   ../migrations/20261231080400_app_api_apig_retirement.sql \
+   ../migrations/20261231080500_app_api_apig_diagnostics.sql "$batch/"
+expected=$(printf '%s\n' "$predecessor"; cd "$batch"; printf '%s\n' *.sql | LC_ALL=C sort)
 for run in 1 2; do
   APPLY_SEED=false MIGRATIONS_DIR="$batch" bash ../../../deploy/self-host/init/apply-migrations.sh >/dev/null
   after=$(snapshot)
   [[ "$before" == "$after" ]]
-  [[ $(db -c "select count(*) from _selfhost.schema_migrations where filename like '%_app_api_apig_%'") == 6 ]]
+  [[ $(ledger) == "$expected" ]]
   [[ $(db -c 'select count(*) from amux.app_api_apig_jobs') == 0 ]]
   [[ $(db -c "select count(distinct gateway_environment_id) from amux.app_api_apig_legacy
     where kind='caller' and difference='unresolved_initial_environment' and app_environment_id is null") == 2 ]]

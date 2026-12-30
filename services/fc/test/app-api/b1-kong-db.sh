@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ ${APP_API_SCOPED_LIVE:-} == 1 ]]
 cd "$(dirname "$0")/../../../.."
-ssh_local() { ssh -F /tmp/teamclu-stage1-lima/stage1/ssh.config -o BatchMode=yes lima-stage1 "$@"; }
+ssh_local() { ssh -F "${APP_API_LIMA_CONFIG:-/tmp/teamclu-stage1-lima/stage1/ssh.config}" -o BatchMode=yes lima-stage1 "$@"; }
 name=b1joint-$(openssl rand -hex 8)
 guest=/tmp/$name
 engine='sudo -n /var/tmp/stage1-docker/docker/docker --host unix:///var/tmp/teamclu-stage1-db-rehearsal/docker.sock'

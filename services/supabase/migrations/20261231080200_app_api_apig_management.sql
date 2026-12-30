@@ -39,7 +39,8 @@ begin
     select q.* into strict j from amux.app_api_apig_jobs q join amux.app_api_apig_rules r
       on q.edge_id=r.edge_id and q.generation=r.revision where q.edge_id=p_edge;
     status:=case
-      when j.withdrawal and j.state='succeeded' and not exists(
+      -- A rollback invalidates the old denial even after the APIG ACK.
+      when j.withdrawal and j.state='succeeded' and amux.app_api_apig_old_entries_clear(j.edge_id) and not exists(
         select from amux.app_api_apig_jobs prior where prior.edge_id=p_edge and not prior.withdrawal and prior.recheck_after is not null)
         then 'revocation_confirmed'
       when j.withdrawal then 'revoking'

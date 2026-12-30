@@ -111,9 +111,9 @@ node --import tsx --test --test-concurrency=1 test/app-api/apig-routes.test.ts
 
 ### Task 8: 本地集成与杭州 dev 发布准备
 
-- [ ] 新建 T/apig-joint.test.ts，串起真实授权路由、本地 RPC、模拟 APIG、凭据部署回执和撤权。刻意中断一次写入再重启 Cloud API，先确认缺失的恢复路径可被测出，再补齐接线。模拟通过不能替代真实 APIG 验收。
-- [ ] 在 T/apig-joint.test.ts 增加两种迁移状态下撤权再回滚的失败用例。在 A/apig-controller.ts 和旧任务适配层使用同一份最新授权意图核对所有仍可达入口。迁移期撤权必须覆盖旧入口，无法证明旧入口已拒绝时标为待确认，禁止仅凭新网关成功结项。
-- [ ] 在 F 串行执行 npm run typecheck、npm run build、npm test。用隔离端口和一次性数据库复跑完整迁移链、升级链、pgTAP、应用单测及旧 Kong 兼容测试。V 列出失败、跳过、未覆盖项和实际命令。提交本地证据。
+- [x] 新建 T/apig-joint.test.ts，串起真实授权路由、本地 RPC、模拟 APIG、凭据部署回执和撤权。刻意中断一次写入再重启 Cloud API，先确认缺失的恢复路径可被测出，再补齐接线。模拟通过不能替代真实 APIG 验收。
+- [x] 在 T/apig-joint-rollback.test.ts 增加两种迁移状态下撤权再回滚的失败用例。在 A/apig-controller.ts 和旧任务适配层使用同一份最新授权意图核对所有仍可达入口。迁移期撤权必须覆盖旧入口，无法证明旧入口已拒绝时标为待确认，禁止仅凭新网关成功结项。
+- [x] 在 F 串行执行 npm run typecheck、npm run build、npm test。用隔离端口和一次性数据库复跑完整迁移链、升级链、pgTAP、应用单测及旧 Kong 兼容测试。V 列出失败、跳过、未覆盖项和实际命令。提交本地证据。
 - [ ] 按杭州 dev 指南核对账号、地域、账本、DDL owner、函数 EXECUTE、RLS 和旧入口依赖。与 DBA 确认精确差集，不默认沿用历史权限窗口。先发布兼容迁移，再发布保留旧路径的 Cloud API，默认不切换现有网关。逐项核对 CI、Job、镜像、健康和授权数量。
 - [ ] 经授权在杭州 dev 准备专用私网 APIG、私网解析、FC3 服务关联角色和 Cloud API 最小管理权限。上次 PoC 资源已清理，不能引用旧 ID。记录资源归属、计费、清理负责人和回退版本。核对无公网监听、无客户域名、无平台 invoke。隔离资源未就绪则不导流。
 

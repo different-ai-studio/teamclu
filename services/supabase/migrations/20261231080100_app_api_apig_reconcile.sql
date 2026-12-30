@@ -108,7 +108,8 @@ begin
   return null;
 end $$;
 
-create function amux.app_api_apig_current(p_job uuid,p_revision bigint,p_lease uuid)
+create function amux.app_api_apig_current(p_job uuid,p_revision bigint,p_lease uuid,
+  p_check_withdrawal boolean default false)
 returns boolean language plpgsql security definer set search_path=pg_catalog as $$
 declare e amux.app_api_environment_edges; j amux.app_api_apig_jobs; edge uuid;
 begin
@@ -120,6 +121,8 @@ begin
   return (found and j.withdrawal=(e.revoked_at is not null)
     and exists(select from amux.app_api_apig_rules where edge_id=edge and revision=p_revision)
     and (j.withdrawal or (j.context is not null and j.context=amux.app_api_apig_context(e)))
+    -- Require all old proofs only after removing APIG access.
+    and (not p_check_withdrawal or (j.withdrawal and amux.app_api_apig_old_entries_clear(e.id)))
     and j.lease_until>clock_timestamp()) is true;
 end $$;
 
@@ -135,7 +138,8 @@ begin
   select * into strict j from amux.app_api_apig_jobs where id=p_job;
   select * into strict r from amux.app_api_apig_rules where edge_id=j.edge_id;
   if j.withdrawal then
-    if num_nonnulls(p_consumer,p_service,p_route,p_rule)<>0 then return false; end if;
+    if num_nonnulls(p_consumer,p_service,p_route,p_rule)<>0
+      or amux.app_api_apig_old_entries_clear(j.edge_id) is not true then return false; end if;
   else
     if num_nonnulls(p_consumer,p_service,p_route,p_rule)<>4 then return false; end if;
     update amux.app_api_apig_consumers set consumer_id=p_consumer
@@ -165,9 +169,9 @@ end $$;
 
 revoke all on function amux.app_api_apig_context(amux.app_api_environment_edges),
   amux.app_api_apig_deployed(uuid,bigint,jsonb,uuid,uuid,bigint,bigint,bigint,bigint),
-  amux.app_api_apig_claim(uuid,text,integer),amux.app_api_apig_current(uuid,bigint,uuid),
+  amux.app_api_apig_claim(uuid,text,integer),amux.app_api_apig_current(uuid,bigint,uuid,boolean),
   amux.app_api_apig_finish(uuid,bigint,uuid,text,text,text,text,text)
   from public,anon,authenticated,service_role;
 grant execute on function amux.app_api_apig_deployed(uuid,bigint,jsonb,uuid,uuid,bigint,bigint,bigint,bigint),
-  amux.app_api_apig_claim(uuid,text,integer),amux.app_api_apig_current(uuid,bigint,uuid),
+  amux.app_api_apig_claim(uuid,text,integer),amux.app_api_apig_current(uuid,bigint,uuid,boolean),
   amux.app_api_apig_finish(uuid,bigint,uuid,text,text,text,text,text) to service_role;

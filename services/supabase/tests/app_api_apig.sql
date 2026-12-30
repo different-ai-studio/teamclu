@@ -16,6 +16,15 @@ select throws_ok(:'grant_sql','PT409','apig_gateway_unavailable','no implicit ga
 reset role;
 insert into amux.app_api_apig_gateways values(:'env','gw-test','123','cn-hangzhou','env','api');
 select throws_ok($$update amux.app_api_apig_gateways set instance_id='other'$$,'23514','immutable_apig_instance','pin instance');
+savepoint c1;
+insert into amux.app_environment_fc_state values (:'a',:'ea','123','cn-hangzhou','id','caller','adopting');
+set local role service_role;
+select throws_ok(:'grant_sql','PT409','apig_versioned_app','C1 adoption prevents caller enrollment');
+rollback to c1;
+insert into amux.app_environment_fc_state values (:'b',:'eb','123','cn-hangzhou','id','target','stable');
+set local role service_role;
+select throws_ok(:'grant_sql','PT409','apig_versioned_app','stable C1 target cannot enter legacy deployment');
+rollback to c1;
 savepoint cross_team;
 \set other_team '00000000-0000-0010-0000-000000000022'
 \set foreign_app '00000000-0000-0010-0000-000000000023'

@@ -198,6 +198,9 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
   // Once configured, disabling B1 must not fall back to the pre-B1 observer.
   // Keep the direct worker and withdrawal discovery alive during a drain.
   const b1Configured = env.APP_API_B1_ENABLED !== undefined || env.APP_API_B1_DATABASE_URL !== undefined;
+  // Keep old denial discovery alive during APIG cutover, even after grant
+  // admission pauses. Do not change the deployment observer for other Apps.
+  const checkDenials = b1Configured || env.APP_API_APIG_CONFIG !== undefined;
   const shutdown = new AbortController();
   const drain = createKongDrain();
   const rpc: ServiceRpc = async (name, args) => {
@@ -212,9 +215,9 @@ export function startDirectKongRuntime(env: NodeJS.ProcessEnv = process.env, sco
   if (env.APP_API_SCOPED_EVIDENCE_TOKEN !== undefined) {
     if (!management.defaultAccess) throw Error('Invalid scoped evidence configuration');
     const evidence = createScopedEvidence(environmentId, env.APP_API_SCOPED_EVIDENCE_TOKEN, shutdown.signal,
-      b1Configured ? async nonce => await rpc('app_api_b1_claim_nonce', { p_nonce: nonce }) === true : undefined);
+      checkDenials ? async nonce => await rpc('app_api_b1_claim_nonce', { p_nonce: nonce }) === true : undefined);
     probes = evidence.probes;
-    if (b1Configured) denials = createB1DenialController(rpc, environmentId, evidence.probes);
+    if (checkDenials) denials = createB1DenialController(rpc, environmentId, evidence.probes);
     scoped = b1Configured
       ? { ...evidence.scoped, readDeployment: createB1Readback(rpc, env, shutdown.signal) }
       : evidence.scoped;

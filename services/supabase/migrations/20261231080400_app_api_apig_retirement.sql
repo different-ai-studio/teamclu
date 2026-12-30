@@ -196,6 +196,14 @@ returns jsonb language sql stable set search_path=pg_catalog as $$
     'namespace',jsonb_build_object('accountId',g.account_id,'region',g.region,
        'httpApiId',g.http_api_id,'environmentId',g.apig_environment_id))
  from amux.app_api_apig_gateways g where g.gateway_environment_id=x.gateway and x.pending
+ -- Rotation can disable the old Consumer independently of APIG route
+ -- cleanup. It cannot retire an identity whose old Kong denial is stale.
+ and not exists(
+    select from amux.app_api_apig_rules r join amux.app_api_environment_edges e on e.id=r.edge_id
+    where r.gateway_environment_id=x.gateway and e.revoked_at is not null
+      and (case when x.kind='rotate' then r.reservation_id=x.reservation_id
+         else x.environment_id in (r.caller_environment_id,r.target_environment_id) end)
+      and amux.app_api_apig_old_entries_clear(e.id) is not true)
  and (x.kind='rotate' or not exists(
     select from amux.app_api_apig_rules r join amux.app_api_environment_edges e on e.id=r.edge_id
     where r.gateway_environment_id=x.gateway and x.environment_id in (r.caller_environment_id,r.target_environment_id)

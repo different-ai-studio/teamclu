@@ -88,7 +88,8 @@ export async function runApigOnce({ config, rpc, owner, call, env = process.env,
     if (job === null) return false;
     verifyClaim(job, config);
     const lease = { p_job: job.jobId, p_revision: job.revision, p_lease: job.lease };
-    const current = async () => running() && await rpc('app_api_apig_current', lease) === true && running();
+    const current = async (closing = false) => running() && await rpc('app_api_apig_current',
+      closing && job.withdrawal ? { ...lease, p_check_withdrawal: true } : lease) === true && running();
     const send = call ?? resolveApigTransport(config.region, config.accountId);
     const client = createApigClient(config, request => {
       check(running());
@@ -107,7 +108,7 @@ export async function runApigOnce({ config, rpc, owner, call, env = process.env,
       job.gatewayEnvironmentId, job.instanceId, job.routeKey, job.callerAppEnvironmentId,
       config.httpApiId, config.environmentId, job.edgeId, job.revision, job.withdrawal, ids,
     ])).digest('hex');
-    check(await current() && await rpc('app_api_apig_finish', {
+    check(await current(true) && await rpc('app_api_apig_finish', {
       ...lease, p_hash: hash, p_consumer: ids?.consumerId ?? null, p_service: ids?.serviceId ?? null,
       p_route: ids?.routeId ?? null, p_rule: ids?.ruleId ?? null,
     }) === true);

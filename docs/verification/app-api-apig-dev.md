@@ -178,3 +178,41 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 ### 发布前依赖
 
 `20261231061000_app_api_apig_diagnostics.sql` 需要迁移角色已可读取 `amux.app_api_operations` 的 `id` 和 `app_id`。迁移预检这两列的权限，实际发布前还要以该角色核对 RLS 下的业务行可见性。只有隔离测试夹具模拟了两列读取权限和测试团队策略，未授予线上表权限。旧版单环境诊断使用受信操作归属，退役期间仍能查询。任一端转入多环境后拒绝旧诊断。跨团队的有效和无效环境组合均返回同一种拒绝。
+
+## Task 8 本地集成与杭州 dev 发布准备
+
+本轮只在本地合并 `origin/dev` 的 `725289818`（C1，#2822），合并提交 `c8c41d82f`。未发布或创建云资源。此前段落的 060500–061000 只描述历史草稿。六份未上线文件均顺延至 C1 之后，按下表发布，不携带旧编号，也不改已入账文件。
+
+| Platform DB 新文件 | 发布前核对 |
+| --- | --- |
+| 20261231080000_app_api_apig_bindings.sql | 旧入口清单、C1 互斥、双端授权与凭据 |
+| 20261231080100_app_api_apig_reconcile.sql | 租约、旧入口拒绝证据、撤权与迟到回执 |
+| 20261231080200_app_api_apig_management.sql | 管理 RPC、撤权进度和 B1 兼容路径 |
+| 20261231080300_app_api_apig_lifecycle.sql | B1 函数原属主、部署回执表变更及不可变版本 |
+| 20261231080400_app_api_apig_retirement.sql | 卸载、退役与重新发行时复核旧入口 |
+| 20261231080500_app_api_apig_diagnostics.sql | 诊断权限及跨团队隔离 |
+
+### 集成边界与故障验证
+
+- C1 的 FC 版本接管、发布与回滚在 App 级别排斥网关绑定。首次回归发现接管中调用方和已切换的目标均能获授权。现在在授权事务内持锁检查两端 App 的 FC 状态，任一环境已进入 adopting 或 stable 均返回冲突，不发放凭据。其他 App 使用 APIG 时，C1 版本部署及重试仍走原链路。试点必须选未被 C1 接管的独立样例。本轮不支持同一 App 同时使用两套发布机制。
+- 在 Hono 真实路由、PG17 具名 RPC 与模拟 APIG 之间，模拟凭据部署及版本回执。授权规则落地后、返回前强制结束执行写入的子进程，重建 Hono 和控制器。租约存续期间拒绝抢占。测试只把数据库租约提前到期，等待真实轮询及撤权复核。重启后无重复写入，撤权完成后规则消失、无待领任务。未重启真实服务 Pod，未经过真实 PostgREST、FC 或 APIG。
+- 在迁移中和切换后分别撤权再回滚。先移除 APIG 规则，再按团队、双方 App 与环境、方法和精确路径核对旧入口。退役后重建的操作 ID 不能掩盖旧路由。旧 Kong 代次变化使原拒绝回执失效，状态回到撤权中，阻止重授及使用过期证明退役凭据。回滚不恢复已撤意图。旧 B1 有发布尝试但缺少网关观测、旧 App 级映射不明或拒绝证据缺失时，保留待核对状态并由运维核实，禁止跨网关盲删。
+- 新网关的确认来自管理面读回，真实请求拒绝、传播延迟和跨网关数据面连续性留待杭州 dev 样例验证。平台 invoke 继续关闭。
+
+### 发布顺序和停止条件
+
+1. 发布前刷新 dev 与 GitOps 版本，核对杭州 dev 账号、常驻身份和 `cn-hangzhou`。记录实际镜像、平台账本、每个网关的有效及禁用授权数、凭据引用和在途任务。本地 GitOps 快照 `f65b07e69` 仅记录 331 条，无法替代线上账本。按 Git 树顶层 SQL 文件名用 C 排序、换行连接、无末尾换行计算 MD5。本地 dev 为 338 / `b855c3ac85b07d5aa6e4730fa86685bc`，本分支为 344 / `fe03d37cee2ec6ad0336e0f4a87bb756`。由 DBA 和发布任务按文件名逐项对账。若 C1 尚未完整发布、已出现旧候选、部分入账或差集变化，先停下重新验证。
+2. DBA 在实际迁移角色下只读执行 [APIG 权限预检](../../services/supabase/manual/hangzhou-dev/app-api-apig-precheck.sql)，核对四个待替换函数及回执表 owner、触发器、外键、EXECUTE、SELECT 和 RLS。对比独立清单与诊断可见行，尤其是 app_api_operations 的 id、app_id。缺权单独处理，不从本地夹具复制授权，不新建登录、不复用历史开窗。
+3. 经批准后按[杭州 dev 发布流程](../release/hangzhou-dev.md)在 PR 逐项列出六份 SQL 与外部依赖，验证 CI 和同次构建的镜像。先核对 preflight 与 apply 计划、Job 和最终账本，再检查 Cloud API 与 heartbeat 的摘要、Argo 版本、Ready、健康及授权数量。首次兼容发布不设 APP_API_APIG_CONFIG、APP_API_APIG_VERSIONS 或 APP_API_APIG_ADMISSION_ENABLED，保留旧 Kong。禁止同一网关环境双写。
+4. 资源准入另行确认。由基础设施负责人登记杭州 dev 私网实例、成本、清理责任和恢复版本，核对无公网监听、独立私网 DNS、域名额度、FC3 服务关联角色、ServiceTls=SIMPLE 和固定版本读回。Cloud API 使用现有身份，按客户端实际调用核对消费者、服务、路由、策略、发布及授权规则管理权限，含 RemoveConsumerAuthorizationRule、UpdateConsumer 和 UpdateHttpApiRoute。不得复用已清理的 PoC ID。仅在隔离样例准备完毕后配置新网关与版本，最后启用授权准入。
+5. 如发布失败，先查实际账本与 Argo 状态，禁止重复执行未知 DDL。启用后异常先停新增准入，保留控制器、原配置和撤权能力，按最新意图逐关系复核。未证明可回退前不降级到不识别 APIG 任务的版本，不还原历史授权快照。
+
+### 本地验证命令与例外
+
+- 仓库根目录运行 `pnpm --config.verify-deps-before-run=false --filter @teamclu/app test:unit --maxWorkers=5`，5,968 通过，9 跳过。
+- 在 services/fc 内运行 `env -i HOME="$HOME" PATH="$PATH" APP_API_APIG_JOINT=1 node --import tsx --test test/app-api/apig-joint.test.ts`，重启及撤权联测 1/1 通过。
+- 同目录运行 `APP_API_SCOPED_LIVE=1 node --import tsx --test --test-concurrency=1 test/app-api/{scoped-kong-live,b1-kong-joint}.test.ts`，隔离真实 Kong 2/2 通过。B1 双链路观测的兄弟请求失败、拒绝请求到达上游及 Kong 重启次数均为零。两组显式联测需要离线 Lima 夹具、预缓存镜像与旧插件源码。
+- 在 Lima 内网络隔离的一次性 PG17.6 分别执行仓库的 `deploy/self-host/init/apply-migrations.sh` 与 `services/supabase/tests/run.sh`。在只装 338 份前置迁移的副本执行 `A1_DISPOSABLE_DATABASE=1 bash services/supabase/tests/app_api_apig_upgrade.sh`，重复升级至 344，双网关、禁用项及部署回执等八表快照不变。
+- 以截至 20261231050000 的完整前置库启动独立副本，运行 `A1_DISPOSABLE_DATABASE=1 bash services/supabase/tests/app_api_apig_split_owner.sh`。B1 9 组通过，按分离角色安装 C1 九份和 APIG 六份，APIG 7 组及双会话竞争通过。事务内撤掉诊断列权限会按预期阻断，回滚后通过。测试角色、所有权和 RLS 由夹具模拟，预检时业务表为空，不能证明线上业务行可见。
+- services/fc 串行运行 `npm run typecheck && npm run build && npm test`，类型及构建通过，4,172 通过、61 跳过、0 失败。默认跳过包含未启动本地 Supabase 的测试和需显式开启的联测。一次与其他测试重叠的复跑因 127.0.0.1:9791 被占用导致 scoped-evidence 12 例失败，端口释放后重新执行全套通过。
+- 空库 344 份迁移、216 组 pgTAP 最终全部通过，0 隔离。早一轮 B1 recycle 和 runtime 两组遇到 app_secrets、app_environment_bindings 的 NOWAIT 表锁竞争。未确认持锁者，未改锁或放宽断言，相同校验和在独立副本复跑通过。
