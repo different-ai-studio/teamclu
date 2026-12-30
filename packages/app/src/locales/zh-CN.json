@@ -1096,6 +1096,7 @@
     "refreshSkillsFailed": "Skills 刷新失败",
     "sendStatus": {
       "sending": "发送中…",
+      "uploadingAttachments": "正在上传附件…",
       "delivered": "已送达",
       "failedClickToRetry": "发送失败 — 点击重试",
       "rejectedTitle": "消息没有发出去",
@@ -1640,7 +1641,7 @@
       "mentionRouteFailedTitle": "已 @智能体但无法路由消息",
       "mentionRouteFailedBody": "消息未包含可解析的智能体 @提及，本机服务不会回复。请确认智能体已加入此会话。",
       "attachmentUploadFailed": "附件上传失败，消息未发送",
-      "attachmentUploadFailedHint": "草稿还在，消息没有发出。",
+      "attachmentUploadFailedRetryHint": "可在消息气泡上点击重试或取消。",
       "attachmentUploadNoTeam": "没有当前团队，附件无法上传"
     },
     "imageViewer": {
@@ -1656,7 +1657,13 @@
     },
     "attachment": {
       "saveAttachment": "保存附件",
-      "downloadFailed": "下载失败"
+      "downloadFailed": "下载失败",
+      "uploadedShort": "已上传",
+      "uploadFailedShort": "上传失败",
+      "uploadQueuedShort": "排队",
+      "uploadTimeout": "上传超时，请重试",
+      "uploadingProgressSingle": "上传中 {{percent}}%",
+      "uploadingProgressCount": "上传中 {{done}}/{{total}} · {{percent}}%"
     },
     "fileOpen": {
       "open": "打开",
