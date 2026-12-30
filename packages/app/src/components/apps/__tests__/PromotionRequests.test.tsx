@@ -140,3 +140,36 @@ it('blocks approval when the target policy changed after submission', async () =
   expect(await screen.findByText(key('approve'))).toBeDisabled()
   expect(screen.getByText(key('changed'))).toBeVisible()
 })
+
+it('preserves the original decision and reason for a failed PR cleanup retry', async () => {
+  const decided = { ...item, state: 'rejected', decision: 'reject', decidedBy: 'bob', reason: 'needs checks' }
+  apps.listEnvironmentRequests.mockResolvedValueOnce(page).mockResolvedValue({ ...page, items: [decided] })
+  apps.decideEnvironmentRequest.mockResolvedValueOnce({ prCleanupPending: true }).mockResolvedValue({})
+  show()
+  await screen.findByText('Verified build')
+  change('reason', 'needs checks')
+  await click('reject')
+  expect(await screen.findByText(key('cleanupPending'))).toBeVisible()
+  expect(screen.queryByText(key('approve'))).toBeNull()
+  await click('retryCleanup')
+  expect(apps.decideEnvironmentRequest.mock.calls[1]).toEqual([target, 'one', { decision: 'reject', reason: 'needs checks' }])
+  await waitFor(() => expect(screen.queryByText(key('cleanupPending'))).toBeNull())
+})
+
+it('only the original decision maker may retry closing a PR', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [
+    { ...item, state: 'cancelled', decision: 'cancel', decidedBy: 'alice', reason: '' },
+  ] })
+  show()
+  await screen.findByText('Verified build')
+  expect(screen.queryByText(key('retryCleanup'))).toBeNull()
+})
+
+it('retries withdrawal after cancellation raced with attaching PR evidence', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [
+    { ...item, actorId: 'bob', state: 'cancelled', decision: 'cancel', decidedBy: 'bob', reason: '', targetSha: 'pinned', forgeProof: null },
+  ] })
+  show()
+  await click('retryCleanup')
+  expect(apps.decideEnvironmentRequest).toHaveBeenCalledWith(target, 'one', { decision: 'cancel', reason: '' })
+})

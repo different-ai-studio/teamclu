@@ -1970,6 +1970,7 @@ export type EnvironmentRequest = AppTarget & {
   decidedBy: string | null;
   decidedAt: string | null;
   expiresAt: string | null;
+  targetSha: string | null;
   reviewLinks?: { live?: string; pull?: string };
   forgeProof: {
     requestId: string;
@@ -1994,6 +1995,9 @@ export type EnvironmentRequest = AppTarget & {
     generation: string;
   };
 };
+
+export type RequestTarget = { appEnvironmentId: string; name: string; bindingRevision: string };
+export type DecisionReceipt = { prCleanupPending: boolean };
 
 export type EnvironmentRequestPage = {
   viewerActorId: string;
@@ -2080,9 +2084,10 @@ export interface AppViewRecord {
 }
 
 export interface AppsBackend {
+  listRequestTargets(appId: string): Promise<RequestTarget[]>;
   listEnvironmentRequests(target: AppTarget): Promise<EnvironmentRequestPage>;
   submitEnvironmentRequest(target: AppTarget, input: EnvironmentRequestInput): Promise<void>;
-  decideEnvironmentRequest(target: AppTarget, requestId: string, input: EnvironmentDecision): Promise<void>;
+  decideEnvironmentRequest(target: AppTarget, requestId: string, input: EnvironmentDecision): Promise<DecisionReceipt>;
   setEnvironmentPolicy(target: AppTarget, input: EnvironmentPolicyEdit): Promise<void>;
   listAppViews?(appId: string): Promise<AppViewRecord[]>;
   setAppViewEnabled?(appId: string, viewId: string, enabled: boolean): Promise<AppViewRecord>;

@@ -6,6 +6,7 @@ import type {
   WorkBinding,
   EnvironmentBranchPage,
   EnvironmentRequestPage,
+  RequestTarget,
   EnvironmentDeploymentPage,
   EnvironmentRollbackPreview,
   EnvironmentRollbackReceipt,
@@ -159,6 +160,16 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
       console.warn(`[cloud-api] apps: stopped after ${MAX_APP_PAGES} pages`);
       return out;
     },
+    async listRequestTargets(appId) {
+      if (!isUuid(appId)) throw new Error("Invalid application");
+      const page = await client.get<Page<RequestTarget>>(`/v1/apps/${appId}/request-targets`);
+      if (!Array.isArray(page?.items) || new Set(page.items.map(row => row?.appEnvironmentId)).size !== page.items.length ||
+          page.items.some(row => !isUuid(row?.appEnvironmentId) || typeof row.name !== "string" ||
+            typeof row.bindingRevision !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(row.bindingRevision))) {
+        throw new Error("Unverified request targets");
+      }
+      return page.items.map(({ appEnvironmentId, name, bindingRevision }) => ({ appEnvironmentId, name, bindingRevision }));
+    },
     async listEnvironmentRequests(target) {
       const page = await client.get<EnvironmentRequestPage>(environmentPath(target) + "/requests");
       const policy = page?.policy;
@@ -183,7 +194,9 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
     },
     async decideEnvironmentRequest(target, requestId, { decision, reason }) {
       if (!isUuid(requestId)) throw new Error("Invalid environment request");
-      await client.post(environmentPath(target) + "/requests/" + requestId + "/decision", { decision, reason });
+      const result = await client.post<{prCleanupPending?: boolean}>(
+        environmentPath(target) + "/requests/" + requestId + "/decision", { decision, reason });
+      return { prCleanupPending: result?.prCleanupPending === true };
     },
     async setEnvironmentPolicy(target, { mode, approverIds, sourceEnvironmentIds, expectedRevision }) {
       await client.put(environmentPath(target) + "/requests/policy", { mode, approverIds, sourceEnvironmentIds, expectedRevision });

@@ -2802,6 +2802,9 @@
       "truncated": "Truncated — only the most recent entries are shown. A shorter window shows more of them."
     },
     "requests": {
+      "cleanupPending": "Decision recorded. Pull request closure is unconfirmed.",
+      "retryCleanup": "Retry closing pull request",
+      "targetsFailed": "Could not load additional request targets. Refresh environment settings.",
       "liveDiff": "Compare with live",
       "prDiff": "Review pull request",
       "unknown": "Cannot fully compare with the current deployment.",

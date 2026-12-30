@@ -30,3 +30,14 @@ it('refuses cross-target rows', async () => {
   const get = vi.fn().mockResolvedValue({ ...page, items: [{ id, ...target, appEnvironmentId: crypto.randomUUID() }] })
   await expect(createAppsModule({ get } as unknown as CloudApiClient).listEnvironmentRequests(target)).rejects.toThrow()
 })
+
+it('discovers application-level request targets and returns the PR cleanup outcome', async () => {
+  const items = [{ appEnvironmentId: target.appEnvironmentId, name: 'Prod', bindingRevision: '1' }]
+  const get = vi.fn().mockResolvedValueOnce({ items }).mockResolvedValue({ items: [...items, ...items] })
+  const post = vi.fn().mockResolvedValue({ prCleanupPending: true })
+  const apps = createAppsModule({ get, post } as unknown as CloudApiClient)
+  expect(await apps.listRequestTargets(target.appId)).toEqual(items)
+  expect(get).toHaveBeenCalledWith('/v1/apps/' + target.appId + '/request-targets')
+  await expect(apps.listRequestTargets(target.appId)).rejects.toThrow()
+  expect(await apps.decideEnvironmentRequest(target, id, { decision: 'cancel', reason: '' })).toEqual({ prCleanupPending: true })
+})
