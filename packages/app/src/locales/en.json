@@ -1912,7 +1912,7 @@
     "refresh": "New QR code"
   },
   "sidebar": {
-    "apps": "Apps",
+    "apps": "Custom apps",
     "searchSessions": "Search Sessions",
     "searchDescription": "Search and navigate to a session",
     "searchPlaceholder": "Search sessions...",

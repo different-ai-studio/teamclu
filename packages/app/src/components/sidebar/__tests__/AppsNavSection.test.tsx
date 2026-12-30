@@ -57,7 +57,7 @@ describe('AppsNavSection', () => {
 
   it('does not show an app count on the nav row', () => {
     render(<AppsNavSection />)
-    const row = screen.getByRole('button', { name: /^应用/ })
+    const row = screen.getByRole('button', { name: /^自建应用/ })
     expect(row).toBeInTheDocument()
     expect(row.textContent).not.toMatch(/\d/)
   })
@@ -65,7 +65,7 @@ describe('AppsNavSection', () => {
   it('opens the section on the list, not on the last app', () => {
     useAppsStore.setState({ selectedAppId: 'app-1' })
     render(<AppsNavSection />)
-    fireEvent.click(screen.getByRole('button', { name: /^应用/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^自建应用/ }))
     expect(useUIStore.getState().sidebarFilter).toEqual({ kind: 'apps' })
     // Column two switches on this: with a selection it renders that app's
     // sessions, so leaving it set would make this row unable to reach the list.
@@ -78,7 +78,7 @@ describe('AppsNavSection', () => {
     render(<AppsNavSection />)
     const load = useAppsStore.getState().load as ReturnType<typeof vi.fn>
     load.mockClear()
-    fireEvent.click(screen.getByRole('button', { name: /^应用/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^自建应用/ }))
     expect(load).toHaveBeenCalledWith('team-1', { force: true })
   })
 })

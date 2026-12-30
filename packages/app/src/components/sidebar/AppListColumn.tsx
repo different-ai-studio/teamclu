@@ -278,7 +278,7 @@ export function AppListColumn() {
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <AppWindow className="h-4 w-4 shrink-0 text-muted-foreground" />
           <div className="truncate text-[15px] font-bold tracking-tight text-foreground">
-            {t('sidebar.apps', '应用')}
+            {t('sidebar.apps', '自建应用')}
             <span className="font-mono text-[11px] font-normal text-faint"> · {items.length}</span>
           </div>
         </div>
