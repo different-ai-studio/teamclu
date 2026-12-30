@@ -21,18 +21,20 @@ reset role;
 select is((select count(*) from amux.app_api_environment_edges where id=:'req'),0::bigint,'denied grant creates no edge');
 
 -- Publish the same operation for Prod, then update Test without changing Prod evidence.
-select pg_temp.catalog('draft',pg_temp.draft(1,'prod')) prod \gset
-insert into amux.app_api_origin_documents values((:'prod'::jsonb->>'documentId')::uuid,:'b',:'eb');
-select pg_temp.catalog('publish',pg_temp.publish(:'prod'));
 set local role service_role;
+select amux.app_api_origin_catalog(:'admin','draft',:'team',:'b',
+ pg_temp.draft(1,'prod')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',
+ jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('P',95)||'=')) prod \gset
+select amux.app_api_origin_catalog(:'admin','publish',:'team',:'b',
+ pg_temp.publish(:'prod')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',null);
 select lives_ok(:'grant_sql','Prod grant succeeds after its own publication');
 select amux.app_api_resolve_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path') before_update \gset
 select is(:'before_update'::jsonb->>'documentId',:'prod'::jsonb->>'documentId','Prod uses its own document');
-reset role;
-select pg_temp.catalog('draft',pg_temp.draft(2,'test')) test_doc \gset
-insert into amux.app_api_origin_documents values((:'test_doc'::jsonb->>'documentId')::uuid,:'b',:'bt');
-select pg_temp.catalog('publish',pg_temp.publish(:'test_doc'));
-set local role service_role;
+select amux.app_api_origin_catalog(:'admin','draft',:'team',:'b',
+ pg_temp.draft(2,'test')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'bt',
+ jsonb_build_object('id',gen_random_uuid(),'ciphertext',repeat('T',95)||'=')) test_doc \gset
+select amux.app_api_origin_catalog(:'admin','publish',:'team',:'b',
+ pg_temp.publish(:'test_doc')||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'bt',null);
 select is(amux.app_api_resolve_environment_edge(:'actor',:'a',:'ea',:'b',:'eb',:'op','GET',:'path'),
  :'before_update'::jsonb,'Test update preserves the full Prod recheck snapshot');
 select is(amux.app_api_resolve_environment_edge(:'actor',:'a',:'ap',:'b',:'bt',:'op','GET',:'path')->>'documentId',
