@@ -1158,6 +1158,8 @@
   "Camera access is off. Turn it on in Settings to scan the QR code.": "相机权限已关闭，请在设置中开启后扫码。",
   "TeamClu needs the camera to scan the QR code.": "扫码需要使用相机。",
   "Allow camera": "允许使用相机",
+  "Checking camera permission…": "正在检查相机权限…",
+  "Switch camera": "切换摄像头",
   "Checking the QR code…": "正在验证二维码…",
   "Signing in…": "正在登录…",
   "Confirm the sign-in on your computer": "请在电脑上确认登录",

@@ -84,6 +84,23 @@ export function wrapRoot<T>(component: T): T {
 }
 
 /**
+ * Reports a native camera mount error with a fixed message (per the grouping
+ * rule above) and device/reason details in `extra`.
+ */
+export function captureCameraMountError(reason: string, extra?: Record<string, unknown>): void {
+  if (!started) return;
+  try {
+    const Sentry = require("@sentry/react-native") as typeof import("@sentry/react-native");
+    Sentry.captureMessage("device login camera mount error", {
+      level: "warning",
+      extra: { reason, ...extra },
+    });
+  } catch {
+    // Telemetry must never break the app.
+  }
+}
+
+/**
  * One transaction per finished chat metric, one child span per phase, and
  * each phase's offset as a measurement — Sentry charts measurements, not span
  * positions (same shape as the native app's `SentryChatMetricsSink`).
