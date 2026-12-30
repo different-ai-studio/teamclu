@@ -38,6 +38,12 @@ const CLOUD_VERSION = 'knowledge-cloud'
 /** Review one session→knowledge candidate before it enters the vault. */
 const KNOWLEDGE_REVIEW = 'knowledge-review'
 
+/** View or edit one Team Memory item (#2801 / #2831). */
+const TEAM_MEMORY = 'team-memory'
+
+/** Batch-review pending Team Memory candidates. */
+const TEAM_MEMORY_CANDIDATES = 'team-memory-candidates'
+
 export function encodeTeamShareTarget(t: TeamShareTarget): string {
   switch (t.kind) {
     case 'skill':
@@ -155,6 +161,23 @@ export function decodeKnowledgeReviewTarget(target: string): string | undefined 
   return target.slice(KNOWLEDGE_REVIEW.length + 1) || undefined
 }
 
+export function encodeTeamMemoryTarget(id: string): string {
+  return `${TEAM_MEMORY}/${id}`
+}
+
+export function decodeTeamMemoryTarget(target: string): string | undefined {
+  if (!target.startsWith(`${TEAM_MEMORY}/`)) return undefined
+  return target.slice(TEAM_MEMORY.length + 1) || undefined
+}
+
+export function encodeTeamMemoryCandidatesTarget(): string {
+  return `${TEAM_MEMORY_CANDIDATES}/pending`
+}
+
+export function isTeamMemoryCandidatesTarget(target: string): boolean {
+  return target === `${TEAM_MEMORY_CANDIDATES}/pending`
+}
+
 /** The document whose cloud copy a target names, `undefined` when it is not one. */
 export function decodeCloudVersionTarget(target: string): string | undefined {
   if (!target.startsWith(`${CLOUD_VERSION}/`)) return undefined
@@ -170,7 +193,9 @@ export function isTeamShareOwnedTarget(target: string): boolean {
     // across a team switch would offer a decision about another team's file.
     decodeKnowledgeConflictTarget(target) !== undefined ||
     decodeCloudVersionTarget(target) !== undefined ||
-    decodeKnowledgeReviewTarget(target) !== undefined
+    decodeKnowledgeReviewTarget(target) !== undefined ||
+    decodeTeamMemoryTarget(target) !== undefined ||
+    isTeamMemoryCandidatesTarget(target)
   )
 }
 

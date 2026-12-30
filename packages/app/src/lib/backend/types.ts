@@ -7,6 +7,7 @@ import type { KnowledgeAclBackend } from "@/lib/backend/cloud-api/knowledge-acl"
 import type { DocumentLibrariesBackend } from "@/lib/backend/cloud-api/document-libraries";
 import type { DocumentTrashBackend } from "@/lib/backend/cloud-api/document-trash";
 import type { WikiMaintainerBackend } from "@/lib/backend/cloud-api/wiki-maintainer";
+import type { TeamMemoriesBackend } from "@/lib/backend/cloud-api/team-memories";
 import type { TeamEnvSecretsBackend } from "@/lib/backend/cloud-api/team-env-secrets";
 import type { MemberRoleRef, OrgRolesBackend } from "@/lib/backend/cloud-api/org-roles";
 import type { ApprovalsBackend } from "@/lib/backend/cloud-api/approvals";
@@ -28,6 +29,11 @@ export type {
   ProviderPool,
   ProviderPoolCooldown,
   ProviderPoolKey,
+  ProviderPoolKeyUsage,
+  ProviderPoolUsageWindow,
+  ProviderBackendSummary,
+  ProviderTierRouteRef,
+  ProviderUsageProbeSummary,
   SupportSessionGrant,
 } from "@/lib/backend/cloud-api/admin";
 
@@ -2417,6 +2423,7 @@ export interface TeamCluBackend {
   documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
   uiTemplates?: UiTemplatesBackend;
+  teamMemories?: TeamMemoriesBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
   approvals: ApprovalsBackend;

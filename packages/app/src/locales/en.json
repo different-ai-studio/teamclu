@@ -504,9 +504,10 @@
     "saveFailed": "Save failed: {{msg}}",
     "edit": "Edit",
     "knowledgeRoot": "Root",
-    "knowledgeTabs": "Knowledge and documents",
+    "knowledgeTabs": "Documents, knowledge and memory",
     "knowledgeTab": "Knowledge",
     "documentsTab": "Documents",
+    "memoryTab": "Memory",
     "skillUpdating": "Updating…",
     "skillUpdatingTo": "updating to v{{v}}…",
     "skillInstalled": "Installed",
@@ -3103,8 +3104,8 @@
       "done": "Uninstalled",
       "retry": "Retry cleanup",
       "failed": "Could not uninstall deployment",
-      "requestFailed": "Could not submit the undeploy request. Try again.",
-      "checkFailed": "Could not read cleanup status. Refresh to retry.",
+      "requestFailed": "Undeployment is unconfirmed. Check the current status first.",
+      "checkFailed": "Cleanup status is unavailable. Refresh to check progress.",
       "httpTrigger": "HTTP trigger",
       "originDomain": "Origin domain mapping",
       "function": "FC function",
@@ -4701,6 +4702,19 @@
       "resumesIn": "resumes in {{left}}",
       "strikes": "{{n}} in a row",
       "countsLegend": "ok / failed calls since the gateway started, and when the key was last used.",
+      "readOnlyNotice": "Read-only view from catalog.yaml. Edit the deployment catalog file and reload the gateway to change providers, keys, or routes.",
+      "routesTitle": "Tier routing (catalog.yaml)",
+      "routesUnavailable": "The connected AI gateway does not yet report tier routing metadata. Deploy the updated ai-gateway to display default / pro / max provider mappings and failover chains.",
+      "backupRoute": "backup #{{n}}",
+      "tierCount": "{{n}} tiers",
+      "usageProbeBadge": "quota probe · drain ≥{{pct}}%",
+      "draining": "Draining (soft limit)",
+      "drainingHint": "Above soft watermark; cooler keys serve first",
+      "windowRolling": "5h rolling",
+      "windowWeekly": "Weekly",
+      "windowMonthly": "Monthly",
+      "resetsIn": "resets in {{left}}",
+      "probeError": "Usage probe error: {{error}}",
       "class": {
         "exhausted": "out of balance or quota",
         "rate_limited": "throttled",
@@ -5592,5 +5606,8 @@
     "noteRequired": "A note is required when rejecting",
     "reject": "Reject",
     "approve": "Approve and execute"
+  },
+  "teamMemory": {
+    "saveMessageAction": "Save to memory"
   }
 }

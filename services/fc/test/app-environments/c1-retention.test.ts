@@ -77,6 +77,7 @@ test("incomplete pagination, external alias, missing writer authority or replace
 
 test("uninstall refuses foreign children and tears down only managed stable before numeric versions",async()=>{
   let stable=true;
+  let reads=0;
   let versions=["1","7"];
   const actions:string[]=[];
   const {provider}=fixture(env,{
@@ -86,7 +87,12 @@ test("uninstall refuses foreign children and tears down only managed stable befo
     },
     listAliasesWithOptions:async()=>({body:{aliases:stable?[{aliasName:"stable",versionId:"7",description:"teamclu:last"}]:[]}}),
     listFunctionVersionsWithOptions:async()=>({body:{versions:versions.map(versionId=>({versionId,description:"teamclu:"+plan.versions[versionId]}))}}),
-    listTriggersWithOptions:async()=>({body:{triggers:[]}}),
+    listTriggersWithOptions:async(_,req,headers,runtime)=>{
+      reads++;
+      assert.ok(runtime.connectTimeout>=15_000 && runtime.readTimeout>=15_000);
+      assert.equal(runtime.autoretry,false);
+      return {body:{triggers:[]}};
+    },
     deleteAliasWithOptions:async (_,id)=>{actions.push(id);stable=false;},
     deleteFunctionVersionWithOptions:async (_,id)=>{actions.push(id);versions=versions.filter(x=>x!==id);},
   });
@@ -94,11 +100,23 @@ test("uninstall refuses foreign children and tears down only managed stable befo
   await assert.rejects(provider.cleanupManaged!({...plan,versions:{"7":"last"}},"aliases",signal,()=>{}));
   await assert.rejects(provider.cleanupManaged!(plan,"versions",signal,()=>{}));
   assert.deepEqual(actions,[]);
+  reads=0;
   await provider.cleanupManaged!(plan,"aliases",signal,()=>{});
+  assert.equal(reads,1);
   assert.equal(await provider.cleanupManaged!(plan,"versions",signal,()=>{}),"1");
   assert.equal(await provider.cleanupManaged!({...plan,versions:{"7":"last"}},"versions",signal,()=>{}),"7");
   await provider.cleanupManaged!(plan,"function",signal,()=>{});
   assert.deepEqual(actions,["stable","1","7"]);
+});
+
+test("offline inventory never treats a timed out trigger list as empty",async()=>{
+  let writes=0;
+  const {provider}=fixture(env,{
+    listTriggersWithOptions:async()=>{throw new Error("RequestTimeoutError");},
+    deleteAliasWithOptions:async()=>{writes++;},
+  });
+  await assert.rejects(provider.cleanupManaged!(plan,"aliases",new AbortController().signal,()=>{writes++;}));
+  assert.equal(writes,0);
 });
 
 test("version-aware B1 uninstall checks persisted mode and never selects bulk child removal",async t=>{

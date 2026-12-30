@@ -504,9 +504,10 @@
     "saveFailed": "保存失败：{{msg}}",
     "edit": "编辑",
     "knowledgeRoot": "根目录",
-    "knowledgeTabs": "资料库与知识库",
+    "knowledgeTabs": "资料库、知识库与记忆",
     "knowledgeTab": "知识库",
     "documentsTab": "资料库",
+    "memoryTab": "记忆",
     "skillUpdating": "更新中…",
     "skillUpdatingTo": "正在更新到 v{{v}}…",
     "skillInstalled": "已安装",
@@ -3103,8 +3104,8 @@
       "done": "已卸载",
       "retry": "重试清理",
       "failed": "卸载部署失败",
-      "requestFailed": "下线请求失败，请重试。",
-      "checkFailed": "无法读取卸载状态，请刷新重试。",
+      "requestFailed": "尚未确认下线结果，请先查看当前状态。",
+      "checkFailed": "暂时无法确认卸载状态，请刷新查看进度。",
       "httpTrigger": "HTTP 入口",
       "originDomain": "源站域名映射",
       "function": "FC 函数",
@@ -4701,6 +4702,19 @@
       "resumesIn": "{{left}} 后恢复",
       "strikes": "连续 {{n}} 次",
       "countsLegend": "成功 / 失败次数从网关启动算起，右下是这个 key 最后一次被使用的时间。",
+      "readOnlyNotice": "配置由部署环境的 catalog.yaml 只读挂载管理，界面仅展示运行态与路由，不支持在此修改。",
+      "routesTitle": "档位路由（catalog.yaml）",
+      "routesUnavailable": "当前连接的 AI 网关版本尚未返回档位路由元数据；部署新版 ai-gateway 后将自动展示 default / pro / max 对应的 Provider、上游模型与 Failover 链路。",
+      "backupRoute": "备选 #{{n}}",
+      "tierCount": "{{n}} 个档位",
+      "usageProbeBadge": "水位探测 · ≥{{pct}}% 降权",
+      "draining": "已触发软阈值降权",
+      "drainingHint": "高于软阈值水位，网关优先调度更低水位的 key",
+      "windowRolling": "5 小时窗口",
+      "windowWeekly": "周窗口",
+      "windowMonthly": "月窗口",
+      "resetsIn": "{{left}} 后重置",
+      "probeError": "水位探测异常：{{error}}",
       "class": {
         "exhausted": "余额或额度用完",
         "rate_limited": "被限流",
@@ -5592,5 +5606,8 @@
     "noteRequired": "拒绝时必须填写说明",
     "reject": "拒绝",
     "approve": "批准并执行"
+  },
+  "teamMemory": {
+    "saveMessageAction": "记入记忆"
   }
 }

@@ -38,6 +38,7 @@ import {
   Download,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { TeamMemoryListPane } from '@/components/memory/TeamMemoryListPane'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { Input } from '@/components/ui/input'
 import {
@@ -458,12 +459,12 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
   // Skills show one trust boundary at a time — team or personal — as tabs atop
   // the list, the way apps and contacts do, rather than two stacked groups.
   const [skillTab, setSkillTab] = React.useState<'team' | 'personal'>('team')
-  // 文档 shows one of its two roots at a time: 资料库 (documents) first, then
-  // 知识库 (the wiki). They are different bodies of content — the Obsidian
-  // vault is knowledge alone — and one tree holding both made people scroll
-  // past one to reach the other.
-  const [knowledgeTab, setKnowledgeTab] = React.useState<'knowledge' | 'documents'>('documents')
-  const knowledgeTabRoot = syncRoot ? joinPathLike(syncRoot, knowledgeTab) : null
+  // 文档 shows one of its three team-asset views: 资料库 (documents),
+  // 知识库 (the wiki), and 记忆 (Team Memory #2801).
+  const [knowledgeTab, setKnowledgeTab] = React.useState<'knowledge' | 'documents' | 'memory'>('documents')
+  const activeTeamId = useCurrentTeamStore((s) => s.team?.id ?? null)
+  const knowledgeTabRoot =
+    syncRoot && knowledgeTab !== 'memory' ? joinPathLike(syncRoot, knowledgeTab) : null
   const [installingSkill, setInstallingSkill] = React.useState<string | null>(null)
   const installSkill = useTeamShareBrowserStore((s) => s.installSkill)
   const subjectAgentOffline =
@@ -1205,7 +1206,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               onOpenRecycleBin={() => setRecycleBinOpen(true)}
             />
           )}
-          {section === 'knowledge' ? (
+          {section === 'knowledge' && knowledgeTab !== 'memory' ? (
             <KnowledgeOpenButton
               tab={knowledgeTab}
               documentsRoot={knowledgeTabRoot}
@@ -1213,7 +1214,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
               canOpenObsidian={!!syncRoot}
               onOpenObsidian={() => void handleOpenInObsidian()}
             />
-          ) : (
+          ) : section === 'knowledge' ? null : (
             <Button
               type="button"
               variant="ghost"
@@ -1350,7 +1351,7 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         </div>
       )}
 
-      {section === 'knowledge' && syncRoot && (
+      {section === 'knowledge' && (syncRoot || activeTeamId) && (
         <KnowledgeLibraryTabBar
           tab={knowledgeTab}
           onTabChange={(tab) => {
@@ -1565,7 +1566,15 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
             ))
           )
         ) : section === 'knowledge' ? (
-          syncRoot ? (
+          knowledgeTab === 'memory' ? (
+            activeTeamId ? (
+              <TeamMemoryListPane teamId={activeTeamId} filterText={query} />
+            ) : (
+              <div className="px-6 py-10 text-center text-[13px] text-muted-foreground">
+                请先选择团队以查看团队记忆。
+              </div>
+            )
+          ) : syncRoot ? (
             // The whole shared root, not just knowledge/ — create / rename /
             // delete / move all come from FileBrowser's existing context menu,
             // and clicking a file opens it exactly as it does in the workspace.

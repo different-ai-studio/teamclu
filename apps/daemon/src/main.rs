@@ -19,6 +19,8 @@ mod documents;
 mod git_install;
 #[path = "daemon/server/knowledge.rs"]
 mod knowledge;
+#[path = "daemon/server/memory.rs"]
+mod memory;
 mod logging;
 mod mcp_probe;
 mod mqtt;

@@ -164,6 +164,7 @@ import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
 import { createUiTemplatesRepo } from "./supabase-repo/ui-templates.js";
 import { createAppViewsRepo } from "./supabase-repo/app-views.js";
+import { makeMemoriesRepo } from "./supabase-repo/memories.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
 import { makeTeamCluAppsRepo } from "./teamclu-apps/repo.js";
 import { makeAppMainSessionRepo } from "./teamclu-apps/main-session-repo.js";
@@ -5948,6 +5949,13 @@ export function createSupabaseBusinessRepository(options) {
     ...createAppViewsRepo({
       client: supabase,
       serviceClient: serviceRoleClient,
+    }),
+
+    // ─── Team Memory (#2801 / #2830) ────────────────────────────────────────
+    ...makeMemoriesRepo({
+      supabase,
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
     }),
 
     // ─── Org roles catalog ───────────────────────────────────────────────────
