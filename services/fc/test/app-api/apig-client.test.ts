@@ -300,3 +300,52 @@ test('version switch cannot acknowledge a deployment that still serves the previ
   await assert.rejects(client.grant(version('2', first)), /conflict/);
   assert.equal(writes.filter(a => a === 'CreateConsumerAuthorizationRules').length,1);
 });
+
+for (const interrupted of ['DeployedWithChanges', 'DeployFailed', 'Deployed']) {
+  test('rollback from unacknowledged version 2 after ' + interrupted + ' survives interrupted rollback', async () => {
+    const {client, rows, writes, settings} = fixture();
+    const first = await client.grant(version('1'));
+    const route = rows.ListHttpApiRoutes[0];
+    if (interrupted === 'Deployed') {
+      await client.grant(version('2', first)); // remote success, database ACK lost
+    } else {
+      settings.deny = 'DeployHttpApi';
+      await assert.rejects(client.grant(version('2', first)), /denied/);
+      route.deployStatus = interrupted;
+    }
+    const rollback = version('1', {...first, previousQualifier: '1', previousPendingQualifier: '2'});
+    settings.deny = 'DeployHttpApi';
+    await assert.rejects(client.grant(rollback), /denied/);
+    assert.equal(route.backend.services[0].serviceId, first.serviceId);
+    settings.deny = '';
+    assert.deepEqual(await client.grant(rollback), first);
+    assert.equal(route.deployStatus, 'Deployed');
+    assert.equal(writes.filter(a => a === 'UpdateHttpApiRoute').length, 2);
+  });
+}
+
+test('rollback rejects untrusted pending version, service, owner, TLS, and route without mutation', async () => {
+  for (const drift of ['absent','third','alias','id','name','duplicate','policy','tls','route','confirmed','lost-tls']) {
+    const {client, rows, writes} = fixture();
+    const first = await client.grant(version('1'));
+    const second = await client.grant(version('2', first));
+    const rollback = version('1', {...first, previousQualifier: '1', previousPendingQualifier: '2'});
+    const service = rows.ListServices.find(s => s.serviceId === second.serviceId);
+    const policy = rows.ListPolicies.find(p => p.attachments[0].attachResourceId === second.serviceId);
+    if (drift === 'absent') rollback.previousPendingQualifier = null;
+    if (drift === 'third') rollback.previousPendingQualifier = '3';
+    if (drift === 'alias') rollback.previousPendingQualifier = service.qualifier = 'LATEST';
+    if (drift === 'id') service.serviceId = 'foreign';
+    if (drift === 'name') service.name = 'foreign';
+    if (drift === 'duplicate') rows.ListServices.push({...service,serviceId:'foreign'});
+    if (drift === 'policy') policy.name = 'foreign';
+    if (drift === 'tls') policy.config = '{"enable":false}';
+    if (drift === 'route') rows.ListHttpApiRoutes[0].description = 'foreign';
+    if (drift === 'confirmed') rollback.previousQualifier = null;
+    if (drift === 'lost-tls') rows.ListPolicies = rows.ListPolicies.filter(p =>
+      p.attachments[0].attachResourceId !== first.serviceId);
+    const count = writes.length;
+    await assert.rejects(client.grant(rollback), drift);
+    assert.equal(writes.length, count, drift);
+  }
+});

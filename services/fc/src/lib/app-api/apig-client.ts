@@ -14,6 +14,7 @@ export type ApigIds = { consumerId: string; serviceId: string; routeId: string; 
 export type ApigWithdrawal = { [K in keyof ApigIds]: string | null } & {
   gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; reservationId?: string; routeKey: string;
   previousQualifier?: string | null;
+  previousPendingQualifier?: string | null;
   current: () => Promise<boolean>;
 };
 export type ApigGrant = ApigWithdrawal & { route: ApigRoute; apiKey: string };
@@ -163,12 +164,24 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       }
       return rows;
     }
-    async function checkPrevious(rows: Row[], previous: string) {
-      check(previous === input.serviceId && typeof input.previousQualifier === 'string' &&
-        /^[1-9][0-9]{0,19}$/.test(input.previousQualifier));
-      const old = confirmed(one(rows.filter(s => s.qualifier === input.previousQualifier)));
-      check(old.serviceId === previous);
-      await tls(previous, false);
+    async function checkPrevious(rows: Row[], observedService: string) {
+      const { serviceId, previousQualifier } = input;
+      check(serviceId && typeof previousQualifier === 'string' && /^[1-9][0-9]{0,19}$/.test(previousQualifier));
+      const old = confirmed(one(rows.filter(s => s.qualifier === previousQualifier)));
+      check(old.serviceId === serviceId);
+      await tls(serviceId, false);
+      if (observedService === serviceId) return;
+      await checkPending(rows, observedService);
+    }
+    async function checkPending(rows: Row[], observedService?: string) {
+      const { previousQualifier, previousPendingQualifier } = input;
+      // SQL may still pin the last ACK when a superseded update reached the
+      // gateway. Only its independently verified version can explain drift.
+      check(typeof previousPendingQualifier === 'string' && /^[1-9][0-9]{0,19}$/.test(previousPendingQualifier) &&
+        previousPendingQualifier !== previousQualifier);
+      const candidate = confirmed(one(rows.filter(s => s.qualifier === previousPendingQualifier)));
+      check(observedService === undefined || candidate.serviceId === observedService);
+      await tls(candidate.serviceId, false);
     }
     async function service(backend: ApigRoute['backend'], create: boolean, pinned: string | null) {
       const { functionName: name, qualifier } = backend;
@@ -180,7 +193,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         check(create && input.routeId && /^[1-9][0-9]{0,19}$/.test(qualifier));
         await checkPrevious(rows, pinned);
       }
-      let registered = !!pinned && pinned === row?.serviceId;
+      let created = false;
       if (!row) {
         check(create && (!rows.length || pinned));
         const result = await write('CreateService', 'services', {
@@ -189,12 +202,12 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         row = confirmed(one((await versions(name)).filter(s => s.qualifier === qualifier)));
         if (result?.serviceIds) {
           check(row.serviceId === one(result.serviceIds));
-          registered = true;
+          created = true;
         }
       }
       // FC3 has no description. Without an acknowledged ID require the dedicated
       // policy as corroboration. Never attach a policy to a same-name stranger.
-      await tls(row.serviceId, create && registered);
+      await tls(row.serviceId, created);
       return row.serviceId as string;
     }
     async function auth(routeId: string, create: boolean) {
@@ -239,7 +252,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
           !m.headers?.length && !m.queryParams?.length && ['Single', 'SingleService'].includes(actual.backend.scene) &&
           dest && Object.entries({ ...backend, serviceId: expectedId }).every(([k,v]) => dest[k] === v));
         checkAuthentication(actual);
-        if (actual.environmentInfo || ['Deployed','DeployedWithChanges'].includes(actual.deployStatus)) {
+        if (actual.environmentInfo || ['Deployed','DeployedWithChanges','DeployFailed'].includes(actual.deployStatus)) {
           check(actual.environmentInfo?.environmentId === environmentId &&
             actual.environmentInfo.gatewayInfo?.gatewayId === gatewayId);
         }
@@ -248,7 +261,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       verify(row, previous);
       if (previous !== serviceId) {
         check(input.routeId === routeId && input.serviceId &&
-          /^[1-9][0-9]{0,19}$/.test(r.backend.qualifier) && ['Deployed','DeployedWithChanges'].includes(row.deployStatus));
+          /^[1-9][0-9]{0,19}$/.test(r.backend.qualifier) && ['Deployed','DeployedWithChanges','DeployFailed'].includes(row.deployStatus));
         await checkPrevious(await versions(r.backend.functionName), previous);
         await auth(routeId, false);
         await service(r.backend, false, serviceId);
@@ -257,16 +270,24 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         row = confirmed(await findRoute());
         verify(row);
       }
-      const pending = ['NotDeployed','Undeployed','DeployedWithChanges'];
+      const drafts = ['DeployedWithChanges','DeployFailed'];
+      const pending = ['NotDeployed','Undeployed', ...drafts];
       if (pending.includes(row.deployStatus)) {
-        const changed = row.deployStatus === 'DeployedWithChanges';
-        if (changed) check(input.routeId === routeId && input.serviceId && input.serviceId !== serviceId);
+        const changed = drafts.includes(row.deployStatus);
+        if (changed) {
+          check(input.routeId === routeId && input.serviceId);
+          // A rollback may itself have stopped after updating the draft.
+          if (input.serviceId === serviceId) {
+            check(input.previousQualifier === r.backend.qualifier);
+            await checkPending(await versions(r.backend.functionName));
+          }
+        }
         await auth(routeId, !changed);
         await service(r.backend, false, serviceId);
         await auth(routeId, false);
         row = confirmed(await findRoute());
         verify(row);
-        check(pending.includes(row.deployStatus));
+        check(pending.includes(row.deployStatus) && changed === drafts.includes(row.deployStatus));
         await write('DeployHttpApi', hp + '/deploy', { routeId, httpApiConfig: { gatewayId, routeIds: [routeId] } });
         row = confirmed(await findRoute());
         verify(row);
