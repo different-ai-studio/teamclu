@@ -9,6 +9,11 @@ import { ambiguousWriteFailure, FUNCTION_WRITE_RUNTIME, VERIFICATION_READ_RUNTIM
 
 const WRITE = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
 const READ = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
+// FC can take over 8s to list an empty trigger set after deletion. Keep
+// this read inside the queue's 20s step and preserve single-attempt reads.
+const OFFLINE_TRIGGERS = new RuntimeOptions({
+  ...VERIFICATION_READ_RUNTIME, connectTimeout: 18_000, readTimeout: 18_000,
+});
 
 type AliasProof = { operationId: string; digest: string };
 type DispatchProof = (step: "prepare" | "rejected", digest: string) => Promise<void>;
@@ -216,7 +221,7 @@ export function makeFcVersions(
     if (stage === "before" || stage === "aliases" || stage === "versions") check(ids.size === Object.keys(plan.versions).length);
     if (stage === "function") check(ids.size === 0);
     const triggers = await pages(token => client.listTriggersWithOptions(t.functionName,
-      new fc.ListTriggersRequest({ limit: 1, nextToken: token }), {}, READ), b => b.triggers);
+      new fc.ListTriggersRequest({ limit: 1, nextToken: token }), {}, live ? READ : OFFLINE_TRIGGERS), b => b.triggers);
     check(triggers.length === (live ? 1 : 0));
     for (const row of triggers) check(row.triggerType === "http" && row.triggerName === "http" &&
       row.qualifier === "stable" && !!plan.triggerId && row.triggerId === plan.triggerId);
@@ -277,7 +282,10 @@ export function makeFcVersions(
           signal.throwIfAborted();
           beforeDelete();
           await client.deleteAliasWithOptions(name, "stable", {}, WRITE);
-          check(!(await inspect(plan, stage)).alias);
+          // Verify the deletion against the same function without another
+          // slow trigger scan. The next write runs a full inspection again.
+          await identity(plan.target);
+          check((await aliases(plan.target)).size === 0);
         }
       }
       if (stage === "versions") {
