@@ -91,11 +91,13 @@ node --import tsx --test --test-concurrency=1 test/app-api/apig-routes.test.ts
 
 ### Task 6: 凭据、部署、撤出与重新授权
 
-- [ ] 新建 T/apig-lifecycle.test.ts，模拟新环境首次授权、密钥丢失、旧部署回执、Test 卸载、Prod 持续服务、部署中撤权和未知结果。先跑红。
-- [ ] 修改 A/caller-credentials.ts、environment-issuance.ts、deploy-receipt.ts 和 L/provisioning/app-runtime-secrets.ts。按调用方环境与网关生成独立 API Key，用既有 App Secrets 加密交付。只交付给对应环境，记录凭据版本及指纹。生成中断且无法核对原值时禁止盲目重发。APIG 不生成提供方签名私钥。
-- [ ] 修改 L/provisioning/app-deploy.ts、app-delete.ts、A/scoped-finalize.ts、scoped-withdrawal.ts、b1-withdrawal.ts、L/app-environments/api.ts。新增 L/app-environments/apig.ts 替代该模式对 kong.ts 的依赖。沿用 B2 在服 deployment、release、制品、generation、attempt 和 binding revision 校验，不能用最近一次尝试代替在服版本。
-- [ ] 撤出按环境和网关逐项读回，ACK 绑定原操作及身份版本。正常下线完整确认后退役，单接口撤权不退役共享 Consumer。已证实未写入的部署失败可结束，结果未知保锁。改名、默认环境切换、回滚不得迁移授权。
-- [ ] 重新授权只重建当前有效关系。疑似泄露先禁旧 Key，标明中断范围，调用方确认部署后验证新 Key 与旧 Key 拒绝。若供应商不支持并存，不承诺无中断。复跑生命周期测试和 S/tests/app_api_b1_*.sql，提交。
+- [x] 新建 T/apig-lifecycle.test.ts，模拟新环境首次授权、密钥丢失、旧部署回执、Test 卸载、Prod 持续服务、部署中撤权和未知结果。先跑红。
+- [x] 修改 A/caller-credentials.ts、deploy-receipt.ts，复用 environment-issuance.ts 和 L/provisioning/app-runtime-secrets.ts。按调用方环境与网关生成独立 API Key，用既有 App Secrets 加密交付。只交付给对应环境，记录凭据版本及指纹。生成中断且无法核对原值时禁止盲目重发。APIG 不生成提供方签名私钥。
+- [x] 修改 A/scoped-finalize.ts、L/app-environments/api.ts 和对应部署与撤出 RPC。复用现有部署、删除及 B1 撤出入口。新增 L/app-environments/apig.ts 替代该模式对 kong.ts 的依赖。沿用 B2 在服 deployment、release、制品、generation、attempt 和 binding revision 校验，不能用最近一次尝试代替在服版本。
+- [x] 撤出按环境和网关逐项读回，ACK 绑定原操作及身份版本。正常下线完整确认后退役，单接口撤权不退役共享 Consumer。已证实未写入的部署失败可结束，结果未知保锁。改名、默认环境切换、回滚不得迁移授权。
+- [x] 重新授权只重建当前有效关系。疑似泄露先禁旧 Key，标明中断范围，调用方确认部署后验证新 Key 与旧 Key 拒绝。若供应商不支持并存，不承诺无中断。复跑生命周期测试和 S/tests/app_api_b1_*.sql，提交。
+
+本地验收见 [Task 6 记录](../../verification/app-api-apig-dev.md#task-6-本地凭据与部署生命周期)。模拟 APIG 验证 Consumer 启停。真实 Key 调用与拒绝留给 Task 9。
 
 ### Task 7: 管理界面、Agent 和调用示例
 
