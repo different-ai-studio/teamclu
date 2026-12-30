@@ -4,7 +4,12 @@ import type { EnvironmentRequest, EnvironmentRequestPage } from '@/lib/backend/t
 import { RequestExecution } from '../RequestExecution'
 
 const mocks = vi.hoisted(() => ({
-  agents: vi.fn(), shell: vi.fn(), start: vi.fn(), bind: vi.fn(), revoke: vi.fn(), send: vi.fn(), page: vi.fn(),
+  models: vi.fn(), agents: vi.fn(), shell: vi.fn(), start: vi.fn(), bind: vi.fn(), revoke: vi.fn(), send: vi.fn(), page: vi.fn(),
+}))
+vi.mock('@/lib/agent/device-default-models', () => ({ loadDeviceModelOptions: mocks.models }))
+vi.mock('@/components/model/ModelPickerCommand', () => ({
+  ModelPickerCommand: ({ models, onSelect }: { models: { id: string }[]; onSelect: (id: string) => void }) =>
+    models.map(m => <button key={m.id} onClick={() => onSelect(m.id)}>{m.id}</button>),
 }))
 vi.mock('@/lib/backend', () => ({ getBackend: () => ({
   actors: { listConnectedAgents: mocks.agents }, apps: { listEnvironmentRequests: mocks.page },
@@ -36,6 +41,10 @@ function show(request = item, viewer = page) {
 }
 beforeEach(() => {
   vi.resetAllMocks()
+  mocks.models.mockResolvedValue({ options: [
+    { backend: 'pi', id: 'vendor/available', displayName: 'Available' },
+    { backend: 'other', id: 'other/unrelated', displayName: 'Other' },
+  ] })
   mocks.agents.mockResolvedValue([bot])
   mocks.page.mockResolvedValue(page)
   mocks.shell.mockResolvedValue({ sessionId: 'session', workspaceId: 'workspace', path: '/app' })
@@ -46,21 +55,25 @@ afterEach(cleanup)
 
 async function dispatch() {
   const selector = await screen.findByRole('combobox')
-  expect(screen.getByRole('button')).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'apps.requests.dispatch' })).toBeDisabled()
   fireEvent.change(selector, { target: { value: 'bot' } })
-  fireEvent.click(screen.getByRole('button'))
+  expect(screen.getByRole('button', { name: 'apps.requests.dispatch' })).toBeDisabled()
+  fireEvent.click(await screen.findByText('apps.requests.selectModel'))
+  expect(screen.queryByText('other/unrelated')).toBeNull()
+  fireEvent.click(await screen.findByText('vendor/available'))
+  fireEvent.click(screen.getByRole('button', { name: 'apps.requests.dispatch' }))
 }
 
 it('starts empty Pi, binds the selected session, then posts a fixed instruction', async () => {
   show()
   await dispatch()
   await screen.findByText('apps.requests.dispatched')
-  expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session', initialPrompt: '', targetActorId: 'bot' }))
+  expect(mocks.start).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session', initialPrompt: '', modelId: 'vendor/available', targetActorId: 'bot' }))
   expect(mocks.start.mock.calls[0]?.[0]).not.toHaveProperty('permissionMode')
   expect(mocks.bind).toHaveBeenCalledWith(expect.objectContaining({ ...target, purpose: 'execute', requestId: 'one', sessionId: 'session', agentId: 'bot' }))
   expect(mocks.start).toHaveBeenCalledBefore(mocks.bind)
   expect(mocks.bind).toHaveBeenCalledBefore(mocks.send)
-  expect(mocks.send.mock.calls[0][0]).toMatchObject({ metadata: { mention_actor_ids: ['bot'] }, sessionId: 'session',
+  expect(mocks.send.mock.calls[0][0]).toMatchObject({ model: 'vendor/available', metadata: { mention_actor_ids: ['bot'] }, sessionId: 'session',
     content: expect.stringContaining('amuxd app promotion execute') })
   expect(JSON.stringify(mocks.send.mock.calls)).not.toMatch(/untrusted|receipt/)
 })
@@ -119,7 +132,7 @@ it('does not send on expired authorization and reports an unconfirmed revocation
   await dispatch()
   expect(await screen.findByRole('alert')).toHaveTextContent('apps.requests.revokeFailed')
   expect(mocks.send).not.toHaveBeenCalled()
-  expect(screen.getByRole('button')).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'apps.requests.dispatch' })).toBeDisabled()
 })
 
 it('refreshes progress on the first status transition', async () => {
@@ -129,4 +142,14 @@ it('refreshes progress on the first status transition', async () => {
   await dispatch()
   await screen.findByText('apps.requests.dispatched')
   await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce(), { timeout: 2000 })
+})
+
+it('keeps dispatch disabled when the model catalog fails and allows reloading it', async () => {
+  mocks.models.mockRejectedValueOnce(new Error('secret'))
+  show()
+  fireEvent.change(await screen.findByRole('combobox'), { target: { value: 'bot' } })
+  fireEvent.click(await screen.findByText('apps.requests.retryModels'))
+  await screen.findByText('apps.requests.selectModel')
+  expect(screen.getByRole('button', { name: 'apps.requests.dispatch' })).toBeDisabled()
+  expect(mocks.start).not.toHaveBeenCalled()
 })

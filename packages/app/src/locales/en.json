@@ -2803,6 +2803,8 @@
     },
     "requests": {
       "cleanupPending": "Decision recorded. Pull request closure is unconfirmed.",
+      "selectModel": "Select deployment model",
+      "retryModels": "No models available. Reload",
       "selectPi": "Select a local Pi agent",
       "noLocalPi": "No available local Pi agent. Check the connection and permissions.",
       "dispatch": "Assign and execute",
