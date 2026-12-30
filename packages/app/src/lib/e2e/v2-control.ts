@@ -153,15 +153,6 @@ type ToolCompleteInput = StreamInput & {
   summary?: string;
 };
 
-type PermissionRequestInput = StreamInput & {
-  requestId?: string;
-  request_id?: string;
-  toolName?: string;
-  tool_name?: string;
-  description?: string;
-  params?: Record<string, string>;
-};
-
 type AgentErrorInput = StreamInput & {
   message?: string;
   details?: string;
@@ -196,7 +187,6 @@ type V2E2EControl = {
   emitAgentDelta: (input: AgentDeltaInput) => void;
   startTool: (input: ToolStartInput) => void;
   completeTool: (input: ToolCompleteInput) => void;
-  setPermissionRequest: (input: PermissionRequestInput) => void;
   setAgentError: (input: AgentErrorInput) => void;
   completeRun: (input: CompleteRunInput) => Promise<Message>;
   cleanup: () => void;
@@ -687,7 +677,6 @@ const control: V2E2EControl = {
       sessionError: null,
       errorSessionId: null,
       messageQueue: [],
-      pendingPermissions: [],
       pendingQuestions: [],
     });
     // useSessionStore is a facade now: its message and selection fields only
@@ -749,16 +738,6 @@ const control: V2E2EControl = {
       toolId: input.toolId ?? input.tool_id ?? "",
       success: input.success ?? true,
       summary: input.summary ?? "",
-    });
-  },
-
-  setPermissionRequest: (input) => {
-    const { sessionId, actorId } = requireStreamIds(input);
-    useV2StreamingStore.getState().setPermissionRequest(sessionId, actorId, {
-      requestId: input.requestId ?? input.request_id ?? `e2e-permission:${sessionId}:${actorId}`,
-      toolName: input.toolName ?? input.tool_name ?? "tool",
-      description: input.description ?? "",
-      params: input.params ?? {},
     });
   },
 
@@ -832,7 +811,6 @@ const control: V2E2EControl = {
         activeSessionId: null,
         currentSessionId: null,
         messageQueue: [],
-        pendingPermissions: [],
         pendingQuestions: [],
         sessionError: null,
       };

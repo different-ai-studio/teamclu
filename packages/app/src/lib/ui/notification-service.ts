@@ -4,7 +4,6 @@ import {
   requestPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
-import { isMacPlatform } from "@/lib/platform";
 import { isTauri } from "@/lib/utils";
 import { appStoragePrefix } from "@/lib/config/build-config";
 import { useSessionSelectionStore } from "@/stores/session-selection-store";
@@ -215,39 +214,6 @@ class NotificationService {
     } catch (err) {
       console.warn(DIAG, "send:web-notification-failed", err);
       return "skipped";
-    }
-  }
-
-  /**
-   * Approval is waiting and this window is not in front.
-   * macOS bounces the Dock once. Windows flashes the taskbar until the
-   * window is focused again.
-   */
-  async requestApprovalAttention(): Promise<void> {
-    if (!isTauri()) return;
-    if (await this.isWindowFocused()) return;
-    try {
-      const { getCurrentWindow, UserAttentionType } = await import(
-        "@tauri-apps/api/window"
-      );
-      await getCurrentWindow().requestUserAttention(
-        isMacPlatform()
-          ? UserAttentionType.Informational
-          : UserAttentionType.Critical,
-      );
-    } catch (err) {
-      console.warn(DIAG, "approval-attention:failed", err);
-    }
-  }
-
-  /** Stop a Windows taskbar flash. A one-shot Dock bounce has already ended. */
-  async clearApprovalAttention(): Promise<void> {
-    if (!isTauri()) return;
-    try {
-      const { getCurrentWindow } = await import("@tauri-apps/api/window");
-      await getCurrentWindow().requestUserAttention(null);
-    } catch (err) {
-      console.warn(DIAG, "approval-attention:clear-failed", err);
     }
   }
 

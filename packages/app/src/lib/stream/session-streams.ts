@@ -53,8 +53,8 @@ export function interruptibleStreamsInDockOrder(
 
 /**
  * The parts of a session's streams that the chat column derives from: which
- * entries exist and in what order, whether each is live, its phase, its plan
- * and its pending permissions. Text deltas only touch `outputText`/
+ * entries exist and in what order, whether each is live, its phase
+ * and its plan. Text deltas only touch `outputText`/
  * `thinkingText`/`parts`/`lastUpdate` and keep these references, so they
  * leave the outline shallow-equal. Walk in stream-start order: `lastUpdate`
  * order would reshuffle the outline every time a second agent streams.
@@ -77,7 +77,6 @@ export function selectSessionStreamOutline(
       e.errorMessage,
       e.offlineInterruptedAt ?? null,
       e.planEntries,
-      e.pendingPermissionsByRequestId,
     );
   }
   return out;

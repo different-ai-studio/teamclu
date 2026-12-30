@@ -1234,41 +1234,11 @@
     "showLess": "Show less",
     "streamingBar": {
       "streamingActive": "Replying",
-      "waitingApproval": "Waiting for your approval…",
       "waitingQuestion": "Waiting for your answer",
       "expand": "Expand",
       "collapse": "Collapse",
       "enlarge": "Enlarge",
       "restore": "Restore"
-    },
-    "permissionCard": {
-      "requestExecuteCommand": "requests to execute a command",
-      "requestWriteFile": "requests to write a file",
-      "requestEditFile": "requests to edit a file",
-      "requestReadFile": "requests to read a file",
-      "requestAccessExternalPath": "requests to access an external path",
-      "requestRunSkill": "requests to run a skill",
-      "requestedSkill": "Requested skill",
-      "sourceToolInvocation": "From {{tool}} tool call",
-      "waitingExternalPathApproval": "Confirmation is required before accessing a path outside the workspace",
-      "childSessionWaitingApproval": "A subagent is waiting for your approval",
-      "subagentUnboundTaskWaitingApproval": "A subagent task is waiting for approval (specific task not yet identified)",
-      "toolInvocationWaitingApproval": "A tool call is waiting for your approval",
-      "waitingForApproval": "Waiting for {{name}} to approve",
-      "queuePosition": "{{current}} / {{total}}",
-      "approvalSectionAria": "Permission approval",
-      "approve": "Allow",
-      "outcomeColdAria": "Approval unavailable",
-      "outcomeColdTitle": "Approval could not be submitted",
-      "outcomeColdBody": "The agent connection has ended. This request will not run.",
-      "outcomeDismiss": "Got it",
-      "outcomeContinue": "Continue in chat",
-      "sendFailed": "Could not send your response. Try again.",
-      "retry": "Retry"
-    },
-    "permissionNotify": {
-      "waitingTitle": "The local agent is waiting for your approval",
-      "fallbackTool": "a tool call"
     },
     "todo": {
       "stackSummary": "{{count}} tasks · {{completed}} done"
@@ -1309,10 +1279,6 @@
         "title": "Bash",
         "defaultDescription": "Execute command",
         "noOutput": "No output"
-      },
-      "permission": {
-        "bash": "Bash",
-        "tool": "Tool"
       },
       "pageNav": {
         "title": "Page Links",
@@ -1357,7 +1323,6 @@
       "task": {
         "title": "Subagent",
         "defaultDescription": "Subagent task",
-        "waitingPermission": "Waiting for authorization",
         "collapsePrompt": "Show less"
       },
       "roleLoad": {
@@ -1423,10 +1388,6 @@
       "installed": "Installed",
       "modelSettings": "Voice model settings",
       "unsupported": "Local voice input is not supported on this device"
-    },
-    "permissionMode": {
-      "default": "Ask",
-      "fullAccess": "Full Access"
     },
     "knowledgeMode": {
       "title": "Knowledge",
@@ -1975,7 +1936,6 @@
     "unpin": "Unpin",
     "moreActions": "More actions",
     "closeActions": "Close actions",
-    "awaitingConfirmation": "Awaiting confirmation",
     "sessionRunning": "Running",
     "loadMore": "Load More",
     "archive": "Archive",
@@ -2082,12 +2042,7 @@
     "retry": "Retry"
   },
   "permission": {
-    "request": "Permission Request",
-    "deny": "Deny",
-    "alwaysAllow": "Always Allow",
-    "read": "Read",
-    "write": "Write",
-    "edit": "Edit"
+    "deny": "Deny"
   },
   "app": {
     "fileUpdated": "File updated",
@@ -2222,7 +2177,7 @@
       "enableFailed": "Could not turn on the main session: {{message}}",
       "serverActions": "Let the app's backend post actions",
       "serverActionsHint": "Visitors need no platform sign-in, e.g. the backend starts an evaluation when an applicant uploads a resume",
-      "serverActionsConfirm": "Once on, anyone who can make this app's backend send a request (anyone at all, for a public app) can indirectly wake your agent, and what it reads may come from strangers. The main session has full access; run it on a dedicated machine. Turn it on?"
+      "serverActionsConfirm": "Once on, anyone who can make this app's backend send a request (anyone at all, for a public app) can indirectly wake your agent, and what it reads may come from strangers. The agent runs tools without asking you first; run it on a dedicated machine. Turn it on?"
     },
     "emptyHero": {
       "title": "Describe it in a sentence, get an app your team can use",
@@ -2826,6 +2781,77 @@
       "empty": "Nothing was logged in this window. Try a longer one, or visit the app and look again.",
       "truncated": "Truncated — only the most recent entries are shown. A shorter window shows more of them."
     },
+    "requests": {
+      "cleanupPending": "Decision recorded. Pull request closure is unconfirmed.",
+      "selectPi": "Select a local Pi agent",
+      "noLocalPi": "No available local Pi agent. Check the connection and permissions.",
+      "dispatch": "Assign and execute",
+      "preparing": "Preparing a dedicated session…",
+      "dispatched": "Instruction sent. Waiting for the request status to change.",
+      "dispatchFailed": "Dispatch unconfirmed. Refresh the request and check the session before retrying.",
+      "revokeFailed": "Revocation unconfirmed. Check the request before retrying.",
+      "sessionTitle": "Promotion request",
+      "dispatchExpired": "Execution authorization expired while the request was still ready. Check the session and refresh the request.",
+      "progressPaused": "Release still running. Automatic updates paused. Refresh to check progress.",
+      "progressFailed": "Progress unavailable. Refresh the request.",
+      "retryCleanup": "Retry closing pull request",
+      "targetsFailed": "Could not load additional request targets. Refresh environment settings.",
+      "liveDiff": "Compare with live",
+      "prDiff": "Review pull request",
+      "unknown": "Cannot fully compare with the current deployment.",
+      "title": "Promotion requests",
+      "new": "New promotion",
+      "submit": "Submit request",
+      "source": "Source environment and serving release",
+      "select": "Choose a source environment",
+      "markdown": "Release notes (Markdown)",
+      "hint": "Describe impact, checks, dependencies and recovery. Omit secrets.",
+      "noRelease": "No serving release available.",
+      "pending": "Pending review",
+      "ready": "Ready for release",
+      "rejected": "Rejected",
+      "cancelled": "Withdrawn",
+      "running": "In progress",
+      "released": "Released",
+      "incomplete": "Incomplete",
+      "reason": "Decision notes",
+      "approve": "Approve",
+      "reject": "Reject",
+      "cancel": "Withdraw request",
+      "promotion": "Promotion",
+      "configuration": "Configuration change",
+      "uninstall": "Undeploy",
+      "baseline": "Target deployment",
+      "first": "First release",
+      "binding": "Binding revision",
+      "commit": "Candidate commit",
+      "tree": "Candidate tree",
+      "artifact": "Artifact digest",
+      "migration": "Migration digest",
+      "release": "Pinned release",
+      "pr": "Source PR",
+      "contained": "Already included in target",
+      "targetSha": "PR base commit",
+      "merge": "Merge commit",
+      "noProof": "Source review is unverified. Approval is unavailable.",
+      "manual": "Approval marks the request ready. Deployment requires a separate action.",
+      "expires": "Approval expires",
+      "empty": "No visible requests for this environment.",
+      "failed": "Could not confirm the action. Retry or refresh to check the latest state.",
+      "changed": "Request or environment conflict. Refresh and review the current state.",
+      "mode": "Release policy",
+      "direct": "Direct",
+      "promotion_only": "Promotion only",
+      "approval_required": "Approval required",
+      "protected": "This protected environment cannot be changed yet.",
+      "policy": "Manage release policy",
+      "paths": "Allowed source environments",
+      "approvers": "Target environment admins review requests. They cannot approve their own requests.",
+      "unavailable": "Unavailable, remove this selection",
+      "warning": "Policy changes can invalidate existing requests. Protected environments block direct releases.",
+      "confirmDirect": "I confirm removing protection. Members with Write or Admin access to this environment can publish directly without approval.",
+      "save": "Save policy"
+    },
     "environments": {
       "actions": "Actions",
       "description": "Compare branches and live releases. Choose the default access and work environments.",
@@ -3336,10 +3362,6 @@
       "appearance": "Appearance",
       "language": "Language",
       "languageDesc": "Choose the app display language",
-      "defaultPermission": "Default permission",
-      "defaultPermissionDesc": "Used by sessions that start after this change. Sessions that have already started keep their own mode.",
-      "defaultPermissionAsk": "Ask",
-      "defaultPermissionFullAccess": "Full access",
       "closeWindow": "When closing the window",
       "closeWindowAsk": "Ask every time",
       "closeWindowTray": "Minimize to tray (keep agent)",
@@ -4498,9 +4520,6 @@
       "noJobs": "No scheduled jobs yet",
       "noJobsDesc": "Create your first automated task to have your AI agent perform actions on a schedule. For example, check your approval platform every 30 minutes.",
       "createFirstJob": "Create Your First Job",
-      "fullAccess": "Full access",
-      "fullAccessDesc": "Approve tool use automatically. Scheduled runs have nobody to answer a prompt.",
-      "fullAccessOffDesc": "Ask for approval. The run waits until someone answers, or times out.",
       "reuseSession": "Reuse one session",
       "reuseSessionOnDesc": "Continue in the same cloud conversation on every run; the agent keeps context.",
       "reuseSessionOffDesc": "Start a new session on each run (default).",

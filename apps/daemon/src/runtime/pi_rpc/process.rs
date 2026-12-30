@@ -1048,11 +1048,6 @@ pub(crate) fn session_dir_for(worktree: &str) -> PathBuf {
 /// disk at spawn (loaded via `pi -e <path>` / host `--extension`).
 const TEAMCLU_EXTENSION_TS: &str = include_str!("../../../assets/pi-extension/teamclu.ts");
 
-/// Read-only allowlist imported by `teamclu.ts`. Materialized beside it so
-/// the relative import resolves in the pi process.
-const TEAMCLU_READONLY_ALLOW_MJS: &str =
-    include_str!("../../../assets/pi-extension/readonly-allow.mjs");
-
 /// Names the calling session for shell commands; imported by `teamclu.ts`.
 const TEAMCLU_SHELL_SESSION_MJS: &str =
     include_str!("../../../assets/pi-extension/shell-session.mjs");
@@ -1126,10 +1121,6 @@ fn materialize(path: PathBuf, content: &str) -> std::io::Result<PathBuf> {
 }
 
 fn materialize_extension() -> std::io::Result<PathBuf> {
-    materialize(
-        extension_dir().join("readonly-allow.mjs"),
-        TEAMCLU_READONLY_ALLOW_MJS,
-    )?;
     materialize(
         extension_dir().join("shell-session.mjs"),
         TEAMCLU_SHELL_SESSION_MJS,

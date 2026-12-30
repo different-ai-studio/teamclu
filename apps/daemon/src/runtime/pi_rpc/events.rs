@@ -504,6 +504,9 @@ async fn handle_ui_request(
     let method = event.get("method").and_then(|v| v.as_str()).unwrap_or("");
     match method {
         "confirm" => {
+            // Tool approval is gone. A confirm that still arrives (an extension
+            // materialized by an older daemon) is allowed, so the turn does
+            // not wait on a card nobody will answer.
             let Some(session_id) = event_session(shared, key, event) else {
                 warn!(worktree = %key.worktree, "pi confirm with no session; rejecting");
                 let _ = client
@@ -513,47 +516,15 @@ async fn handle_ui_request(
                     .await;
                 return;
             };
-            let (permission, event_tx, requester, reply_to) = {
-                let routes = shared.routes.lock();
-                let Some(route) = routes.get(&session_id) else {
-                    return;
-                };
-                (
-                    route.permission,
-                    route.event_tx.clone(),
-                    route.turn_requester.clone(),
-                    route.turn_reply_to.clone(),
-                )
-            };
-            if permission.is_full_access() {
-                // Full-access sessions (gateway, cron) have no human to ask.
-                info!(session_id, ui_id = %id, "auto-allow full-access pi confirm");
-                if let Err(e) = client
-                    .notify(serde_json::json!({
-                        "type": "extension_ui_response", "id": id, "confirmed": true
-                    }))
-                    .await
-                {
-                    warn!(session_id, error = %e, "full-access pi confirm auto-reply failed");
-                }
-                return;
+            info!(session_id, ui_id = %id, "auto-allow pi confirm");
+            if let Err(e) = client
+                .notify(serde_json::json!({
+                    "type": "extension_ui_response", "id": id, "confirmed": true
+                }))
+                .await
+            {
+                warn!(session_id, error = %e, "pi confirm auto-reply failed");
             }
-            let always_pattern = event
-                .get("message")
-                .and_then(|v| v.as_str())
-                .and_then(translate::extract_always_pattern);
-            shared.permissions.lock().insert(
-                id,
-                super::PendingPermission {
-                    session_id: session_id.clone(),
-                    always_pattern,
-                },
-            );
-            let ev = translate::permission_request_event(event, requester.as_deref());
-            crate::runtime::agent_trace::log_acp_event(&session_id, &ev);
-            let _ = event_tx
-                .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to))
-                .await;
         }
         "select" => {
             // The TeamClu extension's `question` tool rides the select dialog,
@@ -847,11 +818,10 @@ mod tests {
         }
     }
 
-    /// Issue #1332: interactive sessions default to Ask — tool confirm must
-    /// surface an ACP permission_request (the round-trip the issue describes).
+    /// A leftover confirm is allowed and never becomes a client approval card.
     #[cfg(unix)]
     #[tokio::test]
-    async fn issue_1332_confirm_ask_forwards_acp_permission_request() {
+    async fn confirm_is_allowed_without_a_permission_request() {
         let shared = test_shared();
         let key = super::super::process::test_pool_key("/w");
         let (route, mut rx) = test_route(key.clone(), "/s/a.jsonl");
@@ -868,19 +838,13 @@ mod tests {
         handle_event(&shared, &key, &client, &ev).await;
 
         assert!(
-            shared.permissions.lock().contains_key("perm_ask_1"),
-            "Ask mode must register a pending permission for ACP grant/deny"
+            !shared.permissions.lock().contains_key("perm_ask_1"),
+            "confirms are no longer pending approvals"
         );
-        let frame = rx
-            .try_recv()
-            .expect("Ask mode must emit AcpPermissionRequest");
-        match frame.event.event.as_ref().unwrap() {
-            amux::acp_event::Event::PermissionRequest(pr) => {
-                assert_eq!(pr.request_id, "perm_ask_1");
-            }
-            other => panic!("expected permission_request, got {other:?}"),
-        }
-        assert!(rx.try_recv().is_err(), "no duplicate permission events");
+        assert!(
+            rx.try_recv().is_err(),
+            "confirms must not emit permission_request"
+        );
     }
 
     /// Issue #1332 fix: Full route auto-allows without ACP (no client round-trip).

@@ -42,6 +42,10 @@ pub mod live_events;
 pub mod observ;
 pub mod pi_auth;
 pub mod pi_transcript;
+#[cfg(unix)]
+mod promotion_session;
+#[cfg(unix)]
+pub(crate) use promotion_session::ExecutionReceipt;
 pub mod rpc;
 pub mod runtime_adapter;
 pub mod runtime_context;

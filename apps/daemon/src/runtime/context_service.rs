@@ -147,6 +147,16 @@ impl RuntimeContextService {
         self.inner.read().registry.unique_host_session(host)
     }
 
+    #[cfg(unix)]
+    pub fn promotion_host(&self, session: &str) -> Option<(HostCaller, String)> {
+        let inner = self.inner.read();
+        let (kind, generation) = inner.registry.promotion_host(session)?;
+        Some((
+            inner.hosts.live_host(kind, generation)?,
+            inner.host_worktrees.get(generation)?.clone(),
+        ))
+    }
+
     pub fn register_attached_session(
         &self,
         agent_type: amux::AgentType,

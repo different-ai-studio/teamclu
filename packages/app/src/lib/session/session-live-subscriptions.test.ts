@@ -146,25 +146,22 @@ describe("session live subscriptions", () => {
     expect(subscribeMock).toHaveBeenCalledWith("amux/team-1/session/session-1/live");
   });
 
-  it("collectSessionsNeedingLiveInterest includes active and pending-permission sessions", () => {
+  it("collectSessionsNeedingLiveInterest includes only active sessions", () => {
     const ids = collectSessionsNeedingLiveInterest({
       a: {
         sessionId: "session-a",
         active: true,
-        pendingPermissionsByRequestId: {},
       },
       b: {
         sessionId: "session-b",
         active: false,
-        pendingPermissionsByRequestId: { req1: {} },
       },
       c: {
         sessionId: "session-c",
         active: false,
-        pendingPermissionsByRequestId: {},
       },
     });
-    expect(ids.sort()).toEqual(["session-a", "session-b"].sort());
+    expect(ids).toEqual(["session-a"]);
   });
 
   it("syncSessionLiveInterest serializes runs so a newer sync replaces the prior interest set", async () => {

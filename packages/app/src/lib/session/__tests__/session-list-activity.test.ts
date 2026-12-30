@@ -22,7 +22,6 @@ describe("session-list-activity", () => {
       sessionStatuses: {},
       pendingQuestionIdsBySession: {},
       pendingQuestions: [],
-      pendingPermissions: [],
       streamingMessageId: null,
       streamingChildSessionIds: [],
     });
@@ -45,7 +44,6 @@ describe("session-list-activity", () => {
           questions: [{ question: "Continue?", options: [] }],
         },
       ],
-      pendingPermissions: [],
       streamingMessageId: null,
       streamingChildSessionIds: [],
     });
@@ -59,66 +57,19 @@ describe("session-list-activity", () => {
     );
   });
 
-  it("attributes parent permission activity to the permission session instead of the active session", () => {
-    const map = buildSessionListActivityMap({
-      sessions,
-      activeSessionId: "parent-1",
-      sessionStatuses: {},
-      pendingQuestionIdsBySession: {},
-      pendingQuestions: [],
-      pendingPermissions: [
-        {
-          childSessionId: null,
-          permission: {
-            id: "perm-1",
-            sessionID: "standalone",
-            permission: "bash",
-          },
-        },
-      ],
-      streamingMessageId: null,
-      streamingChildSessionIds: [],
-    });
-
-    expect(map.get("standalone")).toEqual(
-      expect.objectContaining({
-        state: "waiting",
-        kind: "permission",
-      }),
-    );
-    expect(map.get("parent-1")).toBeUndefined();
-  });
-
-  it("attributes unknown child permission activity to its stored owner session", () => {
+  it("lets a waiting question win over a running turn", () => {
     const map = buildSessionListActivityMap({
       sessions,
       activeSessionId: "standalone",
-      sessionStatuses: {
-        "parent-1": { type: "busy" },
-      },
-      pendingQuestionIdsBySession: {},
+      sessionStatuses: { "parent-1": { type: "busy" } },
+      pendingQuestionIdsBySession: { "child-1": ["tc-1"] },
       pendingQuestions: [],
-      pendingPermissions: [
-        {
-          childSessionId: "child-not-yet-loaded",
-          ownerSessionId: "parent-1",
-          permission: {
-            id: "perm-child",
-            sessionID: "child-not-yet-loaded",
-            permission: "bash",
-          },
-        },
-      ],
       streamingMessageId: null,
       streamingChildSessionIds: [],
     });
 
     expect(map.get("parent-1")).toEqual(
-      expect.objectContaining({
-        state: "waiting",
-        kind: "permission",
-      }),
+      expect.objectContaining({ state: "waiting", kind: "question" }),
     );
-    expect(map.get("child-not-yet-loaded")).toBeUndefined();
   });
 });

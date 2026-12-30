@@ -138,7 +138,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
   const {platform} = createFakeAppPlatform({ region });
   const endpoint = "https://hello.cn-hangzhou-vpc.fcapp.run";
-  const admin = true;
+  let admin = true, canDeploy = true;
   let c1 = false, rejectCreate = false;
   let recoveryVariables: unknown;
   let c1Hash: string, c1Evidence: unknown, c1Entry: unknown, interrupt = true;
@@ -285,6 +285,10 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
         token: args.p_input.token, attemptId: args.p_input.attemptId };
       return { data: op };
     }
+    if (name === "can_direct_deploy") {
+      assert.deepEqual(args,{p_user:"user",p_app:appId,p_environment:appEnvironmentId});
+      return {data:canDeploy};
+    }
     if (name === "environment_service") return { data: { level: admin ? "admin" : "write", projection, resources } };
     if (name === "read_environment_deploy_target" || name === "read_app_environment_resources") return { data: resources };
     if (name === "reserve_environment_storage") { pinned = true; return { data: null }; }
@@ -309,7 +313,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       }
       return { error: { code: "PT409" } };
     }
-    if (name === "seal_release") {
+    if (name === "seal_release_inputs") {
       calls.push("seal");
       manifest = args.p_manifest;
       assert.equal(args.p_manifest.artifact.locator, "oss://stage/" + sealed());
@@ -518,6 +522,15 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   assert.equal(detail.deployProgress.attemptId, upload.attemptId);
   assert.deepEqual(detail.deploymentReceipt, { ...receipt, attemptId: upload.attemptId });
   assert.equal(detail.canManageDeployment, true);
+  assert.equal(detail.canDeploy,true);
+  admin=false;
+  const writer=await service.getApp(appId,{includeOriginSecurity:false});
+  assert.equal(writer.canManageDeployment,false);
+  assert.equal(writer.canDeploy,true);
+  canDeploy=false;
+  assert.equal((await service.getApp(appId,{includeOriginSecurity:false})).canDeploy,false);
+  admin=true;
+  canDeploy=true;
   for (const phase of ["reserved","uploading","awaiting_build","building"]) {
     state = phase;
     expired = true;

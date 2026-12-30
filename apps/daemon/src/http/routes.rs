@@ -52,7 +52,18 @@ pub fn build(state: HttpState) -> Router {
         )
         .layer(body_limit_layer(ai_body_cap));
 
-    Router::new()
+    let routes = Router::new();
+    #[cfg(unix)]
+    let routes = routes
+        .route(
+            "/v1/promotion-session/resolve",
+            post(super::promotion_session::resolve),
+        )
+        .route(
+            "/v1/promotion-session/install",
+            post(super::promotion_session::install),
+        );
+    routes
         .route("/v1/healthz", healthz_route())
         .route("/v1/info", info_route())
         .route(

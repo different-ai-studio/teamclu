@@ -10,15 +10,13 @@ import {
   canConfirmSelection,
   initialModelId,
   initialWorkspaceId,
-  PERMISSION_MODE_ORDER,
-  type PermissionMode,
   resolveInitialAgentType,
   supportedAgentTypes,
   workspacePathLabel,
 } from "./agent-config-helpers";
 import { HeaderIconButton } from "../../../ui/atoms/HeaderIconButton";
 
-export type { AgentType, PermissionMode };
+export type { AgentType };
 export {
   AGENT_TYPE_ORDER,
   canConfirmSelection,
@@ -32,8 +30,6 @@ export type AgentConfigSelection = {
   agentType: AgentType;
   /** Null = the agent's own default. Only set when `models` was passed. */
   modelId?: string | null;
-  /** Only set when `showPermission` was passed. */
-  permissionMode?: PermissionMode;
 };
 
 export type AgentConfigSheetProps = {
@@ -47,9 +43,6 @@ export type AgentConfigSheetProps = {
    */
   models?: ReadonlyArray<{ id: string; displayName: string }>;
   initialModel?: string | null;
-  /** Show the Ask / Full access choice. */
-  showPermission?: boolean;
-  initialPermissionMode?: PermissionMode;
   defaultType?: AgentType;
   /**
    * Backends this agent reports it can run (`actor.agentTypes`). Omitted or
@@ -105,8 +98,6 @@ export function AgentConfigSheet({
   isLoadingWorkspaces = false,
   models,
   initialModel = null,
-  showPermission = false,
-  initialPermissionMode = "default",
   defaultType = "pi",
   agentTypes,
   onConfirm,
@@ -124,8 +115,6 @@ export function AgentConfigSheet({
   const [selectedModelId, setSelectedModelId] = useState<string | null>(() =>
     initialModelId(initialModel, models ?? []),
   );
-  const [selectedPermission, setSelectedPermission] =
-    useState<PermissionMode>(initialPermissionMode);
 
   // The agent's own rows can land after the sheet opens; seat it on the first
   // (its default) once they do, unless the user already picked one.
@@ -153,7 +142,6 @@ export function AgentConfigSheet({
               workspaceId: selectedWorkspaceId,
               agentType: selectedType,
               ...(models ? { modelId: selectedModelId } : {}),
-              ...(showPermission ? { permissionMode: selectedPermission } : {}),
             });
           }}
         />
@@ -194,27 +182,6 @@ export function AgentConfigSheet({
                 label={model.displayName || model.id}
                 onPress={() => setSelectedModelId(model.id)}
                 selected={selectedModelId === model.id}
-              />
-            ))}
-          </>
-        ) : null}
-
-        {showPermission ? (
-          <>
-            <Text style={[styles.sectionHeader, styles.sectionHeaderSpaced]}>
-              {t("Permissions")}
-            </Text>
-            {PERMISSION_MODE_ORDER.map((mode) => (
-              <RadioRow
-                detail={
-                  mode === "full_access"
-                    ? t("Agents run tools without asking")
-                    : t("Approve each tool request")
-                }
-                key={mode}
-                label={mode === "full_access" ? t("Full access") : t("Ask")}
-                onPress={() => setSelectedPermission(mode)}
-                selected={selectedPermission === mode}
               />
             ))}
           </>

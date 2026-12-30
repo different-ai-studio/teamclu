@@ -56,7 +56,6 @@ describe("findCallingTaskToolId", () => {
         },
       ],
       planEntries: [],
-      pendingPermissionsByRequestId: {},
       errorMessage: null,
       errorDetails: null,
       lastUpdate: 0,

@@ -32,9 +32,6 @@ struct SessionComposer: View {
     let attachmentForAgent: (MemberSheetAgent) -> AgentAttachment?
     /// Called when the user selects a different model for an agent in AgentsSheet.
     let onApplyModelForAgent: (MemberSheetAgent, String) -> Void
-    /// The session's permission mode and its setter, for AgentsSheet.
-    let permissionMode: SessionPermissionMode
-    let onSetPermissionMode: (SessionPermissionMode) -> Void
 
     let onSend: ([URL]) -> Void
     let onAgentMention: (MentionTarget) -> Void
@@ -249,9 +246,7 @@ struct SessionComposer: View {
                 onApplyModel: onApplyModelForAgent,
                 onInterrupt: { agent in
                     onAgentInterrupt(agent.id)
-                },
-                permissionMode: permissionMode,
-                onSetPermissionMode: onSetPermissionMode
+                }
             )
         }
     }

@@ -11,7 +11,6 @@ import {
   type CronJob,
   type ScheduleKind,
   type DeliveryChannel,
-  type CronPermissionMode,
 } from '@/stores/cron'
 import { useChannelsStore } from '@/stores/channels-store'
 // ==================== Datetime Helpers ====================
@@ -360,12 +359,8 @@ export interface JobFormState {
   deliveryBestEffort: boolean
   deleteAfterRun: boolean
   runImmediately: boolean
-  permissionMode: CronPermissionMode
   reuseSession: boolean
 }
-
-/** Cron runs unattended, so approvals default to off — see `CronPayload.permissionMode`. */
-const DEFAULT_CRON_PERMISSION_MODE: CronPermissionMode = 'full_access'
 
 export const defaultFormState: JobFormState = {
   name: '',
@@ -386,7 +381,6 @@ export const defaultFormState: JobFormState = {
   deliveryBestEffort: true,
   deleteAfterRun: false,
   runImmediately: true,
-  permissionMode: DEFAULT_CRON_PERMISSION_MODE,
   reuseSession: false,
 }
 
@@ -435,9 +429,6 @@ export function jobToFormState(job: CronJob): JobFormState {
     deliveryBestEffort: job.delivery?.bestEffort ?? true,
     deleteAfterRun: job.deleteAfterRun,
     runImmediately: false,
-    // Absent on jobs saved before the field existed — those ran with approvals
-    // auto-granted, so full access is the faithful reading, not a silent change.
-    permissionMode: job.payload.permissionMode ?? DEFAULT_CRON_PERMISSION_MODE,
     reuseSession: job.reuseSession ?? false,
   }
 }
@@ -482,7 +473,6 @@ export function formStateToPayload(form: JobFormState): CronPayload {
     // Only pin a backend when a model is chosen; "use default model" leaves both
     // empty so the daemon falls back to its default_agent_type ("auto").
     backend: form.model && form.backend ? form.backend : undefined,
-    permissionMode: form.permissionMode,
   }
 }
 

@@ -36,7 +36,7 @@ import { acquireTeamcluRpcBroker, acquireTeamcluRpcIdentity } from "@/lib/daemon
 import { acquireRemoteToolsRpcServer, registerPlatformExecutors } from "@/lib/remote-tools";
 import { acquireMqttModuleLeaseGroup, type MqttModuleLeaseGroup } from "@/lib/mqtt/mqtt-module-wiring";
 import { decodeLiveEvent, sessionIdFromLiveEvent} from "@/lib/daemon/teamclu-events";
-import { handleSessionEventPermissionResolved } from "@/lib/teamclu/handle-session-event-permission-resolved";
+import { releaseLegacyPermissionFromLiveEvent } from "@/lib/teamclu/legacy-permission-compat";
 import { scheduleMarkActiveSessionRead } from "@/lib/session/active-session-read";
 import {
   ensureInboxSubscribed,
@@ -744,6 +744,10 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
             return;
           }
 
+          // Ahead of the interest gate: an older daemon's agent must not stay
+          // blocked just because its session is not open here.
+          releaseLegacyPermissionFromLiveEvent(decoded, sid);
+
           if (
             sid &&
             env.topic.includes("/session/") &&
@@ -861,22 +865,6 @@ export function MqttLiveWiring({ userId, teamId, onMyActorId }: MqttLiveWiringPr
               return;
             }
             handleLiveMessage(liveWiringCtx, decoded, sid);
-            return;
-          }
-
-          // Case 2a: SessionEvent (e.g. PermissionResolved) arrives as
-          // LiveEventEnvelope event_type=acp.event with Amux payload.sessionEvent.
-          // Must run outside `if (decoded.acpEvent)` — that field is only set for
-          // payload.case === "acpEvent".
-          if (decoded.amuxEnvelope?.payload?.case === "sessionEvent") {
-            const se = decoded.amuxEnvelope.payload.value?.event;
-            if (se?.case === "permissionResolved") {
-              const requestId = (se.value as { requestId?: string })?.requestId ?? "";
-              handleSessionEventPermissionResolved({
-                requestId,
-                sessionIdHint: sid,
-              });
-            }
             return;
           }
 

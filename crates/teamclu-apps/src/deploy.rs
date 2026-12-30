@@ -746,7 +746,7 @@ impl AppOps<'_> {
                         unknown_deploy()
                     } else {
                         explain_deploy_head_conflict(OpError::from_cloud(
-                            "Starting the deploy (needs admin on the app)",
+                            "Starting the deploy (requires release permission)",
                             &e,
                         ))
                     }
