@@ -31,6 +31,8 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
   const legacy = config?.defaultAccess && !config.disabled && !config.catalogDisabled;
   if (!legacy && (config?.catalogDisabled || (process.env.APP_API_CATALOG_ENABLED ?? 'true') !== 'true' ||
       process.env.APP_API_APIG_ADMISSION_ENABLED !== 'true')) return;
+  const accessDisabled = legacy ? config.catalogAccessDisabled :
+    (process.env.APP_API_CATALOG_ACCESS_ENABLED ?? 'true') !== 'true';
   const gatewayEnvironmentId = stageOneUuid(legacy ? config.environmentId : readApigConfig(process.env)?.gatewayEnvironmentId);
   function providerScope(ctx, data) {
     const appId = stageOneUuid(ctx.params.appId);
@@ -67,7 +69,7 @@ export function registerApiCatalog(router, config: StageOneManagementConfig | nu
   });
   router.post(documents + '/:id/publish', { ...write, maxBodyBytes: 65536 }, async ctx => {
     const data = body(ctx, ['appEnvironmentId','expectedVersion','digest','confirmTeamVisibility','compatibilityPolicy','migrationNotes',
-      ...(config?.catalogAccessDisabled ? [] : ['retirementPreviews'])]);
+      ...(accessDisabled ? [] : ['retirementPreviews'])]);
     if (data.expectedVersion === 0 || data.confirmTeamVisibility !== true || !/^[0-9a-f]{64}$/.test(text(data.digest, 64))) invalid();
     return { body: await ctx.repository.catalog('publish', providerScope(ctx, data), {
       gatewayEnvironmentId, documentId: stageOneUuid(ctx.params.id), digest: data.digest,

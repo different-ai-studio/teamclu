@@ -154,6 +154,7 @@ test('reset retries use the same revision, return metadata only and sanitize dat
 test('APIG alone supports explicit enrollment and rejects missing environment or closed admission', async t => {
   const appId = randomUUID(), appEnvironmentId = randomUUID(), gatewayEnvironmentId = randomUUID();
   const settings = {
+    APP_API_CATALOG_ACCESS_ENABLED: 'false',
     APP_API_APIG_ADMISSION_ENABLED: 'true',
     APP_API_APIG_CONFIG: JSON.stringify({ gatewayEnvironmentId, instanceId: 'gw', httpApiId: 'api',
       environmentId: 'env', accountId: '123', region: 'cn-hangzhou',
@@ -167,7 +168,7 @@ test('APIG alone supports explicit enrollment and rejects missing environment or
   }
   const content = JSON.stringify({ openapi: '3.0.3', info: { title: 'Demo', version: '1' },
     paths: { '/internal/api/v1/demo': { get: { responses: { '200': { description: 'OK' } } } } } });
-  const request = (scope: object) => createApp({
+  const request = (scope: object, publish = false) => createApp({
     stageOneManagement: null,
     createAuthRepository: () => ({}),
     createRepository: () => ({
@@ -177,12 +178,16 @@ test('APIG alone supports explicit enrollment and rejects missing environment or
         return { version: action === 'draft' ? 1 : 0 };
       },
     }),
-  }).request('/v1/apps/' + appId + '/internal-api/documents', {
+  }).request('/v1/apps/' + appId + '/internal-api/documents' + (publish ? '/' + appId + '/publish' : ''), {
     method: 'POST', headers: { authorization: 'Bearer token', 'content-type': 'application/json', 'idempotency-key': 'draft' },
-    body: JSON.stringify({ ...scope, content, expectedVersion: 0 }),
+    body: JSON.stringify(publish ? { ...scope, expectedVersion: 1, confirmTeamVisibility: true,
+      digest: 'a'.repeat(64), compatibilityPolicy: 'compatible', migrationNotes: 'first release' }
+      : { ...scope, content, expectedVersion: 0 }),
   });
   assert.equal((await request({ appEnvironmentId })).status, 200);
   assert.equal((await request({})).status, 422);
+  assert.equal((await request({ appEnvironmentId, retirementPreviews: {} }, true)).status, 422);
+  assert.equal((await request({ appEnvironmentId }, true)).status, 200);
   process.env.APP_API_APIG_ADMISSION_ENABLED = 'false';
   assert.equal((await request({ appEnvironmentId })).status, 404);
 });
