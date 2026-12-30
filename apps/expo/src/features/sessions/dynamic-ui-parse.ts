@@ -2,8 +2,12 @@ import {
   createSpecStreamCompiler,
   evaluateStaticSpec,
   type Spec,
-  type StaticEvalNode,
 } from "@json-render/core";
+
+interface StaticEvalNodeLike {
+  props?: Record<string, unknown>;
+  children?: StaticEvalNodeLike[];
+}
 
 export interface ExpoTemplateInvocation {
   template: string;
@@ -33,7 +37,7 @@ function isTemplateRef(obj: unknown): obj is ExpoTemplateInvocation {
   return typeof (obj as Record<string, unknown>).template === "string";
 }
 
-function collectSummary(node: StaticEvalNode, out: string[]): void {
+function collectSummary(node: StaticEvalNodeLike, out: string[]): void {
   const p = (node.props ?? {}) as Record<string, unknown>;
   if (typeof p.summary === "string" && p.summary.trim()) out.push(p.summary.trim());
   if (typeof p.title === "string" && p.title.trim()) out.push(p.title.trim());
@@ -51,7 +55,7 @@ export function summarizeSpecForMobile(spec: Spec | null, fallback?: string): st
     const res = evaluateStaticSpec(spec);
     if (res.status === "ok" && res.root) {
       const lines: string[] = [];
-      collectSummary(res.root, lines);
+      collectSummary(res.root as unknown as StaticEvalNodeLike, lines);
       const unique = [...new Set(lines)].filter(Boolean);
       if (unique.length > 0) return unique.join(" · ");
     }
