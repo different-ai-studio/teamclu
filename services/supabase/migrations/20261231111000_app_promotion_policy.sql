@@ -275,15 +275,19 @@ begin
   if response is null or response not in ('approve','reject','cancel') then
     raise exception 'invalid_decision' using errcode='PT400'; end if;
   -- A failed Forge preparation must not strand an unreviewed direct
-  -- promotion. Once any execution started, only recovery may release it.
+  -- promotion. Only a real execution requires recovery.
   if r.state<>'pending' and not (response='cancel' and r.state='ready' and r.decision is null
-    and not exists(select from amux.app_change_executions where request_id=r.id))
+    and not exists(select from amux.app_change_executions where request_id=r.id and not identity_only))
     then raise exception 'already_decided' using errcode='PT409'; end if;
   if (response='cancel' and who<>r.actor_id) or (response<>'cancel' and (not reviewer or who=r.actor_id))
     then raise exception 'forbidden' using errcode='PT403'; end if;
   if response='approve' and r.kind='promotion' and r.forge_proof is null
     then raise exception 'review_not_ready' using errcode='PT409'; end if;
   ts:=clock_timestamp();
+  if response='cancel' then
+    update amux.app_change_executions set ended_at=ts,error_code='cancelled'
+      where request_id=r.id and identity_only and ended_at is null;
+  end if;
   update amux.app_change_requests set decision=response,decided_by=who,decided_at=ts,reason=p_payload->>'reason',
     state=case response when 'approve' then 'ready' when 'reject' then 'rejected' else 'cancelled' end,
     expires_at=case when response='approve' then ts+interval '168 hours' end

@@ -1,0 +1,32 @@
+select '00000000-0000-0010-0000-000000000201' u, 'sha256:'||repeat('b',64) digest \gset
+select jsonb_build_object('appId',app_id,'appEnvironmentId',id,'branch',branch,'bindingRevision',binding_revision::text,
+ 'repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40)) pin from amux.app_environments where id=:'et' \gset
+select jsonb_build_object('source',:'pin'::jsonb,'buildInputDigest',:'digest','migrationDigest',:'digest',
+ 'declarationDigest',:'digest','configKeys','[]'::jsonb,'artifact',jsonb_build_object('kind','zip','digest',:'digest',
+   'versionId','v1+/=','crc64','18446744073709551615','size',42)) m \gset
+create function pg_temp.start(e uuid,pin jsonb,k text,revision text default 'abc') returns jsonb language sql as $$
+ select amux.begin_environment_release('00000000-0000-0010-0000-000000000201',(pin->>'appId')::uuid,e,
+   jsonb_build_object('kind','deploy','expectedRevision',pg_temp.op(e,'read')->>'revision','idempotencyKey',k,
+   'token',k,'attemptId',gen_random_uuid(),'revision',revision,'gitCommitSha',pin->>'commitSha','sourcePin',pin))
+$$;
+create function pg_temp.upload(e uuid,f jsonb) returns void language plpgsql as $$
+begin
+ perform pg_temp.op(e,'upload',f||jsonb_build_object('gitCommitSha',repeat('a',40),'archiveAttemptId',f->>'attemptId'));
+ perform pg_temp.op(e,'uploaded',f||'{"fc_function_name":"fixture","fc_region":"cn-hangzhou"}');
+end $$;
+create function pg_temp.seal(f jsonb,m jsonb,c text default null) returns jsonb language sql as $$
+ select amux.seal_release('00000000-0000-0010-0000-000000000201',(f->>'appId')::uuid,(f->>'environmentId')::uuid,f,m,c)
+$$;
+select pg_temp.start(:'et',:'pin','b',:'digest') f2 \gset
+select pg_temp.upload(:'et',:'f2');
+select jsonb_set(:'m','{artifact,locator}',to_jsonb('oss://sealed/app-releases/'||:'a'||'/'||
+ (:'f2'::jsonb->>'attemptId')||'/'||repeat('9',64)||'/code.zip')) m \gset
+select pg_temp.seal(:'f2',:'m')->>'releaseId' rid \gset
+select amux.pin_environment_address(:'et','123','cn-hangzhou','fixture',null,(:'f2'::jsonb->>'generation')::bigint);
+select :'f2'::jsonb||jsonb_build_object('gitCommitSha',repeat('a',40),'revision',:'digest','requestHash',repeat('b',64)) claim \gset
+select pg_temp.op(:'et','claim',:'claim');
+select pg_temp.op(:'et','finish',:'claim'::jsonb||jsonb_build_object('status','succeeded',
+ 'deployment',jsonb_build_object('runtime','zip','fc_endpoint','https://fixture.invalid','fc_status','live','git_commit_sha',repeat('a',40)),
+ 'functionBinding','{"name":"fixture","id":"fixture","triggerId":"http-fixture","account":"123","region":"cn-hangzhou"}'::jsonb));
+select :'base'::jsonb||jsonb_build_object('kind','promotion','sourceEnvironmentId',:'et','releaseId',:'rid',
+ 'idempotencyKey','one','markdown','review') submit \gset

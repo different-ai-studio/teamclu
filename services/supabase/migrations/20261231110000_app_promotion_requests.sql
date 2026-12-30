@@ -28,12 +28,16 @@ create table amux.app_change_requests (
   check (kind<>'promotion' or release_id is not null)
 );
 create index app_change_target on amux.app_change_requests(environment_id,created_at desc);
--- Journal only. No execution grants or write surface before trusted delegation.
+-- Identity preflight rows never authorize a deployment or block withdrawal.
 create table amux.app_change_executions (
   id uuid primary key default gen_random_uuid(),
   request_id uuid not null references amux.app_change_requests(id) on delete cascade,
   attempt integer not null check(attempt>0),
   user_id uuid not null,
+  identity_only boolean not null default false,
+  device_id text,
+  host_generation_id text,
+  agent_user_id uuid,
   agent_id uuid,
   session_id uuid,
   generation bigint not null,
@@ -46,6 +50,7 @@ create table amux.app_change_executions (
   check ((agent_id is null)=(session_id is null)),
   check (expires_at>started_at)
 );
+create index app_change_execution_session on amux.app_change_executions(session_id);
 create unique index app_change_one_active on amux.app_change_executions(request_id) where ended_at is null;
 alter table amux.app_change_requests enable row level security;
 alter table amux.app_change_executions enable row level security;
