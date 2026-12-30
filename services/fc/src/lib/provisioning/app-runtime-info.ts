@@ -1,10 +1,12 @@
-import { isInternalApiVariable } from '../app-api/internal-variables.js';
+import { assertUuid } from '../app-api/runtime-types.js';
+import type { ServingBinding } from '../app-api/scoped-fc-readback.js';
+import { ORIGIN_KEY, isInternalApiVariable } from '../app-api/internal-variables.js';
 import { createHash } from "node:crypto";
 import { appManagedOriginHost, resolveAppFunctionName } from "../apps-function-identity.js";
 import { appFunctionTargetFromRow } from "../supabase-repo/shared.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, originJwks, readAppsOriginAuthConfig, type OriginAuthConfig, type OriginSecuritySummary, type OriginTarget } from "../apps-origin-auth.js";
 import { ApiError } from "../http-utils.js";
-import { resolveAppPlatform, type FunctionDeployEvidence } from "../app-platform/index.js";
+import { appComputeAccount, resolveAppPlatform, type FunctionDeployEvidence } from "../app-platform/index.js";
 import { appsRegion } from "../app-platform/region.js";
 import { infraEnv, type InfraProfile } from "../app-platform/infra.js";
 
@@ -64,7 +66,7 @@ export function driftFields(start: any, provider: ReturnType<typeof projectFunct
 
 const ORIGIN_FIELDS = new Set([
   "originAuth", "originEndpoint", "originHost", "providerFunction", "disableURLInternet", "protocol", "routeConfig",
-  "authConfig.authType", "authConfig.authInfo", "authConfig.TokenLookup", "authConfig.ClaimPassBy", "authConfig.JWKS",
+  "authConfig.authType", "authConfig.authInfo", "authConfig.TokenLookup", "authConfig.ClaimPassBy", "authConfig.JWKS", "authConfig.WhiteList",
   "extraHttpTriggers", "customDomainAliases",
   "getTrigger", "getCustomDomain", "listTriggers", "listCustomDomains",
 ]);
@@ -101,6 +103,53 @@ export function validateAppOrigin(target: OriginTarget, readConfig: InfraProfile
   } catch {
     // Parser/provider messages and their causes can contain supplied secrets.
     throw new ApiError(503, "origin_security_unavailable", "origin security unavailable: originAuth");
+  }
+}
+
+/** A fresh management-plane read. Only the controller can supply the private
+ * health + public rejection preflight and re-check the live SQL selection. */
+export async function verifyApigOriginTrigger(
+  live: ServingBinding, accountId: string, expectedEnv: Record<string, string>, signal: AbortSignal,
+  preflight?: () => Promise<void>, env: NodeJS.ProcessEnv = process.env,
+  current?: () => Promise<boolean>,
+): Promise<{ endpoint: string; triggerId: string; exempt: boolean }> {
+  try {
+    signal.throwIfAborted();
+    const { profile, region, target, receipt, upstreamOrigin: endpoint, triggerId } = live;
+    assertUuid(live.appId);
+    assertUuid(live.appEnvironmentId);
+    const configured = infraEnv(profile, env);
+    const key = expectedEnv[ORIGIN_KEY];
+    const name = resolveAppFunctionName(target);
+    if (live.state !== "serving" || typeof live.initial !== "boolean" || target.appId !== live.appId ||
+        target.originEnvironmentId !== (live.initial ? undefined : live.appEnvironmentId) ||
+        (!live.initial && target.functionNamingMode !== "environment_code") ||
+        !usesPrivateFcOrigin(configured) || region !== "cn-hangzhou" ||
+        !accountId || appComputeAccount(region, configured) !== accountId ||
+        !triggerId || !/^[A-Za-z0-9_-]{1,128}$/.test(triggerId) ||
+        !endpoint || privateFcTriggerUrl(endpoint, region) !== endpoint ||
+        name !== target.fcFunctionName || !/^[A-Za-z0-9_-]{1,128}$/.test(name) ||
+        typeof key !== "string" || key.length !== 43 || Buffer.from(key, "base64url").toString("base64url") !== key) throw Error();
+    const { config } = validateAppOrigin(target, () => readAppsOriginAuthConfig(configured));
+    const { platform } = resolveAppPlatform(profile);
+    if (platform?.region !== region) throw Error();
+    const ops = platform.compute.ops({ region, originAuth: config });
+    if (!ops.verifyApigTrigger) throw Error();
+    const functionArn = "acs:fc:" + region + ":" + accountId + ":functions/" + name;
+    const verifyDeployment = async () => {
+      signal.throwIfAborted();
+      const observed = await platform.compute.getFunction(name, region, signal) as { functionArn?: string };
+      if (observed?.functionArn !== functionArn) throw Error();
+      verifyFunctionReceipt(observed, name, receipt, expectedEnv, "exact-internal-api");
+      signal.throwIfAborted();
+    };
+    const exempt = await ops.verifyApigTrigger(name, target, { endpoint, triggerId, functionArn },
+      verifyDeployment, signal, preflight, current);
+    signal.throwIfAborted();
+    if (typeof exempt !== "boolean" || (preflight && !exempt)) throw Error();
+    return { endpoint, triggerId, exempt };
+  } catch {
+    throw Error("APIG origin trigger unverified");
   }
 }
 

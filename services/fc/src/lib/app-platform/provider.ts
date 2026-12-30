@@ -101,6 +101,12 @@ export interface ComputeOps {
   ensureHttpTrigger(functionName: string, signal?: AbortSignal): Promise<{ internetUrlDisabled: true }>;
   ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
   readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string>;
+  verifyApigTrigger?(
+    functionName: string, target: OriginTarget,
+    expected: { endpoint: string; triggerId: string; functionArn: string },
+    verifyDeployment: () => Promise<void>, signal: AbortSignal, preflight?: () => Promise<void>,
+    current?: () => Promise<boolean>,
+  ): Promise<boolean>;
   readPrivateOriginSecurity(
     functionName: string,
     target: OriginTarget,
