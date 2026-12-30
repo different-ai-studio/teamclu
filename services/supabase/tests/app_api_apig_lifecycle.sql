@@ -64,6 +64,54 @@ select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ta','4',:'te',:'tr'),'ol
 rollback to stale;
 select ok(amux.app_api_apig_finish(:'jid',1,:'lease',repeat('a',64),'consumer','service','route','rule'),'verified publication');
 select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'no redundant activation');
+savepoint peer;
+reset role;
+select gen_random_uuid() attempt \gset
+select format('select amux.begin_environment_release(%L,%L,%L,%L)',:'admin',:'b',:'eb',
+ jsonb_build_object('kind','deploy','expectedRevision',amux.read_environment_snapshot(:'actor',:'b',:'eb')->>'revision',
+ 'idempotencyKey',:'attempt','attemptId',:'attempt','token',gen_random_uuid(),'revision',repeat('a',40),
+ 'gitCommitSha',repeat('a',40),'sourcePin',jsonb_build_object('appId',:'b','appEnvironmentId',:'eb','branch',branch,
+ 'bindingRevision',binding_revision::text,'repositoryId','github:12','commitSha',repeat('a',40),'treeSha',repeat('d',40)))) peer_sql
+ from amux.app_environments where id=:'eb' \gset
+select format('select amux.app_api_apig_rotate(%L,%L,%L,%L,%L,%L)',:'admin',:'a',:'ea',:'env',gen_random_uuid(),:'binding'::jsonb->>'reservationId') rot_sql \gset
+select lives_ok(:'peer_sql','target deployment admitted');
+select throws_ok(:'rot_sql','PT409','rotation_conflict','rotation cannot invalidate peer deployment');
+rollback to peer;
+reset role;
+select lives_ok(:'rot_sql','rotation admitted');
+select throws_ok(:'peer_sql','55000','apig_exit_pending','peer must wait for rotation');
+rollback to peer;
+savepoint rotated;
+select is(amux.app_api_apig_key_status(:'admin',:'a',:'ea',:'env')->>'status','available','caller credential in service');
+select gen_random_uuid() fresh_secret,gen_random_uuid() rotation \gset
+select amux.app_api_apig_rotate(:'admin',:'a',:'ea',:'env',:'rotation',(:'binding'::jsonb->>'reservationId')::uuid);
+select amux.app_api_apig_exit_next(:'env') proof \gset
+select ok(amux.app_api_apig_exit_finish(:'proof',:'fresh_secret',repeat('S',95)||'='),'disable delivered key');
+select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'old delivery does not authorize replacement');
+reset role;
+select pg_temp.b1_joint_deploy(:'req','prod');
+set local role service_role;
+select amux.app_api_apig_next(:'env','worker',30) restored \gset
+select is(:'restored'::jsonb#>>'{context,callerIdentity,secretId}',:'fresh_secret','new attempt delivers replacement');
+select ok(:'restored'::jsonb->>'consumerId' is null and :'restored'::jsonb->>'ruleId' is null
+ and :'restored'::jsonb->>'revision'='2','old IDs detached');
+select is(:'restored'::jsonb->>'previousQualifier','4','previous physical version scoped to route');
+rollback to rotated;
+savepoint provider_exit;
+reset role;
+select amux.environment_operation(:'admin',:'b',:'eb','begin',jsonb_build_object('kind','undeploy','idempotencyKey','off',
+ 'expectedRevision',amux.environment_operation(:'admin',:'b',:'eb','read','{}')->>'revision')) f \gset
+select throws_ok(format('select amux.environment_uninstall(''claim'',%L)',:'f'),'55000',null,'provider has no key but still needs withdrawal ACK');
+set local role service_role;
+select amux.app_api_apig_next(:'env','worker',30) off_job \gset
+select ok(amux.app_api_apig_finish((:'off_job'::jsonb->>'jobId')::uuid,2,(:'off_job'::jsonb->>'lease')::uuid,
+ repeat('c',64),null,null,null,null),'provider route removed');
+select amux.app_api_apig_exit_next(:'env') off_proof \gset
+select ok(:'off_proof'::jsonb->>'reservationId' is null and amux.app_api_apig_exit_finish(:'off_proof',null,null),
+ 'target withdrawal needs no signing key');
+reset role;
+select ok(amux.environment_uninstall('claim',:'f')->'lease' is not null,'target claim after ACK');
+rollback to provider_exit;
 select amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req',null,null,null,null);
 select amux.app_api_apig_next(:'env','worker',30) gone \gset
 select ok(amux.app_api_apig_finish((:'gone'::jsonb->>'jobId')::uuid,2,(:'gone'::jsonb->>'lease')::uuid,

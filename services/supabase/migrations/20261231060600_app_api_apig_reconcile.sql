@@ -82,7 +82,8 @@ begin
         'teamId',e.team_id,'callerAppId',e.caller_app_id,'callerAppEnvironmentId',r.caller_environment_id,
         'targetAppId',e.target_app_id,'targetAppEnvironmentId',r.target_environment_id,'operationId',e.operation_id,
         'method',r.method,'path',r.path,'routeKey',t.route_key,'context',j.context,
-        'consumerId',c.consumer_id,'serviceId',s.service_id,'routeId',t.route_id,'ruleId',r.rule_id)
+        'consumerId',case when j.withdrawal then r.withdrawal_consumer_id else c.consumer_id end,
+        'serviceId',t.bound_service_id,'previousQualifier',t.bound_qualifier,'routeId',t.route_id,'ruleId',r.rule_id)
         from amux.app_api_apig_rules r join amux.app_api_apig_gateways g using(gateway_environment_id)
         join amux.app_api_apig_consumers c using(gateway_environment_id,caller_environment_id)
         join amux.app_api_apig_services s using(gateway_environment_id,target_environment_id)
@@ -129,12 +130,14 @@ begin
         and (consumer_id is null or consumer_id=p_consumer);
     if not found then raise no_data_found; end if;
     update amux.app_api_apig_services set service_id=p_service
-      where gateway_environment_id=j.environment_id and target_environment_id=r.target_environment_id
-        and (service_id is null or service_id=p_service);
+      where gateway_environment_id=j.environment_id and target_environment_id=r.target_environment_id;
     if not found then raise no_data_found; end if;
-    update amux.app_api_apig_routes set route_id=p_route
+    update amux.app_api_apig_routes set route_id=p_route,bound_service_id=p_service,
+        bound_qualifier=j.context->>'apigQualifier'
       where gateway_environment_id=j.environment_id and target_environment_id=r.target_environment_id
-        and method=r.method and path=r.path and (route_id is null or route_id=p_route);
+        and method=r.method and path=r.path and (route_id is null or route_id=p_route)
+        and (bound_service_id is null or bound_service_id=p_service
+             or bound_qualifier<>j.context->>'apigQualifier');
     if not found then raise no_data_found; end if;
     update amux.app_api_apig_rules set rule_id=p_rule where edge_id=j.edge_id and (rule_id is null or rule_id=p_rule);
     if not found then raise no_data_found; end if;

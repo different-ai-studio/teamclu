@@ -1,15 +1,16 @@
 -- Durable proof for a single gateway. Provider-only undeploy has no key.
 create table amux.app_api_apig_exits (
- operation_id uuid not null, gateway uuid not null references amux.app_api_apig_gateways,
+ request_id uuid, operation_id uuid not null, gateway uuid not null references amux.app_api_apig_gateways,
  kind text not null check(kind in ('rotate','undeploy')), app_id uuid not null, environment_id uuid not null,
  actor_id uuid not null, generation bigint not null, binding_revision bigint not null,
  reservation_id uuid, secret_id uuid, consumer_id text, affected integer not null,
  requested_at timestamptz not null default clock_timestamp(), acknowledged_at timestamptz,
  due_at timestamptz not null default clock_timestamp(), primary key(operation_id,gateway),
+ check((kind='rotate')=(request_id is not null)),
  check((reservation_id is null)=(secret_id is null)), check(kind='undeploy' or reservation_id is not null)
 );
 create unique index apig_exit_pending on amux.app_api_apig_exits(gateway,environment_id) where acknowledged_at is null;
-create unique index apig_rotate_request on amux.app_api_apig_exits(operation_id) where kind='rotate';
+create unique index apig_rotate_request on amux.app_api_apig_exits(request_id) where kind='rotate';
 alter table amux.app_api_apig_exits enable row level security;
 revoke all on amux.app_api_apig_exits from public,anon,authenticated,service_role;
 
@@ -33,6 +34,12 @@ create function amux.apig_capture_exit() returns trigger language plpgsql securi
 begin
  if exists(select from amux.app_api_apig_exits where environment_id=new.environment_id and acknowledged_at is null)
    then raise exception 'apig_exit_pending' using errcode='55000'; end if;
+ -- Never freeze a peer deployment against an identity being replaced.
+ if new.kind='deploy' and exists(
+   select from amux.app_api_apig_exits x join amux.app_api_apig_rules r using(reservation_id)
+   join amux.app_api_environment_edges e on e.id=r.edge_id
+   where x.kind='rotate' and x.acknowledged_at is null and r.target_environment_id=new.environment_id
+     and e.revoked_at is null) then raise exception 'apig_exit_pending' using errcode='55000'; end if;
  if new.kind<>'undeploy' then return new; end if;
  -- Include already revoked routes with an outstanding withdrawal, even for a keyless target.
  insert into amux.app_api_apig_exits(operation_id,gateway,kind,app_id,environment_id,actor_id,generation,
@@ -104,7 +111,7 @@ begin
  status:=amux.app_api_apig_key_status(p_user,p_app,p_env,p_gateway);
  select a.id into strict actor from amux.actors a join amux.apps t on t.team_id=a.team_id
    where t.id=p_app and a.actor_type='member' and a.user_id=p_user;
- select * into x from amux.app_api_apig_exits where operation_id=p_request and kind='rotate';
+ select * into x from amux.app_api_apig_exits where request_id=p_request and kind='rotate';
  if found then
    if (x.app_id,x.environment_id,x.gateway,x.reservation_id,x.actor_id) is distinct from
       (p_app,p_env,p_gateway,p_reservation,actor) then raise exception 'request_conflict' using errcode='PT409'; end if;
@@ -113,10 +120,15 @@ begin
    if e.protected or e.frozen or e.lifecycle<>'active' or status->>'status'='disabling'
      or (status->>'reservationId')::uuid is distinct from p_reservation or (status->>'affectedEdges')::integer=0
      or exists(select from amux.app_environment_operations where environment_id=p_env and finished_at is null)
+     or exists(select from amux.app_api_apig_rules r join amux.app_environment_operations o
+       on o.environment_id=r.target_environment_id and o.finished_at is null and o.kind='deploy'
+       join amux.app_api_environment_edges edge on edge.id=r.edge_id
+       where r.reservation_id=p_reservation and (edge.revoked_at is null or exists(
+         select from amux.app_api_deploy_scopes d where d.operation_id=o.id and d.edge_id=r.edge_id)))
      then raise exception 'rotation_conflict' using errcode='PT409'; end if;
-   insert into amux.app_api_apig_exits(operation_id,gateway,kind,app_id,environment_id,actor_id,generation,
+   insert into amux.app_api_apig_exits(request_id,operation_id,gateway,kind,app_id,environment_id,actor_id,generation,
      binding_revision,reservation_id,secret_id,consumer_id,affected)
-     select p_request,p_gateway,'rotate',p_app,p_env,actor,e.generation,e.binding_revision,
+     select p_request,gen_random_uuid(),p_gateway,'rotate',p_app,p_env,actor,e.generation,e.binding_revision,
        p_reservation,i.secret_id,c.consumer_id,(status->>'affectedEdges')::integer
      from amux.app_api_environment_identities i join amux.app_api_apig_consumers c
        on c.gateway_environment_id=p_gateway and c.caller_environment_id=p_env
@@ -181,6 +193,11 @@ begin
       and (o.app_id,o.environment_id,o.generation,o.binding_revision)=(x.app_id,x.environment_id,x.generation,x.binding_revision)
       and (e.generation,e.binding_revision)=(x.generation,x.binding_revision));
  end if;
+ if not exists(select from amux.app_environments e where e.id=x.environment_id and e.app_id=x.app_id
+     and (e.generation,e.binding_revision)=(x.generation,x.binding_revision)
+     and not e.protected and not e.frozen and e.lifecycle='active')
+   or amux.app_api_environment_admin(x.actor_id,amux.read_environment_snapshot(x.actor_id,x.app_id,x.environment_id))
+      is not true then return false; end if;
  return exists(select from amux.app_api_environment_identities i where i.reservation_id=x.reservation_id
     and i.secret_id=x.secret_id and i.state='waiting_deploy' and i.role='caller')
    and not exists(select from amux.app_environment_operations o where o.environment_id=x.environment_id and o.finished_at is null);
@@ -220,7 +237,7 @@ begin
 end $$;
 create function amux.app_api_apig_exit_finish(p_proof jsonb,p_secret uuid,p_ciphertext text)
 returns boolean language plpgsql security definer set search_path=pg_catalog as $$
-declare x amux.app_api_apig_exits; stamp timestamptz:=clock_timestamp(); rid uuid; gen bigint; changed record;
+declare x amux.app_api_apig_exits; stamp timestamptz:=clock_timestamp(); rid uuid; changed record;
 begin
  if not amux.app_api_apig_exit_current(p_proof) then return false; end if;
  select * into strict x from amux.app_api_apig_exits where operation_id=(p_proof->>'operationId')::uuid
@@ -267,8 +284,7 @@ begin
  if not exists(select from amux.app_api_apig_rules r join amux.app_api_environment_edges e on e.id=r.edge_id
        where r.reservation_id=x.reservation_id and e.revoked_at is null) then return true; end if;
  if p_secret is null or (p_ciphertext ~ '^[A-Za-z0-9+/]{95}=$') is not true then raise exception 'invalid_candidate'; end if;
- select generation into strict gen from amux.app_environments where id=x.environment_id;
- rid:=amux.app_api_issue_environment_caller(x.gateway,x.app_id,x.environment_id,gen,x.operation_id,p_secret,p_ciphertext);
+ rid:=amux.app_api_issue_environment_caller(x.gateway,x.app_id,x.environment_id,x.generation,x.operation_id,p_secret,p_ciphertext);
  for changed in update amux.app_api_apig_rules r set reservation_id=rid,revision=revision+1,rule_id=null
      where r.reservation_id=x.reservation_id and exists(select from amux.app_api_environment_edges e
        where e.id=r.edge_id and e.revoked_at is null)

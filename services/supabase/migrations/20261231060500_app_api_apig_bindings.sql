@@ -52,6 +52,9 @@ create table amux.app_api_apig_routes (
   gateway_environment_id uuid,target_environment_id uuid,method text not null,path text not null,
   route_key text generated always as
     (gateway_environment_id::text||':'||target_environment_id::text||':'||method||':'||path) stored,
+  -- Route updates can finish independently during a target release.
+  bound_service_id text check(bound_service_id ~ '^[A-Za-z0-9_-]{1,128}$'),
+  bound_qualifier text check(bound_qualifier ~ '^[1-9][0-9]{0,19}$'),
   route_id text check(route_id ~ '^[A-Za-z0-9_-]{1,128}$'),
   primary key(gateway_environment_id,target_environment_id,method,path),
   foreign key(gateway_environment_id,target_environment_id) references amux.app_api_apig_services,
@@ -63,6 +66,7 @@ create table amux.app_api_apig_rules (
   edge_id uuid primary key references amux.app_api_environment_edges deferrable initially deferred,
   gateway_environment_id uuid not null,caller_environment_id uuid not null,target_environment_id uuid not null,
   method text not null,path text not null,reservation_id uuid not null,
+  withdrawal_consumer_id text,
   rule_id text check(rule_id ~ '^[A-Za-z0-9_-]{1,128}$'),
   revision bigint not null default 1 check(revision>0),
   foreign key(gateway_environment_id,caller_environment_id) references amux.app_api_apig_consumers,
@@ -119,7 +123,10 @@ declare rev bigint;
 begin
   if tg_op='UPDATE' then
     if old.revoked_at is not null or new.revoked_at is null then return new; end if;
-    update amux.app_api_apig_rules set revision=revision+1 where edge_id=new.id returning revision into rev;
+    update amux.app_api_apig_rules set revision=revision+1,
+      withdrawal_consumer_id=(select consumer_id from amux.app_api_apig_consumers
+        where gateway_environment_id=new.gateway_environment_id and caller_environment_id=new.caller_app_environment_id)
+      where edge_id=new.id returning revision into rev;
     if not found then return new; end if;
     update amux.app_api_apig_jobs set state='superseded',lease_token=null,lease_until=null,lease_owner=null,
       recheck_after=case when interrupted or state='running'
