@@ -81,6 +81,55 @@ mode=preflight
 sql -c 'alter function ops_mcp_reader_admin.missing() rename to reconcile_business_reads'
 run env
 test "$(sql -c "select to_regclass('amux.probe') is null")" = t
+# Select an adapter in the release plan. The plain probe above must work
+# without these prerequisites, but both adapter paths must fail before DDL.
+mv prod original-prod
+mkdir prod
+cp migrations/*.sql prod/
+cp migrations/migrations.sha256 prod/inputs.sha256
+cp migrations/migrations.sha256 prod/outputs.sha256
+sql <<'SQL'
+create role teamclu_platform_function_owner nologin bypassrls;
+grant teamclu_platform_function_owner to teamclu_platform_admin with set true, inherit false;
+create schema auth;
+grant usage on schema auth to teamclu_platform_admin;
+create table auth.users(id uuid);
+grant select(id) on auth.users to teamclu_platform_function_owner;
+create schema app_api_writer authorization teamclu_migration_owner;
+create schema extensions;
+SQL
+for mode in preflight apply; do
+    deny "production adapter prerequisite drift" run env
+done
+test "$(sql -c "select to_regclass('amux.probe') is null and (select count(*)=1 from _selfhost.schema_migrations)")" = t
+sql -c 'create extension btree_gist with schema extensions'
+mode=preflight
+run env
+# Break each remaining prerequisite independently in the disposable cluster.
+check_drift() {
+    sql -c "$1"
+    deny "production adapter prerequisite drift" run env
+    sql -c "$2"
+}
+fn_owner=teamclu_platform_function_owner
+admin=teamclu_platform_admin
+mig=teamclu_migration_owner
+check_drift "revoke $fn_owner from $admin" "grant $fn_owner to $admin with set true, inherit false"
+check_drift "grant $fn_owner to $mig with set true, inherit false" "revoke $fn_owner from $mig"
+check_drift "grant create on schema amux to $fn_owner" "revoke create on schema amux from $fn_owner"
+check_drift "revoke select(id) on auth.users from $fn_owner" "grant select(id) on auth.users to $fn_owner"
+check_drift "alter role $fn_owner login" "alter role $fn_owner nologin"
+check_drift "alter schema app_api_writer owner to fixture" "alter schema app_api_writer owner to $mig"
+# Remove the reverse edge first to avoid creating a membership cycle.
+sql -c "revoke $mig from $admin"
+sql -c "grant $admin to $mig with set true, inherit false"
+# The admin must still be able to SET the migration role for this probe.
+sql -c "alter role $admin superuser"
+deny "production adapter prerequisite drift" run env
+sql -c "alter role $admin nosuperuser; revoke $admin from $mig; grant $mig to $admin with set true, inherit false"
+run env
+mv prod probe-prod
+mv original-prod prod
 mode=apply
 bundle "create table amux.probe(id int); set local role none;"
 deny "wrong migration identity" run env
