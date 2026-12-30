@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
+  getSessionParticipants: vi.fn(),
   listAppSessions: vi.fn(),
   getApp: vi.fn(),
   listApps: vi.fn(),
@@ -33,7 +34,7 @@ vi.mock('@/lib/backend', () => ({
       addParticipant: mocks.addParticipant,
       setParticipantWorkspace: mocks.setParticipantWorkspace,
     },
-    sessions: { getSession: mocks.getSession, listCurrentActorSessions: mocks.listCurrentActorSessions },
+    sessions: { getSessionParticipants: mocks.getSessionParticipants, getSession: mocks.getSession, listCurrentActorSessions: mocks.listCurrentActorSessions },
     workspaces: { listWorkspacesByIds: mocks.listWorkspacesByIds },
   }),
 }))
@@ -644,4 +645,29 @@ it('creates an app checkout session without pinning a work environment or sendin
   }))
   expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
   expect(mocks.createSessionWithFirstMessage).not.toHaveBeenCalled()
+})
+
+it.each(['ok', 'wrong seat', 'wrong path', 'wrong session', 'move failed'])('checks the shared promotion workspace after moving the seat: %s', async scenario => {
+  const { createPromotionShell } = await import('../app-session')
+  const shared = { id: 'ws-1', path: '/workdir/app-1', agentId: 'other', archived: false }
+  mocks.listApps.mockResolvedValue([{ ...app, environmentMode: 'multi' }])
+  mocks.listWorkspacesByIds.mockResolvedValueOnce([shared]).mockResolvedValue([
+    scenario === 'wrong path' ? { ...shared, path: '/elsewhere' } : shared,
+  ])
+  mocks.createSessionShell.mockResolvedValue({ sessionId: 'promotion' })
+  mocks.getSessionParticipants.mockResolvedValue([
+    { session_id: 'promotion', actor_id: 'creator-1' },
+    { session_id: scenario === 'wrong session' ? 'other' : 'promotion', actor_id: 'daemon-1',
+      workspaceId: scenario === 'wrong seat' ? 'other' : 'ws-1' },
+  ])
+  if (scenario === 'move failed') mocks.setParticipantWorkspace.mockRejectedValueOnce(new Error('failed'))
+  const result = createPromotionShell({
+    teamId: app.teamId, appId: app.id, userId: 'user-1', actorId: 'creator-1',
+    agentId: 'daemon-1', title: 'Promotion', current: () => true,
+  })
+  if (scenario === 'ok') await expect(result).resolves.toMatchObject({ workspaceId: 'ws-1', path: shared.path })
+  else await expect(result).rejects.toThrow()
+  expect(mocks.createSessionShell).toHaveBeenCalledWith(expect.objectContaining({ localWorkspace: null }))
+  expect(mocks.setParticipantWorkspace).toHaveBeenCalledWith('promotion', 'daemon-1', 'ws-1')
+  expect(mocks.putAppWorkBinding).not.toHaveBeenCalled()
 })

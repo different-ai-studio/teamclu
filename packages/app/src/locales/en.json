@@ -2812,6 +2812,7 @@
       "revokeFailed": "Revocation unconfirmed. Check the request before retrying.",
       "sessionTitle": "Promotion request",
       "dispatchExpired": "Execution authorization expired while the request was still ready. Check the session and refresh the request.",
+      "progressPaused": "Release still running. Automatic updates paused. Refresh to check progress.",
       "progressFailed": "Progress unavailable. Refresh the request.",
       "retryCleanup": "Retry closing pull request",
       "targetsFailed": "Could not load additional request targets. Refresh environment settings.",
@@ -2867,7 +2868,8 @@
       "paths": "Allowed source environments",
       "approvers": "Target environment admins review requests. They cannot approve their own requests.",
       "unavailable": "Unavailable, remove this selection",
-      "warning": "Policy changes can invalidate existing requests. Once protected, this environment cannot accept direct releases or return to Direct mode.",
+      "warning": "Policy changes can invalidate existing requests. Protected environments block direct releases.",
+      "confirmDirect": "I confirm removing protection. Members with Write or Admin access to this environment can publish directly without approval.",
       "save": "Save policy"
     },
     "environments": {

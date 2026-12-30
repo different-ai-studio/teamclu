@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PromotionRequests } from '../PromotionRequests'
 
@@ -175,4 +175,48 @@ it('does not infer approval or submission from visible sources or a legacy appro
   show()
   await screen.findByText('Verified build')
   for (const action of ['new', 'approve', 'reject']) expect(screen.queryByText(key(action))).toBeNull()
+})
+
+it('requires explicit acknowledgment to remove a versioned protection policy', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, canEditPolicy: true, items: [] })
+  show()
+  await click('policy')
+  const direct = screen.getByRole('option', { name: key('direct') })
+  expect(direct).toBeEnabled()
+  change('mode', 'direct')
+  const save = screen.getByRole('button', { name: key('save') })
+  expect(save).toBeDisabled()
+  fireEvent.click(screen.getByLabelText(key('confirmDirect')))
+  expect(save).toBeEnabled()
+  change('mode', 'promotion_only')
+  change('mode', 'direct')
+  expect(save).toBeDisabled()
+  fireEvent.click(screen.getByLabelText(key('confirmDirect')))
+  fireEvent.click(save)
+  expect(apps.setEnvironmentPolicy).toHaveBeenCalledWith(target, {
+    expectedRevision: 3, mode: 'direct', sourceEnvironmentIds: ['test'],
+  })
+})
+
+it('keeps unversioned protection locked', async () => {
+  apps.listEnvironmentRequests.mockResolvedValue({ ...page, canEditPolicy: true, policy: { ...policy, revision: 0 } })
+  show()
+  await screen.findByText(key('protected'))
+  expect(screen.queryByText(key('policy'))).toBeNull()
+})
+
+it.each(['finish', 'stop', 'limit'])('polls a running request until %s', async mode => {
+  vi.useFakeTimers()
+  try {
+    apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [{ ...item, state: 'running' }] })
+    const view = show()
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText(key('running'))).toBeVisible()
+    if (mode === 'stop') view.unmount()
+    if (mode === 'finish') apps.listEnvironmentRequests.mockResolvedValue({ ...page, items: [{ ...item, state: 'released' }] })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+    expect(apps.listEnvironmentRequests).toHaveBeenCalledTimes(mode === 'stop' ? 1 : mode === 'finish' ? 2 : 61)
+    if (mode === 'finish') expect(screen.getByText(key('released'))).toBeVisible()
+    if (mode === 'limit') expect(screen.getByText(key('progressPaused'))).toBeVisible()
+  } finally { vi.useRealTimers() }
 })

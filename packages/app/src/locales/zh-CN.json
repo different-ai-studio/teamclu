@@ -2812,6 +2812,7 @@
       "revokeFailed": "无法确认授权已撤销，请检查申请，暂勿重复执行。",
       "sessionTitle": "上线申请",
       "dispatchExpired": "执行授权已过期，申请仍待上线。请检查会话并刷新申请。",
+      "progressPaused": "仍在上线中，自动更新已暂停。请刷新查看最新进度。",
       "progressFailed": "无法更新进度，请刷新申请。",
       "retryCleanup": "重试关闭 PR",
       "targetsFailed": "未能获取其他可申请或审批的环境，请刷新环境设置。",
@@ -2867,7 +2868,8 @@
       "paths": "允许晋升的来源环境",
       "approvers": "目标环境管理员负责审批，不能审批自己的申请。",
       "unavailable": "已不可用，请移除",
-      "warning": "修改策略可能使现有申请失效。开启保护后，不能直接发布或恢复自由发布。",
+      "warning": "修改策略可能使现有申请失效。受保护的环境不允许直接发布。",
+      "confirmDirect": "我确认关闭保护，允许此环境的 Write 和 Admin 成员直接发布，无需审批。",
       "save": "保存策略"
     },
     "environments": {

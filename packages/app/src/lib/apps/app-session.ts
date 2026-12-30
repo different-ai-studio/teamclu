@@ -748,12 +748,31 @@ export async function createPromotionShell(input: {
   const ctx = await loadContext(app)
   if (!current() || ctx.teamId !== teamId || ctx.authUserId !== userId ||
       ctx.creatorActorId !== actorId || ctx.localDaemonActorId !== agentId) throw new Error('Promotion identity changed')
-  const localWorkspace = seatBindingFor(await resolveAppCheckout(app, ctx), ctx)
-  if (!current() || !localWorkspace) throw new Error('Promotion checkout unavailable')
+  const checkout = await resolveAppCheckout(app, ctx)
+  const localWorkspace = seatBindingFor(checkout, ctx)
+  if (!current() || !checkout?.seatWorkspaceId) throw new Error('Promotion checkout unavailable')
   const { sessionId } = await createSessionShell({
     teamId, appId, title, creatorActorId: actorId, additionalActorIds: [agentId],
-    localWorkspace, requireExactWorkspace: true,
+    localWorkspace, requireExactWorkspace: localWorkspace ? true : 'moveAfterCreate',
   })
+  const workspaceId = checkout.seatWorkspaceId
+  if (!localWorkspace) {
+    // Older servers only accept another daemon's same-path workspace via a
+    // participant move. Never start the host on the temporary default seat.
+    if (!current()) throw new Error('Promotion unavailable')
+    const backend = getBackend()
+    await backend.sessionMembers.setParticipantWorkspace(sessionId, agentId, workspaceId)
+    const [seats, rows] = await Promise.all([
+      backend.sessions.getSessionParticipants(sessionId),
+      backend.workspaces.listWorkspacesByIds(teamId, [workspaceId]),
+    ])
+    if (!current() || seats.length !== 2 || !seats.some(s => s.session_id === sessionId && s.actor_id === actorId) ||
+        !seats.some(s => s.session_id === sessionId && s.actor_id === agentId && s.workspaceId === workspaceId) ||
+        rows.length !== 1 || rows[0].id !== workspaceId || rows[0].archived !== false || rows[0].path !== checkout.workdir) {
+      throw new Error('Unconfirmed promotion workspace')
+    }
+    await bindAppWorkspace(sessionId, ctx, checkout, true)
+  }
   if (current()) rememberNewAppSession({ ...app, name: title }, teamId, sessionId)
-  return { sessionId, workspaceId: localWorkspace.workspaceId, path: localWorkspace.path }
+  return { sessionId, workspaceId, path: checkout.workdir }
 }

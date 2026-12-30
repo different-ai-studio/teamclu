@@ -63,9 +63,12 @@ export function EnvironmentPolicyEditor({ policy, sources, onSave }: {
 }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState(policy.mode)
+  const [confirmed, setConfirmed] = useState(false)
+  const removingProtection = policy.protected && mode === 'direct'
   const [paths, setPaths] = useState(policy.sourceEnvironmentIds)
   const choices = new Map(sources.map(e => [e.appEnvironmentId, e.name]))
-  const invalid = (mode !== 'direct' && !paths.length) || paths.some(id => !choices.has(id))
+  const invalid = (policy.protected && policy.revision === 0) || (removingProtection && !confirmed) ||
+    (mode !== 'direct' && !paths.length) || paths.some(id => !choices.has(id))
   const changed = mode !== policy.mode || paths !== policy.sourceEnvironmentIds
 
   function options(values: Map<string, string>, selected: string[], change: (ids: string[]) => void) {
@@ -79,9 +82,12 @@ export function EnvironmentPolicyEditor({ policy, sources, onSave }: {
   return <>
     <label className="flex items-center gap-2">{t('apps.requests.mode')}
       <select className="rounded-[7px] border border-border bg-paper px-2 py-1.5" value={mode}
-        onChange={event => setMode(modes.find(value => value === event.target.value) ?? mode)}>
+        onChange={event => {
+          setConfirmed(false)
+          setMode(modes.find(value => value === event.target.value) ?? mode)
+        }}>
         {modes.map(value => <option key={value} value={value}
-          disabled={value === 'direct' ? policy.protected : !sources.length}>{t(policyModeLabel[value])}</option>)}
+          disabled={value === 'direct' ? policy.protected && policy.revision === 0 : !sources.length}>{t(policyModeLabel[value])}</option>)}
       </select>
     </label>
     <fieldset className="flex flex-wrap gap-3">
@@ -90,6 +96,10 @@ export function EnvironmentPolicyEditor({ policy, sources, onSave }: {
     </fieldset>
     {mode === 'approval_required' && <p>{t('apps.requests.approvers')}</p>}
     <p className="text-muted-foreground">{t('apps.requests.warning')}</p>
+    {removingProtection && <label className="flex items-start gap-2">
+      <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+      {t('apps.requests.confirmDirect')}
+    </label>}
     <Button size="sm" disabled={invalid || !changed}
       onClick={() => onSave({ expectedRevision: policy.revision, mode, sourceEnvironmentIds: paths })}>
       {t('apps.requests.save')}

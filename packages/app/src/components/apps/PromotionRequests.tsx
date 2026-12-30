@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -96,12 +96,30 @@ function TargetRequests({ target, environments, isCurrent, requestOnlyRevision, 
   const writable = requestOnly || (current?.lifecycle === 'active' && !current.frozen)
   const legacy = page?.policy.protected && page.policy.revision === 0
 
+  // The execution picker unmounts once a request starts. Keep polling here
+  // until completion, or for five minutes before asking for a manual refresh.
+  const currentScope = useRef(isCurrent)
+  useLayoutEffect(() => { currentScope.current = isCurrent }, [isCurrent])
   useEffect(() => {
     let stale = false
-    void getBackend().apps.listEnvironmentRequests({ appId, appEnvironmentId }).then(result => {
-      if (!stale) setPage(result)
-    }).catch(() => { if (!stale) setError('apps.requests.failed') })
-    return () => { stale = true }
+    let remaining = 60
+    let timer: ReturnType<typeof setTimeout>
+    const valid = () => !stale && currentScope.current?.() !== false
+    async function read() {
+      if (!valid()) return
+      try {
+        const result = await getBackend().apps.listEnvironmentRequests({ appId, appEnvironmentId })
+        if (!valid()) return
+        setPage(result)
+        if (!result.items.some(row => row.state === 'running')) return
+        if (remaining-- > 0) timer = setTimeout(read, 5000)
+        else setError('apps.requests.progressPaused')
+      } catch {
+        if (valid()) setError(remaining === 60 ? 'apps.requests.failed' : 'apps.requests.progressFailed')
+      }
+    }
+    void read()
+    return () => { stale = true; clearTimeout(timer) }
   }, [appId, appEnvironmentId, revision])
 
   function refresh() {

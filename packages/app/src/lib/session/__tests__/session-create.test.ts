@@ -211,6 +211,15 @@ describe('startAgentRuntimesAsync', () => {
     })).rejects.toThrow('Unconfirmed session workspace')
   })
 
+  it('refuses to move a shared seat if the server returned a different session', async () => {
+    backendMocks.createSessionShell.mockResolvedValueOnce({ sessionId: 'other' })
+    const { createSessionShell } = await import('@/lib/session/session-create')
+    await expect(createSessionShell({
+      teamId: 'team', creatorActorId: 'human', title: 'Promotion', additionalActorIds: ['bot'],
+      requireExactWorkspace: 'moveAfterCreate', localWorkspace: null,
+    })).rejects.toThrow('Unconfirmed session workspace')
+  })
+
   it('forwards localWorkspace as workspaceByActorId and binds the local cache', async () => {
     backendMocks.createSessionShell.mockResolvedValueOnce({
       sessionId: 'sess-ws',
