@@ -35,6 +35,8 @@ pub const SESSION_SCOPED_MCP_TOOLS: &[&str] = &[
     "manage_participants",
     "archive_session",
     "export_pi_transcript",
+    "memory_search",
+    "memory_propose",
 ];
 
 pub fn is_session_scoped_mcp_tool(name: &str) -> bool {

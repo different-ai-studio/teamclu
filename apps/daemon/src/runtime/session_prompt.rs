@@ -166,6 +166,19 @@ impl SessionPromptService {
             append_system_prompt.push_str(&build_app_workspace_prompt(app_context, &worktree));
         }
 
+        let active_team = crate::config::layout::active_team();
+        let core_memory = crate::memory::load_or_refresh_core_memory(
+            &self.backend,
+            &active_team,
+            crate::memory::DEFAULT_CORE_MAX_TOKENS,
+            false,
+        )
+        .await;
+        append_system_prompt.push_str("\n\n");
+        append_system_prompt.push_str(&crate::memory::build_team_memory_prompt(
+            core_memory.as_ref(),
+        ));
+
         SessionPromptResponse {
             agent_display_name,
             participants,

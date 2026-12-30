@@ -289,6 +289,15 @@ export interface Message {
   /** Human message files from metadata.attachments + attachment_urls (iOS / Expo
    *  write no content token). The bubble shows the ones no content token covers. */
   userAttachments?: AgentReplyAttachment[];
+  /** Team Memory citations returned by memory_search in this turn (#2801). */
+  memoryCitations?: Array<{
+    memoryId: string;
+    category: string;
+    scope: string;
+    snippet: string;
+  }>;
+  /** Team Memory candidate IDs proposed by memory_propose in this turn (#2801). */
+  memoryProposedCandidateIds?: string[];
 }
 
 interface PlanEntry {

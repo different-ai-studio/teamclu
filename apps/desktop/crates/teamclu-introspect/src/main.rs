@@ -8,6 +8,7 @@ mod desktop_api;
 mod documents;
 mod env_vars;
 mod knowledge;
+mod memory;
 mod participants;
 mod send;
 mod session;
@@ -215,10 +216,11 @@ fn tool_definitions() -> Value {
             }
         }
     ]);
-    // The knowledge tools live with their handlers.
+    // The knowledge and memory tools live with their handlers.
     if let Value::Array(list) = &mut tools {
         list.extend(knowledge::tool_definitions());
         list.extend(documents::tool_definitions());
+        list.extend(memory::tool_definitions());
     }
     tools
 }
@@ -399,6 +401,15 @@ async fn handle_request(
                 }
                 "document_search" | "document_read" => {
                     match documents::handle(sock, tool_name, &arguments).await {
+                        Ok(v) => {
+                            let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+                            tool_ok(&text)
+                        }
+                        Err(e) => tool_err(&e),
+                    }
+                }
+                "memory_search" | "memory_propose" => {
+                    match memory::handle(sock, tool_name, &arguments).await {
                         Ok(v) => {
                             let text = serde_json::to_string_pretty(&v).unwrap_or_default();
                             tool_ok(&text)

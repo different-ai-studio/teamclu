@@ -165,6 +165,8 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     kindToRole(m.kind) === "user"
       ? humanMessageMetadataAttachments(m.metadataJson ?? "", m.attachmentUrls ?? [])
       : undefined;
+  const memoryMeta =
+    m.kind === MessageKind.AGENT_REPLY ? parseMemoryMetaFromMessage(m) : undefined;
   return {
     id: m.messageId,
     sessionId: m.sessionId,
@@ -209,7 +211,38 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
     replyAttachments: replyAttachments?.length ? replyAttachments : undefined,
     knowledgeSources: knowledgeSources.length > 0 ? knowledgeSources : undefined,
     userAttachments: userAttachments?.length ? userAttachments : undefined,
+    memoryCitations: memoryMeta?.citations.length ? memoryMeta.citations : undefined,
+    memoryProposedCandidateIds: memoryMeta?.proposedCandidateIds.length
+      ? memoryMeta.proposedCandidateIds
+      : undefined,
   };
+}
+
+function parseMemoryMetaFromMessage(m: TeamcluMessage): {
+  citations: Array<{ memoryId: string; category: string; scope: string; snippet: string }>;
+  proposedCandidateIds: string[];
+} {
+  const md = parseMetadata(m);
+  const mem = md.memory;
+  if (!mem || typeof mem !== "object") {
+    return { citations: [], proposedCandidateIds: [] };
+  }
+  const obj = mem as Record<string, unknown>;
+  const citations = Array.isArray(obj.citations)
+    ? obj.citations
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+        .map((c) => ({
+          memoryId: String(c.memoryId ?? "").trim(),
+          category: String(c.category ?? "context"),
+          scope: String(c.scope ?? "team"),
+          snippet: String(c.snippet ?? ""),
+        }))
+        .filter((c) => c.memoryId.length > 0)
+    : [];
+  const proposedCandidateIds = Array.isArray(obj.proposedCandidateIds)
+    ? obj.proposedCandidateIds.map((id) => String(id ?? "").trim()).filter(Boolean)
+    : [];
+  return { citations, proposedCandidateIds };
 }
 
 function withTurnReplyExtras(
@@ -218,11 +251,36 @@ function withTurnReplyExtras(
 ): SdkMessage {
   const replyAttachments = agentReplyAttachmentsFromTurnReplies(uniqueReplies);
   const knowledgeSources = uniqueReplies.flatMap((r) => parseKnowledgeSources(parseMetadata(r)));
-  if (!replyAttachments?.length && knowledgeSources.length === 0) return msg;
+  const citationsById = new Map<
+    string,
+    { memoryId: string; category: string; scope: string; snippet: string }
+  >();
+  const candidateIds = new Set<string>();
+  for (const r of uniqueReplies) {
+    const parsed = parseMemoryMetaFromMessage(r);
+    for (const c of parsed.citations) {
+      if (!citationsById.has(c.memoryId)) citationsById.set(c.memoryId, c);
+    }
+    for (const cid of parsed.proposedCandidateIds) {
+      candidateIds.add(cid);
+    }
+  }
+  const memoryCitations = Array.from(citationsById.values());
+  const memoryProposedCandidateIds = Array.from(candidateIds);
+  if (
+    !replyAttachments?.length &&
+    knowledgeSources.length === 0 &&
+    memoryCitations.length === 0 &&
+    memoryProposedCandidateIds.length === 0
+  ) {
+    return msg;
+  }
   return {
     ...msg,
     ...(replyAttachments?.length ? { replyAttachments } : {}),
     ...(knowledgeSources.length > 0 ? { knowledgeSources } : {}),
+    ...(memoryCitations.length ? { memoryCitations } : {}),
+    ...(memoryProposedCandidateIds.length ? { memoryProposedCandidateIds } : {}),
   };
 }
 

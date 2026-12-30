@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Loader2 } from "lucide-react";
+import { BookmarkPlus, Check, Copy, Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { Message as StoreMessage } from "@/stores/session-types";
 import {
@@ -46,6 +47,11 @@ import { ThreadBadge } from "./ThreadBadge";
 import { MessageActionIconButton } from "./MessageActionIconButton";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
 import { useCurrentTeamStore } from "@/stores/current-team";
+import { useTeamMemoryStore } from "@/stores/team-memory-store";
+import { distillMessageToMemory } from "@/lib/memory/distill-message";
+import { MemoryCandidateCard } from "@/components/memory/MemoryCandidateCard";
+import { MemoryCitationsPill } from "@/components/memory/MemoryCitationsPill";
+import type { MemoryCandidate } from "@/lib/backend/cloud-api/team-memories";
 
 const EMPTY_COMPACTION_PARTS: MessagePart[] = [];
 
@@ -179,6 +185,84 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     (s) => s.compactionPartsByMessageId[latestMessage.id]?.parts ?? EMPTY_COMPACTION_PARTS,
   );
   const textContent = latestMessage.content || "";
+  const activeTeamId = useCurrentTeamStore((s) => s.team?.id ?? null);
+  const storeCandidates = useTeamMemoryStore((s) => s.candidates);
+  const proposeMemory = useTeamMemoryStore((s) => s.propose);
+  const refreshMemoryCandidates = useTeamMemoryStore((s) => s.refreshCandidates);
+  const [savingMemory, setSavingMemory] = React.useState(false);
+  const [manualMemoryCandidate, setManualMemoryCandidate] =
+    React.useState<MemoryCandidate | null>(null);
+
+  const proposedIdsKey = (latestMessage.memoryProposedCandidateIds ?? []).join(",");
+  React.useEffect(() => {
+    if (!activeTeamId || !proposedIdsKey) return;
+    void refreshMemoryCandidates(activeTeamId, latestMessage.sessionId);
+  }, [activeTeamId, proposedIdsKey, latestMessage.sessionId, refreshMemoryCandidates]);
+
+  const inlineMemoryCandidates = React.useMemo(() => {
+    const out: MemoryCandidate[] = [];
+    const seen = new Set<string>();
+    if (manualMemoryCandidate && manualMemoryCandidate.status === "pending") {
+      seen.add(manualMemoryCandidate.id);
+      out.push(manualMemoryCandidate);
+    }
+    for (const cid of latestMessage.memoryProposedCandidateIds ?? []) {
+      if (seen.has(cid)) continue;
+      const found = storeCandidates.find(
+        (c) => c.id === cid && c.status === "pending",
+      );
+      if (found) {
+        seen.add(found.id);
+        out.push(found);
+      }
+    }
+    return out;
+  }, [manualMemoryCandidate, latestMessage.memoryProposedCandidateIds, storeCandidates]);
+
+  const handleSaveToMemory = React.useCallback(async () => {
+    if (!activeTeamId || savingMemory) return;
+    const raw = textContent.trim();
+    if (!raw) return;
+    setSavingMemory(true);
+    try {
+      const distilled = await distillMessageToMemory({
+        messageContent: raw,
+        previousContext: replyToMessage?.content,
+      });
+      const res = await proposeMemory(activeTeamId, {
+        content: distilled.content,
+        category: distilled.category,
+        scope: distilled.scope,
+        triggerSource: "manual_message",
+        sessionId: latestMessage.sessionId,
+        messageId: latestMessage.id,
+        evidenceQuote: raw.slice(0, 180),
+      });
+      if (res.action === "noop") {
+        toast.info(
+          res.reason === "duplicate"
+            ? "团队记忆中已有相似条目，无需重复写入"
+            : "未能提炼出新的可复用记忆",
+        );
+        return;
+      }
+      if (res.candidate) {
+        setManualMemoryCandidate(res.candidate);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提炼记忆失败");
+    } finally {
+      setSavingMemory(false);
+    }
+  }, [
+    activeTeamId,
+    savingMemory,
+    textContent,
+    replyToMessage?.content,
+    proposeMemory,
+    latestMessage.sessionId,
+    latestMessage.id,
+  ]);
 
   const isDeferredProcess =
     !latestMessage.isStreaming && Boolean(latestMessage.processDeferred);
@@ -642,6 +726,38 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
         </div>
       ) : null}
 
+      {!isUser &&
+      !latestMessage.isStreaming &&
+      activeTeamId &&
+      latestMessage.memoryCitations &&
+      latestMessage.memoryCitations.length > 0 ? (
+        <div className="pl-1 max-w-full">
+          <MemoryCitationsPill
+            teamId={activeTeamId}
+            citations={latestMessage.memoryCitations}
+            sessionId={activeSessionId ?? undefined}
+          />
+        </div>
+      ) : null}
+
+      {!isUser &&
+      !latestMessage.isStreaming &&
+      activeTeamId &&
+      inlineMemoryCandidates.length > 0 ? (
+        <div className="pl-1 max-w-full">
+          {inlineMemoryCandidates.map((cand) => (
+            <MemoryCandidateCard
+              key={cand.id}
+              teamId={activeTeamId}
+              candidate={cand}
+              onDismissed={() =>
+                setManualMemoryCandidate((cur) => (cur?.id === cand.id ? null : cur))
+              }
+            />
+          ))}
+        </div>
+      ) : null}
+
       {/* Daemon interrupted AGENT_REPLY — after process/tools, scheme A */}
       {isInterruptedTurn ? (
         <div
@@ -837,19 +953,34 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           allowStartThread={allowStartThread}
           actionsRevealed={copied || actionsAlwaysVisible}
           copySlot={
-            shouldShowAssistantCopyAction ? (
-              <MessageActionIconButton
-                label={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
-                onClick={handleCopy}
-                testId="message-copy-action"
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5 text-green-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </MessageActionIconButton>
-            ) : null
+            <>
+              {shouldShowAssistantCopyAction ? (
+                <MessageActionIconButton
+                  label={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
+                  onClick={handleCopy}
+                  testId="message-copy-action"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-green-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </MessageActionIconButton>
+              ) : null}
+              {activeTeamId && shouldShowAssistantCopyAction ? (
+                <MessageActionIconButton
+                  label={t("teamMemory.saveMessageAction", "记入记忆")}
+                  onClick={() => void handleSaveToMemory()}
+                  testId="message-save-memory-action"
+                >
+                  {savingMemory ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                  )}
+                </MessageActionIconButton>
+              ) : null}
+            </>
           }
         />
       ) : null}
