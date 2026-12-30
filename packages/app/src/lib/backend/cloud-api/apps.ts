@@ -90,6 +90,24 @@ function verifiedCopy(target: string | AppTarget, job: AppCopyJob) {
 export function createAppsModule(client: CloudApiClient): AppsBackend {
   return {
     internalApi: createInternalApi(client),
+    async listAppViews(appId: string) {
+      const res = await client.get<{ items?: import("../types").AppViewRecord[] }>(
+        `/v1/apps/${encodeURIComponent(appId)}/views`,
+      );
+      return Array.isArray(res?.items) ? res.items : [];
+    },
+    async setAppViewEnabled(appId: string, viewId: string, enabled: boolean) {
+      return client.patch<import("../types").AppViewRecord>(
+        `/v1/apps/${encodeURIComponent(appId)}/views/${encodeURIComponent(viewId)}`,
+        { enabled },
+      );
+    },
+    async createViewEmbedToken(appId: string, viewId: string) {
+      return client.post<{ token: string; expiresAt: string; appId: string; viewId: string }>(
+        `/v1/apps/${encodeURIComponent(appId)}/views/${encodeURIComponent(viewId)}/embed-token`,
+        {},
+      );
+    },
     async listAppCopyTargets(appId, cursor) {
       const suffix = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
       return client.get<AppCopyTargetsPage>(`/v1/apps/${encodeURIComponent(appId)}/copy-targets${suffix}`);

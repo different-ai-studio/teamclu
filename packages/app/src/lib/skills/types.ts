@@ -29,6 +29,7 @@ export const INHERENT_SKILL_NAMES = new Set([
   'app-auth',
   'app-actions',
   'data-app',
+  'dynamic-ui',
   'open-computer-use',
 ])
 

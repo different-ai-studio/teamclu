@@ -24,6 +24,8 @@ let package = Package(
         // headings / tables / lists / code blocks landed as raw text
         // in the chat bubble until this dependency went in.
         .package(url: "https://github.com/gonzalezreal/swift-markdown-ui.git", from: "2.4.0"),
+        // Official SwiftPM json-render renderer (#2817, v0.23.1+) for native iOS Dynamic UI.
+        .package(url: "https://github.com/vercel-labs/json-render.git", from: "0.23.1"),
     ],
     targets: [
         .target(
@@ -31,6 +33,9 @@ let package = Package(
             dependencies: [
                 "AMUXCore",
                 .product(name: "MarkdownUI", package: "swift-markdown-ui"),
+                .product(name: "JSONRenderCore", package: "json-render"),
+                .product(name: "JSONRenderSwiftUI", package: "json-render"),
+                .product(name: "JSONRenderCatalog", package: "json-render"),
             ]
         ),
         .testTarget(

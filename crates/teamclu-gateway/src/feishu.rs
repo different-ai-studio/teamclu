@@ -934,12 +934,13 @@ impl crate::driver::ChannelDriver for FeishuDriver {
         // core has already degraded attachments into the text. Nothing is
         // dropped silently — but nothing is uploaded either, which is why the
         // capability says false.
-        let text = if msg.text.trim().is_empty() {
+        let degraded = crate::dynamic_ui::degrade_dynamic_ui_for_im(&msg.text);
+        let text = if degraded.trim().is_empty() {
             // The opening frame of a streaming reply. Feishu rejects an empty
             // body, so it carries the same placeholder WeCom shows.
             "💭 正在思考…"
         } else {
-            msg.text.as_str()
+            degraded.as_str()
         };
 
         match reply_context {

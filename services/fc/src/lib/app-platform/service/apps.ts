@@ -31,6 +31,7 @@ import {
 } from "../../app-api/deploy-receipt.js";
 import { readStageOneManagementConfig, stageOneAppAllowed } from "../../app-api/stage-one.js";
 import { getAppRdsEvidence, parseRdsWindow } from "../aliyun/rds-diagnostics.js";
+import { syncAppViews } from "../../supabase-repo/app-views.js";
 /**
  * The app platform's business operations: create, read, update and delete
  * apps; who may do what to them; deploy, environment, cron, storage, logs and
@@ -2770,6 +2771,15 @@ export function makeAppsRepo(host: any) {
           }
           // The proxy caches fc_endpoint/fc_status per host.
           invalidateAppHosts({ id: appId, slug: existing.slug, appCode: existing.app_code, usesAppCodeDomain: row.uses_app_code_domain, customDomain: existing.custom_domain });
+          // Best-effort sync of declared `views` in teamclu.app.json → amux.app_views (#2816).
+          // Never fail a live deployment if the app_views migration has not been applied yet.
+          if (Array.isArray(declaration.views)) {
+            try {
+              await syncAppViews(writer, appId, declaration.views);
+            } catch (syncErr: any) {
+              console.warn(`[apps] syncAppViews skipped for ${appId}: ${syncErr?.message ?? syncErr}`);
+            }
+          }
           if (release) {
             const result = await presentRelease(row, release.releaseId);
             // The write body is useful only with a confirmed provider readback

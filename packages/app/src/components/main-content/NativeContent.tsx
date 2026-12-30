@@ -14,6 +14,7 @@ import {
   decodeAppAccessTarget,
   decodeAppAuthTarget,
   decodeAppCronTarget,
+  decodeAppViewsTarget,
   decodeAppDataTarget,
   decodeAppEnvTarget,
   decodeAppSettingsTarget,
@@ -78,6 +79,10 @@ const AppFilesTabContent = lazyNamed(
 const AppCronTabContent = lazyNamed(
   () => import("@/components/apps/AppCronTabContent"),
   "AppCronTabContent",
+)
+const AppViewsTabContent = lazyNamed(
+  () => import("@/components/apps/AppViewsTabContent"),
+  "AppViewsTabContent",
 )
 const AppEnvTabContent = lazyNamed(
   () => import("@/components/apps/AppEnvTabContent"),
@@ -149,6 +154,9 @@ function resolveNativeBody(target: string) {
 
   const appCron = decodeAppCronTarget(target)
   if (appCron) return <AppCronTabContent appId={appCron.appId} />
+
+  const appViews = decodeAppViewsTarget(target)
+  if (appViews) return <AppViewsTabContent appId={appViews.appId} />
 
   const appEnv = decodeAppEnvTarget(target)
   if (appEnv) return <AppEnvTabContent appId={appEnv.appId} />
