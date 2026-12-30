@@ -1,0 +1,37 @@
+name: DB migration runner
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - deploy/db-migrate-psql/**
+      - .github/workflows/db-migration-runner.yml
+
+permissions:
+  contents: read
+
+jobs:
+  runner-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and verify the candidate without publishing
+        run: |
+          set -euo pipefail
+          dir=deploy/db-migrate-psql
+          sh "$dir/stage-image.sh" "$RUNNER_TEMP/psql-image"
+          docker build --platform linux/amd64 -t runner:test "$RUNNER_TEMP/psql-image"
+          docker image inspect runner:test --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}'
+          docker run --rm --network none --read-only --entrypoint /bin/sh runner:test -ec '
+            test "$(id -u):$(id -g)" = 70:70
+            psql --version | grep "PostgreSQL) 17[.]"
+            cd migrations
+            sha256sum -c migrations.sha256 >/dev/null
+            wc -l migrations.sha256
+          '
+          docker run --rm -i --network none --read-only --tmpfs /tmp:rw,exec,mode=1777 \
+            --entrypoint /bin/bash -e RUNNER_DIR=/opt/teamclu/db-migrate \
+            runner:test -s < "$dir/tests/prod-role.sh"
