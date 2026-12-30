@@ -4,6 +4,8 @@ import { loadCatalog } from "./catalog.js";
 import { connect } from "./db.js";
 import { TokenCache, makeVerifier } from "./auth.js";
 import { createApp } from "./app.js";
+import { KeyPools } from "./key-pool.js";
+import { startUsageProbes } from "./usage-probe.js";
 import { reconcile, sweepExpired } from "./credits.js";
 
 const cfg = loadConfig();
@@ -46,7 +48,10 @@ if (cfg.creditsEnforced) {
   void auditDaily();
 }
 
-const app = createApp({ cfg, catalog, sql, tokens });
+const pools = new KeyPools(catalog, process.env);
+startUsageProbes(catalog, pools);
+
+const app = createApp({ cfg, catalog, sql, tokens, pools });
 serve({ fetch: app.fetch, port: cfg.port }, (info) => {
   console.log(
     `[ai-gateway] listening on :${info.port} — tiers: ${Object.keys(catalog.public_models).join(", ")}`,

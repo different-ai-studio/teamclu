@@ -27,6 +27,11 @@ export type {
   ProviderPool,
   ProviderPoolCooldown,
   ProviderPoolKey,
+  ProviderPoolKeyUsage,
+  ProviderPoolUsageWindow,
+  ProviderBackendSummary,
+  ProviderTierRouteRef,
+  ProviderUsageProbeSummary,
   SupportSessionGrant,
 } from "@/lib/backend/cloud-api/admin";
 
