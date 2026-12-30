@@ -124,6 +124,9 @@ export function useChatSend({
   setWelcomeSessionStarting,
   messageListRef,
 }: ChatSendDeps) {
+  // Synchronous guard against repeated clicks / Enter presses while creating a
+  // new session over a slow network (before React re-renders the disabled state).
+  const creatingSessionRef = React.useRef(false);
 
   /**
    * Core send logic — takes an EXPLICIT sid so it can be called both from
@@ -678,6 +681,7 @@ export function useChatSend({
       //      pick participants. The typed text is preserved as the opening
       //      message rather than dropped.
       if (draftPreselectedActor) {
+        if (creatingSessionRef.current) return;
         const picks =
           draftPreselectedActor.kind === 'agent'
             ? {
@@ -709,6 +713,7 @@ export function useChatSend({
         return;
       }
       if (welcomeQuickChatAgent) {
+        if (creatingSessionRef.current) return;
         setWelcomeSessionStarting(true);
         try {
           await createSessionAndSendFirst(message, {
@@ -738,6 +743,12 @@ export function useChatSend({
       agents: { id: string; displayName: string }[]
     },
   ): Promise<boolean> => {
+    if (creatingSessionRef.current) {
+      sessionFlowLog("session_create.skip_in_flight", {});
+      return false;
+    }
+    creatingSessionRef.current = true;
+    try {
     const teamIdForSend = sheetTeamId;
     sessionFlowLog("session_create.begin", {
       teamId: teamIdForSend,
@@ -921,6 +932,9 @@ export function useChatSend({
           : undefined,
       );
       return false;
+    }
+    } finally {
+      creatingSessionRef.current = false;
     }
   };
   return { handleSubmit, createSessionAndSendFirst, sendIntoSession };
