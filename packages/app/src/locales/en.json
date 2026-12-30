@@ -5050,7 +5050,21 @@
     "diffSkippedTooLarge": "File is too large or binary, skipping diff"
   },
   "dynamicUi": {
-    "generating": "Generating interface..."
+    "generating": "Generating interface...",
+    "saveAsTeamWidget": "Save as team widget",
+    "saveTemplateTitle": "Save as team widget template",
+    "saveTemplateDescription": "Save this declarative card for your team so future chats can reuse it without redeploying.",
+    "templateSlugLabel": "Template slug",
+    "templateSlugPlaceholder": "e.g. crm/customer-detail",
+    "templateNameLabel": "Template name",
+    "templateNamePlaceholder": "e.g. Customer detail card",
+    "templateDescLabel": "Usage description",
+    "templateDescPlaceholder": "Shown when looking up a customer profile and recent orders",
+    "templateBindingLabel": "Bound Skill / API (optional)",
+    "templateBindingPlaceholder": "e.g. crm/query-customer",
+    "templateSaved": "Saved",
+    "templateSaving": "Saving...",
+    "saveTemplateSubmit": "Save template"
   },
   "nativeContent": {
     "notFound": "Component not found"

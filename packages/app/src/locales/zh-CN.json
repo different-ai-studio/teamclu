@@ -5050,7 +5050,21 @@
     "diffSkippedTooLarge": "文件过大或为二进制，跳过 diff"
   },
   "dynamicUi": {
-    "generating": "正在生成界面..."
+    "generating": "正在生成界面...",
+    "saveAsTeamWidget": "保存为团队组件",
+    "saveTemplateTitle": "保存为团队组件模板",
+    "saveTemplateDescription": "免发版沉淀为团队共享声明式模板，后续在对话中可直接命中复用。",
+    "templateSlugLabel": "模板标识（slug）",
+    "templateSlugPlaceholder": "例如 crm/customer-detail",
+    "templateNameLabel": "模板名称",
+    "templateNamePlaceholder": "例如 客户详情卡片",
+    "templateDescLabel": "适用场景说明",
+    "templateDescPlaceholder": "查询单个客户档案与近期订单时展示",
+    "templateBindingLabel": "绑定查询 Skill / API（可选）",
+    "templateBindingPlaceholder": "例如 crm/query-customer",
+    "templateSaved": "已保存",
+    "templateSaving": "保存中...",
+    "saveTemplateSubmit": "保存模板"
   },
   "nativeContent": {
     "notFound": "组件未找到"

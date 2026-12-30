@@ -99,6 +99,7 @@ function SaveTemplateDialog({
   spec: Spec
   teamId: string
 }) {
+  const { t } = useTranslation()
   const saveTemplate = useUiTemplatesStore((s) => s.saveTemplate)
   const [slug, setSlug] = React.useState("")
   const [name, setName] = React.useState("")
@@ -147,51 +148,62 @@ function SaveTemplateDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>保存为团队组件模板</DialogTitle>
+          <DialogTitle>{t("dynamicUi.saveTemplateTitle", "保存为团队组件模板")}</DialogTitle>
           <DialogDescription>
-            免发版沉淀为团队共享声明式模板，后续在对话中可直接命中复用。
+            {t(
+              "dynamicUi.saveTemplateDescription",
+              "免发版沉淀为团队共享声明式模板，后续在对话中可直接命中复用。",
+            )}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSave} className="space-y-3">
           <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">模板标识（slug）</label>
+            <label className="text-xs font-medium text-foreground">
+              {t("dynamicUi.templateSlugLabel", "模板标识（slug）")}
+            </label>
             <Input
               value={slug}
               onChange={(e) => setSlug(e.target.value)}
-              placeholder="例如 crm/customer-detail"
+              placeholder={t("dynamicUi.templateSlugPlaceholder", "例如 crm/customer-detail")}
               className="font-mono text-xs"
               required
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">模板名称</label>
+            <label className="text-xs font-medium text-foreground">
+              {t("dynamicUi.templateNameLabel", "模板名称")}
+            </label>
             <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如 客户详情卡片"
+              placeholder={t("dynamicUi.templateNamePlaceholder", "例如 客户详情卡片")}
               required
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">适用场景说明</label>
+            <label className="text-xs font-medium text-foreground">
+              {t("dynamicUi.templateDescLabel", "适用场景说明")}
+            </label>
             <Input
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="查询单个客户档案与近期订单时展示"
+              placeholder={t("dynamicUi.templateDescPlaceholder", "查询单个客户档案与近期订单时展示")}
             />
           </div>
           <div className="space-y-1">
-            <label className="text-xs font-medium text-foreground">绑定查询 Skill / API（可选）</label>
+            <label className="text-xs font-medium text-foreground">
+              {t("dynamicUi.templateBindingLabel", "绑定查询 Skill / API（可选）")}
+            </label>
             <Input
               value={boundSkillOrApi}
               onChange={(e) => setBoundSkillOrApi(e.target.value)}
-              placeholder="例如 crm/query-customer"
+              placeholder={t("dynamicUi.templateBindingPlaceholder", "例如 crm/query-customer")}
               className="font-mono text-xs"
             />
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-              取消
+              {t("common.cancel", "取消")}
             </Button>
             <Button
               type="submit"
@@ -202,12 +214,12 @@ function SaveTemplateDialog({
               {savedOk ? (
                 <>
                   <Check className="mr-1 h-3.5 w-3.5" />
-                  已保存
+                  {t("dynamicUi.templateSaved", "已保存")}
                 </>
               ) : saving ? (
-                "保存中..."
+                t("dynamicUi.templateSaving", "保存中...")
               ) : (
-                "保存模板"
+                t("dynamicUi.saveTemplateSubmit", "保存模板")
               )}
             </Button>
           </DialogFooter>
@@ -421,7 +433,7 @@ export function DynamicUIMessage({
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-panel hover:text-foreground"
           >
             <BookmarkPlus className="h-3 w-3" />
-            <span>保存为团队组件</span>
+            <span>{t("dynamicUi.saveAsTeamWidget", "保存为团队组件")}</span>
           </button>
         </div>
       ) : null}
