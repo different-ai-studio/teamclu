@@ -450,10 +450,21 @@ export interface RuntimeBackend {
   listAgentDefaults(agentActorIds: string[]): Promise<AgentDefaultRow[]>;
 }
 
+export interface AttachmentUploadProgress {
+  loaded: number;
+  total: number;
+  /** 0–100 integer percentage when total is known. */
+  percent?: number;
+}
+
 export interface AttachmentUploadInput {
   file: File;
   teamId: string;
   sessionId: string;
+  signal?: AbortSignal;
+  /** Inactivity/request timeout in milliseconds. */
+  timeoutMs?: number;
+  onProgress?: (progress: AttachmentUploadProgress) => void;
 }
 
 export interface AttachmentRef {
@@ -1929,7 +1940,36 @@ export type EnvironmentPatch = { name: string; branch?: never; expectedBindingRe
   | { name?: string; branch: string; expectedBindingRevision: string };
 export type EnvironmentDefaults = { defaultEnvironmentId: string } | { defaultWorkEnvironmentId: string };
 
+type EnvironmentRollbackExpectation = {
+  expectedGeneration: string;
+  expectedServingId: string;
+  previewDigest: string;
+};
+
+export type EnvironmentRollbackPreview = EnvironmentRollbackExpectation & {
+  allowed: boolean;
+  reasonCodes: string[];
+  recommendation?: "ask_agent";
+};
+
+export type EnvironmentRollbackConfirmation = EnvironmentRollbackExpectation & {
+  deploymentId: string;
+  requestId: string;
+  reason: string;
+};
+
+export type EnvironmentRollbackReceipt = {
+  operationId: string;
+  generation: string;
+  from: string;
+  to: string;
+  servingDeploymentId: string;
+  observedAt: string;
+};
+
 export type EnvironmentDeploymentAttempt = {
+  rollbackAvailable?: boolean;
+  unavailableReason?: string | null;
   appEnvironmentId: string;
   attemptId: string;
   generation: string;
@@ -1954,6 +1994,8 @@ export type EnvironmentDeploymentPage = AppTarget & {
 };
 
 export interface AppsBackend {
+  previewEnvironmentRollback(target: AppTarget, deploymentId: string): Promise<EnvironmentRollbackPreview>;
+  rollbackEnvironmentDeployment(target: AppTarget, confirmation: EnvironmentRollbackConfirmation): Promise<EnvironmentRollbackReceipt>;
   listEnvironmentDeployments(target: AppTarget, cursor?: string): Promise<EnvironmentDeploymentPage>;
   internalApi: import("./internal-api").InternalApi;
   listAppCopyTargets(appId: string, cursor?: string | null): Promise<AppCopyTargetsPage>;

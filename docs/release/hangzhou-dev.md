@@ -232,3 +232,175 @@ and the public HTTP response matched the baseline byte for byte. QA restored
 the original checkout branch and preserved its two existing stash entries.
 This run covered the published macOS arm64 desktop refusal path. Successful
 deployment after synchronization and remote-update races were outside this run.
+
+## C1 FC version pilot
+
+The B2 core acceptance is closed. C1 verifies stable routing independently.
+Keep C1 disabled until the [C1 acceptance checklist](../verification/application-environments-c1.md)
+and each applicable gate below have an owner and explicit authorization for
+the next step. Limit the pilot to one synthetic private Data App. Use Ops MCP
+for read-only Dev checks. Coordinate database changes with DBA, RAM with
+infra and ACK/GitOps with the k8s owner.
+
+### Before the first write
+
+1. Compare the live ledger and checksums with the candidate. The proposed
+   order under [migrations](../../services/supabase/migrations/) is
+   `20261231070000_app_fc_versions.sql`,
+   `20261231070100_app_fc_switch.sql`,
+   `20261231070110_app_fc_reconcile.sql`,
+   `20261231070120_app_fc_alias_dispatch.sql`,
+   `20261231070130_app_fc_rollback.sql`,
+   `20261231070200_app_fc_retention.sql`,
+   `20261231070210_app_fc_cleanup_checkpoints.sql`,
+   `20261231070220_app_fc_adoption_binding.sql` and
+   `20261231070230_app_fc_rollback_recovery.sql`. Resolve any collision
+   before merge. Never edit an applied file.
+2. Rehearse the full chain on a disposable copy with the actual role split.
+   Use one owner for C1, retain B1/B2 definer owners and verify the ability
+   to ALTER `amux.app_environment_operations`. Check all SQL preconditions
+   under the runner identity, including RLS visibility, column grants and
+   EXECUTE on `environment_operation`, `operation_fence`,
+   `assert_environment_fence`, `runtime_app`, `begin_environment_release`,
+   `lock_environment_snapshots` and `environment_uninstall`. Include SELECT
+   on required secret metadata and variable columns, UPDATE on operation
+   snapshot/state/lease/finish, cutover row locking and TRIGGER on release
+   references, operations and `amux.app_environments`. Verify service RPC access and denial of direct
+   client table access. Stop on a gap and request a scoped DBA review.
+3. Verify the resident Cloud API identity in the target account and region.
+   Check FC function and code reads/writes, paginated version list, publish,
+   read and delete, Alias list/read/create/update/delete, Trigger inventory,
+   creation and in-place update, scaling reads/writes/removal, custom domain
+   inventory and uninstall permissions. Check VPC connectivity, private JWT,
+   OSS sealed-object access, application migration ledger visibility, version
+   headroom and instance capacity. CLI results alone are insufficient.
+   Prove exclusive write ownership before any switch or deletion. FC has no
+   compare-and-swap protection against another writer.
+4. Provision a dedicated HMAC secret `APPS_FC_EVIDENCE_KEY` with 32 random
+   bytes encoded as canonical Base64, distinct from `APP_SECRETS_ENCRYPTION_KEY`.
+   Set `APPS_FC_EVIDENCE_KEY_VERSION` to a stable identifier matching
+   `^[a-zA-Z0-9_.-]{1,64}$`. Verify identical references on all replicas.
+   Record only the version and Secret reference. Changing the key or version
+   can invalidate old evidence and block recovery. Rehearse rotation separately.
+5. Agree on the recovery owner, read-only evidence sources and an authorized
+   exit path before adoption. Use the [operator entry](../../services/fc/src/ops/fc-adopt.ts)
+   below only for a newly authorized synthetic B2 baseline. It cannot import
+   an older deployment or accept expected configuration from a client.
+
+### One-shot baseline and adoption
+
+1. Use an isolated operator process from the reviewed Cloud API image with
+   the same trusted server configuration and no request tracing or stdin
+   logging. Require a normal platform operator session with Admin on this
+   application environment. Support sessions are rejected. Restrict the
+   operator process to the authorized app and pair below, private JWT and
+   `APPS_FC_ADOPT_ENABLED=true`. Keep versioned deploy off throughout this
+   procedure. Do not enable adoption on request-serving workers.
+2. Prepare a fresh active B2 multi-environment ZIP deployment from hosted
+   Gitea using ordinary preflight, upload and build. Reserve its finalize for
+   the operator. Run `node dist/ops/fc-adopt.js --finalize-baseline <appId> <environmentId> <attemptId>`
+   in that process. Use a private bidirectional pipe. Send one JSON line
+   with `accessToken` and `finalize` (the original B2 finalize payload after
+   removing top-level selectors, keeping the full source pin). Never place
+   secrets or request bodies on the command line, in logs or on disk.
+3. Wait for `baseline_live`. Verify the IDs and independent B2 live receipt.
+   The process holds the effective FC write configuration in memory with
+   the provider identity, sealed CRC64, hosted repository and binding revision.
+   Keep it running during the separately authorized same-bytes probe and
+   cleanup. Do not confirm until the probe passes and the original entry
+   remains intact. EOF or invalid confirmation stops before adoption.
+4. On explicit approval send a second line `ADOPT <challenge>` using the
+   challenge from that process. The process reauthenticates the same operator,
+   rechecks Admin and source binding, then starts an independent adoption
+   operation against the exact serving generation. The `begin_fc_adoption`
+   transaction compares the original binding revision under the B1 lock.
+   Stale evidence rolls back the reservation. It never redeploys.
+   Verify the `adopted` receipt, stable and private Trigger independently.
+   Close the admission flag. A lost process or replay of finalize cannot
+   reconstruct the evidence. Preserve the baseline, check for an unresolved
+   operation and follow the unknown-result rules below. Never substitute
+   current LATEST, retry the cloud write or synthesize expected values.
+
+### Rollout and admission
+
+Apply the database chain first. Verify ledger, effective ACLs and legacy
+health with C1 admission empty. Deploy compatible Cloud API and heartbeat
+code before enabling any client action. Verify rollout completion, no old
+workers or in-flight operations, existing URLs, login, legacy writes and
+the single Cron tick. Keep the existing B1 pilot list unchanged outside the
+authorized sample. Capture a baseline and prove the same-bytes publication
+gate in the checklist before adoption. Stop if FC cannot issue distinct
+versions, preserve the original endpoint or block legacy writes.
+
+Require `APPS_FC_ORIGIN_MODE=private-trigger-jwt`, the app in
+`TEAMCLU_APP_ENVIRONMENT_PILOT_IDS` and exact comma-separated
+`appId/environmentId` pairs in `APPS_FC_ENVIRONMENTS`. Start with no pairs.
+Set each flag to the literal `true` only for its authorized phase. Missing
+flags keep the action disabled.
+
+| Flag | Scope |
+| --- | --- |
+| `APPS_FC_ADOPT_ENABLED` | Existing exclusive function, one private HTTP Trigger, supported capacity (minimum 0 or 1), no direct domain. Close after adoption. |
+| `APPS_FC_DEPLOY_ENABLED` | First publication or subsequent versioned ZIP deploy. Verify stable and unchanged capacity. |
+| `APPS_FC_ROLLBACK_ENABLED` | Same-environment preview and confirmed switch with matching config, credentials and actual migration ledger. |
+| `APPS_FC_GC_ENABLED` | Physical version cleanup. Also requires `APPS_FC_SINGLE_WRITER=true`. |
+| `APPS_FC_UNINSTALL_ENABLED` | Managed undeploy, independent of GC. Also requires `APPS_FC_SINGLE_WRITER=true`. |
+
+The single-writer flag enforces admission for GC and uninstall only. Keep
+the operational exclusion in force for deploy, rollback and adoption too.
+Removing a pair or reverting an image does not reset persisted entry mode.
+Do not downgrade to a writer that assumes LATEST.
+
+### Unknown results and exit
+
+- The configuration guard blocks changes to the target environment's
+  `desired_config_ref` from deployment claim through completion and throughout
+  pending adoption or rollback. Retry variable put, delete or copy only after
+  the operation ends. Do not disable the trigger.
+- After a lost rollback begin response, the same request can cancel under
+  its original fence only before Alias reservation. A reserved rollback can
+  end as failed only on a matching SDK rejection (400 InvalidArgument or
+  403 AccessDenied), matching private marker digest, no dispatch ACK and a
+  verified read of the original unweighted stable and serving evidence.
+  Older generic rejection records and ambiguous responses cannot authorize
+  failure. Only exact `rollback_cancelled`, `rollback_not_written` or success
+  receipts settle an uncertain retry. Generic 401/403/404/409 responses do
+  not. A historical receipt can outlive the generation. Refresh history for
+  the current serving pointer.
+
+- Freeze additional writes. Preserve the original request, actor, operation,
+  attempt, fence, generation, binding revision and request hash securely.
+  For deploy or rollback, use the exact original request for read-only
+  reconciliation and possible receipt completion. Require an intact fence,
+  matching dispatch or verified checkpoint, version and operation markers,
+  Function ID, unweighted stable, private Trigger and fresh evidence.
+  A reserved Alias step alone proves no dispatch. A crash before recording
+  dispatch, an ambiguous create or publish, or a partially adopted entry
+  can leave a non-expiring lock. There is no general operator unlock or
+  automatic rollback. Escalate for reviewed recovery with DBA and FC owners.
+  Never replay the cloud write, edit the pointer, force a failed receipt
+  or switch an Alias manually to complete acceptance.
+- Keep physical GC off for the first scan. Use the existing
+  `/v1/internal/app-cron/tick` and review redacted candidates via
+  [planFcGc](../../services/fc/src/lib/app-environments/fc-retention.ts).
+  The HTTP response omits GC counters. The internal planner needs a trusted
+  caller for a redacted report. A preview can repeat after restart. Preserve
+  the five latest distinct successful versions by first switch, all current
+  and referenced versions, unresolved operations and confirmed never-served
+  failures younger than 24 hours. Keep B2 Release and OSS retention separate.
+  Only authorized unreferenced synthetic versions may be removed. A batch
+  covers at most eight environments with at most one deletion per environment
+  per day. Track eligible count, oldest age, quota headroom and pending
+  deletes. Frequent releases can outpace cleanup. Require full list absence
+  and a definitive version 404. An uncertain deletion stays under observation
+  without another delete. Check abandoned GC leases before removing admission.
+- Drain in-flight work, disable writes and remove the sample pair to verify
+  legacy writes fail closed. If needed, restore only that pair and its app
+  admission under authorization for managed uninstall. Keep the other
+  actions disabled. Verify withdrawal, Cron shutdown and each checkpoint
+  through scaling, stable, registered versions and Function removal. Confirm
+  Trigger absence, current OSS objects, application state and zero outstanding
+  operations. Account for retained history and unresolved resources separately.
+  Remove all C1 pairs, restore the original B1 list, close all pilot switches
+  and verify rendered configuration and legacy health. Keep the offline
+  tombstone. Do not claim cleanup while any result remains unknown.

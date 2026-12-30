@@ -149,7 +149,7 @@ async function lookup(admin: Admin, scope: SecretScope): Promise<SecretRow | nul
   return data;
 }
 
-async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, env?: Env): Promise<string | null> {
+async function scopedRow(admin: Admin, scope: SecretScope, enabled: boolean) {
   validateScope(scope);
   const { appId, appEnvironmentId } = scope;
   if (appEnvironmentId !== null) {
@@ -162,7 +162,24 @@ async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, en
       await initialEnvironmentId(admin, appId) !== appEnvironmentId) {
     throw appSecretsUnavailable("wrong initial environment");
   }
+  return row;
+}
+
+async function readInMode(admin: Admin, scope: SecretScope, enabled: boolean, env?: Env): Promise<string | null> {
+  const row = await scopedRow(admin, scope, enabled);
   return row === null ? null : openScoped(scope, row, env);
+}
+
+// Read-only. Authenticate and identify the very same row, including the V1
+// initial-environment restriction. Never allocate a secret during rollback.
+export async function readEvidenceCredential(admin: Admin, scope: SecretScope, env?: Env) {
+  if (!scope.appEnvironmentId || !await secretModeEnabled(admin)) throw appSecretsUnavailable();
+  const row = await scopedRow(admin, scope, true);
+  if (!row) throw appSecretsUnavailable();
+  const value = openScoped(scope, row, env);
+  if (!value) throw appSecretsUnavailable();
+  return { value, ref: { kind: row.kind, secretId: row.id, credentialRevision: row.credential_revision,
+    gatewayEnvironmentId: null, revoked: false } };
 }
 
 // Service-side B1 deploys only. The RPC checks the full operation, actor,

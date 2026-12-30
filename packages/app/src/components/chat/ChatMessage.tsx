@@ -24,6 +24,7 @@ import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { AgentProcessCollapsible } from "./AgentProcessCollapsible";
 import { UserMessageWithMentions } from "./UserMessageWithMentions";
+import { PendingAttachmentUploadSection } from "./PendingAttachmentUploadSection";
 import { AgentReplyAttachments } from "./AgentReplyAttachments";
 import { KnowledgeSources } from "./KnowledgeSources";
 import { MessageStatusDot } from "./MessageStatusDot";
@@ -525,13 +526,26 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
         >
           <MessageStatusDot messageId={message.id} />
           <MessageContent>
-            <UserMessageWithMentions
-              content={textContent}
-              basePath={basePath}
-              leadingMentionActorIds={latestMessage.mentionActorIds}
-              mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
-              metadataAttachments={latestMessage.userAttachments}
-              userBubble={isSelfUser ? "self" : "other"}
+            {textContent.trim().length > 0 ||
+            (latestMessage.mentionActorIds?.length ?? 0) > 0 ||
+            (latestMessage.userAttachments?.length ?? 0) > 0 ? (
+              <UserMessageWithMentions
+                content={textContent}
+                basePath={basePath}
+                leadingMentionActorIds={latestMessage.mentionActorIds}
+                mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
+                metadataAttachments={latestMessage.userAttachments}
+                userBubble={isSelfUser ? "self" : "other"}
+              />
+            ) : null}
+            <PendingAttachmentUploadSection
+              messageId={message.id}
+              surface={isSelfUser ? "self" : "other"}
+              hasTextContent={
+                textContent.trim().length > 0 ||
+                (latestMessage.mentionActorIds?.length ?? 0) > 0 ||
+                (latestMessage.userAttachments?.length ?? 0) > 0
+              }
             />
           </MessageContent>
         </Message>

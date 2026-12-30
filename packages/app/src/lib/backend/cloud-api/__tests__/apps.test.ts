@@ -226,3 +226,33 @@ it("requires a matching target on the deployment page and every attempt, includi
   expect(get).toHaveBeenCalledWith(`/v1/apps/${target.appId}/environments/${target.appEnvironmentId}/deployments?cursor=${cursor}`);
   for(let i=0;i<3;i++) await expect(api.listEnvironmentDeployments(target)).rejects.toThrow();
 });
+
+describe("apps module · environment rollback", () => {
+  const target = { appId: crypto.randomUUID(), appEnvironmentId: crypto.randomUUID() };
+  const deploymentId = crypto.randomUUID();
+  const path = `/v1/apps/${target.appId}/environments/${target.appEnvironmentId}/deployments/${deploymentId}`;
+  const expected = { expectedGeneration: "9007199254740993", previewDigest: "f".repeat(64), expectedServingId: crypto.randomUUID() };
+  const body = { ...expected, requestId: crypto.randomUUID(), reason: "regression" };
+  const receipt = { operationId: crypto.randomUUID(), generation: "9007199254740994", from: "31", to: "20",
+    servingDeploymentId: deploymentId, observedAt: new Date().toISOString() };
+
+  it("pins both POSTs to one environment and sends only confirmation fields", async () => {
+    const preview = { ...expected, allowed: true, reasonCodes: [] };
+    const post = vi.fn().mockResolvedValueOnce(preview).mockResolvedValueOnce(receipt);
+    const apps = createAppsModule({ post } as unknown as CloudApiClient);
+    expect(await apps.previewEnvironmentRollback(target, deploymentId)).toEqual(preview);
+    expect(await apps.rollbackEnvironmentDeployment(target, { ...preview, ...body, deploymentId })).toEqual(receipt);
+    expect(post.mock.calls).toEqual([[path + "/rollback-preview", {}], [path + "/rollback", body]]);
+  });
+
+  it("fails closed on unsafe paths, ambiguous previews or mismatched receipts", async () => {
+    const post = vi.fn().mockResolvedValueOnce({ ...expected, allowed: true, reasonCodes: ["ledger_changed"] })
+      .mockResolvedValueOnce({ ...receipt, servingDeploymentId: crypto.randomUUID() });
+    const apps = createAppsModule({ post } as unknown as CloudApiClient);
+    await expect(apps.previewEnvironmentRollback(target, "..")).rejects.toThrow();
+    await expect(apps.rollbackEnvironmentDeployment(target, { ...body, deploymentId: "../other" })).rejects.toThrow();
+    expect(post).not.toHaveBeenCalled();
+    await expect(apps.previewEnvironmentRollback(target, deploymentId)).rejects.toThrow();
+    await expect(apps.rollbackEnvironmentDeployment(target, { ...body, deploymentId })).rejects.toThrow();
+  });
+});

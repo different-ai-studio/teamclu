@@ -331,13 +331,26 @@
       connectStream();
     }
 
+    let creatingSession = false;
     $('btn-create').onclick = async () => {
+      if (creatingSession) return;
+      creatingSession = true;
+      const btn = $('btn-create');
+      const prevText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '创建中...';
       try {
         const workspace_id = $('workspace-pick').value;
         const snap = await api('POST', '/v1/sessions', workspace_id ? { workspace_id } : {});
         attach(snap.session_id);
         await refreshSessions();
-      } catch (e) { setStatus('创建失败: ' + e.message, 'err'); }
+      } catch (e) {
+        setStatus('创建失败: ' + e.message, 'err');
+      } finally {
+        creatingSession = false;
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
     };
 
     // Empty value = let the daemon use its default workspace.

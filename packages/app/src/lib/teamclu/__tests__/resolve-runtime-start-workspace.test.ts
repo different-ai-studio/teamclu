@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const backendMocks = vi.hoisted(() => ({
   listDaemonWorkspaces: vi.fn().mockResolvedValue([]),
   createDaemonWorkspace: vi.fn(),
+  listActorDirectoryByIds: vi.fn().mockResolvedValue([]),
+  getSessionParticipants: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('@/lib/backend', () => ({
@@ -15,10 +17,10 @@ vi.mock('@/lib/backend', () => ({
       fetchLatestRuntimeForSession: vi.fn(),
     },
     actors: {
-      listActorDirectoryByIds: vi.fn().mockResolvedValue([]),
+      listActorDirectoryByIds: backendMocks.listActorDirectoryByIds,
     },
     sessions: {
-      getSessionParticipants: vi.fn().mockResolvedValue([]),
+      getSessionParticipants: backendMocks.getSessionParticipants,
     },
   }),
 }))
@@ -205,6 +207,27 @@ describe('resolveSessionWorkspaceHintForRuntimeStart', () => {
         localDaemonActorId: 'agent-1',
       }),
     ).resolves.toBe('')
+  })
+
+  it('resolves bound workspace directly from session participants without fetching directory or daemon workspaces', async () => {
+    backendMocks.listActorDirectoryByIds.mockClear()
+    backendMocks.listDaemonWorkspaces.mockClear()
+    backendMocks.getSessionParticipants.mockResolvedValueOnce([
+      { session_id: 'sess-bound', actor_id: 'agent-1', workspaceId: 'ws-bound-1' },
+    ])
+
+    await expect(
+      resolveSessionWorkspaceHintForRuntimeStart({
+        teamId: 'team-1',
+        sessionId: 'sess-bound',
+        agentActorIds: ['agent-1'],
+        localDaemonActorId: 'agent-1',
+      }),
+    ).resolves.toBe('ws-bound-1')
+
+    expect(backendMocks.getSessionParticipants).toHaveBeenCalledWith('sess-bound')
+    expect(backendMocks.listActorDirectoryByIds).not.toHaveBeenCalled()
+    expect(backendMocks.listDaemonWorkspaces).not.toHaveBeenCalled()
   })
 })
 

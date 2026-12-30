@@ -357,4 +357,43 @@ describe('NewSessionDialog', () => {
       })
     })
   })
+
+  it('ignores rapid duplicate clicks and shortcut submits while session creation is pending, then recovers on error', async () => {
+    let rejectCreate!: (err: Error) => void
+    mocks.createSessionWithFirstMessage
+      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectCreate = rej }))
+      .mockResolvedValueOnce({ sessionId: 'sess-retry' })
+
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      render(<NewSessionDialog />)
+
+      const textarea = screen.getByPlaceholderText('想聊点什么？')
+      fireEvent.change(textarea, { target: { value: 'hello slow network' } })
+      const createBtn = screen.getByRole('button', { name: /创建会话/ })
+
+      // Rapid back-to-back clicks and Cmd+Enter before React flushes disabled state
+      fireEvent.click(createBtn)
+      fireEvent.click(createBtn)
+      fireEvent.keyDown(textarea, { key: 'Enter', metaKey: true })
+
+      await waitFor(() => {
+        expect(mocks.createSessionWithFirstMessage).toHaveBeenCalledTimes(1)
+      })
+      expect(createBtn).toBeDisabled()
+
+      // Rejecting restores interactive state so the user can retry
+      rejectCreate(new Error('timeout'))
+      await waitFor(() => {
+        expect(createBtn).not.toBeDisabled()
+      })
+
+      fireEvent.click(createBtn)
+      await waitFor(() => {
+        expect(mocks.createSessionWithFirstMessage).toHaveBeenCalledTimes(2)
+      })
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
 })

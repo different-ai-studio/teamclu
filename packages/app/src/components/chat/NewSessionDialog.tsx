@@ -349,17 +349,19 @@ export function NewSessionDialog() {
 
   const clearPicks = () => setPicked(new Set())
 
+  const submittingRef = React.useRef(false)
   const canSubmit = message.trim().length > 0 && !submitting && !!teamId
 
   const handleClose = () => {
-    if (submitting) return
+    if (submitting || submittingRef.current) return
     closeDialog()
   }
 
   const handleCreate = async () => {
-    if (!canSubmit || !teamId) return
+    if (submittingRef.current || !canSubmit || !teamId) return
     const authSession = useAuthStore.getState().session
     if (!authSession?.user?.id) return
+    submittingRef.current = true
     setSubmitting(true)
     try {
       const creatorActorId = await resolveCurrentMemberActorId(
@@ -432,6 +434,7 @@ export function NewSessionDialog() {
       const { toast } = await import('sonner')
       toast.error(t('chat.newSessionDialog.createError', 'Failed to create session'))
     } finally {
+      submittingRef.current = false
       setSubmitting(false)
     }
   }

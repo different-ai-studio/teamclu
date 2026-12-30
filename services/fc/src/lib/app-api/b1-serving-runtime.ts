@@ -1,8 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { ServingSelection } from '../app-environments/fc-switch.js';
+import { confirmScopedProjection, parseScopedManifest, type KongObservation, type ScopedAttempt } from './scoped-projection.js';
 import { normalizeRelease } from '../app-environments/releases.js';
 import type { ZipArtifact } from '../app-environments/archive-evidence.js';
 import { infraEnv } from '../app-platform/infra.js';
 import type { ReleaseManifest } from '../repository-contract.js';
-import { sealedRelease, servingReader, type ServingEvidence } from './b1-evidence.js';
+import { matchesSelectedEndpoint, type SelectedEndpoint, sealedRelease, servingReader, type ServingEvidence } from './b1-evidence.js';
+import { scopedCallerCredentials } from './caller-credentials.js';
 import type { ServingFacts } from './b1-serving.js';
 import type { ServiceRpc } from './runtime-types.js';
 import { createScopedFcReadback, type ServingBinding } from './scoped-fc-readback.js';
@@ -79,4 +83,37 @@ export function b1ServingReader(rpc: ServiceRpc, env: NodeJS.ProcessEnv) {
 export function createB1Readback(rpc: ServiceRpc, env: NodeJS.ProcessEnv, shutdown?: AbortSignal) {
   const read = createScopedFcReadback(b1ServingReader(rpc, env), env);
   return (scope: Scope) => read(scope, AbortSignal.any([AbortSignal.timeout(12000), ...(shutdown ? [shutdown] : [])]));
+}
+
+/** Local contract only. No publisher or invoke wiring. A trusted transaction
+ * must read the current grant and both endpoints independently of the ACK.
+ * The observer must pin both selections at publication, never at replay. */
+export async function matchSelectedEdge(input: {
+  env: Pick<NodeJS.ProcessEnv, 'APP_SECRETS_ENCRYPTION_KEY'>;
+  grant: Pick<ScopedAttempt, 'edgeId' | 'teamId' | 'gatewayEnvironmentId' | 'routeId' | 'method' | 'path' |
+    'bindingVersion' | 'callerAppId' | 'callerAppEnvironmentId' | 'targetAppId' | 'targetAppEnvironmentId'> & { state: string };
+  attempt: ScopedAttempt;
+  caller: SelectedEndpoint;
+  target: SelectedEndpoint;
+  ack: (KongObservation & { caller: ServingSelection; target: ServingSelection }) | null;
+}): Promise<boolean> {
+  try {
+    const { grant, attempt, caller, target, ack } = structuredClone(input);
+    const { edgeId, teamId, gatewayEnvironmentId, routeId, method, path, bindingVersion,
+      callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId } = attempt;
+    if (!isDeepStrictEqual(grant, { state: 'active', edgeId, teamId, gatewayEnvironmentId, routeId,
+      method, path, bindingVersion, callerAppId, callerAppEnvironmentId, targetAppId, targetAppEnvironmentId })) return false;
+    if (!ack || !isDeepStrictEqual(ack.caller, caller.selection) ||
+        !isDeepStrictEqual(ack.target, target.selection)) return false;
+    parseScopedManifest([attempt], attempt.gatewayEnvironmentId, attempt.gatewayGeneration);
+    // Two copies of the same corrupt envelope do not prove a usable credential.
+    scopedCallerCredentials(attempt.caller, attempt.callerSecret, {
+      APP_SECRETS_ENCRYPTION_KEY: input.env.APP_SECRETS_ENCRYPTION_KEY,
+    });
+    return await matchesSelectedEndpoint(caller, attempt, 'caller') &&
+      await matchesSelectedEndpoint(target, attempt, 'target') &&
+      await confirmScopedProjection(attempt, ack);
+  } catch {
+    return false;
+  }
 }

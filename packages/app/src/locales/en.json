@@ -1119,6 +1119,7 @@
     "refreshSkillsFailed": "Could not refresh skills",
     "sendStatus": {
       "sending": "Sending…",
+      "uploadingAttachments": "Uploading attachments…",
       "delivered": "Delivered",
       "failedClickToRetry": "Failed — click to retry",
       "rejectedTitle": "Message not sent",
@@ -1663,7 +1664,7 @@
       "mentionRouteFailedTitle": "@Agent set but message can't be routed",
       "mentionRouteFailedBody": "The message contains no resolvable agent @-mention, so the local service won't reply. Make sure the agent has joined this session.",
       "attachmentUploadFailed": "Failed to upload attachment — message not sent",
-      "attachmentUploadFailedHint": "The draft is still here. Nothing was sent.",
+      "attachmentUploadFailedRetryHint": "Retry or cancel from the message bubble.",
       "attachmentUploadNoTeam": "No current team, so the attachment was not uploaded"
     },
     "imageViewer": {
@@ -1679,7 +1680,13 @@
     },
     "attachment": {
       "saveAttachment": "Save attachment",
-      "downloadFailed": "Download failed"
+      "downloadFailed": "Download failed",
+      "uploadedShort": "Uploaded",
+      "uploadFailedShort": "Failed",
+      "uploadQueuedShort": "Queued",
+      "uploadTimeout": "Upload timed out — please retry",
+      "uploadingProgressSingle": "Uploading {{percent}}%",
+      "uploadingProgressCount": "Uploading {{done}}/{{total}} · {{percent}}%"
     },
     "fileOpen": {
       "open": "Open",
@@ -2982,6 +2989,34 @@
       "lockfileOutOfSync": "pnpm-lock.yaml does not match package.json. Commit the lockfile, then retry.",
       "buildOutputMissing": "The build produced no .output/ directory. Check the build script.",
       "daemonNotConnected": "The local service is not connected, so nothing can build. Make sure it is running, then retry."
+    },
+    "rollback": {
+      "notWritten": "The original rollback ended without switching versions. Refresh deployment history.",
+      "retryBlocked": "The retry was blocked. The original rollback is still unconfirmed. Check your sign-in and environment permissions, then retry the original request.",
+      "unavailable": "This version was removed or is unavailable.",
+      "admin": "Only environment admins can roll back.",
+      "protected": "Protected environments do not support direct rollback.",
+      "busy": "Another operation is in progress in this environment.",
+      "ledger": "The database migration history has changed.",
+      "unreadable": "The database migration history could not be verified.",
+      "credentials": "Credentials have changed.",
+      "config": "Runtime settings or environment variables have changed.",
+      "binding": "The environment binding has changed.",
+      "key": "The verification key has changed.",
+      "changed": "The serving version has changed. Refresh the deployment history.",
+      "unverified": "It was not possible to verify that this rollback is safe.",
+      "agent": "Ask an agent to help with recovery.",
+      "action": "Roll back to this version",
+      "from": "Current version",
+      "to": "Target version",
+      "impact": "The existing URL will switch to the target version. A brief interruption is possible. This does not restore the database, files, Git, or external systems.",
+      "unknown": "The rollback outcome is unconfirmed. Retry only the original request.",
+      "conflict": "The preview has been updated. Review it again before confirming.",
+      "reason": "Reason for rollback",
+      "retry": "Retry original request",
+      "confirm": "Confirm rollback",
+      "sending": "Submitting rollback request…",
+      "review": "Review original request"
     },
     "deploymentHistory": {
       "details": "Version details",

@@ -24,6 +24,11 @@ export function makeAppUndeployDeps(profile?: InfraProfile): AppUndeployDeps {
         suspendDatabase: (resources, slug, operation) => suspendEnvironmentRoles({
             appId: resources.appId, orgId: resources.orgId, resources, slug,
         }, infraEnv(profile), operation),
+        async cleanupManaged(...args) {
+            const cleanup = platform.compute.fcVersions?.().cleanupManaged;
+            if (!cleanup) throw Error("fc_version_unverified");
+            return cleanup(...args);
+        },
         deleteChildren: platform.compute.deleteChildren,
         verifyRemoval: platform.compute.verifyRemoval, deleteHttpTrigger: teardown.fcOps?.deleteHttpTrigger, deleteFunction: teardown.fcOps?.deleteFunction, deleteCustomDomain: teardown.fcOps?.deleteCustomDomain, deleteArtifact: teardown.deleteOssObject, disableOAuthClient: gotrue?.disableOAuthClient };
 }
