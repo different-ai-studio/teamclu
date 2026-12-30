@@ -61,8 +61,19 @@ export async function readScopedBinding(
   tx: SnapshotTransaction & { readonly teamId?: string }, gatewayEnvironmentId: string, appId: string,
   appEnvironmentId: string, role: ScopedBinding['role'],
 ): Promise<ScopedBinding> {
+  const binding = await findScopedBinding(tx, gatewayEnvironmentId, appId, appEnvironmentId, role);
+  if (!binding) throw conflict();
+  return binding;
+}
+
+/** Only a single SQL NULL indicates an absent binding during grant preparation. */
+export async function findScopedBinding(
+  tx: SnapshotTransaction & { readonly teamId?: string }, gatewayEnvironmentId: string, appId: string,
+  appEnvironmentId: string, role: ScopedBinding['role'],
+): Promise<ScopedBinding | null> {
   const { rows } = await tx.query('select amux.app_api_scoped_binding($1,$2,$3,$4) as binding',
     [stageOneUuid(gatewayEnvironmentId), stageOneUuid(appId), stageOneUuid(appEnvironmentId), role]);
+  if (rows.length === 1 && rows[0].binding === null) return null;
   const b = rows[0]?.binding as ScopedBinding;
   if (rows.length !== 1 || !b || b.gatewayEnvironmentId !== gatewayEnvironmentId || b.appId !== appId ||
       b.appEnvironmentId !== appEnvironmentId || b.role !== role || !Number.isSafeInteger(b.revision) ||

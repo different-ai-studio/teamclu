@@ -1,3 +1,4 @@
+import { withdrawalScope, createB1AckReader, settleB1Withdrawal } from './b1-withdrawal.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isBindingRevision } from '../app-environments/access.js';
@@ -117,6 +118,7 @@ async function verifyProxies(probes: WithdrawalProbes, c: Challenge, signal: Abo
 }
 
 type Dependencies = {
+  b1Configured?: boolean;
   gatewayEnvironmentId: string;
   rpc: ServiceRpc;
   reader: () => KongPublicationAdmin;
@@ -125,6 +127,7 @@ type Dependencies = {
 };
 export function createScopedWithdrawalController({
   gatewayEnvironmentId: gateway,
+  b1Configured = false,
   rpc,
   reader,
   probes,
@@ -211,7 +214,18 @@ export function createScopedWithdrawalController({
     }
     const ops = await rpc('app_api_pending_withdrawals', { gateway, max_rows: 10 });
     if (!Array.isArray(ops) || ops.length > 10) throw Error('Invalid pending withdrawals');
-    for (const op of new Set(ops)) await reconcileWithdrawal(op, gateway);
+    for (const op of new Set(ops)) {
+      if (!b1Configured) {
+        await reconcileWithdrawal(op, gateway);
+        continue;
+      }
+      // Each gateway owns its own queue and Admin transport. Never redirect
+      // an observation to another gateway or finalize from a partial ACK.
+      const scope = await withdrawalScope(op, rpc);
+      if (!scope) continue; // Another worker may already have finished it.
+      if (!scope.gateways.includes(gateway)) throw Error('Unexpected withdrawal gateway');
+      await settleB1Withdrawal(scope, gateway, { runOnce, reconcileWithdrawal }, createB1AckReader(rpc));
+    }
   }
   return { runOnce, reconcileWithdrawal };
 }

@@ -93,6 +93,16 @@ describe("sendAgentPromptInActiveSession (outbox path)", () => {
     mocks.errorSessionId = null;
   });
 
+  it("stops a stale handoff after resolving mentions and before optimistic delivery", async () => {
+    mocks.rows = [{ id: "sess-1", team_id: "team-current" }];
+    const current = vi.fn(() => false);
+    expect(await sendAgentPromptInActiveSession("deploy", current)).toBeNull();
+    expect(current).toHaveBeenCalled();
+    expect(mocks.resolveSessionMentionActorIds).toHaveBeenCalled();
+    expect(mocks.appendMessage).not.toHaveBeenCalled();
+    expect(mocks.enqueue).not.toHaveBeenCalled();
+  });
+
   it("does nothing without an active session", async () => {
     mocks.activeSessionId = null;
     expect(await sendAgentPromptInActiveSession("explain this")).toBeNull();

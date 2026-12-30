@@ -209,6 +209,9 @@ services:
       # Alibaba DashScope (qwen), the standby provider behind DeepSeek on
       # Belayo. Unused until a catalog names a provider with this api_key_env.
       DASHSCOPE_API_KEY: "${DASHSCOPE_API_KEY:-}"
+      # OpenCode Zen & OpenCode Go (optional; supports comma-separated key pools).
+      OPENCODE_API_KEY: "${OPENCODE_API_KEY:-}"
+      OPENCODE_GO_API_KEY: "${OPENCODE_GO_API_KEY:-}"
     volumes:
       # ai/catalog.yaml is PER DEPLOYMENT and deliberately not in git; the
       # deploy creates it from ai/catalog.example.yaml when absent.

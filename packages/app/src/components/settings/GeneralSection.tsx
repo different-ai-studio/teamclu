@@ -15,6 +15,8 @@ import {
   RefreshCw,
   Shield,
   Sparkles,
+  Copy,
+  Check,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { cn, isTauri } from '@/lib/utils'
@@ -158,6 +160,31 @@ export const GeneralSection = React.memo(function GeneralSection() {
   const updateMode = useAutoUpdatePreferenceStore((s) => s.mode)
   const setUpdateMode = useAutoUpdatePreferenceStore((s) => s.setUpdateMode)
   const updaterAvailable = getFeatures().updater && !import.meta.env.DEV
+  const [updaterDeviceId, setUpdaterDeviceId] = React.useState<string | null>(null)
+  const [copiedUpdaterDeviceId, setCopiedUpdaterDeviceId] = React.useState(false)
+  React.useEffect(() => {
+    if (!isTauri() || !updaterAvailable) return
+    let cancelled = false
+    void invoke<string>('get_updater_device_id')
+      .then((id) => {
+        if (!cancelled && id) setUpdaterDeviceId(id)
+      })
+      .catch(() => { /* ignore */ })
+    return () => {
+      cancelled = true
+    }
+  }, [updaterAvailable])
+  const handleCopyUpdaterDeviceId = React.useCallback(async () => {
+    if (!updaterDeviceId) return
+    try {
+      await navigator.clipboard.writeText(updaterDeviceId)
+      setCopiedUpdaterDeviceId(true)
+      toast.success(t('settings.general.updaterDeviceIdCopied', 'Device ID copied'))
+      setTimeout(() => setCopiedUpdaterDeviceId(false), 1500)
+    } catch {
+      toast.error(t('settings.general.copyFailed', 'Could not copy to clipboard'))
+    }
+  }, [updaterDeviceId, t])
   const [closePref, setClosePref] = React.useState<'ask' | 'tray' | 'quit'>('ask')
   React.useEffect(() => {
     if (!isTauri()) return
@@ -419,6 +446,46 @@ export const GeneralSection = React.memo(function GeneralSection() {
                 </SelectItem>
               </SelectContent>
             </Select>
+            {updaterDeviceId ? (
+              <div className="mt-3 border-t border-border-soft pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t('settings.general.updaterDeviceId', 'Rollout device ID')}
+                    </div>
+                    <p className="text-[11.5px] text-muted-foreground">
+                      {t(
+                        'settings.general.updaterDeviceIdDesc',
+                        'Used to target this device in staged update rollouts.',
+                      )}
+                    </p>
+                    <p
+                      className="font-mono text-[11.5px] text-foreground break-all select-all"
+                      data-testid="updater-device-id"
+                    >
+                      {updaterDeviceId}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 shrink-0 px-2 text-[11px]"
+                    onClick={() => void handleCopyUpdaterDeviceId()}
+                    data-testid="copy-updater-device-id"
+                  >
+                    {copiedUpdaterDeviceId ? (
+                      <Check className="mr-1 h-3 w-3" />
+                    ) : (
+                      <Copy className="mr-1 h-3 w-3" />
+                    )}
+                    {copiedUpdaterDeviceId
+                      ? t('common.copied', 'Copied')
+                      : t('common.copy', 'Copy')}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </SettingCard>
       ) : null}

@@ -76,31 +76,25 @@ export async function loadAgentWorkspaceLookups(
   if (ids.length === 0) return out
 
   const backend = getBackend()
-  const [actorRows, workspaceRows] = await Promise.all([
+  const trimmedSessionId = sessionId.trim()
+  const [actorRows, workspaceRows, sessionParticipants] = await Promise.all([
     backend.actors.listActorDirectoryByIds(ids).catch(() => []),
     backend.workspaces.listDaemonWorkspaces(teamId).catch(() => []),
+    trimmedSessionId
+      ? backend.sessions.getSessionParticipants(trimmedSessionId).catch(() => [])
+      : Promise.resolve([]),
   ])
 
   for (const id of ids) {
     out.set(id, {})
   }
 
-  if (sessionId.trim()) {
-    // The participant row owns this agent's workspace for this session
-    // (ADR-0005) — one call for the whole session instead of one per agent
-    // against a team-wide runtime table.
-    try {
-      const participants = await backend.sessions.getSessionParticipants(sessionId)
-      for (const row of participants) {
-        const existing = out.get(row.actor_id)
-        if (!existing) continue
-        existing.participantSeen = true
-        const workspaceId = row.workspaceId?.trim()
-        if (workspaceId) existing.sessionWorkspaceId = workspaceId
-      }
-    } catch {
-      // offline — fall through to defaults.
-    }
+  for (const row of sessionParticipants) {
+    const existing = out.get(row.actor_id)
+    if (!existing) continue
+    existing.participantSeen = true
+    const workspaceId = row.workspaceId?.trim()
+    if (workspaceId) existing.sessionWorkspaceId = workspaceId
   }
 
   for (const row of actorRows) {
@@ -194,10 +188,13 @@ export async function resolveBoundWorkspaceForExistingSession(args: {
   const agentActorId = args.agentActorId.trim()
   const sessionId = args.sessionId.trim()
   if (!agentActorId || !sessionId || !args.teamId.trim()) return ''
-  const lookups = await loadAgentWorkspaceLookups(args.teamId, sessionId, [agentActorId]).catch(
-    () => new Map<string, AgentWorkspaceLookup>(),
-  )
-  return lookups.get(agentActorId)?.sessionWorkspaceId?.trim() || ''
+  try {
+    const participants = await getBackend().sessions.getSessionParticipants(sessionId)
+    const row = participants.find((p) => p.actor_id === agentActorId)
+    return row?.workspaceId?.trim() || ''
+  } catch {
+    return ''
+  }
 }
 
 /**

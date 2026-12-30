@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { parseApiKeys, type Catalog } from "./catalog.js";
+import {
+  DEFAULT_OPENCODE_GO_USAGE_URL,
+  DEFAULT_USAGE_PROBE_INTERVAL_SECONDS,
+  DEFAULT_USAGE_PROBE_SOFT_LIMIT_PERCENT,
+  parseApiKeys,
+  type Catalog,
+  type Provider,
+  type UsageMode,
+  type UsageProbeKind,
+} from "./catalog.js";
 
 /**
  * Several accounts with one provider, and which of them can take a request
@@ -171,20 +180,98 @@ type Cooldown = {
   status: number;
   error: string;
   at: number;
+  probe?: boolean;
 };
 
 type Stats = { ok: number; failed: number; lastUsedAt: number | null };
 
+export type UsageWindowSnapshot = {
+  status: string;
+  percent: number;
+  resetsAt: string | null;
+};
+
+export type KeyUsageSnapshot = {
+  rolling?: UsageWindowSnapshot;
+  weekly?: UsageWindowSnapshot;
+  monthly?: UsageWindowSnapshot;
+  maxPercent: number;
+  exhaustedResetsAt: string | null;
+  checkedAt: string;
+  error: string | null;
+};
+
+export type ProviderTierRouteRef = {
+  tierId: string;
+  tierName: string;
+  kind: "chat" | "image";
+  routing: "priority" | "weighted" | "failover";
+  position: number;
+  weight?: number;
+};
+
+export type ProviderBackendSummary = {
+  backendId: string;
+  upstreamModel: string;
+  routes: ProviderTierRouteRef[];
+};
+
+export type ProviderUsageProbeSummary = {
+  kind: UsageProbeKind;
+  url: string;
+  intervalSeconds: number;
+  softLimitPercent: number;
+};
+
 const WHOLE_KEY = "*";
+const MAX_PROBE_COOLDOWN_MS = 31 * 24 * 60 * 60 * 1000;
 
 export class KeyPools {
   private readonly keys = new Map<string, PooledKey[]>();
+  private readonly providers = new Map<string, Provider>();
+  private readonly providerBackends = new Map<string, ProviderBackendSummary[]>();
   /** `provider \0 keyId \0 model-or-*` → the cooldown on that slot. */
   private readonly cooldowns = new Map<string, Cooldown>();
   private readonly stats = new Map<string, Stats>();
+  /** `provider \0 keyId` → latest background usage probe snapshot. */
+  private readonly usages = new Map<string, KeyUsageSnapshot>();
 
   constructor(catalog: Catalog, env: NodeJS.ProcessEnv, private readonly now: () => number = Date.now) {
+    const routesByBackend = new Map<string, ProviderTierRouteRef[]>();
+    const addTierRoutes = (
+      kind: "chat" | "image",
+      models: Record<string, { name: string; routing: "priority" | "weighted" | "failover"; routes: { backend: string; weight?: number }[] }>,
+    ) => {
+      for (const [tierId, tier] of Object.entries(models)) {
+        tier.routes.forEach((r, position) => {
+          const list = routesByBackend.get(r.backend) ?? [];
+          list.push({
+            tierId,
+            tierName: tier.name,
+            kind,
+            routing: tier.routing,
+            position,
+            ...(r.weight !== undefined ? { weight: r.weight } : {}),
+          });
+          routesByBackend.set(r.backend, list);
+        });
+      }
+    };
+    addTierRoutes("chat", catalog.public_models);
+    addTierRoutes("image", catalog.image_models ?? {});
+
+    for (const [backendId, backend] of Object.entries(catalog.backend_models)) {
+      const list = this.providerBackends.get(backend.provider) ?? [];
+      list.push({
+        backendId,
+        upstreamModel: backend.upstream_model,
+        routes: routesByBackend.get(backendId) ?? [],
+      });
+      this.providerBackends.set(backend.provider, list);
+    }
+
     for (const [providerId, p] of Object.entries(catalog.providers)) {
+      this.providers.set(providerId, p);
       this.keys.set(
         providerId,
         parseApiKeys(env[p.api_key_env]).map((secret, position) => ({
@@ -198,13 +285,80 @@ export class KeyPools {
     }
   }
 
+  keysForProvider(providerId: string): PooledKey[] {
+    return this.keys.get(providerId) ?? [];
+  }
+
+  getUsage(providerId: string, keyId: string): KeyUsageSnapshot | null {
+    return this.usages.get(`${providerId}\0${keyId}`) ?? null;
+  }
+
+  /**
+   * Record the latest background quota probe for one key.
+   *
+   * - Preserves last-known window readings when a transient probe error occurs
+   *   so operators still see the watermark alongside the probe error.
+   * - When any window reaches 100% or reports a non-ok status, benches the key
+   *   until `exhaustedResetsAt` so requests skip straight to a cooler key.
+   * - When a subsequent probe shows the quota has reset (< 100% and ok), clears
+   *   any probe-originated cooldown immediately.
+   */
+  updateUsage(providerId: string, keyId: string, next: KeyUsageSnapshot): void {
+    const mapKey = `${providerId}\0${keyId}`;
+    const prev = this.usages.get(mapKey);
+    const merged: KeyUsageSnapshot =
+      next.error && prev
+        ? {
+            ...prev,
+            checkedAt: next.checkedAt,
+            error: next.error,
+          }
+        : next;
+    this.usages.set(mapKey, merged);
+
+    if (next.error) return;
+
+    const windows = [next.rolling, next.weekly, next.monthly].filter(
+      (w): w is UsageWindowSnapshot => Boolean(w),
+    );
+    const exhaustedWindows = windows.filter(
+      (w) => w.percent >= 100 || (w.status !== "ok" && w.status !== "active"),
+    );
+
+    const slot = `${providerId}\0${keyId}\0${WHOLE_KEY}`;
+    const now = this.now();
+    if (exhaustedWindows.length > 0) {
+      const parsedReset = next.exhaustedResetsAt ? Date.parse(next.exhaustedResetsAt) : NaN;
+      const until =
+        Number.isFinite(parsedReset) && parsedReset > now
+          ? Math.min(parsedReset, now + MAX_PROBE_COOLDOWN_MS)
+          : now + EXHAUSTED_FIRST_MS;
+      const existing = this.cooldowns.get(slot);
+      this.cooldowns.set(slot, {
+        class: "exhausted",
+        until,
+        strikes: existing?.probe ? existing.strikes : (existing?.strikes ?? 0) + 1,
+        status: 429,
+        error: `usage probe: quota reached (${next.maxPercent}%)`,
+        at: now,
+        probe: true,
+      });
+    } else {
+      const existing = this.cooldowns.get(slot);
+      if (existing?.probe) {
+        this.cooldowns.delete(slot);
+      }
+    }
+  }
+
   /**
    * Keys to try for this model, in the order to try them.
    *
-   * Healthy keys in priority order. Priority rather than round-robin: it keeps
-   * a conversation on one account, and a provider's prompt cache belongs to the
-   * account — spreading requests would turn cheap cache hits into full-price
-   * input. The next key is only reached when the one before it fails.
+   * Without `usage_probe`, healthy keys follow priority order to keep prompt
+   * caches warm on one account. When `usage_probe` is configured and live
+   * watermarks are present, cooler keys (< soft_limit_percent) are tried first
+   * in ascending watermark order (tie-breaking by priority), followed by
+   * draining keys (>= soft_limit_percent).
    */
   candidates(providerId: string, model: string): PooledKey[] {
     const now = this.now();
@@ -217,7 +371,30 @@ export class KeyPools {
         throttled.push({ key, until: Math.max(...active.map((c) => c.until)) });
       }
     }
-    if (healthy.length) return healthy;
+    if (healthy.length) {
+      const probe = this.providers.get(providerId)?.usage_probe;
+      if (probe && healthy.length > 1) {
+        const softLimit = probe.soft_limit_percent ?? DEFAULT_USAGE_PROBE_SOFT_LIMIT_PERCENT;
+        const hasSnapshot = healthy.some((k) => {
+          const u = this.usages.get(`${providerId}\0${k.id}`);
+          return Boolean(u && !u.error);
+        });
+        if (hasSnapshot) {
+          const watermarkOf = (k: PooledKey) => {
+            const u = this.usages.get(`${providerId}\0${k.id}`);
+            return u && !u.error ? u.maxPercent : 0;
+          };
+          const cool = healthy
+            .filter((k) => watermarkOf(k) < softLimit)
+            .sort((a, b) => watermarkOf(a) - watermarkOf(b) || a.position - b.position);
+          const draining = healthy
+            .filter((k) => watermarkOf(k) >= softLimit)
+            .sort((a, b) => watermarkOf(a) - watermarkOf(b) || a.position - b.position);
+          return [...cool, ...draining];
+        }
+      }
+      return healthy;
+    }
     // Nothing healthy. A throttled key is still worth trying — the alternative
     // is refusing outright, and with a pool of one that would turn a single
     // 429 into a blackout of the whole tier. An exhausted or rejected key is
@@ -289,19 +466,30 @@ export class KeyPools {
   snapshot() {
     const now = this.now();
     const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
-    return [...this.keys].map(([providerId, keys]) => ({
-      providerId,
-      keys: keys.map((key) => {
-        const prefix = `${providerId}\0${key.id}\0`;
-        const s = this.stats.get(prefix) ?? { ok: 0, failed: 0, lastUsedAt: null };
-        return {
-          id: key.id,
-          hint: key.hint,
-          position: key.position,
-          ok: s.ok,
-          failed: s.failed,
-          lastUsedAt: iso(s.lastUsedAt),
-          cooldowns: [...this.cooldowns]
+    return [...this.keys].map(([providerId, keys]) => {
+      const provider = this.providers.get(providerId);
+      const probe = provider?.usage_probe;
+      const softLimit = probe?.soft_limit_percent ?? DEFAULT_USAGE_PROBE_SOFT_LIMIT_PERCENT;
+      const usageProbe: ProviderUsageProbeSummary | null = probe
+        ? {
+            kind: probe.kind,
+            url: probe.url ?? DEFAULT_OPENCODE_GO_USAGE_URL,
+            intervalSeconds: probe.interval_seconds ?? DEFAULT_USAGE_PROBE_INTERVAL_SECONDS,
+            softLimitPercent: softLimit,
+          }
+        : null;
+      return {
+        providerId,
+        apiBase: provider?.api_base ?? "",
+        apiKeyEnv: provider?.api_key_env ?? "",
+        usageMode: (provider?.usage_mode ?? "always") as UsageMode,
+        usageProbe,
+        backends: this.providerBackends.get(providerId) ?? [],
+        keys: keys.map((key) => {
+          const prefix = `${providerId}\0${key.id}\0`;
+          const s = this.stats.get(prefix) ?? { ok: 0, failed: 0, lastUsedAt: null };
+          const usage = this.usages.get(`${providerId}\0${key.id}`) ?? null;
+          const cooldownList = [...this.cooldowns]
             .filter(([slot]) => slot.startsWith(prefix))
             .map(([slot, c]) => {
               const model = slot.slice(prefix.length);
@@ -317,10 +505,25 @@ export class KeyPools {
                 error: c.error,
                 at: iso(c.at),
               };
-            }),
-        };
-      }),
-    }));
+            });
+          const hasActiveCooldown = cooldownList.some((c) => c.active);
+          const draining = Boolean(
+            probe && !hasActiveCooldown && usage && !usage.error && usage.maxPercent >= softLimit,
+          );
+          return {
+            id: key.id,
+            hint: key.hint,
+            position: key.position,
+            ok: s.ok,
+            failed: s.failed,
+            lastUsedAt: iso(s.lastUsedAt),
+            draining,
+            usage,
+            cooldowns: cooldownList,
+          };
+        }),
+      };
+    });
   }
 
   private active(key: PooledKey, model: string, now: number): Cooldown[] {

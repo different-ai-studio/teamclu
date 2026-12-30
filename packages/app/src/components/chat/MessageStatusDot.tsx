@@ -4,7 +4,9 @@ import {
   sessionHasAgentStreamActivitySince,
   sessionHasMentionedRuntimeActiveSince,
 } from "@/lib/messages/outbox-ui-display";
+import { retryPendingAttachmentUpload } from "@/lib/attachments/optimistic-upload";
 import { useOutboxStore } from "@/stores/outbox-store";
+import { usePendingAttachmentUploadStore } from "@/stores/pending-attachment-upload-store";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
 import { cn } from "@/lib/utils";
@@ -26,6 +28,9 @@ function DeliveredCheck({ title }: { title: string }) {
  * from Supabase) or has been GC'd after delivery — in both cases the dot is
  * hidden. Mirrors iOS `OutboxStatusDot`. */
 export function MessageStatusDot({ messageId }: { messageId: string }) {
+  const pendingUpload = usePendingAttachmentUploadStore(
+    (s) => s.byMessageId[messageId],
+  );
   const entry = useOutboxStore((s) => s.byId[messageId]);
   const retry = useOutboxStore((s) => s.retry);
   const cloudPersisted = useOutboxStore((s) => Boolean(s.cloudPersistedIds[messageId]));
@@ -41,6 +46,39 @@ export function MessageStatusDot({ messageId }: { messageId: string }) {
   );
   const runtimeById = useRuntimeStateStore((s) => s.byRuntimeId);
   const { t } = useTranslation();
+
+  if (pendingUpload) {
+    if (pendingUpload.status === "failed") {
+      return (
+        <button
+          type="button"
+          onClick={() => retryPendingAttachmentUpload(messageId)}
+          className={cn(
+            "inline-flex h-4 w-4 items-center justify-center rounded-full",
+            "text-destructive hover:bg-destructive/10 transition-colors cursor-pointer",
+          )}
+          title={
+            pendingUpload.error
+              ? `${t("chat.sendStatus.failedClickToRetry", "Failed — click to retry")}: ${pendingUpload.error}`
+              : t("chat.sendStatus.failedClickToRetry", "Failed — click to retry")
+          }
+          data-testid="msg-status-failed"
+        >
+          <AlertCircle className="h-3.5 w-3.5" />
+        </button>
+      );
+    }
+    return (
+      <span
+        className="inline-flex h-4 w-4 items-center justify-center"
+        title={t("chat.sendStatus.uploadingAttachments", "正在上传附件…")}
+        data-testid="msg-status-uploading"
+      >
+        <Loader2 className="h-3 w-3 animate-spin text-muted-foreground/70" />
+      </span>
+    );
+  }
+
   if (!entry) return null;
 
   const deliveredTitle = t("chat.sendStatus.delivered", "Delivered");

@@ -1,3 +1,5 @@
+import { usePanelActive } from './use-panel-target'
+import { panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { ChevronRight, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -17,39 +19,45 @@ import { useAppsStore } from '@/stores/apps-store'
  */
 export function AppMainSessionRow({ app }: { app: AppRow }) {
   const { t } = useTranslation()
+  const active = usePanelActive()
   const [main, setMain] = React.useState<MainSession | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [busy, setBusy] = React.useState(false)
+  const busyRef = React.useRef(false)
 
   const load = React.useCallback(async () => {
     try {
-      setMain(await getBackend().apps.getAppMainSession(app.id))
+      setMain(await getBackend().apps.getAppMainSession(panelTarget(app)))
     } catch (e) {
       console.warn('[AppMainSessionRow] could not read the main session', e)
       setMain(null)
     } finally {
       setLoading(false)
     }
-  }, [app.id])
+  }, [app])
 
   React.useEffect(() => {
     setLoading(true)
     void load()
   }, [load])
 
+  const canEdit = !app.appEnvironmentId || app.canManageDeployment === true
   const enabled = main?.enabled === true
 
   const openMain = async () => {
     if (!main) return
-    const setup = openAppSession(app, main.sessionId)
+    const setup = openAppSession(app, main.sessionId).catch(() => undefined)
     useAppsStore.getState().recordAppSession(app.id, main.sessionId)
     // Loaded when used: importing the UI store restores layout prefs.
     const { useUIStore } = await import('@/stores/ui')
+    if (!active.current) return
     await useUIStore.getState().switchToSession(main.sessionId, { keepSidebarFilter: true })
-    await setup.catch(() => undefined)
+    await setup
   }
 
   const turnOn = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const out = await enableAppMainSession(
@@ -57,13 +65,17 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
         t('apps.mainSession.sessionTitle', '{{name}} · 主会话', { name: app.name }),
         main?.sessionId,
       )
+      if (!active.current) return
       if (!out.ok) {
         toast.error(t('apps.mainSession.enableFailed', '没能开启主会话：{{message}}', { message: out.message }))
         return
       }
       toast.success(t('apps.mainSession.enabled', '主会话已开启，页面里的动作会交给 agent 处理'))
       await load()
+    } catch (error) {
+      if (active.current) toast.error(String(error))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -82,9 +94,9 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
     }
     setBusy(true)
     try {
-      setMain(await getBackend().apps.setAppServerActions(app.id, enabled))
+      setMain(await getBackend().apps.setAppServerActions(panelTarget(app), enabled))
     } catch (e) {
-      toast.error(String(e))
+      if (active.current) toast.error(String(e))
     } finally {
       setBusy(false)
     }
@@ -93,9 +105,9 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
   const turnOff = async () => {
     setBusy(true)
     try {
-      setMain(await getBackend().apps.disableAppMainSession(app.id))
+      setMain(await getBackend().apps.disableAppMainSession(panelTarget(app)))
     } catch (e) {
-      toast.error(String(e))
+      if (active.current) toast.error(String(e))
     } finally {
       setBusy(false)
     }
@@ -136,7 +148,7 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
             type="checkbox"
             className="mt-0.5"
             checked={main?.serverActionsEnabled === true}
-            disabled={busy}
+            disabled={busy || !canEdit}
             onChange={(e) => void setServerActions(e.target.checked)}
           />
           <span className="min-w-0">
@@ -151,7 +163,7 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
         </label>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || !canEdit}
           onClick={() => void turnOff()}
           className="mt-0.5 px-1.5 text-[11.5px] text-muted-foreground hover:text-ink-2 disabled:opacity-50"
         >
@@ -171,7 +183,7 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
       </p>
       <button
         type="button"
-        disabled={busy}
+        disabled={busy || !canEdit}
         onClick={() => void turnOn()}
         className="mt-1.5 inline-flex items-center gap-1.5 rounded-[7px] border border-border px-2.5 py-1 text-[12px] text-foreground transition-colors hover:bg-panel disabled:opacity-50"
       >

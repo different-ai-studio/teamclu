@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { randomUUID } from "node:crypto";
+import { isZipArtifact } from "../../src/lib/app-environments/archive-evidence.js";
 import { S3Client } from "@aws-sdk/client-s3";
 import { makeFcOps, type EnsureFunctionArgs } from "../../src/lib/app-platform/aliyun/fc.js";
 import { readOssArchiveChecksum } from "../../src/lib/app-platform/aliyun/oss.js";
@@ -148,9 +150,19 @@ test("Alibaba S3-compatible HEAD middleware extracts only the raw OSS CRC64 resp
   });
   try {
     assert.equal(await readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal), checksum);
+    const physical = { versionId: "recovered-1", size: 1024 };
+    const scoped = () => readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal, physical);
+    headers["x-oss-version-id"] = "recovered-1";
+    headers["content-length"] = "1024";
+    assert.equal(await scoped(), checksum);
+    headers["x-oss-version-id"] = "recovered-2";
+    assert.equal(await scoped(), undefined);
+    headers["x-oss-version-id"] = "recovered-1";
+    headers["content-length"] = "2048";
+    assert.equal(await scoped(), undefined);
     delete headers["x-oss-hash-crc64ecma"];
     assert.equal(await readOssArchiveChecksum(s3, "archive-bucket", args.ossObjectName, controller.signal), undefined);
-    assert.equal(requests, 2);
+    assert.equal(requests, 5);
   } finally {
     s3.destroy();
   }
@@ -339,4 +351,18 @@ test("scoped trigger and custom domain writes preserve an ambiguous transport ou
       assert.deepEqual(calls, existing ? ["create", "update"] : ["create"]);
     }
   }
+});
+
+test("sealed archive accepts only exact immutable evidence and a canonical release path", () => {
+  const locator = `oss://stage-one/app-releases/${randomUUID()}/${randomUUID()}/${"b".repeat(64)}/code.zip`;
+  const evidence = { kind: "zip", locator, digest: "sha256:" + "a".repeat(64), versionId: "v1+/=.", size: 5, crc64: checksum };
+  assert.ok(isZipArtifact(evidence));
+  for (const change of [
+    { locator: locator.replace("stage-one", "stage.one") }, { locator: locator.replace("stage-one", "ab") },
+    { extra: "untrusted" }, { kind: "container" }, { locator: locator + "?query" },
+    { locator: locator.replace("code.zip", "../code.zip") }, { digest: "SHA256:" + "a".repeat(64) },
+    { size: 0 }, { size: 1.5 }, { size: Number.MAX_SAFE_INTEGER + 1 },
+    { crc64: "18446744073709551616" }, { crc64: "00" }, { crc64: 123 },
+    ...["", "null", "v 1", "v\n", "v".repeat(1025)].map(versionId => ({ versionId })),
+  ]) assert.equal(isZipArtifact({ ...evidence, ...change }), false);
 });

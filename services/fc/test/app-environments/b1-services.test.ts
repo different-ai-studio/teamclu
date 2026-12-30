@@ -56,7 +56,7 @@ import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { ensureSecret } from "../../src/lib/provisioning/environment-secrets.js";
 import { verifyCronSignature } from "../../src/lib/app-cron-signing.js";
 
-Object.assign(process.env,{TEAMCLU_APP_ENVIRONMENT_PILOT_IDS:appId,ALIYUN_ACCOUNT_ID:"123",
+Object.assign(process.env,{ALIYUN_ACCOUNT_ID:"123",
   APPS_REGION:"cn-hangzhou",APPS_OSS_BUCKET:"archive",APPS_PUBLIC_DOMAIN:"apps.test",
   APP_SECRETS_ENCRYPTION_KEY:Buffer.alloc(32,8).toString("base64")});
 

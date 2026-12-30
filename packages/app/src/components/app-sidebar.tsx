@@ -16,7 +16,8 @@ import {
   SidebarHeader,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { cn } from "@/lib/utils"
+import { cn, isTauri } from "@/lib/utils"
+import { isMacPlatform } from "@/lib/platform"
 import { sidebarSearchWithShortcutLabel } from "@/lib/platform-labels"
 import { Button } from "@/components/ui/button"
 import { AnimatedClock } from "@/components/ui/animated-clock"
@@ -479,6 +480,12 @@ export function AppSidebar({
   }
 
   const settingsLabel = t('common.settings', 'Settings')
+  // Only macOS Tauri windows overlay traffic lights into the top-left of the
+  // webview. On Windows/Linux (native title bar above the page), rail mode puts
+  // the pin toggle in the footer, so an h-12 SidebarHeader would be 48px of
+  // empty dead air above 新聊天.
+  const hasOverlayTrafficLights = isTauri() && isMacPlatform()
+  const showSidebarHeader = hasOverlayTrafficLights || (!rail && (canPin || isMobile))
 
   return (
     <Sidebar
@@ -507,20 +514,22 @@ export function AppSidebar({
       />
       <NavRailModeContext.Provider value={mode}>
       <div className="flex h-full flex-col overflow-hidden">
-        {/* Header: custom traffic lights (Tauri) or spacer + icon group */}
-        <SidebarHeader
-          className="flex-row items-center h-12 shrink-0 px-2 pt-0 pb-0"
-          data-tauri-drag-region
-        >
-          <TrafficLights />
-          {/* Flexible drag region */}
-          <div className="flex-1" data-tauri-drag-region />
-          {/* The traffic lights fill the collapsed rail's header, so the pin
-              control only shows once the rail has widened. */}
-          {!rail && (canPin || isMobile) ? <SidebarCollapseToggle /> : null}
-        </SidebarHeader>
+        {/* Header: custom traffic lights (macOS Tauri) or collapse toggle (expanded) */}
+        {showSidebarHeader ? (
+          <SidebarHeader
+            className="flex-row items-center h-12 shrink-0 px-2 pt-0 pb-0"
+            data-tauri-drag-region
+          >
+            <TrafficLights />
+            {/* Flexible drag region */}
+            <div className="flex-1" data-tauri-drag-region />
+            {/* The traffic lights fill the collapsed rail's header, so the pin
+                control only shows once the rail has widened. */}
+            {!rail && (canPin || isMobile) ? <SidebarCollapseToggle /> : null}
+          </SidebarHeader>
+        ) : null}
 
-        <SidebarContent className="overflow-hidden">
+        <SidebarContent className={cn("overflow-hidden", !showSidebarHeader && "pt-2.5")}>
           <NavRail />
         </SidebarContent>
 

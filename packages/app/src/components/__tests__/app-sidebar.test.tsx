@@ -93,9 +93,24 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
+const platformMocks = vi.hoisted(() => ({
+  isTauri: false,
+  isMac: false,
+}))
+
+const sidebarMocks = vi.hoisted(() => ({
+  open: false,
+  isMobile: false,
+}))
+
 vi.mock('@/lib/utils', () => ({
-  isTauri: () => false,
+  isTauri: () => platformMocks.isTauri,
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
+}))
+
+vi.mock('@/lib/platform', () => ({
+  isMacPlatform: () => platformMocks.isMac,
+  isWindowsPlatform: () => !platformMocks.isMac,
 }))
 
 vi.mock('@/lib/ui/date-format', () => ({
@@ -169,8 +184,18 @@ vi.mock('@/components/ui/sidebar', () => ({
     </div>
   ),
   SidebarFooter: ({ children }: any) => <div>{children}</div>,
-  SidebarHeader: ({ children }: any) => <div>{children}</div>,
-  useSidebar: () => ({ toggleSidebar: vi.fn(), state: 'expanded' }),
+  SidebarHeader: ({ children, className }: any) => (
+    <div data-testid="sidebar-header" className={className}>
+      {children}
+    </div>
+  ),
+  useSidebar: () => ({
+    toggleSidebar: vi.fn(),
+    state: sidebarMocks.open ? 'expanded' : 'collapsed',
+    open: sidebarMocks.open,
+    isMobile: sidebarMocks.isMobile,
+    hasSidebar: true,
+  }),
 }))
 
 vi.mock('@/components/ui/traffic-lights', () => ({
@@ -223,6 +248,10 @@ import { AppSidebar } from '@/components/app-sidebar'
 describe('AppSidebar', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    platformMocks.isTauri = false
+    platformMocks.isMac = false
+    sidebarMocks.open = false
+    sidebarMocks.isMobile = false
     sessionStoreMocks.sessions = [
       { id: 's1', title: 'Session One', updatedAt: new Date('2025-01-01'), messages: [] },
       { id: 's2', title: 'Session Two', updatedAt: new Date('2025-01-02'), messages: [] },
@@ -363,6 +392,38 @@ describe('AppSidebar', () => {
       fireEvent.error(triggerAvatar()!)
       expect(triggerAvatar()).toBeNull()
       expect(screen.getByText('M')).toBeDefined()
+    })
+  })
+
+  describe('header spacing without macOS traffic lights', () => {
+    it('omits the empty h-12 sidebar header in rail mode on Windows Tauri and adds compact top padding', () => {
+      platformMocks.isTauri = true
+      platformMocks.isMac = false
+      sidebarMocks.open = false
+
+      render(<AppSidebar />)
+      expect(screen.queryByTestId('sidebar-header')).toBeNull()
+      expect(screen.getByTestId('sidebar-content').className).toContain('pt-2.5')
+    })
+
+    it('keeps the h-12 sidebar header in expanded mode on Windows Tauri for the collapse toggle', () => {
+      platformMocks.isTauri = true
+      platformMocks.isMac = false
+      sidebarMocks.open = true
+
+      render(<AppSidebar />)
+      expect(screen.getByTestId('sidebar-header')).toBeDefined()
+      expect(screen.getByTestId('sidebar-content').className).not.toContain('pt-2.5')
+    })
+
+    it('keeps the h-12 sidebar header in rail mode on macOS Tauri for overlay traffic lights', () => {
+      platformMocks.isTauri = true
+      platformMocks.isMac = true
+      sidebarMocks.open = false
+
+      render(<AppSidebar />)
+      expect(screen.getByTestId('sidebar-header')).toBeDefined()
+      expect(screen.getByTestId('sidebar-content').className).not.toContain('pt-2.5')
     })
   })
 })

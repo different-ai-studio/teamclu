@@ -27,6 +27,16 @@ use crate::config::workspace_link::{
 /// active team meant an app belonging to another team failed the check and got
 /// a `teamclu-team` directory planted in its source tree.
 pub fn is_app_workspace(ws_path: &str) -> bool {
+    under_app_root(ws_path, false)
+}
+
+/// Custom checkouts may not have their declaration yet. Only use this hint
+/// for process pooling, not to change their existing workspace link policy.
+pub(crate) fn is_app_attachment(ws_path: &str) -> bool {
+    Path::new(ws_path).join("teamclu.app.json").is_file() || under_app_root(ws_path, true)
+}
+
+fn under_app_root(ws_path: &str, include_custom: bool) -> bool {
     let teams_root = crate::config::layout::teams_dir();
     if path_is_under(ws_path, &crate::http::apps::apps_data_root()) {
         return true;
@@ -36,7 +46,16 @@ pub fn is_app_workspace(ws_path: &str) -> bool {
         .into_iter()
         .flatten()
         .flatten()
-        .any(|entry| path_is_under(ws_path, &entry.path().join("apps")))
+        .any(|entry| {
+            path_is_under(ws_path, &entry.path().join("apps"))
+                || (include_custom
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && entry.file_name().to_str().is_some_and(|team| {
+                        crate::sync::app_workdir::all_overrides(team)
+                            .iter()
+                            .any(|(_, root)| root.is_absolute() && path_is_under(ws_path, root))
+                    }))
+        })
 }
 
 /// Whether `ws_path` sits inside `root`. Compares canonicalized paths when both

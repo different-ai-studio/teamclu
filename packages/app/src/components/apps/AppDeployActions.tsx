@@ -1,3 +1,5 @@
+import { EnvironmentPreview } from './EnvironmentPreview'
+import { usePanelActive } from './use-panel-target'
 import { useTranslation } from 'react-i18next'
 import { Eye, Globe, Loader2, Rocket, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -6,8 +8,7 @@ import { toast } from 'sonner'
 import { useEffect, useState } from 'react'
 import { resolveAppType } from '@/lib/apps/app-types'
 import { getBackend } from '@/lib/backend/provider'
-import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
-import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
+import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import { useAppsStore } from '@/stores/apps-store'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { openAppAuth, openAppEnv, openAppPreview } from '@/lib/tabs/app-tabs'
@@ -23,7 +24,9 @@ import type { AppRow } from '@/lib/backend/types'
  */
 export function AppDeployActions({ app }: { app: AppRow }) {
   const { t } = useTranslation()
-  const requesting = useAppDeployRequestPending(app.id)
+  const active = usePanelActive()
+  const deploy = useDeployConfirmation(app)
+  const { requesting } = deploy
   const [confirmingSetup, setConfirmingSetup] = useState(false)
   const [setupOpen, setSetupOpen] = useState(false)
   const [reviewed, setReviewed] = useState(false)
@@ -37,7 +40,9 @@ export function AppDeployActions({ app }: { app: AppRow }) {
     if (!setupOpen || !showMigrations) return
     let cancelled = false
     // Recheck target access on each open, even when the list cached a prior detail.
-    void getBackend().apps.getApp(app.id).then(
+    const apps = getBackend().apps
+    const read = app.appEnvironmentId ? apps.getApp(app.id, { appEnvironmentId: app.appEnvironmentId }) : apps.getApp(app.id)
+    void read.then(
       (detail) => {
         if (cancelled) return
         // A static copy can become a data app before its first deployment.
@@ -48,16 +53,16 @@ export function AppDeployActions({ app }: { app: AppRow }) {
       () => { if (!cancelled) setPreview(null) },
     )
     return () => { cancelled = true }
-  }, [app.id, setupOpen, showMigrations, previewAttempt])
+  }, [app.id, app.appEnvironmentId, setupOpen, showMigrations, previewAttempt])
 
   const confirmSetup = async () => {
     if (!reviewed || !canReview || confirmingSetup || requesting) return
     setConfirmingSetup(true)
     try {
-      await useAppsStore.getState().confirmAppCopyDeployment(app.id)
+      await useAppsStore.getState().confirmAppCopyDeployment(app.appEnvironmentId ? { appId: app.id, appEnvironmentId: app.appEnvironmentId } : app.id)
       setSetupOpen(false)
     } catch {
-      toast.error(t('apps.copy.confirmSetupFailed'))
+      if (active.current) toast.error(t('apps.copy.confirmSetupFailed'))
     } finally {
       setConfirmingSetup(false)
     }
@@ -65,7 +70,7 @@ export function AppDeployActions({ app }: { app: AppRow }) {
 
   const blocked = deployDisabledReason(app)
   const inFlight = isDeployInFlight(app)
-  const deployDisabled = requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
+  const deployDisabled = deploy.disabled || requesting || inFlight || app.provisionStatus !== 'ready' || !!blocked
   const previewUrl = app.publicUrl ?? app.fcEndpoint
   const previewDisabled = !previewUrl || app.fcStatus !== 'live'
 
@@ -77,20 +82,20 @@ export function AppDeployActions({ app }: { app: AppRow }) {
       setSetupOpen(true)
       return
     }
-    void requestAgentDeploy(app)
+    deploy.start()
   }
 
   const liveUrl = app.fcStatus === 'live' ? (app.publicUrl ?? app.fcEndpoint ?? null) : null
 
   return (
     <div className="space-y-2.5" data-testid="app-deploy-actions">
-      <div className="grid grid-cols-2 gap-2">
+      <div className={app.appEnvironmentId ? "grid" : "grid grid-cols-2 gap-2"}>
         <Button
           type="button"
           size="sm"
           disabled={deployDisabled}
           onClick={handleDeploy}
-          title={t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
+          title={app.appEnvironmentId ? t('apps.confirmPinHint') : t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
           data-testid="app-deploy-actions-deploy"
           className="h-8 gap-1.5 rounded-[7px] text-[12.5px]"
         >
@@ -99,9 +104,9 @@ export function AppDeployActions({ app }: { app: AppRow }) {
           ) : (
             <Rocket className="h-3.5 w-3.5" />
           )}
-          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : t('apps.deploy', '部署')}
+          {requesting || inFlight ? t('apps.deploying', '部署中…') : app.copyDeploymentPending ? t('apps.copy.setupTitle') : app.appEnvironmentId ? t('apps.publish', '发布') : t('apps.deploy', '部署')}
         </Button>
-        <Button
+        {!app.appEnvironmentId && <Button
           type="button"
           variant="outline"
           size="sm"
@@ -112,9 +117,10 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         >
           <Eye className="h-3.5 w-3.5" />
           {t('apps.preview', '预览')}
-        </Button>
+        </Button>}
       </div>
 
+      {deploy.confirmation}
       {app.copyDeploymentPending && (
         <Dialog open={setupOpen} onOpenChange={setSetupOpen}>
           <DialogContent>
@@ -170,10 +176,10 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         </Dialog>
       )}
 
-      <p className="flex items-center gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
+      {!app.appEnvironmentId && <p className="flex items-center gap-1.5 text-[11.5px] leading-snug text-muted-foreground">
         <Sparkles className="h-3 w-3 shrink-0 text-faint" />
         {t('apps.deployViaAgentHint', '发一条消息让 AI 检查、提交并部署')}
-      </p>
+      </p>}
 
       {blocked && !['uninstalling', 'uninstall_failed'].includes(app.fcStatus ?? '') && (
         <p className="text-[11.5px] leading-snug text-faint">
@@ -181,9 +187,8 @@ export function AppDeployActions({ app }: { app: AppRow }) {
         </p>
       )}
 
-      {/* The uninstall control reads its own permission from the server and
-          renders nothing for a visitor; this row only needs a deployment. */}
-      {app.fcStatus && app.fcStatus !== 'not_deployed' && (
+      {/* Scoped history is readable even before the first successful deployment. */}
+      {(app.appEnvironmentId || (app.fcStatus && app.fcStatus !== 'not_deployed')) && (
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border-soft pt-2.5">
           {liveUrl && (
             <a
@@ -202,7 +207,8 @@ export function AppDeployActions({ app }: { app: AppRow }) {
               </span>
             </a>
           )}
-          <AppDeploymentControl app={app} compact disabled={requesting || inFlight} />
+          {app.appEnvironmentId && <EnvironmentPreview app={app} />}
+          <AppDeploymentControl key={app.appEnvironmentId ?? app.id} app={app} compact disabled={requesting || inFlight} />
         </div>
       )}
     </div>

@@ -52,8 +52,7 @@ test("permission PUT accepts literal none, uses path IDs and rejects duplicate t
   assert.deepEqual(calls, [{ appId, appEnvironmentId, memberId, level: "none", expectedRevision }]);
 });
 
-test("pilot defaults closed, authenticates first and never passes identity from a request", async () => {
-  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+test("environment permissions authenticate first and never pass identity from a request", async () => {
   const input = { appId, appEnvironmentId, memberId, level: "inherit" as const, expectedRevision };
   const db = appsSupabase({ calls: [], actorRow: { id: memberId } });
   let count = 0;
@@ -66,17 +65,8 @@ test("pilot defaults closed, authenticates first and never passes identity from 
       return { data: { bindingRevision: expectedRevision } };
     } };
   } });
-  try {
-    delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    await assert.rejects(repo.setAppEnvironmentPermission(input), { statusCode: 404 });
-    assert.equal(count, 0);
-    process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
-    assert.deepEqual(await repo.setAppEnvironmentPermission(input), { bindingRevision: expectedRevision });
-    assert.equal(count, 1);
-  } finally {
-    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
-  }
+  assert.deepEqual(await repo.setAppEnvironmentPermission(input), { bindingRevision: expectedRevision });
+  assert.equal(count, 1);
 });
 
 test("legacy adapters never project a hidden secondary default or serve overridden resources with app admin rights", async () => {
@@ -90,7 +80,15 @@ test("legacy adapters never project a hidden secondary default or serve overridd
   };
   const db = appsSupabase({ sharedState: state, calls: [], actorRow: { id: "actor-app-1" } });
   const repo = appsRepo(db).withAppEnvironment(initialId);
-  assert.doesNotMatch(JSON.stringify(await repo.getApp(appId)), new RegExp(appEnvironmentId));
+  // Missing scoped service evidence cannot fall through to the app-wide row.
+  await assert.rejects(repo.getApp(appId), { code: "app_environment_unavailable" });
+  const original = db.rpc.bind(db);
+  db.rpc = async (name: string, args: any) => {
+    if (name !== "environment_operation") return original(name, args);
+    assert.equal(args.p_action, "list");
+    const override = state.app_environment_permissions.find(row => row.app_environment_id === args.p_environment);
+    return override?.level === "read" ? { error: { code: "PT403" } } : { data: null };
+  };
   state.app_environment_permissions.push({ app_id: appId, app_environment_id: initialId, member_id: "actor-app-1", level: "read" });
   await assert.rejects(repo.listAppEnv(appId), { statusCode: 403 });
   state.app_environments.push({ id: appEnvironmentId, app_id: appId });
@@ -108,8 +106,7 @@ test("environment role reads preserve explicit none and fail closed on invalid s
   await assert.rejects(effectiveEnvironmentRole(actor("owner"), appId, appEnvironmentId), { statusCode: 503 });
 });
 
-test("permission list is pilot-only, non-cacheable, actor-bound and rejects target selectors", async () => {
-  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+test("permission list is non-cacheable, actor-bound and rejects target selectors", async () => {
   const api = new Hono();
   const items = [{ appEnvironmentId, name: "Test", memberId, level: "none", effectiveRole: "none",
     editable: true, bindingRevision: expectedRevision }];
@@ -124,19 +121,11 @@ test("permission list is pilot-only, non-cacheable, actor-bound and rejects targ
   registerApps(createHonoRouterAdapter(api, { createRepository: () => repository, createAuthRepository: () => ({}) }));
   const get = (query = "") => api.request(`/v1/apps/${appId}/environment-permissions${query}`,
     { headers: { authorization: "Bearer fixture" } });
-  try {
-    delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    assert.equal((await get()).status, 404);
-    process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
-    assert.equal((await get("?appEnvironmentId=" + initialId)).status, 400);
-    const res = await get();
-    assert.equal(res.status, 200);
-    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
-    assert.deepEqual(await res.json(), { items });
-    forbidden = true;
-    assert.equal((await get()).status, 403);
-  } finally {
-    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
-  }
+  assert.equal((await get("?appEnvironmentId=" + initialId)).status, 400);
+  const res = await get();
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+  assert.deepEqual(await res.json(), { items });
+  forbidden = true;
+  assert.equal((await get()).status, 403);
 });

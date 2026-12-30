@@ -10,7 +10,7 @@ import { infraEnv } from "../app-platform/infra.js";
 import { purgeEnvironmentDatabase } from "../provisioning/app-database-retirement.js";
 import { readGotrueOAuthConfig } from "../provisioning/gotrue-oauth.js";
 import { retireRepository, type PurgeRepository } from "../teamclu-apps/forge-repos.js";
-import { environmentPilotEnabled, isBindingRevision } from "./access.js";
+import { isBindingRevision } from "./access.js";
 import { uuid } from "./inventory.js";
 import { environmentUnavailable } from "./resolve.js";
 import { verifiedResources, type ResourceTarget } from "./resources.js";
@@ -42,6 +42,11 @@ export async function sweepVersions(
   signal: AbortSignal,
   verifyOnly = false,
 ) {
+  // Only B1 staging and user files belong to an environment purge. T10's
+  // separate app-releases namespace can be shared by multiple deployments.
+  const parts = Prefix.split("/");
+  check(parts.length === 3 && !parts[2] && uuid.test(parts[1]) &&
+    ["env-files", "app-files", "apps", "env-deployments"].includes(parts[0]));
   const request = (command: unknown) => {
     signal.throwIfAborted();
     return client.send(command, { abortSignal: signal });
@@ -150,7 +155,7 @@ async function retireOAuth(id: string, signal: AbortSignal, verify: boolean) {
 
 function resolveJob(job: PurgeJob) {
   check(
-    environmentPilotEnabled(job.appId) &&
+    uuid.test(job.appId) &&
       [job.owner, job.operationId, job.batchId].every((id) => uuid.test(id)) &&
       job.steps &&
       Array.isArray(job.targets) &&
@@ -195,31 +200,25 @@ function resolveJob(job: PurgeJob) {
   });
 }
 
+let afterApp: string | null = null;
 export function purgeQueue(db: any, remove?: PurgeRepository) {
   const rpc = (p_action: string, p_input: object) => lifecycleRpc(db, "environment_purge", { p_action, p_input });
   return {
     async claimPurge(deadline: number, limit: number) {
       const jobs: PurgeJob[] = [];
-      const ids = new Set(
-        (process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS ?? "")
-          .toLowerCase()
-          .split(",")
-          .map((id) => id.trim()),
-      );
-      const apps = [...ids].filter((id) => uuid.test(id));
-      let candidates = apps;
-      if (apps.length > 1) {
-        try {
-          candidates = await rpc("list", { apps });
-          check(Array.isArray(candidates));
-        } catch {
-          console.warn("Could not list environment purges");
-          return jobs;
-        }
+      if (Date.now() >= deadline || limit <= 0) return jobs;
+      let candidates: string[];
+      try {
+        candidates = await lifecycleRpc(db, "environment_maintenance", { p_action: "purge", p_after: afterApp });
+        check(Array.isArray(candidates) && candidates.length <= 2 && candidates.every(id => uuid.test(id)));
+        if (!candidates.length) afterApp = null;
+      } catch {
+        console.warn("Could not list environment purges");
+        return jobs;
       }
       for (const appId of new Set(candidates)) {
         if (Date.now() >= deadline || jobs.length >= limit) break;
-        if (!ids.has(appId) || !uuid.test(appId)) continue;
+        afterApp = appId;
         try {
           const job = await rpc("claim", { appId });
           if (job) {

@@ -28,7 +28,7 @@ import { useSessionStore } from "@/stores/session-store";
  * signed-in team context to send from. It never creates a session: the
  * composer owns that flow.
  */
-export async function sendAgentPromptInActiveSession(prompt: string): Promise<string | null> {
+export async function sendAgentPromptInActiveSession(prompt: string, stillCurrent?: () => boolean): Promise<string | null> {
   const content = prompt.trim();
   if (!content) return null;
 
@@ -107,6 +107,11 @@ export async function sendAgentPromptInActiveSession(prompt: string): Promise<st
     createdAt,
     model,
   });
+
+  // Targeted handoffs can expire during actor and mention lookup.
+  if (stillCurrent && (!stillCurrent() || useSessionSelectionStore.getState().activeSessionId !== sessionId ||
+      useAuthStore.getState().session?.user.id !== authSession.user.id ||
+      useCurrentTeamStore.getState().team?.id !== teamId)) return null;
 
   // 1. Optimistic bubble; dedup-by-id makes the live echo a no-op.
   useSessionMessageStore.getState().appendMessage(sessionId, message);

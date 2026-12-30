@@ -74,6 +74,35 @@ impl AppOps<'_> {
         }
     }
 
+    /// Existing runtime sessions cannot be queried as work sessions. For
+    /// every other candidate, reject a work binding before touching Git.
+    /// The scoped PUT repeats the exclusion under the session row lock.
+    pub async fn check_runtime_candidate(
+        &self,
+        scoped: &AppOps<'_>,
+        app: uuid::Uuid,
+        session: uuid::Uuid,
+    ) -> Result<(), OpError> {
+        match scoped
+            .get(
+                &app_path(&app.to_string(), "/agent"),
+                "Checking the current runtime session",
+            )
+            .await
+        {
+            Ok(existing) if existing["sessionId"] == session.to_string() => return Ok(()),
+            Err(err) if err.kind != ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        if self.work_binding(app, session).await?.is_some() {
+            return Err(OpError::conflict(
+                "work_session",
+                "A work session cannot become a runtime session",
+            ));
+        }
+        Ok(())
+    }
+
     /// `agent enable` — make `session_id` the app's main session, answered by
     /// this daemon's agent. `worktree` is the main session's own worktree on
     /// this machine, when there is one.
@@ -91,10 +120,13 @@ impl AppOps<'_> {
             )
             .with_next("amuxd status")
         })?;
-        let seat = match worktree {
-            Some(dir) => Some(self.seat_on_worktree(row, session_id, &agent, dir).await?),
-            None => None,
-        };
+        // The scoped PUT checks the runtime/work-session exclusion under
+        // lock. Never move a development participant before it succeeds.
+        let scoped = row["appEnvironmentId"].is_string();
+        let mut seat = None;
+        if let (false, Some(dir)) = (scoped, worktree) {
+            seat = Some(self.seat_on_worktree(row, session_id, &agent, dir).await?);
+        }
         let m = self
             .put(
                 &app_path(&app_id, "/agent"),
@@ -102,6 +134,9 @@ impl AppOps<'_> {
                 "Turning on the app's main session",
             )
             .await?;
+        if let (true, Some(dir)) = (scoped, worktree) {
+            seat=Some(self.seat_on_worktree(row, session_id, &agent, dir).await.map_err(|_|OpError::upstream("runtime_seat_incomplete","Main session enabled. Retry enable with the same session to finish seating the daemon."))?);
+        }
         Ok(json!({
             "action": "agent_enable",
             "app_id": app_id,
@@ -313,6 +348,53 @@ mod tests {
         let out = ops.agent_show(&row()).await.unwrap();
         assert!(out["main_session"].is_null());
         assert_eq!(out["next"], "amuxd app agent enable --session <id>");
+    }
+
+    #[tokio::test]
+    async fn environment_work_candidate_refused_before_any_mutation() {
+        let cloud = FakeCloud::default();
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let app = uuid::Uuid::from_u128(1);
+        let session = uuid::Uuid::from_u128(2);
+        cloud.reply(Method::Get,&format!("/v1/apps/{app}/sessions/{session}/work-binding"),
+            json!({"appId":app,"sessionId":session,"appEnvironmentId":uuid::Uuid::from_u128(3),"branch":"test","bindingRevision":"9","repositoryId":"github:42"}));
+        assert_eq!(
+            ops.check_runtime_candidate(&ops, app, session)
+                .await
+                .unwrap_err()
+                .code,
+            "work_session"
+        );
+        assert!(cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(m, _, _)| *m == Method::Get));
+    }
+
+    #[tokio::test]
+    async fn environment_rejected_main_session_never_moves_the_work_seat() {
+        let cloud = FakeCloud::default();
+        cloud.fail(
+            Method::Put,
+            "/v1/apps/a1/agent",
+            409,
+            r#"{"code":"work_session"}"#,
+        );
+        let (daemon, host) = (FakeDaemon::default(), TestHost);
+        let ops = AppOps::new(&cloud, &daemon, &host);
+        let mut scoped = row();
+        scoped["appEnvironmentId"] = json!("e");
+        assert_eq!(
+            ops.agent_enable(&scoped, "s1", Some("/w/main"))
+                .await
+                .unwrap_err()
+                .code,
+            "work_session"
+        );
+        assert_eq!(cloud.calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

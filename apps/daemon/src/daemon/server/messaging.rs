@@ -833,6 +833,32 @@ impl DaemonServer {
                         }
                     }
                     if persist {
+                        let cited_ids =
+                            crate::runtime::turn_aggregator::extract_memory_citation_ids(
+                                &metadata_json,
+                            );
+                        if !cited_ids.is_empty() {
+                            let active_team = crate::config::layout::active_team();
+                            if !active_team.is_empty()
+                                && active_team != crate::config::layout::UNCLAIMED_TEAM
+                            {
+                                let backend = self.backend.clone();
+                                let first_session_id =
+                                    trace_targets.first().map(|t| t.session_id.clone());
+                                let first_message_id =
+                                    trace_targets.first().map(|t| t.message_id.clone());
+                                tokio::spawn(async move {
+                                    let payload = serde_json::json!({
+                                        "sessionId": first_session_id,
+                                        "messageId": first_message_id,
+                                        "memoryIds": cited_ids,
+                                    });
+                                    let _ = backend
+                                        .record_team_memory_citations(&active_team, payload)
+                                        .await;
+                                });
+                            }
+                        }
                         if let Some(trace) = self.turn_traces.take(agent_id, &turn_id) {
                             crate::runtime::turn_trace::spawn_trace_upload(
                                 self.backend.clone(),

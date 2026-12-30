@@ -27,6 +27,14 @@ interface SetupEntry {
 
 const entries = new Map<string, SetupEntry>()
 
+// Workspace setup can be cached. Permission to start an agent cannot.
+// Keep this gate even when setup fails or the local checkout is forgotten.
+const workChecks = new Map<string, () => Promise<boolean>>()
+
+export function registerWorkCheck(sessionId: string, verify: () => Promise<boolean>) {
+  workChecks.set(sessionId, verify)
+}
+
 /**
  * How long a runtime start waits on a setup before going ahead anyway. Past
  * this the setup is stuck on the network, and blocking the agent forever would
@@ -73,23 +81,27 @@ export function recordAppSessionSetup(appId: string, sessionId: string): void {
 
 /**
  * Resolves once any setup started for this session has settled, or after
- * `timeoutMs`. Never rejects: a failed setup is the setup's to report, and the
- * caller only needs to know it may proceed.
+ * `timeoutMs`. Legacy sessions remain best-effort. Work sessions require
+ * both completed workspace setup and fresh authorization.
  */
 export async function waitForAppSessionSetup(
   sessionId: string,
   timeoutMs: number = APP_SESSION_SETUP_WAIT_MS,
 ): Promise<void> {
   const entry = entries.get(sessionId)
-  if (!entry) return
+  const verify = workChecks.get(sessionId)
+  if (!entry && !verify) return
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      entry.promise.catch(() => false),
+    const ready = await Promise.race([
+      entry?.promise.catch(() => false) ?? Promise.resolve(false),
       new Promise((resolve) => {
         timer = setTimeout(resolve, timeoutMs)
       }),
     ])
+    if (verify && (!(await verify()) || !ready || workChecks.get(sessionId) !== verify)) {
+      throw new Error('Work session unavailable')
+    }
   } finally {
     clearTimeout(timer)
   }
@@ -104,4 +116,48 @@ export function forgetAppSessionSetups(appId: string): void {
   for (const [sessionId, entry] of entries) {
     if (entry.appId === appId) entries.delete(sessionId)
   }
+}
+
+/** Runtime starts may precede the sidebar, including after a window reload.
+ * Resolve linkage under the caller's identity before adding any participants.
+ * Only load app-session and its store graph for a linked application. */
+export async function prepareRuntimeSession(sessionId: string, teamId: string): Promise<void> {
+  const { getBackend } = await import('@/lib/backend')
+  const { sessions, apps } = getBackend()
+  const row = await sessions.getSession(sessionId, teamId)
+  if (!row || row.id !== sessionId || row.team_id !== teamId) throw new Error('Session unavailable')
+
+  let appId = row.app_id
+  if (appId === undefined) {
+    // Older detail endpoints omitted appId. The team-scoped list already
+    // exposed it, and can positively identify ordinary sessions.
+    let cursor: import('@/lib/backend/types').SessionListCursor | null = null
+    do {
+      const page = await sessions.listCurrentActorSessions({ teamId, cursor, limit: 50 })
+      const linked = page.rows.find(item => item.id === sessionId && item.team_id === teamId)
+      if (linked) {
+        appId = linked.app_id
+        break
+      }
+      cursor = page.nextCursor ?? null
+    } while (cursor)
+  }
+  if (appId !== null) {
+    if (!appId) throw new Error('Session linkage unavailable')
+    const app = (await apps.listApps(teamId)).find(item => item.id === appId && item.teamId === teamId)
+    if (!app || app.environmentMode === 'unknown') throw new Error('Work session unavailable')
+    if (app.environmentMode !== 'legacy') {
+      const { openAppSession } = await import('./app-session')
+      // openAppSession already performed the live permission check. Inspect
+      // its actual workspace result, including setup failures it normally
+      // tolerates when only the history is being displayed.
+      await openAppSession(app, sessionId, true)
+      const entry = entries.get(sessionId)
+      if (entry?.appId !== appId || !(await entry.promise) || entry !== entries.get(sessionId)) {
+        throw new Error('Work session unavailable')
+      }
+      return
+    }
+  }
+  await waitForAppSessionSetup(sessionId)
 }

@@ -11,6 +11,18 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+/// A development host and its command must both be in the actual app
+/// checkout. Resolve symlinks before checking directory components.
+pub fn owns_session_paths(root: &Path, host: &str, cwd: &str) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    [host, cwd].iter().all(|raw| {
+        let path = Path::new(raw);
+        path.is_absolute() && path.canonicalize().is_ok_and(|p| p.starts_with(&root))
+    })
+}
+
 /// Read the override for `app_id`, if any.
 pub fn read_override(team_id: &str, app_id: &str) -> Option<PathBuf> {
     let app_id = app_id.trim();

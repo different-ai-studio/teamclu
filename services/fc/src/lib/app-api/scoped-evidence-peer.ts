@@ -1,3 +1,4 @@
+import { assertDenialChallenge, type B1DenialProbes } from './b1-denial.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -14,7 +15,8 @@ type WithSignal<T extends (arg: never) => unknown> = (
 /** Trusted local integrations only. Host is a virtual host, never a transport
  * destination. claimNonce must atomically consume a nonce across restarts for
  * the complete key lifetime (this protocol has no client timestamp). */
-export type EvidenceSources = Partial<WithdrawalProbes> & {
+export type EvidenceSources = Partial<WithdrawalProbes & B1DenialProbes> & {
+  denialChallenges?(gateway: string, edge: string, signal: AbortSignal): Promise<unknown>;
   claimNonce(nonce: string, signal: AbortSignal): Promise<boolean>;
   readDeployment: ReturnType<typeof createScopedFcReadback>;
   observeProvider?: WithSignal<ScopedObserverDependencies['observeProvider']>;
@@ -132,6 +134,19 @@ async function dispatch(
           Array.isArray(result.proxyIds) &&
           result.proxyIds.every(member),
       );
+      return result;
+    }
+    case '/v1/scoped/denial': {
+      exact(input, 'proxyId nonce challenge');
+      check(s.inspectDenial && s.members && s.denialChallenges && member(input.proxyId) && input.nonce === nonce);
+      assertDenialChallenge(input.challenge, gateway);
+      const rows = await s.denialChallenges(gateway, input.challenge.edgeId, signal);
+      check(isDeepStrictEqual(rows, [input.challenge]));
+      check((await s.members(gateway, signal)).proxyIds.includes(input.proxyId));
+      signal.throwIfAborted();
+      // Isolated proxy only. The source must short-circuit before any real upstream.
+      const result = await s.inspectDenial(structuredClone(input), signal);
+      check(isDeepStrictEqual(result, { ...input, status: result.status, upstreamHits: result.upstreamHits }));
       return result;
     }
     case '/v1/scoped/inspect': {

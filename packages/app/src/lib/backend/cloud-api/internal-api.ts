@@ -1,4 +1,5 @@
-import type { InternalApi } from '../internal-api'
+import { appEnvironmentQuery } from '@/lib/apps/environment-target'
+import type { EnvironmentCaller, EnvironmentProvider, InternalApi } from '../internal-api'
 import type { CloudApiClient } from './http'
 
 const enc = encodeURIComponent
@@ -20,8 +21,38 @@ const query = (b: Parameters<typeof versions>[0]) =>
     expectedRouteVersion: String(b.routeVersion),
   })
 
+function scoped(appId: string, appEnvironmentId: string) {
+  appEnvironmentQuery({ appId, appEnvironmentId })
+  return `/v1/apps/${appId}/environments/${appEnvironmentId}/internal-api/`
+}
+const grants = (target: EnvironmentProvider) => scoped(target.targetAppId, target.targetAppEnvironmentId) + 'grants'
+const key = (caller: EnvironmentCaller) => scoped(caller.callerAppId, caller.callerAppEnvironmentId) + 'reauthorize'
+
+function callerFields({ callerAppId, callerAppEnvironmentId }: EnvironmentCaller) {
+  appEnvironmentQuery({ appId: callerAppId, appEnvironmentId: callerAppEnvironmentId })
+  return { callerAppId, callerAppEnvironmentId }
+}
+
 export function createInternalApi(client: CloudApiClient): InternalApi {
   return {
+    checkEnvironmentGrant(input) {
+      const params = new URLSearchParams({ ...callerFields(input), operationId: input.operationId })
+      return client.get(grants(input) + '?' + params)
+    },
+    grantEnvironment(input) {
+      const { operationId, method, path } = input
+      const requestId = crypto.randomUUID()
+      return client.post(grants(input), { ...callerFields(input), operationId, method, path, requestId }, {
+        idempotencyKey: requestId,
+      })
+    },
+    environmentGrant: (target, edgeId) => client.get(grants(target) + '/' + enc(edgeId)),
+    revokeEnvironment: (target, edgeId) => client.delete(grants(target) + '/' + enc(edgeId), write()),
+    environmentKeyStatus: (caller) => client.get(key(caller)),
+    reauthorizeEnvironment(caller, reservationId) {
+      const requestId = crypto.randomUUID()
+      return client.post(key(caller), { requestId, reservationId }, { idempotencyKey: requestId })
+    },
     entryEvidence: (app) => client.get(base(app) + 'entry-evidence'),
     catalog(team, q, cursor) {
       const params = new URLSearchParams()

@@ -277,7 +277,7 @@ export function mapApp(r: any, forgeFields: Record<string, unknown> = NO_FORGE_F
 }
 
 export const SESSION_FULL_COLUMNS =
-  "id, team_id, title, mode, idea_id, primary_agent_id, created_by_actor_id, summary, last_message_preview, last_message_at, acp_session_id, binding, gateway_key, source, cron_job_id, parent_session_id, thread_root_message_id, archived_at, knowledge_mode, created_at, updated_at";
+  "id, team_id, title, mode, idea_id, app_id, primary_agent_id, created_by_actor_id, summary, last_message_preview, last_message_at, acp_session_id, binding, gateway_key, source, cron_job_id, parent_session_id, thread_root_message_id, archived_at, knowledge_mode, created_at, updated_at";
 
 // `source` / `source_id` identify the gateway an EXTERNAL actor came in through
 // (wecom / wechat / feishu / discord / kook / seatalk / email + the id in that
@@ -289,6 +289,7 @@ export const ACTOR_DIRECTORY_COLUMNS =
 
 export function mapSessionFull(row) {
   return {
+    appId: row?.app_id ?? null,
     id: row?.id,
     teamId: row?.team_id ?? null,
     title: row?.title ?? "",

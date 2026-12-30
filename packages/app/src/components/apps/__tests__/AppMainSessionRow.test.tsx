@@ -22,7 +22,7 @@ vi.mock("@/stores/apps-store", () => ({
 
 import { AppMainSessionRow } from "../AppMainSessionRow";
 
-const APP = { id: "app-1", name: "招聘" } as never;
+const APP = { environmentMode: "legacy", id: "app-1", name: "招聘" } as never;
 const MAIN = {
   appId: "app-1",
   sessionId: "s1",

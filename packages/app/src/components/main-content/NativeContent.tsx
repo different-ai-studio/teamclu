@@ -7,13 +7,16 @@ import {
   decodeCloudVersionTarget,
   decodeKnowledgeConflictTarget,
   decodeKnowledgeReviewTarget,
+  decodeTeamMemoryTarget,
   decodeTeamShareTarget,
   decodeVersionHistoryTarget,
+  isTeamMemoryCandidatesTarget,
 } from "@/lib/tabs/teamshare-target"
 import {
   decodeAppAccessTarget,
   decodeAppAuthTarget,
   decodeAppCronTarget,
+  decodeAppViewsTarget,
   decodeAppDataTarget,
   decodeAppEnvTarget,
   decodeAppSettingsTarget,
@@ -47,6 +50,14 @@ const KnowledgeReviewTab = lazyNamed(
   () => import("@/components/teamshare/KnowledgeReviewTab"),
   "KnowledgeReviewTab",
 )
+const TeamMemoryDetailTab = lazyNamed(
+  () => import("@/components/memory/TeamMemoryDetailTab"),
+  "TeamMemoryDetailTab",
+)
+const TeamMemoryCandidatesTab = lazyNamed(
+  () => import("@/components/memory/TeamMemoryDetailTab"),
+  "TeamMemoryCandidatesTab",
+)
 const TeamShareTabContent = lazyNamed(
   () => import("@/components/teamshare/TeamShareTabContent"),
   "TeamShareTabContent",
@@ -78,6 +89,10 @@ const AppFilesTabContent = lazyNamed(
 const AppCronTabContent = lazyNamed(
   () => import("@/components/apps/AppCronTabContent"),
   "AppCronTabContent",
+)
+const AppViewsTabContent = lazyNamed(
+  () => import("@/components/apps/AppViewsTabContent"),
+  "AppViewsTabContent",
 )
 const AppEnvTabContent = lazyNamed(
   () => import("@/components/apps/AppEnvTabContent"),
@@ -150,6 +165,9 @@ function resolveNativeBody(target: string) {
   const appCron = decodeAppCronTarget(target)
   if (appCron) return <AppCronTabContent appId={appCron.appId} />
 
+  const appViews = decodeAppViewsTarget(target)
+  if (appViews) return <AppViewsTabContent appId={appViews.appId} />
+
   const appEnv = decodeAppEnvTarget(target)
   if (appEnv) return <AppEnvTabContent appId={appEnv.appId} />
 
@@ -168,6 +186,11 @@ function resolveNativeBody(target: string) {
 
   const reviewId = decodeKnowledgeReviewTarget(target)
   if (reviewId) return <KnowledgeReviewTab candidateId={reviewId} />
+
+  const memoryId = decodeTeamMemoryTarget(target)
+  if (memoryId) return <TeamMemoryDetailTab memoryId={memoryId} />
+
+  if (isTeamMemoryCandidatesTarget(target)) return <TeamMemoryCandidatesTab />
 
   const versionPath = decodeVersionHistoryTarget(target)
   if (versionPath !== undefined) {

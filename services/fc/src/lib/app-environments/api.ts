@@ -174,3 +174,4 @@ export function apiEnvironmentFacts(snapshot: import("./snapshot.js").Environmen
 
 // Service-only evidence. The legacy inventory RPC never selects a default environment for v2.
 export { verifyScopedGateway, type ScopedGatewayEvidence } from "./kong.js";
+export { verifyApigDeployment } from './apig.js';

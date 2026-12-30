@@ -22,6 +22,7 @@ mod checkout;
 mod cloud;
 mod daemon;
 mod deploy;
+mod environment;
 mod error;
 mod files;
 mod local;
@@ -52,6 +53,7 @@ pub use deploy::{
     deploy_failure_request, mint_git_credential, require_artifact_verification,
     return_git_credential, DeployArgs, GitCredential, DEPLOY_GIT_SYNC_HINT,
 };
+pub use environment::{environment_action, EnvironmentCloud, EnvironmentTarget, WorkBinding};
 pub use error::{ErrorKind, OpError};
 pub use files::{
     encode_file_path, guess_content_type, storage_path, upload_destination, FilesQuery,
@@ -106,6 +108,9 @@ pub const REAUTH: &str = "this daemon's cloud session has expired — check `amu
 pub trait Host: Send + Sync {
     /// An app was created, changed or deployed — refresh whatever shows it.
     fn app_changed(&self, _row: &Value) {}
+
+    /// Scoped preflight minted this attempt. Persist only its public identity.
+    fn deployment_attempt(&self, _attempt: uuid::Uuid) {}
 
     /// The git author a seed commits as, `(name, email)`. Either half may be
     /// missing; the daemon has its own default.

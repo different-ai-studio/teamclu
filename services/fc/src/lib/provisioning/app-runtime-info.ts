@@ -115,6 +115,7 @@ export async function verifyPrivateDeployment(
   expectedEnv: Record<string, string>,
   signal: AbortSignal,
   envCheck: "subset" | "exact-internal-api" = "subset",
+  expectedTriggerId?: string,
 ): Promise<void> {
   const name = resolveAppFunctionName(target);
   const { platform } = resolveAppPlatform(profile);
@@ -125,7 +126,16 @@ export async function verifyPrivateDeployment(
     throw Error("Private trigger verification failed");
   }
   signal.throwIfAborted();
+  if (expectedTriggerId !== undefined && await ops.readHttpTriggerId?.(name, signal) !== expectedTriggerId) {
+    throw Error("Private trigger identity mismatch");
+  }
+  signal.throwIfAborted();
   const live: any = await platform.compute.getFunction(name, region, signal);
+  verifyFunctionReceipt(live, name, receipt, expectedEnv, envCheck);
+}
+
+export function verifyFunctionReceipt(live: any, name: string, receipt: FunctionDeployEvidence,
+  expectedEnv: Record<string, string>, envCheck: "subset" | "exact-internal-api") {
   const env = live?.environmentVariables;
   const { functionId, deployMarker, artifactKind, artifactIdentity } = receipt;
   const archive = artifactKind === "fc-zip-checksum";

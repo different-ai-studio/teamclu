@@ -1,170 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { makeFcOps } from '../../src/lib/app-platform/aliyun/fc.js';
-import { verifiedResources } from '../../src/lib/app-environments/resources.js';
-import { finalizeDeploy, type FinalizeDeps, type FinalizeInput } from '../../src/lib/provisioning/app-deploy.js';
 import { installOriginEnv } from '../fixtures/apps-origin-auth/config.js';
-import { scopedObserverFixture } from './scoped-observer-fixture.js';
+import { setup } from './scoped-fc-fixture.js';
 
-function setup(provider = false, update = false, revoke = false) {
-  const { attempt, env, callerLive, targetLive } = scopedObserverFixture();
-  const { teamId, caller: binding, gatewayHost } = attempt;
-  const attemptId = provider ? attempt.targetDeploymentId : attempt.callerDeploymentId;
-  const { appId, appEnvironmentId: environmentId } = provider ? attempt.target : binding;
-  const code = 'e-k7m2q9vx4n8p',
-    orgId = randomUUID();
-  const app = {
-    id: appId,
-    org_id: orgId,
-    slug: 'demo',
-    app_code: 'a-k7m2q9vx4n8p',
-    infra_profile: null,
-    function_naming_mode: 'environment_code' as const,
-    fc_function_name: code,
-    fc_region: 'cn-hangzhou',
-    oss_bucket: null,
-  };
-  const resources = verifiedResources(
-    { appId, environmentId, mode: 'active' },
-    attemptId,
-    {
-      app,
-      environmentId,
-      code,
-      initial: false,
-      generation: provider ? 7 : 8,
-      bindings: [],
-      currentDeploymentId: null,
-    },
-    { ALIYUN_ACCOUNT_ID: '123', APPS_REGION: app.fc_region, APPS_OSS_BUCKET: 'archive' },
-    undefined,
-    {
-      appId,
-      environmentId,
-      attemptId,
-      operationId: randomUUID(),
-      generation: provider ? '7' : '8',
-      token: 'test',
-    },
-  );
-  const target = {
-    teamId,
-    appId,
-    appEnvironmentId: environmentId,
-    attemptId,
-    revision: (provider ? attempt.targetArtifact : attempt.callerArtifact)[1]!,
-    generation: provider ? '7' : '8',
-    artifactKey: resources.artifactKey,
-    image: null,
-    gitCommitSha: null,
-  };
-  const material = {
-    target: { ...target },
-    callers: provider ? [] : [{ binding, secret: attempt.callerSecret, targets: [gatewayHost] }],
-    providers: provider ? [{ binding: attempt.target, key: attempt.targetPublicKey }] : [],
-  };
-  const events: string[] = [];
-  const writes: Record<string, string>[] = [];
-  if (update) resources.functionId = 'fn';
-  let body: any = update ? { layers: [] } : undefined;
-  const ops = makeFcOps(
-    {
-      async getFunction() {
-        if (!body) throw { statusCode: 404 };
-        return {
-          body: {
-            ...body,
-            functionId: 'fn',
-            functionName: code,
-            functionArn: 'acs:fc:' + resources.region + ':' + resources.account + ':functions/' + code,
-            state: 'Active',
-            lastUpdateStatus: 'Successful',
-            codeChecksum: '1234567890',
-            layers: body.layers.map((arn: string) => ({ arn })),
-          },
-        };
-      },
-      async updateFunctionWithOptions(_: string, request: any) {
-        events.push('update');
-        body = request.body;
-        writes.push(body.environmentVariables);
-      },
-      async createFunctionWithOptions(request: any) {
-        events.push('write');
-        body = request.body;
-        writes.push(body.environmentVariables);
-      },
-    },
-    {
-      bucket: resources.artifactBucket,
-      role: 'fixture-role',
-      region: app.fc_region,
-      async readArchiveChecksum(key) {
-        assert.equal(key, resources.artifactKey);
-        if (revoke) {
-          events.push('revoke');
-          material.callers[0].secret.revoked_at = 'now';
-        }
-        return '1234567890';
-      },
-    },
-  );
-  const deps: FinalizeDeps = {
-    env,
-    scopedDeployment: {
-      target,
-      read: async () => {
-        events.push('read');
-        return material;
-      },
-    },
-    fcOps: {
-      ensureFunction: ops.ensureFunction.bind(ops),
-      ensureScopedFunction: ops.ensureScopedFunction,
-      ensureHttpTrigger: async () => ({ internetUrlDisabled: true }),
-      ensureCustomDomain: async (_, domain) => 'http://' + domain,
-      readHttpTriggerId: async () => 'trigger',
-    },
-  };
-  const input: FinalizeInput = {
-    appId,
-    orgId,
-    slug: app.slug,
-    appType: 'static_web',
-    functionNamingMode: 'environment_code',
-    environmentCode: code,
-    resources,
-    deploymentEnvironmentId: environmentId,
-    fcFunctionName: code,
-    ossObjectName: resources.artifactKey!,
-    requireConfirmedDeployment: true,
-    declaration: {
-      build: { kind: 'node', output: 'dist' },
-      start: {
-        port: 8000,
-        fcRuntime: 'custom.debian10',
-        command: ['/opt/nodejs20/bin/node'],
-        args: ['server/index.mjs'],
-        layers: ['Nodejs20:3'],
-      },
-    },
-    verifyRuntimeSecrets: async () => {
-      events.push('verify');
-    },
-  };
-  return {
-    deps,
-    input,
-    events,
-    writes,
-    material,
-    target,
-    callerLive,
-    targetLive,
-    release: () => finalizeDeploy(deps, input),
-  };
-}
 
 test('B1 writes the scoped caller after a fresh server read, with no credential in the result', async (t) => {
   t.after(installOriginEnv());
@@ -198,7 +37,7 @@ test('missing, misbound, legacy or changed credentials cannot reach FC', async (
       f.material.target.revision = 'a'.repeat(40);
     },
     (f) => {
-      f.input.resources!.artifactKey = f.input.ossObjectName = 'other/code.zip';
+      f.input.resources!.artifactKey = f.target.artifactKey = f.material.target.artifactKey = 'other/code.zip';
     },
     (f) => {
       f.material.callers[0].secret.encryption_version = 1;
@@ -232,6 +71,85 @@ test('missing, misbound, legacy or changed credentials cannot reach FC', async (
       (e: Error & { providerOutcome?: string }) =>
         e.providerOutcome === 'not_written' && !e.message.includes('sensitive'),
     );
+    assert.equal(f.writes.length, 0);
+  }
+});
+
+test('restored ZIP keeps the original scoped identity and rejects a drifting physical object', async (t) => {
+  t.after(installOriginEnv());
+  for (const drift of [false, true]) {
+    const f = setup();
+    f.input.ossObjectName = f.input.ossObjectName.replace(/[0-9a-f]{64}/, 'd'.repeat(64));
+    if (drift) {
+      f.fc.checksum = '456';
+      await assert.rejects(f.release(), { providerOutcome: 'not_written', code: 'archive_unverified' });
+      assert.ok(!f.events.includes('write'));
+    } else {
+      assert.equal((await f.release()).providerOutcome, 'confirmed');
+      assert.equal(f.writes.length, 1);
+    }
+  }
+});
+
+test('only an explicit SDK rejection of the submitted ZIP checksum proves no write', async (t) => {
+  t.after(installOriginEnv());
+  const message = "The code checksum '34044184860920542' calculated by server does not match client provided checksum '1234567890'";
+  for (const update of [false, true]) {
+    for (const [Message, name, rejected] of [
+      [message, 'ClientError', true],
+      [message, 'Error', false],
+      [message + ' unrelated', 'ClientError', false],
+      [message.replace('1234567890', '0'), 'ClientError', false],
+      [message.replace('34044184860920542', '1234567890'), 'ClientError', false],
+    ] as const) {
+      const f = setup(false, update);
+      f.fc.error = Object.assign(new Error('private'), {
+        name, statusCode: 400, code: 'InvalidArgument', data: { Code: 'InvalidArgument', Message },
+      });
+      await assert.rejects(f.release(), rejected
+        ? { providerOutcome: 'not_written', code: 'archive_unverified' }
+        : { providerOutcome: 'unknown', code: 'provider_outcome_unknown' });
+      assert.ok(f.events.includes(update ? 'update' : 'write'));
+    }
+  }
+});
+
+test('scoped ZIP requires the claimed sealed locator and digest through dispatch', async (t) => {
+  t.after(installOriginEnv());
+  for (const change of [
+    (f) => { f.input.ossObjectName = f.input.resources!.artifactKey!; },
+    (f) => { delete f.input.archiveEvidence; },
+    (f) => { f.input.archiveEvidence!.digest = 'sha256:' + '0'.repeat(64); },
+    (f) => { f.input.archiveEvidence!.locator = f.input.archiveEvidence!.locator.replace('archive/', 'wrong/'); },
+    (f) => { f.input.ossObjectName = f.input.ossObjectName.replace(f.input.appId, randomUUID()); },
+    (f) => {
+      const evidence = f.input.archiveEvidence!;
+      evidence.locator = evidence.locator.replace(/[0-9a-f]{64}/, 'c'.repeat(64));
+    },
+    (f) => {
+      f.input.ossObjectName = f.input.ossObjectName.replace(f.target.attemptId, randomUUID());
+    },
+    (f) => { f.input.archiveEvidence!.versionId = 'null'; },
+    (f) => { f.input.archiveEvidence!.size = 0; },
+    (f) => { f.input.ossObjectName = f.input.ossObjectName.replace(/[0-9a-f]{64}/, 'A'.repeat(64)); },
+
+    (f) => { f.input.ossBucketName = 'other-archive'; },
+    (f) => {
+      f.material.target.sealedArchive.digest = f.target.sealedArchive.digest = 'sha256:' + 'b'.repeat(64);
+    },
+    (f) => {
+      Reflect.deleteProperty(f.material.target, 'sealedArchive');
+      Reflect.deleteProperty(f.target, 'sealedArchive');
+    },
+    (f) => {
+      f.input.verifyRuntimeSecrets = async () => {
+        f.material.target.sealedArchive.locator += '.replaced';
+      };
+    },
+  ] satisfies ((f: ReturnType<typeof setup>) => void)[]) {
+    const f = setup();
+    change(f);
+    await assert.rejects(f.release(), { providerOutcome: 'not_written' });
     assert.equal(f.writes.length, 0);
   }
 });

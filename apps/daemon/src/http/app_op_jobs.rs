@@ -45,6 +45,10 @@ pub struct OpRecord {
     pub team_id: String,
     pub app_id: Option<String>,
     pub app_name: Option<String>,
+    #[serde(default)]
+    pub app_environment_id: Option<uuid::Uuid>,
+    #[serde(default)]
+    pub attempt_id: Option<uuid::Uuid>,
     pub state: String,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -62,7 +66,7 @@ impl OpRecord {
     /// The snapshot `op status` / `op list` answer with.
     pub fn snapshot(&self) -> Value {
         let end = self.finished_at.unwrap_or_else(chrono::Utc::now);
-        json!({
+        let mut snapshot = json!({
             "op": self.op,
             "action": self.action,
             "state": self.state,
@@ -72,7 +76,12 @@ impl OpRecord {
             "elapsed_s": (end - self.started_at).num_seconds().max(0),
             "result": self.result,
             "error": self.error,
-        })
+        });
+        if let Some(env) = self.app_environment_id {
+            snapshot["appEnvironmentId"] = json!(env);
+            snapshot["attemptId"] = json!(self.attempt_id);
+        }
+        snapshot
     }
 }
 
@@ -102,6 +111,22 @@ static LIVE: LazyLock<Mutex<HashMap<String, watch::Sender<OpRecord>>>> =
 #[derive(Debug, Clone)]
 pub struct OpStore {
     dir: PathBuf,
+}
+
+/// Only the owner of the running flow can bind its server attempt.
+#[derive(Debug, Clone)]
+pub struct OpProgress {
+    store: OpStore,
+    tx: watch::Sender<OpRecord>,
+}
+
+impl teamclu_apps::Host for OpProgress {
+    fn deployment_attempt(&self, attempt: uuid::Uuid) {
+        self.tx.send_modify(|rec| {
+            rec.attempt_id = Some(attempt);
+            self.store.persist(rec);
+        });
+    }
 }
 
 impl OpStore {
@@ -141,7 +166,8 @@ impl OpStore {
         team_id: &str,
         app_id: Option<String>,
         app_name: Option<String>,
-        run: F,
+        app_environment_id: Option<uuid::Uuid>,
+        run: impl FnOnce(OpProgress) -> F,
     ) -> OpRecord
     where
         F: std::future::Future<Output = Result<Value, OpError>> + Send + 'static,
@@ -152,6 +178,8 @@ impl OpStore {
             team_id: team_id.to_string(),
             app_id,
             app_name,
+            app_environment_id,
+            attempt_id: None,
             state: "running".into(),
             started_at: chrono::Utc::now(),
             finished_at: None,
@@ -164,6 +192,10 @@ impl OpStore {
 
         let store = self.clone();
         let op = rec.op.clone();
+        let run = run(OpProgress {
+            store: store.clone(),
+            tx: tx.clone(),
+        });
         tokio::spawn(async move {
             // A panic in the flow must still end the record, as unknown.
             let outcome = tokio::spawn(run).await;
@@ -286,10 +318,10 @@ impl OpStore {
     }
 
     /// The operations still running on one app.
-    pub fn active_on(&self, app_id: &str) -> Vec<Value> {
+    pub fn active_on(&self, app_id: &str, env: Option<uuid::Uuid>) -> Vec<Value> {
         self.list(true, 20)
             .into_iter()
-            .filter(|r| r.app_id.as_deref() == Some(app_id))
+            .filter(|r| r.app_id.as_deref() == Some(app_id) && r.app_environment_id == env)
             .map(|r| r.snapshot())
             .collect()
     }
@@ -310,6 +342,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn b2_deploy_op_polling_keeps_environment_and_attempt_across_restart() {
+        use teamclu_apps::Host;
+        let dir = tempfile::tempdir().unwrap();
+        let team = "b2-op-poll";
+        let store = OpStore::new(dir.path(), team);
+        let env = uuid::Uuid::from_u128(2);
+        let attempt = uuid::Uuid::from_u128(3);
+        for state in ["succeeded", "failed", "unknown"] {
+            let (ready, observed) = tokio::sync::oneshot::channel();
+            let (finish, wait) = tokio::sync::oneshot::channel();
+            let rec = store.start(
+                "deploy",
+                team,
+                Some("app".into()),
+                None,
+                Some(env),
+                move |progress| async move {
+                    progress.deployment_attempt(attempt);
+                    ready.send(()).unwrap();
+                    wait.await.unwrap();
+                    match state {
+                        "succeeded" => Ok(json!({"attemptId":attempt,"appEnvironmentId":env})),
+                        "failed" => Err(OpError::conflict("build_failed", "failed")),
+                        _ => Err(OpError::unknown("deploy_outcome_unknown", "unknown")),
+                    }
+                },
+            );
+            assert_eq!(rec.snapshot()["appEnvironmentId"], env.to_string());
+            observed.await.unwrap();
+            let snap = store.get(&rec.op).unwrap().snapshot();
+            assert_eq!(snap["attemptId"], attempt.to_string());
+            assert_eq!(store.active_on("app", Some(env)).len(), 1);
+            assert!(store.active_on("app", None).is_empty());
+            assert!(store.active_on("app", Some(attempt)).is_empty());
+            let restart = interrupted(store.read(&rec.op).unwrap()).snapshot();
+            assert_eq!(restart["attemptId"], attempt.to_string());
+            assert_eq!(restart["state"], "unknown");
+            finish.send(()).unwrap();
+            let done = finished(&store, &rec.op).await;
+            assert_eq!(done.state, state);
+            assert_eq!(done.snapshot()["attemptId"], attempt.to_string());
+            assert_eq!(done.snapshot()["appEnvironmentId"], env.to_string());
+            assert_eq!(store.read(&rec.op), Some(done));
+        }
+    }
+
+    #[tokio::test]
     async fn an_operation_ends_in_the_state_its_outcome_says() {
         let dir = tempfile::tempdir().unwrap();
         let store = OpStore::new(dir.path(), "t-outcomes");
@@ -319,14 +398,15 @@ mod tests {
             "t-outcomes",
             Some("a-outcomes".into()),
             None,
-            async { Ok(json!({ "deployed": true })) },
+            None,
+            |_| async { Ok(json!({ "deployed": true })) },
         );
         assert_eq!(ok.state, "running");
         let ok = finished(&store, &ok.op).await;
         assert_eq!(ok.state, "succeeded");
         assert_eq!(ok.result.unwrap()["deployed"], true);
 
-        let failed = store.start("deploy", "t-outcomes", None, None, async {
+        let failed = store.start("deploy", "t-outcomes", None, None, None, |_| async {
             Err(OpError::conflict(
                 "deploy_locked",
                 "another deploy is running",
@@ -336,12 +416,12 @@ mod tests {
         assert_eq!(failed.state, "failed");
         assert_eq!(failed.error.unwrap()["exit"], 6);
 
-        let unknown = store.start("deploy", "t-outcomes", None, None, async {
+        let unknown = store.start("deploy", "t-outcomes", None, None, None, |_| async {
             Err(OpError::unknown("deploy_outcome_unknown", "no answer"))
         });
         assert_eq!(finished(&store, &unknown.op).await.state, "unknown");
 
-        let crashed = store.start("undeploy", "t-outcomes", None, None, async {
+        let crashed = store.start("undeploy", "t-outcomes", None, None, None, |_| async {
             panic!("boom");
         });
         let crashed = finished(&store, &crashed.op).await;
@@ -358,7 +438,8 @@ mod tests {
             "t-wait-runs-out",
             Some("a-wait".into()),
             None,
-            async {
+            None,
+            |_| async {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 Ok(json!({}))
             },
@@ -368,7 +449,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(snap.state, "running");
-        assert_eq!(store.active_on("a-wait").len(), 1);
+        assert_eq!(store.active_on("a-wait", None).len(), 1);
         assert_eq!(store.list(true, 10).len(), 1);
     }
 
@@ -382,6 +463,8 @@ mod tests {
             team_id: "t1".into(),
             app_id: Some("a1".into()),
             app_name: None,
+            app_environment_id: None,
+            attempt_id: None,
             state: "running".into(),
             started_at: chrono::Utc::now(),
             finished_at: None,

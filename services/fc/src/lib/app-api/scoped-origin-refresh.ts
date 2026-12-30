@@ -47,7 +47,8 @@ function unavailable(): never {
   throw Error('Scoped origin unavailable');
 }
 
-function originTarget(row: Row): Target {
+export function originTarget(row: Pick<Row, 'initial' | 'environmentCode' | 'appCode' | 'slug' |
+  'functionNamingMode' | 'fcFunctionName' | 'profile' | 'targetAppId' | 'targetAppEnvironmentId'>): Target {
   const { initial, environmentCode, appCode, slug, functionNamingMode, fcFunctionName } = row;
   if (
     typeof initial !== 'boolean' ||

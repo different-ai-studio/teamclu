@@ -9,16 +9,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::io::Cursor;
+use std::path::Path;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use std::path::{Path, PathBuf};
-#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 const DEFAULT_REPO_OWNER: &str = "different-ai-studio";
 const DEFAULT_REPO_NAME: &str = "teamclu";
 const DEFAULT_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFEMDg3REY5MEI2RDAyMzMKUldRekFtMEwrWDBJSFhTdHYvbStkclEvTEVRNFlpZExxSHNTSTA2V2ZHS0xPUEZ4WnF5d2RxQ0gK";
 const APP_USER_AGENT: &str = concat!("teamclu-updater/", env!("CARGO_PKG_VERSION"));
+const UPDATER_INSTALL_ID_FILE: &str = "updater-install-id";
+
+static UPDATER_INSTALL_ID: OnceLock<String> = OnceLock::new();
 
 fn has_custom_endpoints() -> bool {
     custom_endpoint_list().next().is_some()
@@ -71,17 +74,48 @@ struct GhAsset {
 }
 
 /// Tauri updater static JSON format (latest.json)
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct UpdateManifest {
     version: String,
     notes: Option<String>,
     platforms: HashMap<String, PlatformEntry>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct PlatformEntry {
     signature: String,
     url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RolloutStatus {
+    Rolling,
+    Paused,
+    Promoted,
+    Aborted,
+}
+
+/// Staged rollout policy served alongside `latest.json` as `rollout.json`.
+#[derive(Debug, Clone, Deserialize)]
+struct RolloutPolicy {
+    status: RolloutStatus,
+    rollout_id: String,
+    candidate: UpdateManifest,
+    #[serde(default)]
+    percentage: u8,
+    #[serde(default)]
+    allow_device_ids: Vec<String>,
+    #[serde(default)]
+    allow_team_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RolloutContext<'a> {
+    install_id: &'a str,
+    channel: &'a str,
+    team_id: Option<&'a str>,
+    target: &'a str,
 }
 
 // ---------- Helpers ----------
@@ -124,23 +158,251 @@ fn current_target() -> &'static str {
     }
 }
 
-/// Fetch manifests from every configured endpoint and return the newest version.
-async fn fetch_newest_manifest_from_endpoints(
+/// Resolve this machine's persisted rollout installation ID.
+///
+/// Prefers an existing `<brand_home>/updater-install-id`, otherwise adopts the
+/// stable hardware/daemon device ID when available so operators can target the
+/// same `device_id` already reported in the backend, falling back to a random
+/// UUID persisted on disk so pre-login bucketing remains stable across runs.
+fn resolve_updater_install_id(path: &Path, stable_device_id: Option<String>) -> String {
+    if let Ok(contents) = std::fs::read_to_string(path) {
+        let trimmed = contents.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+
+    let id = stable_device_id
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("{id}\n"));
+    id
+}
+
+pub fn updater_install_id() -> String {
+    UPDATER_INSTALL_ID
+        .get_or_init(|| {
+            let path = crate::commands::brand_home_dir().join(UPDATER_INSTALL_ID_FILE);
+            resolve_updater_install_id(
+                &path,
+                crate::commands::stable_device_id::read_stable_device_id(),
+            )
+        })
+        .clone()
+}
+
+/// Deterministic rollout bucket in `0..=99` from `SHA-256("{install_id}:{channel}")`.
+fn rollout_bucket(install_id: &str, channel: &str) -> u8 {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(install_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(channel.as_bytes());
+    let digest = hasher.finalize();
+    let prefix = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    (prefix % 100) as u8
+}
+
+/// Derive the sibling `rollout.json` URL and stable channel key from a static
+/// `.../latest.json` endpoint. Skips GitHub Release endpoints, which are static
+/// release attachments and do not host dynamic rollout policies.
+fn rollout_endpoint_and_channel(endpoint: &str) -> Option<(String, String)> {
+    let mut parsed = url::Url::parse(endpoint).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if matches!(
+        parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
+        Some("github.com" | "api.github.com")
+    ) {
+        return None;
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return None;
+    }
+    let path = parsed.path().to_string();
+    let channel_path = path.strip_suffix("/latest.json")?;
+    parsed.set_path(&format!("{channel_path}/rollout.json"));
+    let rollout_url = parsed.to_string();
+    parsed.set_path(channel_path);
+    let channel = parsed.to_string().trim_end_matches('/').to_string();
+    Some((rollout_url, channel))
+}
+
+fn list_contains_id(list: &[String], needle: &str) -> bool {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    list.iter().any(|entry| {
+        let trimmed = entry.trim();
+        !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(needle)
+    })
+}
+
+fn is_rollout_eligible(policy: &RolloutPolicy, ctx: RolloutContext<'_>) -> bool {
+    if policy.status != RolloutStatus::Rolling {
+        return false;
+    }
+    if policy.rollout_id.trim().is_empty() || policy.percentage > 100 {
+        return false;
+    }
+    if list_contains_id(&policy.allow_device_ids, ctx.install_id) {
+        return true;
+    }
+    if let Some(team_id) = ctx.team_id {
+        if list_contains_id(&policy.allow_team_ids, team_id) {
+            return true;
+        }
+    }
+    policy.percentage > 0 && rollout_bucket(ctx.install_id, ctx.channel) < policy.percentage
+}
+
+fn select_manifest_for_endpoint(
+    stable: UpdateManifest,
+    rollout: Option<RolloutPolicy>,
+    ctx: RolloutContext<'_>,
+) -> Result<UpdateManifest, String> {
+    let stable_version = Version::parse(&stable.version)
+        .map_err(|e| format!("Invalid remote version '{}': {}", stable.version, e))?;
+
+    let Some(policy) = rollout else {
+        return Ok(stable);
+    };
+
+    if !is_rollout_eligible(&policy, ctx) {
+        return Ok(stable);
+    }
+
+    let candidate_version = match Version::parse(&policy.candidate.version) {
+        Ok(version) => version,
+        Err(e) => {
+            log::warn!(
+                "[updater] ignoring rollout '{}' with invalid candidate version '{}': {}",
+                policy.rollout_id,
+                policy.candidate.version,
+                e
+            );
+            return Ok(stable);
+        }
+    };
+
+    if candidate_version <= stable_version {
+        return Ok(stable);
+    }
+
+    let has_valid_platform = policy
+        .candidate
+        .platforms
+        .get(ctx.target)
+        .is_some_and(|entry| !entry.url.trim().is_empty() && !entry.signature.trim().is_empty());
+    if !has_valid_platform {
+        log::warn!(
+            "[updater] ignoring rollout '{}' because platform '{}' is missing or incomplete",
+            policy.rollout_id,
+            ctx.target
+        );
+        return Ok(stable);
+    }
+
+    log::info!(
+        "[updater] selected rollout '{}' candidate v{} (stable v{})",
+        policy.rollout_id,
+        policy.candidate.version,
+        stable.version
+    );
+    Ok(policy.candidate)
+}
+
+async fn fetch_rollout_policy(
     client: &reqwest::Client,
-    endpoints: impl IntoIterator<Item = &'static str>,
+    rollout_url: &str,
+) -> Option<RolloutPolicy> {
+    let resp = match client
+        .get(rollout_url)
+        .header(USER_AGENT, APP_USER_AGENT)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(e) => {
+            log::debug!("[updater] rollout policy fetch failed ({rollout_url}): {e}");
+            return None;
+        }
+    };
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return None;
+    }
+
+    if !resp.status().is_success() {
+        log::warn!(
+            "[updater] rollout endpoint returned status {}: {}",
+            resp.status(),
+            rollout_url
+        );
+        return None;
+    }
+
+    match resp.json::<RolloutPolicy>().await {
+        Ok(policy) => Some(policy),
+        Err(e) => {
+            log::warn!("[updater] failed to parse rollout policy ({rollout_url}): {e}");
+            None
+        }
+    }
+}
+
+/// Fetch manifests from every configured endpoint, applying each channel's
+/// optional `rollout.json` policy before picking the newest effective version.
+async fn fetch_newest_manifest_from_endpoints<'a>(
+    client: &reqwest::Client,
+    endpoints: impl IntoIterator<Item = &'a str>,
+    install_id: &str,
+    team_id: Option<&str>,
+    target: &str,
 ) -> Result<UpdateManifest, String> {
     let mut best: Option<UpdateManifest> = None;
     let mut last_err = String::new();
 
     for endpoint in endpoints {
         match fetch_manifest_from_endpoint(client, endpoint).await {
-            Ok(manifest) => {
-                let remote_version = match Version::parse(&manifest.version) {
+            Ok(stable) => {
+                let effective = match rollout_endpoint_and_channel(endpoint) {
+                    Some((rollout_url, channel)) => {
+                        let rollout = fetch_rollout_policy(client, &rollout_url).await;
+                        let ctx = RolloutContext {
+                            install_id,
+                            channel: &channel,
+                            team_id,
+                            target,
+                        };
+                        match select_manifest_for_endpoint(stable, rollout, ctx) {
+                            Ok(manifest) => manifest,
+                            Err(e) => {
+                                last_err = format!("{} from {}", e, endpoint);
+                                continue;
+                            }
+                        }
+                    }
+                    None => stable,
+                };
+
+                let remote_version = match Version::parse(&effective.version) {
                     Ok(version) => version,
                     Err(e) => {
                         last_err = format!(
                             "Invalid remote version '{}' from {}: {}",
-                            manifest.version, endpoint, e
+                            effective.version, endpoint, e
                         );
                         continue;
                     }
@@ -154,7 +416,7 @@ async fn fetch_newest_manifest_from_endpoints(
                 };
 
                 if replace {
-                    best = Some(manifest);
+                    best = Some(effective);
                 }
             }
             Err(e) => {
@@ -819,6 +1081,11 @@ async fn try_download_file<R: Runtime>(
 // ---------- Tauri Commands ----------
 
 #[tauri::command]
+pub fn get_updater_device_id() -> String {
+    updater_install_id()
+}
+
+#[tauri::command]
 pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> Result<Option<UpdateInfo>, String> {
     if cfg!(debug_assertions) {
         return Ok(None);
@@ -833,11 +1100,24 @@ pub async fn check_update<R: Runtime>(app: AppHandle<R>) -> Result<Option<Update
 
     let current_version = app.package_info().version.clone();
     let target = current_target();
+    let install_id = updater_install_id();
+    let current_team_id = match app.try_state::<crate::local_cache::commands::LocalCacheState>() {
+        Some(cache_state) => cache_state.current_team_id.read().await.clone(),
+        None => None,
+    };
 
     // Check if custom endpoints are configured (from build.config.json)
     let manifest = if has_custom_endpoints() {
-        // Mode 1: Fetch from configured endpoints; pick the newest manifest.
-        fetch_newest_manifest_from_endpoints(&client, custom_endpoint_list()).await?
+        // Mode 1: Fetch from configured endpoints; apply each channel's rollout
+        // policy before picking the newest effective manifest.
+        fetch_newest_manifest_from_endpoints(
+            &client,
+            custom_endpoint_list(),
+            &install_id,
+            current_team_id.as_deref(),
+            target,
+        )
+        .await?
     } else {
         // Mode 2: Fetch from GitHub API (fallback)
         let token = match get_token() {
@@ -1010,13 +1290,7 @@ fn relaunch_and_exit<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
 /// non-macOS platform does.
 #[cfg(target_os = "windows")]
 fn relaunch_and_exit<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-    // `try_state` lives on the `Manager` trait. Imported inside the function so
-    // the other platforms do not carry an unused import — and missing it is why
-    // this file first failed to compile for Windows: nothing on a macOS dev
-    // machine or in PR CI built this block until the `desktop-windows` job
-    // landed in this same branch.
-    use tauri::Manager;
-
+    // `try_state` lives on the `Manager` trait (imported at module top).
     // Read, don't take: a launch that fails (a declined UAC prompt) must leave
     // the staged installer where it is. Taking it up front turned the second
     // click of "Restart Now" into a plain restart that silently skipped the
@@ -1180,5 +1454,325 @@ mod signature_regression_tests {
             b"bin"
         );
         assert!(find_app_bundle(output.path(), 2).is_some());
+    }
+}
+
+#[cfg(test)]
+mod rollout_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn sample_manifest(version: &str, target: &str) -> UpdateManifest {
+        let mut platforms = HashMap::new();
+        platforms.insert(
+            target.to_string(),
+            PlatformEntry {
+                signature: format!("sig-{version}"),
+                url: format!("https://teamclaw.ucar.cc/beta/v{version}/installer.exe"),
+            },
+        );
+        UpdateManifest {
+            version: version.to_string(),
+            notes: Some(format!("TeamClu v{version}")),
+            platforms,
+        }
+    }
+
+    fn sample_policy(status: RolloutStatus, version: &str, percentage: u8) -> RolloutPolicy {
+        RolloutPolicy {
+            status,
+            rollout_id: format!("rollout-v{version}"),
+            candidate: sample_manifest(version, "windows-x86_64"),
+            percentage,
+            allow_device_ids: Vec::new(),
+            allow_team_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rollout_endpoint_derives_sibling_for_oss_and_skips_github() {
+        assert_eq!(
+            rollout_endpoint_and_channel("https://teamclaw.ucar.cc/beta/latest.json"),
+            Some((
+                "https://teamclaw.ucar.cc/beta/rollout.json".to_string(),
+                "https://teamclaw.ucar.cc/beta".to_string(),
+            ))
+        );
+        assert_eq!(
+            rollout_endpoint_and_channel(
+                "https://github.com/different-ai-studio/teamclu/releases/latest/download/latest.json"
+            ),
+            None
+        );
+        assert_eq!(
+            rollout_endpoint_and_channel("https://teamclaw.ucar.cc/beta/other.json"),
+            None
+        );
+    }
+
+    #[test]
+    fn rollout_bucket_is_deterministic_and_monotonic() {
+        let channel = "https://teamclaw.ucar.cc/beta";
+        let device = "cbeb25f1-bbf8-595d-9d0a-7f32278ddb7c";
+        let bucket = rollout_bucket(device, channel);
+        // Golden vector shared with scripts/oss_rollout.py:
+        // SHA-256("cbeb25f1-bbf8-595d-9d0a-7f32278ddb7c:https://teamclaw.ucar.cc/beta")
+        // first 8 bytes big-endian % 100 == 97.
+        assert_eq!(bucket, 97);
+        assert_eq!(bucket, rollout_bucket(device, channel));
+        let mut hit_at_10 = Vec::new();
+        for idx in 0..200 {
+            let id = format!("device-{idx}");
+            let b = rollout_bucket(&id, channel);
+            if b < 10 {
+                hit_at_10.push(id);
+            }
+        }
+        assert!(!hit_at_10.is_empty());
+        for id in &hit_at_10 {
+            assert!(
+                rollout_bucket(id, channel) < 30,
+                "device {id} hit at 10% must stay hit at 30%"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_install_id_prefers_existing_file_then_stable_id_then_random() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("updater-install-id");
+
+        let from_stable = resolve_updater_install_id(&file, Some("stable-device-1".into()));
+        assert_eq!(from_stable, "stable-device-1");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap().trim(),
+            "stable-device-1"
+        );
+
+        // Once persisted, existing file wins even if stable device ID changes.
+        let reused = resolve_updater_install_id(&file, Some("other-device".into()));
+        assert_eq!(reused, "stable-device-1");
+
+        // Without a file or stable device ID, mints and persists a UUID.
+        let random_file = dir.path().join("nested").join("updater-install-id");
+        let generated = resolve_updater_install_id(&random_file, None);
+        assert!(uuid::Uuid::parse_str(&generated).is_ok());
+        assert_eq!(
+            resolve_updater_install_id(&random_file, None),
+            generated,
+            "persisted random install ID must be reused"
+        );
+    }
+
+    #[test]
+    fn select_manifest_respects_status_allowlists_and_percentage() {
+        let stable = sample_manifest("0.4.1-beta.144", "windows-x86_64");
+        let channel = "https://teamclaw.ucar.cc/beta";
+        let device = "dev-allow-1";
+        let ctx = RolloutContext {
+            install_id: device,
+            channel,
+            team_id: None,
+            target: "windows-x86_64",
+        };
+
+        // 0% with empty allowlist stays on stable.
+        let policy = sample_policy(RolloutStatus::Rolling, "0.4.1-beta.145", 0);
+        let picked = select_manifest_for_endpoint(stable.clone(), Some(policy), ctx).unwrap();
+        assert_eq!(picked.version, "0.4.1-beta.144");
+
+        // Device allowlist hits even at 0% and before login.
+        let mut policy = sample_policy(RolloutStatus::Rolling, "0.4.1-beta.145", 0);
+        policy.allow_device_ids = vec!["DEV-ALLOW-1".into()];
+        let picked = select_manifest_for_endpoint(stable.clone(), Some(policy), ctx).unwrap();
+        assert_eq!(picked.version, "0.4.1-beta.145");
+
+        // Paused / aborted / promoted never hand out candidate even for allowlisted devices.
+        for status in [
+            RolloutStatus::Paused,
+            RolloutStatus::Aborted,
+            RolloutStatus::Promoted,
+        ] {
+            let mut policy = sample_policy(status, "0.4.1-beta.145", 100);
+            policy.allow_device_ids = vec![device.into()];
+            let picked = select_manifest_for_endpoint(stable.clone(), Some(policy), ctx).unwrap();
+            assert_eq!(picked.version, "0.4.1-beta.144");
+        }
+
+        // Team allowlist hits only when logged into that team.
+        let mut policy = sample_policy(RolloutStatus::Rolling, "0.4.1-beta.145", 0);
+        policy.allow_team_ids = vec!["team-alpha".into()];
+        let picked_logged_out =
+            select_manifest_for_endpoint(stable.clone(), Some(policy.clone()), ctx).unwrap();
+        assert_eq!(picked_logged_out.version, "0.4.1-beta.144");
+
+        let ctx_other_team = RolloutContext {
+            team_id: Some("team-beta"),
+            ..ctx
+        };
+        let picked_other =
+            select_manifest_for_endpoint(stable.clone(), Some(policy.clone()), ctx_other_team)
+                .unwrap();
+        assert_eq!(picked_other.version, "0.4.1-beta.144");
+
+        let ctx_matching_team = RolloutContext {
+            team_id: Some("TEAM-ALPHA"),
+            ..ctx
+        };
+        let picked_team =
+            select_manifest_for_endpoint(stable.clone(), Some(policy), ctx_matching_team).unwrap();
+        assert_eq!(picked_team.version, "0.4.1-beta.145");
+
+        // Percentage > 100 fails closed to stable.
+        let invalid = sample_policy(RolloutStatus::Rolling, "0.4.1-beta.145", 101);
+        let picked_invalid =
+            select_manifest_for_endpoint(stable.clone(), Some(invalid), ctx).unwrap();
+        assert_eq!(picked_invalid.version, "0.4.1-beta.144");
+
+        // Candidate older than or equal to stable falls back to stable.
+        let stale = sample_policy(RolloutStatus::Rolling, "0.4.1-beta.143", 100);
+        let picked_stale = select_manifest_for_endpoint(stable.clone(), Some(stale), ctx).unwrap();
+        assert_eq!(picked_stale.version, "0.4.1-beta.144");
+
+        // Candidate missing current platform falls back to stable.
+        let ctx_mac = RolloutContext {
+            target: "darwin-aarch64",
+            ..ctx
+        };
+        let stable_mac = sample_manifest("0.4.1-beta.144", "darwin-aarch64");
+        let win_only = sample_policy(RolloutStatus::Rolling, "0.4.1-beta.145", 100);
+        let picked_mac = select_manifest_for_endpoint(stable_mac, Some(win_only), ctx_mac).unwrap();
+        assert_eq!(picked_mac.version, "0.4.1-beta.144");
+    }
+
+    #[tokio::test]
+    async fn fetch_endpoints_falls_back_to_stable_when_rollout_missing_or_corrupt() {
+        let server = MockServer::start().await;
+        let stable_json = serde_json::json!({
+            "version": "0.4.1-beta.144",
+            "notes": "Stable",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": "sig-stable",
+                    "url": "https://teamclaw.ucar.cc/beta/v0.4.1-beta.144/setup.exe"
+                }
+            }
+        });
+        Mock::given(method("GET"))
+            .and(path("/beta/latest.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&stable_json))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let endpoint = format!("{}/beta/latest.json", server.uri());
+
+        // Missing rollout.json (404) -> stable.
+        let manifest = fetch_newest_manifest_from_endpoints(
+            &client,
+            [endpoint.as_str()],
+            "dev-1",
+            None,
+            "windows-x86_64",
+        )
+        .await
+        .unwrap();
+        assert_eq!(manifest.version, "0.4.1-beta.144");
+
+        // Corrupt rollout.json -> stable.
+        Mock::given(method("GET"))
+            .and(path("/beta/rollout.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{not json"))
+            .mount(&server)
+            .await;
+        let manifest = fetch_newest_manifest_from_endpoints(
+            &client,
+            [endpoint.as_str()],
+            "dev-1",
+            None,
+            "windows-x86_64",
+        )
+        .await
+        .unwrap();
+        assert_eq!(manifest.version, "0.4.1-beta.144");
+    }
+
+    #[tokio::test]
+    async fn fetch_endpoints_serves_rollout_candidate_only_to_eligible_clients() {
+        let server = MockServer::start().await;
+        let stable_json = serde_json::json!({
+            "version": "0.4.1-beta.144",
+            "notes": "Stable",
+            "platforms": {
+                "windows-x86_64": {
+                    "signature": "sig-stable",
+                    "url": "https://teamclaw.ucar.cc/beta/v0.4.1-beta.144/setup.exe"
+                }
+            }
+        });
+        let rollout_json = serde_json::json!({
+            "status": "rolling",
+            "rollout_id": "20261229-beta145",
+            "percentage": 0,
+            "allow_device_ids": ["canary-device"],
+            "allow_team_ids": ["canary-team"],
+            "candidate": {
+                "version": "0.4.1-beta.145",
+                "notes": "Canary",
+                "platforms": {
+                    "windows-x86_64": {
+                        "signature": "sig-canary",
+                        "url": "https://teamclaw.ucar.cc/beta/v0.4.1-beta.145/setup.exe"
+                    }
+                }
+            }
+        });
+        Mock::given(method("GET"))
+            .and(path("/beta/latest.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&stable_json))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/beta/rollout.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&rollout_json))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let endpoint = format!("{}/beta/latest.json", server.uri());
+
+        let ineligible = fetch_newest_manifest_from_endpoints(
+            &client,
+            [endpoint.as_str()],
+            "other-device",
+            Some("other-team"),
+            "windows-x86_64",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ineligible.version, "0.4.1-beta.144");
+
+        let by_device = fetch_newest_manifest_from_endpoints(
+            &client,
+            [endpoint.as_str()],
+            "canary-device",
+            None,
+            "windows-x86_64",
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_device.version, "0.4.1-beta.145");
+
+        let by_team = fetch_newest_manifest_from_endpoints(
+            &client,
+            [endpoint.as_str()],
+            "other-device",
+            Some("canary-team"),
+            "windows-x86_64",
+        )
+        .await
+        .unwrap();
+        assert_eq!(by_team.version, "0.4.1-beta.145");
     }
 }

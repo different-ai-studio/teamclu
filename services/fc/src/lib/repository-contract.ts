@@ -1,7 +1,28 @@
+import type { ApiEdgeInput } from "./app-api/environment-scope.js";
 import type { EnrollmentAction, EnrollmentCommand, EnrollmentView, RegistryScope } from './app-api/enrollment-types.js';
 import type { StageOnePutReceipt, StageOneRouteInput, StageOneRouteView } from "./app-api/stage-one-types.js";
 
 /** Human management of desired grants; service-only transactional RPCs enforce authority. */
+export type EnvironmentApiGrantKey = Pick<ApiEdgeInput, "targetAppId" | "targetAppEnvironmentId"> & { edgeId: string };
+export type EnvironmentApiGrantReceipt = {
+  edgeId: string;
+  status: "accepted" | "pending_deployment" | "publication_confirmed" | "revoking" | "denial_verified" | "revocation_confirmed";
+};
+export type EnvironmentApiCaller = Pick<ApiEdgeInput, "callerAppId" | "callerAppEnvironmentId">;
+export type EnvironmentApiKeyRotation = { requestId: string; status: "disabling" | "pending_deployment"; affectedEdges: number };
+export type EnvironmentApiKeyStatus = {
+  reservationId: string;
+  status: "available" | EnvironmentApiKeyRotation["status"];
+  affectedEdges: number;
+};
+export interface EnvironmentApiGrantRepository {
+  getEnvironmentApiKeyStatus(caller: EnvironmentApiCaller): Promise<EnvironmentApiKeyStatus>;
+  reauthorizeEnvironmentApiKey(input: EnvironmentApiCaller & { requestId: string; reservationId: string }): Promise<EnvironmentApiKeyRotation>;
+  prepareEnvironmentApiGrant(input: ApiEdgeInput, requestId: string): Promise<EnvironmentApiGrantReceipt>;
+  getEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
+  revokeEnvironmentApiGrant(key: EnvironmentApiGrantKey): Promise<EnvironmentApiGrantReceipt>;
+}
+
 export interface StageOneManagementRepository {
   enrollAppRole(command: EnrollmentCommand): Promise<EnrollmentView>;
   getEnrollment(appId: string, environmentId: string, scope: RegistryScope): Promise<EnrollmentView>;
@@ -1362,7 +1383,13 @@ export interface AppEnvironmentRepository {
   withAppEnvironment(appEnvironmentId: string): this;
 }
 
+export type AppEnvironmentMode = "legacy" | "pilot" | "multi";
+
 export type AppEnvironmentSummary = {
+  checkout?: { provisionStatus: string; gitRemoteUrl: string | null; gitAuthKind: string | null };
+  environmentMode?: AppEnvironmentMode;
+  environmentCapabilities?: { canManageEnvironments: boolean };
+  appEnvironmentId?: string;
   defaultEnvironmentId?: string | null;
   defaultWorkEnvironmentId?: string | null;
   multiEnvironmentEnabledAt?: string | null;
@@ -1395,7 +1422,9 @@ export type EntryEvidence = {
     'origin_drift' | 'public_url' | 'extra_trigger' | 'domain_alias' | 'guard_unverified' | 'risk_accepted'>;
 };
 
+export type EnvironmentApiGrantLookup = Omit<ApiEdgeInput, "method" | "path">;
 export interface DiagnosticRepository {
+  diagnoseEnvironmentApiGrant(input: EnvironmentApiGrantLookup): Promise<{ grant: EnvironmentApiGrantReceipt | null }>;
   readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
 }
@@ -1415,7 +1444,79 @@ export type AppEnvironmentRecord = {
   lifecycle: string;
 };
 
+export type AppTarget = { appId: string; appEnvironmentId: string };
+export type SourcePin = AppTarget & {
+  repositoryId: string;
+  branch: string;
+  bindingRevision: string;
+  commitSha: string;
+  treeSha: string;
+};
+
+/** Internal evidence produced by server-side verification, never a request DTO. */
+export type ReleaseManifest = {
+  source: SourcePin;
+  buildInputDigest: string;
+  declarationDigest: string;
+  migrationDigest: string;
+  artifact:
+    | { kind: "zip"; locator: string; digest: string; versionId: string; crc64: string; size: number }
+    | { kind: "container"; locator: string; digest: string };
+  configKeys: string[];
+};
+
+export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId: string };
+export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
+
+type RollbackExpectation = { expectedGeneration: string; expectedServingId: string; previewDigest: string };
+export type EnvironmentRollbackPreview = RollbackExpectation & {
+  allowed: boolean; reasonCodes: string[]; recommendation?: "ask_agent";
+};
+export type EnvironmentRollbackConfirmation = RollbackExpectation & { requestId: string; reason: string };
+export interface EnvironmentRollbackRepository {
+  previewEnvironmentRollback(target: AppTarget, deploymentId: string): Promise<EnvironmentRollbackPreview>;
+  rollbackEnvironmentDeployment(target: AppTarget, deploymentId: string, confirmation: EnvironmentRollbackConfirmation):
+    Promise<import("./app-environments/fc-switch.js").SwitchReceipt>;
+}
+
+export type EnvironmentDeploymentAttempt = {
+  rollbackAvailable?: boolean;
+  unavailableReason?: string | null;
+  appEnvironmentId: string;
+  attemptId: string;
+  generation: string;
+  status: "pending" | "running" | "succeeded" | "failed" | "cancelled";
+  serving: boolean;
+  createdAt: string;
+  finishedAt: string | null;
+  releaseId: string | null;
+  manifestDigest: string | null;
+  branch: string | null;
+  gitCommitSha: string | null;
+  artifactDigest: string | null;
+};
+
+export type EnvironmentDeploymentPage = AppTarget & {
+  name: string;
+  branch: string | null;
+  bindingRevision: string;
+  servingAttempt: EnvironmentDeploymentAttempt | null;
+  items: EnvironmentDeploymentAttempt[];
+  nextCursor: string | null;
+};
+
 export interface EnvironmentManagementRepository {
+  listEnvironmentDeployments(target: AppTarget, limit: number, cursor: string | null): Promise<EnvironmentDeploymentPage>;
+  environmentVariableCopy(appId: string, sourceId: string, write?: {
+    destinationId: string; key: string; version: string;
+  }): Promise<{items: {key: string; version: string}[]} | {copied: true}>;
+  listEnvironmentRecycleBin(appId: string): Promise<{
+    items: {appEnvironmentId: string; name: string; purgeAfter: string; restorable: boolean}[];
+    atCapacity: boolean;
+  }>;
+  appWorkBinding(appId: string, sessionId: string, target?: WorkTarget): Promise<WorkBinding | null>;
+  listEnvironmentBranches(appId: string, cursor?: string): Promise<import("./teamclu-apps/forge-repos.js").EnvironmentBranchPage>;
+  resolveBuildSource(target: AppTarget): Promise<SourcePin>;
   manageAppEnvironment(request: EnvironmentManagementInput): Promise<AppEnvironmentRecord | {
     items: AppEnvironmentRecord[];
     defaultEnvironmentId: string | null;

@@ -27,6 +27,7 @@ vi.mock('@/lib/agent/agent-device-reachability', () => ({
 }))
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({
+    sessions: { getSession: async (id: string, team_id: string) => ({ id, team_id, app_id: null }) },
     sessionMembers: {
       listParticipants: (...a: unknown[]) => mocks.listParticipants(...a),
       addParticipant: (...a: unknown[]) => mocks.addParticipant(...a),

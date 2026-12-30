@@ -175,4 +175,70 @@ describe('ProviderKeysSection', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('boom')
   })
+
+  it('shows read-only catalog routing overview, provider metadata, draining badge, and usage watermarks', async () => {
+    api.getProviderPools.mockResolvedValue([
+      {
+        providerId: 'opencode_go',
+        apiBase: 'https://opencode.ai/inference/go/openai/v1',
+        apiKeyEnv: 'OPENCODE_GO_API_KEY',
+        usageMode: 'always',
+        usageProbe: {
+          kind: 'opencode_go',
+          url: 'https://opencode.ai/inference/go/v1/usage',
+          intervalSeconds: 60,
+          softLimitPercent: 90,
+        },
+        backends: [
+          {
+            backendId: 'oc-ds-flash',
+            upstreamModel: 'deepseek-v4.1-flash',
+            routes: [
+              {
+                tierId: 'default',
+                tierName: '标准',
+                kind: 'chat',
+                routing: 'failover',
+                position: 0,
+              },
+            ],
+          },
+        ],
+        keys: [
+          {
+            id: 'aaaa1111',
+            hint: '…1111',
+            position: 0,
+            ok: 20,
+            failed: 0,
+            lastUsedAt: '2026-12-30T05:30:00.000Z',
+            draining: true,
+            usage: {
+              rolling: { status: 'ok', percent: 92, resetsAt: new Date(Date.now() + 3600_000).toISOString() },
+              weekly: { status: 'ok', percent: 47, resetsAt: new Date(Date.now() + 86400_000).toISOString() },
+              monthly: { status: 'ok', percent: 75, resetsAt: new Date(Date.now() + 10 * 86400_000).toISOString() },
+              maxPercent: 92,
+              exhaustedResetsAt: null,
+              checkedAt: '2026-12-30T05:30:00.000Z',
+              error: null,
+            },
+            cooldowns: [],
+          },
+        ],
+      },
+    ])
+
+    render(<ProviderKeysSection />)
+
+    expect(await screen.findByTestId('provider-keys-readonly-banner')).toBeTruthy()
+    expect(screen.getByTestId('provider-tiers-overview')).toBeTruthy()
+    expect(screen.getByTestId('provider-tier-default').textContent).toContain('opencode_go/deepseek-v4.1-flash')
+    expect(screen.getByTestId('provider-backends-opencode_go').textContent).toContain('default')
+    expect(screen.getByTestId('provider-probe-badge-opencode_go').textContent).toContain('90%')
+    expect(screen.getByTestId('provider-key-draining-aaaa1111')).toBeTruthy()
+    const usage = screen.getByTestId('provider-key-usage-aaaa1111').textContent ?? ''
+    expect(usage).toContain('92%')
+    expect(usage).toContain('47%')
+    expect(usage).toContain('75%')
+  })
 })

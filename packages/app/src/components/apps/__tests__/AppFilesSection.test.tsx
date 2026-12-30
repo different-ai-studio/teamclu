@@ -30,7 +30,7 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-const app = { id: 'app-1', teamId: 'team-1', name: 'Demo' } as unknown as AppRow
+const app = { environmentMode: 'legacy', id: 'app-1', teamId: 'team-1', name: 'Demo' } as unknown as AppRow
 
 const file = (path: string, over: Record<string, unknown> = {}) => ({
   path,
@@ -246,4 +246,21 @@ describe('AppFilesSection', () => {
       }),
     )
   })
+})
+
+it('discards a late signed download when the selected panel has been removed', async () => {
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  try {
+    pages({ '': { items: [file('report.pdf')] } })
+    let resolve!: (value: unknown) => void
+    backendMocks.createAppFileDownloadUrl.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    const scoped = { ...app, environmentMode: 'multi' as const, appEnvironmentId: 'test' }
+    const { unmount } = render(<AppFilesSection app={scoped} canManage />)
+    await userEvent.click(await screen.findByRole('button', { name: '下载' }))
+    expect(backendMocks.createAppFileDownloadUrl).toHaveBeenCalledWith({ appId: app.id, appEnvironmentId: 'test' }, 'report.pdf')
+    unmount()
+    resolve({ url: 'https://storage.invalid/object' })
+    await Promise.resolve()
+    expect(open).not.toHaveBeenCalled()
+  } finally { open.mockRestore() }
 })

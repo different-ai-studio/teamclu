@@ -10,6 +10,7 @@ export class CleanupOutcomeUnknown extends Error {
 export type AppUndeployDeps = {
     resources?: ResourceTarget;
     suspendDatabase?: (resources: ResourceTarget, slug: string, operationId: string) => Promise<void>;
+    cleanupManaged?: import("../app-platform/aliyun/versions.js").FcVersions["cleanupManaged"];
     deleteChildren?: (resources: ResourceTarget, step: "aliases" | "versions", signal: AbortSignal, beforeDelete: () => void) => Promise<void>;
     verifyRemoval?: (r: ResourceTarget, step: UndeployStep, target: string) => Promise<boolean>;
     callTimeoutMs?: number;

@@ -39,7 +39,9 @@ import { useAppsStore } from '@/stores/apps-store'
 import { AppCustomDomainSection } from './AppCustomDomainSection'
 import { AppGitCredentialControl } from './AppGitCredentialControl'
 import { AppStatusDot } from './AppStatusDot'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
+import type { EnvironmentOverview } from './AppEnvironmentPicker'
+import { ApplicationEnvironments } from './ApplicationEnvironments'
 
 /**
  * Whether changing visibility to `next` needs to be confirmed first.
@@ -318,7 +320,21 @@ function KeyValues({ items, testId }: { items: KeyValueItem[]; testId?: string }
  * beside them. Editing the login wall stays in its own tab; this page says what
  * the wall currently is and links there.
  */
-export function AppSettingsPanel({ app }: { app: AppRow }) {
+export function AppSettingsPanel(props: { app: AppRow } | { app: AppRow | AppSummary; environment: EnvironmentOverview }) {
+  // Legacy deployment, credential and domain controls make app-only requests.
+  if ('environment' in props) {
+    return (
+      <ApplicationEnvironments
+        key={props.app.environmentCapabilities?.canManageEnvironments === true ? 'admin' : 'member'}
+        {...props.environment}
+        app={props.app}
+      />
+    )
+  }
+  return <LegacyAppSettings app={props.app} />
+}
+
+function LegacyAppSettings({ app }: { app: AppRow }) {
   const { t } = useTranslation()
   const reseed = useAppsStore((s) => s.reseed)
   const setVisibility = useAppsStore((s) => s.setVisibility)

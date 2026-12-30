@@ -65,6 +65,11 @@ fn inherent_skills() -> Vec<InherentSkill> {
             metadata: include_str!("../../../../packages/app/src/lib/skills/data-app/.metadata"),
         },
         InherentSkill {
+            dirname: "dynamic-ui",
+            content: include_str!("../../../../packages/app/src/lib/skills/dynamic-ui/SKILL.md"),
+            metadata: include_str!("../../../../packages/app/src/lib/skills/dynamic-ui/.metadata"),
+        },
+        InherentSkill {
             dirname: "open-computer-use",
             content: include_str!(
                 "../../../../packages/app/src/lib/skills/open-computer-use/SKILL.md"

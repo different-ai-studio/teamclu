@@ -1,8 +1,9 @@
+import { isAppSummary } from '@/lib/apps/app-summary'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Download, Loader2 } from 'lucide-react'
 import { useAppsStore } from '@/stores/apps-store'
-import type { AppRow } from '@/lib/backend/types'
+import type { AppRow, AppSummary } from '@/lib/backend/types'
 
 /**
  * What stands in for the composer when the session's app is not on this
@@ -16,13 +17,13 @@ import type { AppRow } from '@/lib/backend/types'
  * on its own the moment the checkout lands, because `localAppIds` is what
  * decides which of the two renders.
  */
-export function AppNotDownloadedComposer({ app }: { app: AppRow }) {
+export function AppNotDownloadedComposer({ app }: { app: AppRow | AppSummary }) {
   const { t } = useTranslation()
   const download = useAppsStore((s) => s.download)
   const [busy, setBusy] = React.useState(false)
 
   const handleDownload = React.useCallback(async () => {
-    if (busy) return
+    if (busy || isAppSummary(app)) return
     setBusy(true)
     try {
       // Surfaces its own reason on failure (no repo to fetch, daemon down, no
@@ -47,7 +48,7 @@ export function AppNotDownloadedComposer({ app }: { app: AppRow }) {
       <button
         type="button"
         onClick={() => void handleDownload()}
-        disabled={busy}
+        disabled={busy || isAppSummary(app)}
         className="flex shrink-0 items-center gap-1.5 rounded-[8px] bg-coral px-3 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-coral/90 disabled:opacity-40"
       >
         {busy ? (

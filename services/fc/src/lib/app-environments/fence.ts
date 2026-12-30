@@ -35,7 +35,7 @@ export function finalizeRequestHash(input: unknown): string {
 
 export function environmentCommit(f: Fence | OperationFence, token: string, attempt: string, revision: string,
   requestHash: string, scoped?: EnvironmentOperations) {
-  if ("attemptId" in f && (!scoped || f.attemptId !== attempt || f.token !== token)) stale();
+  if ("attemptId" in f && (!scoped || !f.attemptId || !f.token || f.attemptId !== attempt || f.token !== token)) stale();
   type Proof = ReturnType<typeof import("./resources.js").functionBinding> & { triggerId?: string };
   let functionBinding: Proof | undefined;
   function args(deployment?: unknown, gateway?: unknown) {
@@ -46,8 +46,8 @@ export function environmentCommit(f: Fence | OperationFence, token: string, atte
   }
   return {
     bindFunction(proof: Proof) { functionBinding = proof; },
-    finish: (db: Client, deployment?: unknown) => "attemptId" in f
-      ? scoped!.transition("finish", f, args(deployment).p_result)
+    finish: (db: Client, deployment?: unknown, gateway?: unknown) => "attemptId" in f
+      ? scoped!.transition("finish", f, args(deployment, gateway).p_result)
       : lifecycleRpc(db, "finalize_environment_deploy", args(deployment)),
     // Preserve Stage 2A's receipt reconciliation and its separate gateway ID.
     receiptClient(db: Client) {

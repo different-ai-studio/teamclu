@@ -1,9 +1,15 @@
+import { validArchiveSource, type ZipArtifact } from "../../app-environments/archive-evidence.js";
 import { checkedLogDestination } from "../../provisioning/app-logs.js";
 import { appManagedOriginHost, resolveAppFunctionName } from "../../apps-function-identity.js";
 import { privateFcTriggerUrl, originJwks, ORIGIN_VERSION_HEADER, ORIGIN_VERSION_CLAIM_MAPPING, type OriginAuthConfig, type OriginTarget, type OriginSecuritySummary } from "../../apps-origin-auth.js";
 import FcClient, * as $fc from "@alicloud/fc20230330";
 import { Config } from "@alicloud/openapi-client";
-import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { RuntimeOptions } from "@alicloud/tea-util";
+import type { VersionConfig } from "./versions.js";
+import { normalizedVersionConfig, type StableEntry } from "../../app-environments/fc-adopt.js";
+import type { FcTarget, VersionRef } from "../../app-environments/fc-state.js";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { appsRegion } from "../region.js";
 import { appsOpenApiCredentials, type AppsOssProfile } from "./oss.js";
@@ -16,7 +22,7 @@ import {
   type AppStartSpec,
 } from "../../provisioning/app-runtime-spec.js";
 import type { FunctionDeployVerifier } from "../provider.js";
-import { FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionReadiness } from "../provider.js";
+import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionReadiness } from "../provider.js";
 
 type FcClientInstance = InstanceType<typeof FcClient.default>;
 
@@ -78,6 +84,22 @@ export function fcEndpoint(region?: string, env: NodeJS.ProcessEnv = process.env
   return endpoint;
 }
 
+// FC serializes "no scaling configured" as an explicit null. The SDK cast
+// drops null fields, making this indistinguishable from a malformed response.
+// Normalize only a successful, single-page, function-scoped read before cast.
+class AppFcClient extends FcClient.default {
+  override async callApi(...args: Parameters<FcClientInstance["callApi"]>) {
+    const [params, request] = args;
+    const result = await super.callApi(...args);
+    if (params.action === "ListScalingConfigs" && request.query?.functionName &&
+        request.query.nextToken == null && result.statusCode === 200 &&
+        result.body?.nextToken == null && result.body?.scalingConfigs === null) {
+      return { ...result, body: { ...result.body, scalingConfigs: [] } };
+    }
+    return result;
+  }
+}
+
 /**
  * `profile` carries the Alibaba credentials the app artifacts live under. It is
  * optional only so tests and any legacy caller keep working; production passes
@@ -87,7 +109,7 @@ export function fcEndpoint(region?: string, env: NodeJS.ProcessEnv = process.env
 export function getFcClient(profile?: AppsOssProfile): FcClientInstance {
   const env = profile?.env ?? process.env;
   const endpoint = fcEndpoint(profile?.region, env);
-  return new FcClient.default(new Config({
+  return new AppFcClient(new Config({
     ...appsOpenApiCredentials(profile),
     regionId: profile?.region ?? REGION(env),
     endpoint,
@@ -123,7 +145,11 @@ export function readAppsFcVpcConfig(env: NodeJS.ProcessEnv = process.env): AppsF
 }
 
 export interface FcOpsConfig {
-  readArchiveChecksum?: (key: string, signal?: AbortSignal) => Promise<string | undefined>;
+  /** Server-resolved persisted mode. Admission flags never select this branch. */
+  fcEntry?: { mode: "adopting" } | { mode: "stable"; ref: VersionRef; origin: OriginTarget;
+    endpoint: string; triggerId: string; minInstances: 0 | 1 };
+  readArchiveChecksum?: (key: string, signal?: AbortSignal, bucket?: string,
+    physical?: Pick<ZipArtifact, "versionId" | "size">) => Promise<string | undefined>;
   /** Server-only origin credentials. Required only for entrypoint operations. */
   originAuth?: OriginAuthConfig;
   bucket: string;
@@ -159,11 +185,24 @@ export interface FcOpsConfig {
    */
   logs?: () => { project: string; logstore: string } | undefined;
 }
+// Pass only the expected version configuration. UpdateFunction omits the
+// creation defaults, so a drifted role or resource limit will fail readback.
+function candidateConfig(body: VersionConfig, role: string | undefined): VersionConfig {
+  const { runtime, environmentVariables, internetAccess, vpcConfig, logConfig, customRuntimeConfig, layers } = body;
+  return { runtime, environmentVariables, internetAccess, vpcConfig, logConfig, customRuntimeConfig, layers,
+    handler: "index.handler", memorySize: 512, cpu: 0.5, timeout: 60, diskSize: 512, role };
+}
+
 export interface EnsureFunctionArgs {
+  beforeCandidateWrite?: (expected: VersionConfig) => Promise<void>;
   /** Run after provider and OSS reads, outside write reconciliation. */
   prepareWrite?: (variables: Record<string, string>) => Promise<void>;
   expectedFunction?: { id: string | null; account: string; region: string; log?: string };
   ossObjectName: string;
+  ossBucketName?: string;
+  archiveEvidence?: ZipArtifact;
+  physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
+  checkScopedArchive?: (bucket: string, key: string, checksum: string | undefined, artifact?: ZipArtifact) => string | undefined;
   env: Record<string, string>;
   /** The daemon-validated build and start declaration. Required at runtime. */
   declaration?: AppDeployDeclaration;
@@ -335,8 +374,8 @@ function isNotFound(e: any): boolean {
 // Only function writes get longer SDK timeouts. The HTTP transport can still
 // report ConnectTimeout before readTimeout elapses, so reconcile ambiguous
 // writes with up to four reads at the defaults and 3.5 s of backoff.
-const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
-const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
+export const FUNCTION_WRITE_RUNTIME = { connectTimeout: 15_000, readTimeout: 90_000, autoretry: false, maxAttempts: 1 };
+export const VERIFICATION_READ_RUNTIME = { connectTimeout: 4_000, readTimeout: 8_000, autoretry: false, maxAttempts: 1 };
 const DEPLOY_MARKER = "TEAMCLU_DEPLOY_MARKER";
 const MAX_ARCHIVE_CHECKSUM = (1n << 64n) - 1n;
 type ArchiveWriteEvidence = { functionId: string; checksum: string; allowNullStatus: boolean };
@@ -345,7 +384,7 @@ function validFunctionId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 }
 
-function validArchiveChecksum(value: unknown): value is string {
+export function validArchiveChecksum(value: unknown): value is string {
   return typeof value === "string" && /^[0-9]{1,20}$/.test(value) && BigInt(value) <= MAX_ARCHIVE_CHECKSUM;
 }
 
@@ -405,8 +444,9 @@ async function waitForVerificationRetry(ms: number, signal?: AbortSignal) {
   }
 }
 
-export function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal): Promise<any> {
-  const request = new $fc.GetFunctionRequest({});
+export function getFunctionForVerification(client: any, functionName: string, signal?: AbortSignal, qualifier?: string): Promise<any> {
+  if (qualifier !== undefined && !/^[1-9][0-9]{0,19}$/.test(qualifier)) throw Error('Invalid FC version');
+  const request = new $fc.GetFunctionRequest({ qualifier });
   return verificationCall(signal, () => signal
     ? client.getFunctionWithOptions(functionName, request, {}, VERIFICATION_READ_RUNTIME)
     : client.getFunction(functionName, request));
@@ -493,19 +533,31 @@ function deploymentVerifier(
 
 const RECONCILE_DELAYS_MS = [0, 500, 1_000, 2_000];
 
-// Only the direct response to a single UpdateFunction write can establish rejection.
+// Only the direct response to a single FC write can establish rejection.
 // FC SDK ClientError carries HTTP status on the exception and the service code in data.
-function rejectedUpdate(error: unknown): boolean {
-  if (!(error instanceof Error) || error.name !== "ClientError") return false;
+function checkWriteRejection(error: unknown, update: boolean, pinnedChecksum?: string): void {
+  if (!(error instanceof Error) || error.name !== "ClientError") return;
   const { statusCode, code, data } = error as { statusCode?: unknown; code?: unknown; data?: Record<string, unknown> };
   if (!data || (data.statusCode !== undefined && data.statusCode !== statusCode) ||
       (data.Code ?? data.code) !== code ||
-      (data.code !== undefined && data.code !== code)) return false;
-  return (statusCode === 400 && code === "InvalidArgument") ||
-    (statusCode === 403 && code === "AccessDenied");
+      (data.code !== undefined && data.code !== code)) return;
+  const invalid = statusCode === 400 && code === "InvalidArgument";
+  if (invalid && pinnedChecksum !== undefined) {
+    // Match the service payload, never the wrapped SDK exception text. The
+    // rejected checksum must be the one we sent, including all 64 bits.
+    const message = data.Message ?? data.message;
+    if (typeof message !== "string" || (data.message !== undefined && message !== data.message)) return;
+    const match = /^The code checksum '([0-9]{1,20})' calculated by server does not match client provided checksum '([0-9]{1,20})'$/.exec(message);
+    if (match && validArchiveChecksum(match[1]) && match[2] === pinnedChecksum &&
+        BigInt(match[1]) !== BigInt(pinnedChecksum)) throw new FunctionArchiveRejectedError();
+    return;
+  }
+  if (update && (invalid || (statusCode === 403 && code === "AccessDenied"))) {
+    throw new FunctionUpdateRejectedError();
+  }
 }
 
-function ambiguousWriteFailure(error: any): boolean {
+export function ambiguousWriteFailure(error: any): boolean {
   if (Number(error?.statusCode) >= 400 && Number(error?.statusCode) < 500) return false;
   return /timeout|timedout|econnreset|econnaborted/i.test(
     `${String(error?.code ?? "")} ${String(error?.name ?? "")} ${String(error?.message ?? "")}`,
@@ -529,7 +581,7 @@ function deploymentStatusMatches(observed: any, allowNullStatus: boolean): boole
     (observed.lastUpdateStatus === "Successful" || (allowNullStatus && observed.lastUpdateStatus == null));
 }
 
-function functionMatchesWrite(observed: any, expected: any, functionName: string, allowNullStatus = false): boolean {
+export function functionMatchesWrite(observed: any, expected: any, functionName: string, allowNullStatus = false): boolean {
   if (!observed || observed.functionName !== functionName || !deploymentStatusMatches(observed, allowNullStatus)) return false;
   if (!containsExpected(observed.environmentVariables, expected.environmentVariables)
     || observed.environmentVariables?.[DEPLOY_MARKER] !== expected.environmentVariables?.[DEPLOY_MARKER]) return false;
@@ -767,22 +819,188 @@ export function functionReadiness(body: any): Exclude<FunctionReadiness, { statu
   return { status: "ready" };
 }
 
+declare module "../provider.js" {
+  interface ComputeOps {
+    stableEntry?(origin: OriginTarget): StableEntry;
+  }
+}
+
+// A partial UpdateFunction proof cannot authorize pinning an existing site.
+// Compare every effective VersionConfig field, including absence. SDK inputs
+// and responses use different prototypes and layer readback adds size metadata.
+// FC serializes unused mounts as configuration objects with explicit empty lists.
+function noMounts(config: { mountPoints?: unknown } | null | undefined) {
+  return config == null || (Array.isArray(config.mountPoints) && config.mountPoints.length === 0);
+}
+
+export function supportedEntryFunction(fn: $fc.Function): boolean {
+  if (fn.customContainerConfig || fn.customDNS || fn.instanceLifecycleConfig || fn.gpuConfig ||
+      !noMounts(fn.nasConfig) || !noMounts(fn.ossMountConfig) || fn.juiceFsConfig || fn.polarFsConfig || fn.microSandboxConfig) return false;
+  return deploymentStatusMatches(fn, true) &&
+    (fn.layers == null || (Array.isArray(fn.layers) && fn.layers.every(layer => typeof layer?.arn === "string" && layer.arn.trim())));
+}
+
+function matchesEntryConfig(fn: $fc.Function, expected: VersionConfig): boolean {
+  if (!supportedEntryFunction(fn)) return false;
+  const observed = normalizedVersionConfig({ ...fn, layers: fn.layers?.map(layer => layer.arn) });
+  return isDeepStrictEqual(observed, normalizedVersionConfig(expected));
+}
+
+function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginTarget): StableEntry {
+  const auth = requireOriginConfig(cfg);
+  const jwt = jwtInfo(auth, origin);
+  const triggerConfig = JSON.stringify({
+    authType: "jwt", disableURLInternet: true, methods: HTTP_METHODS,
+    authConfig: { JWKS: jwt.jwks, TokenLookup: jwt.tokenLookup, ClaimPassBy: jwt.claimPassBy },
+  });
+  function check(ok: unknown): asserts ok {
+    if (!ok) throw Error("fc_entry_unverified");
+  }
+  async function guarded<T>(write: boolean, action: () => Promise<T>): Promise<T> {
+    try { return await action(); } catch { throw Error(write ? "fc_entry_write_unknown" : "fc_entry_unverified"); }
+  }
+  const read = new RuntimeOptions(VERIFICATION_READ_RUNTIME);
+  const write = new RuntimeOptions(FUNCTION_WRITE_RUNTIME);
+  async function identity(t: FcTarget, qualifier?: string) {
+    check(t.region === cfg.region && t.appId === origin.appId && validFunctionId(t.functionId) &&
+      (!origin.originEnvironmentId || origin.originEnvironmentId === t.environmentId) &&
+      resolveAppFunctionName({ ...origin, fcFunctionName: t.functionName }) === t.functionName);
+    const { body } = await client.getFunctionWithOptions(t.functionName, new $fc.GetFunctionRequest({ qualifier }), {}, read);
+    const arn = "acs:fc:" + t.region + ":" + t.accountId + ":functions/" + t.functionName;
+    check(body?.functionId === t.functionId && body.functionName === t.functionName &&
+      (body.functionArn === arn || (qualifier && body.functionArn === arn + "/" + qualifier)));
+    return body;
+  }
+  async function list<B extends { nextToken?: string }, T>(
+    fetch: (token?: string) => Promise<{ body?: B }>, rows: (body: B) => T[] | undefined,
+  ) {
+    let token: string | undefined;
+    const seen = new Set<string>(), result: T[] = [];
+    do {
+      const { body } = await fetch(token);
+      check(body);
+      const page = rows(body);
+      check(Array.isArray(page));
+      result.push(...page);
+      token = body.nextToken;
+      if (token != null) {
+        check(typeof token === "string" && !seen.has(token));
+        seen.add(token);
+      }
+    } while (token);
+    return result;
+  }
+
+  return {
+    inspect: t => guarded(false, async () => {
+      const { functionArn } = await identity(t);
+      const name = t.functionName;
+      const domains = await list(nextToken => client.listCustomDomainsWithOptions(
+        new $fc.ListCustomDomainsRequest({ limit: 1, nextToken }), {}, read), body => body.customDomains);
+      for (const d of domains) {
+        const routes = d.routeConfig?.routes;
+        check(d.domainName && Array.isArray(routes) && routes.every(r => r.functionName && r.functionName !== name));
+      }
+      const configs = await list(nextToken => client.listScalingConfigsWithOptions(
+        new $fc.ListScalingConfigsRequest({ functionName: name, nextToken }), {}, read), body => body.scalingConfigs);
+      const capacity = new Map<string, number>();
+      for (const c of configs) {
+        const qualifier = c.functionArn === functionArn + "/stable" ? "stable" : "LATEST";
+        check(c.functionArn === functionArn + "/" + qualifier && !capacity.has(qualifier) &&
+          (c.minInstances === 0 || c.minInstances === 1) && !c.currentError && !c.enableMixMode &&
+          c.enableOnDemandScaling !== false && !c.residentPoolId && !c.requestDispatchPolicy &&
+          !c.scheduledPolicies?.length && !c.horizontalScalingPolicies?.length);
+        capacity.set(qualifier, c.minInstances);
+      }
+      const limits = { latest: capacity.get("LATEST") ?? 0, stable: capacity.get("stable") ?? null };
+      const triggers = await list(nextToken => client.listTriggersWithOptions(name,
+        new $fc.ListTriggersRequest({ limit: 1, nextToken }), {}, read), body => body.triggers);
+      if (!triggers.length) return { ...limits, trigger: null };
+      check(triggers.length === 1 && triggers[0].triggerName === "http" && triggers[0].triggerType === "http");
+      const { body } = await client.getTriggerWithOptions(name, "http", {}, read);
+      const qualifier = body?.qualifier ?? "LATEST";
+      check((body?.status == null || ["Enable", "Enabled"].includes(body.status)) &&
+        body?.triggerName === "http" && body.triggerType === "http" && validFunctionId(body.triggerId) &&
+        (!body.targetArn || body.targetArn === functionArn) &&
+        (qualifier === "stable" || qualifier === "LATEST") &&
+        (!triggers[0].triggerId || triggers[0].triggerId === body.triggerId) &&
+        (triggers[0].qualifier ?? "LATEST") === qualifier);
+      const endpoint = privateFcTriggerUrl(body.httpTrigger?.urlIntranet, cfg.region);
+      const actual = jsonObject(body.triggerConfig), info = jsonObject(actual?.authConfig);
+      check(endpoint && actual?.disableURLInternet === true && Array.isArray(actual.methods) &&
+        isDeepStrictEqual([...actual.methods].sort(), [...HTTP_METHODS].sort()) &&
+        !jwtDrift(actual.authType, info && {
+          jwks: info.JWKS, tokenLookup: info.TokenLookup, claimPassBy: info.ClaimPassBy,
+        }, auth, origin).length);
+      // Never persist the symmetric JWKS or the raw trigger configuration.
+      const policyDigest = createHash("sha256").update(triggerConfig).digest("hex");
+      return { ...limits, trigger: { endpoint, triggerId: body.triggerId, qualifier, policyDigest } };
+    }),
+    verify: (plan, version) => guarded(false, async () => {
+      const fn = await identity(plan.target, version);
+      check(validArchiveChecksum(plan.checksum) && fn.codeChecksum === plan.checksum &&
+        matchesEntryConfig(fn, plan.config));
+    }),
+    scale: (t, minInstances) => guarded(true, async () => {
+      await identity(t);
+      await client.putScalingConfigWithOptions(t.functionName, new $fc.PutScalingConfigRequest({
+        qualifier: "stable", body: new $fc.PutScalingConfigInput({ minInstances }),
+      }), {}, write);
+    }),
+    attach: (t, create) => guarded(true, async () => {
+      await identity(t);
+      if (create) {
+        const body = new $fc.CreateTriggerInput({ triggerName: "http", triggerType: "http", qualifier: "stable", triggerConfig });
+        await client.createTriggerWithOptions(t.functionName, new $fc.CreateTriggerRequest({ body }), {}, write);
+      } else {
+        const body = new $fc.UpdateTriggerInput({ qualifier: "stable" });
+        await client.updateTriggerWithOptions(t.functionName, "http", new $fc.UpdateTriggerRequest({ body }), {}, write);
+      }
+    }),
+  };
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function makeFcOps(client: any, cfg: FcOpsConfig) {
+  async function verifyManaged(name: string, origin?: OriginTarget) {
+    const e = cfg.fcEntry;
+    if (e?.mode !== "stable" || e.ref.target.functionName !== name ||
+        (origin && !isDeepStrictEqual(origin, e.origin))) throw driftError(["fcEntry"]);
+    const observed = await stableEntry(client, cfg, e.origin).inspect(e.ref.target);
+    const t = observed.trigger;
+    if (t?.qualifier !== "stable" || t.endpoint !== e.endpoint || t.triggerId !== e.triggerId ||
+        (observed.stable ?? 0) !== e.minInstances) throw driftError(["fcEntry"]);
+    const { makeFcVersions } = await import("./versions.js");
+    const alias = await makeFcVersions(client, e.ref.target).readStable(e.ref.target);
+    if (alias?.primary !== e.ref.versionId || alias.weighted.length) throw driftError(["stable"]);
+    return e;
+  }
+
   async function codeLocation(args: EnsureFunctionArgs, signal?: AbortSignal) {
+    const bucket = cfg.bucket;
+    const pinned = args.archiveEvidence?.crc64;
+    if ((args.ossBucketName !== undefined || args.archiveEvidence !== undefined || args.ossObjectName?.startsWith("app-releases/")) &&
+        (!args.verifyDeployment || !args.declaration || isContainerKind(args.declaration.build.kind) ||
+          args.ossBucketName !== bucket || !validArchiveSource(bucket, args.ossObjectName, args.archiveEvidence))) {
+      throw new FunctionArchiveRejectedError();
+    }
     let checksum: string | undefined;
     if (args.verifyDeployment && args.declaration && !isContainerKind(args.declaration.build.kind)) {
       try {
-        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal));
+        checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal, bucket, args.physicalArchive));
       } catch {
         if (signal?.aborted) throw new FunctionReadbackTimeoutError();
       }
-      if (!validArchiveChecksum(checksum)) {
-        throw Object.assign(new Error("App archive checksum unavailable before Function Compute write"), { code: "ArchiveChecksumUnavailable" });
+      if (args.checkScopedArchive) checksum = args.checkScopedArchive(bucket, args.ossObjectName, checksum, args.archiveEvidence);
+      if (!validArchiveChecksum(checksum) || (pinned !== undefined && checksum !== pinned)) {
+        throw new FunctionArchiveRejectedError();
       }
+      // HEAD detects drift early. FC must enforce the original checksum if
+      // the object changes again between this read and the actual write.
+      checksum = pinned ?? checksum;
     }
     return (ossObjectName: string) => new $fc.InputCodeLocation({
-      ossBucketName: cfg.bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
+      ossBucketName: bucket, ossObjectName, ...(checksum !== undefined ? { checksum } : {}),
     });
   }
   async function functionExists(functionName: string, signal?: AbortSignal, legacy404 = false): Promise<boolean> {
@@ -806,6 +1024,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   async function writeHttpTrigger<T>(
     stage: string, functionName: string, triggerConfig: string, verify: () => Promise<T>, signal?: AbortSignal,
   ): Promise<T> {
+    if (cfg.fcEntry) throw driftError(["fcEntry"]);
     let operation = "createTrigger";
     return originCall(stage, () => retryOriginPropagation(async () => {
       operation = "createTrigger";
@@ -895,8 +1114,10 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
   }
 
   const ops = {
+    stableEntry: (origin: OriginTarget) => stableEntry(client, cfg, origin),
     functionExists,
     async ensureFunction(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
+      if (cfg.fcEntry) await verifyManaged(functionName);
       const tagEnvironment = cfg.tagEnvironment;
       const signal = args.verifyDeployment ? args.verificationSignal : undefined;
       const exists = await functionExists(functionName, signal, true);
@@ -927,6 +1148,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
           ...(tagEnvironment ? { tags: [new $fc.Tag({ key: "t-env", value: tagEnvironment })] } : {}),
         });
+        if (args.beforeCandidateWrite) await args.beforeCandidateWrite(candidateConfig(body, cfg.role));
         if (args.prepareWrite) await args.prepareWrite(body.environmentVariables!);
         let response;
         try {
@@ -934,6 +1156,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
             new $fc.CreateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
           ));
         } catch (error) {
+          if (args.archiveEvidence && !signal?.aborted) checkWriteRejection(error, false, body.code?.checksum);
           await reconcileTimedOutWrite(client, functionName, body, error, signal);
         }
         return args.verifyDeployment ? deploymentVerifier(client, functionName, body, response, signal) : undefined;
@@ -941,6 +1164,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       return this.updateFunctionCode(functionName, args);
     },
     async updateFunctionCode(functionName: string, args: EnsureFunctionArgs): Promise<void | FunctionDeployVerifier> {
+      if (cfg.fcEntry) await verifyManaged(functionName);
       // The layer and the start command are re-sent on every update, not just
       // at create. Functions created before the Node layer existed boot with
       // `command: ["node"]` against an image that has no node, and a code-only
@@ -961,6 +1185,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
         ...functionNetworkInput(cfg.vpc),
         ...functionLogInput(checkedLogDestination(args.expectedFunction?.log, cfg.logs?.())),
       });
+      if (args.beforeCandidateWrite) await args.beforeCandidateWrite(candidateConfig(body, cfg.role));
       if (args.prepareWrite) await args.prepareWrite(body.environmentVariables!);
       let response;
       try {
@@ -968,8 +1193,8 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
           functionName, new $fc.UpdateFunctionRequest({ body }), {}, FUNCTION_WRITE_RUNTIME,
         ));
       } catch (error) {
-        if (args.expectedFunction?.id && !signal?.aborted && rejectedUpdate(error)) {
-          throw new FunctionUpdateRejectedError();
+        if (!signal?.aborted) {
+          checkWriteRejection(error, !!args.expectedFunction?.id, args.archiveEvidence && body.code?.checksum);
         }
         await reconcileTimedOutWrite(client, functionName, body, error, signal);
       }
@@ -1018,10 +1243,14 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
     /**
      * Converge the function's minimum instance count. Reads first so an
-     * unchanged app makes no write; the scaling config belongs to the LATEST
-     * qualifier, which is what the HTTP trigger serves.
+     * unchanged app makes no write. Only legacy sync may mutate LATEST.
+     * Managed sync verifies stable and leaves edits to the fenced writer.
      */
     async setMinInstances(functionName: string, minInstances: number, signal?: AbortSignal): Promise<{ changed: boolean }> {
+      if (cfg.fcEntry) {
+        if ((await verifyManaged(functionName)).minInstances !== minInstances) throw driftError(["minInstances"]);
+        return { changed: false };
+      }
       let current: number | undefined;
       try {
         const { body }: any = await verificationCall(signal, () =>
@@ -1052,6 +1281,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
       }
     },
     async readHttpTriggerId(functionName: string, signal?: AbortSignal) {
+      if (cfg.fcEntry) return (await verifyManaged(functionName)).triggerId;
       const body = (await verificationCall(signal, () => client.getTrigger(functionName, "http")) as any)?.body;
       if (body?.triggerType !== "http" || body.triggerName !== "http" ||
           (body.qualifier && body.qualifier !== "LATEST") ||
@@ -1068,6 +1298,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
 
     async ensurePrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
+      if (cfg.fcEntry) return (await verifyManaged(functionName, target)).endpoint;
       const config = requireOriginConfig(cfg);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
       const jwt = jwtInfo(config, target);
@@ -1085,6 +1316,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     },
 
     readPrivateOrigin(functionName: string, target: OriginTarget, signal?: AbortSignal) {
+      if (cfg.fcEntry) return verifyManaged(functionName, target).then(e => e.endpoint);
       return originCall("getTrigger", () => readPrivateTrigger(functionName, target, signal, signal !== undefined));
     },
 
@@ -1112,6 +1344,7 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
     /** Configure only the current app's controlled domain, then verify all target mappings. */
     async ensureCustomDomain(functionName: string, domainName: string, target: OriginTarget, signal?: AbortSignal): Promise<string> {
       const config = requireOriginConfig(cfg);
+      if (cfg.fcEntry) throw driftError(["fcEntry"]);
       assertOriginTarget(config, domainName, target);
       resolveAppFunctionName({ ...target, fcFunctionName: functionName });
       const body = {

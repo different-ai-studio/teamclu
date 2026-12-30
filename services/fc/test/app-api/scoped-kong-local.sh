@@ -2,6 +2,11 @@
 # Offline Lima fixture. The caller owns ca.pem and keys/ and closes stdin to stop.
 set -euo pipefail
 fixture=$1
+case ${2:-scoped} in
+  scoped) environment=00000000-0000-4000-8000-000000000701; target=00000000-0000-4000-8000-000000000702; region=local ;;
+  b1) environment=00000000-0000-0010-0000-000000000101; target=00000000-0000-0010-0000-000000000012; region=cn-hangzhou ;;
+  *) exit 2 ;;
+esac
 images=${APP_API_IMAGES_REPO:-/tmp/teamclu-kong-v2.bma8mX}
 gateway=${APP_API_GATEWAY_REPO:-$HOME/git/teamclu-k8s}
 config=${APP_API_LIMA_CONFIG:-/tmp/teamclu-stage1-lima/stage1/ssh.config}
@@ -46,10 +51,10 @@ origin() {
 for file in admin.conf origin-token.lua signing-proof.lua; do origin "$file" >"$work/lua/$file"; done
 for file in handler schema; do origin "origin-$file.lua" >"$work/lua/kong/plugins/teamclu-fc-origin/$file.lua"; done
 origin scope.lua | sed -E '
-  s/^    environmentId = ".*",$/    environmentId = "00000000-0000-4000-8000-000000000701",/
-  s/^    targetAppId = ".*",$/    targetAppId = "00000000-0000-4000-8000-000000000702",/
+  s/^    environmentId = ".*",$/    environmentId = "'"$environment"'",/
+  s/^    targetAppId = ".*",$/    targetAppId = "'"$target"'",/
   s/^    originHost = ".*",$/    originHost = "legacy.local-vpc.fcapp.run",/
-  s/cn-hangzhou-vpc/local-vpc/g' >"$work/lua/teamclu/scope.lua"
+  s/cn-hangzhou-vpc/'"$region"'-vpc/g' >"$work/lua/teamclu/scope.lua"
 
 guest 'python3 -' <<'PY'
 import socket
@@ -66,17 +71,22 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$work" guest.sh lua v1 keys ca.pem 
   guest "mkdir -m 700 $work && (tar xf - -C $work || { rm -rf -- $work; exit 1; })"
 installed=true
 run_guest() { guest "bash $work/guest.sh $work $*"; }
-run_guest start </dev/null
+run_guest start "$region" </dev/null
 echo READY1
 while IFS= read -r command; do
   case "$command" in
-    upgrade) run_guest upgrade </dev/null; echo READY2 ;;
+    upgrade) run_guest upgrade "$region" </dev/null; echo READY2 ;;
     pid) run_guest pid </dev/null ;;
     key\ *)
       file=${command#key }
       [[ $file =~ ^[a-zA-Z0-9_-]+$ && ! -L $fixture/keys/$file ]]
       run_guest key "$file" <"$fixture/keys/$file"
       echo KEY ;;
+    remove\ *)
+      file=${command#remove }
+      [[ $file =~ ^v2-[a-f0-9-]{36}$ ]]
+      run_guest remove "$file" </dev/null
+      echo REMOVED ;;
     *) exit 2 ;;
   esac
 done

@@ -53,6 +53,20 @@ Check the run summary for the GitOps PRs and rollout verification. If the run
 fails, check current Argo and ledger state before retrying. Use **Re-run all
 jobs** so the image artifacts match the new run attempt.
 
+After the GitOps release tooling supports on-demand refresh, set the
+`hangzhou-dev-release` environment variable
+`HANGZHOU_DEV_ARGO_REFRESH_ENABLED=true` to enable it for protected `dev`
+pushes. The release asks Argo CD for a normal refresh after merging a new
+Platform DB preflight, DB apply, or Cloud API PR. Argo CD writes the refresh
+annotation using its API server identity. The release token keeps its
+Application read permissions. The release falls back to polling if the
+request fails and still verifies the GitOps revision, migration result and
+ledger, or workload digest and smoke checks for the corresponding phase.
+Set the variable to `false` to restore polling alone.
+
+See the [release timing baseline](../verification/hangzhou-dev-release-timing.md)
+for the sampled runs and the checks to repeat when enabling refresh.
+
 To preview the Cloud API and Platform DB release plan, dispatch from `dev`
 with `hangzhou_dev_dry_run` enabled and select `cloud-api` or `db-migrate`.
 The build still publishes selected images to ACR. Dry-run applies only to
@@ -232,3 +246,116 @@ and the public HTTP response matched the baseline byte for byte. QA restored
 the original checkout branch and preserved its two existing stash entries.
 This run covered the published macOS arm64 desktop refusal path. Successful
 deployment after synchronization and remote-update races were outside this run.
+
+## C1 FC version release
+
+Use the [C1 checklist](../verification/application-environments-c1.md).
+Feature availability follows deployment, without per-app admission. Schedule
+Dev verification before Prod. Use Ops MCP for read-only checks, coordinate
+DBA, infra and cluster work with their respective owners.
+
+### Before the first write
+
+1. Compare the ledger and checksums, including original C1 through
+   20261231070230 and intervening API migrations. Append qualified readback
+   (20261231101000), automatic baseline (20261231102000) and environment
+   maintenance (20261231103000) in order. Check app_api_b1_lock EXECUTE.
+   Drain older writers and pending operations before applying migrations.
+   Refresh the RPC schema cache, upgrade Cloud API and heartbeat together.
+   Old readers require MAC receipts and cannot consume new records. Do not
+   roll back to a LATEST-only writer or an incompatible receipt reader.
+2. Rehearse the full chain on a disposable copy with the actual role split.
+   Use one owner for C1, retain B1/B2 definer owners and verify the ability
+   to ALTER `amux.app_environment_operations`. Check all SQL preconditions
+   under the runner identity, including RLS visibility, column grants and
+   EXECUTE on `environment_operation`, `operation_fence`,
+   `assert_environment_fence`, `runtime_app`, `begin_environment_release`,
+   `lock_environment_snapshots` and `environment_uninstall`. Include SELECT
+   on required secret metadata and variable columns, UPDATE on operation
+   snapshot/state/lease/finish, cutover row locking and TRIGGER on release
+   references, operations and `amux.app_environments`. Verify service RPC access and denial of direct
+   client table access. Stop on a gap and request a scoped DBA review.
+3. Verify the resident Cloud API identity in the target account and region.
+   Check FC function and code reads/writes, paginated version list, publish,
+   read and delete, Alias list/read/create/update/delete, Trigger inventory,
+   creation and in-place update, scaling reads/writes/removal, custom domain
+   inventory and uninstall permissions. Check VPC connectivity, private JWT,
+   OSS sealed-object access, application migration ledger visibility, version
+   headroom and instance capacity. CLI results alone are insufficient.
+   Prove exclusive write ownership before any switch or deletion. FC has no
+   compare-and-swap protection against another writer.
+4. Verify private origin JWT configuration and the B1 deployment fence.
+   Check that older API replicas, workers and direct cloud writers cannot
+   race a release. Keep physical GC off initially. Managed uninstall and
+   physical GC still require `APPS_FC_SINGLE_WRITER=true` after exclusion
+   is verified. Only GC additionally requires `APPS_FC_GC_ENABLED=true`.
+   New receipts need no evidence secret. Retain existing secret material
+   until the previous rollout has drained and removal is separately approved.
+
+### Automatic baseline and release
+
+Use ordinary authorized release with a pinned hosted ZIP and a private JWT
+Trigger. Test both first publication and an existing environment. In the
+latter case verify the Function identity, deployment markers, endpoint and
+capacity before writing. Snapshot LATEST, pin stable to that numeric version
+and verify the same Trigger in place before updating code. The two versions
+have separate publisher IDs under one B1 operation. A missing identity or
+ambiguous entry must stop the operation. Never fabricate baseline evidence.
+Existing single-environment compatibility requests retain their protocol.
+Legacy gateway-associated deployments retain B2 until API3 integration.
+A managed stable entry must never downgrade to a legacy write.
+
+Compare the live Alias, Trigger and recorded serving version. Sample an
+actual request for diagnosis. For rollback compare current, target and
+desired configuration in memory and verify credential references and the
+migration ledger. Never log values. A baseline without complete deployment
+evidence cannot be selected. SQL recovery belongs to the Agent.
+
+### Unknown results and exit
+
+- The configuration guard blocks changes to the target environment's
+  `desired_config_ref` from deployment claim through completion and throughout
+  pending adoption or rollback. Retry variable put, delete or copy only after
+  the operation ends. Do not disable the trigger.
+- After a lost rollback begin response, the same request can cancel under
+  its original fence only before Alias reservation. A reserved rollback can
+  end as failed only on a matching SDK rejection (400 InvalidArgument or
+  403 AccessDenied), matching private marker digest, no dispatch ACK and a
+  verified read of the original unweighted stable and serving evidence.
+  Older generic rejection records and ambiguous responses cannot authorize
+  failure. Only exact `rollback_cancelled`, `rollback_not_written` or success
+  receipts settle an uncertain retry. Generic 401/403/404/409 responses do
+  not. A historical receipt can outlive the generation. Refresh history for
+  the current serving pointer.
+
+- Freeze additional writes. Preserve the original request, actor, operation,
+  attempt, fence, generation, binding revision and request hash securely.
+  For deploy or rollback, use the exact original request for read-only
+  reconciliation and possible receipt completion. Require an intact fence,
+  matching dispatch or verified checkpoint, version and operation markers,
+  Function ID, unweighted stable, private Trigger and fresh evidence.
+  A reserved Alias step alone proves no dispatch. A crash before recording
+  dispatch, an ambiguous create or publish, or a partially adopted entry
+  can leave a non-expiring lock. There is no general operator unlock or
+  automatic rollback. Escalate for reviewed recovery with DBA and FC owners.
+  Never replay the cloud write, edit the pointer, force a failed receipt
+  or switch an Alias manually to complete acceptance.
+- Keep physical GC off for the first scan. Use the existing
+  `/v1/internal/app-cron/tick` and review redacted candidates via
+  [planFcGc](../../services/fc/src/lib/app-environments/fc-retention.ts).
+  The HTTP response omits GC counters. The internal planner needs a trusted
+  caller for a redacted report. A preview can repeat after restart. Preserve
+  the five latest distinct successful versions by first switch, all current
+  and referenced versions, unresolved operations and confirmed never-served
+  failures younger than 24 hours. Keep B2 Release and OSS retention separate.
+  Only authorized unreferenced synthetic versions may be removed. A batch
+  covers at most eight environments with at most one deletion per environment
+  per day. Track eligible count, oldest age, quota headroom and pending
+  deletes. Frequent releases can outpace cleanup. Require full list absence
+  and a definitive version 404. An uncertain deletion stays under observation
+  without another delete.
+- Drain active work before uninstall. Verify withdrawal, Cron shutdown,
+  scaling, stable, registered versions, Trigger and Function cleanup.
+  Check current OSS objects, application state and outstanding operations.
+  Keep the offline tombstone. Record retained history and unresolved
+  resources separately.

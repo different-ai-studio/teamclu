@@ -13,6 +13,7 @@ import type { ActiveStreamingAgent } from "./ComposerStack";
 import { interruptibleStreamsInDockOrder, useSessionStreams } from "@/lib/stream/session-streams";
 import { SessionErrorAlert } from "./SessionErrorAlert";
 import { useChatSend } from "./use-chat-send";
+import { registerDynamicUISessionSender } from "@/lib/dynamic-ui/action-bridge";
 import type { VoiceSendIntent } from "@/lib/messages/voice-send-intent";
 import type { VoiceRoute, VoiceSegment } from "@/lib/voice/local-voice-input";
 import { voiceSegmentTextForSend } from "@/lib/voice/voice-segment-text";
@@ -531,6 +532,16 @@ export function SessionChatColumn({
     setWelcomeSessionStarting: noopSetBool,
     messageListRef,
   });
+
+  const sendIntoSessionRef = React.useRef(sendIntoSession);
+  sendIntoSessionRef.current = sendIntoSession;
+
+  React.useEffect(() => {
+    if (!sessionId) return;
+    return registerDynamicUISessionSender(sessionId, async (text) => {
+      await sendIntoSessionRef.current(sessionId, { text, mentions: [] });
+    });
+  }, [sessionId]);
 
   const handleSubmit = React.useCallback(
     async (message: PromptInputMessage) => {

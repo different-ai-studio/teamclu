@@ -1,3 +1,5 @@
+import { usePanelActive } from './use-panel-target'
+import { panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { KeyRound, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
@@ -16,8 +18,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { getBackend } from '@/lib/backend'
 import { useAppsStore } from '@/stores/apps-store'
-import { useAppDeployRequestPending } from '@/lib/apps/app-deploy-request-state'
-import { requestAgentDeploy } from '@/lib/apps/app-deploy-prompt'
+import { useDeployConfirmation } from './EnvironmentDeployConfirm'
 import { AppTabShell } from './AppTabShell'
 import type { AppEnvVar, AppRow } from '@/lib/backend/types'
 import { isDeployInFlight } from '@/lib/apps/app-list-helpers'
@@ -68,7 +69,7 @@ function keyProblem(key: string): 'shape' | 'reserved' | null {
 export function AppEnvTabContent({ appId }: { appId: string }) {
   const { t } = useTranslation()
   return (
-    <AppTabShell
+    <AppTabShell environmentAware
       appId={appId}
       title={t('apps.env.tabTitle', '变量与密钥')}
       description={t(
@@ -83,8 +84,9 @@ export function AppEnvTabContent({ appId }: { appId: string }) {
 
 function EnvBody({ app }: { app: AppRow }) {
   const { t } = useTranslation()
-  const requestingDeploy = useAppDeployRequestPending(app.id)
-  const deploying = requestingDeploy || isDeployInFlight(app)
+  const active = usePanelActive()
+  const deploy = useDeployConfirmation(app)
+  const deploying = deploy.requesting || isDeployInFlight(app)
   const invalidateAppSummary = useAppsStore((s) => s.invalidateAppSummary)
   const refreshApp = useAppsStore((s) => s.refreshApp)
 
@@ -98,7 +100,7 @@ function EnvBody({ app }: { app: AppRow }) {
   const load = React.useCallback(async () => {
     setLoading(true)
     try {
-      const out = await getBackend().apps.listAppEnv(app.id)
+      const out = await getBackend().apps.listAppEnv(panelTarget(app))
       setItems(out?.items ?? [])
       setCanWrite(out?.canWrite ?? false)
     } catch (e) {
@@ -108,19 +110,19 @@ function EnvBody({ app }: { app: AppRow }) {
     } finally {
       setLoading(false)
     }
-  }, [app.id])
+  }, [app])
 
   React.useEffect(() => {
     void load()
   }, [load])
 
   const failed = (e: unknown) =>
-    toast.error(t('apps.env.error', '保存失败'), {
+    active.current && toast.error(t('apps.env.error', '保存失败'), {
       description: e instanceof Error ? e.message : String(e),
     })
 
   const save = async (key: string, value: string, isSecret: boolean) => {
-    const saved = await getBackend().apps.putAppEnv(app.id, key, { value, isSecret })
+    const saved = await getBackend().apps.putAppEnv(panelTarget(app), key, { value, isSecret })
     if (!saved) throw new Error(t('apps.env.notAllowed', '没有权限修改这个应用的变量'))
     setItems((prev) => {
       const list = prev ?? []
@@ -136,14 +138,14 @@ function EnvBody({ app }: { app: AppRow }) {
     // timestamp columns. Without re-reading the row it would not appear until
     // the app list happened to reload, i.e. never, during the one session where
     // it matters.
-    await refreshApp(app.id)
-    invalidateAppSummary()
+    if (active.current && !app.appEnvironmentId) await refreshApp(app.id)
+    if (active.current) invalidateAppSummary()
   }
 
   const remove = async (item: AppEnvVar) => {
     setBusyKey(item.key)
     try {
-      const ok = await getBackend().apps.deleteAppEnv(app.id, item.key)
+      const ok = await getBackend().apps.deleteAppEnv(panelTarget(app), item.key)
       if (!ok) {
         // 404 covers both "already gone" and "you no longer hold admin".
         // Closing the dialog on it left the row on screen with no explanation.
@@ -152,8 +154,8 @@ function EnvBody({ app }: { app: AppRow }) {
       }
       setItems((prev) => (prev ?? []).filter((v) => v.key !== item.key))
       setConfirmDelete(null)
-      await refreshApp(app.id)
-      invalidateAppSummary()
+      if (active.current && !app.appEnvironmentId) await refreshApp(app.id)
+      if (active.current) invalidateAppSummary()
     } catch (e) {
       failed(e)
     } finally {
@@ -174,6 +176,7 @@ function EnvBody({ app }: { app: AppRow }) {
 
   return (
     <div className="space-y-4" data-testid="app-env-tab">
+      {deploy.confirmation}
       {(app.envPendingRedeploy || deploying) && (
         <section
           className="rounded-lg border border-border-soft bg-surface-2/40 p-3"
@@ -192,8 +195,8 @@ function EnvBody({ app }: { app: AppRow }) {
             variant="outline"
             size="sm"
             className="h-9 gap-1.5 rounded-[7px] text-[13px]"
-            disabled={deploying || app.provisionStatus !== 'ready'}
-            onClick={() => void requestAgentDeploy(app)}
+            disabled={deploy.disabled || deploying || app.provisionStatus !== 'ready'}
+            onClick={deploy.start}
             data-testid="app-env-redeploy-now"
           >
             {deploying ? (
@@ -201,7 +204,7 @@ function EnvBody({ app }: { app: AppRow }) {
             ) : (
               <RefreshCw className="h-3.5 w-3.5" />
             )}
-            {deploying ? t('apps.deploying', '部署中…') : t('apps.controlPanel.redeployNow', '立即重新部署')}
+            {deploying ? t('apps.deploying', '部署中…') : deploy.label ?? t('apps.controlPanel.redeployNow', '立即重新部署')}
           </Button>
         </section>
       )}
