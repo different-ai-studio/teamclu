@@ -1,4 +1,5 @@
 import { isDeepStrictEqual as same } from 'node:util';
+import { stageOneUuid } from './stage-one.js';
 import type { ApigGrant, ApigWithdrawal } from './apig-client.js';
 import { check, one, confirmed, assertPinned, type transport } from './apig-client-transport.js';
 
@@ -20,6 +21,27 @@ function headerConfig(key?: string) {
     { ...request, opType: 'Remove', key: 'X-Api-Key', value: '' },
     ...(key ? [{ ...request, opType: 'Update', key: 'X-TeamClu-Origin-Key', value: key }] : []),
   ] };
+}
+
+// The first lease may have published a policy but lost the database
+// receipt. Only prior deployment attempts for this exact origin prove a reset.
+export function recoverableOriginReset(
+  input: ApigWithdrawal & Pick<ApigGrant, 'originBinding'>, route: ApigGrant['route'],
+) {
+  const current = input.originBinding;
+  if (input.routeId || input.previousOrigin || !current || current.appEnvironmentId !== route.targetAppEnvironmentId ||
+      current.endpoint !== 'https://' + route.host || current.functionName !== route.backend.functionName ||
+      !current.triggerId || current.specVersion !== 1 || !Number.isSafeInteger(current.credentialRevision)) return false;
+  const stable = ['appId','appEnvironmentId','endpoint','functionName','triggerId','secretId','specVersion','functionId'] as const;
+  return input.previousPendingOrigins?.some(prior => {
+    try {
+      [current.appId, current.secretId, current.attemptId, prior.attemptId].forEach(stageOneUuid);
+    } catch { return false; }
+    return stable.every(k => prior[k] === current[k]) && prior.attemptId !== current.attemptId &&
+      [current, prior].every(b => typeof b.bindingRevision === 'string' && /^[1-9][0-9]{0,18}$/.test(b.bindingRevision)) &&
+      Number.isSafeInteger(prior.credentialRevision) && prior.credentialRevision > 0 &&
+      prior.credentialRevision < current.credentialRevision;
+  }) === true;
 }
 
 export function policyManager(
@@ -48,7 +70,6 @@ export function policyManager(
         const old = actual?.headerOpItems?.[1]?.value;
         check(validOriginKey(old) && same(actual, headerConfig(old)));
         if (verify === 'rotate') {
-          check(input.routeId === resourceId && input.serviceId);
           await updatePolicy(row.policyId, { ...metadata, config: JSON.stringify(config) });
           check(await find('exact') === row.policyId);
         }
@@ -59,7 +80,7 @@ export function policyManager(
     check(create);
     const result = await write('CreateAndAttachPolicy', 'policies', { ...scope, ...metadata, className,
       config: JSON.stringify(config), attachResourceType, attachResourceIds: [resourceId] });
-    assertPinned(confirmed(await find()), result?.policyId);
+    assertPinned(confirmed(await find('exact')), result?.policyId);
   }
 
   async function auth(routeId: string, create: boolean, resolve?: ApigGrant['resolveOriginKey'], rotate = false) {

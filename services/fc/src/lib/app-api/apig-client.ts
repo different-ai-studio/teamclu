@@ -3,9 +3,9 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { privateFcTriggerUrl } from '../apps-origin-auth.js';
 import { isApigOperation } from './internal-path.js';
 import { resolveApigTransport, type ApigCall } from '../app-platform/index.js';
-import { policyManager } from './apig-client-policies.js';
+import { policyManager, recoverableOriginReset } from './apig-client-policies.js';
 import { check, id, transport, one, confirmed, assertPinned } from './apig-client-transport.js';
-import type { ApigRoute } from './apig-routes.js';
+import type { ApigRoute, OriginBackend } from './apig-routes.js';
 import { stageOneUuid } from './stage-one.js';
 
 export type { ApigCall };
@@ -14,16 +14,21 @@ export type ApigConfig = {
   region: string; accountId: string; domainIds: Record<string, string>; originDomainIds?: Record<string, string>;
 };
 export type ApigIds = { consumerId: string; serviceId: string; routeId: string; ruleId: string };
+type OriginBinding = Omit<OriginBackend, 'sourceType'> & {
+  appId: string; secretId: string; credentialRevision: number; specVersion: number; functionId?: string;
+};
 export type ApigWithdrawal = { [K in keyof ApigIds]: string | null } & {
   gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; reservationId?: string; routeKey: string;
   dns?: boolean;
-  previousOrigin?: {endpoint: string} | null;
-  previousPendingOrigins?: {endpoint: string}[];
+  previousOrigin?: OriginBinding | null;
+  previousPendingOrigins?: OriginBinding[];
   previousQualifier?: string | null;
   previousPendingQualifiers?: string[];
   current: () => Promise<boolean>;
 };
-export type ApigGrant = ApigWithdrawal & { route: ApigRoute; apiKey: string; resolveOriginKey?: () => Promise<string> };
+export type ApigGrant = ApigWithdrawal & {
+  route: ApigRoute; apiKey: string; resolveOriginKey?: () => Promise<string>; originBinding?: OriginBinding;
+};
 type Row = Record<string, any>;
 
 function hash(...parts: string[]) {
@@ -73,7 +78,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
     }
   }
 
-  function session(input: ApigWithdrawal) {
+  function session(input: ApigWithdrawal & Pick<ApigGrant, 'originBinding'>) {
     check(input.gatewayEnvironmentId === gatewayEnvironmentId && input.instanceId === gatewayId);
     const [gw, target, method, path, extra] = input.routeKey.split(':');
     check(gw === gatewayEnvironmentId && !extra && input.routeKey === [gw,target,method,path].join(':') &&
@@ -242,6 +247,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       const match = { ignoreUriCase: false, path: { type: 'Exact', value: path }, methods: [method] };
       const backend = { serviceId, sourceType: dns ? 'DNS' : 'FC3', protocol: 'HTTPS', port: 443, weight: 100 };
       let row = await findRoute();
+      const existing = !!row;
       if (!row) {
         const result = await write('CreateHttpApiRoute', routes, {
           gatewayId, ...route, domainIds: [domainId], match, backendConfig: { scene: 'SingleService', services: [backend] },
@@ -268,6 +274,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       verify(row, previous);
       if (dns) check(previous === serviceId && !['DeployedWithChanges','DeployFailed'].includes(row.deployStatus));
       const deployed = row.deployStatus === 'Deployed';
+      const recovering = dns && existing && recoverableOriginReset(input, r);
       if (previous !== serviceId) {
         check(input.routeId === routeId && input.serviceId &&
           /^[1-9][0-9]{0,19}$/.test(r.backend.qualifier) && ['Deployed','DeployedWithChanges','DeployFailed'].includes(row.deployStatus));
@@ -291,7 +298,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
             await checkPending(await versions(r.backend.functionName), previous !== serviceId ? previous : undefined);
           }
         }
-        await auth(routeId, !changed, resolve);
+        await auth(routeId, !changed, resolve, recovering);
         await service(r.backend, false, serviceId);
         await auth(routeId, false, resolve);
         row = confirmed(await findRoute());
@@ -303,8 +310,12 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       }
       if (row.deployStatus !== 'Deployed') throw new Error('apig_unconfirmed');
       await service(r.backend, false, serviceId);
-      await auth(routeId, false, resolve, deployed);
-      return routeId;
+      await auth(routeId, false, resolve, deployed && (recovering || (input.routeId === routeId && input.serviceId === serviceId)));
+      return { routeId, verifyPublished: async () => {
+        const latest = confirmed(await findRoute());
+        verify(latest);
+        check(latest.deployStatus === 'Deployed');
+      } };
     }
 
     async function rules(consumerId: string, routeId: string) {
@@ -326,8 +337,9 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       }));
       return { mine, siblings: siblings.sort() };
     }
-    async function bind(consumerId: string, routeId: string) {
+    async function bind(consumerId: string, routeId: string, verifyPublished?: () => Promise<void>) {
       let { mine } = await rules(consumerId, routeId);
+      await verifyPublished?.();
       if (!mine) {
         check(!input.ruleId);
         const result = await write('CreateConsumerAuthorizationRules', 'authorization-rules', { authorizationRules: [{
@@ -379,7 +391,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       }
       const serviceId = await service(b, true, input.serviceId);
       const existing = dns ? undefined : await ensureConsumer(apiKey);
-      const routeId = await publish(r, serviceId, resolve);
+      const { routeId, verifyPublished } = await publish(r, serviceId, resolve);
       const consumerId = existing ?? await ensureConsumer(apiKey);
       if (dns) {
         // Consumer creation and readback may take several round trips.
@@ -387,7 +399,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         await service(b, false, serviceId);
         await auth(routeId, false, resolve);
       }
-      const ruleId = await bind(consumerId, routeId);
+      const ruleId = await bind(consumerId, routeId, dns ? verifyPublished : undefined);
       return { consumerId, serviceId, routeId, ruleId };
     }
     return { grant, revoke };

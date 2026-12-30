@@ -528,3 +528,53 @@ test('DNS lost grant withdrawal can inspect the deployed backend without prior I
   await client.revoke(input);
   assert.equal(rows.QueryConsumerAuthorizationRules.length, 0);
 });
+
+for (const drift of ['service','path','domain','status']) {
+  test('DNS rechecks route after consumer creation: ' + drift, async () => {
+    const { client, settings, writes, rows } = dnsFixture();
+    settings.mutate = () => {
+      if (writes.at(-1) !== 'CreateConsumer') return;
+      const row = rows.ListHttpApiRoutes[0];
+      if (drift === 'service') row.backend.services[0].serviceId = 'other';
+      if (drift === 'path') row.match.path.type = 'Prefix';
+      if (drift === 'domain') row.domainInfos[0].domainId = 'other';
+      if (drift === 'status') row.deployStatus = 'DeployedWithChanges';
+    };
+    await assert.rejects(client.grant(dnsGrant()), /conflict|unconfirmed/);
+    assert.deepEqual(rows.QueryConsumerAuthorizationRules, []);
+  });
+}
+
+const priorOrigin = {
+  endpoint: 'https://' + privateHost, appEnvironmentId: targetAppEnvironmentId,
+  appId: '00000000-0000-0000-0000-000000000011', secretId: '00000000-0000-0000-0000-000000000012',
+  attemptId: '00000000-0000-0000-0000-000000000013', bindingRevision: '17',
+  functionName: 'provider', triggerId: 'trigger', specVersion: 1, credentialRevision: 1,
+};
+const resetOrigin = { ...priorOrigin, credentialRevision: 2, attemptId: '00000000-0000-0000-0000-000000000014' };
+
+for (const draft of [true,false]) {
+  test('first DNS grant loses ACK and rotates from verified prior origin: draft=' + draft, async () => {
+    const { client, settings, writes, rows } = dnsFixture();
+    const grant = { ...dnsGrant(), originBinding: priorOrigin };
+    if (draft) {
+      settings.deny = 'DeployHttpApi';
+      await assert.rejects(client.grant(grant), /denied/);
+      settings.deny = '';
+    } else await client.grant(grant);
+    const before = writes.length;
+    const reset = { ...dnsGrant(privateHost, targetAppEnvironmentId, nextKey), originBinding: resetOrigin };
+    for (const mismatch of [{appEnvironmentId:priorOrigin.appId}, {appId:priorOrigin.secretId}, {triggerId:'other'},
+      {endpoint:'https://other.cn-hangzhou-vpc.fcapp.run'}, {secretId:priorOrigin.appId}, {functionName:'other'},
+      {credentialRevision:2}, {credentialRevision:3}, {specVersion:2}, {attemptId: ''}, {bindingRevision: '0'}]) {
+      await assert.rejects(client.grant({...reset, previousPendingOrigins: [{...priorOrigin, ...mismatch}]}), /conflict/);
+    }
+    await assert.rejects(client.grant({...reset, previousPendingOrigins: []}), /conflict/);
+    assert.equal(writes.length, before);
+    settings.timeout = 'UpdatePolicy';
+    assert.deepEqual(await client.grant({...reset, previousPendingOrigins: [priorOrigin]}), ids);
+    assert.equal(writes.filter(w => w === 'UpdatePolicy').length, 1);
+    const header = rows.ListPolicies.find(p => p.className === 'HeaderModify');
+    assert.equal(JSON.parse(header.config).headerOpItems[1].value, nextKey);
+  });
+}
