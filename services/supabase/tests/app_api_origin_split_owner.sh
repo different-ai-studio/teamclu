@@ -39,7 +39,8 @@ from pg_proc where pronamespace='amux'::regnamespace and proname in
   'app_api_scoped_placement','app_api_resolve_environment_edge','app_api_b1_serving',
   'app_api_apig_delivery','app_api_apig_context','app_api_apig_qualifier','app_api_apig_claim','app_api_apig_next',
   'app_api_apig_material','app_api_apig_verified','app_api_apig_current','app_api_apig_finish') \gexec
-grant execute on function amux.app_api_scoped_binding(uuid,uuid,uuid,text),
+grant execute on function amux.app_api_scoped_public_key(uuid,uuid,uuid),
+ amux.app_api_scoped_binding(uuid,uuid,uuid,text),
  amux.app_api_lock_grant_pair(uuid,uuid,uuid,uuid,uuid),
  amux.app_api_catalog(uuid,text,uuid,uuid,jsonb),amux.app_api_stage_one_lock_admin(uuid,uuid),
  amux.is_environment_secret(uuid,text),amux.guard_scoped_secret(),
@@ -72,8 +73,31 @@ grant select on amux.environment_gateway_dependencies to teamclu_migration_owner
 grant references(app_id,id) on amux.app_api_documents to teamclu_migration_owner;
 grant trigger on amux.app_api_document_publications to teamclu_migration_owner;
 SQL
+precheck=../manual/hangzhou-dev/app-api-origin-precheck.sql
+if out=$(db -1 -c 'revoke execute on function amux.app_api_scoped_public_key(uuid,uuid,uuid) from teamclu_migration_owner' \
+  -c 'set local role teamclu_migration_owner' -f "$precheck" -c rollback 2>&1) ||
+  ! grep -Fq 'missing EXECUTE on amux.app_api_scoped_public_key' <<<"$out"; then
+  echo "Expected a blocked legacy provider precheck: $out" >&2
+  exit 1
+fi
+# An ACL check for SELECT alone misses the row lock used by app_api_actor.
+if out=$(db -1 -c 'revoke update(status) on amux.agents from teamclu_migration_owner' \
+  -c 'set local role teamclu_migration_owner' -f "$precheck" -c rollback 2>&1) ||
+  ! grep -Fq 'missing row lock privilege on amux.agents' <<<"$out"; then
+  echo "Expected a blocked Agent row lock precheck: $out" >&2
+  exit 1
+fi
+db -1 -c 'set transaction read only' -c 'set local role teamclu_migration_owner' -f "$precheck"
 for f in ../migrations/202612311{05000,10000,20000,21000,22000,23000,24000,25000,30000}_app_api_origin_*.sql; do
   db -1 -c 'set local role teamclu_migration_owner' -f "$f"
 done
-bash run.sh app_api_origin_secret.sql app_api_origin_paths.sql app_api_origin_placement.sql app_api_origin_serving.sql app_api_origin_publication.sql \
+postcheck=../manual/hangzhou-dev/app-api-origin-postcheck.sql
+if out=$(db -1 -c 'revoke execute on function amux.app_api_apig_next(uuid,text,integer) from service_role' \
+  -c 'set local role teamclu_migration_owner' -f "$postcheck" -c rollback 2>&1) ||
+  ! grep -Fq 'missing RPC or EXECUTE: app_api_apig_next' <<<"$out"; then
+  echo "Expected a blocked legacy queue postcheck: $out" >&2
+  exit 1
+fi
+db -1 -c 'set transaction read only' -c 'set local role teamclu_migration_owner' -f "$postcheck"
+bash run.sh app_api_apig_retirement.sql app_api_origin_secret.sql app_api_origin_paths.sql app_api_origin_placement.sql app_api_origin_serving.sql app_api_origin_publication.sql \
   app_api_origin_binding.sql app_api_origin_acceptance.sql app_api_origin_caller_hosts.sql app_api_origin_status.sql

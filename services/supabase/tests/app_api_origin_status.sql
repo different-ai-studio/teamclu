@@ -14,6 +14,22 @@ select is(length(:'legacy'::jsonb->>'nextCursor'),96,'legacy cursor length retai
 select is(jsonb_array_length(amux.app_api_origin_catalog(:'agent','list',:'team',null,
  jsonb_build_object('cursor',:'legacy'::jsonb->>'nextCursor'),null,null)->'items'),1,'active agent can resume');
 reset role;
+savepoint outsider;
+select gen_random_uuid() other_team, gen_random_uuid() outsider, gen_random_uuid() outsider_actor \gset
+insert into amux.teams(id,slug,name,oid) values(:'other_team','other-team','Other team',:'team');
+insert into auth.users(id,email,aud,role,instance_id) values
+ (:'outsider','outside@teamclu.test','authenticated','authenticated','00000000-0000-0000-0000-000000000000');
+insert into amux.actors(id,team_id,actor_type,user_id,display_name)
+ values(:'outsider_actor',:'other_team','member',:'outsider','Other team member');
+insert into amux.members(id,status) values(:'outsider_actor','active');
+set local role service_role;
+select throws_ok(format('select amux.app_api_origin_catalog(%L,''list'',%L,null,%L,null,null)',
+ :'outsider',:'team',jsonb_build_object('cursor',:'legacy'::jsonb->>'nextCursor')),
+ 'PT403','app_api_forbidden','a different team in the same organization cannot resume discovery');
+select throws_ok(format('select amux.app_api_origin_catalog(%L,''detail'',%L,null,%L,null,null)',
+ :'outsider',:'team',jsonb_build_object('operationId',:'legacy'::jsonb#>>'{items,0,id}')),
+ 'PT403','app_api_forbidden','an operation ID does not grant another team access');
+rollback to outsider;
 savepoint disabled_owner;
 update amux.members set status='disabled' where id='00000000-0000-0010-0000-000000000401';
 set local role service_role;

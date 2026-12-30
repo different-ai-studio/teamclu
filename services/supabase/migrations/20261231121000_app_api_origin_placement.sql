@@ -46,6 +46,10 @@ begin
     raise exception 'app_api_origin_scope_unavailable' using errcode='42501';
   end if;
   select * into c,t from amux.app_api_lock_grant_pair(p_actor,p_caller,p_ce,p_target,p_te);
+  -- Historical assignments can predate the reserved probe constraint.
+  if p_path='/internal/api/v1/teamclu-readiness' then
+    raise exception 'app_api_reserved_probe' using errcode='PT409';
+  end if;
   select array_agg(a.gateway_environment_id) into shared
     from amux.app_api_gateway_candidates a join amux.app_api_gateway_candidates b using(gateway_environment_id)
     where a.app_id=p_caller and a.app_environment_id=p_ce and b.app_id=p_target and b.app_environment_id=p_te;

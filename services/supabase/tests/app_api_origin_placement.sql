@@ -13,6 +13,23 @@ select format('select amux.app_api_apig_manage(''grant'',%L,%L,%L,%L,%L,%L,%L,re
  format('select amux.app_api_resolve_environment_edge(%L,%L,%L,%L,%L,%L,''GET'',%L)',
  :'actor',:'a',:'ea',:'b',:'eb',:'op',:'path') resolve_sql \gset
 
+-- This publication predates the probe reservation. Recreate the old
+-- assignment, then exercise the lower-level service RPCs directly.
+savepoint legacy_probe;
+alter table amux.app_api_operations disable trigger reject_legacy_probe;
+update amux.app_api_operations set path='/internal/api/v1/teamclu-readiness' where id=:'op';
+alter table amux.app_api_operations enable trigger reject_legacy_probe;
+set local role service_role;
+select throws_ok(replace(:'resolve_sql',:'path','/internal/api/v1/teamclu-readiness'),
+ 'PT409','app_api_reserved_probe','old assignment cannot resolve the reserved probe');
+select throws_ok(format('select amux.app_api_prepare_environment_edge(%L,%L,%L,%L,%L,%L,''GET'',%L,%L,%L)',
+ :'actor',:'a',:'ea',:'b',:'eb',:'op','/internal/api/v1/teamclu-readiness',
+ :'scope'::jsonb||'{"path":"/internal/api/v1/teamclu-readiness"}',:'req'),
+ 'PT409','app_api_reserved_probe','service cannot prepare a new edge from a legacy probe assignment');
+reset role;
+select is((select count(*) from amux.app_api_environment_edges),0::bigint,'no probe authorization persisted');
+rollback to legacy_probe;
+
 -- The inventory bootstraps both assignments against an unbound historical publication.
 select is(:'scope'::jsonb->>'documentId',:'sibling'::jsonb->>'documentId','legacy publication remains shared');
 insert into amux.app_api_origin_documents values((:'scope'::jsonb->>'documentId')::uuid,:'b',:'bt');

@@ -220,3 +220,54 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 ### 兼容发布候选核对
 
 2026-12-30 合入 dev `e0ca50171`。#2819 使用 20261231080000，六份未发布 APIG 迁移整体顺延至 090000–090500，SQL 内容未改。以杭州 dev GitOps 过滤规则为准，主仓本地全量 339 → 345 与杭州 dev 的数量不同。杭州 dev 包含九份专用文件，排除七份生产专用文件。#2819 完成后应为 341 / `565e7b229bc0ba2232e5ccbdaae8c914`，本次目标 347 / `0d87c1c8604da0e3d793c88dd96093ac`，以实际 Job 与独立回读为验收依据。兼容发布不要求创建 APIG 或新增 RAM 授权，暂不开启私网 APIG。
+
+## Serverless APIG 单 Trigger · Task 7 本地集成与杭州 dev 预检（2026-12-30）
+
+本节适用于 DNS 后端和 App 自验 Origin Key。前文 FC3 属于旧兼容路径。基于 dev `916fbe1bf`，本地合并 `0e6f0d44d`，FC 修复 `32c66c221`。本轮只做本地验证和线上只读复核。未发布，未切换流量，未启用平台 invoke。
+
+### 本地测试与修复
+
+| 证据 | 结果和边界 |
+|---|---|
+| PostgreSQL 17 空库 | 本地自托管 359 份迁移，`services/supabase/tests/run.sh` 230 组通过，0 隔离。杭州 dev 使用独立发布账本。 |
+| 旧库升级 | `app_api_apig_upgrade.sh` 从 340 份开始，依次增加 6、4、9 份，每批重复执行。按完整文件名核对。两网关、禁用路由、回执等 8 表原字段摘要不变，两个新增前代密钥字段均为空，未自动登记。 |
+| 分离 owner | `app_api_apig_split_owner.sh` 旧阶段 7 组通过。旧阶段无 Origin Key 函数，保留调用方退役断言。新增阶段 `app_api_origin_split_owner.sh` 10 组通过，额外验证调用方退役不改变其提供方密钥。 |
+| 并发 | `app_api_origin_race.sh` 并发登记得到同一凭据。`app_api_apig_race.sh` 两次并发授权仅创建一个身份和一条 APIG 任务，Kong 任务为零。 |
+| 联合验证 | 在 services/fc 运行 `APP_API_APIG_JOINT=1 node --import tsx --test test/app-api/apig-joint*.test.ts`，6/6。真实 PG17、Hono 和 service_role RPC，模拟网关、部署证据。覆盖进程重启、丢失回执、关闭准入后选择性撤权、兄弟规则持续、两类队列隔离及回退。 |
+| 客户端与 Cloud API | Cloud API 全量 4,303 通过、62 跳过、0 失败，含本地 Supabase 不可用及单独开启的集成项。前端 4 个文件 126 通过，FC 和前端类型检查及目标文件 ESLint 通过。前端复用 app-api-apig 依赖及 app-env-c1 的 json-render 类型，未改依赖清单。OpenAPI 生成成功，Redocly 21 个警告。 |
+
+- 历史登记可含保留的 readiness 路径。修复前 resolve 和 prepare 两项拒绝断言失败且新增一条授权。修复后两项返回 PT409，未写入授权。原记录保留以便退役。
+- 历史或待确认的 DNS 回执不能用于 FC3 授权重建。修复前模拟客户端未拒绝，修复后拒绝，撤权照常处理。未证明线上出现过这种混合状态。
+- [预检](../../services/supabase/manual/hangzhou-dev/app-api-origin-precheck.sql)在迁移前以实际迁移角色运行，核对表、函数、行锁和策略。与 DBA 在同一快照对比五表行数。缺 Agent 行锁或旧 Kong 公钥函数 EXECUTE 的反例会被拦截。
+- [迁移后检查](../../services/supabase/manual/hangzhou-dev/app-api-origin-postcheck.sql)核对 3 张新表的 owner、RLS、直接访问限制，19 个服务端签名及内部函数边界。撤销旧队列 RPC 执行权的反例会失败。各负例只在临时库运行。不要在 dev 执行夹具或负例。
+
+### 兼容发布依赖
+
+目标为杭州 dev `teamclu_platform`。相对 `916fbe1bf` 仅新增以下迁移。逐名核对前序发布，不能按日期前缀或历史 347 条推断。
+
+```text
+20261231105000_app_api_origin_paths.sql
+20261231110000_app_api_origin_secret.sql
+20261231120000_app_api_origin_namespace.sql
+20261231121000_app_api_origin_placement.sql
+20261231122000_app_api_origin_binding.sql
+20261231123000_app_api_origin_acceptance.sql
+20261231124000_app_api_origin_delivery.sql
+20261231125000_app_api_origin_caller_hosts.sql
+20261231130000_app_api_origin_status.sql
+```
+
+- 兼容阶段保留内网 Kong、既有写入器及路径。保持 `APP_API_APIG_CONFIG`、`APP_API_APIG_ADMISSION_ENABLED`、`APP_API_APIG_VERSIONS` 未设置。只关闭准入不保证控制器停转。禁止直接迁移旧授权、自动回退到 FC3 或开放平台代调。
+- 发布获批后先核实前序账本，再跑迁移、独立回读和 Cloud API 滚动验收。核对旧调用和撤权后，再单独准入隔离样例。需另验私网 DNS、HTTPS 回源、凭据覆盖与剥离、公网阻断、普通路径 HS256、固定 health 四项、真实请求与撤权及兄弟环境连续性。
+- 回退先冻结新增，保留撤权执行及核对。未知结果保留引用，禁止恢复旧授权快照。撤掉路径豁免前须先恢复并确认完整 HS256 保护。未执行线上回退或真实数据面测试。
+
+### 杭州 dev 只读证据
+
+2026-12-30 16:38:20–16:39:14（北京时间）Dev DMS 只读回读，账本按 C 排序为 `351 / 22cc8b610fa476f73eb48f19dc7bdcad`，对应 [GitOps #767](https://github.com/different-ai-studio/teamclu-k8s/pull/767)。101000–104000 四份均在，团队记忆与 9 份 Origin 均未入账。
+
+- 12/12 个旧函数属主、21/21 项 EXECUTE、5/5 张 DDL 表属主和 RLS、8/8 项 TRIGGER、4/4 项 REFERENCES 及依赖视图 SELECT 通过。未发现需额外授予的权限。
+- `app_api_catalog` 为旧管理员的 DEFINER，`app_api_catalog_provider`、`app_api_actor` 均为迁移角色的 INVOKER。旧管理员可执行两者。八张依赖表均归迁移角色，RLS 开且未 FORCE，两个角色都有读取和行锁所需的 UPDATE 权限。旧管理员适用 ALL USING (true)。DBA 无过滤计数 teams、app_links、actors、members、agents 分别为 12、22、37、19、18。
+- 现场仅查询目录和聚合，未 SET ROLE、锁行、执行整份预检或发业务请求。实际预检与发布后检查仍待发布窗口。未读取密钥内容。
+- [#767 发布回执](https://github.com/different-ai-studio/teamclu/actions/runs/52704205437/job/163111444691) 的 Cloud API 和 heartbeat 镜像均为 `sha256:69a25505b2e74f28d9e65312ea4371f63b69e391a80a1bbefde30bb74605f312`。GitOps 清单保留 registry 模式的 Direct Kong，未设置上述 APIG 三项。访问 healthz 返回 200，匿名团队接口 401。未独立读取运行中 Pod 环境或验证 Kong 数据面。
+- teamclu-db 对照预检脚本和 16:27 完成的权限调整，确认调整未改变本批表权限、策略或成员关系，暂无另开 DBA 窗口的需要。16:39 的 DMS 核对在该调整之后。分离 owner 测试还验证同组织不同团队成员无法使用原团队游标或操作 ID 读取文档。
+- [前序 #2838 工作流](https://github.com/different-ai-studio/teamclu/actions/runs/52711120995) 在 16:40 仍处于构建阶段。若仅增加 `20261230130000_team_memories.sql`，则前置清单预计为 `352 / f0a56bd8d564bebed67b8ce4d822c033`，再加本批 9 份预计为 `361 / e739516e7b3e2c1f589956b60073940d`。这些是清单预测，发布前需按当时已入账的完整文件名和候选版本重算，避免把其他发布的迁移混入本批。
