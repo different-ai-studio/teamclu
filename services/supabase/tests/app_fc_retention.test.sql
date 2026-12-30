@@ -9,6 +9,11 @@ select ok(not has_function_privilege('authenticated','amux.fc_gc(text,jsonb)','e
 set local role service_role;
 select throws_ok('delete from amux.app_fc_references','42501',null,'service cannot drop holds');
 select ok(not has_function_privilege('authenticated','amux.fc_uninstall(text,jsonb)','execute'),'worker only');
+select ok(not has_function_privilege('authenticated','amux.environment_maintenance(text,uuid)','execute'),'maintenance restricted to service');
+select is(amux.environment_maintenance('list',null)#>>'{0,plan,serving}','43','preview resolves stable serving identity');
+select is(amux.environment_maintenance('schedule',null)#>>'{0,environmentId}',:'et','scheduler uses actual environment');
+select is(amux.environment_maintenance('list',:'et'),'[]'::jsonb,'exclusive cursor');
+select throws_ok($$select amux.environment_maintenance('claim',null)$$,'PT400',null,'discovery cannot claim');
 select is(amux.fc_gc('list',:'selection')#>'{0,candidates}','[]'::jsonb,'recent two retained');
 reset role;
 select throws_ok(format('select pg_temp.op(%L,''begin'',%L)',:'et',jsonb_build_object('kind','undeploy',
@@ -17,7 +22,10 @@ savepoint offline;
 select amux.begin_fc_uninstall(:'u',:'a',:'et',jsonb_build_object('kind','undeploy',
  'expectedRevision',pg_temp.op(:'et','read')->>'revision','idempotencyKey','offline')) off_f \gset
 select throws_ok(format('select amux.environment_uninstall(''claim'',%L)',:'off_f'),'PT409',null,'legacy heartbeat refused');
+select is(amux.environment_maintenance('uninstall',null)->0,:'off_f'::jsonb,'exact pending operation');
+select is(amux.environment_maintenance('uninstall',:'a'),'[]'::jsonb,'uninstall app cursor');
 select amux.fc_uninstall('claim',:'off_f') job \gset
+select is(amux.environment_maintenance('uninstall',null),'[]'::jsonb,'active lease hidden');
 select is(:'job'::jsonb#>>'{inventory,serving}','43','uninstall owner gets pinned inventory');
 select amux.fc_uninstall('start',(:'job'::jsonb->'lease')||jsonb_build_object('step',step)),
  amux.fc_uninstall('complete',(:'job'::jsonb->'lease')||jsonb_build_object('step',step))
@@ -123,6 +131,10 @@ select is(amux.fc_gc('list',:'selection')#>>'{0,candidates,0,pending}','false','
 rollback to not_sent;
 savepoint lost_worker;
 update amux.app_environment_operations set lease_until=now()-interval '1 minute' where id=(:'ticket'::jsonb->>'operationId')::uuid;
+select is(amux.environment_maintenance('list',null)#>'{0,plan}','null'::jsonb,'preview skips leased inventory');
+select is((select count(*) from amux.app_environment_operations where finished_at is null),1::bigint,'preview never reaps');
+select is(amux.environment_maintenance('schedule',null)#>'{0,plan}','null'::jsonb,'worker crash preserves scan clock');
+select is((select count(*) from amux.app_environment_operations where finished_at is null),0::bigint,'paged scheduler releases expired owner');
 select is(amux.fc_gc('schedule',:'selection'),'[]'::jsonb,'worker crash does not reset scan clock');
 select is((select count(*) from amux.app_environment_operations where finished_at is null),0::bigint,'expired gc owner released');
 rollback to lost_worker;

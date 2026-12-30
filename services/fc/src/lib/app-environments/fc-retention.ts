@@ -8,6 +8,7 @@ import { uuid } from "./inventory.js";
 type Candidate = { versionId: string; publisher: string; pending: boolean };
 type Plan = FcInventory & { generation: string; revision: string; profile: string | null; candidates: Candidate[] };
 type Ticket = Candidate & { operationId: string; target: FcTarget };
+const after: Record<"list" | "schedule", string | null> = { list: null, schedule: null };
 const previews = new Map<string, number>();
 const day = 86_400_000;
 const pair = (t: FcTarget) => t.appId + "/" + t.environmentId;
@@ -21,40 +22,48 @@ function provider(profile: string | null) {
 
 export function fcRetention(db: any, env = process.env, resolve: (profile: string | null) => FcVersions | undefined = provider) {
   const rpc = (p_action: string, p_input: object) => lifecycleRpc(db, "fc_gc", { p_action, p_input });
-  function pairs() {
-    const apps = (env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS ?? "").split(",").map(id => id.trim().toLowerCase());
-    return usesPrivateFcOrigin(env) ? (env.APPS_FC_ENVIRONMENTS ?? "").split(",").map(id => id.trim()).filter(key => {
-      const [a,e,...extra] = key.split("/");
-      return !extra.length && uuid.test(a) && uuid.test(e) && apps.includes(a);
-    }) : [];
-  }
-  const enabled = () => env.APPS_FC_GC_ENABLED === "true" && env.APPS_FC_SINGLE_WRITER === "true";
-  async function list(keys: string[], write = false): Promise<Plan[]> {
-    if (!keys.length) return [];
-    const rows = await rpc(write ? "schedule" : "list", { pairs: keys });
-    if (!Array.isArray(rows)) throw Error("fc_gc_unverified");
-    return rows.filter(p => keys.includes(pair(p.target)));
+  const enabled = () => usesPrivateFcOrigin(env) && env.APPS_FC_GC_ENABLED === "true" && env.APPS_FC_SINGLE_WRITER === "true";
+  async function page(action: "schedule" | "list"): Promise<Array<{ environmentId: string; plan: Plan | null }>> {
+    const rows = await lifecycleRpc(db, "environment_maintenance", { p_action: action, p_after: after[action] });
+    if (!Array.isArray(rows) || rows.length > 8) throw Error("fc_gc_unverified");
+    if (!rows.length) after[action] = null;
+    for (const row of rows) {
+      if (!uuid.test(row?.appId) || !uuid.test(row.environmentId)) throw Error("fc_gc_unverified");
+      const { plan } = row;
+      if (plan === null) continue;
+      if (plan?.target?.appId !== row.appId || plan.target.environmentId !== row.environmentId)
+        throw Error("fc_gc_unverified");
+    }
+    return rows;
   }
   return {
     async planFcGc(target: FcTarget, now: number): Promise<VersionRef[]> {
-      if (!Number.isFinite(now)) return [];
+      if (!Number.isFinite(now) || !usesPrivateFcOrigin(env) || !uuid.test(target.appId) || !uuid.test(target.environmentId)) return [];
       // DB time is authoritative for scan and failed-version cutoffs.
-      const [plan] = await list(pairs().filter(key => key === pair(target)));
+      const [plan] = await rpc("list", { pairs: [pair(target)] });
       if (!plan || !same(plan.target, target)) return [];
       return plan.candidates.filter(c => !c.pending).map(({versionId}) => ({target,versionId}));
     },
     async runFcGcTick(deadlineMs: number) {
       const result = { deleted: 0, skipped: 0 };
       const write = enabled();
-      const keys = pairs().filter(key => write || (previews.get(key) ?? 0) <= Date.now());
-      if (!keys.length || !(deadlineMs > Date.now() + 1500)) return result;
+      if (!usesPrivateFcOrigin(env) || !(deadlineMs > Date.now() + 1500)) return result;
       const check = () => {
         if (Date.now() + 500 >= deadlineMs) throw Error("fc_gc_deadline");
       };
       const run = async () => {
-        for (const plan of await list(keys, write)) {
+        const action = write ? "schedule" : "list";
+        for (const [key, expiry] of previews) {
+          if (expiry > Date.now()) break;
+          previews.delete(key);
+        }
+        for (const { environmentId, plan } of await page(action)) {
           check();
+          // Never skip the unprocessed tail when the deadline cuts a page short.
+          after[action] = environmentId;
+          if (!plan) continue;
           const key = pair(plan.target);
+          if (!write && previews.has(key)) continue;
           let candidate = plan.candidates[0];
           let ticket: Ticket | undefined;
           let attempted = false;
@@ -83,13 +92,14 @@ export function fcRetention(db: any, env = process.env, resolve: (profile: strin
             if (!write) { result.skipped++; continue; }
             const claim = async () => {
               check();
-              if (!enabled() || !pairs().includes(key)) throw Error("fc_gc_disabled");
+              if (!enabled()) throw Error("fc_gc_disabled");
               attempted = true;
               const receipt: Ticket = await rpc("claim", { ...plan, versionId });
               if (!receipt?.operationId || !same(receipt.target,plan.target) || receipt.versionId !== versionId ||
                   receipt.publisher !== publisher || receipt.pending !== pending) throw Error("fc_gc_conflict");
               ticket = receipt;
               check();
+              if (!enabled()) throw Error("fc_gc_disabled");
               // Only this callback can authorize the provider write. Once
               // it returns, every error is potentially post-dispatch.
               granted = true;

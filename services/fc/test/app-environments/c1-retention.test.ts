@@ -5,8 +5,8 @@ import { fcRetention } from "../../src/lib/app-environments/fc-retention.js";
 
 const target = { appId:"00000000-0000-4000-8000-000000000001", environmentId:"00000000-0000-4000-8000-000000000002",
   accountId:"123", region:"cn-hangzhou", functionId:"id", functionName:"demo" };
-const pair = target.appId + "/" + target.environmentId;
-const env = { APPS_FC_ORIGIN_MODE:"private-trigger-jwt", APPS_FC_ENVIRONMENTS:pair, TEAMCLU_APP_ENVIRONMENT_PILOT_IDS:target.appId,
+const pageOf = plan => [{ appId:target.appId, environmentId:target.environmentId, plan }];
+const env = { APPS_FC_ORIGIN_MODE:"private-trigger-jwt",
   APPS_FC_GC_ENABLED:"true", APPS_FC_SINGLE_WRITER:"true" };
 const candidate = { versionId:"1", publisher:"first", pending:false };
 const plan = { target, generation:"7", revision:"4", serving:"7", aliasOwner:"last", triggerId:"http-id",
@@ -32,7 +32,7 @@ function fixture(settings = env, overrides = {}, pending = false) {
   const provider = makeFcVersions(client as any,target);
   const db = {rpc:async (_, {p_action,p_input}) => {
     actions.push(p_action);
-    const data = ["schedule","list"].includes(p_action) ? [{...plan,candidates:[{...candidate,pending}]}]
+    const data = ["schedule","list"].includes(p_action) ? pageOf({...plan,candidates:[{...candidate,pending}]})
       : p_action==="claim" ? {target,operationId:"gc",versionId:p_input.versionId,pending,publisher:"first"} : true;
     return {data,error:null};
   }};
@@ -101,7 +101,7 @@ test("uninstall refuses foreign children and tears down only managed stable befo
   assert.deepEqual(actions,["stable","1","7"]);
 });
 
-test("version-aware B1 uninstall requires its own admission and never selects bulk child removal",async t=>{
+test("version-aware B1 uninstall checks persisted mode and never selects bulk child removal",async t=>{
   const { environmentQueue } = await import("../../src/lib/app-environments/uninstall.js");
   const { environmentOperations } = await import("../../src/lib/app-environments/operations.js");
   const {randomUUID}=await import("node:crypto");
@@ -135,9 +135,17 @@ test("version-aware B1 uninstall requires its own admission and never selects bu
       lease:{...fence,owner:randomUUID()},resources,steps:{httpTrigger:{status:"succeeded"},originDomain:{status:"succeeded"},...(checkpoint?{aliases:{status:"succeeded"}}:{})}}:true,error:null};
   }};
   Object.assign(process.env,env,{ALIYUN_ACCOUNT_ID:"123",APPS_REGION:target.region,APPS_OSS_BUCKET:"archive",
-    APPS_FC_GC_ENABLED:"false",APPS_FC_UNINSTALL_ENABLED:"true"});
+    APPS_FC_GC_ENABLED:"false"});
   const ops=environmentOperations(db,"user",{appId,environmentId,mode:"active"});
   assert.deepEqual(await ops.beginEnvironmentOperation("undeploy","revision","key",undefined,true),fence);
+  for(const mode of ["adopting",null,"stable"]) {
+    process.env.APPS_FC_SINGLE_WRITER=mode==="stable" ? "false" : "true";
+    const seen=[];
+    const blocked=environmentQueue({rpc:async name=>{seen.push(name);return {data:mode};}});
+    await assert.rejects(blocked.uninstallEnvironment(fence,{},Date.now()+60_000));
+    assert.deepEqual(seen,["read_fc_mode"]);
+  }
+  process.env.APPS_FC_SINGLE_WRITER="true";
   const status=await environmentQueue(db).uninstallEnvironment(fence,{
     cleanupManaged:async(_,step)=>{calls.push(step);},deleteChildren:async()=>assert.fail(),
     verifyRemoval:async()=>!calls.includes("removed"),deleteFunction:async()=>{calls.push("removed");},
@@ -181,12 +189,11 @@ test("authenticated app cron tick includes read-only FC scan with its service cl
   const {appsSupabase}=await import("../fixtures/apps-repository.js");
   const saved={...process.env};
   t.after(()=>{process.env=saved;});
-  const other = "00000000-0000-4000-8000-000000000003";
-  Object.assign(process.env, env, {APPS_FC_GC_ENABLED:"false",APPS_FC_ENVIRONMENTS:target.appId+"/"+other});
+  Object.assign(process.env, env, {APPS_FC_GC_ENABLED:"false"});
   const db=appsSupabase({sharedState:{app_lifecycle_operations:[],app_cron_jobs:[]}});
   const actions:string[]=[];
   db.rpc=async(name,args)=>{
-    if(name==="fc_gc")actions.push(args.p_action);
+    if(name==="environment_maintenance" && args.p_action==="list")actions.push(args.p_action);
     return {data:[],error:null};
   };
   let tick;
@@ -200,7 +207,7 @@ test("authenticated app cron tick includes read-only FC scan with its service cl
 
 test("a claim refused after planning causes zero cloud writes",async()=>{
   const {provider,actions}=fixture();
-  const {runFcGcTick}=fcRetention({rpc:async(_,{p_action})=>p_action==="schedule"?{data:[plan]}:{error:{code:"PT409"}}},env,()=>provider);
+  const {runFcGcTick}=fcRetention({rpc:async(_,{p_action})=>p_action==="schedule"?{data:pageOf(plan)}:{error:{code:"PT409"}}},env,()=>provider);
   assert.equal((await runFcGcTick(Date.now()+30_000)).deleted,0);
   assert.deepEqual(actions,[]);
 });
@@ -229,7 +236,7 @@ test("a pending version still present cannot starve another eligible version",as
   const actions:string[]=[];
   const db = {rpc:async (_,{p_action,p_input})=>{
     actions.push(p_action);
-    return {data:p_action==="schedule"?[work]:p_action==="claim"?{target,operationId:"gc",...remaining,versionId:p_input.versionId}:true};
+    return {data:p_action==="schedule"?pageOf(work):p_action==="claim"?{target,operationId:"gc",...remaining,versionId:p_input.versionId}:true};
   }};
   const ops = {checkGc:async()=>true,absent:async ref=>ref.versionId==="2",
     remove:async(ref,claim)=>{await claim(); actions.push("delete:"+ref.versionId);}};
@@ -249,11 +256,55 @@ test("deadline crossed while waiting for GC ticket cancels before dispatch and p
     }
     if(p_action==="claim")now=5_001;
     actions.push(p_action);
-    return {data:p_action==="schedule"?[plan]:p_action==="claim"?{target,...candidate,operationId:"gc"}:true};
+    return {data:p_action==="schedule"?pageOf(plan):p_action==="claim"?{target,...candidate,operationId:"gc"}:true};
   }};
   const gc=fcRetention(db,env,()=>provider);
   assert.deepEqual(await gc.runFcGcTick(5_000),{deleted:0,skipped:1});
   assert.deepEqual(actions,["schedule","claim","cancel"]);
   assert.deepEqual(await gc.runFcGcTick(55_000),{deleted:1,skipped:0});
   assert.deepEqual(actions.slice(3),["schedule","claim","delete:1","absent"]);
+});
+
+test("GC advances past ineligible rows without accepting an inventory from another environment",async()=>{
+  const after=[];
+  const other="00000000-0000-4000-8000-000000000003";
+  const db={rpc:async(name,args)=>{
+    assert.equal(name,"environment_maintenance");
+    after.push(args.p_after);
+    return {data:after.length===1?[{appId:target.appId,environmentId:other,plan:null}]:
+      [{appId:target.appId,environmentId:other,plan}]};
+  }};
+  const tick=()=>fcRetention(db,env,()=>assert.fail()).runFcGcTick(Date.now()+30000);
+  await tick();
+  await assert.rejects(tick(),/fc_gc_unverified/);
+  assert.equal(after[1],other);
+});
+
+test("a slow first GC candidate cannot skip its sibling on every heartbeat",async t=>{
+  const after=[];
+  let now=1000;
+  t.mock.method(Date,"now",()=>now);
+  const second={...target,environmentId:"00000000-0000-4000-8000-000000000003"};
+  const db={rpc:async(name,args)=>{
+    if(name!=="environment_maintenance")return {data:true};
+    after.push(args.p_after);
+    return {data:after.length===1?[...pageOf(plan),{...second,plan:{...plan,target:second}}]:[]};
+  }};
+  const ops={checkGc:async()=>{now=5001;return false;},absent:async()=>false};
+  const tick=()=>fcRetention(db,env,()=>ops as any).runFcGcTick(now+4000);
+  await assert.rejects(tick(),/fc_gc_deadline/);
+  await tick();
+  assert.equal(after[1],target.environmentId);
+});
+
+test("private origin lost while claiming cancels the ticket without issuing DELETE",async()=>{
+  const settings={...env};
+  const {provider,actions}=fixture();
+  const db={rpc:async(name,{p_action})=>{
+    if(name==="fc_gc_cancel"){actions.push("cancel");return {data:true};}
+    if(p_action==="claim")settings.APPS_FC_ORIGIN_MODE="public";
+    return {data:p_action==="schedule"?pageOf(plan):p_action==="claim"?{target,...candidate,operationId:"gc"}:true};
+  }};
+  await fcRetention(db,settings,()=>provider).runFcGcTick(Date.now()+30000);
+  assert.deepEqual(actions,["cancel"]);
 });
