@@ -74,7 +74,7 @@ pub mod records;
 pub use records::{
     ActorDirectoryRow, BackendParticipantRow, BackendSessionAndParticipants, BackendSessionRow,
     GatewaySessionRow, SessionAppContext, SessionRoster, SessionRosterEntry,
-    SessionRosterSelfAgent, StoredMessage, WorkspaceRow, WorkspaceUpsert,
+    SessionRosterSelfAgent, StoredMessage, TeamCoreMemorySnapshot, WorkspaceRow, WorkspaceUpsert,
 };
 
 /// MQTT settings delivered by `/v1/config/bootstrap`. The full broker URL
@@ -764,6 +764,44 @@ pub trait Backend: Send + Sync {
     /// Display names for seated session participants via
     /// `GET /v1/sessions/{sessionId}/roster`.
     async fn get_session_roster(&self, session_id: &str) -> BackendResult<SessionRoster>;
+
+    /// Fetch the team's token-bounded core memory digest (`GET /v1/teams/{teamId}/memories/core`).
+    /// Returns `Ok(None)` on `304 Not Modified` or when unsupported.
+    async fn fetch_team_core_memory(
+        &self,
+        _team_id: &str,
+        _max_tokens: u32,
+        _if_none_match: Option<&str>,
+    ) -> BackendResult<Option<TeamCoreMemorySnapshot>> {
+        Ok(None)
+    }
+
+    /// Recall relevant team memories (`POST /v1/teams/{teamId}/memories/recall`).
+    async fn recall_team_memories(
+        &self,
+        _team_id: &str,
+        _payload: serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        Ok(serde_json::json!({ "hits": [], "tokenCount": 0, "personalIncluded": false }))
+    }
+
+    /// Propose a team/personal memory candidate (`POST /v1/teams/{teamId}/memories/propose`).
+    async fn propose_team_memory(
+        &self,
+        _team_id: &str,
+        _payload: serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        Ok(serde_json::json!({ "action": "noop", "reason": "unsupported", "candidate": null }))
+    }
+
+    /// Record cited memory IDs to update hit counts (`POST /v1/teams/{teamId}/memories/citations`).
+    async fn record_team_memory_citations(
+        &self,
+        _team_id: &str,
+        _payload: serde_json::Value,
+    ) -> BackendResult<()> {
+        Ok(())
+    }
 
     /// Resolve actor UUIDs to their directory entries (name + actor type).
     ///

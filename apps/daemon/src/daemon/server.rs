@@ -47,6 +47,7 @@ mod app_git_credential;
 mod channels;
 mod command_executor;
 mod cron;
+pub(crate) mod memory;
 mod messaging;
 mod offline_restart;
 mod peers_workspaces;
@@ -447,6 +448,12 @@ pub(crate) enum SockCommand {
     /// because a search may fetch cloud-only files and must not block the
     /// control-socket loop on that download.
     Documents {
+        payload: serde_json::Value,
+        reply_tx: oneshot::Sender<String>,
+    },
+    /// Team Memory tools (`search` / `propose` / `core` / `citations`) from
+    /// `teamclu-introspect` over the daemon control socket (#2801 / #2832).
+    Memory {
         payload: serde_json::Value,
         reply_tx: oneshot::Sender<String>,
     },
@@ -2151,6 +2158,13 @@ impl DaemonServer {
                                     let _ = reply_tx.send(reply);
                                 });
                             }
+                            Some(SockCommand::Memory { payload, reply_tx }) => {
+                                memory::spawn_memory_command(
+                                    self.backend.clone(),
+                                    payload,
+                                    reply_tx,
+                                );
+                            }
                             Some(SockCommand::LocalRpc { payload, reply_tx }) => {
                                 let reply = self.dispatch_local_rpc(&payload).await;
                                 let _ = reply_tx.send(reply);
@@ -2698,6 +2712,32 @@ where
                                 }
                                 Err(_) => {
                                     warn!("amuxd.sock: documents reply dropped");
+                                }
+                            }
+                        } else if cmd == "memory" {
+                            let (reply_tx, reply_rx) = oneshot::channel();
+                            if tx
+                                .send(SockCommand::Memory {
+                                    payload: v,
+                                    reply_tx,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                            match reply_rx.await {
+                                Ok(body) => {
+                                    let mut stream = reader.into_inner();
+                                    if let Err(e) = stream.write_all(body.as_bytes()).await {
+                                        warn!("amuxd.sock: memory write failed: {e}");
+                                        return;
+                                    }
+                                    let _ = stream.write_all(b"\n").await;
+                                    let _ = stream.shutdown().await;
+                                }
+                                Err(_) => {
+                                    warn!("amuxd.sock: memory reply dropped");
                                 }
                             }
                         } else if cmd == "prompt-await" {

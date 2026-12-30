@@ -446,6 +446,43 @@ impl Backend for DeferredBackend {
         self.inner()?.get_session_roster(session_id).await
     }
 
+    async fn fetch_team_core_memory(
+        &self,
+        team_id: &str,
+        max_tokens: u32,
+        if_none_match: Option<&str>,
+    ) -> BackendResult<Option<super::records::TeamCoreMemorySnapshot>> {
+        self.inner()?
+            .fetch_team_core_memory(team_id, max_tokens, if_none_match)
+            .await
+    }
+
+    async fn recall_team_memories(
+        &self,
+        team_id: &str,
+        payload: serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        self.inner()?.recall_team_memories(team_id, payload).await
+    }
+
+    async fn propose_team_memory(
+        &self,
+        team_id: &str,
+        payload: serde_json::Value,
+    ) -> BackendResult<serde_json::Value> {
+        self.inner()?.propose_team_memory(team_id, payload).await
+    }
+
+    async fn record_team_memory_citations(
+        &self,
+        team_id: &str,
+        payload: serde_json::Value,
+    ) -> BackendResult<()> {
+        self.inner()?
+            .record_team_memory_citations(team_id, payload)
+            .await
+    }
+
     async fn get_actors_by_ids(&self, ids: &[String]) -> BackendResult<Vec<ActorDirectoryRow>> {
         self.inner()?.get_actors_by_ids(ids).await
     }

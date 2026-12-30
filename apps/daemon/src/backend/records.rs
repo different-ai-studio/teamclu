@@ -284,6 +284,19 @@ pub struct ActorDirectoryRow {
     pub visibility: Option<String>,
 }
 
+/// Token-bounded core team memory digest from `GET /v1/teams/{teamId}/memories/core`.
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCoreMemorySnapshot {
+    pub team_id: String,
+    pub etag: String,
+    pub text: String,
+    pub token_count: u32,
+    pub pinned_token_usage: u32,
+    pub token_budget: u32,
+    pub total_active_count: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

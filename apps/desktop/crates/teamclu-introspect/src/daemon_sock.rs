@@ -201,6 +201,21 @@ async fn sock_json(
     serde_json::from_str(&raw).map_err(|e| format!("amuxd returned a non-JSON reply ({e}): {raw}"))
 }
 
+/// Forward a Team Memory search/propose request to amuxd (`cmd: "memory"`).
+pub async fn memory_via_daemon(sock: PathBuf, payload: Value) -> Result<Value, String> {
+    let mut body = payload;
+    if body.get("cmd").is_none() {
+        body["cmd"] = json!("memory");
+    }
+    let line = body.to_string();
+    let raw = tokio::task::spawn_blocking(move || roundtrip(&sock, &line))
+        .await
+        .map_err(|e| format!("memory task failed: {e}"))?
+        .map_err(|e| format!("amuxd.sock roundtrip failed: {e} — is the daemon running?"))?;
+
+    serde_json::from_str(&raw).map_err(|e| format!("amuxd returned a non-JSON reply ({e}): {raw}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

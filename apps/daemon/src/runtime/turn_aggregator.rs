@@ -267,6 +267,129 @@ pub struct TurnAggregator {
     turn_attachments: Vec<teamclu_gateway::AttachmentRecord>,
     turn_attachment_urls: Vec<String>,
     turn_sources: Vec<KnowledgeSource>,
+    turn_memory_citations: Vec<TurnMemoryCitation>,
+    turn_memory_proposed_candidate_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMemoryCitation {
+    pub memory_id: String,
+    pub category: String,
+    pub scope: String,
+    pub snippet: String,
+}
+
+fn normalized_tool_base_name(tool_name: &str) -> &str {
+    let raw = tool_name.trim();
+    if raw.starts_with("mcp__") {
+        if let Some(last) = raw.rsplit("__").next() {
+            if !last.is_empty() {
+                return last;
+            }
+        }
+    }
+    raw.rsplit('/').next().unwrap_or(raw).trim()
+}
+
+fn parse_memory_search_citations(summary: &str) -> Vec<TurnMemoryCitation> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(summary) else {
+        return Vec::new();
+    };
+    let Some(hits) = val.get("hits").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    hits.iter()
+        .filter_map(|h| {
+            let memory_id = h.get("id").and_then(|v| v.as_str())?.trim().to_string();
+            if memory_id.is_empty() {
+                return None;
+            }
+            let category = h
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("context")
+                .to_string();
+            let scope = h
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("team")
+                .to_string();
+            let snippet = h
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect::<String>();
+            Some(TurnMemoryCitation {
+                memory_id,
+                category,
+                scope,
+                snippet,
+            })
+        })
+        .collect()
+}
+
+fn parse_memory_proposed_candidate_id(summary: &str) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(summary).ok()?;
+    val.get("candidate")
+        .and_then(|c| c.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn merge_memory_metadata(
+    base_metadata_json: String,
+    citations: &[TurnMemoryCitation],
+    proposed_candidate_ids: &[String],
+) -> String {
+    if citations.is_empty() && proposed_candidate_ids.is_empty() {
+        return base_metadata_json;
+    }
+    let mut obj = if base_metadata_json.trim().is_empty() {
+        serde_json::Map::new()
+    } else {
+        match serde_json::from_str::<serde_json::Value>(&base_metadata_json) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        }
+    };
+    let mut mem = serde_json::Map::new();
+    if !citations.is_empty() {
+        mem.insert(
+            "citations".to_string(),
+            serde_json::to_value(citations).unwrap_or_else(|_| serde_json::json!([])),
+        );
+    }
+    if !proposed_candidate_ids.is_empty() {
+        mem.insert(
+            "proposedCandidateIds".to_string(),
+            serde_json::json!(proposed_candidate_ids),
+        );
+    }
+    obj.insert("memory".to_string(), serde_json::Value::Object(mem));
+    serde_json::Value::Object(obj).to_string()
+}
+
+/// Extract cited `memoryId` strings from a turn-final `AgentReply` `metadata_json`.
+pub fn extract_memory_citation_ids(metadata_json: &str) -> Vec<String> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(metadata_json) else {
+        return Vec::new();
+    };
+    val.get("memory")
+        .and_then(|m| m.get("citations"))
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("memoryId").and_then(|v| v.as_str()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl TurnAggregator {
@@ -343,6 +466,29 @@ impl TurnAggregator {
                     &mut self.turn_sources,
                     knowledge_sources::sources_from_tool_result(tool_name, tr),
                 );
+                if tr.success {
+                    match normalized_tool_base_name(tool_name) {
+                        "memory_search" => {
+                            for cite in parse_memory_search_citations(&tr.summary) {
+                                if !self
+                                    .turn_memory_citations
+                                    .iter()
+                                    .any(|c| c.memory_id == cite.memory_id)
+                                {
+                                    self.turn_memory_citations.push(cite);
+                                }
+                            }
+                        }
+                        "memory_propose" => {
+                            if let Some(cid) = parse_memory_proposed_candidate_id(&tr.summary) {
+                                if !self.turn_memory_proposed_candidate_ids.contains(&cid) {
+                                    self.turn_memory_proposed_candidate_ids.push(cid);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let metadata = tool_result_metadata(tr);
                 out.push(EmittedMessage {
                     kind: MessageKind::AgentToolResult,
@@ -406,6 +552,8 @@ impl TurnAggregator {
                     self.turn_attachments.clear();
                     self.turn_attachment_urls.clear();
                     self.turn_sources.clear();
+                    self.turn_memory_citations.clear();
+                    self.turn_memory_proposed_candidate_ids.clear();
                     self.ensure_turn_started();
                 }
                 // Active -> Idle is the canonical "turn ended" signal.
@@ -556,6 +704,9 @@ impl TurnAggregator {
         metadata_json: String,
         cloud_persist: bool,
     ) -> EmittedMessage {
+        let citations = std::mem::take(&mut self.turn_memory_citations);
+        let proposed = std::mem::take(&mut self.turn_memory_proposed_candidate_ids);
+        let metadata_json = merge_memory_metadata(metadata_json, &citations, &proposed);
         EmittedMessage {
             kind: MessageKind::AgentReply,
             content,
@@ -1426,5 +1577,34 @@ mod tests {
         assert_eq!(idle[0].attachments[0].filename, "r.pdf");
         assert_eq!(idle[0].attachment_urls, vec!["https://x/r.pdf"]);
         assert!(TurnAggregator::cloud_persistent(&idle[0]));
+    }
+
+    #[test]
+    fn memory_tools_citations_and_candidates_ride_on_turn_final_agent_reply() {
+        let search_json = r#"{"hits":[{"id":"mem-1","category":"glossary","scope":"team","content":"有效客流不含免费体验券"}]}"#;
+        let propose_json = r#"{"action":"candidate_created","candidate":{"id":"cand-9"}}"#;
+        let mut agg = TurnAggregator::new();
+        agg.ingest(&status_change(
+            amux::AgentStatus::Idle,
+            amux::AgentStatus::Active,
+        ));
+        agg.ingest(&tool_use("m-1", "mcp__teamclu-introspect__memory_search", "search"));
+        agg.ingest(&tool_result("m-1", true, search_json));
+        agg.ingest(&tool_use("m-2", "teamclu-introspect/memory_propose", "propose"));
+        agg.ingest(&tool_result("m-2", true, propose_json));
+        agg.ingest(&output_chunk("已按最新口径整理完毕。"));
+        let idle = agg.ingest(&status_change(
+            amux::AgentStatus::Active,
+            amux::AgentStatus::Idle,
+        ));
+        assert_eq!(idle.len(), 1);
+        assert!(TurnAggregator::cloud_persistent(&idle[0]));
+        let md: serde_json::Value = serde_json::from_str(&idle[0].metadata_json).unwrap();
+        assert_eq!(md["memory"]["citations"][0]["memoryId"], "mem-1");
+        assert_eq!(md["memory"]["proposedCandidateIds"][0], "cand-9");
+        assert_eq!(
+            extract_memory_citation_ids(&idle[0].metadata_json),
+            vec!["mem-1".to_string()]
+        );
     }
 }
