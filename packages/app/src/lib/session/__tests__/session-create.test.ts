@@ -1,9 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { AgentType } from '@/lib/proto/amux_pb'
-import {
-  resetSessionPermissionModesForTests,
-  setSessionPermissionMode,
-} from '@/lib/session/session-permission-mode'
 
 const mockRuntimeStart = vi.fn().mockResolvedValue({
   accepted: true,
@@ -107,7 +103,6 @@ vi.mock('@/lib/mqtt/mqtt-bridge', () => ({
 
 describe('startAgentRuntimesAsync', () => {
   beforeEach(() => {
-    resetSessionPermissionModesForTests()
     mockRuntimeStart.mockClear()
     mockSetModel.mockClear()
     backendMocks.createSessionShell.mockReset()
@@ -479,12 +474,11 @@ describe('startAgentRuntimesAsync', () => {
     )
   })
 
-  it('passes session permission mode to runtimeStart', async () => {
+  it('sends no tool permission mode to runtimeStart', async () => {
     mockTables({
       participants: [{ agent_id: 'agent-4', workspace_id: 'ws-1' }],
       actors: [{ id: 'agent-4', agent_types: [], default_agent_type: 'claude' }],
     })
-    setSessionPermissionMode('sess-1', 'fullAccess')
 
     const { startAgentRuntimesAsync } = await import('@/lib/session/session-create')
     await startAgentRuntimesAsync({
@@ -493,13 +487,10 @@ describe('startAgentRuntimesAsync', () => {
       agentActorIds: ['agent-4'],
     })
 
-    expect(mockRuntimeStart).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'sess-1',
-        permissionMode: 'full_access',
-        rememberPermission: true,
-      }),
-    )
+    const sent = mockRuntimeStart.mock.calls[0][0]
+    expect(sent.sessionId).toBe('sess-1')
+    expect(sent).not.toHaveProperty('permissionMode')
+    expect(sent).not.toHaveProperty('rememberPermission')
   })
 
   it('applies the selected model after runtimeStart accepts the runtime', async () => {

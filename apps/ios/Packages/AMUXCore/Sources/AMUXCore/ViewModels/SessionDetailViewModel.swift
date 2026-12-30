@@ -671,68 +671,6 @@ public final class SessionDetailViewModel {
         }
     }
 
-    // MARK: - Permission mode
-
-    /// The mode the user chose for this session; nil when never chosen on
-    /// this device (the daemon then decides — its record, then its default).
-    public var permissionMode: SessionPermissionMode? {
-        guard let session else { return nil }
-        if let mode = SessionPermissionMode(wire: session.permissionMode) { return mode }
-        // Rows from before `permissionMode`: the old local toggle was the
-        // only way to pick full access.
-        return session.autoApprovePermissions ? .fullAccess : nil
-    }
-
-    /// The mode the agents sheet shows: the chosen one, else ask.
-    public var displayedPermissionMode: SessionPermissionMode { permissionMode ?? .ask }
-
-    /// Applies `mode` to every agent of this session. Stored on the session
-    /// first so the sheet reflects it at once and the next runtime start
-    /// carries it; then sent live to each agent's daemon. A daemon that holds
-    /// no runtime for the session (cold) rejects it — that is not a failure,
-    /// the start path delivers it. A daemon whose own rules force another
-    /// mode (channel sessions are always full access) wins.
-    public func setPermissionMode(_ mode: SessionPermissionMode) {
-        guard let binding = sessionBinding else { return }
-        let session = binding.session
-        storePermissionMode(mode, on: session, context: binding.modelContext)
-
-        let sessionID = session.sessionId
-        let actorIDs = Array(Set(memberSheetAgents.map(\.id) + agentChipParticipants.map(\.id)))
-            .filter { !$0.isEmpty }
-        guard let teamcluService, !sessionID.isEmpty, !actorIDs.isEmpty else { return }
-
-        Task { [weak self] in
-            var effective: SessionPermissionMode?
-            await withTaskGroup(of: (Bool, SessionPermissionMode?, String).self) { group in
-                for actorID in actorIDs {
-                    group.addTask {
-                        await teamcluService.sessionPermissionModeRpc(
-                            targetActorID: actorID, sessionID: sessionID, mode: mode)
-                    }
-                }
-                for await (accepted, applied, error) in group {
-                    if accepted, let applied, applied != mode { effective = applied }
-                    if !accepted {
-                        print("[SessionDetailVM] setPermissionMode not applied live: \(error)")
-                    }
-                }
-            }
-            guard let self else { return }
-            if let effective, let binding = self.sessionBinding, binding.session.sessionId == sessionID {
-                self.storePermissionMode(effective, on: binding.session, context: binding.modelContext)
-            }
-        }
-    }
-
-    private func storePermissionMode(_ mode: SessionPermissionMode, on session: Session, context: ModelContext) {
-        session.permissionMode = mode.wireValue
-        // The client-side fallback: answers requests from a daemon that has
-        // not applied the mode, while this session is open.
-        session.autoApprovePermissions = mode == .fullAccess
-        try? context.save()
-    }
-
     /// Session agents named inline as `@Name` in `text` — the desktop's
     /// send-time resolution. An `@Name` typed without the picker (a CJK IME
     /// often never surfaces it) used to leave the chip unlit and
@@ -1134,14 +1072,12 @@ public final class SessionDetailViewModel {
     /// Adds an agent to the session and starts a runtime for it on the agent's
     /// daemon. Order matches NewSessionSheet's flow: insert participant first,
     /// then RPC into the daemon to spawn its runtime, then refresh the sheet.
-    /// `modelID` nil = the agent's default. `permissionMode` is what was
-    /// picked when inviting this agent; nil falls back to the session's mode.
+    /// `modelID` nil = the agent's default.
     public func addAgent(actorID: String,
                          workspaceID: String,
                          worktreePath: String,
                          agentType: Amux_AgentType,
-                         modelID: String? = nil,
-                         permissionMode: SessionPermissionMode? = nil) async {
+                         modelID: String? = nil) async {
         guard let session else { return }
         let sessionID = session.sessionId
         guard !sessionID.isEmpty else { return }
@@ -1192,7 +1128,6 @@ public final class SessionDetailViewModel {
                 worktree: worktreePath,
                 sessionId: sessionID,
                 initialPrompt: "",
-                permissionMode: permissionMode ?? self.permissionMode,
                 modelID: modelID ?? ""
             )
             if case .rejected(let reason, _) = outcome {
@@ -1293,8 +1228,7 @@ public final class SessionDetailViewModel {
                 worktree: worktreePath,
                 sessionId: sessionID,
                 initialPrompt: "",
-                resetBackendBinding: true,
-                permissionMode: self.permissionMode
+                resetBackendBinding: true
             )
             if case .rejected(let reason, _) = outcome {
                 print("[SessionDetailVM] restartAgent: runtimeStart rejected: \(reason)")
@@ -2294,34 +2228,11 @@ public final class SessionDetailViewModel {
         }
 
         // Capture the ACP option list off a live permission request.
-        // Options are ephemeral UI state — history replay repopulates
-        // them, and a banner with no entry falls back to the OpenCode
-        // defaults. When the session is in full-access mode, answer the
-        // request on the user's behalf (allow-once) instead of waiting
-        // on a tap — mirrors the desktop's per-session permission mode,
-        // including its limitation: the answer comes from the client, so
-        // it only fires while this session's detail VM is live in the
-        // foreground. A backgrounded phone cannot answer; unattended
-        // full-access needs a daemon-side mode, not this toggle.
+        // Options are ephemeral UI state — history replay repopulates them.
         if case .permissionRequest(let pr) = acp.event {
             if !pr.options.isEmpty {
                 permissionOptionsByRequestID[pr.requestID] = pr.options.map {
                     PermissionOptionItem(id: $0.optionID, kind: $0.kind, name: $0.name)
-                }
-            }
-            if !isHistoryReplay, session?.autoApprovePermissions == true,
-               // No once-scoped allow on offer (e.g. only allow_always) →
-               // leave the banner for a human; auto-flipping the agent's
-               // permanent permission state is never this toggle's call.
-               let option = PermissionOptionItem.allowOnceOption(from: permissionOptions(for: pr.requestID)) {
-                let requestID = pr.requestID
-                let sender = bucketKey(forActorID: runtimeID)
-                Task { [weak self] in
-                    try? await self?.grantPermission(
-                        requestId: requestID,
-                        agentActorID: sender,
-                        optionID: option.id
-                    )
                 }
             }
         }
@@ -3406,17 +3317,14 @@ public final class SessionDetailViewModel {
     /// the user knows we're still waiting rather than the indicator
     /// silently dropping.
     /// Tells the Live Activity what the agent is doing: running (with its
-    /// latest line), waiting on an approval, or — on the working → idle
-    /// edge — done with its final answer. Cheap when nothing changed; the
-    /// sink throttles its own updates.
+    /// latest line), or — on the working → idle edge — done with its final
+    /// answer. A leftover permission request from an older daemon is not
+    /// something this phone can answer, so the phase stays running. Cheap
+    /// when nothing changed; the sink throttles its own updates.
     private func reportTurnActivity() {
         guard let sink = TurnActivityCenter.sink, let session else { return }
         let working = isAgentWorking || !streamingAgentSet.isEmpty
         if working {
-            let waiting = feedItems.contains {
-                if case .permission(let e) = $0 { return !e.isComplete }
-                return false
-            }
             let bucket = streamingAgentSet.sorted().first ?? agentChipSelection.sorted().first
             let name = bucket.flatMap { id in memberSheetAgents.first { $0.id == id }?.displayName }
                 ?? memberSheetAgents.first?.displayName ?? String(localized: "Agent")
@@ -3424,7 +3332,7 @@ public final class SessionDetailViewModel {
                 sessionID: session.sessionId,
                 sessionTitle: session.title,
                 agentName: name,
-                phase: waiting ? .waitingApproval : .running,
+                phase: .running,
                 latestLine: TurnActivityCenter.lastLine(of: bucket.flatMap { streamingTextByAgent[$0] }),
                 agentActorID: bucket
             ))

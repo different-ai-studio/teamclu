@@ -1,12 +1,11 @@
 import type {
-  PendingPermissionEntry,
   PendingQuestionState,
   Session,
 } from "@/stores/session-types";
 import type { SessionStatusInfo } from "@/stores/session-types";
 
 type SessionActivityState = "running" | "waiting";
-type SessionActivityKind = "streaming" | "retry" | "question" | "permission";
+type SessionActivityKind = "streaming" | "retry" | "question";
 
 export interface SessionListActivity {
   state: SessionActivityState;
@@ -41,19 +40,6 @@ export function resolveSessionActivityOwner(
   return fallbackSessionId || startingId;
 }
 
-export function resolvePendingPermissionActivityOwner(
-  entry: PendingPermissionEntry,
-  sessions: Pick<Session, "id" | "parentID">[],
-  fallbackSessionId?: string | null,
-): string | null {
-  if (entry.ownerSessionId) return entry.ownerSessionId;
-  return resolveSessionActivityOwner(
-    entry.childSessionId || entry.permission.sessionID,
-    sessions,
-    entry.permission.sessionID || fallbackSessionId,
-  );
-}
-
 function pickHigherPriority(
   current: SessionListActivity | undefined,
   next: SessionListActivity,
@@ -83,7 +69,6 @@ export function buildSessionListActivityMap({
   sessionStatuses,
   pendingQuestionIdsBySession,
   pendingQuestions,
-  pendingPermissions,
   streamingMessageId,
   streamingChildSessionIds,
 }: {
@@ -92,7 +77,6 @@ export function buildSessionListActivityMap({
   sessionStatuses: SessionStatusesById;
   pendingQuestionIdsBySession: PendingQuestionIdsBySession;
   pendingQuestions: PendingQuestionState[];
-  pendingPermissions: PendingPermissionEntry[];
   streamingMessageId: string | null;
   streamingChildSessionIds: string[];
 }): Map<string, SessionListActivity> {
@@ -124,13 +108,6 @@ export function buildSessionListActivityMap({
       state: "waiting",
       kind: "question",
       count: Math.max(1, countQuestions(pendingQuestions, sessionId || "")),
-    });
-  }
-
-  for (const permission of pendingPermissions) {
-    mark(resolvePendingPermissionActivityOwner(permission, sessions, activeSessionId), {
-      state: "waiting",
-      kind: "permission",
     });
   }
 

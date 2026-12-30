@@ -15,7 +15,6 @@ const stream = (overrides: Partial<AgentStreamEntry> = {}): AgentStreamEntry => 
   parts: [],
   toolCalls: [],
   planEntries: [],
-  pendingPermissionsByRequestId: {},
   errorMessage: null,
   errorDetails: null,
   active: true,

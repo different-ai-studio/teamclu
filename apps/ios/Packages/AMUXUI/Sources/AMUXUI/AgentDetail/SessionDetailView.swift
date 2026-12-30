@@ -501,20 +501,6 @@ public struct SessionDetailView: View {
                             )
                         }
                     }
-                    if viewModel.session != nil {
-                        // Session-level permission mode, same switch as the
-                        // agents sheet: sent to every agent's daemon.
-                        let isFull = viewModel.displayedPermissionMode == .fullAccess
-                        Button {
-                            Haptics.impact()
-                            viewModel.setPermissionMode(isFull ? .ask : .fullAccess)
-                        } label: {
-                            Label(
-                                isFull ? "Ask before running tools" : "Auto-approve permissions",
-                                systemImage: isFull ? "hand.raised" : "checkmark.shield"
-                            )
-                        }
-                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -599,8 +585,6 @@ public struct SessionDetailView: View {
                     onApplyModelForAgent: { agent, modelID in
                         viewModel.setModel(forAgent: agent.id, model: modelID)
                     },
-                    permissionMode: viewModel.displayedPermissionMode,
-                    onSetPermissionMode: { viewModel.setPermissionMode($0) },
                     onSend: { attachmentURLs in
                         let text = promptText
                         let modelId = resolvedModelId
@@ -1225,8 +1209,7 @@ public struct SessionDetailView: View {
                     candidates: viewModel.candidatesForAddAgent(),
                     teamID: viewModel.teamIDRef,
                     workspacesRepository: workspacesRepository,
-                    agentPresenceStore: agentPresenceStore,
-                    permissionMode: viewModel.displayedPermissionMode
+                    agentPresenceStore: agentPresenceStore
                 ) { selection in
                     Task {
                         await viewModel.addAgent(
@@ -1234,8 +1217,7 @@ public struct SessionDetailView: View {
                             workspaceID: selection.workspaceID,
                             worktreePath: selection.workspacePath,
                             agentType: selection.agentType.asAmuxAgentType,
-                            modelID: selection.modelID,
-                            permissionMode: selection.permissionMode
+                            modelID: selection.modelID
                         )
                     }
                 }

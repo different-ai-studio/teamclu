@@ -31,7 +31,13 @@ vi.mock('@/lib/mqtt/mqtt-bridge', () => ({
   mqttPublish: vi.fn(),
 }))
 
+const mockReleaseLegacy = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/teamclu/legacy-permission-compat', () => ({
+  releaseLegacyPermissionsFromPresence: mockReleaseLegacy,
+}))
+
 beforeEach(() => {
+  mockReleaseLegacy.mockClear()
   mockSubscribe.mockClear()
   mockSubscribe.mockResolvedValue(undefined)
   mockListen.mockClear()
@@ -130,6 +136,24 @@ describe('runtime-state-store', () => {
     expect(entry.daemonActorId).toBe('dev-a')
     expect(entry.info.runtimeId).toBe('session-1')
     expect(entry.info.currentModel).toBe('opencode/mimo')
+    expect(mockReleaseLegacy).not.toHaveBeenCalled()
+  })
+
+  it('releases approvals an older daemon still holds in its retained snapshot', async () => {
+    await acquireRuntimeStateStoreForTest('team-1')
+    const presence = create(ActorPresenceSchema, {
+      online: true,
+      liveSessions: [{ sessionId: 'session-1', pendingPermissions: [{ requestId: 'r1' }] }],
+    })
+    envelopeHandler!({
+      topic: 'amux/team-1/dev-a/state',
+      bytes: Array.from(toBinary(ActorPresenceSchema, presence)),
+    })
+
+    await vi.waitFor(() => expect(mockReleaseLegacy).toHaveBeenCalledOnce())
+    const [actorId, received] = mockReleaseLegacy.mock.calls[0]
+    expect(actorId).toBe('dev-a')
+    expect(received.liveSessions[0].sessionId).toBe('session-1')
   })
 
   it('stores default workspace catalog from ActorPresence', async () => {

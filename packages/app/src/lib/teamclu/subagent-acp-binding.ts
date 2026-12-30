@@ -44,26 +44,13 @@ export function findCallingTaskToolId(
   )?.id;
 }
 
-/** Bind child ACP session from permission.params.childSessionId + sourceToolCallId. */
-export function tryBindChildFromPermission(
-  sessionId: string,
-  actorId: string,
-  childSessionId: string,
-  sourceToolCallId?: string,
-): void {
-  const trimmedChild = childSessionId.trim();
-  const trimmedParent = sourceToolCallId?.trim() ?? "";
-  if (!trimmedChild || !trimmedParent) return;
-  bindTaskChild(sessionId, actorId, trimmedParent, trimmedChild, "permission");
-}
-
 /** Single bind entry — writes map and replays pending events for childSid. */
 export function bindTaskChild(
   sessionId: string,
   actorId: string,
   parentToolId: string,
   childAcpSessionId: string,
-  _source: "metadata" | "permission",
+  _source: "metadata",
 ): void {
   const trimmedChild = childAcpSessionId.trim();
   const trimmedParent = parentToolId.trim();

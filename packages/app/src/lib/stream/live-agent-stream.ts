@@ -189,7 +189,6 @@ type StreamVisibilityEntry = {
     content?: string;
     toolCall?: unknown;
   }>;
-  pendingPermissionsByRequestId?: Record<string, unknown>;
 };
 
 export function streamEntryHasVisibleContent(
@@ -198,7 +197,6 @@ export function streamEntryHasVisibleContent(
   if (!entry) return false;
   if (entry.outputText?.trim()) return true;
   if (entry.thinkingText?.trim()) return true;
-  if (Object.keys(entry.pendingPermissionsByRequestId ?? {}).length > 0) return true;
   if ((entry.toolCalls?.length ?? 0) > 0) return true;
   return (entry.parts ?? []).some((part) => {
     if (part.type === "tool-call") return Boolean(part.toolCall);

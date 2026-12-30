@@ -27,10 +27,6 @@ struct AgentsSheet: View {
     let onApplyModel: (MemberSheetAgent, String) -> Void
     /// Called when the user confirms they want to interrupt an agent's reply.
     let onInterrupt: (MemberSheetAgent) -> Void
-    /// The session's permission mode, shown in the Permissions section.
-    let permissionMode: SessionPermissionMode
-    /// Called when the user picks a different permission mode.
-    let onSetPermissionMode: (SessionPermissionMode) -> Void
 
     @State private var pendingTerminate: MemberSheetAgent?
 
@@ -45,9 +41,6 @@ struct AgentsSheet: View {
                             agentRow(for: agent)
                         }
                     }
-                }
-                if !agents.isEmpty {
-                    permissionSection
                 }
             }
             .scrollContentBackground(.hidden)
@@ -88,46 +81,6 @@ struct AgentsSheet: View {
         ))
         .font(.footnote)
         .foregroundStyle(.secondary)
-    }
-
-    /// Session-level, like the desktop composer's dropdown: one choice for
-    /// every agent here, applied by each agent's daemon.
-    private var permissionSection: some View {
-        Section {
-            ForEach(SessionPermissionMode.allCases) { mode in
-                Button {
-                    guard mode != permissionMode else { return }
-                    Haptics.selection()
-                    onSetPermissionMode(mode)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: mode.symbolName)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(mode.title)
-                                .foregroundStyle(.primary)
-                            Text(mode.detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if mode == permissionMode {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(Color.amux.cinnabar)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(mode == permissionMode ? .isSelected : [])
-                .accessibilityIdentifier("agentsSheet.permission.\(mode.rawValue)")
-            }
-        } header: {
-            Text("Permissions")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
     }
 
     private var emptyState: some View {
@@ -252,29 +205,5 @@ struct AgentsSheet: View {
         parts.append(isSelected ? String(localized: "selected") : String(localized: "unselected"))
         parts.append(isRunning ? String(localized: "running") : String(localized: "idle"))
         return parts.joined(separator: ", ")
-    }
-}
-
-/// Shared with `AddAgentConfigView`.
-extension SessionPermissionMode {
-    var title: LocalizedStringKey {
-        switch self {
-        case .ask: return "Ask"
-        case .fullAccess: return "Full access"
-        }
-    }
-
-    var detail: LocalizedStringKey {
-        switch self {
-        case .ask: return "Approve each tool request"
-        case .fullAccess: return "Agents run tools without asking"
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .ask: return "hand.raised"
-        case .fullAccess: return "checkmark.shield"
-        }
     }
 }

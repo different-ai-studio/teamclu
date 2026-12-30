@@ -406,17 +406,7 @@ describe("V2 PR conversation critical path", () => {
       channel: "thinking",
       delta: "hidden deterministic thinking",
     });
-    await v2Call("setPermissionRequest", {
-      sessionId,
-      actorId: agentId,
-      requestId: id(runId, "permission"),
-      toolName: "write_file",
-      description: "hidden permission request",
-      params: { path: "secret.md" },
-    });
     expect(await domText('[data-testid="v2-message-list"]')).not.toContain("hidden deterministic thinking");
-    expect(await domText('[data-testid="v2-message-list"]')).not.toContain("hidden permission request");
-    expect(await domText('[data-testid="v2-message-list"]')).not.toContain("Awaiting permission");
 
     await v2Call("completeTool", {
       sessionId,
@@ -459,13 +449,5 @@ describe("V2 PR conversation critical path", () => {
     await waitForSelector('[data-testid="v2-streaming-error"]');
     await waitForText("Agent deterministic error");
     await waitForText("stack: deterministic failure");
-
-    // A pending permission belongs to the composer's approval panel, never to
-    // the thread. It stays there until the daemon reports it resolved
-    // (handle-session-event-permission-resolved), which an agent error alone
-    // does not simulate — so assert where it renders, not that it is gone.
-    expect(await domCount('[data-testid="v2-message-list"] [data-testid="pending-permission-card"]')).toBe(0);
-    expect(await domCount('[data-testid="composer-approval-chrome"] [data-testid="pending-permission-card"]')).toBe(1);
-    expect(await domText('[data-testid="v2-message-list"]')).not.toContain("Awaiting permission");
   });
 });

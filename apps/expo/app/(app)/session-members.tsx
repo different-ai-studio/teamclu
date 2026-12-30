@@ -443,9 +443,6 @@ export default function SessionMembersRoute() {
             agentType: plan.agentType,
             initialPrompt: "",
             modelId: selection?.modelId ?? undefined,
-            permissionMode: selection?.permissionMode,
-            // Picked for this session, so the daemon keeps it on the session.
-            rememberPermission: Boolean(selection?.permissionMode),
           }).catch((err) => {
             showToast(
               "error",
@@ -634,7 +631,6 @@ export default function SessionMembersRoute() {
             models={catalogByAgentId.get(configuringAgent.actorId) ?? NO_MODELS}
             onCancel={() => setPendingAgentAdd(null)}
             onConfirm={handleAgentConfigured}
-            showPermission
             workspaces={configuringWorkspaceChoices}
           />
         ) : (

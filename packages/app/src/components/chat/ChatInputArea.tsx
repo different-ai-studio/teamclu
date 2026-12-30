@@ -43,7 +43,6 @@ import { FileInputButton, type FileInputButtonHandle } from "./FileInputButton";
 import { ComposerPlusMenu, type ComposerPlusAction } from "./ComposerPlusMenu";
 import { ContextUsageBadge } from "./ContextUsageBadge";
 import { KnowledgeModeSelect } from "./KnowledgeModeSelect";
-import { PermissionApprovalModeSelect } from "./PermissionApprovalModeSelect";
 import { type QueuedMessage } from "@/stores/session-types";
 import {
   composerDraftKey,
@@ -217,8 +216,6 @@ const REDESIGN_ON = import.meta.env.VITE_MENTION_REDESIGN !== 'false';
 
 interface ChatInputAreaProps {
   activeSessionId: string | null;
-  /** Session for permission cards / approval mode (defaults to activeSessionId). */
-  permissionSessionId?: string | null;
   /** Session for @-mention participant roster (defaults to activeSessionId). */
   mentionSessionId?: string | null;
   compact: boolean;
@@ -242,7 +239,6 @@ interface ChatInputAreaProps {
   /** Plan + queue rows rendered inside the unified composer stack (above input). */
   stackTodos?: Todo[];
   stackQueue?: QueuedMessage[];
-  planSlotHidden?: boolean;
   /** When set, question UI renders in ComposerStack and the text input is hidden. */
   pendingQuestion?: PendingQuestionState | null;
   engagedAgents: AttachedAgent[];
@@ -315,7 +311,6 @@ function PageLinkInsertBridge() {
 
 export function ChatInputArea({
   activeSessionId,
-  permissionSessionId: permissionSessionIdProp,
   mentionSessionId: mentionSessionIdProp,
   compact,
   pendingFiles,
@@ -331,7 +326,6 @@ export function ChatInputArea({
   bottomOffsetPx = 0,
   stackTodos = [],
   stackQueue = [],
-  planSlotHidden = false,
   pendingQuestion = null,
   engagedAgents = [],
   engagedUiEntries = [],
@@ -377,7 +371,6 @@ export function ChatInputArea({
       agentId: agent.id,
     });
   }, []);
-  const permissionSessionId = permissionSessionIdProp ?? activeSessionId;
 
   // Subscribe to this session's draft only, so keystrokes do not re-render MessageList.
   const draftKey = composerDraftKey(activeSessionId);
@@ -640,8 +633,6 @@ export function ChatInputArea({
           todos={stackTodos}
           queue={stackQueue}
           onRemoveFromQueue={_onRemoveFromQueue}
-          planSlotHidden={planSlotHidden}
-          permissionSessionId={permissionSessionId}
           pendingQuestion={pendingQuestion}
         >
           <PromptInput
@@ -844,10 +835,6 @@ export function ChatInputArea({
                 sessionId={activeSessionId}
                 engagedAgents={engagedAgents}
                 onSegment={onVoiceSegment}
-              />
-              <PermissionApprovalModeSelect
-                sessionId={permissionSessionId}
-                iconOnly={inputLayout === "inline"}
               />
               <KnowledgeModeSelect
                 sessionId={activeSessionId}
