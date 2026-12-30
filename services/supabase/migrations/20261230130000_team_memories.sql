@@ -147,17 +147,31 @@ create index if not exists idx_team_memory_candidates_session
   where session_id is not null;
 
 -- ---------------------------------------------------------------------------
--- 3. updated_at triggers
+-- 3. updated_at triggers (own trigger function for split-owner Dev/Prod RDS)
 -- ---------------------------------------------------------------------------
+create or replace function amux.team_memories_bump_updated_at()
+returns trigger
+language plpgsql
+set search_path = pg_catalog
+as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+revoke all on function amux.team_memories_bump_updated_at()
+  from public, anon, authenticated, service_role;
+
 drop trigger if exists team_memories_bump_updated_at on amux.team_memories;
 create trigger team_memories_bump_updated_at
   before update on amux.team_memories
-  for each row execute function amux.bump_updated_at();
+  for each row execute function amux.team_memories_bump_updated_at();
 
 drop trigger if exists team_memory_candidates_bump_updated_at on amux.team_memory_candidates;
 create trigger team_memory_candidates_bump_updated_at
   before update on amux.team_memory_candidates
-  for each row execute function amux.bump_updated_at();
+  for each row execute function amux.team_memories_bump_updated_at();
 
 -- ---------------------------------------------------------------------------
 -- 4. Helpers for RLS
@@ -167,7 +181,7 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = amux, public
+set search_path = amux, public, auth
 as $$
   select exists (
     select 1
@@ -183,7 +197,7 @@ returns boolean
 language sql
 stable
 security definer
-set search_path = amux, public
+set search_path = amux, public, auth
 as $$
   select exists (
     select 1
@@ -193,6 +207,11 @@ as $$
        and a.user_id = auth.uid()
   );
 $$;
+
+revoke all on function amux.is_human_team_member(uuid)
+  from public, anon, authenticated, service_role;
+revoke all on function amux.is_caller_actor(uuid, uuid)
+  from public, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- 5. RLS
@@ -255,7 +274,12 @@ create policy team_memory_candidates_update on amux.team_memory_candidates
     or (scope = 'personal' and amux.is_caller_actor(team_id, scope_target_id))
   );
 
-grant select, insert, update, delete on amux.team_memories to authenticated;
-grant select, insert, update, delete on amux.team_memory_candidates to authenticated;
-grant execute on function amux.is_human_team_member(uuid) to authenticated;
-grant execute on function amux.is_caller_actor(uuid, uuid) to authenticated;
+comment on table amux.team_memories is 'ops-mcp-reader: business';
+comment on table amux.team_memory_candidates is 'ops-mcp-reader: business';
+
+revoke all on amux.team_memories from public, anon;
+revoke all on amux.team_memory_candidates from public, anon;
+grant select, insert, update, delete on amux.team_memories to authenticated, service_role;
+grant select, insert, update, delete on amux.team_memory_candidates to authenticated, service_role;
+grant execute on function amux.is_human_team_member(uuid) to authenticated, service_role;
+grant execute on function amux.is_caller_actor(uuid, uuid) to authenticated, service_role;
