@@ -55,7 +55,7 @@ end $$;
 -- Never lease a grant while either deployment or its delivery proof is absent.
 create function amux.app_api_apig_claim(p_gateway uuid,p_owner text,p_seconds integer)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare e amux.app_api_environment_edges; j amux.app_api_apig_jobs; candidate record;
+declare e amux.app_api_environment_edges; j amux.app_api_apig_jobs; candidate record; result jsonb;
 begin
   if (p_owner ~ '^[A-Za-z0-9._-]{1,128}$' and p_seconds between 1 and 300) is not true
     then raise exception 'invalid_lease' using errcode='PT422'; end if;
@@ -75,7 +75,7 @@ begin
       update amux.app_api_apig_jobs set interrupted=interrupted or state='running',state='running',lease_owner=p_owner,lease_token=gen_random_uuid(),
         lease_until=clock_timestamp()+make_interval(secs=>p_seconds)
         where id=j.id returning * into j;
-      return (select jsonb_build_object('jobId',j.id,'reservationId',r.reservation_id,'edgeId',j.edge_id,'revision',j.generation::text,
+      select jsonb_build_object('jobId',j.id,'reservationId',r.reservation_id,'edgeId',j.edge_id,'revision',j.generation::text,
         'lease',j.lease_token,'withdrawal',j.withdrawal,'gatewayEnvironmentId',p_gateway,'instanceId',g.instance_id,
         'namespace',jsonb_build_object('accountId',g.account_id,'region',g.region,
           'environmentId',g.apig_environment_id,'httpApiId',g.http_api_id),
@@ -83,12 +83,24 @@ begin
         'targetAppId',e.target_app_id,'targetAppEnvironmentId',r.target_environment_id,'operationId',e.operation_id,
         'method',r.method,'path',r.path,'routeKey',t.route_key,'context',j.context,
         'consumerId',case when j.withdrawal then r.withdrawal_consumer_id else c.consumer_id end,
-        'serviceId',t.bound_service_id,'previousQualifier',t.bound_qualifier,'routeId',t.route_id,'ruleId',r.rule_id)
+        'serviceId',t.bound_service_id,'previousQualifier',t.bound_qualifier,
+        'previousPendingQualifier',t.pending_qualifier,'routeId',t.route_id,'ruleId',r.rule_id)
+        into strict result
         from amux.app_api_apig_rules r join amux.app_api_apig_gateways g using(gateway_environment_id)
         join amux.app_api_apig_consumers c using(gateway_environment_id,caller_environment_id)
         join amux.app_api_apig_services s using(gateway_environment_id,target_environment_id)
         join amux.app_api_apig_routes t using(gateway_environment_id,target_environment_id,method,path)
-        where r.edge_id=j.edge_id and r.revision=j.generation);
+        where r.edge_id=j.edge_id and r.revision=j.generation for update of t;
+      -- Snapshot the predecessor before recording this grant. A rollback
+      -- retry to the last ACK must preserve the unacknowledged version.
+      if not j.withdrawal and j.context->>'apigQualifier' is not null
+        and j.context->>'apigQualifier' is distinct from result->>'previousQualifier' then
+        update amux.app_api_apig_routes set pending_qualifier=j.context->>'apigQualifier'
+          where gateway_environment_id=p_gateway and target_environment_id=e.target_app_environment_id
+            and method=e.method and path=e.path;
+        if not found then raise no_data_found; end if;
+      end if;
+      return result;
     exception when no_data_found then null;
     end;
   end loop;
@@ -133,7 +145,7 @@ begin
       where gateway_environment_id=j.environment_id and target_environment_id=r.target_environment_id;
     if not found then raise no_data_found; end if;
     update amux.app_api_apig_routes set route_id=p_route,bound_service_id=p_service,
-        bound_qualifier=j.context->>'apigQualifier'
+        bound_qualifier=j.context->>'apigQualifier',pending_qualifier=null
       where gateway_environment_id=j.environment_id and target_environment_id=r.target_environment_id
         and method=r.method and path=r.path and (route_id is null or route_id=p_route)
         and (bound_service_id is null or bound_service_id=p_service
