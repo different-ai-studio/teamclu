@@ -139,6 +139,12 @@ describe('AppLibraryView', () => {
     expect(screen.queryByRole('option', { name: /Outside/ })).toBeNull()
     await choose('callerEnvironment', 'test')
   }
+  it('offers the download entry for a remote multi-environment app', () => {
+    useAppsStore.setState({ items: [mkApp('app-2', 'Teamed', { environmentMode: 'multi' })] })
+    render(<AppLibraryView />)
+    expect(screen.getByRole('button', { name: /下载/ })).toBeEnabled()
+  })
+
   it('requires a selected target admin even when a team member can read the catalog', async () => {
     const { api, getApp } = openApi()
     getApp.mockResolvedValue(mkApp('app-2', 'Teamed', { appEnvironmentId: 'prod', canManageDeployment: false }))
