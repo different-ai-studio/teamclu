@@ -1,12 +1,12 @@
-import { assertDenialChallenge, type B1DenialProbes } from './b1-denial.js';
+import { assertDenialChallenge, type B1DenialProbes } from '../../src/lib/app-api/b1-denial.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, type IncomingMessage } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
-import { assertUuid, scopedSigningKey, type ServiceRpc } from './runtime-types.js';
-import type { createScopedFcReadback } from './scoped-fc-readback.js';
-import type { ScopedObserverDependencies } from './scoped-observer.js';
-import { withdrawalChallenges, type WithdrawalProbes } from './scoped-withdrawal.js';
+import { assertUuid, scopedSigningKey, type ServiceRpc } from '../../src/lib/app-api/runtime-types.js';
+import type { createScopedFcReadback } from '../../src/lib/app-api/scoped-fc-readback.js';
+import type { ScopedObserverDependencies } from '../../src/lib/app-api/scoped-observer.js';
+import { withdrawalChallenges, type WithdrawalProbes } from '../../src/lib/app-api/scoped-withdrawal.js';
 
 type WithSignal<T extends (arg: never) => unknown> = (
   input: Parameters<T>[0],

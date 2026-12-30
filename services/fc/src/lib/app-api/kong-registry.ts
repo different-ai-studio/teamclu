@@ -52,34 +52,6 @@ export async function loadRegistry(config:StageOneManagementConfig,generation:nu
   }
   return inventory;
 }
-export async function refreshTargets<T>(targets: T[], refresh: (target: T) => Promise<void>) {
-  let index = 0;
-  let failed = false;
-  async function worker() {
-    while (index < targets.length) {
-      try { await refresh(targets[index++]); }
-      catch { failed = true; }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker));
-  if (failed) throw Error('Kong target refresh failed');
-}
-
-// The generation read and registry read are separate transactions. Refuse even
-// partial publication if an attempt or eligible grant changed between them.
-export function assertRegistrySource(source:unknown, registry:ReadonlyMap<string,RegistryTarget>) {
-  const routes=(source as {routes:Record<string,unknown>[]})?.routes;
-  if (!Array.isArray(routes)) throw Error('Invalid registry source');
-  for(const row of routes){
-    assertLegacyRoute(row);
-    const target=registry.get(String(row.targetAppId));
-    if(!target || !(['targetAppId','teamId','appCode','attemptId','appRevision','functionName',
-      'fcEndpoint','keyId','thumbprint'] as const).every(field=>target[field]===row[field])) {
-      throw Error('Stale registry source');
-    }
-  }
-  return routes;
-}
 
 export function bindingIdentity(b: ScopedBinding) {
   return [b.gatewayEnvironmentId,b.teamId,b.appId,b.appEnvironmentId,b.role,b.reservationId,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http, { type RequestListener } from 'node:http';
 import { test, type TestContext } from 'node:test';
-import { createDirectKongAdmin, createDirectKongFetch, createDirectKongReader, KongMutationUncertainError } from '../../src/lib/app-api/direct-kong-admin.js';
+import { createDirectKongFetch, createDirectKongReader } from '../../src/lib/app-api/direct-kong-admin.js';
 import { environmentOwnerTags } from '../../src/lib/app-api/runtime-types.js';
 
 const environmentId = '12345678-0000-4000-8000-000000000001';
@@ -9,7 +9,6 @@ const host = 'dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local';
 const origin = `http://${host}:8001`;
 const route = 'tc-app-api-' + 'a'.repeat(24);
 const tags = environmentOwnerTags(environmentId);
-const hooks = { async beforeMutation() {}, async afterMutation() {} };
 const config = () => ({ origin });
 
 async function fixture(t: TestContext, handler: RequestListener) {
@@ -29,10 +28,10 @@ async function fixture(t: TestContext, handler: RequestListener) {
 test('direct Admin pins the exact dev origin and requires bounded deadlines', () => {
   for (const bad of [origin + '/', origin + '?x', origin + '#', origin.replace('http:', 'https:'),
     origin.replace(host, '127.0.0.1'), origin.replace(host, 'x@' + host), origin.replace('8001', '8444')]) {
-    assert.throws(() => createDirectKongAdmin(environmentId, hooks, { ...config(), origin: bad }), /origin/);
+    assert.throws(() => createDirectKongReader(environmentId, { ...config(), origin: bad }), /origin/);
   }
   for (const invalid of [{ timeoutMs: 0 }, { timeoutMs: 10001 }]) {
-    assert.throws(() => createDirectKongAdmin(environmentId, hooks, { ...config(), ...invalid }));
+    assert.throws(() => createDirectKongReader(environmentId, { ...config(), ...invalid }));
   }
 });
 
@@ -48,7 +47,7 @@ test('direct Admin constrains pagination, ownership and response sizes and never
     (_, res) => { res.write('{"data":[]}'); res.end(' '.repeat(4194304)); },
   ];
   await fixture(t, (req, res) => cases.shift()!(req, res));
-  const admin = createDirectKongAdmin(environmentId, hooks, config());
+  const admin = createDirectKongReader(environmentId, config());
   assert.deepEqual(await admin.listManaged('routes'), [route]);
   for (const reason of [/302/, /pagination/, /pagination/, /ownership/, /503/, /transport|invalid Kong Admin response/]) {
     await assert.rejects(admin.listManaged('routes'), err =>
@@ -57,70 +56,34 @@ test('direct Admin constrains pagination, ownership and response sizes and never
   assert.equal(cases.length, 0);
 });
 
-test('proof transport sends JSON only to the pinned origin and discards error bodies', async t => {
-  let count = 0;
-  await fixture(t, (req, res) => {
-    count++;
-    assert.equal(req.method, 'POST');
-    assert.equal(req.headers['content-type'], 'application/json');
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      assert.equal(body, '{"proof":true}');
-      res.writeHead(302, { location: origin + '/other' }).end('PRIVATE');
-    });
-  });
+test('historical audit rejects non-GET methods and request bodies before opening a socket', async t => {
+  const request = t.mock.method(http, 'request', () => { throw Error('unexpected network request'); });
   const send = createDirectKongFetch(config());
   await assert.rejects(send('https://other.invalid'), /origin/);
   await assert.rejects(send(origin, { headers: { Host: 'other.invalid' } }), /headers/);
-  const response = await send(origin + '/proof', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"proof":true}',
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'post', '']) {
+    await assert.rejects(send(origin, { method }), /read-only/);
+  }
+  for (const body of ['', '{}']) {
+    await assert.rejects(send(origin, { method: 'GET', body }), /read-only/);
+  }
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('read-only transport discards redirect bodies and never follows redirects', async t => {
+  let count = 0;
+  await fixture(t, (req, res) => {
+    count++;
+    assert.equal(req.method, 'GET');
+    res.writeHead(302, { location: origin + '/other' }).end('PRIVATE');
   });
+  const response = await createDirectKongFetch(config())(origin + '/routes');
   assert.equal(response.status, 302);
   assert.equal(await response.text(), '');
   assert.equal(count, 1);
 });
 
-for (const outcome of ['success', 'stale', '400', '202', '302', '408', '503', 'timeout', 'truncated', 'ack lost']) {
-  test('direct Admin mutation lifecycle ' + outcome, async t => {
-    const events: string[] = [];
-    let expression = 'active';
-    await fixture(t, (req, res) => {
-      events.push(req.method!);
-      if (req.method === 'GET') return res.end(JSON.stringify({ id: 'id', name: route, tags, expression }));
-      if (outcome === 'timeout') return void res.write('slow');
-      if (outcome === 'truncated') {
-        res.writeHead(200, { 'content-length': '123' });
-        res.write('partial', () => res.destroy());
-        return;
-      }
-      if (/^\d+$/.test(outcome)) return res.writeHead(Number(outcome), { location: origin }).end('PRIVATE');
-      expression = 'http.method == "GET" && http.method == "POST"';
-      res.end('{}');
-    });
-    const admin = createDirectKongAdmin(environmentId, {
-      async beforeMutation() { events.push('begin'); if (outcome === 'stale') throw Error('stale'); },
-      async afterMutation() { events.push('end'); if (outcome === 'ack lost') throw Error('lost'); },
-    }, { ...config(), timeoutMs: outcome === 'timeout' ? 350 : 5000 });
-    const withdraw = () => admin.withdrawRoute!(route);
-    if (outcome === 'success') {
-      await withdraw();
-      assert.deepEqual(events, ['GET', 'begin', 'PATCH', 'end', 'GET']);
-    } else if (outcome === 'stale') {
-      await assert.rejects(withdraw(), /stale/);
-      assert.deepEqual(events, ['GET', 'begin']);
-    } else if (outcome === '400') {
-      await assert.rejects(withdraw(), /400/);
-      assert.deepEqual(events, ['GET', 'begin', 'PATCH', 'end']);
-    } else {
-      await assert.rejects(withdraw(), KongMutationUncertainError);
-      assert.deepEqual(events, ['GET', 'begin', 'PATCH', ...(outcome === 'ack lost' ? ['end'] : [])]);
-      await assert.rejects(withdraw(), KongMutationUncertainError);
-    }
-  });
-}
-
-test('scoped route names and version ownership tags must agree before withdrawal',async t=>{
+test('scoped route names and version ownership tags must agree when reading inventory',async t=>{
   const name='tc-app-api-v2-'+'b'.repeat(32);
   let scoped=true;
   await fixture(t,(req,res)=>{
@@ -128,10 +91,10 @@ test('scoped route names and version ownership tags must agree before withdrawal
     const row={name,id:'route',tags:scoped?[...tags,'teamclu-app-api-v2']:tags};
     res.end(JSON.stringify(req.url?.includes('?')?{data:[row]}:row));
   });
-  const admin=createDirectKongAdmin(environmentId,hooks,config());
+  const admin=createDirectKongReader(environmentId,config());
   assert.deepEqual(await admin.listManaged('routes'),[name]);
   scoped=false;
-  await assert.rejects(admin.withdrawRoute(name),/ownership/);
+  await assert.rejects(admin.listManaged('routes'),/ownership/);
 });
 
 test('incomplete page or ambiguous owner tags cannot be treated as complete inventory',async t=>{
@@ -140,16 +103,7 @@ test('incomplete page or ambiguous owner tags cannot be treated as complete inve
     {data:[{name:route,tags:[...tags,'teamclu-app-api-v3']}]},
   ];
   await fixture(t,(_,res)=>res.end(JSON.stringify(cases.shift())));
-  const admin=createDirectKongAdmin(environmentId,hooks,config());
+  const admin=createDirectKongReader(environmentId,config());
   await assert.rejects(admin.listManaged('routes'),/pagination/);
   await assert.rejects(admin.listManaged('routes'),/ownership/);
-});
-
-test('fresh evidence reader cannot issue writes',async t=>{
-  await fixture(t,(req,res)=>{
-    assert.equal(req.method,'GET');
-    res.end(JSON.stringify({id:'route',name:route,tags,expression:'active'}));
-  });
-  const reader=createDirectKongReader(environmentId,config());
-  await assert.rejects(reader.withdrawRoute(route),/read-only/);
 });

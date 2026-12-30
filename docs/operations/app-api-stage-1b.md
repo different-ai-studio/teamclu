@@ -1,5 +1,7 @@
 # 杭州 dev 内部 App API 操作手册
 
+> **历史记录**　杭州 dev 的内网 Kong 及写入器已退役。下列部署和启用命令不再适用。参见[退役执行记录](../verification/app-api-apig-dev.md#退役执行记录)。
+
 功能默认对所有团队开放，验收操作仅限原 QA 团队 A/B 和新 D/E，C 保持停用。禁止用于生产或香蕉。参见[接入步骤](../../examples/internal-api/README.md)、[验收记录](../verification/app-api-stage-1b-hangzhou.md)和[发布流程](../release/hangzhou-dev.md)。
 
 ## 启用顺序

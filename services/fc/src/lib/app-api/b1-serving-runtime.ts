@@ -11,7 +11,7 @@ import type { ServingFacts } from './b1-serving.js';
 import type { ServiceRpc } from './runtime-types.js';
 import { createScopedFcReadback, type ServingBinding } from './scoped-fc-readback.js';
 import type { Scope } from './scoped-observer.js';
-import { originTarget } from './scoped-origin-refresh.js';
+import { originTarget } from './origin-target.js';
 
 type ServingRow = {
   originGatewayEnvironmentId?: string | null;

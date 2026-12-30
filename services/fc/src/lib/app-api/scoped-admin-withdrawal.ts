@@ -1,5 +1,4 @@
-import { pruneScopedRoutes, type KongPublicationAdmin } from './kong-publication.js';
-import type { ScopedRoute } from './kong-route-spec.js';
+import { type KongPublicationAdmin } from './kong-publication.js';
 import type { ScopedBinding } from './scoped-bindings.js';
 import { assertUuid, scopedSigningKey } from './runtime-types.js';
 
@@ -27,36 +26,4 @@ export async function verifyScopedWithdrawal(admin: KongPublicationAdmin, bindin
   const b = structuredClone(binding);
   validate(admin, b);
   await admin.checkScopedWithdrawal!(b);
-}
-
-/** Only a complete current manifest can authorize a destructive pass. The caller
- * owns the lease through readback and must separately observe serving proxies. */
-export async function withdrawScopedBinding(
-  admin: KongPublicationAdmin,
-  current: () => Promise<void>,
-  routes: ScopedRoute[],
-  binding: ScopedWithdrawalBinding,
-) {
-  const b = structuredClone(binding),
-    desired = structuredClone(routes);
-  validate(admin, b);
-  if (
-    desired.some((r) =>
-      [r.target, ...r.callers].some(
-        (ref) =>
-          ref.reservationId === b.reservationId ||
-          (b.role === 'caller' ? ref.secretId === b.secretId : ref.keyId === b.keyId),
-      ),
-    )
-  )
-    throw Error('scoped binding still authorized');
-  await current();
-  if (b.role === 'caller' || b.thumbprint != null) {
-    await pruneScopedRoutes(admin, current, desired);
-    await current();
-    await admin.checkScopedWithdrawal!(b, current);
-  }
-  await current();
-  await verifyScopedWithdrawal(admin, b);
-  await current();
 }

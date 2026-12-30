@@ -289,3 +289,17 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 - [GitOps #774](https://github.com/different-ai-studio/teamclu-k8s/pull/774) 清理空 Application 声明和项目许可。共享 ALB 18080 监听器保留，旧入口规则已移除。对比渲染未改变平台和 Supabase 网关、公网网关和 Prod。
 - 本地提交 `bce6faf65` 和 `5b7aa84b3` 未随 GitOps 发布。FC 全套 4267 通过、58 跳过、0 失败，含跳过的本地依赖测试。隔离 PG17 联合 6/6，后续覆盖保留目录、拒绝新授权及旧配置的定向回归 166/166。未验登录后的目录写入或实际 APIG 流量。
 - 最终版本 `670cb1a966`。四个 PR 的 CI 均通过，Argo 共定向移除 19 项，原 Application 为 NotFound。Root、Dev Edge、Foundation、Cloud API 均 Synced/Healthy，未开启全局自动清理。最终健康检查 200、匿名目录 401。外部网关另有三个待清理 ConfigMap，保持原状。
+
+#### 专用数据库登录停用与源码清理
+
+2026-12-30 17:12:35（北京时间）杭州 dev DMS 单事务停用三个废弃登录。执行连接 PID 2666654，独立回读 PID 2660308。下列三个角色均为 `rolcanlogin=false`，连接、预备事务均为 0。
+
+- `kong_app_internal_runtime`
+- `kong_app_internal_migrator`
+- `teamclu_app_api_key_writer`
+
+仅改变登录属性，未修改口令、成员关系、对象归属或权限。迁移账本保持 351 条，文件名摘要 `22cc8b610fa476f73eb48f19dc7bdcad`。前后平台任务 190、Caller 3、签名 3、旧路由 4、操作 4、writer 绑定 1，Kong 路由 4、服务 4、消费者 3、插件 20。以上核验为计数比对。未完成任务、启用路由和撤出队列均为 0。原签名 Secret 保留。若需恢复，须重新评估登录权限并重新签发数据库连接凭据。
+
+本地移除旧快照生成、Admin 写入、签名探测和令牌刷新。保留环境审计所需的 GET 读取、撤出证据校验与 FC 函数身份绑定。原证据模拟服务仅在测试夹具中使用。历史迁移未改动。
+
+本地 FC 测试 4,222 项通过、58 项跳过（含本地 Supabase 不可达）、0 失败。隔离 PG17 联合测试 7/7 通过，生产和测试 TypeScript 检查通过。未将本批代码发布到线上。

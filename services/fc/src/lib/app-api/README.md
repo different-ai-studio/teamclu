@@ -81,8 +81,7 @@ last confirmed publication for the current environment generation.
 
 A confirmed generation can exceed a route's desired generation when another
 route changes. GET reads durable publication evidence without probing Kong.
-App deletion/undeploy invalidates related routes
-and queues a newer reconcile job for the Kong Controller to withdraw. No passwords, private key paths or client-supplied upstreams pass
+Legacy jobs and credentials are historical records. They cannot start a publisher. No passwords, private key paths or client-supplied upstreams pass
 through these endpoints.
 
 ## Catalog access management
@@ -96,8 +95,7 @@ Callers still confirm their own credential deployments.
 Set `APP_API_CATALOG_ACCESS_ENABLED=false` to freeze new catalog grants,
 bindings, requests, decisions and retirements while keeping ordinary
 document publication and Stage 1B management available. This switch
-defaults to enabled in unrestricted registry mode. Keep the configured
-gateway and controller running to reconcile withdrawals. A managed route
+defaults to enabled in unrestricted registry mode. Verify withdrawals against the actual gateway before retiring it. A managed route
 rejects full replacement through the Stage 1B PUT.
 
 During a freeze, these cleanup paths remain available under
@@ -129,48 +127,17 @@ is disabled. All writes require a fresh `Idempotency-Key` per intent.
   existing `provisioning/app-secrets.ts` sealing implementation and
   `APP_SECRETS_ENCRYPTION_KEY`. SQL retains the first ciphertext on every retry.
   Metadata responses are an explicit non-secret allowlist. `readEnv` is only for
-  deployment and Kong Controller input and contains plaintext credentials.
+  deployment and contains plaintext credentials.
 - `public-keys.ts`: validates immutable v1 **public SPKI PEM**, rejects private
   material/unknown input fields, requires RSA >=2048 bits and exports public JWK
   using standard Node crypto. SQL key identity/material is immutable.
 
-## Historical Kong publication contract
+## Historical Kong evidence
 
-`kong-snapshot.ts` filters credentials and target origins against the trusted
-generation-bound registry or legacy static inventory. `kong-route-spec.ts` compiles exact host, method
-and literal internal path matches. HEAD and OPTIONS require explicit grants.
-Each upstream uses HTTPS with certificate validation. Kong authenticates the
-persisted Basic username and uses the caller App UUID as the Consumer identity.
-
-`kong-publication.ts` withdraws managed routes before updating security settings.
-It keeps inactive entities, using a route expression that requires GET and POST
-simultaneously. `kong-admin.ts` checks ownership tags, rejects foreign pagination
-and verifies the resulting configuration. Only the Cloud API may write Admin.
-Keep the environment lock and per-mutation write marker checks in place.
-
-Environment-only ACKs cannot confirm individual routes. The direct controller calls the service-only
-`app_api_stage_one_publisher_direct_finish` RPC after successful Kong readback.
-Its `p_routes` argument carries only target App IDs, methods, paths and caller
-App IDs from the filtered snapshot. An empty array confirms full withdrawal.
-An uncertain response retries the same ACK. Known failures use the original
-finish RPC without recording a verified snapshot.
-
-JWT contract: issuer `teamclu-app-internal-kong`, RS256, fixed fork TTL **60s**,
-exact target App UUID audience, authenticated bare Consumer UUID `consumername`,
-`iat/exp/jti`; header `X-TeamClu-Origin-Token` without Bearer. The existing HS256 origin header
-`X-Teamclu-Origin-Authorization` remains a separate mechanism.
-
-Canonical signing identity is `<lowercase-App-UUID>-v1`, file name identical,
-private path `/run/secrets/app-jwt/<lowercase-App-UUID>-v1` **without `.pem`**.
-Only public PEM/JWK metadata belongs in control-plane rows/business responses.
-
-## Historical Stage 1B registry mode
-
-The dev renewal budget admits eight simultaneous provider targets, with
-four concurrent renewals and a 60-second origin token lifetime. Deployment
-readiness and Secret capacity are checked separately. Do not raise this
-budget without validating scheduling and shared dictionary headroom.
-The controller reads generation-bound deployment metadata and reconciles
-changed routes only. A dedicated credential writer can append provider keys
-but cannot publish routes. See the [runbook](../../../../../docs/operations/app-api-stage-1b.md)
-and [Node examples](../../../../../examples/internal-api/README.md).
+The environment audit can compare a prior deployment with gateway inventory.
+`kong-route-spec.ts` reconstructs the expected host, method, exact path and
+plugin settings. `kong-publication.ts` verifies the snapshot and
+`kong-admin.ts` checks ownership, pagination and credential receipts.
+The Admin transport only accepts GET without a body. Unreachable gateways,
+ambiguous ownership and remaining signer or caller references cannot be used
+as proof of withdrawal. Never reconstruct grants from a saved snapshot.
