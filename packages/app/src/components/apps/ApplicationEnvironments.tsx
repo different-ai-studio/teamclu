@@ -107,6 +107,7 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
   const target = current && { appId, appEnvironmentId: current.appEnvironmentId }
   const offline = detail?.fcStatus === 'not_deployed' || detail?.fcStatus === 'uninstalled'
   const defaultTarget = current && [page?.defaultEnvironmentId, page?.defaultWorkEnvironmentId].includes(current.appEnvironmentId)
+  const [releaseTicks, setReleaseTicks] = React.useState<Record<string, number>>({})
   const reload = () => useAppEnvironmentStore.getState().refreshObserved(scope)
 
   const editing = draft?.editing
@@ -183,7 +184,7 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
         {remoteError && <p>{t('apps.environments.remote')}</p>}
         {bin?.atCapacity && <p>{t('apps.environments.full')}</p>}
         {page && page.items.length > 0 && <>
-          <EnvironmentTable appId={appId} page={page} selectedId={current?.appEnvironmentId} busy={busy || !!draft}
+          <EnvironmentTable releaseTicks={releaseTicks} appId={appId} page={page} selectedId={current?.appEnvironmentId} busy={busy || !!draft}
             onEdit={managed && (branches || remoteError) && selectForEdit ? id => {
               if (current?.appEnvironmentId !== id) selectForEdit(id)
               else if (targetAdmin) setDraft(startDraft(current))
@@ -236,6 +237,7 @@ function VerifiedSettings({ pendingCopy, copy, app, scope, page, detail, editOnO
       </section>
       {app.environmentMode === 'multi' && <RequestSections appId={appId} current={current}
         environments={page?.items ?? []}
+        onReleased={id => setReleaseTicks(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))}
         isCurrent={() => scope.accountKey === appsCacheKey(scope.teamId)} onPolicyChange={reload} />}
       {managed && page && page.items.length > 0 && <section className={group}>
         <h2 className="text-[15px] font-bold text-foreground">{t('apps.environments.defaults')}</h2>

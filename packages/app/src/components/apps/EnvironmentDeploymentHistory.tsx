@@ -38,6 +38,7 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, teamId, 
   const [dialog, setDialog] = useState<Pick<RollbackRequest, 'from' | 'to'> & { retry?: RollbackRequest }>()
   const { t } = useTranslation()
   const [page, setPage] = useState<EnvironmentDeploymentPage>()
+  const [sameTree, setSameTree] = useState<boolean>()
   const [head, setHead] = useState<string>()
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -53,10 +54,29 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, teamId, 
       ])
       if (stopped) return
       const pin = git?.sourcePin
-      setHead(pin && pin.appId === appId && pin.appEnvironmentId === appEnvironmentId &&
+      const verifiedHead = pin && pin.appId === appId && pin.appEnvironmentId === appEnvironmentId &&
         pin.bindingRevision === next.bindingRevision && pin.branch === next.branch &&
         git.branch === pin.branch && git.sha === pin.commitSha && /^[a-f0-9]{40}$/.test(pin.commitSha)
-        ? pin.commitSha : undefined)
+        ? pin.commitSha : undefined
+      setHead(verifiedHead)
+      setSameTree(undefined)
+      const serving = next.servingAttempt
+      // A promotion deploys the sealed source, not the merge commit. Treat
+      // request evidence as optional so readers still see history without it.
+      if (verifiedHead && pin && /^[a-f0-9]{40}$/.test(pin.treeSha) &&
+          next.appId === appId && next.appEnvironmentId === appEnvironmentId &&
+          serving?.appEnvironmentId === appEnvironmentId && serving.serving && serving.status === 'succeeded' &&
+          complete(serving) && serving.gitCommitSha !== verifiedHead) {
+        void apps.listEnvironmentRequests({ appId, appEnvironmentId }).then(({ items }) => {
+          if (stopped) return
+          const match = items.find(row => row.appId === appId && row.appEnvironmentId === appEnvironmentId &&
+            row.kind === 'promotion' && row.state === 'released' && row.releaseId === serving.releaseId &&
+            row.snapshot.targetBranch === next.branch && row.snapshot.commitSha === serving.gitCommitSha &&
+            row.snapshot.artifactDigest === serving.artifactDigest)
+          const tree = match?.snapshot.treeSha
+          if (tree && /^[a-f0-9]{40}$/.test(tree)) setSameTree(tree === pin.treeSha)
+        }).catch(() => { /* Keep the commit-only comparison. */ })
+      }
       setPage(previous => {
         if (!cursor || !previous) return next
         // Serving state may change between pages. Only the latest snapshot
@@ -116,11 +136,14 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, teamId, 
       {canRollback && dialog && <EnvironmentRollbackDialog {...dialog} retryBlocked={pending?.retryBlocked} target={target} teamId={teamId} accountKey={accountKey}
         appName={appName} environmentName={page.name} close={() => setDialog(undefined)}
         refreshed={() => { setDialog(undefined); read() }} />}
-      <p>{t('apps.deploymentHistory.head', '分支 HEAD')} · <code>{page.branch ?? '—'}</code> <code title={head}>{head?.slice(0, 10) ?? '—'}</code></p>
+      <p>{t('apps.deploymentHistory.head', '分支最新提交')} · <code>{page.branch ?? '—'}</code> <code title={head}>{head?.slice(0, 10) ?? '—'}</code></p>
       {live ? <>
-        <div className="flex flex-wrap items-center gap-x-2">{t('apps.deploymentHistory.live', '在服提交')} <code>#{live.generation}</code> <Evidence attempt={live}/></div>
+        <div className="flex flex-wrap items-center gap-x-2">{t('apps.deploymentHistory.live', '在服版本来源')} <code>#{live.generation}</code> <Evidence attempt={live}/></div>
         <p>{!head || !complete(live) ? incomplete : head === live.gitCommitSha
-          ? t('apps.deploymentHistory.same', '提交相同') : t('apps.deploymentHistory.different', '提交不同')}</p>
+          ? t('apps.deploymentHistory.same', '提交相同')
+          : sameTree === true ? t('apps.deploymentHistory.sameTree', '分支源码与在服版本一致')
+          : sameTree === false ? t('apps.deploymentHistory.changedTree', '分支源码与在服版本不同')
+          : t('apps.deploymentHistory.different', '提交编号不同，无法确认源码是否一致')}</p>
       </> : <p>{t('apps.deploymentHistory.none', '暂无在服部署')}</p>}
       <ol className="ml-1 mt-3 border-l border-border">
         {page.items.map(item => <li key={item.attemptId} aria-current={item.serving || undefined}

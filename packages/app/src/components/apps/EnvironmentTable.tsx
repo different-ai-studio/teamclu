@@ -9,6 +9,7 @@ import { EnvironmentUses } from './AppEnvironmentPicker'
 interface Props {
   appId: string
   page: EnvironmentPage
+  releaseTicks?: Record<string, number>
   selectedId?: string
   onSelect: (id: string) => void
   onEdit?: (id: string) => void
@@ -52,7 +53,7 @@ function ServingCells({ appId, item }: { appId: string; item: EnvironmentChoice 
 
 /** Views are selectable even when the caller may not edit the environment.
  * Mutations stay in the verified detail panel, never in a background row. */
-export function EnvironmentTable({ appId, page, selectedId, onSelect, onEdit, busy }: Props) {
+export function EnvironmentTable({ releaseTicks, appId, page, selectedId, onSelect, onEdit, busy }: Props) {
   const { t } = useTranslation()
   return <div className="@container/env overflow-hidden rounded-[12px] border border-border-soft bg-paper"
     role="region" aria-label={t('apps.environments.manage')}>
@@ -82,7 +83,7 @@ export function EnvironmentTable({ appId, page, selectedId, onSelect, onEdit, bu
               </span> : t('apps.environments.unbound')}
             </td>
             <td role="cell" className="col-span-3 col-start-1 row-start-3 px-3 py-1 @min-[560px]/env:py-4"><EnvironmentUses page={page} id={id} /></td>
-            <ServingCells appId={appId} item={item} />
+            <ServingCells key={releaseTicks?.[item.appEnvironmentId] ?? 0} appId={appId} item={item} />
             {onEdit && <td role="cell" className="col-start-3 row-start-1 pr-2">
               <button type="button" className="ml-auto flex size-8 items-center justify-center rounded-[7px] text-muted-foreground hover:bg-panel hover:text-foreground disabled:opacity-50"
                 aria-label={t('apps.environments.edit') + ' · ' + name} disabled={busy}

@@ -2,7 +2,7 @@ import { useAppEnvironmentStore } from '@/stores/app-environment-store'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import {vi,it,expect,beforeEach} from 'vitest';
 import {AppDeploymentControl} from '../AppDeploymentControl';
-const mocks=vi.hoisted(()=>({getApp:vi.fn(),listEnvironmentDeployments:vi.fn(),getGitHead:vi.fn(),undeployApp:vi.fn(),refreshApp:vi.fn(),syncApp:vi.fn(),deploy:vi.fn()}));
+const mocks=vi.hoisted(()=>({getApp:vi.fn(),listEnvironmentRequests:vi.fn(),listEnvironmentDeployments:vi.fn(),getGitHead:vi.fn(),undeployApp:vi.fn(),refreshApp:vi.fn(),syncApp:vi.fn(),deploy:vi.fn()}));
 vi.mock('@/lib/backend/provider',()=>({getBackend:()=>({apps:{...mocks,undeployEnvironment:mocks.undeployApp}})}));
 vi.mock('@/stores/apps-store',()=>({appsCacheKey:()=> 'account',useAppsStore:(s:any)=>s(mocks)}));
 vi.mock('@/lib/apps/app-deploy-prompt',()=>({requestAgentDeploy:(...args:unknown[])=>mocks.deploy(...args)}));
@@ -112,7 +112,7 @@ it('shows reader scoped HEAD and off-page live evidence, clearing everything aft
   expect(screen.getByText(/dddddddd/)).toBeInTheDocument()
   expect(screen.getByText(/aaaaaaaa/)).toBeInTheDocument()
   expect(screen.getByText(/sha256:bbbbbbbb/)).toBeInTheDocument()
-  expect(screen.getByText('提交不同')).toBeInTheDocument()
+  expect(screen.getByText('提交编号不同，无法确认源码是否一致')).toBeInTheDocument()
   expect(screen.getByText('失败')).toBeInTheDocument()
   expect(screen.getByText('无法完整比较')).toBeInTheDocument()
   expect(screen.queryByRole('button',{name:'卸载部署'})).toBeNull()
@@ -160,7 +160,7 @@ it('uses the new serving pointer when loading older history after uninstall',asy
   render(<AppDeploymentControl app={selected} compact/>)
   fireEvent.click(await screen.findByText('加载更多'))
   expect(await screen.findByText('暂无在服部署')).toBeInTheDocument()
-  expect(screen.queryByText('提交不同')).toBeNull()
+  expect(screen.queryByText('提交编号不同，无法确认源码是否一致')).toBeNull()
   expect(screen.getByText('失败')).toBeInTheDocument()
   expect(screen.getByText('成功')).toBeInTheDocument()
 })
@@ -196,4 +196,23 @@ it('refreshes the scoped overview actions together with the release history', as
   } finally {
     refresh.mockRestore()
   }
+})
+
+it.each(['same', 'different', 'other release', 'unavailable'])('compares only matching promotion trees: %s', async mode => {
+  const treeSha = 'e'.repeat(40)
+  mocks.getApp.mockResolvedValue(selected)
+  mocks.getGitHead.mockResolvedValue({ sourcePin: { ...pin, treeSha }, branch: pin.branch, sha: pin.commitSha })
+  mocks.listEnvironmentDeployments.mockResolvedValueOnce(history)
+  const request = {
+    appId: 'a', appEnvironmentId: 'test', kind: 'promotion', state: 'released',
+    releaseId: mode === 'other release' ? 'other' : live.releaseId,
+    snapshot: { targetBranch: pin.branch, commitSha: live.gitCommitSha, artifactDigest: live.artifactDigest,
+      treeSha: mode === 'different' ? 'f'.repeat(40) : treeSha },
+  }
+  if (mode === 'unavailable') mocks.listEnvironmentRequests.mockRejectedValueOnce(new Error('private'))
+  else mocks.listEnvironmentRequests.mockResolvedValueOnce({ items: [request] })
+  render(<AppDeploymentControl app={selected} compact/>)
+  expect(await screen.findByText(mode === 'same' ? '分支源码与在服版本一致' :
+    mode === 'different' ? '分支源码与在服版本不同' : '提交编号不同，无法确认源码是否一致')).toBeVisible()
+  expect(screen.getByText(/aaaaaaaa/)).toBeVisible()
 })
