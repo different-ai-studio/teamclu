@@ -81,7 +81,9 @@ pub fn degrade_dynamic_ui_for_im(input: &str) -> String {
 
     if !degraded_any {
         let trimmed = normalized.trim();
-        if trimmed.starts_with('{') && trimmed.contains("\"root\"") && trimmed.contains("\"elements\"")
+        if trimmed.starts_with('{')
+            && trimmed.contains("\"root\"")
+            && trimmed.contains("\"elements\"")
         {
             if let Some(summary) = summarize_ui_block(trimmed) {
                 return summary;
@@ -131,7 +133,13 @@ fn summarize_ui_block(body: &str) -> Option<String> {
     let mut yaml_lines = Vec::new();
     for raw_line in trimmed.lines() {
         let t = raw_line.trim();
-        for prefix in ["title:", "summary:", "description:", "content:", "template:"] {
+        for prefix in [
+            "title:",
+            "summary:",
+            "description:",
+            "content:",
+            "template:",
+        ] {
             if let Some(rest) = t.strip_prefix(prefix) {
                 let v = rest.trim().trim_matches('"').trim_matches('\'');
                 if !v.is_empty() {
@@ -257,7 +265,9 @@ fn extract_props_lines(el: &Value, out: &mut Vec<String>) {
             obj.get("appSlug").and_then(|v| v.as_str()),
             obj.get("viewId").and_then(|v| v.as_str()),
         ) {
-            out.push(format!("🔗 自建应用视图: `{slug}/{view_id}`（请在 TeamClu 客户端打开）"));
+            out.push(format!(
+                "🔗 自建应用视图: `{slug}/{view_id}`（请在 TeamClu 客户端打开）"
+            ));
         }
     }
 }

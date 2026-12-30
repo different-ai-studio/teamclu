@@ -2,9 +2,10 @@ import Foundation
 import SwiftUI
 import JSONRenderCore
 import JSONRenderSwiftUI
+import JSONRenderCatalog
 
 /// Native SwiftUI Dynamic UI segment model (#2817) aligned with Hai 灰 (`apps/ios/DESIGN.md`).
-public enum DynamicUISegment: Equatable {
+public enum DynamicUISegment: Equatable, Sendable {
     case text(String)
     case uiSpec(json: String, summary: String)
     case template(slug: String, summary: String)
@@ -133,30 +134,43 @@ public struct DynamicUICardView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(slug)
                     .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.amux.basalt)
                 Text(summary)
                     .font(.callout)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Color.amux.onyx)
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.secondarySystemBackground))
+            .background(Color.amux.paper)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color.amux.hairline, lineWidth: 1)
+            )
         case .uiSpec(let json, let summary):
             if let data = json.data(using: .utf8),
                let spec = try? JSONDecoder().decode(Spec.self, from: data) {
-                JSONRenderView(spec: spec)
+                JSONRenderView(spec: spec, registry: NativeCatalog.registry())
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground))
+                    .background(Color.amux.paper)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.amux.hairline, lineWidth: 1)
+                    )
             } else {
                 Text(summary)
                     .font(.callout)
+                    .foregroundStyle(Color.amux.onyx)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemBackground))
+                    .background(Color.amux.paper)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(Color.amux.hairline, lineWidth: 1)
+                    )
             }
         }
     }
