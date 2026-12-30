@@ -21,8 +21,6 @@ const target = {
 };
 const env = {
   APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString("base64"),
-  APPS_FC_EVIDENCE_KEY: Buffer.alloc(32, 8).toString("base64"),
-  APPS_FC_EVIDENCE_KEY_VERSION: "v1",
 };
 const attempt = () => ({
   appId,

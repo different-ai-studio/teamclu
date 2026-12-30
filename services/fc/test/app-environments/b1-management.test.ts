@@ -66,14 +66,8 @@ test("remote branch operations verify exact refs and only create from the reques
   }
 });
 
-test("pilot gate precedes RPC, conflicts require explicit reuse and lost create replies reconcile without a second POST", async t => {
+test("conflicts require explicit reuse and lost create replies reconcile without a second POST", async () => {
   const { makeEnvironmentManagementRepo } = await import("../../src/lib/app-environments/management.js");
-  const previous = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (previous === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = previous;
-  });
-  delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
   const sha = "b".repeat(40);
   let head: string | null = sha;
   let state = "pending";
@@ -105,9 +99,6 @@ test("pilot gate precedes RPC, conflicts require explicit reuse and lost create 
     }}) },
   });
   const register = (idempotencyKey = "write") => repo.manageAppEnvironment({appId,operation:"reserve",input:{...create,idempotencyKey,createFromSha:sha}});
-  await assert.rejects(register(), {statusCode:404});
-  assert.equal(operations.length,0);
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   await assert.rejects(register("conflict"), {statusCode:409});
   assert.deepEqual(operations,["reserve","cancel"]);
   head = null;
@@ -124,15 +115,9 @@ test("pilot gate precedes RPC, conflicts require explicit reuse and lost create 
   assert.equal(posts,1);
 });
 
-test("first Git read failures release pending work before any write claim", async t => {
+test("first Git read failures release pending work before any write claim", async () => {
   const { makeEnvironmentManagementRepo } = await import("../../src/lib/app-environments/management.js");
   const { environmentBranches } = await import("../../src/lib/forge/environment-branches.js");
-  const previous = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
-  t.after(() => {
-    if (previous === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = previous;
-  });
   for (const status of [401,403,503]) {
     const operations: string[] = [];
     const repo = makeEnvironmentManagementRepo({

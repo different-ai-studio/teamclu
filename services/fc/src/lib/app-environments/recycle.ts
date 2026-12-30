@@ -1,7 +1,6 @@
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { ApiError } from "../http-utils.js";
 import type { RecycleReceipt, RecycleRequest } from "../repository-contract.js";
-import { environmentPilotEnabled } from "./access.js";
 import { environmentUnavailable } from "./resolve.js";
 
 // A null return is reserved for a verified single-environment DELETE.
@@ -12,7 +11,6 @@ export async function recycleBatch(host: {
   forge: { appAccessChanged: (id: string, freezeBatch?: string) => Promise<void> };
 }, request: RecycleRequest, legacySelector?: string | null): Promise<RecycleReceipt | null> {
   const { appId, appEnvironmentId, action, confirmation } = request;
-  if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment unavailable");
   const identity = await host.getCurrentUser();
   const user = identity?.data?.user?.id;
   if (identity?.error || !user) throw new ApiError(401, "unauthorized", "Verified user required");

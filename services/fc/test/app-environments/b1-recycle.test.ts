@@ -15,17 +15,13 @@ const environment = "30000000-0000-4000-8000-000000000003";
 const confirmation = { operationId: "40000000-0000-4000-8000-000000000004", revision: "a".repeat(64) };
 const receipt = { ...confirmation, lifecycle: "recycled", deletedAt: "2026-01-01T00:00:00Z", purgeAfter: "2026-01-31T00:00:00Z" };
 
-test("only path targets reach the authenticated recycling transaction, including whole-app DELETE", async t => {
-  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
-  });
-  delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
+test("only path targets reach the authenticated recycling transaction, including whole-app DELETE", async () => {
   const calls: unknown[] = [];
   const sync: unknown[] = [];
   const api = new Hono();
   const repo = makeAppsRepo({
+    supabase: appsSupabase({ sharedState: { app_environments: [], apps: [{id: appId,
+      default_environment_id: environment, default_work_environment_id: environment, multi_environment_enabled_at: "now"}] } }),
     getCurrentUser: async () => ({ data: { user: { id: "verified" } } }),
     forge: { appAccessChanged: async (id: string, batch?: string) => sync.push([id,batch]) },
     serviceRoleClient: async () => ({rpc: async (name: string, args: any) => {
@@ -39,9 +35,6 @@ test("only path targets reach the authenticated recycling transaction, including
     method, headers: { authorization: "Bearer fixture", "content-type": "application/json" }, body: JSON.stringify(body),
   });
   const path = "/environments/" + environment;
-  assert.equal((await call(path + "/restore")).status, 404);
-  assert.equal(calls.length, 0);
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   assert.equal((await call("?environmentId=" + environment, undefined, "DELETE")).status, 400);
   for (const prefix of [path, ""]) {
     for (const suffix of ["", "/restore", "/purge"]) {

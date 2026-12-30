@@ -9,8 +9,7 @@ import { readMigrationLedger, type MigrationSession } from "../../src/lib/provis
 
 const target = { appId: "app", environmentId: "env", accountId: "account", region: "east",
   functionName: "function", functionId: "id" };
-const env = { APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString("base64"),
-  APPS_FC_EVIDENCE_KEY: Buffer.alloc(32, 8).toString("base64"), APPS_FC_EVIDENCE_KEY_VERSION: "v1" };
+const env = { APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString("base64") };
 const secret = "short secret";
 function fixture() {
   const row = { app_id: "app", app_environment_id: "env", id: "credential", kind: "cron_signing_key",
@@ -55,21 +54,23 @@ test("fresh qualified readbacks allow another ZIP with the same effective config
   f.actual.TEAMCLU_DEPLOY_MARKER = "b".repeat(32);
   assert.deepEqual(compareEvidence(saved, await f.capture()), []);
   assert.ok(compareEvidence(null, saved).length);
-  assert.ok(compareEvidence({ ...saved, runtimeConfigMac: undefined }, saved).length);
+  assert.equal(saved.configVerification, "qualified_readback_v1");
+  assert.doesNotMatch(JSON.stringify(saved), /ConfigMac|keyVersion|USER_VALUE|NODE_ENV/);
+  assert.ok(compareEvidence({ ...saved, configVerification: undefined }, saved).length);
   assert.ok(compareEvidence({ ...saved, database: { schema: "other" } }, saved).length);
   assert.ok(compareEvidence(saved, { ...saved, target: { ...target, functionId: "rebuilt" } }).length);
 });
 
 test("pending edits, empty versus absent and previously unknown platform variables block fast rollback", async () => {
   const f = fixture();
-  const saved = await f.capture();
   delete f.desired.USER_VALUE;
-  assert.ok(compareEvidence(saved, await f.capture()).length);
+  await assert.rejects(f.capture(), /fc_config_changed/);
   delete f.actual.USER_VALUE;
-  assert.ok(compareEvidence(saved, await f.capture()).length);
-  f.actual.USER_VALUE = f.desired.USER_VALUE = "";
-  f.actual.TEAMCLU_FUTURE = f.desired.TEAMCLU_FUTURE = "x";
-  assert.ok(compareEvidence(saved, await f.capture()).length);
+  f.desired.USER_VALUE = "";
+  await assert.rejects(f.capture(), /fc_config_changed/);
+  f.actual.USER_VALUE = "";
+  f.actual.TEAMCLU_FUTURE = "x";
+  await assert.rejects(f.capture(), /fc_config_changed/);
 });
 
 test("equal plaintext after rotation, revocation, mismatched FC identity, missing key and unverified credentials fail closed", async () => {
@@ -80,13 +81,13 @@ test("equal plaintext after rotation, revocation, mismatched FC identity, missin
   f.row.revoked_at = "now";
   await assert.rejects(f.capture(), /^Error: fc_evidence_unavailable$/);
   f.row.revoked_at = null;
-  f.actual.TEAMCLU_CRON_SIGNING_KEY = "postgres://secret";
+  f.desired.TEAMCLU_CRON_SIGNING_KEY = f.actual.TEAMCLU_CRON_SIGNING_KEY = "postgres://secret";
   await assert.rejects(f.capture(), /^Error: fc_evidence_unavailable$/);
-  f.actual.TEAMCLU_CRON_SIGNING_KEY = secret;
+  f.desired.TEAMCLU_CRON_SIGNING_KEY = f.actual.TEAMCLU_CRON_SIGNING_KEY = secret;
   f.body.functionId = "other";
   await assert.rejects(f.capture(), /fc_evidence_unavailable/);
   f.body.functionId = "id";
-  delete f.profile.APPS_FC_EVIDENCE_KEY;
+  delete f.profile.APP_SECRETS_ENCRYPTION_KEY;
   await assert.rejects(f.capture(), /fc_evidence_unavailable/);
 });
 
@@ -194,13 +195,14 @@ test("Data App ledger uses A2 login on the platform host, never a runtime endpoi
   assert.ok(compareEvidence(incomplete, incomplete).length);
 });
 
-test("the credential encryption key cannot double as evidence key and key rotation requires fresh verification", async () => {
-  const f = fixture();
-  const saved = await f.capture();
-  f.profile.APPS_FC_EVIDENCE_KEY_VERSION = "v2";
-  assert.ok(compareEvidence(saved, await f.capture()).includes("key_changed"));
-  f.profile.APPS_FC_EVIDENCE_KEY = f.profile.APP_SECRETS_ENCRYPTION_KEY;
-  await assert.rejects(f.capture(), /^Error: fc_evidence_unavailable$/);
+test("legacy evidence only accepts a complete matching pair, independent of current key material", async () => {
+  const fresh = await fixture().capture();
+  const { configVerification, ...rest } = fresh;
+  const legacy = { ...rest, keyVersion: "old", runtimeConfigMac: "a".repeat(64), desiredConfigMac: "a".repeat(64) };
+  assert.deepEqual(compareEvidence(legacy, fresh), []);
+  for (const invalid of [{ ...legacy, desiredConfigMac: "b".repeat(64) }, { ...legacy, keyVersion: null },
+    { ...legacy, configVerification }, { ...rest, configVerification: "unknown" }])
+    assert.ok(compareEvidence(invalid, fresh).length);
 });
 
 test("FORCE RLS hiding a committed migration from the app owner makes the ledger unreadable", async t => {

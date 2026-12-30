@@ -104,10 +104,20 @@ test("admission captures provider identity, serving revision and selected resour
 });
 
 
-test("explicit Copy cannot enter the new path outside the server pilot", async () => {
-  const serviceRoleClient = async () => { throw Error("unexpected database access"); };
+test("explicit Copy checks the source and caller in SQL without falling back to implicit enqueue", async () => {
+  const calls: string[] = [];
+  const serviceRoleClient = async () => ({ async rpc(name: string, args: any) {
+    calls.push(name);
+    assert.equal(args.p_user, "user");
+    assert.equal(args.p_app, app);
+    assert.equal(args.p_environment, env);
+    assert.equal(args.p_team, team);
+    assert.equal(args.p_pin, null);
+    return {error:{code:"PT404", message:"app_copy_source_not_found"}};
+  } });
   const repo = makeTeamCluAppsRepo({supabase:{},serviceRoleClient,
     getCurrentUser:async()=>({data:{user:{id:"user"}}}),forge:noTeamCluForge()({serviceRoleClient})});
   await assert.rejects(repo.startAppCopy(app,{appEnvironmentId:env,targetTeamId:team,idempotencyKey:"once",
-    name:"Copy",sharedContentConfirmed:true}),{statusCode:404});
+    name:"Copy",sharedContentConfirmed:true}),{statusCode:404,code:"app_copy_source_not_found"});
+  assert.deepEqual(calls, ["app_copy_scope"]);
 });

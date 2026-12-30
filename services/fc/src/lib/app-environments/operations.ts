@@ -1,5 +1,5 @@
 import { usesPrivateFcOrigin } from "../apps-origin-auth.js";
-import { fcEnabled, fcOperations, type FcAdmission } from "./fc-state.js";
+import { fcOperations } from "./fc-state.js";
 import { isZipArtifact, type ZipArtifact } from "./archive-evidence.js";
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { ApiError } from "../http-utils.js";
@@ -15,7 +15,7 @@ export type OperationFence = {
 type Client = { rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }> };
 type Transition = "assert" | "cancel" | "upload" | "uploaded" | "rejectUpload" | "building" | "buildFailed" | "claim" | "finish";
 
-export function environmentOperations(db: Client, user: string, target: Target, admission?: FcAdmission) {
+export function environmentOperations(db: Client, user: string, target: Target) {
   const { appId, environmentId } = target;
   if (!user || target.mode !== "active" || !environmentId) environmentUnavailable();
 
@@ -35,7 +35,7 @@ export function environmentOperations(db: Client, user: string, target: Target, 
   }
 
   return {
-    ...fcOperations(db, user, appId, environmentId, admission),
+    ...fcOperations(db, appId, environmentId),
     rpc,
     async read(row: any, runtime = false) {
       const current = await rpc(runtime ? "runtime" : "read");
@@ -49,8 +49,7 @@ export function environmentOperations(db: Client, user: string, target: Target, 
       deploy?: { token: string; attemptId: string; revision: string; gitCommitSha?: string; sourcePin?: SourcePin }, versioned = false) {
       const input = { kind, expectedRevision, idempotencyKey, ...deploy };
       if (deploy?.sourcePin !== undefined) validateSource(deploy.sourcePin, appId, environmentId);
-      if (kind === "undeploy" && versioned && (!fcEnabled({appId,environmentId},"uninstall") ||
-          process.env.APPS_FC_SINGLE_WRITER !== "true" || !usesPrivateFcOrigin())) environmentUnavailable();
+      if (kind === "undeploy" && versioned && (process.env.APPS_FC_SINGLE_WRITER !== "true" || !usesPrivateFcOrigin())) environmentUnavailable();
       const fence = kind === "undeploy" && versioned ? await lifecycleRpc(db, "begin_fc_uninstall", {
         p_user: user, p_app: appId, p_environment: environmentId, p_input: input,
       }) : deploy?.sourcePin ? await lifecycleRpc(db, versioned ? "begin_fc_release" : "begin_environment_release", {
@@ -96,13 +95,12 @@ export function environmentOperations(db: Client, user: string, target: Target, 
         p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_input: input,
       });
     },
-    async readFcDeployment(deploymentId: string) {
-      const result = await lifecycleRpc(db, "read_fc_deployment", {
-        p_user: user, p_app: appId, p_environment: environmentId, p_deployment: deploymentId,
+    async baseline(fence: OperationFence, step: import("./fc-adopt.js").Step, input: object) {
+      validate(fence);
+      if (!fence.attemptId || !fence.token) environmentUnavailable();
+      return lifecycleRpc(db, "fc_baseline", {
+        p_user: user, p_app: appId, p_environment: environmentId, p_fence: fence, p_step: step, p_input: input,
       });
-      if (!result || result.target?.appId !== appId || result.target.environmentId !== environmentId ||
-          result.targetDeploymentId !== deploymentId || !isBindingRevision(result.generation)) environmentUnavailable();
-      return result;
     },
     async claimFc(fence: OperationFence, input: object) {
       validate(fence);

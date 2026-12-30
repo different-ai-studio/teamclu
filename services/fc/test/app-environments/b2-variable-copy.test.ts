@@ -5,17 +5,12 @@ import { registerApps } from "../../src/lib/routes/apps.js";
 import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { makeEnvironmentManagementRepo } from "../../src/lib/app-environments/management.js";
 
-test("variable copy authenticates both IDs and sends only the exact reviewed version to one RPC", async t => {
+test("variable copy authenticates both IDs and sends only the exact reviewed version to one RPC", async () => {
   const app = "10000000-0000-4000-8000-000000000001";
   const source = "10000000-0000-4000-8000-000000000002";
   const target = "10000000-0000-4000-8000-000000000003";
   const version = "2026-01-02T03:04:05.123456+00:00";
   const api = new Hono();
-  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
-  });
   const calls: unknown[] = [];
   let error: {code: string} | null = null;
   const repository = makeEnvironmentManagementRepo({
@@ -31,9 +26,6 @@ test("variable copy authenticates both IDs and sends only the exact reviewed ver
   const root = `/v1/apps/${app}/environments/`;
   const send = (extra = {}, query = "") => api.request(root+target+"/env/COLOR/copy"+query,
     { method:"POST", headers, body:JSON.stringify({sourceAppEnvironmentId:source,version,...extra}) });
-  delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  assert.equal((await send()).status,404);
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = app;
   assert.equal((await send({value:"unsafe"})).status,400);
   assert.equal((await send({},"?appEnvironmentId="+target)).status,400);
   assert.equal((await send({sourceAppEnvironmentId:target})).status,400);

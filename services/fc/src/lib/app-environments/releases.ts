@@ -1,4 +1,3 @@
-import { fcEnabled } from "./fc-state.js";
 import { usesPrivateFcOrigin } from "../apps-origin-auth.js";
 import { isZipArtifact } from "./archive-evidence.js";
 import { isEnvironmentRepositoryId } from "../app-platform/deps.js";
@@ -94,7 +93,7 @@ export async function deploymentHistory(store: ReleaseStore, userId: string, tar
       items.some(row => row.serving !== (row.attemptId === servingAttempt?.attemptId)) ||
       (nextCursor !== null && (items.length !== limit || nextCursor !== items.at(-1)?.attemptId ||
         nextCursor === cursor))) environmentUnavailable();
-  if (usesPrivateFcOrigin() && fcEnabled({ appId: target.appId, environmentId: target.appEnvironmentId }, "rollback")) {
+  if (usesPrivateFcOrigin()) {
     const rows = servingAttempt ? [...items, servingAttempt] : items;
     const statuses = await Promise.resolve(store.rpc("fc_rollback_status", {
       p_user: userId, p_app: target.appId, p_environment: target.appEnvironmentId, p_deployments: rows.map(row => row.attemptId),

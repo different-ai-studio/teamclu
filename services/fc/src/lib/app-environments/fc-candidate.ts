@@ -58,7 +58,6 @@ export function createFcCandidate(s: Candidate) {
         readAttempt: async () => releaseEvidenceAttempt(ref, attemptId, release, s.desired, s.database),
       });
       const evidence = await reader.captureEvidence(target, attemptId);
-      check(evidence.runtimeConfigMac === evidence.desiredConfigMac);
       await s.ops.fcCandidate(fence, "candidate", { ...bound, evidence });
       return ref;
     },
@@ -161,15 +160,14 @@ export function candidateDeployment(s: DeploymentSources) {
   };
 }
 
-// The deployment's desired MAC was captured before switching. Recompute the
-// observed MAC against that immutable value. M2 separately fences config_ref.
+// M2 fences config_ref. Reconstruct current desired variables from the
+// locked draft and A2 independently of the FC response.
 export async function verifyRecoveredCandidate(s: Pick<Sources, "admin" | "env" | "database">,
-  ref: VersionRef, attemptId: string, checksum: string, saved: FcEvidence | null, provider: FcVersions) {
+  desired: Candidate["desired"], ref: VersionRef, attemptId: string, checksum: string, saved: FcEvidence | null, provider: FcVersions) {
   check(saved && saved.attemptId === attemptId && saved.versionId === ref.versionId &&
     isDeepStrictEqual(saved.target, ref.target) && provider.readServing);
   const body = await provider.readServing(ref);
-  const desired = body.environmentVariables;
-  check(desired && /^[a-f0-9]{32}$/.test(desired.TEAMCLU_DEPLOY_MARKER) &&
+  check(body.environmentVariables && /^[a-f0-9]{32}$/.test(body.environmentVariables.TEAMCLU_DEPLOY_MARKER) &&
     (body.state == null || body.state === "Active") && (body.lastUpdateStatus == null || body.lastUpdateStatus === "Successful") &&
     !body.customContainerConfig && body.codeChecksum === checksum);
   const reader = createFcEvidenceReader({

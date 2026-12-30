@@ -13,7 +13,6 @@ const branch = "team/main", commitSha = "a".repeat(40), treeSha = "b".repeat(40)
 const bindingRevision = "9007199254740993";
 const config = { GITEA_URL:"https://forge.test", GITEA_TOKEN:"fixture", GITEA_OWNER:"owner" };
 const getCurrentUser = async () => ({ data: { user: { id: "verified" } } });
-process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
 
 test("discovery rejects remote overrides and duplicate cursors, rebind requires an exact decimal revision", async () => {
   const api = new Hono();

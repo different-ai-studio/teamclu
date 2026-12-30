@@ -17,6 +17,7 @@ type Intent = {
   targetDeploymentId: string;
   entry: Evidence;
   evidence: FcEvidence | null;
+  variables?: unknown[];
 };
 type Outcome = "committed" | "failed" | "unknown";
 type Dependencies = {

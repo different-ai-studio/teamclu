@@ -19,12 +19,7 @@ const attempt = {
 const servingAttempt = {...attempt, attemptId: randomUUID(), releaseId, status:"succeeded", serving:true,
   branch:"main", gitCommitSha:"a".repeat(40), artifactDigest:"sha256:"+"b".repeat(64), manifestDigest:"sha256:"+"c".repeat(64)};
 
-test("history authorizes each page, excludes private evidence and rejects conflicting selectors", async t => {
-  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
-  });
+test("history authorizes each page, excludes private evidence and rejects conflicting selectors", async () => {
   const api = new Hono();
   const calls: unknown[] = [];
   let error: {code:string} | null = null;
@@ -40,9 +35,6 @@ test("history authorizes each page, excludes private evidence and rejects confli
   });
   registerApps(createHonoRouterAdapter(api,{createRepository:()=>repository,createAuthRepository:()=>({})}));
   const read = (query = "") => api.request(path+query,{ headers:{authorization:"Bearer fixture"} });
-  delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  assert.equal((await read()).status,404);
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   for (const q of ["limit=101","limit=0","limit=1&limit=2","cursor=","cursor="+attemptId+"&cursor="+attemptId,
     "appEnvironmentId="+appEnvironmentId,"userId="+userId]) assert.equal((await read("?"+q)).status,400);
   const response = await read("?limit=1");

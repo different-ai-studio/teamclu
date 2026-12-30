@@ -812,9 +812,15 @@ declare module "../provider.js" {
 // A partial UpdateFunction proof cannot authorize pinning an existing site.
 // Compare every effective VersionConfig field, including absence. SDK inputs
 // and responses use different prototypes and layer readback adds size metadata.
-function matchesEntryConfig(fn: $fc.Function, expected: VersionConfig): boolean {
+export function supportedEntryFunction(fn: $fc.Function): boolean {
   if (fn.customContainerConfig || fn.customDNS || fn.instanceLifecycleConfig || fn.gpuConfig ||
       fn.nasConfig || fn.ossMountConfig || fn.juiceFsConfig || fn.polarFsConfig || fn.microSandboxConfig) return false;
+  return deploymentStatusMatches(fn, true) &&
+    (fn.layers == null || (Array.isArray(fn.layers) && fn.layers.every(layer => typeof layer?.arn === "string" && layer.arn.trim())));
+}
+
+function matchesEntryConfig(fn: $fc.Function, expected: VersionConfig): boolean {
+  if (!supportedEntryFunction(fn)) return false;
   const observed = normalizedVersionConfig({ ...fn, layers: fn.layers?.map(layer => layer.arn) });
   return isDeepStrictEqual(observed, normalizedVersionConfig(expected));
 }
@@ -912,7 +918,7 @@ function stableEntry(client: FcClientInstance, cfg: FcOpsConfig, origin: OriginT
     verify: (plan, version) => guarded(false, async () => {
       const fn = await identity(plan.target, version);
       check(validArchiveChecksum(plan.checksum) && fn.codeChecksum === plan.checksum &&
-        deploymentStatusMatches(fn, true) && matchesEntryConfig(fn, plan.config));
+        matchesEntryConfig(fn, plan.config));
     }),
     scale: (t, minInstances) => guarded(true, async () => {
       await identity(t);

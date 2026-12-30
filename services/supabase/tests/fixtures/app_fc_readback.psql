@@ -1,0 +1,12 @@
+-- First deployment used a legacy receipt. The next uses qualified FC readback.
+select (:'ev'::jsonb-array['keyVersion','runtimeConfigMac','desiredConfigMac'])||
+ jsonb_build_object('versionId','43','attemptId',:'f3'::jsonb->'attemptId') base_ev \gset
+select :'body3'::jsonb||'{"versionId":"43"}'::jsonb readback_input \gset
+select throws_ok(format('select pg_temp.c(%L,''candidate'',%L)',:'f3',
+ :'readback_input'::jsonb||jsonb_build_object('evidence',:'base_ev'::jsonb||delta)),
+ 'PT409',null,'reject missing, mixed or noncanonical configuration evidence')
+from (values ('{}'::jsonb), ('{"configVerification":"other"}'),
+ ('{"configVerification":"qualified_readback_v1","keyVersion":"legacy"}'),
+ ('{"configVerification":"qualified_readback_v1","variables":{"COLOR":"red"}}'),
+ ('{"configVerification":"qualified_readback_v1","configDigest":"unkeyed"}')) bad(delta);
+select :'base_ev'::jsonb||'{"configVerification":"qualified_readback_v1"}'::jsonb ev \gset

@@ -4,13 +4,13 @@ import { ApiError } from "../http-utils.js";
 import type { AppEnvironmentMode, EnvironmentManagementRepository } from "../repository-contract.js";
 import type { TeamCluForge } from "../teamclu-apps/forge.js";
 import { resolveBuildSource, listEnvironmentBranches } from "./build-source.js";
-import { environmentPilotEnabled } from "./access.js";
 import { environmentUnavailable } from "./resolve.js";
 
-// A removed pilot flag must never restore implicit targeting.
-export function appEnvironmentMode(appId: string, enabledAt: string | null | undefined): AppEnvironmentMode {
+// "pilot" is the existing client protocol for a selectable single environment.
+// Sticky activation must never restore implicit targeting.
+export function appEnvironmentMode(enabledAt: string | null | undefined, selectable: boolean): AppEnvironmentMode {
   if (enabledAt != null) return "multi";
-  return environmentPilotEnabled(appId) ? "pilot" : "legacy";
+  return selectable ? "pilot" : "legacy";
 }
 
 export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }: {
@@ -18,16 +18,15 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
   serviceRoleClient: (purpose: string) => Promise<any>;
   forge: Pick<TeamCluForge, "environmentBranches">;
 }): EnvironmentManagementRepository {
-  async function actor(appId: string) {
+  async function actor() {
     const identity = await getCurrentUser();
     const userId = identity?.data?.user?.id;
     if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
-    if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
     return {userId, service:await serviceRoleClient("manage app environments"), forge};
   }
   return {
     async environmentVariableCopy(appId, sourceId, write) {
-      const {userId, service} = await actor(appId);
+      const {userId, service} = await actor();
       const {data, error} = await service.rpc("copy_environment_variable", {
         p_user: userId, p_app: appId, p_source: sourceId,
         p_target: write?.destinationId ?? null, p_key: write?.key ?? null, p_version: write?.version ?? null,
@@ -42,14 +41,14 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
       return {items: data.items.map(({key, version}: {key: string; version: string}) => ({key, version}))};
     },
     async appWorkBinding(appId, sessionId, target) {
-      return appWorkBinding(await actor(appId), appId, sessionId, target);
+      return appWorkBinding(await actor(), appId, sessionId, target);
     },
     async listEnvironmentDeployments(target, limit, cursor) {
-      const {userId, service} = await actor(target.appId);
+      const {userId, service} = await actor();
       return deploymentHistory(service, userId, target, limit, cursor);
     },
     async listEnvironmentRecycleBin(appId) {
-      const {userId, service} = await actor(appId);
+      const {userId, service} = await actor();
       const {data, error} = await service.rpc("environment_recycle_bin", {p_user:userId, p_app:appId});
       if (error?.code === "PT403") throw new ApiError(403, "forbidden", "Direct application admin required");
       if (error?.code === "PT404") throw new ApiError(404, "not_found", "App environment not found");
@@ -57,13 +56,13 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
       return data;
     },
     async listEnvironmentBranches(appId, cursor) {
-      return listEnvironmentBranches(appId, await actor(appId), cursor);
+      return listEnvironmentBranches(appId, await actor(), cursor);
     },
     async resolveBuildSource(target) {
-      return resolveBuildSource(target, await actor(target.appId));
+      return resolveBuildSource(target, await actor());
     },
     async manageAppEnvironment({ appId, operation, input }) {
-      const {userId, service} = await actor(appId);
+      const {userId, service} = await actor();
       const procedure = operation === "patch" && input.branch ? "manage_app_environment_branch" : "manage_app_environment";
       async function rpc(action: string, payload: object) {
         const { data, error } = await service.rpc(procedure, {
