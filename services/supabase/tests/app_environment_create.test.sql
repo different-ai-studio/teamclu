@@ -50,6 +50,11 @@ select is(amux.create_initial_environment(:'b'),amux.initial_app_environment(:'b
 select is((select count(*) from amux.app_environments where app_id=:'b'),1::bigint,'single environment');
 select is(amux.initial_app_environment(:'a'),null::uuid,'old app unchanged');
 create temporary sequence a1_retry;
+-- The allocator may run as a separate non-login function owner.
+do $$ begin
+  execute format('grant usage on sequence pg_temp.a1_retry to %I',
+    (select pg_get_userbyid(proowner) from pg_proc where oid='amux.create_initial_environment(uuid)'::regprocedure));
+end $$;
 create or replace function amux.new_environment_code() returns text language sql volatile
 set search_path=pg_catalog as $$
   select case when nextval('pg_temp.a1_retry')=2 then 'e-xxxxxxxxxxxx'

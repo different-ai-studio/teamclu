@@ -32,6 +32,12 @@ SQL
 export EXPECTED_LEDGER_MD5=$(sql -c "select md5('seed.sql')")
 mkdir "$work/migrations"
 cp "$here/image-entrypoint.sh" "$here/runner.sh" "$work/"
+if [ -d "$here/prod" ] && [ -f "$here/prod/outputs.sha256" ]; then
+    cp -R "$here/prod" "$work/prod"
+else
+    mkdir "$work/prod"
+    (cd "$work/prod" && echo fixture > placeholder && sha256sum placeholder > outputs.sha256 && cp outputs.sha256 inputs.sha256)
+fi
 cd "$work"
 export MIGRATION_PLAN_FILE="$work/migrations/migrations.sha256"
 # Exercise the original entrypoint and runner. Redirect libpq only to the

@@ -22,6 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           dir=deploy/db-migrate-psql
+          sh "$dir/tests/prod-compat.sh"
           sh "$dir/stage-image.sh" "$RUNNER_TEMP/psql-image"
           docker build --platform linux/amd64 -t runner:test "$RUNNER_TEMP/psql-image"
           docker image inspect runner:test --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}'

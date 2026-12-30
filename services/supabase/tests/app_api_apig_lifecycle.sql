@@ -184,5 +184,7 @@ select ok((select state='failed' and finished_at is not null from amux.app_envir
 select is((select to_jsonb(e) from amux.app_environments e where id=:'ap'),:'sibling_before'::jsonb,'sibling unchanged');
 select is(amux.app_api_b1_serving(:'a',:'ea',:'env')#>>'{deployment,id}',:'ca','failed attempt keeps serving release');
 rollback to deploying;
+select is((select to_jsonb(e) from amux.app_environments e where id=:'ap'),:'sibling_before'::jsonb,
+ 'rolling back deployment leaves sibling unchanged');
 select * from finish();
 rollback;

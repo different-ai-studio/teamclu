@@ -26,3 +26,4 @@ done
         sha256sum "$sql"
     done >migrations.sha256
 )
+python3 "$here/prod/generate.py" "$bundle/migrations" "$bundle/prod"
