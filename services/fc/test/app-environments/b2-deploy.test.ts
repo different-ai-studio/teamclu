@@ -567,6 +567,14 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     expired = false;
     // APIG may run on the same Cloud API replica for other apps. The
     // versioned claim must never enroll this release through the B1 RPC.
+    // Default Stage One eligibility coexists with the database-issued
+    // fcRelease flag for apps with no actual gateway association.
+    const previousGateway = process.env.APP_API_GATEWAY_ENVIRONMENT_ID;
+    process.env.APP_API_GATEWAY_ENVIRONMENT_ID = randomUUID();
+    sub.after(() => {
+      if (previousGateway === undefined) delete process.env.APP_API_GATEWAY_ENVIRONMENT_ID;
+      else process.env.APP_API_GATEWAY_ENVIRONMENT_ID = previousGateway;
+    });
     const oldConfig = process.env.APP_API_APIG_CONFIG;
     sub.after(() => {
       if (oldConfig === undefined) delete process.env.APP_API_APIG_CONFIG;

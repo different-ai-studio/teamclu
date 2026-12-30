@@ -2246,6 +2246,9 @@ export function makeAppsRepo(host: any) {
         const pilot = await pilotDeployment(input, environment, ops, this.appEnvironmentId, found.deploy_attempt_id ?? null);
         const existing = await withRepo(found);
         const scoped = await ops?.read(existing);
+        // Stage One eligibility is not gateway enrollment. The database checks
+        // actual gateway dependencies before granting the FC release path.
+        if (scoped?.snapshot?.fcRelease === true) clearDeadline?.();
         if (ops && image && !immutableImageDigest(image)) {
           throw new ApiError(409, "image_binding_conflict", "This environment requires an immutable image digest");
         }
@@ -2299,7 +2302,7 @@ export function makeAppsRepo(host: any) {
             // Replay only the exact request. Never enter seal, claim, migration,
             // credential provisioning or the provider write path from here.
             if (scoped.snapshot.fcRelease === true && scoped.fcRequestHash === requestHash &&
-                scoped.operation.token === deployToken && !image && !stageOne && forge.hostsRepo(existing)) {
+                scoped.operation.token === deployToken && !image && forge.hostsRepo(existing)) {
               const f: OperationFence = scoped.operation;
               const authorize = async () => usesPrivateFcOrigin();
               if (!await authorize()) throw unknownRelease();
@@ -2433,7 +2436,7 @@ export function makeAppsRepo(host: any) {
         const scopedApi = !!ops && !versioned && (legacyScopedApi || !!readApigConfig(process.env));
         let claimDispatched = false;
         const claimVersioned = async () => {
-          if (!ops || !resources || !release || !forgeHosted || image || stageOne || resources.restoreOperationId ||
+          if (!ops || !resources || !release || !forgeHosted || image || resources.restoreOperationId ||
               !usesPrivateFcOrigin() || !["data_app", "static_web"].includes(existing.type) ||
               !release.archiveEvidence || declaration.start.healthCheckPath) environmentUnavailable();
           const policy = { ...deploymentPolicy(resources, usesAppCodeDomain),
