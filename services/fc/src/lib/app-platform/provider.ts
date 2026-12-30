@@ -49,7 +49,7 @@ export class AliasWriteOutcomeUnknownError extends Error {
   }
 }
 
-/** Raised only by the archive preparation step, before any FC write.
+/** Archive preparation failed or FC explicitly rejected the pinned checksum.
  * Never infer this outcome from a transport error's code or text. */
 export class FunctionArchiveRejectedError extends Error {
   readonly code = "ArchiveChecksumUnavailable";
@@ -59,11 +59,11 @@ export class FunctionArchiveRejectedError extends Error {
   }
 }
 
-/** The update was conclusively rejected before being applied. Never attach the SDK request or error. */
-export class FunctionUpdateRejectedError extends Error {
-  constructor() {
-    super("The provider rejected the function update");
-    this.name = "FunctionUpdateRejectedError";
+/** The write was conclusively rejected before being applied. Never attach the SDK request or error. */
+export class FunctionWriteRejectedError extends Error {
+  constructor(readonly operation: "create" | "update") {
+    super(operation === "create" ? "The provider rejected function creation" : "The provider rejected the function update");
+    this.name = "FunctionWriteRejectedError";
   }
 }
 

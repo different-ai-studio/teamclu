@@ -303,7 +303,7 @@ test("a1_fence stale active build finishes atomically without a separate lock re
   assert.equal(result, "reclaimed");
 });
 
-test("FC rejection only releases the fence for a conclusive UpdateFunction response", async t => {
+test("FC rejection only releases the fence for a conclusive create or update response", async t => {
   const cases = [
     { status: 400, code: "InvalidArgument", rejected: true },
     { status: 403, code: "AccessDenied", rejected: true, lower: true },
@@ -315,7 +315,15 @@ test("FC rejection only releases the fence for a conclusive UpdateFunction respo
     { status: 400, code: "InvalidArgument", nonSdk: true },
     { status: 400, code: "InvalidArgument", wrongCode: true },
     { status: 400, code: "InvalidArgument", readback: true },
-    { status: 400, code: "InvalidArgument", create: true },
+    { status: 400, code: "InvalidArgument", create: true, rejected: true },
+    { status: 403, code: "AccessDenied", create: true, lower: true, rejected: true },
+    { status: 400, code: "InvalidArgument", create: true, container: true, rejected: true },
+    { status: 409, code: "FunctionAlreadyExists", create: true },
+    { status: 503, code: "ServiceUnavailable", create: true },
+    { status: 408, code: "RequestTimeout", create: true },
+    { status: 400, code: "InvalidArgument", create: true, conflictingCode: true },
+    { status: 400, code: "InvalidArgument", create: true, nonSdk: true },
+    { status: 403, code: "AccessDenied", create: true, missing: true },
     { status: 503, code: "ServiceUnavailable" },
     { status: 408, code: "RequestTimeout" },
     { status: 400, code: "InvalidArgument", container: true, rejected: true },
@@ -346,7 +354,7 @@ test("FC rejection only releases the fence for a conclusive UpdateFunction respo
       async createFunctionWithOptions() { calls++; throw error; },
     };
     await assert.rejects(f.finalize(c.container ? { image: "registry.example/apps/a:v1" } : {}), (e: any) => {
-      assert.equal(e.code, c.rejected ? "function_update_rejected" : "provider_outcome_unknown");
+      assert.equal(e.code, c.rejected ? (c.create ? "function_create_rejected" : "function_update_rejected") : "provider_outcome_unknown");
       assert.ok(!JSON.stringify(e).includes("private-sdk-body"));
       assert.equal(e.cause, undefined);
       return true;

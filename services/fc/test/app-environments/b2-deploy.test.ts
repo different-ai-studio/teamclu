@@ -139,7 +139,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const {platform} = createFakeAppPlatform({ region });
   const endpoint = "https://hello.cn-hangzhou-vpc.fcapp.run";
   let admin = true, canDeploy = true;
-  let c1 = false, rejectCreate = false;
+  let c1 = false, rejectCreate = "";
   let recoveryVariables: unknown;
   let c1Hash: string, c1Evidence: unknown, c1Entry: unknown, interrupt = true;
   let alias: string | null = null;
@@ -362,7 +362,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
             calls.push("dispatch");
             if (rejectCreate) throw Object.assign(Error("rejected"), {
               statusCode: 400, name: "ClientError", code: "InvalidArgument",
-              data: { Code: "InvalidArgument", Message: "The code checksum '124' calculated by server does not match client provided checksum '123'" },
+              data: { Code: "InvalidArgument", Message: rejectCreate },
             });
             functionBody = { ...request.body, functionName: code, functionId: "fixture", codeChecksum: "123",
               functionArn: "acs:fc:cn-hangzhou:123:functions/" + code, state: "Active", lastUpdateStatus: "Successful",
@@ -601,10 +601,14 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     c1 = true;
     secrets.push(secret);
     calls.length = 0;
-    rejectCreate = true;
+    rejectCreate = "The code checksum '124' calculated by server does not match client provided checksum '123'";
     await assert.rejects(service.finalizeDeploy(appId, await nextAttempt()), { code: "archive_unverified" });
     assert.deepEqual(calls.slice(-2), ["dispatch", "not_written"]);
-    rejectCreate = false;
+    rejectCreate = "Invalid args";
+    calls.length = 0;
+    await assert.rejects(service.finalizeDeploy(appId, await nextAttempt()), { code: "function_create_rejected" });
+    assert.deepEqual(calls.slice(-2), ["dispatch", "not_written"]);
+    rejectCreate = "";
     calls.length = 0;
     const next = await nextAttempt();
     await assert.rejects(service.finalizeDeploy(appId, next), { code: "deploy_outcome_unknown" });

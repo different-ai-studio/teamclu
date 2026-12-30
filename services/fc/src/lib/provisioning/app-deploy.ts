@@ -21,7 +21,7 @@ import {
   resolveAppConnectionString,
 } from "./app-postgres.js";
 import { runAppMigrations, type AppMigration } from "./app-migrations.js";
-import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionUpdateRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
+import { FunctionArchiveRejectedError, FunctionNotReadyError, FunctionWriteRejectedError, type FunctionDeployEvidence, type FunctionDeployVerifier } from "../app-platform/provider.js";
 import {
   BUILD_KINDS,
   isContainerKind,
@@ -661,8 +661,9 @@ export async function finalizeDeploy(deps: FinalizeDeps, input: FinalizeInput): 
       throw Object.assign(new ApiError(409, "archive_unverified", "The deployment archive could not be verified"),
         { providerOutcome: "not_written" as const });
     }
-    if (error instanceof FunctionUpdateRejectedError && !input.verificationSignal?.aborted) {
-      throw Object.assign(new ApiError(502, "function_update_rejected", error.message),
+    if (error instanceof FunctionWriteRejectedError && !input.verificationSignal?.aborted) {
+      const code = error.operation === "create" ? "function_create_rejected" : "function_update_rejected";
+      throw Object.assign(new ApiError(502, code, error.message),
         { providerOutcome: "not_written" as const });
     }
     // Once the write was submitted, later failures (including origin
@@ -915,7 +916,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
   } catch (error) {
     verificationSignal?.throwIfAborted();
     if (error instanceof ScopedWriteRejected) throw error;
-    if (input.requireConfirmedDeployment && (error instanceof FunctionUpdateRejectedError ||
+    if (input.requireConfirmedDeployment && (error instanceof FunctionWriteRejectedError ||
         (scopedZip && error instanceof FunctionArchiveRejectedError))) throw error;
     if (!verifyDeployment) throw error;
     throw unverifiedFunctionDeployment(error);
