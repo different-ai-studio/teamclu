@@ -857,6 +857,31 @@ async fn selected_environment(
     ))
 }
 
+fn check_environment_permission(action: &str, row: &Value) -> Result<(), OpError> {
+    let admin = row["canManageDeployment"] == true;
+    match action {
+        "deploy" => {
+            // Only older servers omit canDeploy. Explicit denials and malformed
+            // values must not fall back to Admin on a protected environment.
+            let allowed = row.get("canDeploy").map_or(admin, |flag| flag == true);
+            if !allowed {
+                return Err(OpError::forbidden(
+                    "forbidden",
+                    "Direct deployment is not allowed for this environment",
+                ));
+            }
+        }
+        "agent_enable" if !admin => {
+            return Err(OpError::forbidden(
+                "forbidden",
+                "Environment Admin required for this operation",
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn check_detail(
     row: &Value,
     team: &str,
@@ -1231,13 +1256,7 @@ async fn run(
                 {
                     return Err(work_conflict());
                 }
-                if matches!(action, "agent_enable" | "deploy") && row["canManageDeployment"] != true
-                {
-                    return Err(OpError::forbidden(
-                        "forbidden",
-                        "Environment Admin required for this operation",
-                    ));
-                }
+                check_environment_permission(action, &row)?;
                 if action == "agent_enable" {
                     let session = need_str(&body.args, "session", "the session to enable")?
                         .parse::<uuid::Uuid>()
@@ -1758,6 +1777,31 @@ mod main_session_tests {
         ] {
             assert!(!DEPLOY_CLASS.contains(&action), "{action}");
         }
+    }
+}
+
+#[test]
+fn explicit_environment_deploy_uses_server_capability_and_keeps_agent_enable_admin_only() {
+    use serde_json::json;
+    let writer = json!({"canDeploy":true,"canManageDeployment":false});
+    assert!(check_environment_permission("deploy", &writer).is_ok());
+    assert!(check_environment_permission("agent_enable", &writer).is_err());
+
+    let admin = json!({"canManageDeployment":true});
+    assert!(check_environment_permission("deploy", &admin).is_ok());
+    for flag in [json!(false), json!(null), json!("true"), json!(1)] {
+        let row = json!({"canDeploy":flag,"canManageDeployment":true});
+        assert!(check_environment_permission("deploy", &row).is_err());
+        assert!(check_environment_permission("agent_enable", &row).is_ok());
+    }
+    for row in [
+        json!({}),
+        json!({"canManageDeployment":false}),
+        json!({"canManageDeployment":"true"}),
+    ] {
+        assert!(check_environment_permission("deploy", &row).is_err());
+        assert!(check_environment_permission("agent_enable", &row).is_err());
+        assert!(check_environment_permission("status", &row).is_ok());
     }
 }
 
