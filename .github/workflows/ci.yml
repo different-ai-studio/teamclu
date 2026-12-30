@@ -76,6 +76,8 @@ jobs:
           apps/daemon/assets/pi-extension/cloud-token-redaction.test.mjs
           apps/daemon/assets/pi-extension/shell-session.test.mjs
           apps/daemon/assets/pi-extension/knowledge-gate.test.mjs
+          apps/daemon/assets/pi-extension/mcp-oauth.test.mjs
+          apps/daemon/assets/pi-extension/team-provider-input.test.mjs
 
       # The scripts above are scoped to @teamclu/app, so the Expo app was
       # outside every gate until now. See apps/expo/CI.md for what is and is
@@ -379,6 +381,17 @@ jobs:
       # user's first run does (apps/daemon/src/node_install, pi_install).
       - name: Install the managed pi runtime (runtime under test)
         run: cargo run -p amuxd --locked -- install-pi
+
+      # Exercise host.mjs, teamclu.ts, and LegacyRpc against the real pinned pi
+      # runtime installed above (not only the fixture stub in tests/pi_host.rs).
+      - name: Run real-pi host and MCP bridge integration tests
+        env:
+          TEAMCLU_PI_REQUIRE_PINNED: "1"
+        run: |
+          NODE_BIN="$HOME/.amuxd/cache/node/$(jq -r '.node | ltrimstr("v")' apps/daemon/pi.lock.json)/bin/node"
+          "$NODE_BIN" --test \
+            apps/daemon/assets/pi-host/host-real-pi.test.mjs \
+            apps/daemon/assets/pi-extension/mcp-bridge-reconnect.test.mjs
 
       # `cargo test` below already compiles every test target before running
       # any, so on a green run this adds no work. It exists to make the compile
