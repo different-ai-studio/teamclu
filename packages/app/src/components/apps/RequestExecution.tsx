@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { invoke } from '@tauri-apps/api/core'
+import { ModelPickerCommand } from '@/components/model/ModelPickerCommand'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { loadDeviceModelOptions, type DeviceModelOption } from '@/lib/agent/device-default-models'
 import { Button } from '@/components/ui/button'
 import { isInSupportSession } from '@/lib/admin/support-session'
 import { getSession } from '@/lib/auth/session-store'
@@ -60,6 +63,20 @@ function Dispatch(props: Props & { teamId: string; userId: string }) {
   const pending = useRef(false)
   const [agent, setAgent] = useState<Awaited<ReturnType<typeof localPi>> | null>(null)
   const [selected, select] = useState('')
+  const [models, setModels] = useState<DeviceModelOption[]>()
+  const [modelId, setModelId] = useState('')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [reload, setReload] = useState(0)
+  const host = useRef<HTMLDivElement>(null)
+  const model = models?.find(option => option.id === modelId)
+  useEffect(() => {
+    if (!selected) return
+    let stale = false
+    void loadDeviceModelOptions(teamId).then(({ options }) => {
+      if (!stale) setModels(options.filter(option => option.backend === 'pi'))
+    }).catch(() => { if (!stale) setModels([]) })
+    return () => { stale = true }
+  }, [selected, teamId, reload])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [sent, setSent] = useState<{ sessionId: string; expiresAt: number }>()
@@ -94,7 +111,7 @@ function Dispatch(props: Props & { teamId: string; userId: string }) {
   }, [sent, refresh, target, item.id, isCurrent, teamId, userId])
 
   async function dispatch() {
-    if (!agent || selected !== agent.id || pending.current || sent) return
+    if (!agent || !model || selected !== agent.id || pending.current || sent) return
     pending.current = true
     setBusy(true)
     setError('')
@@ -114,14 +131,14 @@ function Dispatch(props: Props & { teamId: string; userId: string }) {
       if (!current()) throw new Error()
       const started = await runtimeStart({
         targetActorId: selected, sessionId, workspaceId, worktree: path, agentType: AgentType.PI,
-        initialPrompt: '', timeoutMs: RUNTIME_START_RPC_TIMEOUT_MS,
+        initialPrompt: '', modelId: model.id, timeoutMs: RUNTIME_START_RPC_TIMEOUT_MS,
       })
       if (!started.accepted || !current()) throw new Error()
       const receipt = await bindPromotionSession({ ...request, purpose: 'execute', sessionId, agentId: selected })
       executionId = receipt.executionId
       if (!current() || receipt.expiresAt <= Date.now()) throw new Error()
       await getBackend().messages.insertOutgoingMessage({
-        id: crypto.randomUUID(), teamId, sessionId, senderActorId: actorId, kind: 'text',
+        id: crypto.randomUUID(), teamId, sessionId, senderActorId: actorId, kind: 'text', model: model.id,
         content: `申请 ${item.id}，目标 ${target.appId}/${target.appEnvironmentId}，Release ${item.releaseId}。仅运行 amuxd app promotion execute 并报告结果。失败时停止。`,
         metadata: { mention_actor_ids: [selected], permission_mode: 'default' },
       })
@@ -138,17 +155,41 @@ function Dispatch(props: Props & { teamId: string; userId: string }) {
     }
   }
 
-  return <div className="space-y-2">
+  return <div ref={host} className="space-y-2">
     {sent ? <div role="status"><p>{t('apps.requests.dispatched')}</p><span className="font-mono">{sent.sessionId}</span></div>
       : agent === null ? <p>{t('common.loading')}</p>
       : !agent ? <p className="text-muted-foreground">{t('apps.requests.noLocalPi')}</p>
       : <div className="flex flex-wrap items-center gap-2">
         <select className="rounded-[7px] border border-border bg-paper px-2 py-1.5 text-[13px]"
-          aria-label={t('apps.requests.selectPi')} disabled={busy} value={selected} onChange={event => select(event.target.value)}>
+          aria-label={t('apps.requests.selectPi')} disabled={busy} value={selected} onChange={event => {
+            select(event.target.value)
+            setModels(undefined)
+            setModelId('')
+            setPickerOpen(false)
+          }}>
           <option value="">{t('apps.requests.selectPi')}</option>
           <option value={agent.id}>{agent.display_name || agent.id} · Pi</option>
         </select>
-        <Button size="sm" disabled={!selected || busy || error === 'apps.requests.revokeFailed'} onClick={dispatch}>
+        {selected && (!models ? <span>{t('common.loading')}</span>
+          : !models.length ? <Button size="sm" variant="outline" onClick={() => {
+            setModels(undefined)
+            setReload(value => value + 1)
+          }}>{t('apps.requests.retryModels')}</Button>
+          : <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+            <PopoverTrigger asChild>
+              <Button size="sm" variant="outline" disabled={busy} aria-label={t('apps.requests.selectModel')}>
+                {model?.displayName || t('apps.requests.selectModel')}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-72 p-0" align="start"
+              container={host.current?.closest<HTMLElement>('[data-slot=dialog-content]') ?? undefined}>
+              <ModelPickerCommand models={models} selectedId={modelId} onSelect={id => {
+                setModelId(id)
+                setPickerOpen(false)
+              }} />
+            </PopoverContent>
+          </Popover>)}
+        <Button size="sm" disabled={!selected || !model || busy || error === 'apps.requests.revokeFailed'} onClick={dispatch}>
           {t(busy ? 'apps.requests.preparing' : 'apps.requests.dispatch')}
         </Button>
       </div>}

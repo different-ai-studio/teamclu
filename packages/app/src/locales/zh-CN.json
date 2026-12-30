@@ -2783,6 +2783,8 @@
     },
     "requests": {
       "cleanupPending": "决定已记录，PR 是否关闭仍待核对。",
+      "selectModel": "选择上线模型",
+      "retryModels": "未找到可用模型，重新加载",
       "selectPi": "选择本机 Pi 智能体",
       "noLocalPi": "未找到可用的本机 Pi 智能体，请检查连接和权限。",
       "dispatch": "选派并执行",
