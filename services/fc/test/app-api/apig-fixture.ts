@@ -24,18 +24,24 @@ export function fixture(host: string, apiKey = 'x'.repeat(43)) {
       if (method!=='PUT' || b.enable!==false) throw Error('unexpected consumer change');
       rows.ListConsumers.find(c => pathname === '/v1/consumers/' + c.consumerId).enable=false;
     } else if (action === 'CreateService') {
-      rows.ListServices.push({ ...b.serviceConfigs[0], gatewayId: b.gatewayId, sourceType: b.sourceType, serviceId: 'svc' });
-      data = { serviceIds: ['svc'] };
+      const serviceId = rows.ListServices.length ? 'svc' + rows.ListServices.length : 'svc';
+      rows.ListServices.push({ ...b.serviceConfigs[0], gatewayId: b.gatewayId, sourceType: b.sourceType, serviceId });
+      data = { serviceIds: [serviceId] };
+    } else if (action === 'UpdateHttpApiRoute') {
+      const route = rows.ListHttpApiRoutes.find(r => pathname === '/v1/http-apis/api/routes/' + r.routeId);
+      if (!route || method !== 'PUT' || b.gatewayId !== 'gw') throw Error('unexpected route update');
+      route.backend = b.backendConfig;
+      route.deployStatus = 'DeployedWithChanges';
     } else if (action === 'CreateHttpApiRoute') {
       rows.ListHttpApiRoutes.push({ name: b.name, description: b.description, match: b.match,
         domainInfos: [{ domainId: b.domainIds[0], name: host }], backend: b.backendConfig,
         routeId: 'rt', deployStatus: 'NotDeployed' });
       data = { routeId: 'rt' };
     } else if (action === 'CreateAndAttachPolicy') {
-      rows.ListPolicies.push({ name: b.name, policyId: b.className, className: b.className, config: b.config,
+      rows.ListPolicies.push({ name: b.name, policyId: b.className + (b.attachResourceIds[0] === 'svc' ? '' : b.attachResourceIds[0]), className: b.className, config: b.config,
         attachments: [{ policyAttachmentId: 'pa', attachResourceType: b.attachResourceType,
           attachResourceId: b.attachResourceIds[0], gatewayId: b.gatewayId, environmentId: b.environmentId }] });
-      data = { policyId: b.className };
+      data = { policyId: rows.ListPolicies.at(-1).policyId };
     } else if (action === 'DeployHttpApi') {
       rows.ListHttpApiRoutes[0].deployStatus = 'Deployed';
       rows.ListHttpApiRoutes[0].environmentInfo = { environmentId: 'env', gatewayInfo: { gatewayId: b.httpApiConfig.gatewayId } };

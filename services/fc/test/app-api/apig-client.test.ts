@@ -236,3 +236,67 @@ for (const drift of [{ enableAuth: false }, { authConfig: { authMode: 'NoAuth' }
     await assert.rejects(client.revoke(input), /conflict|unconfirmed/);
   });
 }
+
+function version(qualifier: string, pinned: Partial<ApigGrant> = {}): ApigGrant {
+  return { ...input, previousQualifier:pinned.serviceId ? (qualifier==='1'?'2':'1') : null, ...pinned, route: { ...input.route, backend: { ...input.route.backend, qualifier } } };
+}
+
+test('switching 1 → 2 → 1 keeps the shared route and both caller rules, including a lost update response', async () => {
+  const {client, rows, writes, settings} = fixture();
+  const first = await client.grant(version('1'));
+  const peer = {callerAppEnvironmentId:'00000000-0000-0000-0000-000000000007',apiKey:'z'.repeat(43)};
+  const second = await client.grant(version('1', peer));
+  const rules = structuredClone(rows.QueryConsumerAuthorizationRules);
+  assert.equal(rules.length, 2);
+  settings.timeout = 'UpdateHttpApiRoute';
+  const upgraded = await client.grant(version('2', first));
+  assert.notEqual(upgraded.serviceId, first.serviceId);
+  assert.equal(rows.ListHttpApiRoutes[0].backend.services[0].serviceId, upgraded.serviceId);
+  assert.equal(rows.ListServices.find(s => s.serviceId === upgraded.serviceId).qualifier, '2');
+  assert.deepEqual(await client.grant(version('2', {...second,...peer})), {...second,serviceId:upgraded.serviceId});
+  assert.deepEqual(await client.grant(version('1', upgraded)), first);
+  assert.equal(rows.ListHttpApiRoutes[0].backend.services[0].serviceId, first.serviceId);
+  assert.deepEqual(rows.QueryConsumerAuthorizationRules, rules);
+  assert.equal(writes.filter(a => a === 'UpdateHttpApiRoute').length, 2);
+  assert.equal(writes.filter(a => a === 'DeployHttpApi').length, 3);
+  assert.equal(writes.filter(a => a === 'CreateService').length, 2);
+});
+
+test('version switch rejects stale ownership or drift and resumes a verified draft without rewriting it', async () => {
+  const {client, rows, writes, settings} = fixture();
+  const first = await client.grant(version('1'));
+  const route = rows.ListHttpApiRoutes[0];
+  await assert.rejects(client.grant(version('2', {...first,serviceId:'foreign'})));
+  const old = route.backend.services[0];
+  old.serviceId = 'other';
+  await assert.rejects(client.grant(version('2',first)));
+  old.serviceId = first.serviceId;
+  assert.ok(!writes.includes('UpdateHttpApiRoute'));
+  settings.deny='DeployHttpApi';
+  await assert.rejects(client.grant(version('2', first)), /denied/);
+  assert.equal(route.deployStatus,'DeployedWithChanges');
+  settings.deny='';
+  await client.grant(version('2', first));
+  assert.equal(route.deployStatus,'Deployed');
+  assert.equal(writes.filter(a=>a==='UpdateHttpApiRoute').length,1);
+});
+
+test('a route must match the recorded service and qualifier before a switch', async () => {
+  const {client, writes} = fixture();
+  const first = await client.grant(version('1'));
+  const n = writes.length;
+  for (const previousQualifier of [null, '9', 'LATEST']) {
+    await assert.rejects(client.grant(version('2',{...first,previousQualifier})));
+  }
+  assert.equal(writes.length,n);
+});
+
+test('version switch cannot acknowledge a deployment that still serves the previous backend', async () => {
+  const {client, rows, writes, settings} = fixture();
+  const first = await client.grant(version('1'));
+  settings.mutate = () => {
+    if (writes.at(-1) === 'DeployHttpApi') rows.ListHttpApiRoutes[0].backend.services[0].serviceId = first.serviceId;
+  };
+  await assert.rejects(client.grant(version('2', first)), /conflict/);
+  assert.equal(writes.filter(a => a === 'CreateConsumerAuthorizationRules').length,1);
+});

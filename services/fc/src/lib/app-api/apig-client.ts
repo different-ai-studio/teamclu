@@ -13,6 +13,7 @@ export type ApigConfig = {
 export type ApigIds = { consumerId: string; serviceId: string; routeId: string; ruleId: string };
 export type ApigWithdrawal = { [K in keyof ApigIds]: string | null } & {
   gatewayEnvironmentId: string; instanceId: string; callerAppEnvironmentId: string; reservationId?: string; routeKey: string;
+  previousQualifier?: string | null;
   current: () => Promise<boolean>;
 };
 export type ApigGrant = ApigWithdrawal & { route: ApigRoute; apiKey: string };
@@ -151,25 +152,41 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       assertPinned(confirmed(await find()), result?.policyId);
     }
 
+    // FC3 qualifier belongs to CreateService. UpdateService cannot change
+    // it. Keep the prior service for sibling routes and verified rollbacks.
+    const tls = (serviceId: string, create: boolean) =>
+      policy('ServiceTls', serviceId, { mode: 'SIMPLE', enable: true }, create);
+    async function versions(name: string) {
+      const rows = (await list('ListServices', 'services', 'serviceId', { gatewayId })).filter(s => s.name === name);
+      for (const row of rows) {
+        check(row.sourceType === 'FC3' && row.gatewayId === gatewayId && typeof row.qualifier === 'string');
+      }
+      return rows;
+    }
+    async function checkPrevious(rows: Row[], previous: string) {
+      check(previous === input.serviceId && typeof input.previousQualifier === 'string' &&
+        /^[1-9][0-9]{0,19}$/.test(input.previousQualifier));
+      const old = confirmed(one(rows.filter(s => s.qualifier === input.previousQualifier)));
+      check(old.serviceId === previous);
+      await tls(previous, false);
+    }
     async function service(backend: ApigRoute['backend'], create: boolean, pinned: string | null) {
       const { functionName: name, qualifier } = backend;
-      const find = async () => {
-        const rows = await list('ListServices', 'services', 'serviceId', { gatewayId });
-        const row = one(rows.filter(s => s.name === name || s.serviceId === pinned));
-        if (row) {
-          assertPinned(row.serviceId, pinned);
-          check(row.sourceType === 'FC3' && row.gatewayId === gatewayId && row.name === name && row.qualifier === qualifier);
-        } else check(!pinned);
-        return row;
-      };
-      let row = await find();
-      let registered = !!pinned;
+      const rows = await versions(name);
+      let row = one(rows.filter(s => s.qualifier === qualifier));
+      if (create && input.previousQualifier != null) check(pinned && input.routeId &&
+        (row?.serviceId === pinned) === (input.previousQualifier === qualifier));
+      if (pinned && row?.serviceId !== pinned) {
+        check(create && input.routeId && /^[1-9][0-9]{0,19}$/.test(qualifier));
+        await checkPrevious(rows, pinned);
+      }
+      let registered = !!pinned && pinned === row?.serviceId;
       if (!row) {
-        check(create);
+        check(create && (!rows.length || pinned));
         const result = await write('CreateService', 'services', {
           gatewayId, sourceType: 'FC3', serviceConfigs: [{ name, qualifier }],
         }, { clientToken: hash(owner('service', target).description, name, qualifier) });
-        row = confirmed(await find());
+        row = confirmed(one((await versions(name)).filter(s => s.qualifier === qualifier)));
         if (result?.serviceIds) {
           check(row.serviceId === one(result.serviceIds));
           registered = true;
@@ -177,7 +194,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
       }
       // FC3 has no description. Without an acknowledged ID require the dedicated
       // policy as corroboration. Never attach a policy to a same-name stranger.
-      await policy('ServiceTls', row.serviceId, { mode: 'SIMPLE', enable: true }, create && registered);
+      await tls(row.serviceId, create && registered);
       return row.serviceId as string;
     }
     async function auth(routeId: string, create: boolean) {
@@ -213,28 +230,43 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
         assertPinned(row.routeId, result?.routeId);
       }
       const routeId = row.routeId as string;
-      function verify(actual: Row) {
+      function verify(actual: Row, expectedId = serviceId) {
         const domain = one<Row>(actual.domainInfos);
         const dest = one<Row>(actual.backend?.services);
         const m = actual.match;
         check(actual.routeId === routeId && domain?.domainId === domainId && domain.name === r.host &&
           m?.ignoreUriCase === false && same(m.path, match.path) && same(m.methods, match.methods) &&
           !m.headers?.length && !m.queryParams?.length && ['Single', 'SingleService'].includes(actual.backend.scene) &&
-          dest && Object.entries(backend).every(([k,v]) => dest[k] === v));
+          dest && Object.entries({ ...backend, serviceId: expectedId }).every(([k,v]) => dest[k] === v));
         checkAuthentication(actual);
-        if (actual.environmentInfo || actual.deployStatus === 'Deployed') {
+        if (actual.environmentInfo || ['Deployed','DeployedWithChanges'].includes(actual.deployStatus)) {
           check(actual.environmentInfo?.environmentId === environmentId &&
             actual.environmentInfo.gatewayInfo?.gatewayId === gatewayId);
         }
       }
-      verify(row);
-      if (['NotDeployed','Undeployed'].includes(row.deployStatus)) {
-        await auth(routeId, true);
+      const previous = id(one<Row>(row.backend?.services)?.serviceId);
+      verify(row, previous);
+      if (previous !== serviceId) {
+        check(input.routeId === routeId && input.serviceId &&
+          /^[1-9][0-9]{0,19}$/.test(r.backend.qualifier) && ['Deployed','DeployedWithChanges'].includes(row.deployStatus));
+        await checkPrevious(await versions(r.backend.functionName), previous);
+        await auth(routeId, false);
+        await service(r.backend, false, serviceId);
+        await write('UpdateHttpApiRoute', routes + '/' + routeId, { gatewayId, description: route.description,
+          domainIds: [domainId], match, backendConfig: { scene: 'SingleService', services: [backend] } }, {}, 'PUT');
+        row = confirmed(await findRoute());
+        verify(row);
+      }
+      const pending = ['NotDeployed','Undeployed','DeployedWithChanges'];
+      if (pending.includes(row.deployStatus)) {
+        const changed = row.deployStatus === 'DeployedWithChanges';
+        if (changed) check(input.routeId === routeId && input.serviceId && input.serviceId !== serviceId);
+        await auth(routeId, !changed);
         await service(r.backend, false, serviceId);
         await auth(routeId, false);
         row = confirmed(await findRoute());
         verify(row);
-        check(['NotDeployed','Undeployed'].includes(row.deployStatus));
+        check(pending.includes(row.deployStatus));
         await write('DeployHttpApi', hp + '/deploy', { routeId, httpApiConfig: { gatewayId, routeIds: [routeId] } });
         row = confirmed(await findRoute());
         verify(row);
