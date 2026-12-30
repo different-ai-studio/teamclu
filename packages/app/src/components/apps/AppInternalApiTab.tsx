@@ -14,6 +14,7 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import type {
   AccessRequest,
   CatalogDetail,
+  CatalogItem,
   Change,
   Confirmation,
   DocumentDiff,
@@ -246,7 +247,7 @@ function Workspace({ teamId, userId, appId }: Scope) {
   const l = useLabel()
   const [view, select] = React.useState<View>('catalog')
   const [revision, refresh] = React.useReducer((n) => n + 1, 0)
-  const [status, set] = React.useState<'busy' | 'saved' | 'writeError' | 'capacity' | null>(null)
+  const [status, set] = React.useState<'busy' | 'saved' | 'changeRejected' | 'writeError' | 'capacity' | null>(null)
   const locked = React.useRef(false)
   const submit: Submit = async (run) => {
     if (locked.current) return
@@ -255,7 +256,14 @@ function Workspace({ teamId, userId, appId }: Scope) {
     try {
       await run()
       set('saved')
+      refresh()
     } catch (error) {
+      if (view === 'origin') {
+        set(error && typeof error === 'object' && 'status' in error && error.status === 409
+          ? 'changeRejected' : 'writeError')
+        return
+      }
+      refresh()
       set(
         error instanceof Error &&
           ['Internal API provider capacity reached', 'app_api_provider_limit'].includes(error.message)
@@ -263,7 +271,6 @@ function Workspace({ teamId, userId, appId }: Scope) {
           : 'writeError',
       )
     } finally {
-      refresh()
       locked.current = false
     }
   }
@@ -329,7 +336,7 @@ function Workspace({ teamId, userId, appId }: Scope) {
   return (
     <SubmitContext.Provider value={submit}>
       <fieldset disabled={status === 'busy'} className="min-w-0 space-y-3 overflow-y-auto text-[12.5px]">
-        {status && <p role={status === 'writeError' ? 'alert' : 'status'}>{l(status)}</p>}
+        {status && <p role={status === 'writeError' || status === 'changeRejected' ? 'alert' : 'status'}>{l(status)}</p>}
         <div key={revision} className="space-y-3">
           {appId ? (
             <AppPermission appId={appId} teamId={teamId}>{content}</AppPermission>
@@ -354,18 +361,25 @@ function Catalog({ team, admin }: { team: string; admin?: string }) {
   const [query, set] = React.useState('')
   const [q, search] = React.useState('')
   const [cursor, page] = React.useState('')
-  const [id, open] = React.useState('')
-  if (id)
+  const [selected, open] = React.useState<CatalogItem>()
+  if (selected)
     return (
       <div className="space-y-2">
-        <Button size="sm" variant="ghost" onClick={() => open('')}>
+        <Button size="sm" variant="ghost" onClick={() => open(undefined)}>
           {l('back')}
         </Button>
-        <Read key={id} load={() => api().detail(team, id)}>
+        <Read load={async () => {
+          const op = await api().detail(team, selected.id, selected.appEnvironmentId ?? undefined)
+          if (op.id !== selected.id || op.appId !== selected.appId ||
+            (op.appEnvironmentId ?? null) !== (selected.appEnvironmentId ?? null) ||
+            op.path !== selected.path || op.method !== selected.method) throw new Error('Catalog scope changed')
+          return op
+        }}>
           {(op) => (
             <div className={card}>
               <strong>
                 {op.appName} · {op.appId}
+                {op.appEnvironmentId && <span className={mono}> · {l('targetEnvironment')} {op.appEnvironmentId}</span>}
               </strong>
               <p className={mono}>
                 {op.method} {op.path} · v{op.version}
@@ -389,7 +403,7 @@ function Catalog({ team, admin }: { team: string; admin?: string }) {
                 </pre>
               </details>
               <EnvironmentAccess team={team} op={op} />
-              {admin &&
+              {!op.appEnvironmentId && admin &&
                 (admin === op.appId ? <Provider app={admin} id={op.id} /> : <Caller app={admin} op={op} />)}
             </div>
           )}
@@ -424,9 +438,9 @@ function Catalog({ team, admin }: { team: string; admin?: string }) {
             {!data.items.length && <p>{l('empty')}</p>}
             {data.items.map((op) => (
               <button
-                key={op.id}
+                key={JSON.stringify([op.id, op.appEnvironmentId])}
                 className="block w-full rounded-lg px-3 py-2 text-left hover:bg-selected"
-                onClick={() => open(op.id)}
+                onClick={() => open(op)}
               >
                 <span className="font-semibold">{op.appName}</span> ·{' '}
                 <span className={mono}>
@@ -435,6 +449,9 @@ function Catalog({ team, admin }: { team: string; admin?: string }) {
                 <span className="ml-2 text-muted-foreground">
                   {l('published')} v{op.version} · {l(op.deploymentState)}
                 </span>
+                {op.appEnvironmentId && (
+                  <span className={mono}> · {l('targetEnvironment')} {op.appEnvironmentId}</span>
+                )}
                 <span className="block break-words">{op.summary}</span>
               </button>
             ))}
@@ -526,10 +543,11 @@ function EntryCheck({ app, expire }: { app: string; expire: () => void }) {
   )
 }
 function EnvironmentPicker({
-  appId, label, children,
+  appId, label, children, only,
 }: {
   appId: string
   label: string
+  only?: string | null
   children: (environmentId: string) => React.ReactNode
 }) {
   const l = useLabel()
@@ -542,14 +560,14 @@ function EnvironmentPicker({
             {l(label)}
             <select aria-label={l(label)} className={picker} value={id} onChange={e => select(e.target.value)}>
               <option value="">{l('chooseEnvironment')}</option>
-              {items.filter(isSelectable).map(env => (
+              {items.filter(env => isSelectable(env) && (only == null || env.appEnvironmentId === only)).map(env => (
                 <option key={env.appEnvironmentId} value={env.appEnvironmentId}>
                   {env.name} · {env.appEnvironmentId}
                 </option>
               ))}
             </select>
           </label>
-          {id && <React.Fragment key={id}>{children(id)}</React.Fragment>}
+          {id && (only == null || id === only) && <React.Fragment key={id}>{children(id)}</React.Fragment>}
         </>
       )}
     </Read>
@@ -643,7 +661,7 @@ function EnvironmentAccess({ team, op }: { team: string; op: CatalogDetail }) {
         {l('environmentAccess')}
       </Button>
       {open && (
-        <EnvironmentPicker appId={op.appId} label="targetEnvironment">
+        <EnvironmentPicker appId={op.appId} label="targetEnvironment" only={op.appEnvironmentId}>
           {id => (
             <EnvironmentAdmin appId={op.appId} id={id} team={team}>
               <CallerPicker team={team} op={op} target={id} />
@@ -929,7 +947,17 @@ function OriginPanel({ target }: { target: EnvironmentProvider }) {
   const l = useLabel()
   const [revision, refresh] = React.useReducer(n => n + 1, 0)
   const [state, set] = React.useState<'busy' | 'writeError' | 'changeRejected'>()
-  const [result, receive] = React.useState<OriginStatus>()
+  const [data, receive] = React.useState<OriginStatus | null>()
+  const { targetAppId, targetAppEnvironmentId } = target
+  React.useEffect(() => {
+    if (state === 'busy' || data !== undefined) return
+    let active = true
+    api().originStatus({ targetAppId, targetAppEnvironmentId }).then(
+      result => { if (active) receive(result) },
+      () => { if (active) receive(null) },
+    )
+    return () => { active = false }
+  }, [targetAppId, targetAppEnvironmentId, revision, state, data])
   const pending = React.useRef(false)
   const reload = () => {
     receive(undefined)
@@ -965,46 +993,42 @@ function OriginPanel({ target }: { target: EnvironmentProvider }) {
         {state && <p role={state === 'busy' ? 'status' : 'alert'}>{l(state)}</p>}
         {state !== 'busy' && (
           <SubmitContext.Provider value={submit}>
-            <Read key={revision} load={() => result ? Promise.resolve(result) : api().originStatus(target)}
-              errorLabel="environmentCheckFailed">
-              {data => {
-                if (!validOrigin(data)) return <p role="alert">{l('environmentCheckFailed')}</p>
-                const expected = data.revision
-                return (
-                  <>
-                    <p role="status">{l('origin_' + data.status)}</p>
-                    {data.checkedAt && <p>{l('checkedAt')} <time className={mono}>{new Date(data.checkedAt).toLocaleString()}</time></p>}
-                    {data.failure && <p>{l('origin_' + data.failure)}</p>}
-                    {(data.status === 'failed' || data.status === 'unknown') && <p role="alert">{l('originRisk')}</p>}
-                    {expected !== null && (
-                      <>
-                        <p className="text-muted-foreground">{l('originImpact')}</p>
-                        <div className={row}>
-                          {data.deploymentId && (
-                            <Action name="recheckOrigin" run={async () => receive(await api().recheckOrigin(target))} />
-                          )}
-                          <Action name="resetOrigin" confirm run={() => api().resetOrigin(target, expected)} />
-                        </div>
-                      </>
-                    )}
-                  </>
-                )
-              }}
-            </Read>
+            {data === undefined ? <p role="status">{l('loading')}</p> :
+              !data || !validOrigin(data) ? <p role="alert">{l('environmentCheckFailed')}</p> : (
+                <>
+                  <p role="status">{l('origin_' + data.status)}</p>
+                  {data.checkedAt && <p>{l('checkedAt')} <time className={mono}>{new Date(data.checkedAt).toLocaleString()}</time></p>}
+                  {data.failure && <p>{l('origin_' + data.failure)}</p>}
+                  {(data.status === 'failed' || data.status === 'unknown') && <p role="alert">{l('originRisk')}</p>}
+                  {data.revision !== null && (
+                    <>
+                      <p className="text-muted-foreground">{l('originImpact')}</p>
+                      <div className={row}>
+                        {data.deploymentId && (
+                          <Action name="recheckOrigin" run={async () => receive(await api().recheckOrigin(target))} />
+                        )}
+                        <Action name="resetOrigin" confirm run={() => api().resetOrigin(target, data.revision!)} />
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
           </SubmitContext.Provider>
         )}
       </section>
       <fieldset disabled={state === 'busy'} className="min-w-0">
-        <Documents app={target.targetAppId} environment={target.targetAppEnvironmentId} registered={reload} />
+        <Documents app={target.targetAppId} environment={target.targetAppEnvironmentId} registered={reload}
+          passed={!!data && validOrigin(data) && data.status === 'passed'} />
       </fieldset>
     </div>
   )
 }
 
-function Documents({ app, environment, registered }: {
+function Documents({ app, environment, registered, passed }: {
   app: string
   environment?: string
   registered?: () => void
+  passed?: boolean
 }) {
   const l = useLabel()
   const [content, set] = React.useState('')
@@ -1039,6 +1063,9 @@ function Documents({ app, environment, registered }: {
       working(false)
     }
   }
+  // The version is app-wide. The environment diff marks even a sibling's existing operations as added.
+  const blocked = !!environment && !passed && !!diff &&
+    (!diff.baseVersion || diff.changes.some(c => c.change === 'added'))
   const removed = diff?.changes.filter((c) => c.change === 'removed' && c.retirementPreview) ?? []
   return (
     <div className={card}>
@@ -1078,13 +1105,14 @@ function Documents({ app, environment, registered }: {
             maxLength={2000}
             onChange={(e) => setNotes(e.target.value)}
           />
+          {blocked && <p>{l('originRequired')}</p>}
           {!environment && <p>{l('namespaceNotice')}</p>}
           <Check checked={visible} change={consent}>
             {l('visibility')}
           </Check>
           <Action
             name="publish"
-            disabled={!visible || !policy.trim() || !notes.trim()}
+            disabled={blocked || !visible || !policy.trim() || !notes.trim()}
             run={() =>
               api().publish(app, diff.documentId, {
                 ...(environment && { appEnvironmentId: environment }),
