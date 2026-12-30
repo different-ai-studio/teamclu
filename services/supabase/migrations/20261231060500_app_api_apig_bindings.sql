@@ -56,7 +56,7 @@ create table amux.app_api_apig_routes (
   bound_service_id text check(bound_service_id ~ '^[A-Za-z0-9_-]{1,128}$'),
   bound_qualifier text check(bound_qualifier ~ '^[1-9][0-9]{0,19}$'),
   -- A leased grant can change APIG even when the worker loses its ACK.
-  pending_qualifier text check(pending_qualifier ~ '^[1-9][0-9]{0,19}$'),
+  pending_qualifiers text[] not null default '{}' check(array_position(pending_qualifiers,null) is null),
   route_id text check(route_id ~ '^[A-Za-z0-9_-]{1,128}$'),
   primary key(gateway_environment_id,target_environment_id,method,path),
   foreign key(gateway_environment_id,target_environment_id) references amux.app_api_apig_services,

@@ -70,27 +70,40 @@ reset role;
 update amux.app_api_apig_versions set qualifier='5' where gateway_environment_id=:'env' and environment_id=:'eb';
 set local role service_role;
 select amux.app_api_apig_next(:'env','worker',30) upgrade_job \gset
-select is(:'upgrade_job'::jsonb->'previousPendingQualifier','null'::jsonb,'new lease is not its own pending predecessor');
+select is(:'upgrade_job'::jsonb->'previousPendingQualifiers','[]'::jsonb,'new lease is not its own pending predecessor');
 select is(:'upgrade_job'::jsonb#>>'{context,apigQualifier}','5','upgrade leased against new version');
--- APIG applied the upgrade but its worker lost the ACK. Roll back twice.
+-- APIG applied 5 but its worker lost the ACK. Two leases for 6 then
+-- expire before either worker writes. The gateway may still be on 5.
+reset role;
+update amux.app_api_apig_jobs set lease_until=clock_timestamp()-interval '1 second' where id=:'jid';
+update amux.app_api_apig_versions set qualifier='6' where gateway_environment_id=:'env' and environment_id=:'eb';
+set local role service_role;
+select is(amux.app_api_apig_next(:'env','worker',30)->'previousPendingQualifiers','["5"]'::jsonb,
+ 'second upgrade sees only the previously leased version');
+reset role;
+update amux.app_api_apig_jobs set lease_until=clock_timestamp()-interval '1 second' where id=:'jid';
+set local role service_role;
+select is(amux.app_api_apig_next(:'env','worker',30)->'previousPendingQualifiers','["5","6"]'::jsonb,
+ 'second upgrade retry retains both possible remote versions');
+-- Roll back to the last ACK twice. Repeated leases must not add duplicates.
 reset role;
 update amux.app_api_apig_jobs set lease_until=clock_timestamp()-interval '1 second' where id=:'jid';
 update amux.app_api_apig_versions set qualifier='4' where gateway_environment_id=:'env' and environment_id=:'eb';
 set local role service_role;
 select amux.app_api_apig_next(:'env','worker',30) rollback_job \gset
 select is(:'rollback_job'::jsonb->>'previousQualifier','4','last ACK remains authoritative');
-select is(:'rollback_job'::jsonb->'previousPendingQualifier','"5"'::jsonb,'lost upgrade ACK remains a possible remote version');
+select is(:'rollback_job'::jsonb->'previousPendingQualifiers','["5","6"]'::jsonb,'lost upgrade ACK remains a possible remote version');
 reset role;
 update amux.app_api_apig_jobs set lease_until=clock_timestamp()-interval '1 second' where id=:'jid';
 set local role service_role;
 select amux.app_api_apig_next(:'env','worker',30) retry_job \gset
-select is(:'retry_job'::jsonb->'previousPendingQualifier','"5"'::jsonb,'retry of confirmed target preserves pending upgrade');
+select is(:'retry_job'::jsonb->'previousPendingQualifiers','["5","6"]'::jsonb,'retry of confirmed target preserves pending upgrade');
 select ok(amux.app_api_apig_finish(:'jid',1,(:'retry_job'::jsonb->>'lease')::uuid,repeat('b',64),
  'consumer','service','route','rule'),'rollback acknowledged');
 reset role;
-update amux.app_api_apig_versions set qualifier='6' where gateway_environment_id=:'env' and environment_id=:'eb';
+update amux.app_api_apig_versions set qualifier='7' where gateway_environment_id=:'env' and environment_id=:'eb';
 set local role service_role;
-select is(amux.app_api_apig_next(:'env','worker',30)->'previousPendingQualifier','null'::jsonb,'rollback ACK clears pending upgrade');
+select is(amux.app_api_apig_next(:'env','worker',30)->'previousPendingQualifiers','[]'::jsonb,'rollback ACK clears pending upgrade');
 rollback to lost_publication;
 savepoint peer;
 reset role;
