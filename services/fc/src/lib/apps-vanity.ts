@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { resolvePathPolicy } from "./apps-auth-paths.js";
 import { CRON_ENTRY_HEADER } from "./app-environments/cron-entry.js";
 import { type EntryBinding, servingEntry, readEntryRows } from "./app-environments/entry.js";
 import { APP_COOKIE, isWecomPlaceholderEmail } from "./apps-auth-session.js";
@@ -549,4 +551,20 @@ export async function proxyToApp(
   responseHeaders.delete("x-teamclu-origin-authorization");
   responseHeaders.delete(ORIGIN_VERSION_HEADER);
   return new Response(res.body, { status: res.status, headers: responseHeaders });
+}
+
+/** Called on a fresh serving snapshot, never an HTTP request or cached host. */
+export function fcGatewayPolicy(app: Pick<VanityApp, "id" | "slug" | "orgId" | "environmentId" | "initialEnvironmentId" |
+  "appCode" | "environmentCode" | "functionNamingMode" | "usesAppCodeDomain" | "authMode" | "authAudience" |
+  "authScope" | "authRules" | "customDomain" | "customDomainVerifiedAt">, env = process.env) {
+  const login = app.authMode;
+  const hosts = appOrigins(app, env).sort();
+  if (!app.id || !app.environmentId || !hosts.length || (login !== "platform" && login !== "none") ||
+      (login === "platform" && (!app.orgId || !["all", "paths"].includes(app.authScope) ||
+        !["any", "org"].includes(app.authAudience) || !Array.isArray(app.authRules) ||
+        resolvePathPolicy("/", app.authScope, app.authRules).unreadable))) throw Error("fc_gateway_unverified");
+  const routingDigest = createHash("sha256").update(JSON.stringify([
+    app.id, app.environmentId, app.orgId, hosts, login, app.authScope, app.authAudience, app.authRules,
+  ])).digest("hex");
+  return { login, routingDigest } as const;
 }

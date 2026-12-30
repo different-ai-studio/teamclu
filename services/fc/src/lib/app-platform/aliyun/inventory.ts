@@ -1,3 +1,4 @@
+import { privateFcTriggerUrl } from "../../apps-origin-auth.js";
 import { createHash } from "node:crypto";
 import { GetFunctionRequest, ListAliasesRequest, ListFunctionVersionsRequest } from "@alicloud/fc20230330";
 import { GetProjectRequest } from "@alicloud/sls20201230";
@@ -148,11 +149,11 @@ async function readStorage(s: Source, p: Placement): Promise<Resource[]> {
 export async function readCompute(
   s: Source,
   p: Placement,
-  receipt?: Receipt,
+  receipt?: Receipt & { stableVersionId?: string },
   client: Pick<
     ReturnType<typeof getFcClient>,
     "getFunction" | "getTrigger" | "getCustomDomain"
-  > = getFcClient(p.profile),
+  > & Partial<Pick<ReturnType<typeof getFcClient>, "getAlias">> = getFcClient(p.profile),
   logs: () => Pick<ReturnType<typeof getSlsClient>, "getProject" | "getLogStore"> = () =>
     getSlsClient(p.profile),
 ) {
@@ -163,10 +164,18 @@ export async function readCompute(
   verify(/^[a-zA-Z0-9_-]+$/.test(name));
 
   const absent: Snapshot["runtime"] = { state: "absent" };
-  const fn = await client.getFunction(name, new GetFunctionRequest({})).catch((err) => {
+  const stable = receipt?.stableVersionId;
+  if (stable !== undefined) {
+    verify(typeof stable === "string" && /^[1-9][0-9]*$/.test(stable) && client.getAlias);
+    const alias = (await client.getAlias(name, "stable")).body;
+    verify(alias?.aliasName === "stable" && alias.versionId === stable &&
+      !Object.keys(alias.additionalVersionWeight ?? {}).length && privateFcTriggerUrl(s.endpoint, region));
+  }
+  const fn = await client.getFunction(name, new GetFunctionRequest({ qualifier: stable })).catch((err) => {
     if (err?.code === "FunctionNotFound") return null;
     throw err;
   });
+  if (stable) verify(fn);
   if (fn === null) return { resources, runtime: absent };
   verify(fn?.body);
   const f = fn.body;
@@ -204,7 +213,8 @@ export async function readCompute(
     trigger?.triggerType === "http" &&
       trigger.triggerName === "http" &&
       /^[a-zA-Z0-9_-]{1,128}$/.test(trigger.triggerId ?? "") &&
-      (!trigger.qualifier || trigger.qualifier === "LATEST") &&
+      (stable ? trigger.qualifier === "stable" && privateFcTriggerUrl(trigger.httpTrigger?.urlIntranet, region) ===
+        privateFcTriggerUrl(s.endpoint, region) : (!trigger.qualifier || trigger.qualifier === "LATEST")) &&
       (!trigger.targetArn || trigger.targetArn === f.functionArn),
   );
   resources.push({
@@ -329,7 +339,7 @@ export async function verifyRemoval(
   const t = trigger.body;
   verify(t?.triggerType === "http" && t.triggerName === "http" && t.triggerId &&
     (!stored || stored.external_id === t.triggerId) && (!t.targetArn || t.targetArn === arn) &&
-    (!t.qualifier || t.qualifier === "LATEST"));
+    (stored?.evidence?.version === "stable" ? t.qualifier === "stable" : (!t.qualifier || t.qualifier === "LATEST")));
   return true;
 }
 

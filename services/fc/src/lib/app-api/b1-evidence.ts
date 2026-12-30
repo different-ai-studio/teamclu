@@ -1,3 +1,5 @@
+import type { ServingSelection, SwitchReceipt } from '../app-environments/fc-switch.js';
+import type { ScopedAttempt } from './scoped-projection.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ReleaseManifest, SourcePin } from '../repository-contract.js';
@@ -253,4 +255,49 @@ export function servingReader(load: (scope: Scope, signal: AbortSignal) => Promi
       return null;
     }
   };
+}
+
+export type SelectedEndpoint = {
+  evidence: ServingEvidence;
+  // Independent T6 read. The operation owns the selection generation, not
+  // necessarily the deployment (rollback may even select the same bytes).
+  committed: {
+    phase: string; status: string; environmentId: string; functionId: string;
+    deploymentId: string; versionId: string; bindingRevision: string; result: SwitchReceipt | null;
+  };
+  selection: ServingSelection;
+};
+
+export async function matchesSelectedEndpoint(endpoint: SelectedEndpoint, attempt: ScopedAttempt, side: 'caller' | 'target') {
+  const { committed, evidence, selection } = endpoint;
+  const { result } = committed;
+  if (committed.phase !== 'succeeded' || committed.status !== 'serving' || !result ||
+      !Number.isFinite(Date.parse(result.observedAt)) || typeof result.to !== 'string' || !/^[1-9]\d*$/.test(result.to) ||
+      !isBindingRevision(result.generation) || !isBindingRevision(committed.bindingRevision)) return false;
+  assertUuid(result.operationId);
+  const identity = attempt[side];
+  const { appId, appEnvironmentId, gatewayEnvironmentId } = identity;
+  const live = await servingReader(async () => evidence)({ appId, appEnvironmentId, gatewayEnvironmentId }, new AbortController().signal);
+  if (!live || live.teamId !== attempt.teamId || live.deploymentId !== attempt[`${side}DeploymentId`] ||
+      live.snapshotRevision !== attempt[`${side}Revision`] || evidence.snapshot.generation !== attempt[`${side}Generation`] ||
+      !isDeepStrictEqual(live.artifact, attempt[`${side}Artifact`]) ||
+      !evidence.scopedBindings.some(binding => isDeepStrictEqual(binding, identity))) return false;
+  if (side === 'caller') {
+    const caller = live.callers.find(c => isDeepStrictEqual(c.binding, identity));
+    if (!caller || !isDeepStrictEqual(caller.secret, attempt.callerSecret) ||
+        attempt.callerSecret.revoked_at !== null || !caller.targets.includes(attempt.gatewayHost)) return false;
+  } else if (live.upstreamOrigin !== attempt.upstreamOrigin ||
+      !live.providers.some(p => isDeepStrictEqual(p.binding, identity) && isDeepStrictEqual(p.key, attempt.targetPublicKey))) return false;
+  const { deployment } = evidence.facts;
+  const expected: ServingSelection = {
+    environmentId: appEnvironmentId, operationId: result.operationId, selectionGeneration: result.generation,
+    deploymentId: deployment.id, deploymentGeneration: deployment.generation, releaseId: deployment.releaseId,
+    functionId: live.receipt.functionId, versionId: result.to, bindingRevision: evidence.snapshot.bindingRevision,
+  };
+  return committed.environmentId === appEnvironmentId && committed.functionId === live.receipt.functionId &&
+    typeof committed.functionId === 'string' && !!committed.functionId.trim() &&
+    committed.versionId === result.to && committed.deploymentId === live.deploymentId &&
+    committed.bindingRevision === evidence.snapshot.bindingRevision && result.servingDeploymentId === live.deploymentId &&
+    BigInt(deployment.generation) <= BigInt(result.generation) && BigInt(result.generation) <= BigInt(evidence.snapshot.generation) &&
+    isDeepStrictEqual(selection, expected);
 }

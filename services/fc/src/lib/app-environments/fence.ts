@@ -35,7 +35,7 @@ export function finalizeRequestHash(input: unknown): string {
 
 export function environmentCommit(f: Fence | OperationFence, token: string, attempt: string, revision: string,
   requestHash: string, scoped?: EnvironmentOperations) {
-  if ("attemptId" in f && (!scoped || f.attemptId !== attempt || f.token !== token)) stale();
+  if ("attemptId" in f && (!scoped || !f.attemptId || !f.token || f.attemptId !== attempt || f.token !== token)) stale();
   type Proof = ReturnType<typeof import("./resources.js").functionBinding> & { triggerId?: string };
   let functionBinding: Proof | undefined;
   function args(deployment?: unknown, gateway?: unknown) {

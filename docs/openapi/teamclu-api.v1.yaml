@@ -13711,6 +13711,63 @@ paths:
         "404": { description: App or environment unavailable. }
         "409": { description: "Conflicting registration, branch, lifecycle or revision." }
         "503": { description: Verification unavailable. Retry with the same input. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback-preview:
+    post:
+      operationId: previewEnvironmentRollback
+      tags: [Apps]
+      summary: Check the retained deployment against current configuration, credentials and migration ledger.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        "200":
+          description: No-store preview. A rejected preview requires Agent assistance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvironmentRollbackPreview" }
+        "400": { description: Invalid request. }
+        "401": { description: Authentication required. }
+        "403": { description: Environment Admin required. }
+        "404": { description: Target unavailable or pilot disabled. }
+        "409": { description: State changed or busy. }
+        "503": { description: Cannot verify environment. }
+  /v1/apps/{appId}/environments/{appEnvironmentId}/deployments/{deploymentId}/rollback:
+    post:
+      operationId: rollbackEnvironmentDeployment
+      tags: [Apps]
+      summary: Switch stable to the confirmed same-environment version without rebuilding or restoring data.
+      parameters:
+        - $ref: "#/components/parameters/AppId"
+        - { name: appEnvironmentId, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: deploymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnvironmentRollbackConfirmation" }
+      responses:
+        "200":
+          description: Verified switch receipt for this exact request. A replay can return an earlier generation. Refresh history to determine current serving state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SwitchReceipt" }
+        "400": { description: Invalid request. }
+        "401": { description: Authentication required. }
+        "403": { description: Environment Admin required. }
+        "404": { description: Target unavailable or pilot disabled. }
+        "409":
+          description: >-
+            rollback_cancelled (no Alias reservation) and rollback_not_written (verified FC rejection)
+            are terminal for this exact request, including replays after a later generation.
+            For provider_outcome_unknown retry only the same confirmed request. A generic conflict
+            or access error on retry cannot settle an earlier uncertain result.
+        "503": { description: Cannot verify environment. }
   /v1/apps/{appId}/environments/{appEnvironmentId}/deployments:
     get:
       operationId: listEnvironmentDeployments
@@ -16986,6 +17043,38 @@ components:
           maxItems: 100
           items: { $ref: "#/components/schemas/EnvironmentDeploymentAttempt" }
         nextCursor: { type: [string, "null"], format: uuid }
+    EnvironmentRollbackPreview:
+      type: object
+      additionalProperties: false
+      required: [allowed, reasonCodes, expectedGeneration, expectedServingId, previewDigest]
+      properties:
+        expectedGeneration: { type: string, pattern: '^[0-9]+$' }
+        expectedServingId: { type: string, format: uuid }
+        previewDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        allowed: { type: boolean }
+        reasonCodes: { type: array, items: { type: string } }
+        recommendation: { type: string, enum: [ask_agent] }
+    EnvironmentRollbackConfirmation:
+      type: object
+      additionalProperties: false
+      required: [requestId, reason, expectedGeneration, expectedServingId, previewDigest]
+      properties:
+        expectedGeneration: { type: string, pattern: '^[0-9]+$' }
+        expectedServingId: { type: string, format: uuid }
+        previewDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        requestId: { type: string, format: uuid }
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    SwitchReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, generation, from, to, servingDeploymentId, observedAt]
+      properties:
+        operationId: { type: string, format: uuid }
+        generation: { type: string, pattern: '^[0-9]+$' }
+        from: { type: string, pattern: '^[1-9][0-9]*$' }
+        to: { type: string, pattern: '^[1-9][0-9]*$' }
+        servingDeploymentId: { type: string, format: uuid }
+        observedAt: { type: string, format: date-time }
     EnvironmentDeploymentAttempt:
       type: object
       additionalProperties: false
@@ -16996,6 +17085,8 @@ components:
         generation: { type: string, pattern: '^[0-9]+$' }
         status: { type: string, enum: [pending, running, succeeded, failed, cancelled] }
         serving: { type: boolean }
+        rollbackAvailable: { type: boolean, description: Eligible to request a preview. Omitted when disabled. }
+        unavailableReason: { type: [string, "null"] }
         createdAt: { type: string, format: date-time }
         finishedAt: { type: [string, "null"], format: date-time }
         releaseId: { type: [string, "null"], format: uuid }

@@ -200,6 +200,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
     // The caller's `region` is ignored: `fc_region` must record where the
     // function actually went, which is the apps region, not the deployment's
     // default REGION.
+    fcVersions: platform.compute.fcVersions,
     readAppOriginSecurity,
     startDeploy: (a: {
       appId: string;
@@ -401,4 +402,4 @@ export type AppPlatformDeps = ReturnType<typeof makeAppPlatformDeps>;
 
 // The offline inventory reads repository metadata without lifecycle hooks or writes.
 export { readRepository as readInventoryRepository } from "../forge/inventory.js";
-export { isEnvironmentRepositoryId } from "../forge/environment-branches.js";
+export { isEnvironmentRepositoryId, isHostedRepositoryId } from "../forge/environment-branches.js";

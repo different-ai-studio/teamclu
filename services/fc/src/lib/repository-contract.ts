@@ -1457,7 +1457,20 @@ export type ReleaseManifest = {
 export type WorkBinding = Omit<SourcePin, "commitSha" | "treeSha"> & { sessionId: string };
 export type WorkTarget = { appEnvironmentId: string; expectedBindingRevision: string };
 
+type RollbackExpectation = { expectedGeneration: string; expectedServingId: string; previewDigest: string };
+export type EnvironmentRollbackPreview = RollbackExpectation & {
+  allowed: boolean; reasonCodes: string[]; recommendation?: "ask_agent";
+};
+export type EnvironmentRollbackConfirmation = RollbackExpectation & { requestId: string; reason: string };
+export interface EnvironmentRollbackRepository {
+  previewEnvironmentRollback(target: AppTarget, deploymentId: string): Promise<EnvironmentRollbackPreview>;
+  rollbackEnvironmentDeployment(target: AppTarget, deploymentId: string, confirmation: EnvironmentRollbackConfirmation):
+    Promise<import("./app-environments/fc-switch.js").SwitchReceipt>;
+}
+
 export type EnvironmentDeploymentAttempt = {
+  rollbackAvailable?: boolean;
+  unavailableReason?: string | null;
   appEnvironmentId: string;
   attemptId: string;
   generation: string;
