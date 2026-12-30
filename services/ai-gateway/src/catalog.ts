@@ -3,10 +3,30 @@ import { parse } from "yaml";
 
 export type UsageMode = "always" | "needs_stream_options";
 
+export type UsageProbeKind = "opencode_go";
+
+export type UsageProbeConfig = {
+  kind: UsageProbeKind;
+  /** Defaults to https://opencode.ai/inference/go/v1/usage for opencode_go. */
+  url?: string;
+  /** Poll interval in seconds (default 60, range 10..3600). */
+  interval_seconds?: number;
+  /**
+   * Soft watermark percent (default 90, range 1..99). Keys at or above this
+   * maximum window percent are marked `draining` and tried after cooler keys.
+   */
+  soft_limit_percent?: number;
+};
+
+export const DEFAULT_OPENCODE_GO_USAGE_URL = "https://opencode.ai/inference/go/v1/usage";
+export const DEFAULT_USAGE_PROBE_INTERVAL_SECONDS = 60;
+export const DEFAULT_USAGE_PROBE_SOFT_LIMIT_PERCENT = 90;
+
 export type Provider = {
   api_base: string;
   api_key_env: string;
   usage_mode: UsageMode;
+  usage_probe?: UsageProbeConfig;
 };
 export type BackendModel = {
   provider: string;
@@ -113,6 +133,42 @@ export function parseCatalog(text: string, env: NodeJS.ProcessEnv = process.env)
     }
     if (!parseApiKeys(env[p.api_key_env]).length) {
       throw new Error(`catalog: provider ${id} needs ${p.api_key_env} in the environment`);
+    }
+    if (p.usage_probe !== undefined) {
+      const up = p.usage_probe;
+      if (!up || typeof up !== "object" || Array.isArray(up)) {
+        throw new Error(`catalog: provider ${id} usage_probe must be a mapping`);
+      }
+      if (up.kind !== "opencode_go") {
+        throw new Error(`catalog: provider ${id} usage_probe.kind must be "opencode_go"`);
+      }
+      if (up.url !== undefined) {
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(up.url);
+        } catch {
+          throw new Error(`catalog: provider ${id} usage_probe.url must be a valid URL`);
+        }
+        if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+          throw new Error(`catalog: provider ${id} usage_probe.url must use http or https`);
+        }
+      }
+      if (
+        up.interval_seconds !== undefined &&
+        (!Number.isFinite(up.interval_seconds) || up.interval_seconds < 10 || up.interval_seconds > 3600)
+      ) {
+        throw new Error(
+          `catalog: provider ${id} usage_probe.interval_seconds must be between 10 and 3600`,
+        );
+      }
+      if (
+        up.soft_limit_percent !== undefined &&
+        (!Number.isFinite(up.soft_limit_percent) || up.soft_limit_percent < 1 || up.soft_limit_percent > 99)
+      ) {
+        throw new Error(
+          `catalog: provider ${id} usage_probe.soft_limit_percent must be between 1 and 99`,
+        );
+      }
     }
   }
 
