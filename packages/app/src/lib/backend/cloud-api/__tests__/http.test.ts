@@ -116,3 +116,59 @@ describe("createCloudApiClient step-up", () => {
     setStepUpHandler(null);
   });
 });
+
+describe("createCloudApiClient postRaw abort and timeout", () => {
+  it("aborts postRaw when the caller signal fires", async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      });
+    });
+
+    const client = createCloudApiClient({
+      baseUrl: "https://fc.example.com",
+      auth: { getSession: async () => null },
+      fetchImpl,
+    });
+
+    const pending = client.postRaw("/v1/attachments?path=a", new Uint8Array(4), {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it("rejects with upload_timeout when postRaw exceeds timeoutMs", async () => {
+    const { CloudApiError } = await import("@/lib/backend/cloud-api/http");
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      });
+    });
+
+    const client = createCloudApiClient({
+      baseUrl: "https://fc.example.com",
+      auth: { getSession: async () => null },
+      fetchImpl,
+    });
+
+    await expect(
+      client.postRaw("/v1/attachments?path=a", new Uint8Array(4), { timeoutMs: 25 }),
+    ).rejects.toMatchObject({
+      name: CloudApiError.name,
+      status: 408,
+      code: "upload_timeout",
+    });
+  });
+});

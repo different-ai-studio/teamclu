@@ -7,7 +7,10 @@ import type { AppTarget, SourcePin } from "../repository-contract.js";
 import { environmentArtifacts, type BuildProof } from "./artifact-proof.js";
 import { uuid } from "./inventory.js";
 import type { EnvironmentOperations, OperationFence } from "./operations.js";
-import { validateSource } from "./releases.js";
+import type { VersionRef } from "./fc-state.js";
+import type { EvidenceAttempt } from "./fc-evidence.js";
+import type { ReleaseManifest } from "../repository-contract.js";
+import { normalizeRelease, validateSource } from "./releases.js";
 import type { ResourceTarget } from "./resources.js";
 
 export type DeploySource = { deploymentKind?: "pilot"; revision?: string; gitCommitSha?: string; sourcePin?: SourcePin; attemptId?: string };
@@ -94,4 +97,15 @@ export function verifiedReceipt(status: any, environmentId: string, attemptId: s
       !uuid.test(receipt.releaseId) || (releaseId && releaseId !== receipt.releaseId) ||
       !/^sha256:[a-f0-9]{64}$/.test(digest) || digest !== receipt.artifactDigest) throw unknownRelease();
   return { status: "live", appEnvironmentId: environmentId, attemptId, releaseId: receipt.releaseId, artifactDigest: digest };
+}
+
+/** Use the original sealed ZIP even when this deployment recovered it under
+ * another object key or reuses a Release from an earlier attempt. */
+export function releaseEvidenceAttempt(ref: VersionRef, attemptId: string,
+  release: { manifest: ReleaseManifest; configRef: string | null },
+  desired: EvidenceAttempt["desired"], database: EvidenceAttempt["database"]): EvidenceAttempt {
+  const { artifact } = normalizeRelease(release.manifest, ref.target.appId, ref.target.environmentId);
+  if (artifact.kind !== "zip" || !uuid.test(attemptId)) throw unknownRelease();
+  return { ...ref, attemptId, artifactDigest: artifact.digest, checksum: artifact.crc64,
+    configRef: release.configRef, desired, database };
 }

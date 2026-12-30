@@ -41,6 +41,14 @@ export type FunctionReadiness =
   | { status: "failed"; reason: string }
   | { status: "timeout"; reason?: string };
 
+/** Only a dispatched alias write with a lost response permits reconciliation. */
+export class AliasWriteOutcomeUnknownError extends Error {
+  constructor() {
+    super("fc_version_write_unknown");
+    this.name = "AliasWriteOutcomeUnknownError";
+  }
+}
+
 /** Raised only by the archive preparation step, before any FC write.
  * Never infer this outcome from a transport error's code or text. */
 export class FunctionArchiveRejectedError extends Error {

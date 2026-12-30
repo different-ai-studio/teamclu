@@ -1,11 +1,13 @@
 import { requestForTarget } from "@/lib/apps/environment-request";
-import { appEnvironmentQuery, environmentMode, readEnvironmentPage, type AppTarget, type EnvironmentPage } from "@/lib/apps/environment-target";
+import { appEnvironmentQuery, environmentMode, isUuid, readEnvironmentPage, type AppTarget, type EnvironmentPage } from "@/lib/apps/environment-target";
 import { createInternalApi } from "./internal-api";
 import type {
   AppsBackend,
   WorkBinding,
   EnvironmentBranchPage,
   EnvironmentDeploymentPage,
+  EnvironmentRollbackPreview,
+  EnvironmentRollbackReceipt,
   EnvironmentRecycleBin,
   AppCopyTargetsPage,
   AppCopyJob,
@@ -56,6 +58,11 @@ function environmentPath(target: AppTarget) {
   // Validate both UUIDs before constructing a destructive path.
   appEnvironmentQuery(target);
   return `/v1/apps/${target.appId}/environments/${target.appEnvironmentId}`;
+}
+
+function rollbackPath(target: AppTarget, deploymentId: string) {
+  if (!isUuid(deploymentId)) throw new Error("Invalid deployment target");
+  return environmentPath(target) + "/deployments/" + deploymentId + "/rollback";
 }
 
 function workPath(appId: string, sessionId: string) {
@@ -156,6 +163,32 @@ export function createAppsModule(client: CloudApiClient): AppsBackend {
         `/v1/apps/${encodeURIComponent(appId)}/environments`,
       );
       return readEnvironmentPage(appId, page);
+    },
+    async previewEnvironmentRollback(target, deploymentId) {
+      const preview = await client.post<EnvironmentRollbackPreview>(rollbackPath(target, deploymentId) + "-preview", {});
+      if (!isUuid(preview?.expectedServingId) || typeof preview.expectedGeneration !== "string" ||
+          !/^\d+$/.test(preview.expectedGeneration) || typeof preview.previewDigest !== "string" ||
+          !/^[a-f0-9]{64}$/.test(preview.previewDigest) || !Array.isArray(preview.reasonCodes) ||
+          preview.reasonCodes.some(code => typeof code !== "string") ||
+          preview.allowed !== (preview.reasonCodes.length === 0) ||
+          (preview.allowed && (preview.recommendation || preview.expectedServingId === deploymentId))) {
+        throw new Error("Unverified rollback preview");
+      }
+      return preview;
+    },
+    async rollbackEnvironmentDeployment(target, confirmation) {
+      const { deploymentId, expectedGeneration, expectedServingId, previewDigest, requestId, reason } = confirmation;
+      const result = await client.post<EnvironmentRollbackReceipt>(rollbackPath(target, deploymentId), {
+        expectedGeneration, expectedServingId, previewDigest, requestId, reason,
+      });
+      const numericVersion = (value: unknown) => typeof value === "string" && /^[1-9][0-9]*$/.test(value);
+      if (result?.servingDeploymentId !== deploymentId || !isUuid(result.operationId) ||
+          !numericVersion(result.from) || !numericVersion(result.to) || result.from === result.to ||
+          result.generation !== String(BigInt(expectedGeneration) + 1n) ||
+          typeof result.observedAt !== "string" || !Number.isFinite(Date.parse(result.observedAt))) {
+        throw new Error("Unverified rollback receipt");
+      }
+      return result;
     },
     async listEnvironmentDeployments(target, cursor) {
       const suffix = cursor === undefined ? "" : "?cursor=" + encodeURIComponent(cursor);

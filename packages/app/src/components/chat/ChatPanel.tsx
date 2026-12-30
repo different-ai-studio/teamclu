@@ -907,8 +907,11 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
     [sendIntoSession],
   );
 
+  const welcomeSessionStartingRef = React.useRef(false);
+
   const handleStartLocalAgentSession = React.useCallback(async () => {
-    if (welcomeSessionStarting || quickChatState.kind !== 'ready') return;
+    if (welcomeSessionStartingRef.current || welcomeSessionStarting || quickChatState.kind !== 'ready') return;
+    welcomeSessionStartingRef.current = true;
     setWelcomeSessionStarting(true);
     try {
       const result = await createQuickSession(quickChatState.target);
@@ -919,6 +922,7 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
       console.error('[ChatPanel] local agent welcome start failed', e);
       showQuickSessionFailure('server_error');
     } finally {
+      welcomeSessionStartingRef.current = false;
       setWelcomeSessionStarting(false);
     }
   }, [quickChatState, showQuickSessionFailure, welcomeSessionStarting]);
@@ -931,7 +935,8 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
   createSessionAndSendFirstRef.current = createSessionAndSendFirst;
 
   const handleLocalAgentQuickAction = React.useCallback(async (messageText: string) => {
-    if (welcomeSessionStarting || !welcomeQuickChatAgent) return;
+    if (welcomeSessionStartingRef.current || welcomeSessionStarting || !welcomeQuickChatAgent) return;
+    welcomeSessionStartingRef.current = true;
     setWelcomeSessionStarting(true);
     try {
       await createSessionAndSendFirstRef.current(
@@ -942,6 +947,7 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
         },
       );
     } finally {
+      welcomeSessionStartingRef.current = false;
       setWelcomeSessionStarting(false);
     }
   }, [welcomeQuickChatAgent, welcomeSessionStarting]);
@@ -1152,6 +1158,7 @@ export function ChatPanel({ compact = false }: ChatPanelProps) {
             onSubmit={handleSubmit}
             onVoiceSegment={handleVoiceSegment}
             isStreaming={isStreaming}
+            isCreatingSession={welcomeSessionStarting}
             messageQueue={messageQueue}
             onRemoveFromQueue={removeFromQueue}
             onHeightChange={handleInputHeightChange}

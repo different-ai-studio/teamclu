@@ -276,6 +276,7 @@ export function SessionListColumn({
 
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [creatingSession, setCreatingSession] = React.useState(false)
+  const creatingSessionRef = React.useRef(false)
   const [renamingSessionId, setRenamingSessionId] = React.useState<string | null>(null)
   /** C2 inline more-actions dock — at most one row open. */
   const [actionsOpenSessionId, setActionsOpenSessionId] = React.useState<string | null>(null)
@@ -542,7 +543,8 @@ export function SessionListColumn({
 
   const handleNewChatClick = React.useCallback(() => {
     if (embedMode) {
-      if (creatingSession) return
+      if (creatingSessionRef.current) return
+      creatingSessionRef.current = true
       setCreatingSession(true)
       void createQuickSession()
         .then((result) => {
@@ -568,11 +570,14 @@ export function SessionListColumn({
           const { title, description } = describeQuickSessionFailure('server_error', t)
           toast.error(title, { description })
         })
-        .finally(() => setCreatingSession(false))
+        .finally(() => {
+          creatingSessionRef.current = false
+          setCreatingSession(false)
+        })
       return
     }
     useUIStore.getState().startNewChat()
-  }, [creatingSession, embedMode, onDismiss, t])
+  }, [embedMode, onDismiss, t])
 
   // Native list type-ahead: with no input focused, typing letters / digits /
   // CJK jumps to the first session whose title starts with the buffer.

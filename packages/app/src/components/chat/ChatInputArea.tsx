@@ -262,6 +262,8 @@ interface ChatInputAreaProps {
   onInterruptAgent?: (agentId: string) => void;
   /** Main composer owns voice and file-drop inserts. The thread composer does not. */
   captureGlobalInserts?: boolean;
+  /** When true, a new session is being created from the first message; blocks duplicate submits. */
+  isCreatingSession?: boolean;
   /** overlay = float over MessageList (main chat); inline = flex footer (thread panel). */
   inputLayout?: "overlay" | "inline";
 }
@@ -269,9 +271,11 @@ interface ChatInputAreaProps {
 function ComposerSubmitButton({
   inputValue,
   pendingFiles,
+  isCreatingSession = false,
 }: {
   inputValue: string;
   pendingFiles: ComposerAttachment[];
+  isCreatingSession?: boolean;
 }) {
   const { mentions } = usePromptInputContext();
   const normalizedInput = String(inputValue ?? "");
@@ -282,7 +286,12 @@ function ComposerSubmitButton({
     textHasMemberMentionTokens(normalizedInput) ||
     textHasSessionAttachmentTokens(normalizedInput);
 
-  return <PromptInputSubmit disabled={!canSend} />;
+  return (
+    <PromptInputSubmit
+      status={isCreatingSession ? "submitted" : "ready"}
+      disabled={isCreatingSession || !canSend}
+    />
+  );
 }
 
 function PageLinkInsertBridge() {
@@ -338,6 +347,7 @@ export function ChatInputArea({
   activeStreamingAgents = [],
   onInterruptAgent,
   captureGlobalInserts = true,
+  isCreatingSession = false,
   inputLayout = "overlay",
 }: ChatInputAreaProps) {
   const { t, i18n } = useTranslation();
@@ -531,6 +541,7 @@ export function ChatInputArea({
 
   const handleSubmit = React.useCallback(
     (message: PromptInputMessage) => {
+      if (isCreatingSession) return;
       const needsConfirm =
         engagedUiEntries.length > 0 &&
         hasAnyNonReadyEngaged(engagedUiEntries) &&
@@ -543,7 +554,7 @@ export function ChatInputArea({
       }
       onSubmit(message);
     },
-    [onSubmit, engagedUiEntries, activeSessionId, offlineDismissed],
+    [onSubmit, engagedUiEntries, activeSessionId, offlineDismissed, isCreatingSession],
   );
 
   // Measure height and report to parent via ResizeObserver
@@ -863,6 +874,7 @@ export function ChatInputArea({
               <ComposerSubmitButton
                 inputValue={inputValue}
                 pendingFiles={pendingFiles}
+                isCreatingSession={isCreatingSession}
               />
             </div>
           </PromptInputFooter>

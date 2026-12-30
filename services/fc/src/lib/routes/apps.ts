@@ -1,3 +1,4 @@
+import { fcRetention } from "../app-environments/fc-retention.js";
 import type { AppRuntimeRepository } from "../repository-contract.js";
 import { parseEnvironmentOverride } from "../app-permission.js";
 import { validEnvironmentBranch } from "../app-environments/create.js";
@@ -719,6 +720,30 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       { appEnvironmentId: appUuid(body.appEnvironmentId, "appEnvironmentId"), expectedBindingRevision: body.expectedBindingRevision },
     ) };
   });
+  const rollbackPath = "/v1/apps/:appId/environments/:appEnvironmentId/deployments/:deploymentId/rollback";
+  for (const preview of [true, false]) {
+    router.post(rollbackPath + (preview ? "-preview" : ""), { noStore: true }, async (ctx) => {
+      const body = ctx.json ?? {};
+      const keys = preview ? [] : ["requestId", "expectedGeneration", "expectedServingId", "previewDigest", "reason"];
+      if (ctx.query.toString() || ctx.event?.rawQueryString || typeof body !== "object" || Array.isArray(body) ||
+          Object.keys(body).length !== keys.length || keys.some(k => !Object.hasOwn(body, k))) {
+        throw new ApiError(400, "validation_failed", "Unexpected rollback selector");
+      }
+      const target = { appId: appUuid(ctx.params.appId, "appId"),
+        appEnvironmentId: appUuid(ctx.params.appEnvironmentId, "appEnvironmentId") };
+      const deploymentId = appUuid(ctx.params.deploymentId, "deploymentId");
+      if (preview) return { body: await ctx.repository.previewEnvironmentRollback(target, deploymentId) };
+      if (!isBindingRevision(body.expectedGeneration) || typeof body.previewDigest !== "string" ||
+          !/^[0-9a-f]{64}$/.test(body.previewDigest) || typeof body.reason !== "string" ||
+          !body.reason.trim() || body.reason.length > 500 || /[\x00-\x1f\x7f]/.test(body.reason)) {
+        throw new ApiError(400, "validation_failed", "Invalid rollback confirmation");
+      }
+      return { body: await ctx.repository.rollbackEnvironmentDeployment(target, deploymentId, {
+        expectedGeneration: body.expectedGeneration, previewDigest: body.previewDigest, reason: body.reason,
+        requestId: appUuid(body.requestId, "requestId"), expectedServingId: appUuid(body.expectedServingId, "expectedServingId"),
+      }) };
+    });
+  }
   router.get("/v1/apps/:appId/environments/:appEnvironmentId/deployments", { noStore: true }, async (ctx) => {
     const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
     const limit = query.get("limit") ?? "20";
@@ -1045,6 +1070,9 @@ export function registerApps(router, tickDeps: any = appTickDeps()) {
       ? await forgeHeartbeat.after(client, started, tickDeps.now?.() ?? new Date())
       : {};
     await copy;
+    await fcRetention(client).runFcGcTick(started + 54_500).catch(() => {
+      console.warn("FC version retention scan incomplete.");
+    });
     return { body: { ...out, cleanup, ...forgeBefore, ...forgeAfter } };
   });
 

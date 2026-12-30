@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Paperclip, Plus, Send, Square } from "lucide-react"
+import { Loader2, Paperclip, Plus, Send, Square } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -50,6 +50,7 @@ export function PromptInputSubmit({
   onStop?: () => void
 }) {
   const showStop = status === "streaming"
+  const showLoading = status === "submitted"
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (showStop && onStop) {
@@ -65,7 +66,7 @@ export function PromptInputSubmit({
       type={showStop ? "button" : "submit"}
       variant={showStop ? "outline" : "default"}
       size="icon"
-      disabled={showStop ? false : disabled}
+      disabled={showStop ? false : disabled || showLoading}
       className={cn(
         "h-8 w-8 rounded-lg",
         showStop
@@ -76,7 +77,13 @@ export function PromptInputSubmit({
       onClick={handleClick}
       {...props}
     >
-      {showStop ? <Square className="h-3.5 w-3.5 fill-current" /> : <Send className="h-3.5 w-3.5" />}
+      {showStop ? (
+        <Square className="h-3.5 w-3.5 fill-current" />
+      ) : showLoading ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : (
+        <Send className="h-3.5 w-3.5" />
+      )}
     </Button>
   )
 }

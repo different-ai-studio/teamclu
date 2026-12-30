@@ -19,7 +19,7 @@ export function environmentMode(value: unknown): EnvironmentMode {
   return value === "legacy" || value === "pilot" || value === "multi" ? value : "unknown";
 }
 
-function isUuid(value: unknown): value is string {
+export function isUuid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 }
 

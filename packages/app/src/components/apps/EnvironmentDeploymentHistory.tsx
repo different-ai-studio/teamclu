@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { getBackend } from '@/lib/backend/provider'
+import { appsCacheKey, rollbackKey, useAppsStore, type RollbackRequest } from '@/stores/apps-store'
+import { EnvironmentRollbackDialog, RollbackBlocked, RollbackUnconfirmed } from './EnvironmentRollbackDialog'
 import type { AppTarget } from '@/lib/apps/environment-target'
 import type { EnvironmentDeploymentAttempt, EnvironmentDeploymentPage } from '@/lib/backend/types'
 
@@ -22,7 +24,18 @@ function complete(attempt: EnvironmentDeploymentAttempt) {
   return !!(attempt.releaseId && attempt.gitCommitSha && attempt.artifactDigest && attempt.manifestDigest)
 }
 
-export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, onRefresh }: AppTarget & { onRefresh?: () => void }) {
+type Props = AppTarget & {
+  teamId: string
+  appName: string
+  canRollback: boolean
+  onRefresh?: () => void
+}
+
+export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, teamId, appName, canRollback, onRefresh }: Props) {
+  const target = { appId, appEnvironmentId }
+  const accountKey = appsCacheKey(teamId)
+  const pending = useAppsStore(s => s.rollbacks?.[rollbackKey(accountKey, target)])
+  const [dialog, setDialog] = useState<Pick<RollbackRequest, 'from' | 'to'> & { retry?: RollbackRequest }>()
   const { t } = useTranslation()
   const [page, setPage] = useState<EnvironmentDeploymentPage>()
   const [head, setHead] = useState<string>()
@@ -48,7 +61,16 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, onRefres
         if (!cursor || !previous) return next
         // Serving state may change between pages. Only the latest snapshot
         // determines what is live, including an explicit null after undeploy.
-        return {...next, items:[...previous.items, ...next.items]}
+        const retained = previous.items.map(item => {
+          if (next.servingAttempt && item.attemptId === next.servingAttempt.attemptId) return next.servingAttempt
+          if (item.serving || previous.bindingRevision !== next.bindingRevision ||
+              previous.servingAttempt?.attemptId !== next.servingAttempt?.attemptId) {
+            // Old eligibility belongs to the earlier snapshot.
+            return { ...item, serving: false, rollbackAvailable: undefined, unavailableReason: undefined }
+          }
+          return item
+        })
+        return { ...next, items: [...retained, ...next.items] }
       })
     }
     void load().catch(() => {
@@ -82,9 +104,21 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, onRefres
     </div>
     {failed && <p>{t('apps.deploymentHistory.error', '无法读取部署历史，请刷新或升级服务。')}</p>}
     {page && <>
+      {canRollback && pending && !dialog && <p role="status">
+        {pending.sending ? t('apps.rollback.sending', '正在提交回滚请求…') : <>
+          <RollbackUnconfirmed retryBlocked={pending.retryBlocked} />
+          <button type="button" className="ml-2 text-foreground underline" onClick={() =>
+            setDialog({ from: pending.request.from, to: pending.request.to, retry: pending.request })}>
+            {t('apps.rollback.review', '查看原请求')}
+          </button>
+        </>}
+      </p>}
+      {canRollback && dialog && <EnvironmentRollbackDialog {...dialog} retryBlocked={pending?.retryBlocked} target={target} teamId={teamId} accountKey={accountKey}
+        appName={appName} environmentName={page.name} close={() => setDialog(undefined)}
+        refreshed={() => { setDialog(undefined); read() }} />}
       <p>{t('apps.deploymentHistory.head', '分支 HEAD')} · <code>{page.branch ?? '—'}</code> <code title={head}>{head?.slice(0, 10) ?? '—'}</code></p>
       {live ? <>
-        <div className="flex flex-wrap items-center gap-x-2">{t('apps.deploymentHistory.live', '在服提交')} <Evidence attempt={live}/></div>
+        <div className="flex flex-wrap items-center gap-x-2">{t('apps.deploymentHistory.live', '在服提交')} <code>#{live.generation}</code> <Evidence attempt={live}/></div>
         <p>{!head || !complete(live) ? incomplete : head === live.gitCommitSha
           ? t('apps.deploymentHistory.same', '提交相同') : t('apps.deploymentHistory.different', '提交不同')}</p>
       </> : <p>{t('apps.deploymentHistory.none', '暂无在服部署')}</p>}
@@ -104,6 +138,13 @@ export function EnvironmentDeploymentHistory({ appId, appEnvironmentId, onRefres
             <Evidence attempt={item}/>
           </div>
           {!complete(item) && <span>{incomplete}</span>}
+          {item.status === 'succeeded' && !item.serving && <>
+            {canRollback && live && item.rollbackAvailable === true && !item.unavailableReason && !pending &&
+              <button type="button" disabled={loading} className="rounded-[7px] border border-border bg-paper px-2 py-1 text-ink-2 hover:bg-panel"
+                onClick={() => setDialog({ from: live, to: item })}>{t('apps.rollback.action', '回滚到此版本')}</button>}
+            {item.rollbackAvailable === false && item.unavailableReason &&
+              <RollbackBlocked reasons={[item.unavailableReason]} />}
+          </>}
         </li>)}
       </ol>
       {page.nextCursor && <button type="button" className="hover:text-foreground" disabled={loading}

@@ -49,11 +49,7 @@ import { quickChatWelcomeAgent } from "@/hooks/use-quick-chat-readiness";
 import { toMentionDeliverySnapshot } from "@/lib/session/session-agent-ui-state";
 import { type MessageListHandle } from "./MessageList";
 import { useV2StreamingStore } from "@/stores/v2-streaming-store";
-import { attachmentUploadFailureDetail, uploadAttachment } from "@/lib/attachments/attachment-upload";
-import {
-  outgoingAttachmentMeta,
-  type OutgoingAttachmentMeta,
-} from "@/lib/attachments/user-message-attachments";
+import { startOptimisticAttachmentSend } from "@/lib/attachments/optimistic-upload";
 import { localAttachmentToken } from "@/lib/attachments/composer-attachment";
 import {
   UNBOUND_COMPOSER_KEY,
@@ -124,6 +120,9 @@ export function useChatSend({
   setWelcomeSessionStarting,
   messageListRef,
 }: ChatSendDeps) {
+  // Synchronous guard against repeated clicks / Enter presses while creating a
+  // new session over a slow network (before React re-renders the disabled state).
+  const creatingSessionRef = React.useRef(false);
 
   /**
    * Core send logic — takes an EXPLICIT sid so it can be called both from
@@ -311,102 +310,40 @@ export function useChatSend({
           })
         : Promise.resolve<string | null>(null);
 
-    // Structured `metadata.attachments` rows for the files uploaded below —
-    // iOS / Expo read these; the content tokens stay for older clients.
-    const structuredAttachments: OutgoingAttachmentMeta[] = [];
-    const uploadPromise = (async (): Promise<string[]> => {
-      const urls: string[] = collectSessionAttachmentUrlsFromText(text);
-      const cloudFiles = currentPendingFiles.flatMap((item) =>
-        item.kind === "cloud" ? [item.file] : [],
-      );
-      const localFiles = currentPendingFiles.flatMap((item) =>
-        item.kind === "local" ? [item] : [],
-      );
-      const appendLocal = () => {
-        for (const item of localFiles) {
-          parts.push(localAttachmentToken(item.name, item.path));
-        }
-        if (cloudFiles.length > 0 || localFiles.length > 0) {
-          finalContent = parts.join("\n\n");
-        }
-      };
-      if (cloudFiles.length === 0) {
-        appendLocal();
-        return urls;
-      }
-      try {
-        // Sending the text and dropping the files would look like a successful
-        // send that forgot the attachment. Keep the draft instead.
-        if (!teamIdForSend) {
-          throw new Error(
-            t("chat.toast.attachmentUploadNoTeam", "没有当前团队，附件无法上传"),
-          );
-        }
-        sessionFlowLog("send.attachments_upload.begin", {
-          sessionId: sid,
-          teamId: teamIdForSend,
-          pendingFileCount: cloudFiles.length,
-          pendingFileNames: cloudFiles.map((file) => file.name),
-        });
-        const uploaded = await Promise.all(
-          cloudFiles.map((file) =>
-            uploadAttachment(file, { teamId: teamIdForSend!, sessionId: sid }),
+    const cloudFiles = currentPendingFiles.flatMap((item) =>
+      item.kind === "cloud" ? [item.file] : [],
+    );
+    const localFiles = currentPendingFiles.flatMap((item) =>
+      item.kind === "local" ? [item] : [],
+    );
+    const existingAttachmentUrls = collectSessionAttachmentUrlsFromText(text);
+
+    if (cloudFiles.length > 0 && !teamIdForSend) {
+      const { toast } = await import("sonner");
+      toast.error(
+        t("chat.toast.attachmentUploadFailed", "附件上传失败，消息未发送"),
+        {
+          description: t(
+            "chat.toast.attachmentUploadNoTeam",
+            "没有当前团队，附件无法上传",
           ),
-        );
-        for (const att of uploaded) {
-          const tokenIsImage =
-            att.mimeType.startsWith("image/") ||
-            /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic|heif)$/i.test(att.fileName);
-          if (tokenIsImage) {
-            parts.push(`[Image: ${att.fileName}] (url: ${att.signedUrl})`);
-          } else {
-            parts.push(`[Attachment: ${att.fileName}] (url: ${att.signedUrl})`);
-          }
-          urls.push(att.signedUrl);
-          const meta = outgoingAttachmentMeta(att);
-          if (meta) structuredAttachments.push(meta);
-        }
-        appendLocal();
-        sessionFlowLog("send.attachments_upload.ok", {
-          sessionId: sid,
-          teamId: teamIdForSend,
-          uploadedCount: uploaded.length,
-        });
-      } catch (e) {
-        sessionFlowError("send.attachments_upload.failed", e, {
-          sessionId: sid,
-          teamId: teamIdForSend,
-          pendingFileCount: currentPendingFiles.length,
-        });
-        console.error("[ChatPanel] attachment upload failed:", e);
-        const { toast } = await import("sonner");
-        const detail = attachmentUploadFailureDetail(e);
-        const hint = t(
-          "chat.toast.attachmentUploadFailedHint",
-          "草稿还在，消息没有发出。",
-        );
-        toast.error(
-          t("chat.toast.attachmentUploadFailed", "附件上传失败，消息未发送"),
-          { description: detail ? `${hint} ${detail}` : hint },
-        );
-        throw e;
-      }
-      return urls;
-    })();
+        },
+      );
+      restoreComposer();
+      return;
+    }
 
     let mentionActorIds: string[];
     let senderActorId: string | null;
-    let attachmentUrls: string[];
     try {
       sessionFlowLog("send.resolve_sender.begin", {
         sessionId: sid,
         teamId: teamIdForSend,
         userId: authSession?.user.id ?? null,
       });
-      [mentionActorIds, senderActorId, attachmentUrls] = await Promise.all([
+      [mentionActorIds, senderActorId] = await Promise.all([
         mentionsPromise,
         senderPromise,
-        uploadPromise,
       ]);
     } catch {
       restoreComposer();
@@ -453,6 +390,127 @@ export function useChatSend({
       });
     }
 
+    const resolveSendContext = () => {
+      const messageId = crypto.randomUUID();
+      const createdAt = BigInt(Math.floor(Date.now() / 1000));
+      // Must resolve identically to the AgentSelectorDock pill — what the
+      // user SEES is what the prompt runs on. That means passing the
+      // session's transcript-established model here too; without it the
+      // send path fell through to the agent-level runtime retain, which
+      // can belong to another session (显示 A 实跑 B).
+      const establishedForSend = resolveSessionEstablishedModel(
+        useSessionMessageStore.getState().messages[sid],
+        agentRuntimeIdsForSend[0] ?? "",
+      );
+      const sendAgentId = agentRuntimeIdsForSend[0] ?? "";
+      const localDaemonActorIdForSend = getKnownLocalDaemonActorId();
+      const resolvedForSend = sendAgentId
+        ? resolveAgentSessionModel({
+            sessionId: sid,
+            agentId: sendAgentId,
+            teamId: teamIdForSend!,
+            backendType: backendTypeForSend,
+            localDaemonActorId: localDaemonActorIdForSend,
+            sessionEstablishedModel: establishedForSend,
+          })
+        : null;
+      const selectedForSend = resolvedForSend?.selected ?? null;
+      const outgoingModel = selectedForSend?.modelId || "";
+      const mentionDeliverySnapshot: Record<string, "offline" | "stale"> = {};
+      for (const entry of engagedUiEntries) {
+        if (!agentForSend || entry.agent.id !== agentForSend.id) continue;
+        const snap = toMentionDeliverySnapshot(entry.uiState);
+        if (snap === "offline" || snap === "stale") {
+          mentionDeliverySnapshot[entry.agent.id] = snap;
+        }
+      }
+      const outgoingMetadataBase: Record<string, unknown> = {
+        mention_actor_ids: mentionActorIds,
+        ...knowledgeRequestMetadata(text),
+        ...(voiceIntent
+          ? { input_source: "voice", voice_segment_id: voiceIntent.segmentId }
+          : {}),
+        ...(displayMentionActorIds.length > 0
+          ? { display_mention_actor_ids: displayMentionActorIds }
+          : {}),
+        ...(Object.keys(mentionDeliverySnapshot).length > 0
+          ? { mention_delivery_snapshot: mentionDeliverySnapshot }
+          : {}),
+      };
+      return {
+        messageId,
+        createdAt,
+        outgoingModel,
+        outgoingMetadataBase,
+      };
+    };
+
+    // Cloud attachments path: append the optimistic bubble immediately and
+    // upload in the background with per-file progress, cancel, and retry
+    // instead of blocking the entire send with zero feedback.
+    if (cloudFiles.length > 0) {
+      if (!sid || !authSession || !teamIdForSend) {
+        restoreComposer();
+        return;
+      }
+      if (!senderActorId) {
+        sessionFlowError(
+          "send.failed_before_outbox",
+          new Error(`No actor found for user in team ${teamIdForSend}`),
+          { sessionId: sid, teamId: teamIdForSend },
+        );
+        restoreComposer();
+        return;
+      }
+      const { messageId, createdAt, outgoingModel, outgoingMetadataBase } =
+        resolveSendContext();
+      startOptimisticAttachmentSend({
+        messageId,
+        sessionId: sid,
+        teamId: teamIdForSend,
+        senderActorId,
+        baseParts: parts,
+        cloudFiles,
+        localFiles,
+        existingAttachmentUrls,
+        mentionActorIds,
+        displayMentionActorIds,
+        agentRuntimeIdsForSend,
+        model: outgoingModel,
+        outgoingMetadataBase,
+        createdAt,
+        draftTextSnapshot: draftSnapshot,
+        originalFilesSnapshot: currentPendingFiles,
+        clearComposerOnSend: composerPayload.clearComposer,
+      });
+      useV2StreamingStore.getState().clearStaleStreamErrors(sid);
+      if (useSessionStore.getState().errorSessionId === sid) {
+        clearSessionError();
+      }
+      if (displaySessionId !== sid) {
+        setDisplaySessionId(sid);
+        setSessionFadeOpacity(1);
+      }
+      messageListRef.current?.scrollToLatestMessage();
+      sessionFlowLog("send.optimistic_append.ok", {
+        sessionId: sid,
+        messageId,
+        pendingAttachmentCount: cloudFiles.length,
+        currentMessageCount:
+          useSessionMessageStore.getState().messages[sid]?.length ?? 0,
+      });
+      return;
+    }
+
+    // No cloud attachments: fast path unchanged.
+    for (const item of localFiles) {
+      parts.push(localAttachmentToken(item.name, item.path));
+    }
+    if (localFiles.length > 0) {
+      finalContent = parts.join("\n\n");
+    }
+    const attachmentUrls = existingAttachmentUrls;
+
     // Optimistic v2 send: synthesize the proto Message and append to the
     // session store immediately so the bubble renders instantly. The actual
     // Supabase insert + MQTT publish are handled asynchronously by
@@ -466,67 +524,12 @@ export function useChatSend({
           if (!senderActorId)
             throw new Error(`No actor found for user in team ${teamIdForSend}`);
 
-          const messageId = crypto.randomUUID();
-          const createdAt = BigInt(Math.floor(Date.now() / 1000));
-          // Must resolve identically to the AgentSelectorDock pill — what the
-          // user SEES is what the prompt runs on. That means passing the
-          // session's transcript-established model here too; without it the
-          // send path fell through to the agent-level runtime retain, which
-          // can belong to another session (显示 A 实跑 B).
-          const establishedForSend = resolveSessionEstablishedModel(
-            useSessionMessageStore.getState().messages[sid],
-            agentRuntimeIdsForSend[0] ?? "",
-          );
-          const sendAgentId = agentRuntimeIdsForSend[0] ?? "";
-          const localDaemonActorIdForSend = getKnownLocalDaemonActorId();
-          // No agent means no model: there is nothing to run the prompt on, so
-          // stamping the message with a workspace-global default only recorded
-          // a model that was never used. `selectAgentModel` owns every other
-          // case — including the fallback, which must be the same device MRU
-          // the pill shows.
-          // Same resolver `startAgentRuntimes` uses to start the runtime this
-          // message runs on, so the model stamped here and the model it runs on
-          // cannot come out different. `teamIdForSend` is the team this send
-          // already resolved (session list first); letting the MRU re-derive it
-          // from `current-team` read empty during cold start and turned a
-          // remembered model into "never picked".
-          const resolvedForSend = sendAgentId
-            ? resolveAgentSessionModel({
-                sessionId: sid,
-                agentId: sendAgentId,
-                teamId: teamIdForSend,
-                backendType: backendTypeForSend,
-                localDaemonActorId: localDaemonActorIdForSend,
-                sessionEstablishedModel: establishedForSend,
-              })
-            : null;
-          const selectedForSend = resolvedForSend?.selected ?? null;
-          const outgoingModel = selectedForSend?.modelId || "";
-          const mentionDeliverySnapshot: Record<string, "offline" | "stale"> = {};
-          for (const entry of engagedUiEntries) {
-            if (!agentForSend || entry.agent.id !== agentForSend.id) continue;
-            const snap = toMentionDeliverySnapshot(entry.uiState);
-            if (snap === "offline" || snap === "stale") {
-              mentionDeliverySnapshot[entry.agent.id] = snap;
-            }
-          }
+          const { messageId, createdAt, outgoingModel, outgoingMetadataBase } =
+            resolveSendContext();
           const outgoingMetadata = {
-            mention_actor_ids: mentionActorIds,
-            ...knowledgeRequestMetadata(text),
-            ...(voiceIntent
-              ? { input_source: "voice", voice_segment_id: voiceIntent.segmentId }
-              : {}),
-            ...(displayMentionActorIds.length > 0
-              ? { display_mention_actor_ids: displayMentionActorIds }
-              : {}),
-            ...(Object.keys(mentionDeliverySnapshot).length > 0
-              ? { mention_delivery_snapshot: mentionDeliverySnapshot }
-              : {}),
+            ...outgoingMetadataBase,
             ...(attachmentUrls.length > 0
               ? { attachment_urls: attachmentUrls }
-              : {}),
-            ...(structuredAttachments.length > 0
-              ? { attachments: structuredAttachments }
               : {}),
           };
           sessionFlowLog("send.proto_created", {
@@ -620,9 +623,6 @@ export function useChatSend({
             mentionActorIds,
             displayMentionActorIds,
             attachmentUrls,
-            ...(structuredAttachments.length > 0
-              ? { attachments: structuredAttachments }
-              : {}),
             workspaceIdHint: null,
           });
           sessionFlowLog("send.outbox_enqueue.ok", {
@@ -678,6 +678,7 @@ export function useChatSend({
       //      pick participants. The typed text is preserved as the opening
       //      message rather than dropped.
       if (draftPreselectedActor) {
+        if (creatingSessionRef.current) return;
         const picks =
           draftPreselectedActor.kind === 'agent'
             ? {
@@ -709,6 +710,7 @@ export function useChatSend({
         return;
       }
       if (welcomeQuickChatAgent) {
+        if (creatingSessionRef.current) return;
         setWelcomeSessionStarting(true);
         try {
           await createSessionAndSendFirst(message, {
@@ -738,6 +740,12 @@ export function useChatSend({
       agents: { id: string; displayName: string }[]
     },
   ): Promise<boolean> => {
+    if (creatingSessionRef.current) {
+      sessionFlowLog("session_create.skip_in_flight", {});
+      return false;
+    }
+    creatingSessionRef.current = true;
+    try {
     const teamIdForSend = sheetTeamId;
     sessionFlowLog("session_create.begin", {
       teamId: teamIdForSend,
@@ -921,6 +929,9 @@ export function useChatSend({
           : undefined,
       );
       return false;
+    }
+    } finally {
+      creatingSessionRef.current = false;
     }
   };
   return { handleSubmit, createSessionAndSendFirst, sendIntoSession };

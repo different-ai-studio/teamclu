@@ -23,7 +23,8 @@ import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunInventory, verifyRemoval, deleteChildren } from "./inventory.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
 import { makeAppStorageOps, withContentMd5 } from "./storage.js";
-import { getFcClient, getFunctionForVerification, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
+import { makeFcVersions, type FcVersions, type VersionConfig } from "./versions.js";
+import { appComputeAccount, getFcClient, getFunctionForVerification, makeFcOps, readAppsFcVpcConfig, resolveFcEndpoint } from "./fc.js";
 import { getSlsClient, makeSlsOps, resolveAppsSls } from "./sls.js";
 import type {
   AppPlatform,
@@ -38,10 +39,21 @@ function inRegion(profile: AppsOssProfile, region: string): AppsOssProfile {
   return region === profile.region ? profile : { ...profile, region };
 }
 
+declare module "../provider.js" {
+  interface ComputeDriver {
+    fcVersions?(expected?: VersionConfig): FcVersions;
+  }
+}
+
 function aliyunCompute(profile: AppsOssProfile, env: NodeJS.ProcessEnv): ComputeDriver {
   const resourceGroupId = env.APPS_FC_RESOURCE_GROUP_ID?.trim() || undefined;
   let archiveClient: ReturnType<typeof getAppsS3Client> | undefined;
   return {
+    fcVersions(expected) {
+      const accountId = appComputeAccount(profile.region, env);
+      if (!accountId) throw new Error("fc_version_unverified");
+      return makeFcVersions(getFcClient(profile), { accountId, region: profile.region }, expected);
+    },
     deleteChildren: (r, step, signal, beforeDelete) => deleteChildren(getFcClient(profile), r, step, signal, beforeDelete, resourceGroupId),
     verifyRemoval: (resources, step, target) => verifyRemoval(getFcClient(profile), resources, step, target, resourceGroupId),
     configured: () => !!resolveFcEndpoint(undefined, env),

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import type { QuickChatState } from '@/hooks/use-quick-chat-readiness'
 
 const h = vi.hoisted(() => ({
@@ -15,8 +15,19 @@ vi.mock('@/lib/session/create-quick-session', () => ({
   describeQuickSessionFailure: () => ({ title: 'x', description: 'y' }),
 }))
 vi.mock('@/components/sidebar/NewChatSplitButton', () => ({
-  NewChatSplitButton: ({ onPrimaryClick }: { onPrimaryClick: () => void }) => (
-    <button type="button" data-testid="quick-new-chat" onClick={onPrimaryClick} />
+  NewChatSplitButton: ({
+    creating,
+    onPrimaryClick,
+  }: {
+    creating: boolean
+    onPrimaryClick: () => void
+  }) => (
+    <button
+      type="button"
+      data-testid="quick-new-chat"
+      data-creating={creating ? 'true' : 'false'}
+      onClick={onPrimaryClick}
+    />
   ),
 }))
 vi.mock('@/components/sidebar/ContactsNavEntry', () => ({ ContactsNavEntry: () => null }))
@@ -29,7 +40,8 @@ import { NavRail } from '../NavRail'
 
 describe('NavRail quick new chat', () => {
   beforeEach(() => {
-    h.createQuickSession.mockClear()
+    h.createQuickSession.mockReset()
+    h.createQuickSession.mockResolvedValue({ ok: true as const, agentDisplayName: 'Bot' })
   })
 
   // On a cold start the background resolve runs for 1–1.5 s after the button
@@ -55,5 +67,30 @@ describe('NavRail quick new chat', () => {
     render(<NavRail />)
     fireEvent.click(screen.getByTestId('quick-new-chat'))
     expect(h.createQuickSession).not.toHaveBeenCalled()
+  })
+
+  it('ignores repeated rapid clicks and shortcuts while quick session is in flight, then recovers', async () => {
+    const target = { agentId: 'a1', displayName: 'Bot', source: 'local' as const }
+    h.state = { kind: 'ready', target }
+    let resolveFirst!: (v: { ok: true; agentDisplayName: string }) => void
+    h.createQuickSession
+      .mockImplementationOnce(() => new Promise((res) => { resolveFirst = res }))
+      .mockResolvedValueOnce({ ok: true as const, agentDisplayName: 'Bot' })
+
+    render(<NavRail />)
+    const btn = screen.getByTestId('quick-new-chat')
+
+    fireEvent.click(btn)
+    fireEvent.click(btn)
+    fireEvent.keyDown(document, { key: 'n', metaKey: true })
+
+    expect(h.createQuickSession).toHaveBeenCalledTimes(1)
+    expect(btn).toHaveAttribute('data-creating', 'true')
+
+    resolveFirst({ ok: true, agentDisplayName: 'Bot' })
+    await waitFor(() => expect(btn).toHaveAttribute('data-creating', 'false'))
+
+    fireEvent.click(btn)
+    expect(h.createQuickSession).toHaveBeenCalledTimes(2)
   })
 })

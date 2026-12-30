@@ -1,3 +1,5 @@
+import { fcEnabled } from "./fc-state.js";
+import { usesPrivateFcOrigin } from "../apps-origin-auth.js";
 import { isZipArtifact } from "./archive-evidence.js";
 import { isEnvironmentRepositoryId } from "../app-platform/deps.js";
 import { ApiError } from "../http-utils.js";
@@ -92,6 +94,20 @@ export async function deploymentHistory(store: ReleaseStore, userId: string, tar
       items.some(row => row.serving !== (row.attemptId === servingAttempt?.attemptId)) ||
       (nextCursor !== null && (items.length !== limit || nextCursor !== items.at(-1)?.attemptId ||
         nextCursor === cursor))) environmentUnavailable();
+  if (usesPrivateFcOrigin() && fcEnabled({ appId: target.appId, environmentId: target.appEnvironmentId }, "rollback")) {
+    const rows = servingAttempt ? [...items, servingAttempt] : items;
+    const statuses = await Promise.resolve(store.rpc("fc_rollback_status", {
+      p_user: userId, p_app: target.appId, p_environment: target.appEnvironmentId, p_deployments: rows.map(row => row.attemptId),
+    })).catch(() => undefined);
+    for (const row of rows) {
+      const status = statuses?.error?.code === "PT403" ? "admin_required" :
+        !statuses?.error && (statuses?.data as Record<string, string> | undefined)?.[row.attemptId];
+      row.rollbackAvailable = status === "available" && row.status === "succeeded" && !row.serving && !!servingAttempt;
+      row.unavailableReason = row.rollbackAvailable ? null : row.serving ? "serving" :
+        status && ["admin_required", "protected_environment", "busy", "config_changed", "version_unavailable"].includes(status)
+          ? status : "version_unavailable";
+    }
+  }
   return {appId: target.appId, appEnvironmentId: target.appEnvironmentId, name, branch, bindingRevision,
     items, servingAttempt, nextCursor};
 }

@@ -42,6 +42,7 @@ export function NarrowChatHeader() {
   React.useEffect(() => () => setSheetOpen(false), [setSheetOpen])
   const [moreOpen, setMoreOpen] = React.useState(false)
   const [creatingSession, setCreatingSession] = React.useState(false)
+  const creatingSessionRef = React.useRef(false)
 
   const showHeaderNewChat = currentView === 'chat' && !!activeSessionId
   const showSettingsButton = !hideExtensionSettingsButton
@@ -49,7 +50,8 @@ export function NarrowChatHeader() {
   const showNavToggle = !isSoloBuild() && !embedMode
 
   const handleQuickNewChat = React.useCallback(() => {
-    if (creatingSession) return
+    if (creatingSessionRef.current) return
+    creatingSessionRef.current = true
     setCreatingSession(true)
     void createQuickSession()
       .then((result) => {
@@ -72,8 +74,11 @@ export function NarrowChatHeader() {
         const { title, description } = describeQuickSessionFailure('server_error', t)
         toast.error(title, { description })
       })
-      .finally(() => setCreatingSession(false))
-  }, [creatingSession, t])
+      .finally(() => {
+        creatingSessionRef.current = false
+        setCreatingSession(false)
+      })
+  }, [t])
 
   const openSettings = React.useCallback(() => {
     setMoreOpen(false)
