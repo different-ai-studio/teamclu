@@ -812,9 +812,14 @@ declare module "../provider.js" {
 // A partial UpdateFunction proof cannot authorize pinning an existing site.
 // Compare every effective VersionConfig field, including absence. SDK inputs
 // and responses use different prototypes and layer readback adds size metadata.
+// FC serializes unused mounts as configuration objects with explicit empty lists.
+function noMounts(config: { mountPoints?: unknown } | null | undefined) {
+  return config == null || (Array.isArray(config.mountPoints) && config.mountPoints.length === 0);
+}
+
 export function supportedEntryFunction(fn: $fc.Function): boolean {
   if (fn.customContainerConfig || fn.customDNS || fn.instanceLifecycleConfig || fn.gpuConfig ||
-      fn.nasConfig || fn.ossMountConfig || fn.juiceFsConfig || fn.polarFsConfig || fn.microSandboxConfig) return false;
+      !noMounts(fn.nasConfig) || !noMounts(fn.ossMountConfig) || fn.juiceFsConfig || fn.polarFsConfig || fn.microSandboxConfig) return false;
   return deploymentStatusMatches(fn, true) &&
     (fn.layers == null || (Array.isArray(fn.layers) && fn.layers.every(layer => typeof layer?.arn === "string" && layer.arn.trim())));
 }

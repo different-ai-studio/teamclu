@@ -230,3 +230,15 @@ test("only an initial baseline can omit the environment marker without rewriting
     await assert.rejects(bad.ops.readLatestBaseline!(target, true));
   }
 });
+
+test("FC returns explicit empty NAS and OSS mount lists for ordinary ZIP functions", async () => {
+  const read = (extra: object) => fixture({ getFunctionWithOptions: async () => ({
+    body: { ...latest, ...extra },
+  }) }).ops.readLatestBaseline!(target);
+  await read({ nasConfig: { userId: -1, groupId: -1, mountPoints: [] }, ossMountConfig: { mountPoints: [] } });
+  for (const key of ["nasConfig", "ossMountConfig"]) {
+    for (const mountPoints of [null, {}, [{ mountDir: "/data" }]]) {
+      await assert.rejects(read({ [key]: { mountPoints } }));
+    }
+  }
+});
