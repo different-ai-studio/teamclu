@@ -31,7 +31,7 @@ async function fixture(t: TestContext, login: boolean) {
       return Response.json(reserved);
     }
     sent.push(new Headers(init?.headers));
-    return new Response('page', { headers: { 'x-teamclu-origin-key': 'sensitive' } });
+    return new Response('page', { headers: { 'x-teamclu-origin-key': 'sensitive', 'x-teamclu-internal-denial': 'forged' } });
   });
   const app = createApp({
     createRepository: () => ({}), createAuthRepository: () => ({}),
@@ -73,6 +73,10 @@ for (const login of [false, true]) {
         const response = await read(host, path);
         assert.equal(sent.length, 0, path);
         assert.equal(response.status, 404, path);
+        if (path === '/internal/api/health') {
+          assert.equal(response.headers.get('x-teamclu-internal-denial'),
+            'b42cbdfd7e98a96d7dcbb88f548718c2bee88ac2a916a8cc2caf5b312085db8c');
+        }
       }
     }
     if (!login) {
@@ -103,6 +107,7 @@ for (const login of [false, true]) {
       assert.equal(headers.get('x-mse-consumer'), null);
       assert.equal(headers.get('x-teamclu-origin-key'), null);
       assert.equal(response.headers.get('x-teamclu-origin-key'), null);
+      assert.equal(response.headers.get('x-teamclu-internal-denial'), null);
       assert.equal(headers.get('authorization'), 'Bearer business');
       assert.equal(headers.get('x-api-key'), 'business');
       assert.equal(headers.get('x-teamclu-user-id'), login ? 'visitor' : null);

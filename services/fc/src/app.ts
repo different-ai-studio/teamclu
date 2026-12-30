@@ -10,6 +10,7 @@ import { createHonoRouterAdapter } from "./lib/hono-adapter.js";
 import { isRateLimited, resolveClientIp } from "./lib/rate-limit.js";
 import { handleSyncRequest } from "./lib/legacy-sync.js";
 import * as admin from "./lib/admin-handlers.js";
+import { denialHeader, originDenial } from "./lib/app-api/origin-health.js";
 import { isInternalPath } from "./lib/app-api/internal-path.js";
 import { httpsRedirect, isServable, namespaceReservation, proxyToApp, type LookupVanityApp } from "./lib/apps-vanity.js";
 import { appsFcRouteDomain, parseAppPublicHost } from "./lib/apps-public-host.js";
@@ -228,7 +229,13 @@ export function createApp(deps: AppDeps): Hono {
       const reserved = namespaceReservation(target);
       if (isInternalPath(path)) {
         try {
-          if (await reserved(target.id)) return new Response(null, { status: 404, headers: { "cache-control": "no-store" } });
+          if (await reserved(target.id)) {
+            const headers = new Headers({ "cache-control": "no-store" });
+            if (c.req.method === "GET" && path === "/internal/api/health" && target.environmentId) {
+              headers.set(denialHeader, originDenial(target.id, target.environmentId));
+            }
+            return new Response(null, { status: 404, headers });
+          }
         } catch {
           return new Response(null, { status: 503 });
         }
@@ -291,6 +298,8 @@ export function createApp(deps: AppDeps): Hono {
       }
       if (target.multi && !origin) return c.text("app origin is unavailable", 503);
       const res = await proxyToApp(c.req.raw, target.fcEndpoint, fetch, gate.identity, origin, target.id, reserved);
+      // Only a denial before the login wall may carry ingress evidence.
+      res.headers.delete(denialHeader);
       logReservedPrefixForward(target.id, path, res.status);
       // Sliding renewal rides along on whatever the app answered.
       if (gate.setCookie) res.headers.append("Set-Cookie", gate.setCookie);
