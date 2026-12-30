@@ -60,8 +60,8 @@ grant select on amux.environment_gateway_dependencies to teamclu_migration_owner
 grant references(app_id,id) on amux.app_api_documents to teamclu_migration_owner;
 grant trigger on amux.app_api_document_publications to teamclu_migration_owner;
 SQL
-for f in ../migrations/202612311{05000,10000,20000,21000,22000,23000,24000}_app_api_origin_*.sql; do
+for f in ../migrations/202612311{05000,10000,20000,21000,22000,23000,24000,25000}_app_api_origin_*.sql; do
   db -1 -c 'set local role teamclu_migration_owner' -f "$f"
 done
 bash run.sh app_api_origin_secret.sql app_api_origin_paths.sql app_api_origin_placement.sql app_api_origin_serving.sql app_api_origin_publication.sql \
-  app_api_origin_binding.sql app_api_origin_acceptance.sql
+  app_api_origin_binding.sql app_api_origin_acceptance.sql app_api_origin_caller_hosts.sql
