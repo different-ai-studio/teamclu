@@ -1,3 +1,4 @@
+import { isSelectable } from '@/lib/apps/environment-selection'
 import { isAppSummary } from '@/lib/apps/app-summary'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -17,6 +18,7 @@ import type {
   DocumentDiff,
   Diagnosis,
   EntryEvidence,
+  EnvironmentCaller,
 } from '@/lib/backend/internal-api'
 
 const api = () => getBackend().apps.internalApi
@@ -68,7 +70,11 @@ export function InternalApiDialog({
 
 // Every query lives in a keyed subtree. A late reply cannot outlive its team,
 // account, app, page, or selected operation.
-function Read<T>({ load, children }: { load: () => Promise<T>; children: (data: T) => React.ReactNode }) {
+function Read<T>({ load, children, errorLabel = 'readError' }: {
+  load: () => Promise<T>
+  children: (data: T) => React.ReactNode
+  errorLabel?: string
+}) {
   const l = useLabel()
   const [query] = React.useState(() => load)
   const [result, set] = React.useState<{ data: T } | { failed: true }>()
@@ -87,7 +93,7 @@ function Read<T>({ load, children }: { load: () => Promise<T>; children: (data: 
     }
   }, [query])
   if (!result) return <p role="status">{l('loading')}</p>
-  return 'failed' in result ? <p role="alert">{l('readError')}</p> : <>{children(result.data)}</>
+  return 'failed' in result ? <p role="alert">{l(errorLabel)}</p> : <>{children(result.data)}</>
 }
 type Submit = (run: () => Promise<unknown>) => void
 const SubmitContext = React.createContext<Submit>(() => {})
@@ -151,7 +157,7 @@ function Check({
     </label>
   )
 }
-type View = 'catalog' | 'documents' | 'requests' | 'inbox' | 'confirmations'
+type View = 'credentials' | 'catalog' | 'documents' | 'requests' | 'inbox' | 'confirmations'
 export function AppInternalApiTab(scope: Scope) {
   return <Workspace key={JSON.stringify([scope.teamId, scope.userId, scope.appId])} {...scope} />
 }
@@ -260,8 +266,8 @@ function Workspace({ teamId, userId, appId }: Scope) {
   }
   function content(admin?: string, name?: string, check?: React.ReactNode) {
     const tabs: View[] = admin
-      ? ['catalog', 'documents', 'requests', 'inbox', 'confirmations']
-      : ['catalog', 'confirmations']
+      ? ['catalog', 'documents', 'requests', 'inbox', 'credentials', 'confirmations']
+      : ['catalog', 'credentials', 'confirmations']
     const current = tabs.includes(view) ? view : 'catalog'
     return (
       <>
@@ -304,6 +310,7 @@ function Workspace({ teamId, userId, appId }: Scope) {
           {admin && (current === 'inbox' || current === 'requests') && (
             <Requests app={admin} kind={current} />
           )}
+          {current === 'credentials' && <section className={card}><CallerPicker team={teamId} /></section>}
           {current === 'confirmations' && <Confirmations team={teamId} user={userId} />}
         </div>
       </>
@@ -371,6 +378,7 @@ function Catalog({ team, admin }: { team: string; admin?: string }) {
                   )}
                 </pre>
               </details>
+              <EnvironmentAccess team={team} op={op} />
               {admin &&
                 (admin === op.appId ? <Provider app={admin} id={op.id} /> : <Caller app={admin} op={op} />)}
             </div>
@@ -507,6 +515,208 @@ function EntryCheck({ app, expire }: { app: string; expire: () => void }) {
     </section>
   )
 }
+function EnvironmentPicker({
+  appId, label, children,
+}: {
+  appId: string
+  label: string
+  children: (environmentId: string) => React.ReactNode
+}) {
+  const l = useLabel()
+  const [id, select] = React.useState('')
+  return (
+    <Read load={() => getBackend().apps.listAppEnvironments(appId)}>
+      {({ items }) => (
+        <>
+          <label className={row}>
+            {l(label)}
+            <select aria-label={l(label)} className={picker} value={id} onChange={e => select(e.target.value)}>
+              <option value="">{l('chooseEnvironment')}</option>
+              {items.filter(isSelectable).map(env => (
+                <option key={env.appEnvironmentId} value={env.appEnvironmentId}>
+                  {env.name} · {env.appEnvironmentId}
+                </option>
+              ))}
+            </select>
+          </label>
+          {id && <React.Fragment key={id}>{children(id)}</React.Fragment>}
+        </>
+      )}
+    </Read>
+  )
+}
+
+function EnvironmentAdmin({
+  appId, id, team, children,
+}: {
+  appId: string
+  id: string
+  team: string
+  children: React.ReactNode
+}) {
+  const l = useLabel()
+  return (
+    <Read load={() => getBackend().apps.getApp(appId, { appEnvironmentId: id, includeOriginSecurity: false })}>
+      {detail => detail?.id === appId && detail.teamId === team && detail.appEnvironmentId === id &&
+        detail.canManageDeployment === true ? children : <p>{l('environmentAdminRequired')}</p>}
+    </Read>
+  )
+}
+
+const picker = 'min-w-0 max-w-full rounded-lg border border-border bg-paper px-2 py-1 text-[12px]'
+function CallerPicker({ team, op, target }: { team: string } & (
+  { op: CatalogDetail; target: string } | { op?: undefined; target?: undefined }
+)) {
+  const l = useLabel()
+  const apps = useAppsStore(s => s.items)
+  const choices = apps.filter(a => a.teamId === team && a.id !== op?.appId)
+  const [app, select] = React.useState('')
+  const id = choices.find(a => a.id === app)?.id
+  return (
+    <>
+      <label className={row}>
+        {l('callerApp')}
+        <select className={picker} aria-label={l('callerApp')} value={id ?? ''} onChange={e => select(e.target.value)}>
+          <option value="">{l('chooseApp')}</option>
+          {choices.map(a => <option key={a.id} value={a.id}>{a.name} · {a.id}</option>)}
+        </select>
+      </label>
+      {id && (
+        <EnvironmentPicker key={id} appId={id} label="callerEnvironment">
+          {env => {
+            const caller = { callerAppId: id, callerAppEnvironmentId: env }
+            return op ? (
+              <GrantCheck caller={caller} op={op} target={target} />
+            ) : (
+              <EnvironmentAdmin appId={id} id={env} team={team}>
+                <CredentialCheck caller={caller} />
+              </EnvironmentAdmin>
+            )
+          }}
+        </EnvironmentPicker>
+      )}
+    </>
+  )
+}
+
+function EnvironmentAccess({ team, op }: { team: string; op: CatalogDetail }) {
+  const l = useLabel()
+  const [open, toggle] = React.useReducer(v => !v, false)
+  return (
+    <section className={card}>
+      <Button size="sm" variant="outline" aria-expanded={open} onClick={toggle}>
+        {l('environmentAccess')}
+      </Button>
+      {open && (
+        <EnvironmentPicker appId={op.appId} label="targetEnvironment">
+          {id => (
+            <EnvironmentAdmin appId={op.appId} id={id} team={team}>
+              <CallerPicker team={team} op={op} target={id} />
+            </EnvironmentAdmin>
+          )}
+        </EnvironmentPicker>
+      )}
+    </section>
+  )
+}
+
+// The selection keys above scope both readback and confirmation. A 202 clears
+// the previous receipt. Only a new metadata read may report confirmation.
+function EnvironmentCheck<T>({ load, children }: { load: () => Promise<T>; children: (data: T) => React.ReactNode }) {
+  const l = useLabel()
+  const [revision, refresh] = React.useReducer(n => n + 1, 0)
+  const [state, set] = React.useState<'busy' | 'accepted' | 'writeError' | 'changeRejected'>()
+  const pending = React.useRef(false)
+  const submit: Submit = async run => {
+    if (pending.current) return
+    pending.current = true
+    set('busy')
+    try {
+      await run()
+      set('accepted')
+    } catch (error) {
+      const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+      set(typeof status === 'number' && [401, 403, 404, 409, 422].includes(status) ? 'changeRejected' : 'writeError')
+    } finally {
+      pending.current = false
+    }
+  }
+  return (
+    <SubmitContext.Provider value={submit}>
+      <p className="text-muted-foreground">{l('notTested')}</p>
+      <Button size="sm" variant="outline" disabled={state === 'busy'} onClick={() => { set(undefined); refresh() }}>
+        {l('checkConnection')}
+      </Button>
+      {state ? <p role={state === 'writeError' || state === 'changeRejected' ? 'alert' : 'status'}>{l(state)}</p> : (
+        <Read key={revision} load={load} errorLabel="environmentCheckFailed">{children}</Read>
+      )}
+    </SubmitContext.Provider>
+  )
+}
+
+const grantLabels = {
+  accepted: 'configuring', pending_deployment: 'waiting_deploy', publication_confirmed: 'confirmed',
+  revoking: 'withdrawal_pending', denial_verified: 'denialVerified', revocation_confirmed: 'revoked',
+}
+function GrantCheck({ caller, op, target }: { caller: EnvironmentCaller; op: CatalogDetail; target: string }) {
+  const l = useLabel()
+  const provider = { targetAppId: op.appId, targetAppEnvironmentId: target }
+  const input = { ...provider, ...caller, operationId: op.id, method: op.method, path: op.path }
+  return (
+    <EnvironmentCheck load={async () => {
+      const receipt = await api().checkEnvironmentGrant(input)
+      const grant = receipt.grant
+      if (grant !== null && (typeof grant.edgeId !== 'string' || !grant.edgeId ||
+        !Object.prototype.hasOwnProperty.call(grantLabels, grant.status))) throw new Error('Invalid grant receipt')
+      return receipt
+    }}>
+      {({ grant }) => (
+        <>
+          <p className={mono}>{caller.callerAppEnvironmentId} → {target} · {op.method} {op.path}</p>
+          <p>{l(grant === null ? 'notGranted' : grantLabels[grant.status] ?? 'unknown')}</p>
+          <p>{l('environmentImpact')}</p>
+          {grant === null || grant.status === 'revocation_confirmed' || grant.status === 'denial_verified' ? (
+            <Action confirm name="grantEnvironment" run={() => api().grantEnvironment(input)} />
+          ) : ['accepted', 'pending_deployment', 'publication_confirmed'].includes(grant.status) && (
+            <Action confirm name="revokeEnvironment" run={() => api().revokeEnvironment(provider, grant.edgeId)} />
+          )}
+        </>
+      )}
+    </EnvironmentCheck>
+  )
+}
+
+function CredentialCheck({ caller }: { caller: EnvironmentCaller }) {
+  const l = useLabel()
+  return (
+    <EnvironmentCheck load={async () => {
+      const key = await api().environmentKeyStatus(caller)
+      if (!Number.isSafeInteger(key.affectedEdges) || key.affectedEdges < 0 ||
+        typeof key.reservationId !== 'string' || !key.reservationId ||
+        !['available', 'pending_deployment', 'disabling'].includes(key.status)) throw new Error('Invalid credential status')
+      return key
+    }}>
+      {key => (
+        <>
+          <p>{l('affectedEdges')} · {key.affectedEdges}</p>
+          {key.status === 'pending_deployment' && <p>{l('waiting_deploy')}</p>}
+          {key.status === 'disabling' && <p>{l('disabling')}</p>}
+          {(key.status === 'disabling' || (key.status === 'available' && key.affectedEdges > 0)) && (
+            <>
+              <p>{l('rotationImpact')}</p>
+              <Action
+                confirm
+                name={key.status === 'disabling' ? 'renewApproval' : 'reauthorize'}
+                run={() => api().reauthorizeEnvironment(caller, key.reservationId)}
+              />
+            </>
+          )}
+        </>
+      )}
+    </EnvironmentCheck>
+  )
+}
+
 function Guard() {
   const l = useLabel()
   return <p className="rounded-lg bg-panel p-2 text-ink-2">{l('guard')}</p>
