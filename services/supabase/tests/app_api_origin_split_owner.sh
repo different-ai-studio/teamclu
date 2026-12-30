@@ -27,6 +27,9 @@ from unnest(array['apps','actors','app_environments','app_secrets','app_secret_m
  'app_api_environment_edges','app_api_apig_rules','app_releases','app_environment_fc_state',
  'app_api_b1_receipts','app_release_archive_recoveries','app_api_operations','app_api_gateway_candidates',
  'app_api_environment_operations','app_api_document_publications','app_api_operation_versions',
+ 'app_api_stage_one_idempotency','app_api_jobs','app_api_key_jobs','app_api_scoped_key_jobs','app_api_stage_one_routes',
+ 'app_api_stage_one_route_callers','app_api_direct_routes','app_api_scoped_withdrawals',
+ 'app_api_withdrawal_queue',
  'app_api_documents','app_api_catalog_receipts','app_api_environments',
  'app_api_signing_keys','app_api_enrollments','app_lifecycle_operations',
  'app_api_scoped_origins','app_environment_migrations','app_environment_bindings',
@@ -91,6 +94,7 @@ db -1 -c 'set transaction read only' -c 'set local role teamclu_migration_owner'
 for f in ../migrations/202612311{05000,10000,20000,21000,22000,23000,24000,25000,30000}_app_api_origin_*.sql; do
   db -1 -c 'set local role teamclu_migration_owner' -f "$f"
 done
+db -1 -c 'set local role teamclu_migration_owner' -f ../migrations/20261231131000_app_api_kong_retirement.sql
 postcheck=../manual/hangzhou-dev/app-api-origin-postcheck.sql
 if out=$(db -1 -c 'revoke execute on function amux.app_api_apig_next(uuid,text,integer) from service_role' \
   -c 'set local role teamclu_migration_owner' -f "$postcheck" -c rollback 2>&1) ||
@@ -100,4 +104,4 @@ if out=$(db -1 -c 'revoke execute on function amux.app_api_apig_next(uuid,text,i
 fi
 db -1 -c 'set transaction read only' -c 'set local role teamclu_migration_owner' -f "$postcheck"
 bash run.sh app_api_apig_retirement.sql app_api_origin_secret.sql app_api_origin_paths.sql app_api_origin_placement.sql app_api_origin_serving.sql app_api_origin_publication.sql \
-  app_api_origin_binding.sql app_api_origin_acceptance.sql app_api_origin_caller_hosts.sql app_api_origin_status.sql
+  app_api_origin_binding.sql app_api_origin_acceptance.sql app_api_origin_caller_hosts.sql app_api_origin_status.sql app_api_kong_retirement.sql

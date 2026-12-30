@@ -75,7 +75,7 @@ for phase in c1 origin; do
   if [[ $phase == c1 ]]; then
     cp ../migrations/2026123110[1-4]000_*.sql "$batch/"
   else
-    cp ../migrations/202612311*_app_api_origin_*.sql "$batch/"
+    cp ../migrations/202612311*_app_api_origin_*.sql ../migrations/20261231131000_app_api_kong_retirement.sql "$batch/"
   fi
   expected=$(printf '%s\n' "$predecessor"; cd "$batch"; printf '%s\n' *.sql | LC_ALL=C sort)
   for run in 1 2; do
@@ -86,6 +86,7 @@ for phase in c1 origin; do
     [[ $(db -c 'select count(*) from amux.app_api_apig_jobs') == 0 ]]
   done
 done
+[[ $(db -c 'select count(*) from amux.app_api_environments where kong_retired_at is not null') == 0 ]]
 [[ $(db -c 'select count(*) from amux.app_api_origin_checks') == 0 ]]
 [[ $(db -c 'select count(*) from amux.app_secrets where previous_origin_revision is not null or previous_origin_ciphertext is not null') == 0 ]]
 echo 'PASS C1 and origin upgrade preserves historical bindings without enrollment'

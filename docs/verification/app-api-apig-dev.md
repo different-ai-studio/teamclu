@@ -331,3 +331,24 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 - FC 4,222 通过，58 跳过（含本地 Supabase 不可达），0 失败。前端 8 文件 241 项通过，FC 生产、测试和前端类型检查通过。
 - 隔离 PG17 空库 359 份本地迁移、230 组 pgTAP 全过，包括上游锁失败用例。旧库升级、分离 owner 10 组、并发凭据登记通过。真实 PG17 与模拟 APIG 联合测试 7/7。自托管账本与杭州 dev 账本独立。
 - STS 已核对 teamclu-dev 账号 1664167993086068，cn-hangzhou 的 APIG ListGateways 返回 totalSize=0。未验证登录后目录、私网 DNS、真实回源或授权撤权。兼容发布不配置网关，后续隔离准入须另验。
+
+### 2026-12-30 旧任务修复与杭州 dev 再复核
+
+**暂缓发布。** 以下结论更新上节的 Studio 处理建议和九份迁移计划。远端 dev 仍为 `d3c05184e`。本地修改未推送，未对杭州 dev 执行退役 SQL。
+
+- 17:38:18（北京时间），teamclu-db 在独立 DMS 连接回读确认，Studio [历史测试](../../services/supabase/tests/studio_write_routines.test.sql#L70) 要求的列表函数 EXECUTE 保留。对账函数仅允许 Studio 无转授权的这一签名，并检查原 owner、SECURITY DEFINER 和定义。其他例程冲突为 0。三名 reader 的表写权限均为 0。未改应用 ACL 与 RLS。账本仍为 351，摘要未变。DMS 回滚演练不能代替实际 Job 的 session_user。
+- 17:39:35，DBA 复核两项生命周期函数均为 teamclu_platform_admin 所有的 DEFINER，正文摘要与安装脚本一致。旧任务表、两类密钥任务表及网关表均属 teamclu_migration_owner，四表 TRIGGER、SELECT 均有效，RLS 已开启且该角色无行过滤。
+- 17:39:54，ACK 仍是原失败 Job，无后继 Job。Cloud API 1/1、镜像 69a25505，未配置 APIG 或平台 invoke。先由前序发布负责人按授权重新验证 #2838。确认真实对账通过、账本及发布健康，再跑[完整预检](../../services/supabase/manual/hangzhou-dev/app-api-origin-precheck.sql)，包括新增依赖可见性。若无插队，预期 352 加十份到 362。按发布时文件名及实际账本重新计算摘要。
+
+#### 退役顺序
+
+1. 前九份 Origin 迁移后追加 [131000](../../services/supabase/migrations/20261231131000_app_api_kong_retirement.sql)。默认保留所有网关行为。旧任务、新旧密钥任务在入队时锁定对应网关。手动重试可能只改身份，因此同事务插入旧操作回执时也检查退役状态。退役后拒绝旧写入，Cloud API 对该冲突返回 409。APIG 队列独立。
+2. 确认迁移、Cloud API 发布和旧 owner 权限后，由 DBA 按批准窗口以原 owner 执行[生命周期替换](../../services/supabase/manual/hangzhou-dev/app-api-kong-lifecycle.sql)。两项定义一起替换，保留 owner 和 ACL。若需临时 CREATE，须在同一受控事务中收回并独立回读。核对旧 owner 的表权限、RLS、触发器及普通网关的撤权路径。失败停止，不标记退役。
+3. 再次核对目标账号、库、旧网关 ID、工作负载下线及无活动连接。仅在授权后以迁移角色执行[杭州 dev 标记脚本](../../services/supabase/manual/hangzhou-dev/app-api-kong-retire.sql)。脚本限定三个 NOLOGIN 角色、190/190 代次和四条历史路由。未确认写入、未完成撤权或仍有关联均阻断。不得清队列、补造成功或跳过 A2 删除校验。
+4. 独立回读仅目标有退役时间，核对历史任务、审计、身份、路由、未完成数和 APIG 队列。用隔离样例验证旧 PUT 和暂停返回 409，卸载不产生旧任务，其他网关仍能撤权。退役后保留标记和兼容函数，发生异常时暂停切换并按真实状态对账。不得通过清除标记恢复流量。
+
+#### 本地验证范围
+
+- 隔离 PostgreSQL 17 空库执行 360 份迁移，231 组 pgTAP 通过，凭据并发测试通过。历史库升级重复执行后保留原绑定，无网关自动标记。分离 owner 11 组通过，旧函数由夹具 supabase_admin 持有。退役测试覆盖待确认写入、未完成任务、活动路由、密钥任务、禁用 PUT、暂停、重试不得恢复已暂停身份、正常卸载、审计和兄弟网关继续撤权。
+- FC 测试 4,224 通过、58 跳过、0 失败。生产及测试类型检查通过。真实 PG17 与模拟 APIG 联合测试 7/7 通过。中间一轮分离角色测试中 origin_acceptance 出现一次 psql 变量语法错误，后续两次分离角色和空库均通过，未定位偶发原因。
+- 未执行杭州 dev 标记脚本、真实旧 owner 替换、线上物理删除或实际流量验收。未重跑前序发布，未开启平台 invoke，未部署香蕉。

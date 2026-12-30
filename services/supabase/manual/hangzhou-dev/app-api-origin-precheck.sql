@@ -16,6 +16,16 @@ begin
       raise exception 'missing row lock privilege on amux.%',obj;
     end if;
   end loop;
+  foreach obj in array array['app_api_stage_one_idempotency','app_api_jobs','app_api_key_jobs','app_api_scoped_key_jobs','app_api_stage_one_routes',
+ 'app_api_stage_one_route_callers','app_api_direct_routes','app_api_scoped_withdrawals',
+ 'app_api_withdrawal_queue','app_api_apig_gateways','app_api_environment_edges',
+    'app_api_environment_identities','app_api_environments'] loop
+    if not has_table_privilege('amux.'||obj,'SELECT') or row_security_active(('amux.'||obj)::regclass)
+       or (obj in ('app_api_stage_one_idempotency','app_api_jobs','app_api_key_jobs','app_api_scoped_key_jobs','app_api_environments')
+           and not has_table_privilege('amux.'||obj,'TRIGGER')) then
+      raise exception 'missing retirement privileges or incomplete visibility on amux.%',obj;
+    end if;
+  end loop;
   for obj,col in select t,c from (values
     ('teams','id'),('teams','oid'),('app_links','team_id'),('app_links','app_id'),
     ('agents','id'),('agents','owner_member_id'),('agents','status'),
@@ -25,7 +35,7 @@ begin
       raise exception 'missing SELECT on amux.%.%',obj,col;
     end if;
   end loop;
-  foreach obj in array array['app_api_operations','app_secrets','app_api_apig_rules',
+  foreach obj in array array['app_api_environments','app_api_operations','app_secrets','app_api_apig_rules',
     'app_api_apig_routes','app_api_deploy_scopes'] loop
     if not exists(select from pg_class where oid=to_regclass('amux.'||obj)
         and relowner=current_user::regrole and relrowsecurity and not relforcerowsecurity) then

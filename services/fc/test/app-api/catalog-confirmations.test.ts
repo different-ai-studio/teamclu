@@ -9,7 +9,7 @@ const base = '/v1/teams/' + id(1) + '/api-confirmations';
 const proposal = { appId: id(2), reviewerUserId: id(3), action: 'grant',
   input: { operationId: id(4), callerAppId: id(5) } };
 
-function fixture(config = {}, override = {}, denyAction = null) {
+function fixture(config = {}, override = {}, denyAction = null, failure = {code:'PT403',message:'internal_sql_error'}) {
   const calls: any[] = [];
   const app = createApp({
     stageOneManagement: { environmentId: id(6), defaultAccess: true, ...config },
@@ -20,7 +20,7 @@ function fixture(config = {}, override = {}, denyAction = null) {
       serviceRoleClient: async () => ({ from: legacyCallerMode, async rpc(name, params) {
         assert.equal(name, 'app_api_confirmations');
         calls.push(params);
-        if (params.p_action === denyAction) return { error:{code:'PT403',message:'internal_sql_error'} };
+        if (params.p_action === denyAction) return { error: failure };
         const row = { ...proposal, teamId: id(1), id: id(8), agentUserId: id(7), digest: token, gatewayEnvironmentId: id(6),
           preview: { targetAppId: id(2), operations: [] }, expiresAt: '2099-01-01T00:00:00Z',
           status: params.p_action === 'approve' ? 'approved' : 'pending', ciphertext: 'private-test', ...override };
@@ -101,4 +101,17 @@ test('authority lost after preview rejects consumption without exposing pending 
   assert.equal(response.status,403);
   assert.deepEqual(calls.map(c=>c.p_action),['get','approve']);
   assert.doesNotMatch(await response.text(),/private-test|ciphertext|internal_sql_error/);
+});
+
+test('confirmation approval preserves only the exact retirement conflict', async () => {
+  for (const message of ['app_api_gateway_retired', 'app_api_gateway_retired private SQL']) {
+    const review = fixture({controllerUnavailable:true}, {action:'withdraw',input:{operationId:id(4)}},
+      'approve', {code:'PT409',message});
+    const result = await review.call('/'+id(8)+'/approve',{digest:token},'human');
+    assert.deepEqual(review.calls.map(c=>c.p_action),['get','approve']);
+    assert.equal(result.status,409);
+    const text = await result.text();
+    assert.equal(text.includes('app_api_gateway_retired'),message === 'app_api_gateway_retired');
+    assert.doesNotMatch(text,/private SQL/);
+  }
 });

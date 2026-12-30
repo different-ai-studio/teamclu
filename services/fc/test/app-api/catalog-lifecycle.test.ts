@@ -102,3 +102,29 @@ test('legacy PUT and document publishing identify managed-route and retirement c
     assert.doesNotMatch(await unsafe.text(), /private SQL/);
   }
 });
+
+test('retired gateway conflicts come from the transaction, including during an access freeze', async () => {
+  const freeze = { controllerUnavailable: true, catalogAccessDisabled: true };
+  const conflict = 'app_api_gateway_retired';
+  for (const [path, method, data, rpc] of [
+    ['routes/' + id(8), 'PUT', { method: 'GET', path: '/internal/api/v1/items', enabled: false,
+      callerAppIds: [], environmentId: id(3), expectedVersion: 0 }, 'app_api_default_put_route'],
+    ['enrollment/actions', 'POST', { environmentId: id(3), role: 'provider', action: 'suspend',
+      expectedVersion: 1 }, 'app_api_default_enrollment_action'],
+    [operation + '/grants/' + id(2) + query, 'DELETE', undefined, 'app_api_operation'],
+    [own + query, 'DELETE', undefined, 'app_api_operation'],
+    ['documents/' + id(6) + '/publish', 'POST', { expectedVersion: 1, digest: token, confirmTeamVisibility: true,
+      compatibilityPolicy: 'v1', migrationNotes: 'm' }, 'app_api_origin_catalog'],
+  ] as const) {
+    const { request, calls } = fixture(freeze, 'PT409', conflict);
+    const res = await request(path, method, data);
+    assert.deepEqual(calls.map(c => c.name), [rpc]);
+    assert.equal(res.status, 409);
+    assert.match(await res.text(), /app_api_gateway_retired/);
+    const unsafe = await fixture(freeze, 'PT409', conflict + ' private SQL').request(path, method, data);
+    assert.equal(unsafe.status, 409);
+    assert.doesNotMatch(await unsafe.text(), /app_api_gateway_retired|private SQL/);
+  }
+  // An unavailable controller alone still permits a valid withdrawal.
+  assert.equal((await fixture(freeze).request(own + query, 'DELETE')).status, 200);
+});
