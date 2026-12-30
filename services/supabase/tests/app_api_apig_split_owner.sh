@@ -37,7 +37,7 @@ if out=$(db -1 -c 'revoke select(app_id) on amux.app_api_operations from teamclu
 fi
 as_owner "$precheck"
 
-for f in ../migrations/2026123108*_app_api_apig_*.sql; do
+for f in ../migrations/2026123109*_app_api_apig_*.sql; do
   echo "Applying ${f##*/} as teamclu_migration_owner"
   as_owner "$f"
 done

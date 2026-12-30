@@ -181,16 +181,16 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 
 ## Task 8 本地集成与杭州 dev 发布准备
 
-本轮只在本地合并 `origin/dev` 的 `725289818`（C1，#2822），合并提交 `c8c41d82f`。未发布或创建云资源。此前段落的 060500–061000 只描述历史草稿。六份未上线文件均顺延至 C1 之后，按下表发布，不携带旧编号，也不改已入账文件。
+本轮只在本地合并 `origin/dev` 的 `725289818`（C1，#2822），合并提交 `c8c41d82f`。未发布或创建云资源。此前段落的 060500–061000 只描述历史草稿。合入 dev #2819 后，六份未上线文件由 08 段顺延至动态 UI 迁移之后（仅文件名变更），按下表发布，不携带旧编号，也不改已入账文件。
 
 | Platform DB 新文件 | 发布前核对 |
 | --- | --- |
-| 20261231080000_app_api_apig_bindings.sql | 旧入口清单、C1 互斥、双端授权与凭据 |
-| 20261231080100_app_api_apig_reconcile.sql | 租约、旧入口拒绝证据、撤权与迟到回执 |
-| 20261231080200_app_api_apig_management.sql | 管理 RPC、撤权进度和 B1 兼容路径 |
-| 20261231080300_app_api_apig_lifecycle.sql | B1 函数原属主、部署回执表变更及不可变版本 |
-| 20261231080400_app_api_apig_retirement.sql | 卸载、退役与重新发行时复核旧入口 |
-| 20261231080500_app_api_apig_diagnostics.sql | 诊断权限及跨团队隔离 |
+| 20261231090000_app_api_apig_bindings.sql | 旧入口清单、C1 互斥、双端授权与凭据 |
+| 20261231090100_app_api_apig_reconcile.sql | 租约、旧入口拒绝证据、撤权与迟到回执 |
+| 20261231090200_app_api_apig_management.sql | 管理 RPC、撤权进度和 B1 兼容路径 |
+| 20261231090300_app_api_apig_lifecycle.sql | B1 函数原属主、部署回执表变更及不可变版本 |
+| 20261231090400_app_api_apig_retirement.sql | 卸载、退役与重新发行时复核旧入口 |
+| 20261231090500_app_api_apig_diagnostics.sql | 诊断权限及跨团队隔离 |
 
 ### 集成边界与故障验证
 
@@ -201,7 +201,7 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 
 ### 发布顺序和停止条件
 
-1. 发布前刷新 dev 与 GitOps 版本，核对杭州 dev 账号、常驻身份和 `cn-hangzhou`。记录实际镜像、平台账本、每个网关的有效及禁用授权数、凭据引用和在途任务。本地 GitOps 快照 `f65b07e69` 仅记录 331 条，无法替代线上账本。按 Git 树顶层 SQL 文件名用 C 排序、换行连接、无末尾换行计算 MD5。本地 dev 为 338 / `b855c3ac85b07d5aa6e4730fa86685bc`，本分支为 344 / `fe03d37cee2ec6ad0336e0f4a87bb756`。由 DBA 和发布任务按文件名逐项对账。若 C1 尚未完整发布、已出现旧候选、部分入账或差集变化，先停下重新验证。
+1. 发布前刷新 dev 与 GitOps 版本，核对杭州 dev 账号、常驻身份和 `cn-hangzhou`。记录实际镜像、平台账本、每个网关的有效及禁用授权数、凭据引用和在途任务。本地 GitOps 快照 `f65b07e69` 仅记录 331 条，无法替代线上账本。按 Git 树顶层 SQL 文件名用 C 排序、换行连接、无末尾换行计算 MD5。Task 8 初验时本地 dev 为 338 / `b855c3ac85b07d5aa6e4730fa86685bc`，当时本分支为 344 / `fe03d37cee2ec6ad0336e0f4a87bb756`。由 DBA 和发布任务按文件名逐项对账。若 C1 尚未完整发布、已出现旧候选、部分入账或差集变化，先停下重新验证。
 2. DBA 在实际迁移角色下只读执行 [APIG 权限预检](../../services/supabase/manual/hangzhou-dev/app-api-apig-precheck.sql)，核对四个待替换函数及回执表 owner、触发器、外键、EXECUTE、SELECT 和 RLS。对比独立清单与诊断可见行，尤其是 app_api_operations 的 id、app_id。缺权单独处理，不从本地夹具复制授权，不新建登录、不复用历史开窗。
 3. 经批准后按[杭州 dev 发布流程](../release/hangzhou-dev.md)在 PR 逐项列出六份 SQL 与外部依赖，验证 CI 和同次构建的镜像。先核对 preflight 与 apply 计划、Job 和最终账本，再检查 Cloud API 与 heartbeat 的摘要、Argo 版本、Ready、健康及授权数量。首次兼容发布不设 APP_API_APIG_CONFIG、APP_API_APIG_VERSIONS 或 APP_API_APIG_ADMISSION_ENABLED，保留旧 Kong。禁止同一网关环境双写。
 4. 资源准入另行确认。由基础设施负责人登记杭州 dev 私网实例、成本、清理责任和恢复版本，核对无公网监听、独立私网 DNS、域名额度、FC3 服务关联角色、ServiceTls=SIMPLE 和固定版本读回。Cloud API 使用现有身份，按客户端实际调用核对消费者、服务、路由、策略、发布及授权规则管理权限，含 RemoveConsumerAuthorizationRule、UpdateConsumer 和 UpdateHttpApiRoute。不得复用已清理的 PoC ID。仅在隔离样例准备完毕后配置新网关与版本，最后启用授权准入。
@@ -216,3 +216,7 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 - 以截至 20261231050000 的完整前置库启动独立副本，运行 `A1_DISPOSABLE_DATABASE=1 bash services/supabase/tests/app_api_apig_split_owner.sh`。B1 9 组通过，按分离角色安装 C1 九份和 APIG 六份，APIG 7 组及双会话竞争通过。事务内撤掉诊断列权限会按预期阻断，回滚后通过。测试角色、所有权和 RLS 由夹具模拟，预检时业务表为空，不能证明线上业务行可见。
 - services/fc 串行运行 `npm run typecheck && npm run build && npm test`，类型及构建通过，4,172 通过、61 跳过、0 失败。默认跳过包含未启动本地 Supabase 的测试和需显式开启的联测。一次与其他测试重叠的复跑因 127.0.0.1:9791 被占用导致 scoped-evidence 12 例失败，端口释放后重新执行全套通过。
 - 空库 344 份迁移、216 组 pgTAP 最终全部通过，0 隔离。早一轮 B1 recycle 和 runtime 两组遇到 app_secrets、app_environment_bindings 的 NOWAIT 表锁竞争。未确认持锁者，未改锁或放宽断言，相同校验和在独立副本复跑通过。
+
+### 兼容发布候选核对
+
+2026-12-30 合入 dev `e0ca50171`。#2819 使用 20261231080000，六份未发布 APIG 迁移整体顺延至 090000–090500，SQL 内容未改。以杭州 dev GitOps 过滤规则为准，主仓本地全量 339 → 345 与杭州 dev 的数量不同。杭州 dev 包含九份专用文件，排除七份生产专用文件。#2819 完成后应为 341 / `565e7b229bc0ba2232e5ccbdaae8c914`，本次目标 347 / `0d87c1c8604da0e3d793c88dd96093ac`，以实际 Job 与独立回读为验收依据。兼容发布不要求创建 APIG 或新增 RAM 授权，暂不开启私网 APIG。

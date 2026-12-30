@@ -12,7 +12,7 @@ db() { psql -XqtA -v ON_ERROR_STOP=1 "$@"; }
 # Compare all predecessor filenames. A matching last C1 file alone can
 # hide a missing dependency or a partially applied APIG batch.
 ledger() { db -c 'select filename from _selfhost.schema_migrations order by filename collate "C"'; }
-predecessor=$(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | LC_ALL=C awk '$0 < "20261231080000_"')
+predecessor=$(cd ../migrations; printf '%s\n' *.sql | LC_ALL=C sort | LC_ALL=C awk '$0 < "20261231090000_"')
 [[ $(ledger) == "$predecessor" ]] || exit 2
 db -1 <<'SQL' >/dev/null
 \i fixtures/app_api_1b.sql
@@ -45,12 +45,12 @@ snapshot() {
 before=$(snapshot)
 batch=$(mktemp -d)
 trap 'rm -rf -- "$batch"' EXIT
-cp ../migrations/20261231080000_app_api_apig_bindings.sql \
-   ../migrations/20261231080100_app_api_apig_reconcile.sql \
-   ../migrations/20261231080200_app_api_apig_management.sql \
-   ../migrations/20261231080300_app_api_apig_lifecycle.sql \
-   ../migrations/20261231080400_app_api_apig_retirement.sql \
-   ../migrations/20261231080500_app_api_apig_diagnostics.sql "$batch/"
+cp ../migrations/20261231090000_app_api_apig_bindings.sql \
+   ../migrations/20261231090100_app_api_apig_reconcile.sql \
+   ../migrations/20261231090200_app_api_apig_management.sql \
+   ../migrations/20261231090300_app_api_apig_lifecycle.sql \
+   ../migrations/20261231090400_app_api_apig_retirement.sql \
+   ../migrations/20261231090500_app_api_apig_diagnostics.sql "$batch/"
 expected=$(printf '%s\n' "$predecessor"; cd "$batch"; printf '%s\n' *.sql | LC_ALL=C sort)
 for run in 1 2; do
   APPLY_SEED=false MIGRATIONS_DIR="$batch" bash ../../../deploy/self-host/init/apply-migrations.sh >/dev/null
