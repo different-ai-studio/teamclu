@@ -154,7 +154,7 @@ select is(amux.environment_uninstall('list',jsonb_build_object('apps',jsonb_buil
 select throws_ok(format($q$select amux.environment_uninstall('claim',%L)$q$,:'f'),
  '55000','api_withdrawal_required','pending key prevents direct claim after all registered identities ACK');
 -- Stand in for the separately authenticated writer, covered by its own suite.
-update amux.app_api_scoped_withdrawals set removed_at=clock_timestamp() where job_id=(:'job'::jsonb->>'jobId')::uuid;
+update amux.app_api_scoped_withdrawals set removed_at=clock_timestamp(),writer_resource_version='234' where job_id=(:'job'::jsonb->>'jobId')::uuid;
 select is(amux.app_api_confirm_scoped_withdrawal(:'provider_proof',clock_timestamp()),false,'stale pre-removal challenge');
 select amux.app_api_scoped_withdrawal_challenges(:'op',:'gw2')->0 removed \gset
 select ok(amux.app_api_confirm_scoped_withdrawal(:'removed',clock_timestamp()),'fresh post-removal ACK');

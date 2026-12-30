@@ -60,9 +60,13 @@ select pg_temp.recycle(:'ea','purge',:'receipt');
 select is(pg_temp.claim(),null::jsonb,'early purge waits for outstanding STS');
 rollback to early;
 select pg_temp.age('29 days');
+select is(amux.environment_maintenance('purge',null),'[]'::jsonb,'no early discovery');
 select is(pg_temp.claim(),null::jsonb,'day 29');
 update amux.app_recycle_batches set deleted_at=now()-interval '720 hours',purge_after=now();
+select is(amux.environment_maintenance('purge',null),jsonb_build_array(:'a'::text),'only due purge');
+select is(amux.environment_maintenance('purge',:'a'),'[]'::jsonb,'purge app cursor');
 select pg_temp.claim() j \gset
+select is(amux.environment_maintenance('purge',null),'[]'::jsonb,'active lease hidden');
 select is(:'j'::jsonb->>'batchId',:'receipt'::jsonb->>'operationId','deadline claims exact batch');
 select is(pg_temp.claim(),null::jsonb,'lease prevents duplicate');
 select throws_ok(format('delete from amux.app_secrets where app_environment_id=%L',:'ea'),'55000',null,'lease alone cannot delete');

@@ -166,7 +166,7 @@ select ok(amux.app_api_request_scoped_removal(c,clock_timestamp()),'handoff exac
  from jsonb_array_elements(amux.app_api_scoped_withdrawal_challenges(null,:'env')||
    amux.app_api_scoped_withdrawal_challenges(null,:'gw2')) c;
 -- Simulate the separately authenticated writer's removal receipt.
-update amux.app_api_scoped_withdrawals set removed_at=clock_timestamp()
+update amux.app_api_scoped_withdrawals set removed_at=clock_timestamp(),writer_resource_version='234'
  where app_environment_id=:'et' and removal_requested_at is not null;
 select ok(amux.app_api_confirm_scoped_withdrawal(c,clock_timestamp()),'verified key removal')
  from jsonb_array_elements(amux.app_api_scoped_withdrawal_challenges(null,:'env')||

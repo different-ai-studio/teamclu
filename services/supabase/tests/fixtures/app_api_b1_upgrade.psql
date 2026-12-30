@@ -1,0 +1,48 @@
+-- Disposable PG17 database after B2, before either B1.API migration.
+-- Simulate the historical 3/2/2 shape without reading customer material.
+\set ON_ERROR_STOP on
+begin;
+do $check$
+begin
+ if inet_server_addr() is not null or current_user<>'supabase_admin'
+   or exists(select from amux.apps) or to_regclass('amux.app_api_deploy_scopes') is not null
+ then raise exception 'requires a disposable local B2 baseline'; end if;
+end $check$;
+\i ../manual/app-secret-cutover-functions.psql
+\i fixtures/app_api_1b.sql
+insert into amux.app_environments(app_id,name,branch) values(:'a','initial','main') returning id ea \gset
+insert into amux.app_environments(app_id,name,branch) values(:'b','initial','main') returning id eb \gset
+insert into amux.app_environment_migrations(app_id,initial_environment_id,phase,source_revision)
+ select app_id,id,'active',amux.app_environment_source_revision(app_id) from amux.app_environments;
+update amux.apps set default_environment_id=amux.initial_app_environment(id),default_work_environment_id=amux.initial_app_environment(id);
+update amux.app_environment_creation set enabled=true;
+insert into amux.app_api_environments(name) values ('secondary') returning id gw2 \gset
+insert into amux.app_environment_gateways values (:'b',:'eb',:'env'),(:'b',:'eb',:'gw2'),(:'a',:'ea',:'env');
+select (amux.app_api_ensure_caller(gateway_environment_id,app_id,gen_random_uuid()::text,gen_random_uuid()::text)).id
+ from amux.app_environment_gateways;
+insert into amux.app_api_enrollments(environment_id,team_id,app_id,role,state)
+ select gateway_environment_id,:'team',app_id,'caller','ready' from amux.app_environment_gateways;
+insert into amux.app_api_stage_one_routes(id,environment_id,team_id,target_app_id,method,path,enabled,
+ version,desired_generation,created_by,updated_by,target_app_environment_id)
+ select gen_random_uuid(),gateway_environment_id,:'team',app_id,'GET','/internal/api/v1/old',false,
+ 1,1,:'admin',:'admin',app_environment_id from amux.app_environment_gateways;
+select pg_temp.cutover(true,pg_temp.secret_check_id());
+create temp view inventory as
+ select (select jsonb_agg(to_jsonb(c)||jsonb_build_object('fingerprint',md5(s.ciphertext)) order by c.id)
+ from amux.app_api_callers c join amux.app_secrets s on s.id=c.secret_id) callers,
+ (select jsonb_agg(to_jsonb(r) order by r.id) from amux.app_api_stage_one_routes r where not enabled) routes;
+create temp table original as select * from inventory;
+\i ../migrations/20261231060000_app_api_b1_scope.sql
+\i ../migrations/20261231060100_app_api_b1_ack.sql
+\i ../migrations/20261231060200_app_api_b1_status.sql
+\i ../migrations/20261231060300_app_api_b1_deployment.sql
+\i ../migrations/20261231060400_app_api_b1_serving.sql
+\i ../manual/hangzhou-dev/app-api-b1-entrypoints.sql
+do $check$
+begin
+ if not exists(select from original where jsonb_array_length(callers)=3 and jsonb_array_length(routes)=3)
+   or exists(table original except table inventory)
+   or exists(select from amux.app_api_deploy_scopes)
+ then raise exception 'legacy inventory changed'; end if;
+end $check$;
+rollback;

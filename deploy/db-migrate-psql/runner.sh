@@ -51,6 +51,7 @@ printf '%s\n' "$EXPECTED_LEDGER_COUNT" | grep -Eq '^[1-9][0-9]*$' ||
 printf '%s\n' "$EXPECTED_LEDGER_MD5" | grep -Eq '^[a-f0-9]{32}$' ||
     die 'invalid predecessor ledger digest'
 
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "${MIGRATIONS_DIR:-/migration}"
 if [ ! -s migrations.sha256 ] ||
    grep -Evq '^[a-f0-9]{64}  [0-9]{14}_[A-Za-z0-9_]+\.sql$' migrations.sha256; then
@@ -64,6 +65,27 @@ if ! sha256sum -c migrations.sha256; then
     die 'migration bundle checksum mismatch'
 fi
 release_files=$(printf '%s\n' "$filenames" | paste -sd , -)
+
+# Only the production identity may consume adapters baked into this image.
+# A mounted release plan still selects canonical SQL, never replacement SQL.
+prod_adapters=0
+if [ "$EXPECTED_DB_HOST" = "$prod_host" ]; then
+    (cd "$here/prod" && sha256sum -c outputs.sha256 >/dev/null) ||
+        die 'invalid production adapter bundle'
+    inputs=$(awk '{print $2}' "$here/prod/inputs.sha256")
+    outputs=$(awk '{print $2}' "$here/prod/outputs.sha256")
+    [ -n "$inputs" ] && [ "$inputs" = "$outputs" ] ||
+        die 'production adapter inventory mismatch'
+    for filename in $filenames; do
+        if [ -f "$here/prod/$filename" ]; then
+            printf '%s\n' "$outputs" | grep -Fxq "$filename" ||
+                die 'unlisted production adapter'
+            grep -Fxq "$(sha256sum "$filename")" "$here/prod/inputs.sha256" ||
+                die 'production adapter input mismatch'
+            prod_adapters=1
+        fi
+    done
+fi
 
 driver=$(mktemp)
 trap 'rm -f "$driver"' EXIT
@@ -140,6 +162,22 @@ SET LOCAL ROLE NONE;
 DO $$ BEGIN IF session_user <> 'teamclu_platform_admin' OR current_user <> session_user
       THEN RAISE EXCEPTION 'wrong ledger identity'; END IF; END $$;
 \else
+\if :prod_adapters
+DO $$ BEGIN
+    IF NOT pg_has_role(session_user,'teamclu_platform_function_owner','SET')
+       OR pg_has_role('teamclu_migration_owner','teamclu_platform_function_owner','SET')
+       OR pg_has_role('teamclu_migration_owner','teamclu_platform_admin','SET')
+       OR has_schema_privilege('teamclu_platform_function_owner','amux','CREATE')
+       OR NOT has_column_privilege('teamclu_platform_function_owner','auth.users','id','SELECT')
+       OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname='teamclu_platform_function_owner'
+                      AND rolbypassrls AND NOT rolcanlogin AND NOT rolsuper)
+       OR NOT EXISTS (SELECT FROM pg_namespace WHERE nspname='app_api_writer'
+                      AND nspowner='teamclu_migration_owner'::regrole)
+       OR NOT EXISTS (SELECT FROM pg_extension WHERE extname='btree_gist'
+                      AND extnamespace='extensions'::regnamespace)
+    THEN RAISE EXCEPTION 'production adapter prerequisite drift'; END IF;
+END $$;
+\endif
 SELECT current_user AS migration_role;
 \endif
 ROLLBACK;
@@ -161,7 +199,11 @@ CHECK
 )
     fi
     for filename in $filenames; do
-        encoded_sql=$(base64 <"$filename")
+        source_file=$filename
+        if [ "$prod_adapters" = 1 ] && [ -f "$here/prod/$filename" ]; then
+            source_file="$here/prod/$filename"
+        fi
+        encoded_sql=$(base64 <"$source_file")
         # Server-side EXECUTE rejects embedded transaction control and psql
         # commands. Encode the file so its contents cannot break the wrapper.
         cat <<SQL
@@ -227,7 +269,7 @@ SQL
 
 psql -X --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse \
     --set=expected_database="$EXPECTED_DB_NAME" --set=expected_user="$EXPECTED_DB_USER" \
-    --set=migration_role="$migration_role" \
+    --set=prod_adapters="$prod_adapters" --set=migration_role="$migration_role" \
     --set=ledger_count="$EXPECTED_LEDGER_COUNT" --set=ledger_md5="$EXPECTED_LEDGER_MD5" \
     --set=release_files="$release_files" --set=apply="$apply" \
     --set=strict_owner="$strict_owner" --set=verify_dev_final_ledger="$verify_dev_final_ledger" --file="$driver"

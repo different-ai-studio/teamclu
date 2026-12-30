@@ -52,9 +52,41 @@ create temp table t (
 );
 grant select on t to anon, authenticated;
 
+-- Keep testing the legacy RPC on installations where its owner can create
+-- Auth rows. On split-role installations require denial, then model the
+-- GoTrue admin step in the test session, as in 077.
+create function pg_temp.provision(provider text, tenant text, title text, subject text,
+  kind text, display text, mobile text default null, mail text default null)
+returns table(user_id uuid, org_id uuid, provisioned_org boolean)
+language plpgsql as $$
+declare prep record; uid uuid;
+begin
+  if (select has_table_privilege(proowner,'auth.users','INSERT') from pg_proc
+      where oid='amux.ensure_handoff_identity(text,text,text,text,text,text,text,text)'::regprocedure) then
+    return query select r.user_id,r.org_id,r.provisioned_org from
+      amux.ensure_handoff_identity(provider,tenant,title,subject,kind,display,mobile,mail) r;
+    return;
+  end if;
+  select * into strict prep from amux.prepare_handoff_org(provider,tenant,title,subject,kind,mobile);
+  uid := prep.existing_user_id;
+  if uid is null then
+    begin
+      perform amux.ensure_handoff_identity(provider,tenant,title,subject,kind,display,mobile,mail);
+      raise exception 'unexpected legacy Auth write';
+    exception when insufficient_privilege then null;
+    end;
+    uid := gen_random_uuid();
+    insert into auth.users(id,email,aud,role,instance_id)
+      values(uid,uid::text||'@example.invalid','authenticated','authenticated','00000000-0000-0000-0000-000000000000');
+    select r.user_id into strict uid from amux.attach_handoff_identity(provider,tenant,subject,
+      prep.org_id,uid,kind,prep.provisioned_org,display,mobile,mail) r;
+  end if;
+  return query select uid,prep.org_id,prep.provisioned_org;
+end $$;
+
 insert into t (owner_id, org_id, provisioned)
 select r.user_id, r.org_id, r.provisioned_org
-  from amux.ensure_handoff_identity(
+  from pg_temp.provision(
     'betly', 'betly-org-new', 'New Climbing Gym', 'u-owner-1', 'admin', 'Alice Boss', '13800138001', 'Alice@Example.com'
   ) r;
 
@@ -93,7 +125,7 @@ select is(
 update t set
   owner_again = r.user_id,
   again_provisioned = r.provisioned_org
-from amux.ensure_handoff_identity('betly', 'betly-org-new', 'New Climbing Gym', 'u-owner-1', 'admin', 'Alice Boss') r;
+from pg_temp.provision('betly', 'betly-org-new', 'New Climbing Gym', 'u-owner-1', 'admin', 'Alice Boss') r;
 
 select is((select owner_again from t), (select owner_id from t), 'repeat login reuses existing identity');
 select is((select again_provisioned from t), false, 'repeat login reports provisioned_org = false');
@@ -103,7 +135,7 @@ update t set
   member_id = r.user_id,
   member_org = r.org_id,
   member_provisioned = r.provisioned_org
-from amux.ensure_handoff_identity('betly', 'betly-org-new', 'New Climbing Gym', 'u-member-1', 'member', null, '13800138002', null) r;
+from pg_temp.provision('betly', 'betly-org-new', 'New Climbing Gym', 'u-member-1', 'member', null, '13800138002', null) r;
 
 select is((select member_org from t), (select org_id from t), 'member lands in same provisioned org');
 select is((select member_provisioned from t), false, 'member login does not re-provision org');
