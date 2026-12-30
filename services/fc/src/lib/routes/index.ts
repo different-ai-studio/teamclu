@@ -48,6 +48,7 @@ import { registerDocumentTrash } from "./document-trash.js";
 import { registerOrgRoles } from "./org-roles.js";
 import { registerAdmin } from "./admin.js";
 import { registerWikiMaintainer } from "./wiki-maintainer.js";
+import { registerUiTemplates } from "./ui-templates.js";
 
 export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appCopyTick?: AppCopyTick, stageOneManagement: StageOneManagementConfig | null = readStageOneManagementConfig()) {
   registerEnvironmentApiGrants(router);
@@ -111,6 +112,8 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   // Owns /v1/teams/:teamId/wiki-maintainer* and must precede workspaces'
   // broader team route.
   registerWikiMaintainer(router);
+  // Owns /v1/teams/:teamId/ui-templates* and must precede workspaces.
+  registerUiTemplates(router);
   // Org roles own /v1/teams/:teamId/roles* (OpenAPI listOrgRoles).
   registerOrgRoles(router);
   registerWorkspaces(router);

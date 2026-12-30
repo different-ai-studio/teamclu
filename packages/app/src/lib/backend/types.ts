@@ -1993,7 +1993,27 @@ export type EnvironmentDeploymentPage = AppTarget & {
   nextCursor: string | null;
 };
 
+export interface AppViewRecord {
+  id: string;
+  appId: string;
+  viewId: string;
+  title: string;
+  description: string;
+  path: string;
+  paramsSchema: Record<string, unknown>;
+  enabled: boolean;
+  updatedAt: string;
+}
+
 export interface AppsBackend {
+  listAppViews?(appId: string): Promise<AppViewRecord[]>;
+  setAppViewEnabled?(appId: string, viewId: string, enabled: boolean): Promise<AppViewRecord>;
+  createViewEmbedToken?(appId: string, viewId: string): Promise<{
+    token: string;
+    expiresAt: string;
+    appId: string;
+    viewId: string;
+  }>;
   previewEnvironmentRollback(target: AppTarget, deploymentId: string): Promise<EnvironmentRollbackPreview>;
   rollbackEnvironmentDeployment(target: AppTarget, confirmation: EnvironmentRollbackConfirmation): Promise<EnvironmentRollbackReceipt>;
   listEnvironmentDeployments(target: AppTarget, cursor?: string): Promise<EnvironmentDeploymentPage>;
@@ -2361,6 +2381,12 @@ export interface DiagnosticsBackend {
   uploadZip(body: Blob): Promise<DiagnosticReceipt>;
 }
 
+export interface UiTemplatesBackend {
+  list(teamId: string): Promise<import("@/stores/ui-templates-store").UiTemplateRecord[]>;
+  upsert(input: import("@/stores/ui-templates-store").SaveUiTemplateInput): Promise<import("@/stores/ui-templates-store").UiTemplateRecord>;
+  remove(teamId: string, slug: string): Promise<void>;
+}
+
 export interface TeamCluBackend {
   kind: BackendKind;
   auth: AuthBackend;
@@ -2390,6 +2416,7 @@ export interface TeamCluBackend {
   documentLibraries: DocumentLibrariesBackend;
   documentTrash: DocumentTrashBackend;
   wikiMaintainer: WikiMaintainerBackend;
+  uiTemplates?: UiTemplatesBackend;
   teamEnvSecrets: TeamEnvSecretsBackend;
   orgRoles: OrgRolesBackend;
   approvals: ApprovalsBackend;

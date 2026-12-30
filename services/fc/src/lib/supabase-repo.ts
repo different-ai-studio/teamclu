@@ -162,6 +162,8 @@ import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
 import { makeDocumentTrashRepo } from "./supabase-repo/document-trash.js";
 import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
+import { createUiTemplatesRepo } from "./supabase-repo/ui-templates.js";
+import { createAppViewsRepo } from "./supabase-repo/app-views.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
 import { makeTeamCluAppsRepo } from "./teamclu-apps/repo.js";
 import { makeAppMainSessionRepo } from "./teamclu-apps/main-session-repo.js";
@@ -5931,6 +5933,21 @@ export function createSupabaseBusinessRepository(options) {
       supabase,
       serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    // ─── Team declarative dynamic UI templates (#2815) ──────────────────────
+    ...createUiTemplatesRepo({
+      client: supabase,
+      getUserId: async () => {
+        const { data } = await getCurrentUser();
+        return data?.user?.id ?? null;
+      },
+    }),
+
+    // ─── Self-built app declared chat views (#2816) ─────────────────────────
+    ...createAppViewsRepo({
+      client: supabase,
+      serviceClient: serviceRoleClient,
     }),
 
     // ─── Org roles catalog ───────────────────────────────────────────────────

@@ -4061,6 +4061,116 @@ paths:
       responses:
         "204": { description: Uninstalled. }
         "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/ui-templates:
+    get:
+      operationId: listUiTemplates
+      summary: List team declarative dynamic UI templates (#2815)
+      tags: [DynamicUI]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Team UI templates list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { type: object }
+        "403": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: upsertUiTemplate
+      summary: Create or update a team declarative dynamic UI template (#2815)
+      tags: [DynamicUI]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, name, specTemplate]
+      responses:
+        "200":
+          description: Upserted UI template.
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/ui-templates/{slug}:
+    delete:
+      operationId: deleteUiTemplate
+      summary: Delete a team declarative dynamic UI template (#2815)
+      tags: [DynamicUI]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted. }
+  /v1/apps/{appId}/views:
+    get:
+      operationId: listAppViews
+      summary: List declared chat views synced from teamclu.app.json (#2816)
+      tags: [Apps]
+      parameters:
+        - name: appId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Declared app views with runtime enabled state.
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/views/{viewId}:
+    patch:
+      operationId: setAppViewEnabled
+      summary: Enable or disable a declared chat view without redeploying (#2816)
+      tags: [Apps]
+      parameters:
+        - name: appId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: viewId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+      responses:
+        "200":
+          description: Updated app view record.
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/apps/{appId}/views/{viewId}/embed-token:
+    post:
+      operationId: createAppViewEmbedToken
+      summary: Mint a short-lived viewer-scoped embed token for the single-instance App Side Panel (#2816)
+      tags: [Apps]
+      parameters:
+        - name: appId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: viewId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Short-lived viewer-scoped embed token and resolved URL.
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/wiki-maintainer:
     get:
       operationId: getWikiMaintainerStatus

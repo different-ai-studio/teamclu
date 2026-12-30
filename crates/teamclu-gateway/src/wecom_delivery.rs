@@ -239,6 +239,7 @@ pub fn progress_think_frame(p: &Progress<'_>) -> String {
 /// The closing line *replaces* the timer rather than dropping it: WeCom kept
 /// showing a line a later frame had merely removed from the end of the block.
 pub fn think_closed_with(steps: &[String], closing_line: &str, body: &str) -> String {
+    let body = crate::dynamic_ui::degrade_dynamic_ui_for_im(body);
     let mut lines: Vec<&str> = recent_steps(steps).iter().map(String::as_str).collect();
     lines.push(closing_line);
     let full = format!("<think>{}</think>\n\n{}", lines.join("\n"), body);
@@ -320,6 +321,8 @@ pub fn still_running_close_with_notice(elapsed: Duration, notice: Option<&str>) 
 /// Split a markdown answer on blank lines, then lines, then char boundaries,
 /// so each piece stays under `max_bytes`. Multi-part replies get `（n/m）`.
 pub fn split_markdown_segments(text: &str, max_bytes: usize) -> Vec<String> {
+    let degraded = crate::dynamic_ui::degrade_dynamic_ui_for_im(text);
+    let text = degraded.as_str();
     if text.is_empty() {
         return Vec::new();
     }

@@ -20,6 +20,7 @@ import {
   openAppAccess,
   openAppAuth,
   openAppCron,
+  openAppViews,
   openAppData,
   openAppDataTable,
   openAppEnv,
@@ -199,6 +200,7 @@ interface Summary {
     | null
   files: { count: number; more: boolean; bytes: number | null } | null
   cronJobs: number | null
+  views: { total: number; enabled: number } | null
   env: { count: number; secrets: number } | null
   /** Null for an app whose repo is not ours to read (see isGiteaManaged). */
   gitHead: AppGitHead | null
@@ -215,6 +217,7 @@ function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
       tables: null,
       files: null,
       cronJobs: null,
+      views: null,
       env: null,
       gitHead: null,
     },
@@ -223,6 +226,7 @@ function emptySummarySnapshot(key: string, managed: boolean): SummarySnapshot {
       tables: true,
       files: true,
       cronJobs: true,
+      views: true,
       env: true,
       gitHead: managed,
     },
@@ -292,6 +296,14 @@ function useAppSummary(app: AppRow): { summary: Summary; loading: SummaryLoading
       () => {},
     )
     settle('cronJobs', async () => (await backend.listAppCronJobs(panelTarget(app)))?.length ?? null)
+    settle('views', async () => {
+      if (!backend.listAppViews) return null
+      const rows = await backend.listAppViews(app.id)
+      return {
+        total: rows.length,
+        enabled: rows.filter((r) => r.enabled).length,
+      }
+    })
     settle('env', async () => {
       const env = await backend.listAppEnv(panelTarget(app))
       return env ? {
@@ -576,6 +588,20 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
           count: summary.cronJobs,
         })
 
+  const viewsValue = (() => {
+    if (!summary.views) return t('apps.controlPanel.summaryViewsEmpty', '未声明')
+    if (summary.views.total === 0) return t('apps.controlPanel.summaryViewsEmpty', '未声明')
+    if (summary.views.enabled === summary.views.total) {
+      return t('apps.controlPanel.summaryViews', '{{count}} 个视图', {
+        count: summary.views.total,
+      })
+    }
+    return t('apps.controlPanel.summaryViewsPartial', '{{enabled}}/{{total}} 启用', {
+      enabled: summary.views.enabled,
+      total: summary.views.total,
+    })
+  })()
+
   const envValue = (() => {
     if (!summary.env) return t('apps.controlPanel.summaryRestricted', '仅创建者可见')
     const count = t('apps.controlPanel.summaryEnvVars', '{{count}} 个变量', {
@@ -686,6 +712,16 @@ function SelectedAppControlPanel({ app }: AppControlPanelProps) {
             testId="app-control-open-cron"
             onOpen={() => openDetail(() => openAppCron(app, t('apps.cron.tabTitle', '定时任务')))}
           />
+          {!app.appEnvironmentId && (
+            <SummaryRow
+              label={t('apps.views.tabTitle', '对话视图')}
+              description={t('apps.controlPanel.viewsHint', '在聊天中唤起的右侧分栏页')}
+              value={viewsValue}
+              loading={summaryLoading.views}
+              testId="app-control-open-views"
+              onOpen={() => openDetail(() => openAppViews(app, t('apps.views.tabTitle', '对话视图')))}
+            />
+          )}
         </Group>
         <Group title={t('apps.mainSession.group', 'Agent')}>
           <AppMainSessionRow app={app} />
