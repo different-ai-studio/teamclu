@@ -5,14 +5,9 @@ import { registerApps } from "../../src/lib/routes/apps.js";
 import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { makeEnvironmentManagementRepo } from "../../src/lib/app-environments/management.js";
 
-test("recycle bin requires pilot and verified caller, refuses selectors and never caches metadata", async t => {
+test("recycle bin requires a verified caller, refuses selectors and never caches metadata", async () => {
   const appId = "10000000-0000-4000-8000-000000000001";
   const api = new Hono();
-  const prior = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (prior === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = prior;
-  });
   const calls: unknown[] = [];
   let userId = "";
   let error: {code: string} | null = null;
@@ -27,11 +22,8 @@ test("recycle bin requires pilot and verified caller, refuses selectors and neve
   registerApps(createHonoRouterAdapter(api,{createRepository:()=>repository,createAuthRepository:()=>({})}));
   const read = (query = "") => api.request(`/v1/apps/${appId}/environment-recycle-bin${query}`,
     { headers:{authorization:"Bearer fixture"} });
-  delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
   assert.equal((await read()).status,401);
   userId = "verified";
-  assert.equal((await read()).status,404);
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   assert.equal((await read("?userId=forged")).status,400);
   const response = await read();
   assert.equal(response.status,200);

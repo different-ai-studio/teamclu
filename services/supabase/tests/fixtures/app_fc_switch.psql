@@ -140,6 +140,9 @@ select is(pg_temp.c(:'f3','claim',:'body3')#>>'{fcCandidate,from}','42','second 
 select is(pg_temp.c(:'f3','latest',:'body3')->>'state','write','same SHA new deployment');
 select is(pg_temp.c(:'f3','reserve',:'body3')->>'state','reserved','new version reservation');
 select is(pg_temp.c(:'f3','bound',:'body3'::jsonb||'{"versionId":"43"}')->>'state','bound','new numeric version');
+\if :{?fc_readback_tests}
+\i fixtures/app_fc_readback.psql
+\endif
 select is(pg_temp.c(:'f3','candidate',:'body3'::jsonb||jsonb_build_object('versionId','43','evidence',
  :'ev'::jsonb||jsonb_build_object('versionId','43','attemptId',:'f3'::jsonb->'attemptId')))->>'state','candidate','second evidence');
 select :'done'::jsonb||jsonb_build_object('from','42','to','43','entry',(:'done'::jsonb->'entry')||'{"mode":"stable","versionId":"43"}') done3 \gset

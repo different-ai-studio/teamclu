@@ -96,7 +96,10 @@ select throws_ok(format('update amux.app_environments set desired_config_ref=''c
 select is((select count(*) from amux.app_environment_deployments where environment_id=:'ea'),0::bigint,'no synthetic deployment');
 insert into amux.app_environment_fc_versions(app_id,environment_id,operation_id,account_id,region,function_id,function_name,source,status)
  values(:'a',:'ea',(:'f'::jsonb->>'operationId')::uuid,'123','cn-hangzhou','fn','receipt-a','adopt','publishing');
-select throws_ok('insert into amux.app_environment_fc_versions select * from amux.app_environment_fc_versions','23505',null,'one intent per operation');
+select throws_ok($$insert into amux.app_environment_fc_versions(
+  app_id,environment_id,operation_id,account_id,region,function_id,function_name,source,status)
+  select app_id,environment_id,operation_id,account_id,region,function_id,function_name,source,status
+  from amux.app_environment_fc_versions$$,'23505',null,'one intent per publisher');
 select throws_ok($$update amux.app_environment_fc_versions set version_id='LATEST'$$,'23514',null,'numeric version only');
 select throws_ok(format('update amux.app_environment_fc_versions set app_id=%L',:'b'),'23503',null,'composite ownership');
 -- Stand in for verified switch transaction (M2).

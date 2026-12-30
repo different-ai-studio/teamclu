@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { FcVersions } from "../app-platform/aliyun/versions.js";
 import { constantTimeEquals, APP_ACTION_TOKEN_KIND, APP_STORAGE_TOKEN_KIND } from "../provisioning/app-secrets.js";
@@ -18,9 +17,11 @@ export type FcEvidence = LedgerEvidence & VersionRef & {
   database: Database | null;
   artifactDigest: string;
   configRef: string | null;
-  runtimeConfigMac: string;
-  desiredConfigMac: string;
-  keyVersion: string;
+  configVerification?: "qualified_readback_v1";
+  // Only receipts written before qualified readback carry these fields.
+  runtimeConfigMac?: string;
+  desiredConfigMac?: string;
+  keyVersion?: string;
   secretRefs: SecretRef[];
 };
 export type EvidenceAttempt = VersionRef & {
@@ -51,14 +52,21 @@ const digest = (s: unknown) => nonempty(s) && /^sha256:[a-f0-9]{64}$/.test(s);
 const version = (s: unknown) => nonempty(s) && /^[a-zA-Z0-9_.-]{1,64}$/.test(s);
 const scope = (t: FcTarget) => [t.accountId, t.region, t.appId, t.environmentId, t.functionName, t.functionId];
 
-function configMac(t: FcTarget, keyVersion: string, key: Buffer, vars: Variables) {
+export class FcConfigChanged extends Error {
+  constructor() { super("fc_config_changed"); }
+}
+
+function configEntries(t: FcTarget, vars: Variables) {
   check(vars?.TEAMCLU_APP_ID === t.appId && vars.TEAMCLU_APP_ENVIRONMENT_ID === t.environmentId);
-  const entries = Object.keys(vars).sort().filter(name => name !== "TEAMCLU_DEPLOY_MARKER").map(name => {
-    // Internal API credentials need gateway-specific validation in T11.
+  return Object.keys(vars).sort().filter(name => name !== "TEAMCLU_DEPLOY_MARKER").map(name => {
     check(!name.startsWith("TEAMCLU_INTERNAL_API_") && typeof vars[name] === "string");
     return [name, vars[name]];
   });
-  return createHmac("sha256", key).update(JSON.stringify(["teamclu.fc.runtime.v1", keyVersion, scope(t), entries])).digest("hex");
+}
+
+// Request-local only. No variable material or derived digest enters a receipt.
+export function sameRuntimeVariables(target: FcTarget, actual: Variables, desired: Variables) {
+  return isDeepStrictEqual(configEntries(target, actual), configEntries(target, desired));
 }
 
 const credentials = [
@@ -101,11 +109,6 @@ export function createFcEvidenceReader(sources: Sources) {
   return {
     async captureEvidence(target: FcTarget, attemptId: string): Promise<FcEvidence> {
       try {
-        const { env } = sources;
-        const keyVersion = env.APPS_FC_EVIDENCE_KEY_VERSION;
-        const key = Buffer.from(env.APPS_FC_EVIDENCE_KEY ?? "", "base64");
-        check(version(keyVersion) && key.length === 32 && key.toString("base64") === env.APPS_FC_EVIDENCE_KEY &&
-          !key.equals(Buffer.from(env.APP_SECRETS_ENCRYPTION_KEY ?? "", "base64")));
         check(Object.keys(target).length === 6 && scope(target).every(nonempty) && nonempty(attemptId));
         const attempt = await sources.readAttempt(target, attemptId);
         const { versionId, artifactDigest, configRef, checksum, desired } = attempt;
@@ -115,24 +118,35 @@ export function createFcEvidenceReader(sources: Sources) {
         const vars = body.environmentVariables;
         check(body.functionName === target.functionName && body.functionId === target.functionId &&
           body.codeChecksum === checksum && nonempty(vars?.TEAMCLU_DEPLOY_MARKER));
-        const runtimeConfigMac = configMac(target, keyVersion, key, vars);
-        const desiredConfigMac = configMac(target, keyVersion, key, desired);
+        if (!sameRuntimeVariables(target, vars, desired)) throw new FcConfigChanged();
         const evidence = await runtimeEvidence(sources, target, vars, attempt.database);
         return { target: { ...target }, attemptId, versionId, artifactDigest, configRef,
-          keyVersion, runtimeConfigMac, desiredConfigMac, ...evidence };
-      } catch { throw Error("fc_evidence_unavailable"); }
+          configVerification: "qualified_readback_v1", ...evidence };
+      } catch (error) {
+        if (error instanceof FcConfigChanged) throw error;
+        throw Error("fc_evidence_unavailable");
+      }
     },
   };
 }
 
 export type BlockReason = "missing_evidence" | "binding_changed" | "config_changed" | "credentials_changed" |
-  "ledger_changed" | "ledger_unreadable" | "key_changed";
+  "ledger_changed" | "ledger_unreadable";
+
+function verifiedReceipt(e: FcEvidence) {
+  if (Object.hasOwn(e, "configVerification"))
+    return e.configVerification === "qualified_readback_v1" &&
+      !["keyVersion", "runtimeConfigMac", "desiredConfigMac"].some(k => Object.hasOwn(e, k));
+  // Legacy receipts were accepted only with a matching MAC pair. Neither
+  // value is used to authenticate a fresh read or compared across releases.
+  return version(e.keyVersion) && nonempty(e.runtimeConfigMac) && /^[0-9a-f]{64}$/.test(e.runtimeConfigMac) &&
+    e.runtimeConfigMac === e.desiredConfigMac;
+}
 
 function complete(value: unknown): value is FcEvidence {
   const e = value as FcEvidence;
   return !!e?.target && scope(e.target).every(nonempty) && nonempty(e.attemptId) && numeric(e.versionId) &&
-    digest(e.artifactDigest) && (e.configRef === null || nonempty(e.configRef)) && version(e.keyVersion) &&
-    [e.runtimeConfigMac, e.desiredConfigMac].every(m => nonempty(m) && /^[0-9a-f]{64}$/.test(m)) &&
+    digest(e.artifactDigest) && (e.configRef === null || nonempty(e.configRef)) && verifiedReceipt(e) &&
     Array.isArray(e.secretRefs) && e.secretRefs.some(r => r?.kind === APP_CRON_SIGNING_KEY_KIND) &&
     e.secretRefs.some(r => r?.kind === "database_password") === (e.database !== null) &&
     new Set(e.secretRefs.map(r => r?.kind)).size === e.secretRefs.length &&
@@ -150,10 +164,6 @@ export function compareEvidence(saved: unknown, current: FcEvidence): BlockReaso
   const blocked: BlockReason[] = [];
   if (!isDeepStrictEqual(saved.target, current.target) || !isDeepStrictEqual(saved.database, current.database))
     blocked.push("binding_changed");
-  if (saved.keyVersion !== current.keyVersion) blocked.push("key_changed");
-  if (!constantTimeEquals(saved.runtimeConfigMac, current.runtimeConfigMac) ||
-      !constantTimeEquals(current.runtimeConfigMac, current.desiredConfigMac) ||
-      !constantTimeEquals(saved.runtimeConfigMac, saved.desiredConfigMac)) blocked.push("config_changed");
   if (!isDeepStrictEqual(saved.secretRefs, current.secretRefs)) blocked.push("credentials_changed");
   if (saved.ledgerState === "unreadable" || current.ledgerState === "unreadable") blocked.push("ledger_unreadable");
   else if (saved.ledgerState !== current.ledgerState || saved.ledgerDigest !== current.ledgerDigest) blocked.push("ledger_changed");

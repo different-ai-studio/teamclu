@@ -100,7 +100,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const config = { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: region, APPS_OSS_BUCKET: "stage",
     APPS_CLOUD_API_URL: "", AUTH_BASE_URL: "https://api.test",
     APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
-    APPS_PUBLIC_DOMAIN: "apps.test", TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId };
+    APPS_PUBLIC_DOMAIN: "apps.test" };
   for (const [k,v] of Object.entries(config)) {
     const saved = process.env[k];
     t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });
@@ -111,8 +111,13 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     default_environment_id: initial, default_work_environment_id: initial, multi_environment_enabled_at: "2026-01-01",
     fc_function_name: "a-k7m2q9vx4n8p", fc_region: region, oss_bucket: null, provision_status: "ready",
     git_remote_url: "https://github.com/example/demo.git", deploy_attempt_id: randomUUID() };
+  const priorDeployment = randomUUID();
+  let baseline: "success" | "lost" | undefined;
+  let publisherId: string | undefined;
   const secrets: any[] = [];
   const db = appsSupabase({ sharedState: { apps: [app], app_secrets: secrets, app_secret_mode: [{ singleton: true, enabled: true }],
+    app_environment_deployments: [{ environment_id: appEnvironmentId, verified_id: priorDeployment,
+      generation: "1", idempotency_key: priorDeployment, source_ref: sourcePin.commitSha }],
     app_environment_migrations: [{ app_id: appId, phase: "active", initial_environment_id: initial }],
     app_environments: [initial, appEnvironmentId].map(id => ({ id, app_id: appId, lifecycle: "active" })) } });
   const calls: string[] = [];
@@ -133,10 +138,9 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
   const {platform} = createFakeAppPlatform({ region });
   const endpoint = "https://hello.cn-hangzhou-vpc.fcapp.run";
-  let changeDuringPreflight = false;
-  let baseline = false, locked = false, stale = false, admin = true, loseFinish = false;
-  const adoptionId = randomUUID();
+  const admin = true;
   let c1 = false, rejectCreate = false;
+  let recoveryVariables: unknown;
   let c1Hash: string, c1Evidence: unknown, c1Entry: unknown, interrupt = true;
   let alias: string | null = null;
   let attached = false;
@@ -170,33 +174,42 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     const bindings: any[] = pinned ? [{ purpose: "artifact", external_id: "stage", account_id: "123", region,
       subpath: "env-deployments/" + appEnvironmentId + "/", is_exclusive: true, resource_locator: "oss:stage",
       generation: "1", infra_profile: null }] : [];
-    if (live) for (const [purpose, external_id] of [["function_address", code], ["function", "fixture"]]) {
+    if (baseline) {
+      Object.assign(projection, { fc_endpoint: endpoint, deployed_type: "static_web", runtime: "node", start_spec: declaration.start });
+      bindings.push({ purpose: "trigger", external_id: "trigger", resource_locator: "trigger:trigger",
+        evidence: { functionName: code }, account_id: "123", region, generation: "1", infra_profile: null, is_exclusive: true });
+    }
+    if (live || baseline) for (const [purpose, external_id] of [["function_address", code], ["function", "fixture"]]) {
       bindings.push({ purpose, external_id, evidence: { functionName: code }, account_id: "123", region,
         resource_locator: purpose + ":" + external_id, generation: "1", infra_profile: null, is_exclusive: true });
     }
     const resources = { app: { id: appId, org_id: app.org_id, slug: app.slug, app_code: app.app_code, infra_profile: null,
       function_naming_mode: "environment_code", fc_function_name: code, fc_region: region, oss_bucket: null },
-      code, environmentId: appEnvironmentId, initial: false, generation: "1", bindings, currentDeploymentId: live ? op.attemptId : null };
-    if (baseline && live) {
-      Object.assign(projection, { fc_endpoint: endpoint, runtime:"node", deployed_type:"static_web" });
-      bindings.push({ ...bindings.at(-1), purpose:"trigger", external_id:"trigger", resource_locator:"trigger:trigger" });
-      resources.generation = locked || stale ? "2" : "1";
-      if (name === "runtime_entry") return { data: { ...app, app_environment_id:appEnvironmentId,
-        initial_environment_id:initial, fc_endpoint:endpoint, auth_mode:"none", multi:true, session_version:"1" } };
-      if (name === "begin_fc_adoption") {
-        assert.equal(args.p_generation, "1");
-        assert.equal(args.p_binding_revision, sourcePin.bindingRevision);
-        if (args.p_binding_revision !== current.bindingRevision) return {error:{code:"PT409", message:"snapshot_stale"}};
-        calls.push("lock");
-        locked = true;
-        return { data:{...op, operationId:adoptionId, generation:"2", attemptId:null, token:null} };
+      code, environmentId: appEnvironmentId, initial: false, generation: "1", bindings, currentDeploymentId: live ? op.attemptId : baseline ? priorDeployment : null };
+    if (baseline && name === "read_fc_mode") return { data: "legacy" };
+    if (baseline && name === "fc_baseline") {
+      const { p_step: step, p_input: body } = args;
+      calls.push("baseline-" + step);
+      assert.deepEqual(args.p_fence, op);
+      assert.equal(body.entry.checksum, "456");
+      assert.equal(body.entry.versionId, step === "publish" ? null : "6");
+      assert.equal(body.artifact.crc64, "123");
+      assert.ok(!JSON.stringify(body).includes("TEAMCLU_DEPLOY_MARKER"));
+      if (step === "publish") {
+        assert.equal(state, "awaiting_build");
+        publisherId = body.publisherId;
+        assert.notEqual(publisherId, op.operationId);
+        c1Hash = body.requestHash;
+        state = "deploying";
       }
-      if (name === "fc_switch") {
-        calls.push(args.p_step);
-        if (loseFinish && args.p_step === "finish") throw Error("lost receipt");
-        return {data:{operationId:adoptionId, generation:"2", from:null, to:"9",
-          observedAt:new Date().toISOString(), servingDeploymentId:op.attemptId}};
-      }
+      assert.equal(body.publisherId, publisherId);
+      assert.equal(body.requestHash, c1Hash);
+      if (step !== "verified") return { data: { phase: step } };
+      assert.ok(attached && alias === "6");
+      if (baseline === "lost") throw Error("lost baseline verified ACK");
+      return { data: { variables: [], envDeployedAt: new Date().toISOString(), fcCandidate: {
+        ...body.policy, from: "6", servingDeploymentId: priorDeployment, endpoint, triggerId: "trigger",
+      } } };
     }
     if (c1 && name === "fc_candidate") {
       const { p_step: step, p_input: body } = args;
@@ -211,12 +224,19 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       }
       return { data: { state: step === "latest" ? "write" : step === "reserve" ? "reserved" : step, versionId: body.versionId } };
     }
+    if (baseline && name === "fc_alias_dispatch") {
+      assert.deepEqual(args.p_fence, op);
+      assert.equal(args.p_hash, c1Hash);
+      calls.push("alias-" + args.p_step);
+      return { data: { operationId: op.operationId, generation: op.generation, phase: "claimed",
+        markerDigest: args.p_digest, rejected: false, dispatched: args.p_step === "dispatched" } };
+    }
     if (c1 && name === "fc_alias_dispatch") {
       calls.push("recover");
       assert.equal(args.p_hash, c1Hash);
       assert.deepEqual(args.p_fence, op);
       return { data: { kind: "deploy", generation: "1", operationId: op.operationId, versionOperationId: op.operationId,
-        targetDeploymentId: op.attemptId, phase: "verified", from: null, to: "7", entry: c1Entry, evidence: c1Evidence } };
+        targetDeploymentId: op.attemptId, phase: "verified", from: null, to: "7", entry: c1Entry, evidence: c1Evidence, variables: recoveryVariables } };
     }
     if (c1 && name === "fc_switch") {
       if (args.p_step === "not_written") {
@@ -229,9 +249,9 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       if (args.p_step !== "finish") return { data: { phase: args.p_step } };
       if (interrupt) { interrupt = false; throw Error("lost transaction"); }
       assert.equal(args.p_input.functionBinding.triggerId, "trigger");
-      assert.equal(args.p_input.deployment.fc_endpoint, "https://test");
+      assert.equal(args.p_input.deployment.fc_endpoint, baseline ? endpoint : "https://test");
       state = "succeeded";
-      return { data: { operationId: op.operationId, generation: "1", from: null, to: "7",
+      return { data: { operationId: op.operationId, generation: "1", from: baseline ? "6" : null, to: "7",
         observedAt: new Date().toISOString(), servingDeploymentId: op.attemptId } };
     }
     if (name === "environment_operation") {
@@ -315,7 +335,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       assert.equal(sent.ossBucketName, "stage");
       assert.equal(sent.ossObjectName, recover ? sibling() : sealed());
       assert.deepEqual(sent.archiveEvidence, original());
-      if (providerCase === "scoped" || c1 || baseline) {
+      if (providerCase === "scoped" || c1) {
         const ops = makeFcOps({
           async getFunction() {
             if (!functionBody) throw { statusCode: 404 };
@@ -323,6 +343,15 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
           },
           async getFunctionWithOptions() {
             if (!functionBody) throw { statusCode: 404, code: "FunctionNotFound" };
+            return { body: functionBody };
+          },
+          async updateFunctionWithOptions(name: string, request: any) {
+            calls.push("update-code");
+            assert.equal(name, code);
+            assert.equal(alias, "6");
+            assert.ok(attached);
+            functionBody = { ...functionBody, ...request.body, codeChecksum: "123",
+              layers: request.body.layers.map((arn: string) => ({ arn })) };
             return { body: functionBody };
           },
           async createFunctionWithOptions(request: any) {
@@ -337,7 +366,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
             return { body: functionBody };
           },
         }, { bucket: "stage", region, role: "role", readArchiveChecksum: async (key, _signal, _bucket, physical) => {
-          assert.deepEqual(physical, baseline ? undefined : { versionId: "v3", size: 10 });
+          assert.deepEqual(physical, { versionId: "v3", size: 10 });
           assert.equal(key, sibling());
           calls.push("crc");
           return "123";
@@ -503,9 +532,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   await t.test("C1 private ZIP switches once and exact replay never rewrites FC", async sub => {
     for (const [key,value] of Object.entries({
       GITEA_OWNER: "test", GITEA_TOKEN: "fixture", GITEA_URL: "https://git.example",
-      APPS_FC_EVIDENCE_KEY: Buffer.alloc(32, 9).toString("base64"), APPS_FC_EVIDENCE_KEY_VERSION: "v1",
-      APPS_FC_ORIGIN_MODE: "private-trigger-jwt", APPS_FC_ENVIRONMENTS: appId + "/" + appEnvironmentId,
-      APPS_FC_DEPLOY_ENABLED: "true",
+      APPS_FC_ORIGIN_MODE: "private-trigger-jwt",
     })) {
       const before = process.env[key];
       sub.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before; });
@@ -515,100 +542,6 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     sub.after(() => { sourcePin.repositoryId = "github:13"; });
     sourcePin.repositoryId = "gitea:git.example:13";
     const originalOps = platform.compute.ops;
-    await sub.test("operator retains only a fresh B2 write and adopts it separately once", async pilot => {
-      const { prepareFcAdoption } = await import("../../src/ops/fc-adopt.js");
-      baseline = true;
-      expired = false;
-      const originalVersions = platform.compute.fcVersions;
-      delete process.env.APPS_FC_DEPLOY_ENABLED;
-      const oldFlag = process.env.APPS_FC_ADOPT_ENABLED;
-      delete process.env.APPS_FC_ADOPT_ENABLED;
-      pilot.after(() => {
-        baseline = attached = locked = false;
-        functionBody = undefined;
-        alias = null;
-        platform.compute.fcVersions = originalVersions;
-        platform.compute.ops = originalOps;
-        process.env.APPS_FC_DEPLOY_ENABLED = "true";
-        if (oldFlag === undefined) delete process.env.APPS_FC_ADOPT_ENABLED;
-        else process.env.APPS_FC_ADOPT_ENABLED = oldFlag;
-      });
-      let request = await nextAttempt();
-      const scope = {appId, environmentId:appEnvironmentId, attemptId:request.attemptId};
-      let operator = true;
-      const deps = { admin:db, repository:async () => ({ ...service,
-        getAdminWhoami:async () => ({ operator, userId:"user", support:null }),
-      }) };
-      const prepare = () => prepareFcAdoption(deps, scope, request);
-      calls.length = 0;
-      await assert.rejects(prepare());
-      process.env.APPS_FC_ADOPT_ENABLED = "true";
-      operator = false;
-      await assert.rejects(prepare());
-      operator = true;
-      await assert.rejects(prepareFcAdoption(deps, {...scope, attemptId:randomUUID()}, request));
-      admin = false;
-      await assert.rejects(prepare());
-      admin = true;
-      const wrongScope = { ...request, appEnvironmentId: initial };
-      await assert.rejects(prepareFcAdoption(deps, scope, wrongScope));
-      assert.deepEqual(calls, []);
-      const pending = await prepare();
-      assert.deepEqual(calls, ["seal","audit","claim","fc","crc","dispatch","succeeded"]);
-      assert.equal(JSON.stringify(pending).includes(functionBody.environmentVariables.TEAMCLU_DEPLOY_MARKER), false);
-      await assert.rejects(prepare(), "replaying finalize cannot reconstruct evidence");
-      platform.compute.ops = options => ({ ...originalOps(options), stableEntry: () => ({
-        inspect: async () => ({latest:0, stable:null, trigger:{triggerId:"trigger", endpoint,
-          qualifier:attached ? "stable" : "LATEST", policyDigest:"a".repeat(64)}}),
-        verify: async plan => {
-          if (changeDuringPreflight) current = { ...sourcePin, bindingRevision:"9" };
-          assert.equal(plan.checksum,"123");
-          assert.equal(plan.config.role,"role");
-          assert.equal(plan.config.environmentVariables.TEAMCLU_DEPLOY_MARKER,functionBody.environmentVariables.TEAMCLU_DEPLOY_MARKER);
-        },
-        scale: async () => assert.fail(), attach: async () => { attached = true; },
-      }) });
-      platform.compute.fcVersions = () => ({
-        publish: async target => { calls.push("write-version"); return {target,versionId:"9"}; },
-        readStable: async () => alias ? {primary:alias,weighted:[]} : null, switchStable: async () => { alias = "9"; },
-        remove: async () => assert.fail(), references: async () => new Set(), readVersion: async () => assert.fail(),
-      });
-      calls.length = 0;
-      const result = await pending.adopt();
-      assert.equal(result.servingDeploymentId, request.attemptId);
-      await assert.rejects(pending.adopt());
-      const sequence = ["lock","publish","write-version","alias","update","verified","finish"];
-      assert.deepEqual(calls, sequence);
-      for (const drift of ["generation", "operator", "admin", "repository", "binding", "during-preflight", "unknown"]) {
-        // Each case starts in an independent legacy fixture.
-        functionBody = undefined;
-        attached = locked = false;
-        alias = null;
-        request = await nextAttempt();
-        scope.attemptId = request.attemptId;
-        const another = await prepare();
-        calls.length = 0;
-        stale = drift === "generation";
-        operator = drift !== "operator";
-        admin = drift !== "admin";
-        if (drift === "repository") current = { ...sourcePin, repositoryId:"gitea:git.example:14" };
-        if (drift === "binding") current = { ...sourcePin, bindingRevision:"9" };
-        changeDuringPreflight = drift === "during-preflight";
-        loseFinish = drift === "unknown";
-        await assert.rejects(another.adopt(), drift);
-        if (changeDuringPreflight) {
-          assert.equal(current.bindingRevision, "9");
-          assert.equal(alias, null);
-          assert.equal(attached, false);
-        }
-        stale = loseFinish = changeDuringPreflight = false;
-        admin = operator = true;
-        current = sourcePin;
-        await assert.rejects(another.adopt());
-        assert.equal(state, "succeeded");
-        assert.deepEqual(calls, drift === "unknown" ? sequence : []);
-      }
-    });
     platform.compute.ops = options => ({
       ...originalOps(options),
       stableEntry: () => ({
@@ -659,6 +592,14 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       "publish", "bound", "candidate", "alias", "switch", "create", "verified", "finish"]);
     calls.length = 0;
     const vars = functionBody.environmentVariables;
+    await assert.rejects(service.finalizeDeploy(appId, next), { code: "deploy_outcome_unknown" });
+    assert.deepEqual(calls, ["recover"]);
+    calls.length = 0;
+    recoveryVariables = [{key:"DRAFT", is_secret:false, value:"changed"}];
+    await assert.rejects(service.finalizeDeploy(appId, next), { code: "deploy_outcome_unknown" });
+    assert.deepEqual(calls, ["recover"]);
+    calls.length = 0;
+    recoveryVariables = [];
     vars.EXTRA = "changed";
     await assert.rejects(service.finalizeDeploy(appId, next), { code: "deploy_outcome_unknown" });
     assert.deepEqual(calls, ["recover"]);
@@ -670,6 +611,75 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     calls.length = 0;
     assert.deepEqual(await service.finalizeDeploy(appId, next), live);
     assert.deepEqual(calls, []);
+
+    const oldBody = { ...functionBody, codeChecksum: "456" };
+    for (const outcome of ["success", "lost"] as const) {
+      await sub.test("adopt existing LATEST before ZIP update: " + outcome, async () => {
+        baseline = outcome;
+        attached = false;
+        alias = null;
+        functionBody = structuredClone(oldBody);
+        calls.length = 0;
+        platform.compute.ops = options => ({
+          ...originalOps(options),
+          readPrivateOrigin: async () => endpoint,
+          stableEntry: () => ({
+            inspect: async () => ({ latest: 0, stable: null, trigger: { triggerId: "trigger", endpoint,
+              qualifier: attached ? "stable" as const : "LATEST" as const, policyDigest: "1".repeat(64) } }),
+            verify: async (plan, versionId) => {
+              if (plan.mode === "adopt") {
+                assert.equal(plan.checksum, "456");
+                assert.ok(["LATEST", "6"].includes(versionId));
+              } else assert.equal(versionId, "7");
+            },
+            scale: async () => assert.fail(),
+            attach: async (_, create) => { assert.equal(create, false); attached = true; calls.push("attach"); },
+          }),
+        });
+        platform.compute.fcVersions = () => ({
+          readLatestBaseline: async () => ({ checksum: oldBody.codeChecksum, config: oldBody }),
+          readServing: async ref => {
+            assert.equal(ref.versionId, "6");
+            calls.push("read-6");
+            return oldBody;
+          },
+          readVersion: async ref => ref.versionId === "6" ? oldBody : functionBody,
+          readStable: async () => alias ? { primary: alias, weighted: [] } : null,
+          publish: async (target, publisher, checksum) => {
+            assert.equal(checksum, functionBody.codeChecksum);
+            assert.equal(publisher, checksum === "456" ? publisherId : op.operationId);
+            calls.push("publish-" + checksum);
+            return { target, versionId: checksum === "456" ? "6" : "7" };
+          },
+          switchStable: async (_, intent, checkpoint) => {
+            assert.equal(intent.from, alias);
+            if (intent.to === "7") await checkpoint!("prepare", "b".repeat(64));
+            alias = intent.to;
+            calls.push("switch-" + intent.to);
+          },
+          remove: async () => assert.fail(), references: async () => new Set(),
+        });
+        const request = await nextAttempt();
+        const steps = ["sign", "seal", "audit", "baseline-publish", "publish-456", "baseline-alias",
+          "switch-6", "baseline-update", "attach", "baseline-verified"];
+        if (outcome === "lost") {
+          await assert.rejects(service.finalizeDeploy(appId, request), { code: "deploy_outcome_unknown" });
+          assert.deepEqual(calls, steps);
+          await assert.rejects(service.finalizeDeploy(appId, request), { code: "deploy_outcome_unknown" });
+          assert.deepEqual(calls, [...steps, "alias-read"]);
+          assert.equal(state, "deploying");
+          assert.equal(alias, "6");
+          assert.equal(functionBody.codeChecksum, "456");
+          assert.ok(functionBody.environmentVariables.TEAMCLU_DEPLOY_MARKER === oldBody.environmentVariables.TEAMCLU_DEPLOY_MARKER);
+        } else {
+          const result = await service.finalizeDeploy(appId, request);
+          assert.deepEqual(result, { id: appId, ...receipt, attemptId: request.attemptId });
+          assert.deepEqual(calls, [...steps, "read-6", "fc", "latest", "crc", "update-code", "reserve", "publish-123",
+            "bound", "candidate", "alias", "alias-prepare", "switch-7", "alias-dispatched", "verified", "finish"]);
+          assert.equal(alias, "7");
+        }
+      });
+    }
   });
 });
 
@@ -682,8 +692,7 @@ test("pilot ZIP uses its explicit initial target through the routes and refuses 
   t.after(installOriginEnv());
   const region = "cn-hangzhou", code = "e-k7m2q9vx4n8p";
   for (const [k,v] of Object.entries({ ALIYUN_ACCOUNT_ID: "123", APPS_REGION: region, APPS_OSS_BUCKET: "stage",
-    APPS_CLOUD_API_URL: "", AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test",
-    TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId })) {
+    APPS_CLOUD_API_URL: "", AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test" })) {
     const saved = process.env[k];
     t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });
     process.env[k] = v;

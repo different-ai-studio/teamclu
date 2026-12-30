@@ -45,7 +45,6 @@ test("only explicit PUT can pin, GET never takes a target", async () => {
 });
 
 test("only verified source reaches the write, restore revalidates without pinning HEAD", async () => {
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   let stored = null;
   let head = "a".repeat(40);
   let repositoryId = binding.repositoryId;

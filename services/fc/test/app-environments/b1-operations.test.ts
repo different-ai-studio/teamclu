@@ -30,15 +30,10 @@ test("rejects foreign fences and forwards exact bigint generation, attempt and r
 });
 
 
-test("secondary cancellation, build callbacks and variables use scoped credentials only", async t => {
+test("secondary cancellation, build callbacks and variables use scoped credentials only", async () => {
   const appId = "00000000-0000-4000-8000-000000000001";
   const initial = "00000000-0000-4000-8000-000000000002";
   const second = "00000000-0000-4000-8000-000000000003";
-  const saved = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (saved === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = saved;
-  });
   const state = {
     apps: [{ id: appId, team_id: "team-1", created_by_actor_id: "actor-app-1", name: "test", slug: "test",
       default_environment_id: initial, default_work_environment_id: initial, multi_environment_enabled_at: "2026-01-01",
@@ -68,9 +63,6 @@ test("secondary cancellation, build callbacks and variables use scoped credentia
     return { data: true };
   };
   const repo = appsRepo(db).withAppEnvironment(second);
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = "";
-  await assert.rejects(repo.listAppEnv(appId), { statusCode: 503 });
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   assert.deepEqual((await repo.listAppEnv(appId)).items, []);
   assert.equal((await repo.putAppEnv(appId, "COLOR", { value: "red" })).value, "red");
   assert.equal(await repo.deleteAppEnv(appId, "COLOR"), true);
@@ -80,7 +72,7 @@ test("secondary cancellation, build callbacks and variables use scoped credentia
   assert.deepEqual(calls, ["list", "put", "delete", "read", "read", "cancel", "read"]);
   assert.equal(state.apps[0].deploy_token, "initial");
   assert.equal(state.app_env_vars[0].value, "blue");
-  // Visibility alone admits an explicit pilot request to the environment
+  // Visibility alone admits an explicit target to the environment
   // gate. It cannot grant an app-wide write on either side of activation.
   const elevated = { ...repo, resolveAppCallerPermissionForApp: async () => ({
     level: "read", inherited: false, callerUserId: "user-app-1",
@@ -121,12 +113,6 @@ test("preflight rejects mixing a gateway identifier and an explicit application 
 test("upload resolves the branch from the authorized snapshot, ignoring client branch hints", async t => {
   const appId = "00000000-0000-4000-8000-000000000001";
   const environmentId = "00000000-0000-4000-8000-000000000002";
-  const saved = process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-  t.after(() => {
-    if (saved === undefined) delete process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS;
-    else process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = saved;
-  });
-  process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS = appId;
   const state = {
     apps: [{ id: appId, team_id: "team-1", created_by_actor_id: "actor-app-1", name: "test", slug: "test",
       default_environment_id: environmentId, default_work_environment_id: environmentId,

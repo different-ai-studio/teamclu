@@ -5,11 +5,11 @@ import { usesPrivateFcOrigin } from "../apps-origin-auth.js";
 import type { AppTarget, EnvironmentRollbackConfirmation, EnvironmentRollbackPreview,
   EnvironmentRollbackRepository, ReleaseManifest } from "../repository-contract.js";
 import type { FcVersions } from "../app-platform/aliyun/versions.js";
-import { environmentPilotEnabled, isBindingRevision } from "./access.js";
-import { compareEvidence, type FcEvidence } from "./fc-evidence.js";
+import { isBindingRevision } from "./access.js";
+import { compareEvidence, FcConfigChanged, sameRuntimeVariables, type FcEvidence } from "./fc-evidence.js";
 import { finalizeRequestHash } from "./fence.js";
 import { sameExecutionConfig, type EntryPlan, type Evidence, type StableEntry } from "./fc-adopt.js";
-import { aliasCheckpoints, createFcSwitch, fcEnabled, type SwitchReceipt } from "./fc-switch.js";
+import { aliasCheckpoints, createFcSwitch, type SwitchReceipt } from "./fc-switch.js";
 import { createFcReconciler } from "./fc-reconcile.js";
 import { uuid } from "./inventory.js";
 import { environmentOperations, type OperationFence } from "./operations.js";
@@ -28,6 +28,7 @@ type Snapshot = {
 };
 type Resolved = {
   entry: StableEntry; versions: FcVersions; plan: EntryPlan; liveConfig: EntryPlan["config"];
+  desired: Record<string, string>;
   capture(row: Deployment): Promise<FcEvidence>;
 };
 type Service = {
@@ -50,7 +51,7 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
   async function run(scope: AppTarget, deploymentId: string, confirmation?: EnvironmentRollbackConfirmation) {
     const { appId, appEnvironmentId: environmentId } = scope;
     const site = { appId, environmentId, mode: "active" as const };
-    const enabled = () => environmentPilotEnabled(appId) && fcEnabled(site, "rollback") && usesPrivateFcOrigin();
+    const enabled = () => usesPrivateFcOrigin();
     const identity = await service.getCurrentUser();
     const userId = identity?.data?.user?.id;
     if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
@@ -105,7 +106,10 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
         }
         resolved = await service.resolve(s, admin, scope);
         const { plan, versions, entry, capture } = resolved;
-        if (!sameExecutionConfig(plan.config, resolved.liveConfig)) reasons.add("config_changed");
+        if (!sameExecutionConfig(plan.config, resolved.liveConfig) ||
+            !sameRuntimeVariables(plan.target, plan.config.environmentVariables, resolved.desired) ||
+            !sameRuntimeVariables(plan.target, resolved.liveConfig.environmentVariables, resolved.desired))
+          reasons.add("config_changed");
         const observed = await entry.inspect(plan.target);
         check(isDeepStrictEqual(plan.target, selected.target) && plan.versionId === selected.versionId && plan.mode === "stable" &&
           observed.trigger?.qualifier === "stable" && observed.trigger.triggerId === plan.triggerId &&
@@ -121,7 +125,7 @@ export function makeRollbackRepo(service: Service): EnvironmentRollbackRepositor
           ...compareEvidence(candidate, current)]) reasons.add(why);
         const alias = await versions.readStable(plan.target);
         if (alias?.primary !== (switched ? selected.versionId : live.versionId) || alias.weighted.length) reasons.add("alias_changed");
-      } catch { reasons.add("missing_evidence"); }
+      } catch (error) { reasons.add(error instanceof FcConfigChanged ? "config_changed" : "missing_evidence"); }
       const reasonCodes = [...reasons];
       const preview: EnvironmentRollbackPreview = {
         allowed: !reasonCodes.length, reasonCodes, expectedGeneration, expectedServingId: servingId,

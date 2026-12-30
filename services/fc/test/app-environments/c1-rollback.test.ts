@@ -51,8 +51,7 @@ test("routes pin all IDs to the path, reject selectors and never cache a confirm
 function enable(t: any) {
   const old = { ...process.env };
   t.after(() => { process.env = old; });
-  Object.assign(process.env, { TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, APPS_FC_ENVIRONMENTS: appId + "/" + appEnvironmentId,
-    APPS_FC_ORIGIN_MODE: "private-trigger-jwt", APPS_FC_ROLLBACK_ENABLED: "true" });
+  process.env.APPS_FC_ORIGIN_MODE = "private-trigger-jwt";
 }
 test("real repository requires admission, verified Admin on each call and a local target", async t => {
   enable(t);
@@ -69,7 +68,7 @@ test("real repository requires admission, verified Admin on each call and a loca
   assert.equal((await request(confirmation)).status, 403);
   code = "PT404";
   assert.equal((await request({}, "-preview")).status, 404);
-  delete process.env.APPS_FC_ROLLBACK_ENABLED;
+  delete process.env.APPS_FC_ORIGIN_MODE;
   code = "PT403";
   assert.equal((await request(confirmation)).status, 404);
 });
@@ -125,7 +124,7 @@ function fixture() {
   const selected = recorded(deploymentId, "42"), live = recorded(expectedServingId, "43");
   const state = { alias: "43", writes: 0, claimed: false, committed: false, deny: false, blocked: null as string | null, lose: false,
     loseBegin: false, loseTerminal: false, reserved: false, refused: false, reject: false, failed: false, cancelled: false, drift: false,
-    current: structuredClone(selected.evidence), userId, revoked: false };
+    config: structuredClone(config), current: structuredClone(selected.evidence), userId, revoked: false };
   const admin = { rpc: async (name: string, a: any) => {
     if (state.deny) return { error: { code: "PT403" } };
     if (name === "fc_rollback") {
@@ -181,7 +180,7 @@ function fixture() {
           }
           state.alias = intent.to;
         } },
-      plan: { ...selected.entry, config }, liveConfig: config,
+      plan: { ...selected.entry, config: state.config }, liveConfig: config, desired: config.environmentVariables,
       capture: async row => {
         if (state.revoked) throw Error("sensitive");
         return row.versionId === "42" ? state.current : live.evidence;
@@ -227,7 +226,7 @@ for (const change of ["credentials_changed", "ledger_changed", "config_changed",
     const input = await confirm(request);
     if (change === "credentials_changed") state.current.secretRefs[0].credentialRevision++;
     else if (change === "ledger_changed") state.current.ledgerDigest = "sha256:" + "b".repeat(64);
-    else if (change === "config_changed") state.current.desiredConfigMac = "a".repeat(64);
+    else if (change === "config_changed") Object.assign(state.config.environmentVariables, { DRAFT: "sensitive" });
     else if (change === "revoked") state.revoked = true;
     else if (change === "alias") state.alias = "44";
     else state.blocked = change;
@@ -251,8 +250,7 @@ test("production adapter reconstructs the desired static ZIP environment and fen
   const { createFcEvidenceReader } = await import("../../src/lib/app-environments/fc-evidence.js");
   const region = "cn-hangzhou", functionName = "a-k7m2q9vx4n8p", code = "e-k7m2q9vx4n8p", orgId = randomUUID();
   Object.assign(process.env, ORIGIN_ENV, { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: region, APPS_OSS_BUCKET: "stage",
-    APPS_PUBLIC_DOMAIN: "apps.test", APPS_CLOUD_API_URL: "", APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString("base64"),
-    APPS_FC_EVIDENCE_KEY: Buffer.alloc(32, 7).toString("base64"), APPS_FC_EVIDENCE_KEY_VERSION: "v1" });
+    APPS_PUBLIC_DOMAIN: "apps.test", APPS_CLOUD_API_URL: "", APP_SECRETS_ENCRYPTION_KEY: Buffer.alloc(32, 4).toString("base64") });
   const target = { appId, environmentId: appEnvironmentId, accountId: "123", region, functionId: "fixture", functionName };
   const app = { id: appId, org_id: orgId, slug: "demo", app_code: functionName, infra_profile: null,
     function_naming_mode: "app_code", fc_function_name: functionName, fc_region: region, oss_bucket: null,

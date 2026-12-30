@@ -183,7 +183,7 @@ test("service finalizes the authorized projection with the claimed variables, cr
   const { appsRepo } = await import("../fixtures/apps-repository.js");
   const { preflightAppDeploy } = await import("../../src/lib/provisioning/app-deploy-preflight.js");
   const config = { ...env, APPS_REGISTRY_HOST: "registry.invalid", APPS_REGISTRY_USERNAME: "build",
-    APPS_REGISTRY_PASSWORD: "fixture-password", APPS_REGISTRY_NAMESPACE: "project", AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test", TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, APPS_CLOUD_API_URL: "https://example.invalid" };
+    APPS_REGISTRY_PASSWORD: "fixture-password", APPS_REGISTRY_NAMESPACE: "project", AUTH_BASE_URL: "https://api.test", APPS_PUBLIC_DOMAIN: "apps.test", APPS_CLOUD_API_URL: "https://example.invalid" };
   for (const [k,v] of Object.entries(config)) {
     const saved = process.env[k];
     t.after(() => { if (saved === undefined) delete process.env[k]; else process.env[k] = saved; });

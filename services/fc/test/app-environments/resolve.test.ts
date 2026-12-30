@@ -1,3 +1,4 @@
+import { mockEnvironmentDetail } from "../fixtures/environment-service.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
@@ -6,6 +7,7 @@ import { createHonoRouterAdapter } from "../../src/lib/hono-adapter.js";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
 import { resolveTarget, type TargetInput } from "../../src/lib/app-environments/resolve.js";
 
+Object.assign(process.env, { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_OSS_BUCKET: "stage" });
 const appId = "1abcdef0-0000-4000-8000-000000000002";
 const other = "10000000-0000-4000-8000-000000000001";
 const initialId = "20000000-0000-4000-8000-000000000002";
@@ -47,6 +49,7 @@ function fixture({ enabledAt = null, hidden = false, fault = "", reader = false,
     sessions: hidden ? [] : [{ id: "30000000-0000-4000-8000-000000000001", app_id: appId, created_at: at, updated_at: at }],
   };
   const db = appsSupabase({ sharedState: state, calls, actorRow: { id: reader ? "reader" : "actor-app-1" } });
+  mockEnvironmentDetail(db, appId, initialId, reader ? "read" : "admin");
   if (delegated) db.rpc = async (name: string) => {
     assert.equal(name, "caller_app_access");
     return { data: [{ level: "admin", delegated: true, is_creator: false }] };

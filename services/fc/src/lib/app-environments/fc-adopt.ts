@@ -52,20 +52,22 @@ export function normalizedVersionConfig(v: VersionConfig): Required<VersionConfi
 
 export function sameExecutionConfig(selected: VersionConfig, live: VersionConfig) {
   // T3 independently authenticates every variable except TEAMCLU_DEPLOY_MARKER
-  // against the stored MAC and the fresh desired environment for each version.
+  // against the fresh desired environment for each numeric version.
   const execution = (v: VersionConfig) => normalizedVersionConfig({ ...v, environmentVariables: undefined });
   return isDeepStrictEqual(execution(selected), execution(live));
 }
 
 /** Rollback must validate the numeric version before any Alias write. */
 export function assertFcVersionConfig(config: VersionConfig, target: FcTarget) {
-  check(config?.runtime && config.handler &&
+  check(config?.runtime && config.runtime !== "custom-container" && config.handler &&
     config.memorySize > 0 && config.cpu > 0 && config.timeout > 0 && config.diskSize > 0 &&
     typeof config.internetAccess === "boolean" &&
     config.environmentVariables?.TEAMCLU_APP_ID === target.appId &&
     config.environmentVariables.TEAMCLU_APP_ENVIRONMENT_ID === target.environmentId &&
-    config.environmentVariables.TEAMCLU_DEPLOY_MARKER &&
-    !Object.keys(config.environmentVariables).some(key => key.startsWith("TEAMCLU_INTERNAL_API_")));
+    typeof config.environmentVariables.TEAMCLU_DEPLOY_MARKER === "string" &&
+    config.environmentVariables.TEAMCLU_DEPLOY_MARKER.trim() &&
+    Object.entries(config.environmentVariables).every(([key, value]) =>
+      !key.startsWith("TEAMCLU_INTERNAL_API_") && typeof value === "string"));
 }
 
 export function createFcAdoption({ entry, versions, load, checkpoint }: Dependencies) {
