@@ -55,6 +55,77 @@ select throws_ok(format('select amux.app_promotion_execution(''claim'',%L)',:'is
  'PT403',null,'human cannot impersonate the agent');
 select throws_ok(format('select amux.app_promotion_execution(''failed'',%L)',:'verify'),
  'PT409',null,'unclaimed preflight cannot finish');
+-- An expired identity grant can precede the trusted review (including old
+-- rows without a merge marker). Only a fresh assignment can run afterward.
+savepoint expired_identity;
+reset role;
+update amux.app_change_executions set started_at=clock_timestamp()-interval '61 seconds',
+ expires_at=clock_timestamp()-interval '1 second' where id=(:'issue'::jsonb->>'executionId')::uuid;
+set local role service_role;
+select :'issue'::jsonb||jsonb_build_object('executionId',gen_random_uuid()) second_issue \gset
+select amux.app_promotion_session('issue',:'second_issue') second_grant \gset
+select :'second_issue'::jsonb||jsonb_build_object('userId',:'daemon') second_verify \gset
+select amux.app_promotion_execution('claim',:'second_verify') second_claim \gset
+select is(amux.app_promotion_execution('review',:'second_verify')->>'state','ready','pre-merge review can be reassigned');
+select throws_ok(format('select amux.app_promotion_execution(''claim'',%L)',:'second_verify'),
+ 'PT403',null,'closed assignment cannot run again');
+select throws_ok(format('select amux.app_promotion_session(''issue'',%L)',:'second_issue'::jsonb||
+ jsonb_build_object('executionId',gen_random_uuid())),'PT409','session_conflict','review session cannot be reused');
+reset role;
+select ok(not has_function_privilege('service_role','amux.promotion_review_retryable(amux.app_change_requests)','execute')
+ and not has_function_privilege('authenticated','amux.promotion_review_retryable(amux.app_change_requests)','execute'),
+ 'no API access to recovery predicate');
+select ok((select count(*)=2 and bool_and(ended_at is not null and merge_receipt is null and merge_authorized_at is null
+ and case when attempt=1 then identity_only and error_code is null else not identity_only and error_code='review' end)
+ from amux.app_change_executions where request_id=(:'req'::jsonb->>'id')::uuid),'both audit rows retained');
+savepoint historical;
+update amux.app_change_requests set state='incomplete' where id=(:'req'::jsonb->>'id')::uuid;
+create function pg_temp.retryable() returns boolean language sql as $$
+ select coalesce(bool_or(amux.promotion_review_retryable(r)),false) from amux.app_change_requests r where state='incomplete'
+$$;
+select ok(pg_temp.retryable(),'legacy expired identity followed by review is recoverable');
+savepoint history;
+update amux.app_change_executions set ended_at=null where attempt=1;
+select ok(not pg_temp.retryable(),'no unfinished identity');
+rollback to history;
+update amux.app_change_executions set error_code='unknown' where attempt=1;
+select ok(not pg_temp.retryable(),'no ambiguous identity outcome');
+rollback to history;
+update amux.app_change_executions set receipt_ids=array[id] where attempt=1;
+select ok(not pg_temp.retryable(),'no earlier receipt');
+rollback to history;
+update amux.app_change_executions set merge_receipt='{}' where attempt=2;
+select ok(not pg_temp.retryable(),'no merged attempt');
+rollback to history;
+update amux.app_change_executions set error_code='hold' where attempt=2;
+select ok(not pg_temp.retryable(),'hold stays incomplete');
+update amux.app_change_executions set error_code='failed' where attempt=2;
+select ok(not pg_temp.retryable(),'failed stays incomplete');
+update amux.app_change_executions set error_code=null where attempt=2;
+select ok(not pg_temp.retryable(),'unknown stays incomplete');
+rollback to history;
+update amux.app_change_executions set id=(:'f2'::jsonb->>'attemptId')::uuid where attempt=2;
+select ok(not pg_temp.retryable(),'an operation or deployment for this execution blocks recovery');
+rollback to history;
+update amux.app_change_requests set target_sha=repeat('b',40);
+select ok(not pg_temp.retryable(),'forge pin drift stays incomplete');
+rollback to history;
+update amux.app_change_requests set decision=null;
+select ok(not pg_temp.retryable(),'approval required');
+rollback to history;
+update amux.app_change_requests set expires_at=clock_timestamp();
+select ok(not pg_temp.retryable(),'expired approval stays incomplete');
+rollback to history;
+delete from amux.app_environment_permissions where member_id=:'reviewer';
+select ok(not pg_temp.retryable(),'revoked target admin stays incomplete');
+rollback to history;
+rollback to historical;
+set local role service_role;
+select :'issue'::jsonb||jsonb_build_object('executionId',gen_random_uuid(),'sessionId',:'sid2') retry_issue \gset
+select amux.app_promotion_session('issue',:'retry_issue') retry_grant \gset
+select is(amux.app_promotion_execution('claim',:'retry_issue'::jsonb||jsonb_build_object('userId',:'daemon'))
+ #>>'{request,state}','running','fresh delegation checks original approval again');
+rollback to expired_identity;
 select amux.app_promotion_execution('claim',:'verify') result \gset
 select is(:'result'::jsonb->>'userId',:'reader','delegating target admin');
 select is(:'result'::jsonb->>'authority','approver','approval authority preserved');
@@ -68,6 +139,13 @@ select throws_ok(format('select amux.app_promotion_execution(''failed'',%L)',:'v
  'PT403',null,'receipt identity mismatch');
 select is(amux.app_promotion_execution('before_merge',:'verify'),'{"allowed":true}'::jsonb,'pre-merge revalidation');
 savepoint before_merge;
+select throws_ok(format('select amux.app_promotion_execution(''before_merge'',%L)',:'verify'),
+ 'PT409','execution_conflict','only one merge authorization');
+select is(amux.app_promotion_execution('review',:'verify')->>'state','incomplete','review after merge authorization stays closed');
+reset role;
+select ok(exists(select from amux.app_change_executions where id=(:'verify'::jsonb->>'executionId')::uuid
+ and merge_authorized_at is not null and error_code='hold'),'record ambiguous merge as hold');
+rollback to before_merge;
 reset role;
 delete from amux.agent_member_access where agent_id=:'bot' and member_id=:'reviewer';
 select throws_ok(format('select amux.app_promotion_execution(''before_merge'',%L)',:'verify'),
