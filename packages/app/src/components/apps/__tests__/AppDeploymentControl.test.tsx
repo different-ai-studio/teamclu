@@ -74,6 +74,8 @@ it('shows accepted cleanup after losing the scoped POST response', async () => {
   fireEvent.click(await screen.findByRole('button', { name: '卸载部署' }))
   fireEvent.click(screen.getByRole('button', { name: '确认卸载' }))
   await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  // The dialog closes on POST failure before the scoped readback resolves.
+  expect(await screen.findByText('卸载中…')).toBeInTheDocument()
   expect(screen.queryByText(/下线请求失败|尚未确认下线结果/)).toBeNull()
   expect(mocks.undeployApp).toHaveBeenCalledTimes(1)
 })
