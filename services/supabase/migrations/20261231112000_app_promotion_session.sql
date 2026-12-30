@@ -20,7 +20,7 @@ create trigger reject_promotion_session before insert or update of session_id on
 -- FC supplies authenticated userId and independently verifies the live host.
 -- generation identifies the delegation. Target generation (possibly zero)
 -- remains pinned separately in the approved request snapshot.
-create function amux.app_promotion_session(p_action text,p_payload jsonb) returns jsonb
+create function amux.check_promotion_session(p_action text,p_payload jsonb) returns jsonb
 language plpgsql security definer set search_path=pg_catalog as $$
 declare
   aid uuid:=(p_payload->>'appId')::uuid;
@@ -48,7 +48,7 @@ declare
   ts timestamptz;
   n integer;
 begin
-  if p_action is null or p_action not in ('issue','verify','revoke') or uid is null or xid is null
+  if p_action is null or p_action not in ('issue','verify','revoke','prepare','dispatch') or uid is null or xid is null
     then raise exception 'invalid_request' using errcode='PT400'; end if;
   perform amux.lock_environment_snapshots(array[aid],array[eid]);
   select * into r from amux.app_change_requests where id=req and app_id=aid and environment_id=eid for update;
@@ -63,8 +63,8 @@ begin
   end if;
 
   select * into x from amux.app_change_executions where request_id=req and ended_at is null for update;
-  if p_action='verify' then
-    if x.id is null or not x.identity_only or (x.id,x.agent_id,x.session_id,x.device_id,x.host_generation_id,x.agent_user_id)
+  if p_action<>'issue' then
+    if x.id is null or x.identity_only<>(p_action='verify') or (x.id,x.agent_id,x.session_id,x.device_id,x.host_generation_id,x.agent_user_id)
       is distinct from (xid,bot,sid,device,host,uid)
       then raise exception 'forbidden' using errcode='PT403'; end if;
     human:=x.user_id;
@@ -78,32 +78,35 @@ begin
     pol.revision:=0;
     pol.mode:='direct';
   end if;
-  if team is null or e.id is null or r.state<>'ready' or r.kind<>'promotion'
+  if team is null or e.id is null or r.state<>(case when p_action in ('prepare','dispatch') then 'running' else 'ready' end) or r.kind<>'promotion'
     or r.target_sha is null or r.forge_proof->>'targetSha' is distinct from r.target_sha
     or r.forge_proof->>'requestId' is distinct from req::text
     or (pol.mode<>'direct')<>e.protected
     or (r.snapshot->>'bindingRevision',r.snapshot->>'generation',r.snapshot->>'targetDeploymentId',
         r.snapshot->>'configRef',r.snapshot->>'policyRevision',r.snapshot->>'mode',r.snapshot->>'targetBranch')
-       is distinct from (e.binding_revision::text,e.generation::text,e.current_deployment_id::text,
+       is distinct from (e.binding_revision::text,(e.generation-(p_action='dispatch')::int)::text,e.current_deployment_id::text,
         e.desired_config_ref,pol.revision::text,pol.mode,e.branch)
     or not exists(select from amux.app_environment_migrations where app_id=aid and phase='active' for share)
     or coalesce((select frozen from amux.app_environment_cutovers where app_id=aid order by generation desc limit 1 for share),false)
     or exists(select from amux.app_lifecycle_operations where app_id=aid and status<>'succeeded')
     or exists(select from amux.app_environment_drains where app_id=aid)
-    or exists(select from amux.app_environment_operations where environment_id=eid and finished_at is null)
+    or (p_action='dispatch' and e.latest_attempt_id is distinct from x.id)
+    or exists(select from amux.app_environment_operations where environment_id=eid and finished_at is null
+      and (p_action<>'dispatch' or attempt_id is distinct from x.id))
     or not exists(select from amux.app_release_references where release_id=r.release_id and reference_id=req and kind='approval')
     or not exists(select from amux.app_environments s where s.id=r.source_environment_id and s.app_id=aid
       and s.lifecycle='active' and not s.frozen and s.branch=r.snapshot->>'sourceBranch'
       and s.binding_revision::text=r.snapshot->>'sourceBindingRevision'
-      and amux.effective_environment_role(r.actor_id,aid,s.id)='admin' for share)
+      and amux.effective_environment_role(r.actor_id,aid,s.id) in ('write','admin') for share)
     then raise exception 'request_stale' using errcode='PT409'; end if;
 
   select actor,level into who,rights from amux.change_member(aid,human,null);
   if pol.mode='approval_required' and r.decision='approve' and who=r.decided_by
-    and who=any(pol.approvers) and who<>r.actor_id and r.expires_at is not null then
+    and amux.effective_environment_role(who,aid,eid)='admin' and who<>r.actor_id and r.expires_at is not null then
     authority:='approver';
   elsif pol.mode in ('direct','promotion_only') and r.decision is null
-    and amux.effective_environment_role(who,aid,eid)='admin' then
+    and (amux.effective_environment_role(who,aid,eid)='admin'
+      or (pol.mode='direct' and amux.effective_environment_role(who,aid,eid)='write')) then
     authority:='publisher';
   end if;
   if authority is null or coalesce(rights,'none')='none' or coalesce(btrim(device),'')=''
@@ -126,7 +129,7 @@ begin
     into daemon,permission from amux.agents g join amux.actors a on a.id=g.id
     where a.team_id=team and a.actor_type='agent' and g.id=bot and g.status='active' and g.device_id=device for share;
   if daemon is null or daemon=human or coalesce(permission,'') not in ('owner','admin','prompt')
-    or (p_action='verify' and daemon<>uid) then raise exception 'forbidden' using errcode='PT403'; end if;
+    or (p_action<>'issue' and daemon<>uid) then raise exception 'forbidden' using errcode='PT403'; end if;
 
   ts:=clock_timestamp();
   if r.expires_at<=ts or (p_action='verify' and x.expires_at<=ts)
@@ -152,6 +155,15 @@ begin
     'attempt',x.attempt,'digest',r.digest),'authority',authority,'access',permission,'active',true,'reachable',true,
     'executionExpiresAt',floor(extract(epoch from x.expires_at)*1000)::bigint,
     'approvalExpiresAt',floor(extract(epoch from r.expires_at)*1000)::bigint);
+end $$;
+revoke all on function amux.check_promotion_session(text,jsonb) from public,anon,authenticated,service_role;
+
+create function amux.app_promotion_session(p_action text,p_payload jsonb) returns jsonb
+language plpgsql security definer set search_path=pg_catalog as $$
+begin
+  if p_action is null or p_action not in ('issue','verify','revoke')
+    then raise exception 'invalid_request' using errcode='PT400'; end if;
+  return amux.check_promotion_session(p_action,p_payload);
 end $$;
 revoke all on function amux.app_promotion_session(text,jsonb) from public,anon,authenticated;
 grant execute on function amux.app_promotion_session(text,jsonb) to service_role;

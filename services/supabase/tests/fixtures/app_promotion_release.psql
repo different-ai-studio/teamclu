@@ -17,11 +17,29 @@ end $$;
 create function pg_temp.seal(f jsonb,m jsonb,c text default null) returns jsonb language sql as $$
  select amux.seal_release('00000000-0000-0010-0000-000000000201',(f->>'appId')::uuid,(f->>'environmentId')::uuid,f,m,c)
 $$;
+\if :{?promotion_inputs}
+\set declaration '{"build":{"kind":"zip"}}'
+\set migrations '[{"name":"0001_test.sql","sql":"select 1"}]'
+select jsonb_set(:'pin','{repositoryId}','"gitea:fixture:12"') pin \gset
+select :'m'::jsonb||jsonb_build_object('source',:'pin'::jsonb,
+ 'migrationDigest','sha256:'||encode(sha256(convert_to(:'migrations','UTF8')),'hex'),
+ 'declarationDigest','sha256:'||encode(sha256(convert_to(:'declaration','UTF8')),'hex')) m \gset
+\endif
 select pg_temp.start(:'et',:'pin','b',:'digest') f2 \gset
 select pg_temp.upload(:'et',:'f2');
 select jsonb_set(:'m','{artifact,locator}',to_jsonb('oss://sealed/app-releases/'||:'a'||'/'||
  (:'f2'::jsonb->>'attemptId')||'/'||repeat('9',64)||'/code.zip')) m \gset
+\if :{?promotion_inputs}
+select throws_ok(format('select amux.seal_release_inputs(%L,%L,%L,%L,%L,null,%L,%L)',
+ :'admin',:'a',:'et',:'f2',:'m',:'declaration','[]'),'PT409','invalid_release_inputs','migration substitution');
+select throws_ok(format('select amux.seal_release_inputs(%L,%L,%L,%L,%L,null,%L,%L)',
+ :'admin',:'a',:'et',:'f2',:'m','{}',:'migrations'),'PT409','invalid_release_inputs','declaration substitution');
+select amux.seal_release_inputs(:'admin',:'a',:'et',:'f2',:'m',null,:'declaration',:'migrations')->>'releaseId' rid \gset
+select is(amux.seal_release_inputs(:'admin',:'a',:'et',:'f2',:'m',null,:'declaration',:'migrations')->>'releaseId',
+ :'rid','repeat seal');
+\else
 select pg_temp.seal(:'f2',:'m')->>'releaseId' rid \gset
+\endif
 select amux.pin_environment_address(:'et','123','cn-hangzhou','fixture',null,(:'f2'::jsonb->>'generation')::bigint);
 select :'f2'::jsonb||jsonb_build_object('gitCommitSha',repeat('a',40),'revision',:'digest','requestHash',repeat('b',64)) claim \gset
 select pg_temp.op(:'et','claim',:'claim');

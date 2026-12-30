@@ -14,7 +14,8 @@ insert into amux.agents(id,owner_member_id,status,device_id,visibility,use_polic
 insert into amux.agent_member_access(agent_id,member_id,permission_level,granted_by_member_id)
  values(:'bot',:'reviewer','prompt',:'owner');
 \i fixtures/app_promotion_release.psql
-savepoint direct;
+savepoint writer;
+update amux.app_environment_permissions set level='write' where app_environment_id=:'ea' and member_id=:'reviewer';
 select amux.app_change_request('submit',:'submit') req \gset
 select :'base'::jsonb||jsonb_build_object('requestId',:'req'::jsonb->>'id') ref \gset
 select amux.app_change_request('pin',:'ref'::jsonb||jsonb_build_object('targetSha',repeat('a',40)));
@@ -25,6 +26,17 @@ select amux.app_change_request('attach',:'ref'::jsonb||jsonb_build_object('forge
 insert into amux.sessions(id,team_id,created_by_actor_id,primary_agent_id,mode,title,app_id)
  values(:'sid',:'team',:'owner',:'bot','solo','Direct',:'a');
 insert into amux.session_participants(session_id,actor_id) values(:'sid',:'owner'),(:'sid',:'bot');
+savepoint other;
+insert into amux.sessions(id,team_id,created_by_actor_id,primary_agent_id,mode,title,app_id)
+ values(:'sid2',:'team',:'reviewer',:'bot','solo','Writer',:'a');
+insert into amux.session_participants(session_id,actor_id) values(:'sid2',:'reviewer'),(:'sid2',:'bot');
+select :'ref'::jsonb||jsonb_build_object('userId',:'reader','agentId',:'bot','sessionId',:'sid2',
+ 'deviceId','device','hostGenerationId','host','executionId',gen_random_uuid()) as writer_issue \gset
+select is(amux.app_promotion_session('issue',:'writer_issue')->>'authority','publisher','direct environment writer publishes');
+update amux.app_environment_permissions set level='read' where app_environment_id=:'ea' and member_id=:'reviewer';
+select throws_ok(format('select amux.app_promotion_session(''verify'',%L)',:'writer_issue'::jsonb||
+ jsonb_build_object('userId',:'daemon')),'PT403',null,'lost target write invalidates execution');
+rollback to other;
 select amux.app_promotion_session('issue',:'ref'::jsonb||jsonb_build_object('agentId',:'bot','sessionId',:'sid',
  'deviceId','device','hostGenerationId','host','executionId',gen_random_uuid())) direct_grant \gset
 select is(:'direct_grant'::jsonb->>'authority','publisher','direct admin');
@@ -37,7 +49,7 @@ rollback to started;
 select is(amux.app_change_request('decide',:'ref'::jsonb||'{"decision":"cancel"}')->>'state','cancelled',
  'identity-only grant never blocks withdrawal');
 select ok(not exists(select from amux.app_change_executions where ended_at is null),'cancel closes active grant');
-rollback to direct;
+rollback to writer;
 select amux.app_change_request('policy',:'base'::jsonb||:'policy'::jsonb);
 select amux.app_change_request('submit',:'submit') req \gset
 select :'base'::jsonb||jsonb_build_object('requestId',:'req'::jsonb->>'id') ref \gset

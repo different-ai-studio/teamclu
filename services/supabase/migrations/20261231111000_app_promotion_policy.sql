@@ -4,7 +4,6 @@ create table amux.app_change_policies (
   environment_id uuid not null,
   revision integer not null check (revision>0),
   mode text not null check (mode in ('direct','promotion_only','approval_required')),
-  approvers uuid[] not null,
   sources uuid[] not null,
   changed_by uuid not null,
   changed_at timestamptz not null default clock_timestamp(),
@@ -28,6 +27,49 @@ returns table(actor uuid,level text) language sql set search_path=pg_catalog as 
 $$;
 revoke all on function amux.change_member(uuid,uuid,uuid) from public,anon,authenticated,service_role;
 
+-- Both entry points must be installed as one original-owner transaction.
+create function amux.promotion_installed() returns boolean language sql stable set search_path=pg_catalog as $$
+ select count(*)=2 and bool_and(position('amux.promotion_permitted(' in prosrc)>0)
+ from pg_proc where oid in ('amux.environment_operation(uuid,uuid,uuid,text,jsonb)'::regprocedure,
+    'amux.assert_environment_fence(uuid,uuid,uuid,bigint)'::regprocedure)
+$$;
+revoke all on function amux.promotion_installed() from public,anon,authenticated,service_role;
+
+-- Do not merge a business PR if this target cannot run the versioned path.
+create function amux.promotion_target(aid uuid,eid uuid) returns jsonb
+language plpgsql set search_path=pg_catalog as $$
+declare a amux.apps:=amux.runtime_app(aid,eid); e amux.app_environments; fname text;
+begin
+  select * into e from amux.app_environments where id=eid and app_id=aid;
+  if a.id is null or a.multi_environment_enabled_at is null or e.lifecycle<>'active' or e.frozen
+    or exists(select from amux.environment_gateway_dependencies where app_id=aid)
+    or exists(select from amux.app_environment_gateways where app_id=aid)
+    or exists(select from amux.app_api_enrollments where app_id=aid)
+    or not exists(select from amux.app_secret_mode where singleton and enabled for share)
+    or not amux.promotion_installed()
+    or (e.current_deployment_id is null and (amux.read_fc_mode(aid,eid)<>'legacy' or a.fc_endpoint is not null
+      or exists(select from amux.app_environment_bindings where environment_id=eid and purpose in ('trigger','function'))))
+    or (e.current_deployment_id is not null and (amux.read_fc_mode(aid,eid)<>'stable' or a.fc_endpoint is null
+      or not exists(select from amux.app_environment_fc_versions where environment_id=eid and status='serving'
+        and deployment_id=e.current_deployment_id and function_name=a.fc_function_name)))
+    then raise exception 'promotion_target_unavailable' using errcode='PT409'; end if;
+  fname:=coalesce(a.fc_function_name,case a.function_naming_mode when 'environment_code' then e.code
+    when 'app_code' then a.app_code end);
+  if nullif(fname,'') is null then raise exception 'promotion_target_unavailable' using errcode='PT409'; end if;
+  return to_jsonb(a)||jsonb_build_object('environment_code',e.code,'fc_function_name',fname);
+end $$;
+revoke all on function amux.promotion_target(uuid,uuid) from public,anon,authenticated,service_role;
+
+create function amux.promotion_target_ready(aid uuid,eid uuid) returns boolean
+language plpgsql set search_path=pg_catalog as $$
+begin
+  if not amux.promotion_installed() then return false; end if;
+  perform amux.promotion_target(aid,eid);
+  return true;
+exception when sqlstate 'PT409' or sqlstate 'PT404' then return false;
+end $$;
+revoke all on function amux.promotion_target_ready(uuid,uuid) from public,anon,authenticated,service_role;
+
 create function amux.app_change_request(p_action text,p_payload jsonb) returns jsonb
 language plpgsql security definer set search_path=pg_catalog set timezone='UTC' as $$
 declare
@@ -45,7 +87,9 @@ declare
   pol amux.app_change_policies;
   policy jsonb;
   candidate text:=p_payload->>'mode';
-  ids uuid[];
+  allowed_sources uuid[];
+  publisher boolean;
+  editable boolean;
   paths uuid[];
   k text:=p_payload->>'kind';
   body text:=p_payload->>'markdown';
@@ -77,11 +121,11 @@ begin
       select jsonb_agg(jsonb_build_object('appEnvironmentId',t.id,'name',t.name,
         'bindingRevision',t.binding_revision::text) order by t.id)
       from amux.app_environments t cross join lateral (
-        select p.approvers,p.sources from amux.app_change_policies p
+        select p.sources from amux.app_change_policies p
         where p.environment_id=t.id order by p.revision desc limit 1
       ) current_policy
-      where t.app_id=aid and t.lifecycle='active' and (who=any(current_policy.approvers)
-        or exists(select from unnest(current_policy.sources) x where amux.effective_environment_role(who,aid,x)='admin'))
+      where t.app_id=aid and t.lifecycle='active' and (amux.effective_environment_role(who,aid,t.id)='admin'
+        or exists(select from unnest(current_policy.sources) x where amux.effective_environment_role(who,aid,x) in ('write','admin')))
     ),'[]'));
   end if;
   select * into e from amux.app_environments where id=eid and app_id=aid and lifecycle='active';
@@ -92,16 +136,29 @@ begin
   if not found then
     pol.revision:=0;
     pol.mode:=case when e.protected then 'approval_required' else 'direct' end;
-    pol.approvers:='{}';
     pol.sources:='{}';
   end if;
-  policy:=jsonb_build_object('mode',pol.mode,'revision',pol.revision,'approverIds',pol.approvers,
-    'sourceEnvironmentIds',pol.sources,'protected',e.protected);
-  reviewer:=who=any(pol.approvers);
+  reviewer:=target_role='admin';
+  publisher:=reviewer or (pol.mode='direct' and not e.protected and target_role='write');
+  allowed_sources:=array(select t.id from amux.app_environments t
+    where t.app_id=aid and t.id<>eid and t.lifecycle='active' and not t.frozen
+      and (t.id=any(pol.sources) or (pol.mode='direct' and cardinality(pol.sources)=0 and publisher))
+      and amux.effective_environment_role(who,aid,t.id) in ('write','admin') order by t.id);
+  -- A legacy protected target has no C2 provenance. Never downgrade it.
+  -- Existing C2 protection can be removed even after the deployment target
+  -- stops qualifying, but never while an outcome remains unresolved.
+  editable:=p_action in ('list','policy') and rights='admin' and reviewer and not e.frozen and amux.promotion_installed()
+    and not (e.protected and pol.revision=0) and (pol.mode<>'direct')=e.protected
+    and not exists(select from amux.app_change_requests q where q.environment_id=eid
+      and (q.state in ('pending','ready','running','incomplete') or exists(
+        select from amux.app_change_executions x where x.request_id=q.id and x.ended_at is null)))
+    and not exists(select from amux.app_environment_operations where environment_id=eid and finished_at is null)
+    and (e.protected or amux.promotion_target_ready(aid,eid));
+  policy:=jsonb_build_object('mode',pol.mode,'revision',pol.revision,
+    'sourceEnvironmentIds',case when target_role='none' then allowed_sources else pol.sources end,'protected',e.protected);
   if p_action in ('list','remote') then
-    if target_role='none' and not reviewer and rights<>'admin' and not exists(
-      select from unnest(pol.sources) x where amux.effective_environment_role(who,aid,x)='admin'
-    ) then raise exception 'not_found' using errcode='PT404'; end if;
+    if target_role='none' and cardinality(allowed_sources)=0 then
+      raise exception 'not_found' using errcode='PT404'; end if;
     if p_action='remote' then
       -- Internal Forge verification only. No credential columns or runtime records.
       select jsonb_build_object('remoteUrl',f.remote_url,'authKind',f.auth_kind) into remote
@@ -109,14 +166,18 @@ begin
       if not found then raise exception 'remote_required' using errcode='PT409'; end if;
       return jsonb_build_object('appId',aid,'appEnvironmentId',eid,'remote',remote);
     end if;
-    return jsonb_build_object('policy',policy,'viewerActorId',who,'canEditPolicy',rights='admin',
+    return jsonb_build_object('policy',policy,'viewerActorId',who,'canEditPolicy',editable,
+      'canApprove',reviewer,'canExecute',pol.mode<>'approval_required' and publisher,
+      'submitSourceEnvironmentIds',allowed_sources,
       'items',coalesce((select jsonb_agg(amux.change_request_json(q) order by q.created_at desc)
         from amux.app_change_requests q where q.environment_id=eid
-          and (q.actor_id=who or reviewer or target_role='admin' or rights='admin')),'[]'));
+          and (reviewer or (publisher and pol.mode<>'approval_required' and q.kind='promotion')
+            or (q.actor_id=who and (target_role<>'none' or q.source_environment_id=any(allowed_sources))))),'[]'));
   end if;
   if p_action='detail' then
     select * into r from amux.app_change_requests where environment_id=eid and id=(p_payload->>'requestId')::uuid
-      and (actor_id=who or reviewer or target_role='admin' or rights='admin');
+      and (reviewer or (publisher and pol.mode<>'approval_required' and kind='promotion')
+        or (actor_id=who and (target_role<>'none' or source_environment_id=any(allowed_sources))));
     if not found then raise exception 'not_found' using errcode='PT404'; end if;
     return amux.change_request_json(r);
   end if;
@@ -137,26 +198,23 @@ begin
     then raise exception 'environment_conflict' using errcode='PT409'; end if;
 
   if p_action='policy' then
-    if rights<>'admin' then raise exception 'forbidden' using errcode='PT403'; end if;
+    if rights<>'admin' or not reviewer then raise exception 'forbidden' using errcode='PT403'; end if;
+    if not amux.promotion_installed() then raise exception 'promotion_not_installed' using errcode='PT409'; end if;
     if pol.revision is distinct from (p_payload->>'expectedRevision')::int
-       or (e.protected and candidate='direct') then raise exception 'policy_conflict' using errcode='PT409'; end if;
+       or not editable or (candidate<>'direct' and not amux.promotion_target_ready(aid,eid)) then raise exception 'policy_conflict' using errcode='PT409'; end if;
     if candidate is null or candidate not in ('direct','promotion_only','approval_required')
-       or jsonb_typeof(p_payload->'approverIds') is distinct from 'array'
+       or p_payload ? 'approverIds'
        or jsonb_typeof(p_payload->'sourceEnvironmentIds') is distinct from 'array'
        then raise exception 'invalid_policy' using errcode='PT400'; end if;
-    ids:=array(select distinct x::uuid from jsonb_array_elements_text(p_payload->'approverIds') x order by 1);
     paths:=array(select distinct x::uuid from jsonb_array_elements_text(p_payload->'sourceEnvironmentIds') x order by 1);
-    if (candidate='approval_required')<>(cardinality(ids)>0)
-      or (candidate<>'direct' and cardinality(paths)=0)
+    if (candidate<>'direct' and cardinality(paths)=0)
       or exists(select from unnest(paths) x where not exists(
         select from amux.app_environments where app_id=aid and id=x and id<>eid and lifecycle='active' and not frozen for share))
-      or exists(select from unnest(ids) x where not exists(
-        select from amux.change_member(aid,null,x) where level<>'none'))
       then raise exception 'invalid_policy' using errcode='PT400'; end if;
-    insert into amux.app_change_policies(app_id,environment_id,revision,mode,approvers,sources,changed_by,previous)
-      values(aid,eid,pol.revision+1,candidate,ids,paths,who,policy);
+    insert into amux.app_change_policies(app_id,environment_id,revision,mode,sources,changed_by,previous)
+      values(aid,eid,pol.revision+1,candidate,paths,who,policy);
     update amux.app_environments set protected=candidate<>'direct',binding_revision=binding_revision+1 where id=eid;
-    return jsonb_build_object('mode',candidate,'revision',pol.revision+1,'approverIds',ids,
+    return jsonb_build_object('mode',candidate,'revision',pol.revision+1,
       'sourceEnvironmentIds',paths,'protected',candidate<>'direct');
   end if;
 
@@ -170,8 +228,7 @@ begin
       or (k<>'promotion' and (src is not null or rid is not null))
       then raise exception 'invalid_submission' using errcode='PT400'; end if;
     if k='promotion' then
-      if (not (src=any(pol.sources)) and not (pol.mode='direct' and cardinality(pol.sources)=0 and target_role='admin'))
-        or amux.effective_environment_role(who,aid,src)<>'admin'
+      if not (src=any(allowed_sources))
         then raise exception 'forbidden' using errcode='PT403'; end if;
     elsif target_role<>'admin' then raise exception 'forbidden' using errcode='PT403'; end if;
     select * into r from amux.app_change_requests where environment_id=eid and actor_id=who and idempotency_key=idem;
@@ -181,8 +238,9 @@ begin
       return amux.change_request_json(r);
     end if;
     if pol.mode='approval_required' and not exists(
-      select from unnest(pol.approvers) x join lateral amux.change_member(aid,null,x) m on true
-      where x<>who and m.level<>'none') then raise exception 'no_eligible_approver' using errcode='PT409'; end if;
+      select from amux.actors x join amux.apps a on a.team_id=x.team_id
+        join lateral amux.change_member(aid,null,x.id) m on true
+      where a.id=aid and x.id<>who and m.level<>'none' and amux.effective_environment_role(x.id,aid,eid)='admin') then raise exception 'no_eligible_approver' using errcode='PT409'; end if;
     if k='promotion' then
       perform amux.lock_environment_snapshots(array[aid],array[src]);
       select dep.* into d from amux.app_environments s join amux.app_environment_deployments dep
@@ -242,7 +300,7 @@ begin
       select from amux.app_environments s where s.id=r.source_environment_id and s.app_id=aid
         and s.lifecycle='active' and not s.frozen and s.branch=r.snapshot->>'sourceBranch'
         and s.binding_revision::text=r.snapshot->>'sourceBindingRevision'
-        and amux.effective_environment_role(r.actor_id,aid,s.id)='admin' for share
+        and amux.effective_environment_role(r.actor_id,aid,s.id) in ('write','admin') for share
     ) then raise exception 'source_binding_changed' using errcode='PT409'; end if;
     if (r.snapshot->>'bindingRevision',r.snapshot->>'generation',r.snapshot->>'targetDeploymentId',
         r.snapshot->>'configRef',r.snapshot->>'policyRevision') is distinct from
@@ -251,7 +309,7 @@ begin
   end if;
   if p_action in ('attach','pin') then
     if who<>r.actor_id or r.kind<>'promotion' or r.state not in ('ready','pending')
-       or r.decision is not null or amux.effective_environment_role(who,aid,r.source_environment_id)<>'admin'
+       or r.decision is not null or not (r.source_environment_id=any(allowed_sources))
        then raise exception 'forbidden' using errcode='PT403'; end if;
     if p_action='pin' then
       if sha is null or sha !~ '^[0-9a-f]{40}$' or (r.target_sha is not null and r.target_sha<>sha)
