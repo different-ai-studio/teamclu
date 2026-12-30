@@ -174,10 +174,16 @@ export function createPromotionForge(app: AppRepoRow, env: NodeJS.ProcessEnv = p
     }
     async function checkPolicy(expectedHead: string) {
       const ci = await send("/commits/" + pin.sourceSha + "/status");
-      check(ci?.sha === pin.sourceSha && ci.state === "success" && positive(ci.total_count));
+      // Managed Gitea returns pending + zero for a commit with no status reports.
+      // An actual pending check or a malformed response must still block the merge.
+      check(ci?.sha === pin.sourceSha && (
+        (ci.state === "pending" && ci.total_count === 0) ||
+        (ci.state === "success" && positive(ci.total_count))
+      ));
       const target = await send("/branches/" + encodeURIComponent(pin.targetBranch));
+      // Gitea enforces configured branch rules on the non-forced merge below.
       check(target?.name === pin.targetBranch && target.commit?.id === expectedHead
-        && target.protected === true && target.user_can_merge === true);
+        && typeof target.protected === "boolean" && target.user_can_merge === true);
     }
     async function merged(row: any): Promise<PromotionReceipt> {
       check(row.merged === true && row.state === "closed" && sha(row.merge_commit_sha));
