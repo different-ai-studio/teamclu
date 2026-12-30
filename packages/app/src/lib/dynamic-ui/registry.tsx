@@ -173,7 +173,10 @@ function TabsRenderer({
   tabs: Array<{ id: string; label: string; badge?: string }>
   defaultTab?: string
 }>) {
-  const tabs = Array.isArray(element.props.tabs) ? element.props.tabs : []
+  const tabs = React.useMemo(
+    () => (Array.isArray(element.props.tabs) ? element.props.tabs : []),
+    [element.props.tabs],
+  )
   const firstId = element.props.defaultTab || tabs[0]?.id || ""
   const [activeTab, setActiveTab] = React.useState(firstId)
 
@@ -367,8 +370,14 @@ function DataTableRenderer({
   exportable?: boolean
   pageSize?: number
 }>) {
-  const columns = Array.isArray(element.props.columns) ? element.props.columns : []
-  const rows = Array.isArray(element.props.rows) ? element.props.rows : []
+  const columns = React.useMemo(
+    () => (Array.isArray(element.props.columns) ? element.props.columns : []),
+    [element.props.columns],
+  )
+  const rows = React.useMemo(
+    () => (Array.isArray(element.props.rows) ? element.props.rows : []),
+    [element.props.rows],
+  )
   const pageSize = element.props.pageSize && element.props.pageSize > 0 ? element.props.pageSize : 8
   const [query, setQuery] = React.useState("")
   const [sortKey, setSortKey] = React.useState<string | null>(null)
