@@ -83,6 +83,8 @@ test('Hono + PG17: restart after APIG accepted a rule recovers its lease without
   assert.equal(await rpc('app_api_apig_verified', { p_gateway: gateway, p_environment: bp,
     p_attempt: target.current_deployment_id, p_qualifier: '4', p_epoch: target.api_serving_epoch,
     p_binding_revision: target.binding_revision }), true);
+  const runDns = () => runApigOnce({ config, rpc, owner: randomUUID(), call, env, dns: true });
+  assert.equal(await runDns(), false, 'DNS must not adopt a verified FC3 job');
   await interruptGrant(rpc, call, env);
   assert.equal(rows.QueryConsumerAuthorizationRules.length, 1);
   const before = writes.slice();
@@ -92,6 +94,7 @@ test('Hono + PG17: restart after APIG accepted a rule recovers its lease without
   await execute(`update amux.app_api_apig_jobs set lease_until=clock_timestamp()-interval '1 second'
     where state='running' and environment_id=:'env';`);
 
+  env.APP_API_APIG_ADMISSION_ENABLED = 'false';
   const stop = startAppApiControllers(env, rpc, call);
   assert.ok(stop);
   try {
@@ -109,5 +112,9 @@ test('Hono + PG17: restart after APIG accepted a rule recovers its lease without
   } finally {
     await stop();
   }
+  env.APP_API_APIG_ADMISSION_ENABLED = 'true';
+  assert.equal(await runDns(), false);
   assert.equal(await run(), false);
+  assert.deepEqual(writes.slice(before.length), ['RemoveConsumerAuthorizationRule']);
+  assert.equal((await boot()(edge)).status, 'revocation_confirmed');
 });

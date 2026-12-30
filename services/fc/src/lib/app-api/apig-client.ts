@@ -396,6 +396,10 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
           (!input.previousOrigin || privateFcTriggerUrl(input.previousOrigin.endpoint, region) === 'https://' + r.host) &&
           (input.previousPendingOrigins ?? []).every(o => privateFcTriggerUrl(o.endpoint, region) === 'https://' + r.host));
       } else {
+        // A lost DNS publication receipt still excludes FC3 fallback. Keep
+        // withdrawals independent of this grant-only check.
+        check(input.previousOrigin == null && (input.previousPendingOrigins === undefined ||
+          (Array.isArray(input.previousPendingOrigins) && input.previousPendingOrigins.length === 0)));
         check(!input.dns && !resolve && r.host.startsWith(target + '.') && id(domains[r.host]) &&
           /^(?:[1-9][0-9]{0,19}|[A-Za-z][A-Za-z0-9_-]{0,127})$/.test(b.qualifier) && b.qualifier.toUpperCase() !== 'LATEST');
       }

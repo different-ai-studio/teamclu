@@ -74,7 +74,11 @@ insert into amux.app_api_apig_gateways values(:'env','gw','123','cn-hangzhou','e
   assert.equal((await repo.getEnvironmentApiGrant(second)).status, 'publication_confirmed');
 
   const pending = await secret('reset', serving.id);
+  env.APP_API_APIG_ADMISSION_ENABLED = 'false';
+  const encryptionKey = env.APP_SECRETS_ENCRYPTION_KEY;
+  delete env.APP_SECRETS_ENCRYPTION_KEY;
   assert.equal((await repo.revokeEnvironmentApiGrant(second)).status, 'revoking');
+  assert.equal(await run(rpc, false), false, 'FC3 cannot acknowledge a DNS withdrawal');
   assert.equal(await run(), true);
   assert.deepEqual(rows.QueryConsumerAuthorizationRules.map(r => r.consumerId), [firstConsumer]);
   assert.equal((await repo.getEnvironmentApiGrant(second)).status, 'revoking');
@@ -85,8 +89,14 @@ insert into amux.app_api_apig_gateways values(:'env','gw','123','cn-hangzhou','e
   assert.equal((await repo.revokeEnvironmentApiGrant(first)).status, 'revoking');
   assert.equal(await run(), true);
   assert.equal((await repo.getEnvironmentApiGrant(first)).status, 'revocation_confirmed');
+  env.APP_SECRETS_ENCRYPTION_KEY = encryptionKey;
+  await assert.rejects(repo.prepareEnvironmentApiGrant({
+    ...target, callerAppId, callerAppEnvironmentId: at, operationId, method: 'GET', path,
+  }, randomUUID()), { statusCode: 503 });
+  env.APP_API_APIG_ADMISSION_ENABLED = 'true';
+  assert.equal(await run(rpc, false), false);
+  assert.equal(await run(), false);
   assert.deepEqual(writes.slice(published.length), ['RemoveConsumerAuthorizationRule', 'RemoveConsumerAuthorizationRule']);
   assert.equal(rows.QueryConsumerAuthorizationRules.length, 0);
   assert.ok((await secret('read')).ciphertext === pending.ciphertext);
-  assert.equal(await run(), false);
 });

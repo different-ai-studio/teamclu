@@ -69,3 +69,28 @@ test('paused APIG admission keeps scoped Kong denial discovery running without a
   await stop();
   assert.ok(calls.includes('app_api_b1_denial_challenges'));
 });
+
+test('FC3 rollback cannot republish a revoked route with confirmed or unacknowledged DNS history', async () => {
+  const path = '/internal/api/v1/items';
+  const routeKey = [gatewayEnvironmentId, targetAppEnvironmentId, 'GET', path].join(':');
+  const gateway = fixture(host);
+  const client = createApigClient(config, gateway.call);
+  const input = {
+    gatewayEnvironmentId, instanceId: 'gw', callerAppEnvironmentId: randomUUID(), reservationId: randomUUID(),
+    routeKey, consumerId: null, ruleId: null, routeId: null, serviceId: null, current: async () => true,
+    apiKey: randomBytes(32).toString('base64url'),
+    route: { gatewayEnvironmentId, targetAppEnvironmentId, method: 'GET', path, host, routeKey,
+      backend: { region: config.region, accountId: '123', functionName: 'provider', qualifier: '4', serviceTls: 'SIMPLE' as const } },
+  };
+  const ids = await client.grant(input);
+  await client.revoke({ ...input, ...ids });
+  const writes = gateway.writes.slice();
+  const origin = { endpoint: 'https://prod.cn-hangzhou-vpc.fcapp.run', attemptId: randomUUID(),
+    appId: randomUUID(), appEnvironmentId: targetAppEnvironmentId, triggerId: 'private', functionName: 'provider',
+    secretId: randomUUID(), credentialRevision: 1, specVersion: 1, bindingRevision: '2' };
+  for (const history of [{ previousOrigin: origin }, { previousPendingOrigins: [origin] }]) {
+    await assert.rejects(client.grant({ ...input, ...history }), /apig_conflict/);
+    assert.deepEqual(gateway.writes, writes);
+    assert.equal(gateway.rows.QueryConsumerAuthorizationRules.length, 0);
+  }
+});
