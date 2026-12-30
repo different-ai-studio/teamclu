@@ -1,5 +1,5 @@
 import type { ApigCall } from './apig-client.js';
-import { verifyApigDeployment } from '../app-environments/apig.js';
+import { runOriginAcceptance, verifyApigDeployment } from '../app-environments/apig.js';
 import { runApigRetirement } from './apig-retirement.js';
 import { randomUUID } from 'node:crypto';
 import { makeControllerRpc } from '../supabase-repo/app-api-controller.js';
@@ -23,6 +23,10 @@ export function startAppApiControllers(env: NodeJS.ProcessEnv = process.env, rpc
   drain.schedule(async () => {
     await runApigRetirement({ config, call, rpc: rpc ?? makeControllerRpc(), env, signal: shutdown.signal });
   }, 5_000, '[fc] APIG retirement unconfirmed');
+  if (env.APP_API_APIG_ADMISSION_ENABLED === 'true') drain.schedule(async () => {
+    await runOriginAcceptance(rpc ?? makeControllerRpc(), env, shutdown.signal);
+  }, 5_000, '[fc] origin acceptance unconfirmed');
+  // Existing FC3 bindings only. Never use the old qualifier as an origin pin.
   if (env.APP_API_APIG_VERSIONS !== undefined) drain.schedule(async () => {
     await verifyApigDeployment(rpc ?? makeControllerRpc(), env, shutdown.signal);
   }, 30_000, '[fc] APIG deployment unverified');

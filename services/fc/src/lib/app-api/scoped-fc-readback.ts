@@ -20,6 +20,8 @@ export type ServingBinding = Omit<DeploymentReadback, 'variables' | 'upstreamOri
   target: OriginTarget & { fcFunctionName: string };
   receipt: FunctionDeployEvidence;
   apigTargets?: string[];
+  originGatewayEnvironmentId?: string;
+  usesAppCodeDomain?: boolean;
   originSecret?: Parameters<typeof buildScopedDeployment>[5];
   apiServingEpoch?: string;
   callers: Parameters<typeof buildScopedDeployment>[1];

@@ -14,6 +14,8 @@ import type { Scope } from './scoped-observer.js';
 import { originTarget } from './scoped-origin-refresh.js';
 
 type ServingRow = {
+  originGatewayEnvironmentId?: string | null;
+  usesAppCodeDomain?: boolean;
   apiServingEpoch?: string;
   snapshot: ServingEvidence['snapshot'];
   deployment: ServingFacts['deployment'];
@@ -71,11 +73,12 @@ export function b1ServingReader(rpc: ServiceRpc, env: NodeJS.ProcessEnv) {
       target: originTarget({ ...row, targetAppId: appId, targetAppEnvironmentId: appEnvironmentId }),
       artifact: [deployment.generation, deployment.artifactDigest, row.version, deployment.gitSha],
       region: 'cn-hangzhou', receipt: row.receipt, callers, providers,
-      ...(material.originSecret && { originSecret: material.originSecret }),
+      ...(material.originSecret && { originSecret: material.originSecret,
+        originGatewayEnvironmentId: row.originGatewayEnvironmentId ?? undefined, usesAppCodeDomain: row.usesAppCodeDomain }),
       ...(material.apigTargets && { apigTargets: material.apigTargets }),
       ...(row.apiServingEpoch !== undefined && { apiServingEpoch: row.apiServingEpoch }),
     };
-    return { facts, expected, snapshot, scopedBindings: scopedBindings === null && material.apigTargets ? [] : scopedBindings, sealed, binding,
+    return { facts, expected, snapshot, scopedBindings: scopedBindings === null && (material.apigTargets || material.originSecret) ? [] : scopedBindings, sealed, binding,
       receipt: { appEnvironmentId, attemptId, releaseId, artifactDigest: artifact.digest,
         artifactLocator: artifact.locator, status: 'succeeded', configRef, manifestDigest } };
   });

@@ -5,7 +5,7 @@ import type { CatalogAccessRepository, OperationAction, RequestAction } from '..
 
 const conflicts = new Set([
   'app_api_version_conflict', 'app_api_idempotency_conflict', 'app_api_ambiguous_environment',
-  'app_api_binding_required', 'app_api_operation_inactive', 'app_api_route_managed',
+  'app_api_origin_not_passed', 'app_api_binding_required', 'app_api_operation_inactive', 'app_api_route_managed',
   'app_api_removal_blocked', 'app_api_provider_limit', 'app_api_registry_migration_required',
 ]);
 

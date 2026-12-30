@@ -93,6 +93,7 @@ test('legacy PUT and document publishing identify managed-route and retirement c
     ['app_api_route_managed', 'routes/' + id(8), 'PUT', put],
     ['app_api_binding_required', 'documents/' + id(6) + '/publish', 'POST', publish],
     ['app_api_operation_inactive', 'documents/' + id(6) + '/publish', 'POST', publish],
+    ['app_api_origin_not_passed', 'documents/' + id(6) + '/publish', 'POST', publish],
   ] as const) {
     const res = await fixture({}, 'PT409', reason).request(path, method, data);
     assert.equal(res.status, 409);

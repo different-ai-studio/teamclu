@@ -4,7 +4,11 @@ import { b1ServingReader } from '../app-api/b1-serving-runtime.js';
 import { buildScopedDeployment } from '../app-api/deploy-receipt.js';
 import { assertUuid, type ServiceRpc } from '../app-api/runtime-types.js';
 import { resolveAppPlatform } from '../app-platform/index.js';
-import { verifyFunctionReceipt } from '../provisioning/app-runtime-info.js';
+import { probeOriginHealth, type OriginHealthResult } from '../app-api/origin-health.js';
+import { ORIGIN_KEY } from '../app-api/internal-variables.js';
+import { infraEnv } from '../app-platform/infra.js';
+import { readAppsOriginAuthConfig, usesPrivateFcOrigin } from '../apps-origin-auth.js';
+import { verifyApigOriginTrigger, verifyFunctionReceipt } from '../provisioning/app-runtime-info.js';
 import { isBindingRevision } from './access.js';
 
 type Version = { appId: string; appEnvironmentId: string; qualifier: string };
@@ -40,7 +44,7 @@ export async function verifyApigDeployment(rpc: ServiceRpc, env: NodeJS.ProcessE
         const scope = { appId, appEnvironmentId, gatewayEnvironmentId };
         const live = await serving(scope, signal);
         if (
-          !live?.apigTargets?.includes(gatewayEnvironmentId) ||
+          !live?.apigTargets?.includes(gatewayEnvironmentId) || live.originSecret ||
           !isBindingRevision(live.apiServingEpoch) ||
           live.region !== region
         )
@@ -84,5 +88,80 @@ export async function verifyApigDeployment(rpc: ServiceRpc, env: NodeJS.ProcessE
     if (failed) throw Error();
   } catch {
     throw Error('APIG deployment unverified');
+  }
+}
+
+type OriginClaim = {
+  appId: string; appEnvironmentId: string; gatewayEnvironmentId: string;
+  lease: string; attemptId: string; secretId: string; credentialRevision: number;
+};
+type Result = OriginHealthResult | { status: 'unknown'; failure: 'binding' | 'trigger' };
+
+/** Consume one event. Idle ticks never probe applications. An expired lease
+ * leaves retry to SQL; no worker can revive a superseded deployment. */
+export async function runOriginAcceptance(
+  rpc: ServiceRpc, env: NodeJS.ProcessEnv, shutdown: AbortSignal,
+  adapters = { verify: verifyApigOriginTrigger, probe: probeOriginHealth },
+) {
+  if (shutdown.aborted || env.APP_API_APIG_ADMISSION_ENABLED !== 'true' || !usesPrivateFcOrigin(env)) return;
+  const config = readApigConfig(env);
+  if (!config) return;
+  const { gatewayEnvironmentId, region, accountId } = config;
+  const job = await rpc('app_api_origin_next', { p_gateway: gatewayEnvironmentId, p_seconds: 90 }) as OriginClaim | null;
+  if (!job) return;
+  const { appId, appEnvironmentId, lease, attemptId, secretId, credentialRevision } = job;
+  for (const id of [appId, appEnvironmentId, lease, attemptId, secretId]) assertUuid(id);
+  if (job.gatewayEnvironmentId !== gatewayEnvironmentId) return;
+  const params = { p_environment: appEnvironmentId, p_lease: lease };
+  const signal = AbortSignal.any([shutdown, AbortSignal.timeout(75_000)]);
+  const current = async () => !signal.aborted && await rpc('app_api_origin_current', params) === true && !signal.aborted;
+  const scope = { appId, appEnvironmentId, gatewayEnvironmentId };
+  const read = b1ServingReader(rpc, env);
+  let result: Result = { status: 'unknown', failure: 'binding' };
+  try {
+    if (!await current()) return;
+    if (!Object.hasOwn(config.domainIds, appEnvironmentId + '.' + config.privateSuffix)) throw Error();
+    const live = await read(scope, signal);
+    if (!live?.originSecret || live.originGatewayEnvironmentId !== gatewayEnvironmentId ||
+        live.deploymentId !== attemptId || live.region !== region || !live.triggerId ||
+        live.originSecret.id !== secretId || !Number.isSafeInteger(credentialRevision) ||
+        credentialRevision < 1 || live.originSecret.credential_revision !== credentialRevision) throw Error();
+    const expected = buildScopedDeployment(
+      { teamId: live.teamId, appId, appEnvironmentId, attemptId, revision: live.artifact[1]! },
+      live.callers, live.providers, env, live.apigTargets, live.originSecret);
+    const same = async () => isDeepStrictEqual(live, await read(scope, signal)) && await current();
+    const probe = {
+      target: { ...live.target, usesAppCodeDomain: live.usesAppCodeDomain }, appEnvironmentId, region,
+      endpoint: live.upstreamOrigin, originKey: expected[ORIGIN_KEY], current, signal, env,
+    };
+    result = { status: 'unknown', failure: 'trigger' };
+    // Reserve only the mutation, after the preflight. An unconfirmed FC
+    // write leaves this short fence to expire, independent of check status.
+    let writing = false;
+    const reserve = async () => {
+      if (!await same()) return false;
+      writing = await rpc('app_api_origin_writing', params) === true;
+      return writing && !signal.aborted;
+    };
+    const verified = await adapters.verify(live, accountId, expected, signal, async () => {
+      const preflight = readAppsOriginAuthConfig(infraEnv(live.profile, env));
+      const check = await adapters.probe({ ...probe, preflight });
+      if (check.status !== 'passed') {
+        result = check;
+        throw Error('Origin preflight declined');
+      }
+      if (!await same()) throw Error('Origin changed');
+    }, env, reserve);
+    if (!verified.exempt || verified.endpoint !== live.upstreamOrigin || verified.triggerId !== live.triggerId ||
+        !await same()) throw Error();
+    if (writing && await rpc('app_api_origin_written', params) !== true) throw Error();
+    // A JWT-assisted preflight can never count as final acceptance.
+    const formal = await adapters.probe(probe);
+    if (await same()) result = formal;
+  } catch {
+    // Never persist provider responses or credential-bearing exception text.
+  }
+  if (await current()) {
+    await rpc('app_api_origin_finish', { ...params, p_status: result.status, p_failure: result.failure });
   }
 }
