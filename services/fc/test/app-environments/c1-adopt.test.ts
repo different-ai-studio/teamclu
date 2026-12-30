@@ -247,3 +247,25 @@ test("effective config permits empty role and layer metadata but rejects extra n
   await assert.rejects(f.adopt());
   assert.deepEqual(f.writes, []);
 });
+
+test("only missing initial HTTP bindings may be discovered from the matching LATEST endpoint", async () => {
+  const { baselineEntry, existingFcEntry } = await import("../../src/lib/app-environments/resources.js");
+  const r = { ...target, account: target.accountId, currentDeploymentId: "serving", initial: true,
+    bindings: [{ purpose: "function", external_id: target.functionId, is_exclusive: true }] } as any;
+  const trigger = { qualifier: "LATEST" as const, triggerId: "tr", endpoint, policyDigest: "1".repeat(64) };
+  const inspect = async () => ({ latest: 0, stable: null, trigger });
+  assert.deepEqual(await baselineEntry(r, "serving", endpoint, { inspect }), { target, endpoint, triggerId: "tr" });
+  assert.throws(() => existingFcEntry(r, "serving", endpoint));
+  for (const drift of [{ endpoint: "https://other" }, { qualifier: "stable" as const }, { triggerId: "" }]) {
+    await assert.rejects(baselineEntry(r, "serving", endpoint, {
+      inspect: async () => ({ ...await inspect(), trigger: { ...trigger, ...drift } }),
+    }));
+  }
+  for (const initial of [false, undefined]) {
+    await assert.rejects(baselineEntry({ ...r, initial }, "serving", endpoint, { inspect }));
+  }
+  r.bindings.push({ purpose: "trigger", external_id: "prior", is_exclusive: false });
+  await assert.rejects(baselineEntry(r, "serving", endpoint, { inspect }));
+  r.bindings[1].is_exclusive = true;
+  assert.equal((await baselineEntry(r, "serving", endpoint, { inspect })).triggerId, "prior");
+});

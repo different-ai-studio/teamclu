@@ -128,7 +128,7 @@ import { checkEnvironmentSuspension, retireAppDatabaseRoles } from "../../provis
 import { readBoundRuntime, resolveDatabasePassword } from "../../provisioning/app-database-secret.js";
 import { resolveRuntimeSecrets } from "../../provisioning/app-runtime-secrets.js";
 import { readEvidenceCredential, secretModeEnabled } from "../../provisioning/environment-secrets.js";
-import { existingFcEntry, resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
+import { baselineEntry, existingFcEntry, resourceTarget, databaseReservation, functionBinding, type ResourceTarget } from "../../app-environments/resources.js";
 import { environmentUnavailable, resolveTarget, type Target } from "../../app-environments/resolve.js";
 import type { AppDataSqlRepository, AppEnvironmentRepository, AppEnvironmentSummary } from "../../repository-contract.js";
 import {
@@ -2444,7 +2444,6 @@ export function makeAppsRepo(host: any) {
               functionName: resources.functionName, accountId: resources.account, region: resources.region },
           };
           if (resources.currentDeploymentId) {
-            const bound = existingFcEntry(resources, resources.currentDeploymentId, existing.fc_endpoint);
             const mode = await ops.readFcMode(resources.environmentId);
             if (mode === "legacy") {
               const compute = resolveAppPlatform(resources.infraProfile).platform?.compute;
@@ -2453,6 +2452,7 @@ export function makeAppsRepo(host: any) {
                 ...(resources.initial === false && { originEnvironmentId: resources.environmentId }),
               });
               if (!entry || !compute?.fcVersions || existing.runtime === "container") environmentUnavailable();
+              const bound = await baselineEntry(resources, resources.currentDeploymentId, existing.fc_endpoint, entry);
               const adopted = await protectLatest({
                 // B1 resolves the immutable A1 mapping under the deployment fence.
                 // The current default and the client selection cannot grant this exception.
@@ -2470,12 +2470,19 @@ export function makeAppsRepo(host: any) {
               });
               // The preflight snapshot predates the verified switch. From here
               // on read the qualified baseline, never a possibly newer LATEST.
+              if (!resources.bindings.some(b => b.purpose === "trigger")) {
+                const refreshed = await hydrateResources(existing, environment, existing.deploy_attempt_id, scoped.operation);
+                if (!refreshed || refreshed.functionId !== resources.functionId ||
+                    refreshed.currentDeploymentId !== resources.currentDeploymentId) environmentUnavailable();
+                resources.bindings = refreshed.bindings;
+              }
               const trigger = resources.bindings.find(b => b.purpose === "trigger");
-              if (!trigger || trigger.external_id !== bound.triggerId) environmentUnavailable();
+              if (!trigger?.is_exclusive || trigger.external_id !== bound.triggerId) environmentUnavailable();
               trigger.evidence = { ...trigger.evidence, version: "stable", stableVersionId: adopted.fcCandidate.from };
               return adopted;
             }
             const trigger = resources.bindings.find(b => b.purpose === "trigger");
+            existingFcEntry(resources, resources.currentDeploymentId, existing.fc_endpoint);
             if (mode !== "stable" || trigger?.evidence?.version !== "stable") environmentUnavailable();
           }
           claimDispatched = true;

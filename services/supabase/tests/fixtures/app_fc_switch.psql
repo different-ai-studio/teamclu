@@ -11,6 +11,12 @@ select pg_temp.cutover(true,pg_temp.secret_check_id());
 insert into amux.app_env_vars(app_id,key,value) values(:'a','COLOR','blue');
 insert into amux.app_environments(app_id,name,branch) values(:'a','test','main') returning id et \gset
 -- End B1 race fixture
+\if :{?fc_initial_upgrade}
+-- Use an undeployed original environment, not app_api_1b's live placeholder.
+update amux.app_environment_runtime set projection=(select projection from amux.app_environment_runtime where environment_id=:'et')
+  where environment_id=:'ea';
+\set et :ea
+\endif
 create function pg_temp.op(e uuid,action text,body jsonb default '{}') returns jsonb language sql as $$
  select amux.environment_operation('00000000-0000-0010-0000-000000000201','00000000-0000-0010-0000-000000000011',e,action,body)
 $$;

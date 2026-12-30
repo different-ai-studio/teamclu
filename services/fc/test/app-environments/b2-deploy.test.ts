@@ -176,7 +176,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       generation: "1", infra_profile: null }] : [];
     if (baseline) {
       Object.assign(projection, { fc_endpoint: endpoint, deployed_type: "static_web", runtime: "node", start_spec: declaration.start });
-      bindings.push({ purpose: "trigger", external_id: "trigger", resource_locator: "trigger:trigger",
+      if (baseline !== "initial" || attached) bindings.push({ purpose: "trigger", external_id: "trigger", resource_locator: "trigger:trigger",
         evidence: { functionName: code }, account_id: "123", region, generation: "1", infra_profile: null, is_exclusive: true });
     }
     if (live || baseline) for (const [purpose, external_id] of [["function_address", code], ["function", "fixture"]]) {

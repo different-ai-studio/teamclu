@@ -77,6 +77,30 @@ insert into amux.app_api_scoped_placements(gateway_environment_id,app_id,app_env
 select throws_ok(format('select pg_temp.base(%L,''publish'',%L)',:'f4',:'upgrade'),'PT409',null,
  'a newly placed sibling blocks C1 before the baseline cloud write');
 rollback to late_placement;
+savepoint missing_trigger;
+reset role;
+delete from amux.app_environment_bindings where environment_id=:'et' and purpose='trigger';
+set local role service_role;
+\if :{?fc_initial_upgrade}
+select throws_ok(format('select pg_temp.base(%L,''publish'',%L)',:'f4',
+  jsonb_set(:'upgrade','{entry,endpoint}','"https://other.cn-hangzhou-vpc.fcapp.run"')),
+  'PT409',null,'wrong endpoint cannot bootstrap a trigger binding');
+reset role;
+select is((select count(*) from amux.app_environment_bindings where environment_id=:'et' and purpose='trigger'),
+  0::bigint,'failed admission left no trigger binding');
+savepoint conflict;
+insert into amux.app_environment_bindings(environment_id,purpose,account_id,region,resource_locator,external_id)
+  values(:'eb','trigger','123','cn-hangzhou','trigger:http-fixture','http-fixture');
+set local role service_role;
+select throws_ok(format('select pg_temp.base(%L,''publish'',%L)',:'f4',:'upgrade'),
+  'PT409',null,'a different environment already owns the trigger');
+rollback to conflict;
+set local role service_role;
+\else
+select throws_ok(format('select pg_temp.base(%L,''publish'',%L)',:'f4',:'upgrade'),
+  'PT409',null,'cannot repair a missing binding on a non-initial environment');
+rollback to missing_trigger;
+\endif
 savepoint warm;
 reset role;
 update amux.app_environment_runtime set projection=projection||'{"start_spec":{"alwaysOn":true}}' where environment_id=:'et';
@@ -107,6 +131,11 @@ select ok(:'admitted'::jsonb->>'envDeployedAt' is not null and jsonb_typeof(:'ad
  and :'admitted'::jsonb->'fcCandidate'=(:'policy'::jsonb||jsonb_build_object('from','44','servingDeploymentId',:'f3'::jsonb->>'attemptId',
  'triggerId','http-fixture','endpoint','https://fixture.cn-hangzhou-vpc.fcapp.run')),'return original claim and pinned baseline');
 select is(amux.read_fc_mode(:'a',:'et'),'stable','verified original trigger');
+reset role;
+select is((select count(*) from amux.app_environment_bindings where environment_id=:'et' and purpose='trigger'
+ and is_exclusive and external_id='http-fixture' and resource_locator='trigger:http-fixture'
+ and evidence->>'version'='stable' and evidence->>'stableVersionId'='44'),1::bigint,'one verified stable trigger');
+set local role service_role;
 select throws_ok(format('select pg_temp.base(%L,''verified'',%L)',:'f4',:'old'),'PT409',null,'no duplicate winner');
 savepoint failed;
 select lives_ok(format('select pg_temp.sw(%L,''not_written'',%L)',:'f4',:'upgrade'),'known candidate rejection after baseline');
