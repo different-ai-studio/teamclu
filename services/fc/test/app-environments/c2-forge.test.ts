@@ -13,8 +13,8 @@ const merged = "d".repeat(40), other = "e".repeat(40);
 function fixture(list?: (page:number,pull:any)=>Response) {
   const state = {
     requests: [] as string[], writes: [] as string[], branch:null as string|null, target:pin.targetSha,
-    pull:null as any, timeout:false, badTree:false, badParent:false, ci:"success", protected:true, canMerge:true,
-    denied:false, missing:false, contained:false, mergeTimeout:false,
+    pull:null as any, timeout:false, badTree:false, badParent:false, ci:"success", count:1, protected:true, canMerge:true,
+    rejectMerge:false, denied:false, missing:false, contained:false, mergeTimeout:false,
   };
   const request:typeof fetch = async (url, init) => {
     const path = String(url).slice((env.GITEA_URL + "/api/v1").length);
@@ -57,10 +57,13 @@ function fixture(list?: (page:number,pull:any)=>Response) {
       if (body) state.pull.state = body.state;
       return json(state.pull);
     }
-    if (route === "/commits/"+pin.sourceSha+"/status") return json({sha:pin.sourceSha,state:state.ci,total_count:1});
+    if (route === "/commits/"+pin.sourceSha+"/status") return json({sha:pin.sourceSha,state:state.ci,total_count:state.count});
     if (route === "/pulls/8/merge") {
       assert.equal(body.head_commit_id,pin.sourceSha);
       assert.equal(body.Do,"merge");
+      assert.equal(body.force_merge,false);
+      assert.equal(body.merge_when_checks_succeed,false);
+      if (state.rejectMerge) return new Response(null,{status:405});
       state.target = merged;
       Object.assign(state.pull,{merged:true,state:"closed",merge_commit_sha:merged});
       if (state.mergeTimeout) throw Error("timeout");
@@ -110,16 +113,16 @@ test("foreign, inaccessible or incomplete snapshots fail before writes",async()=
   assert.deepEqual(state.writes,[]);
 });
 
-test("no merge without persisted binding, matching refs, CI, branch protection and conflict checks",async()=>{
+test("no merge without persisted binding, matching refs, CI, merge permission and conflict checks",async()=>{
   const {state,forge} = fixture();
   const receipt = await forge.prepare(pin);
   await assert.rejects(forge.merge(pin));
   state.target = other;
   await assert.rejects(forge.merge(receipt));
   state.target = pin.targetSha;
-  state.protected = false;
+  state.canMerge = false;
   await assert.rejects(forge.merge(receipt));
-  state.protected = true;
+  state.canMerge = true;
   state.ci = "pending";
   await assert.rejects(forge.merge(receipt));
   state.ci = "success";
@@ -167,7 +170,7 @@ test("merged receipt cannot bypass CI or policy recheck",async()=>{
   state.ci = "failure";
   await assert.rejects(forge.review(receipt));
   state.ci = "success";
-  state.protected = false;
+  state.canMerge = false;
   await assert.rejects(forge.merge(receipt));
 });
 
@@ -214,4 +217,45 @@ test("contradictory pagination metadata and malformed entries fail before creati
     await assert.rejects(forge.prepare(pin));
     assert.deepEqual(state.writes,[]);
   }
+});
+
+test("fresh managed Gitea repository allows an explicitly empty status list without branch protection",async()=>{
+  const {state,forge}=fixture();
+  const receipt=await forge.prepare(pin);
+  state.protected=false;
+  state.count=0;
+  state.ci="pending";
+  assert.equal((await forge.merge(receipt)).mergeSha,merged);
+  assert.deepEqual(state.writes,["/branches","/pulls","/pulls/8/merge"]);
+});
+
+test("unprotected branches still require permission, valid statuses and matching refs",async()=>{
+  const {state,forge}=fixture();
+  const receipt=await forge.prepare(pin);
+  state.protected=false;
+  for (const [ci,count] of [["pending",1],["failure",1],["error",0],["success",0],
+    ["pending",null],["pending","0"],["pending",-1],["pending",undefined]] as const) {
+    Object.assign(state,{ci,count});
+    await assert.rejects(forge.merge(receipt));
+  }
+  state.count=0;
+  state.ci="pending";
+  state.canMerge=false;
+  await assert.rejects(forge.merge(receipt));
+  state.canMerge=true;
+  Object.assign(state,{protected:null});
+  await assert.rejects(forge.merge(receipt));
+  assert.deepEqual(state.writes,["/branches","/pulls"]);
+});
+
+test("empty status history never overrides Gitea's branch rules",async()=>{
+  const {state,forge}=fixture();
+  const receipt=await forge.prepare(pin);
+  state.ci="pending";
+  state.count=0;
+  state.rejectMerge=true;
+  await assert.rejects(forge.merge(receipt));
+  assert.equal(state.pull.merged,false);
+  assert.equal(state.target,pin.targetSha);
+  assert.deepEqual(state.writes,["/branches","/pulls","/pulls/8/merge"]);
 });
