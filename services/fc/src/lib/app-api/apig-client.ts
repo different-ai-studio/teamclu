@@ -176,15 +176,19 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
     async function checkPending(rows: Row[], observedService?: string) {
       const { previousQualifier, previousPendingQualifiers: pending } = input;
       check(Array.isArray(pending) && pending.every(q => typeof q === 'string' && /^[1-9][0-9]{0,19}$/.test(q)));
-      // A newer lease may never have written. Match the observed backend, not
-      // the last lease. After a rollback draft, recheck existing candidates.
+      // An observed predecessor must itself be trusted. Once the draft points
+      // at the pinned target, require one corroborated pending version. A lease
+      // interrupted between CreateService and TLS attachment proves nothing.
       const candidates = rows.filter(s => s.qualifier !== previousQualifier && pending.includes(s.qualifier) &&
         (observedService === undefined || s.serviceId === observedService));
-      check(candidates.length > 0);
+      const policyNames = observedService === undefined ? new Set((await policies()).map(p => p.name)) : undefined;
       for (const candidate of candidates) {
+        if (policyNames && !policyNames.has(owner('servicetls', target + ':' + candidate.serviceId).name)) continue;
         check(one(rows.filter(s => s.qualifier === candidate.qualifier)) === candidate);
         await tls(candidate.serviceId, false);
+        return;
       }
+      throw new Error('apig_conflict');
     }
     async function service(backend: ApigRoute['backend'], create: boolean, pinned: string | null) {
       const { functionName: name, qualifier } = backend;
@@ -282,7 +286,7 @@ export function createApigClient(config: ApigConfig, call?: ApigCall) {
           // A rollback may itself have stopped after updating the draft.
           if (input.serviceId === serviceId) {
             check(input.previousQualifier === r.backend.qualifier);
-            await checkPending(await versions(r.backend.functionName));
+            await checkPending(await versions(r.backend.functionName), previous !== serviceId ? previous : undefined);
           }
         }
         await auth(routeId, !changed);

@@ -366,3 +366,27 @@ test('a later lease that never created version 3 cannot strand version 2 during 
   assert.deepEqual(rows.ListServices.map(s => s.qualifier), ['1','2']);
   assert.equal(writes.filter(a => a === 'UpdateHttpApiRoute').length, 2);
 });
+
+test('an interrupted Service 3 without TLS cannot block rollback from 2 or serve as sole draft evidence', async () => {
+  const {client, rows, writes, settings} = fixture();
+  const first = await client.grant(version('1'));
+  const second = await client.grant(version('2', first));
+  settings.deny = 'CreateAndAttachPolicy';
+  await assert.rejects(client.grant(version('3', {...first, previousPendingQualifiers:['2']})), /denied/);
+  assert.deepEqual(rows.ListServices.map(s => s.qualifier), ['1','2','3']);
+  rows.ListServices.reverse();
+  const route = rows.ListHttpApiRoutes[0];
+  assert.equal(route.backend.services[0].serviceId, second.serviceId);
+  const rollback = version('1', {...first, previousQualifier:'1', previousPendingQualifiers:['3','2']});
+  const count = writes.length;
+  settings.deny = 'DeployHttpApi';
+  await assert.rejects(client.grant(rollback), /denied/);
+  assert.equal(route.backend.services[0].serviceId, first.serviceId);
+  settings.deny = '';
+  for (const previousPendingQualifiers of [[], ['3']]) {
+    await assert.rejects(client.grant({...rollback, previousPendingQualifiers}), /conflict/);
+  }
+  assert.deepEqual(await client.grant(rollback), first);
+  assert.equal(route.deployStatus, 'Deployed');
+  assert.deepEqual(writes.slice(count), ['UpdateHttpApiRoute', 'DeployHttpApi']);
+});
