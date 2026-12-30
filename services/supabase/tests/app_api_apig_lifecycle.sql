@@ -1,0 +1,99 @@
+begin;
+select no_plan();
+\i fixtures/app_api_b1_entrypoints.psql
+\set b1_unprovisioned true
+\i fixtures/app_api_b1_inventory.sql
+\i fixtures/app_api_b1_joint.psql
+insert into amux.app_api_apig_gateways values(:'env','gw-private','123','cn-hangzhou','env','api');
+select gen_random_uuid() req,gen_random_uuid() sid,
+ jsonb_build_object('callerAppId',:'a','callerAppEnvironmentId',:'ea','operationId',:'op','method','GET','path',:'path') input \gset
+set local role service_role;
+select amux.app_api_apig_manage('grant',:'admin',:'b',:'eb',:'req',:'env',:'input',:'sid',repeat('Q',95)||'=');
+select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'no activation before deployment');
+reset role;
+select lives_ok(format('select pg_temp.b1_joint_deploy(%L,%L)',:'req','prod'),
+ 'real B2 deployment admits caller and unsigned APIG target');
+select is(amux.app_api_b1_serving(:'a',:'ea',:'env')#>'{material,callers,0,targets}',
+ jsonb_build_array(:'eb'::text),'only approved target UUID delivered');
+select is(amux.app_api_b1_serving(:'a',:'ea',:'env')#>>'{material,callers,0,mode}','apig','API Key mode');
+select is(amux.app_api_b1_serving(:'b',:'eb',:'env')#>'{material,apigTargets}',
+ jsonb_build_array(:'env'::text),'provider identifies gateway without signing key');
+select is(amux.app_api_b1_serving(:'b',:'eb',:'env')#>'{material,providers}','[]'::jsonb,'no RSA material');
+select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'no lease without pinned FC evidence');
+select current_deployment_id ta,binding_revision tr,api_serving_epoch te from amux.app_environments where id=:'eb' \gset
+select current_deployment_id ca,binding_revision cr,api_serving_epoch ce from amux.app_environments where id=:'ea' \gset
+select ok(not has_function_privilege(r,'amux.app_api_apig_verified(uuid,uuid,uuid,text,bigint,bigint)','execute'),
+ r||' cannot forge a version') from unnest(array['anon','authenticated']) r;
+set local role service_role;
+select amux.app_api_scoped_binding(:'env',:'a',:'ea','caller') binding \gset
+select ok(not amux.app_api_apig_deployed(:'req',1,:'binding',:'ca',:'ta',:'cr',:'tr',:'ce',:'te'),
+ 'direct delivery cannot bypass independent observation');
+select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ta','LATEST',:'te',:'tr'),'mutable qualifier denied');
+select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ca','4',:'te',:'tr'),'other attempt denied');
+select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ta','4',:'te'::bigint-1,:'tr'),'old serving epoch denied');
+select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ta','4',:'te',:'tr'::bigint+1),'wrong binding denied');
+select ok(not amux.app_api_apig_verified(:'env',:'ea',:'ca','4',:'ce',:'cr'),'non-target denied');
+select ok(amux.app_api_apig_verified(:'env',:'eb',:'ta','4',:'te',:'tr'),'bind verified version');
+select ok(amux.app_api_apig_verified(:'env',:'eb',:'ta','4',:'te',:'tr'),'observation replay');
+select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ta','5',:'te',:'tr'),'version may not change');
+savepoint caller_aba;
+reset role;
+update amux.app_environments set current_deployment_id=null where id=:'ea';
+update amux.app_environments set current_deployment_id=:'ca' where id=:'ea';
+set local role service_role;
+select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'restoring caller pointer cannot reuse an old delivery');
+rollback to caller_aba;
+savepoint missing_caller;
+reset role;
+delete from amux.app_api_b1_receipts where attempt_id=:'ca';
+set local role service_role;
+select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'target alone cannot activate');
+rollback to missing_caller;
+select amux.app_api_apig_next(:'env','worker',30) job \gset
+select is(:'job'::jsonb->>'edgeId',:'req','automatic activation');
+select (:'job'::jsonb->>'jobId') jid,(:'job'::jsonb->>'lease') lease \gset
+select is(amux.app_api_apig_material(:'jid',1,:'lease')#>>'{backend,qualifier}','4','leased physical version');
+select is(amux.app_api_apig_material(:'jid',1,:'lease')#>>'{secret,id}',:'sid','delivered credential');
+savepoint stale;
+reset role;
+update amux.app_environments set current_deployment_id=null where id=:'eb';
+update amux.app_environments set current_deployment_id=:'ta' where id=:'eb';
+set local role service_role;
+select ok(not amux.app_api_apig_current(:'jid',1,:'lease'),'old lease cannot survive pointer ABA');
+select ok(not amux.app_api_apig_verified(:'env',:'eb',:'ta','4',:'te',:'tr'),'old observer cannot survive pointer ABA');
+rollback to stale;
+select ok(amux.app_api_apig_finish(:'jid',1,:'lease',repeat('a',64),'consumer','service','route','rule'),'verified publication');
+select is(amux.app_api_apig_next(:'env','worker',30),null::jsonb,'no redundant activation');
+select amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'req',null,null,null,null);
+select amux.app_api_apig_next(:'env','worker',30) gone \gset
+select ok(amux.app_api_apig_finish((:'gone'::jsonb->>'jobId')::uuid,2,(:'gone'::jsonb->>'lease')::uuid,
+ repeat('b',64),null,null,null,null),'withdrawal confirmed');
+select gen_random_uuid() fresh \gset
+select amux.app_api_apig_manage('grant',:'admin',:'b',:'eb',:'fresh',:'env',:'input',gen_random_uuid(),repeat('R',95)||'=');
+select is(amux.app_api_apig_next(:'env','worker',30)->>'edgeId',:'fresh','only new intent can reuse existing delivery');
+savepoint deploying;
+reset role;
+select pg_temp.b1_joint_deploy(:'fresh','prod',true);
+select id active_op,amux.operation_fence(o)||jsonb_build_object('attempt',o.attempt_id,'revision',o.source_ref,
+ 'requestHash',o.request_hash,'status','failed') failure
+ from amux.app_environment_operations o where environment_id=:'ea' and finished_at is null \gset
+select to_jsonb(e) sibling_before from amux.app_environments e where id=:'ap' \gset
+set local role service_role;
+select amux.app_api_apig_manage('revoke',:'admin',:'b',:'eb',:'fresh',null,null,null,null);
+select throws_ok(format('select amux.environment_operation(%L,%L,%L,''finish'',%L)',:'admin',:'a',:'ea',
+ :'failure'::jsonb||jsonb_build_object('status',state)),'55000','stale_environment_operation',
+ 'revoke during deployment blocks '||state) from unnest(array['unknown','succeeded']) state;
+reset role;
+select ok((select state='deploying' and lease_until is null and finished_at is null
+ from amux.app_environment_operations where id=:'active_op'),'unknown remains locked after revoke');
+set local role service_role;
+select lives_ok(format('select amux.environment_operation(%L,%L,%L,''finish'',%L)',:'admin',:'a',:'ea',:'failure'),
+ 'trusted definitive failure closes original claim after revocation');
+reset role;
+select ok((select state='failed' and finished_at is not null from amux.app_environment_operations where id=:'active_op')
+ and (select revoked_at is not null from amux.app_api_environment_edges where id=:'fresh'),'failure keeps grant revoked');
+select is((select to_jsonb(e) from amux.app_environments e where id=:'ap'),:'sibling_before'::jsonb,'sibling unchanged');
+select is(amux.app_api_b1_serving(:'a',:'ea',:'env')#>>'{deployment,id}',:'ca','failed attempt keeps serving release');
+rollback to deploying;
+select * from finish();
+rollback;

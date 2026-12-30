@@ -1,5 +1,6 @@
 begin;
 select no_plan();
+\i fixtures/app_api_apig_synthetic.psql
 \set b1_unprovisioned true
 \i fixtures/app_api_b1_inventory.sql
 insert into amux.app_api_apig_gateways values(:'env','gw-private','123','cn-hangzhou','env','api');

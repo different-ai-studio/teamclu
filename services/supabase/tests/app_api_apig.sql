@@ -1,5 +1,6 @@
 begin;
 select no_plan();
+\i fixtures/app_api_apig_synthetic.psql
 \set b1_unprovisioned true
 \i fixtures/app_api_b1_inventory.sql
 select has_table('amux','app_api_apig_jobs','APIG tasks isolated from Kong leases');
