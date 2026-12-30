@@ -1,5 +1,5 @@
 //! Desktop installs a Cloud-issued grant. Only an unambiguous managed
-//! process on the Unix socket may exercise it, and only for verification.
+//! process on the Unix socket may exercise it. Execution additionally requires Pi.
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use axum::{
@@ -59,7 +59,7 @@ struct Install {
     grant: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Selector {
     app_id: Option<Uuid>,
@@ -218,12 +218,84 @@ pub(super) async fn verify(
     Extension(peer): Extension<UnixPeer>,
     Json(query): Json<Selector>,
 ) -> Result<Json<Receipt>, HttpError> {
-    let binding = select(&state, peer, &query)?;
+    let (binding, response) = dispatch(&state, peer, &query, false).await?;
     let i = &binding.input;
+    let result: Receipt = response.json().await.map_err(|_| denied())?;
+    if !result.verified
+        || result.execution_id != i.execution_id
+        || result.expires_at > i.expires_at
+        || result.expires_at <= now()
+        || !Arc::ptr_eq(&binding, &select(&state, peer, &query)?)
+    {
+        return Err(denied());
+    }
+    Ok(Json(result))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExecutionReceipt {
+    execution_id: Uuid,
+    state: ExecutionState,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ExecutionState {
+    Released,
+    Hold,
+    Failed,
+    Review,
+    Merged,
+}
+
+fn unknown() -> HttpError {
+    HttpError::runtime_unavailable("Promotion outcome unknown. Check the request before retrying.")
+}
+
+pub(super) async fn execute(
+    State(state): State<HttpState>,
+    Extension(peer): Extension<UnixPeer>,
+    body: Bytes,
+) -> Result<Json<ExecutionReceipt>, HttpError> {
+    if !matches!(serde_json::from_slice::<Value>(&body),Ok(Value::Object(fields)) if fields.is_empty())
+    {
+        return Err(denied());
+    }
+    let query = Selector::default();
+    let (binding, response) = dispatch(&state, peer, &query, true).await?;
+    let receipt: ExecutionReceipt = response.json().await.map_err(|_| unknown())?;
+    if receipt.execution_id != binding.input.execution_id
+        || !Arc::ptr_eq(
+            &binding,
+            &select(&state, peer, &query).map_err(|_| unknown())?,
+        )
+    {
+        return Err(unknown());
+    }
+    Ok(Json(receipt))
+}
+
+async fn dispatch(
+    state: &HttpState,
+    peer: UnixPeer,
+    query: &Selector,
+    execute: bool,
+) -> Result<(Arc<Binding>, reqwest::Response), HttpError> {
+    let binding = select(state, peer, query)?;
+    if execute && binding.host.backend_kind != "pi" {
+        return Err(denied());
+    }
+    let i = &binding.input;
+    let (action, timeout) = if execute {
+        ("execute", 120)
+    } else {
+        ("verify", 10)
+    };
     let backend = state.backend.as_ref().ok_or_else(denied)?;
     let base = backend.cloud_base_url().ok_or_else(denied)?;
     let url = reqwest::Url::parse(&format!(
-        "{}/v1/apps/{}/environments/{}/requests/{}/session/verify",
+        "{}/v1/apps/{}/environments/{}/requests/{}/session/{action}",
         base.trim_end_matches('/'),
         i.app_id,
         i.app_environment_id,
@@ -244,11 +316,12 @@ pub(super) async fn verify(
     }
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(timeout))
         .build()
         .map_err(|_| denied())?;
     let token = backend.auth_token().await.map_err(|_| denied())?;
-    if token.is_empty() || !Arc::ptr_eq(&binding, &select(&state, peer, &query)?) {
+    if token.is_empty() || !Arc::ptr_eq(&binding, &select(state, peer, query)?) {
         return Err(denied());
     }
     let response = client
@@ -260,18 +333,9 @@ pub(super) async fn verify(
         }))
         .send()
         .await
-        .map_err(|_| denied())?;
+        .map_err(|_| if execute { unknown() } else { denied() })?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(denied());
+        return Err(if execute { unknown() } else { denied() });
     }
-    let result: Receipt = response.json().await.map_err(|_| denied())?;
-    if !result.verified
-        || result.execution_id != i.execution_id
-        || result.expires_at > i.expires_at
-        || result.expires_at <= now()
-        || !Arc::ptr_eq(&binding, &select(&state, peer, &query)?)
-    {
-        return Err(denied());
-    }
-    Ok(Json(result))
+    Ok((binding, response))
 }

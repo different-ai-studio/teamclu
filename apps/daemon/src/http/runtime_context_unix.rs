@@ -71,6 +71,10 @@ pub(crate) fn router(state: HttpState) -> Router {
             "/v1/promotion-session/verify",
             post(super::promotion_session::verify),
         )
+        .route(
+            "/v1/promotion-session/execute",
+            post(super::promotion_session::execute),
+        )
         .with_state(state)
 }
 
@@ -217,7 +221,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn promotion_session_is_admin_installed_but_only_verified_by_its_live_process() {
+    async fn promotion_session_is_admin_installed_but_only_used_by_its_live_process() {
         use crate::proto::amux::AgentType::Pi;
         use serde_json::json;
         use wiremock::{
@@ -266,6 +270,20 @@ mod tests {
             .unix_socket(path)
             .build()
             .unwrap();
+        let execute = || socket.post("http://localhost/v1/promotion-session/execute");
+        assert_eq!(
+            local("execute", &admin)
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
+        assert_eq!(
+            execute().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
         let verify = || socket.post("http://localhost/v1/promotion-session/verify");
         let session = json!({"sessionId":"s"});
         assert_eq!(
@@ -427,7 +445,51 @@ mod tests {
                 .unwrap(),
             receipt
         );
+        assert_eq!(
+            execute()
+                .json(&json!({"executionId":execution}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        for (status, data, expected) in [
+            (503, json!({"message":"secret-grant"}), 503),
+            (
+                200,
+                json!({"executionId":uuid::Uuid::new_v4(),"state":"released"}),
+                503,
+            ),
+            (200, json!({"executionId":execution,"state":"invalid"}), 503),
+            (
+                200,
+                json!({"executionId":execution,"state":"released","grant":"secret-grant"}),
+                200,
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(exact_path(target.replace("/verify", "/execute")))
+                .and(header("authorization", "Bearer mock-token"))
+                .and(body_json(upstream.clone()))
+                .respond_with(ResponseTemplate::new(status).set_body_json(data))
+                .up_to_n_times(1)
+                .expect(1)
+                .mount(&cloud)
+                .await;
+            let response = execute().json(&json!({})).send().await.unwrap();
+            assert_eq!(response.status(), expected);
+            let result = response.json::<serde_json::Value>().await.unwrap();
+            assert!(!result.to_string().contains("secret-grant"));
+            if expected == 200 {
+                assert_eq!(result, json!({"executionId":execution,"state":"released"}));
+            }
+        }
         service.register_attached_session(Pi, "gen", "other", "s2", "r2");
+        assert_eq!(
+            execute().json(&json!({})).send().await.unwrap().status(),
+            403
+        );
         assert_eq!(
             verify()
                 .json(&json!({"executionId":execution}))
@@ -435,6 +497,11 @@ mod tests {
                 .await
                 .unwrap()
                 .status(),
+            403
+        );
+        service.unregister_backend_session(Pi, "gen", "p");
+        assert_eq!(
+            execute().json(&json!({})).send().await.unwrap().status(),
             403
         );
         service.clear_generation(Pi, "gen");
