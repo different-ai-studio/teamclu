@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { PinnedAgentsNavSection } from '../PinnedAgentsNavSection'
 import { savePinnedAgentIds } from '@/stores/pinned-agents'
@@ -106,5 +106,32 @@ describe('PinnedAgentsNavSection', () => {
       displayName: '运维小灰',
       source: 'member_default',
     })
+  })
+
+  it('ignores rapid duplicate clicks while quick chat creation is pending and recovers afterward', async () => {
+    let resolveFirst!: (v: { ok: true; agentDisplayName: string }) => void
+    createQuickSession
+      .mockImplementationOnce(() => new Promise((res) => { resolveFirst = res }))
+      .mockResolvedValueOnce({ ok: true as const, agentDisplayName: 'Bot' })
+
+    savePinnedAgentIds('team-1', ['agent-1'])
+    usePinnedAgentsStore.getState().hydrate('team-1')
+    render(
+      <NavRailModeContext.Provider value="list">
+        <PinnedAgentsNavSection />
+      </NavRailModeContext.Provider>,
+    )
+    const btn = screen.getByTestId('pinned-agent-agent-1')
+    fireEvent.click(btn)
+    fireEvent.click(btn)
+
+    expect(createQuickSession).toHaveBeenCalledTimes(1)
+    expect(btn).toBeDisabled()
+
+    resolveFirst({ ok: true, agentDisplayName: 'Bot' })
+    await waitFor(() => expect(btn).not.toBeDisabled())
+
+    fireEvent.click(btn)
+    expect(createQuickSession).toHaveBeenCalledTimes(2)
   })
 })

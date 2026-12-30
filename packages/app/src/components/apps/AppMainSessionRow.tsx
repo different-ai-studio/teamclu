@@ -23,6 +23,7 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
   const [main, setMain] = React.useState<MainSession | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [busy, setBusy] = React.useState(false)
+  const busyRef = React.useRef(false)
 
   const load = React.useCallback(async () => {
     try {
@@ -55,6 +56,8 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
   }
 
   const turnOn = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
       const out = await enableAppMainSession(
@@ -72,6 +75,7 @@ export function AppMainSessionRow({ app }: { app: AppRow }) {
     } catch (error) {
       if (active.current) toast.error(String(error))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }

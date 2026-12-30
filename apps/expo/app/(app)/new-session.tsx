@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useConnectedAgentsStore, useOnboarding, useTeamMqtt } from "../_layout";
@@ -53,6 +53,7 @@ export default function NewSessionRoute() {
   const teamMqtt = useTeamMqtt();
   const connectedAgentsStore = useConnectedAgentsStore();
   const [isBusy, setIsBusy] = useState(false);
+  const creatingRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actors, setActors] = useState<Actor[]>([]);
   const [idea, setIdea] = useState<Idea | null>(null);
@@ -201,6 +202,7 @@ export default function NewSessionRoute() {
         app,
         agentWorkspaces,
       }) => {
+        if (creatingRef.current) return;
         if (!state.currentTeam) {
           setErrorMessage(tHook("No active team — bootstrap first."));
           return;
@@ -212,6 +214,7 @@ export default function NewSessionRoute() {
           return;
         }
 
+        creatingRef.current = true;
         setIsBusy(true);
         setErrorMessage(null);
         try {
@@ -345,6 +348,7 @@ export default function NewSessionRoute() {
               : tHook("Couldn't create the session — try again."),
           );
         } finally {
+          creatingRef.current = false;
           setIsBusy(false);
         }
       }}
