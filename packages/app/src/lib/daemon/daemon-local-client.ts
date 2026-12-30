@@ -834,15 +834,17 @@ export async function cloneDaemonApp(
   httpsCredential?: DaemonGitHttpsCredential | null,
   /** Per-account git: where the checkout's people and agents should push. */
   gitHttpUrl?: string | null,
+  branch?: string,
 ): Promise<SeedAppResult> {
   try {
-    const result = await daemonFetch<{ status: string; workdir?: string }>('/v1/apps/seed', {
+    const result = await daemonFetch<{ status: string; workdir?: string }>(branch !== undefined ? '/v1/apps/clone-branch' : '/v1/apps/seed', {
       method: 'POST',
       body: JSON.stringify({
         appId,
         teamId,
         gitRemoteUrl: gitRemoteUrl.trim(),
         cloneOnly: true,
+        branch,
         ...(deployKeyPem?.trim() ? { deployKeyPem: deployKeyPem.trim() } : {}),
         ...(gitHttpUrl?.trim() ? { gitHttpUrl: gitHttpUrl.trim() } : {}),
         ...httpsCredentialBody(httpsCredential),

@@ -70,3 +70,12 @@ describe.each(failures)('%s', (_name, call) => {
     expect(result.error).toBe('upstream exploded')
   })
 })
+
+it('does not retry a branch download as a default checkout on an older daemon', async () => {
+  h.status = 404
+  await cloneDaemonApp('a', 't', 'https://github.com/o/r.git', null, null, null, 'feature/test')
+  const calls = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/v1/apps/'))
+  expect(calls).toHaveLength(1)
+  expect(calls[0][0]).toMatch(/\/clone-branch$/)
+  expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ branch: 'feature/test', cloneOnly: true })
+})

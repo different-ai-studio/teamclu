@@ -1,3 +1,4 @@
+import { EnvironmentDownloadDialog } from '@/components/apps/EnvironmentDownloadDialog'
 import { isAppSummary } from '@/lib/apps/app-summary'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
@@ -66,7 +67,7 @@ function AppRowButton({
     <button
       type="button"
       onClick={away ? onDownload : onSelect}
-      disabled={downloading || (away && isAppSummary(app))}
+      disabled={downloading || (away && app.environmentMode === 'unknown')}
       title={
         away
           ? t('apps.notDownloadedHint', '这个应用还没下载到本机，点击下载后才能打开它的会话')
@@ -193,6 +194,7 @@ export function AppListColumn() {
   const refreshLocalApps = useAppsStore((s) => s.refreshLocalApps)
   const load = useAppsStore((s) => s.load)
   const selectApp = useAppsStore((s) => s.selectApp)
+  const [target, setTarget] = React.useState<AppSummary | null>(null)
   const download = useAppsStore((s) => s.download)
   const [downloadingId, setDownloadingId] = React.useState<string | null>(null)
   const [filter, setFilter] = useAppSidebarFilter(teamId)
@@ -251,7 +253,8 @@ export function AppListColumn() {
    */
   const handleDownload = React.useCallback(
     async (app: AppRow | AppSummary) => {
-      if (isAppSummary(app) || absent || downloadingId) return
+      if (absent || downloadingId) return
+      if (isAppSummary(app)) return setTarget(app)
       setDownloadingId(app.id)
       try {
         await download(app)
@@ -361,6 +364,9 @@ export function AppListColumn() {
           ))
         )}
       </div>
+      {target?.environmentMode === 'multi' && target.teamId === teamId && (
+        <EnvironmentDownloadDialog app={target} onClose={() => setTarget(null)} onDownloaded={() => selectApp(target.id)} />
+      )}
     </div>
   )
 }

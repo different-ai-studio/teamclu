@@ -2301,6 +2301,17 @@
     "sourceLocalDaemonOffline": "The local service is not connected, so this directory cannot be checked.",
     "libraryTitle": "All apps",
     "localAgentBlocked": "A local agent is not installed, so apps cannot be downloaded, opened, or created yet.",
+    "branchDownload": {
+      "title": "Download {{name}}",
+      "hint": "Choose a source branch. App defaults and existing sessions will stay unchanged.",
+      "work": "Agent default",
+      "empty": "No environments available. Check access and branch bindings.",
+      "loading": "Loading environments…",
+      "loadFailed": "Could not load environments. Reopen this dialog to try again.",
+      "changed": "The environment or branch binding changed. Choose again.",
+      "failed": "Download incomplete. Check your branch, repository access and local service version.",
+      "downloading": "Downloading…"
+    },
     "libraryDownload": "Download",
     "libraryHere": "On this device",
     "notDownloadedBadge": "Not here",

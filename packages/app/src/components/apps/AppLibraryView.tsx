@@ -1,3 +1,4 @@
+import { EnvironmentDownloadDialog } from '@/components/apps/EnvironmentDownloadDialog'
 import { isAppSummary } from '@/lib/apps/app-summary'
 import { InternalApiDialog } from "./AppInternalApiTab"
 import * as React from 'react'
@@ -107,6 +108,7 @@ export function AppLibraryView() {
   const localAppIds = useAppsStore((s) => s.localAppIds)
   const load = useAppsStore((s) => s.load)
   const refreshLocalApps = useAppsStore((s) => s.refreshLocalApps)
+  const [target, setTarget] = React.useState<AppSummary | null>(null)
   const download = useAppsStore((s) => s.download)
   const [downloading, setDownloading] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
@@ -150,7 +152,7 @@ export function AppLibraryView() {
 
   const handleDownload = React.useCallback(
     async (app: AppRow | AppSummary) => {
-      if (isAppSummary(app)) return
+      if (isAppSummary(app)) return setTarget(app)
       setDownloading(app.id)
       try {
         await download(app)
@@ -254,7 +256,7 @@ export function AppLibraryView() {
                       {t('internalApi.appApi')}
                     </Button>
                   )}
-                  {local === false && !isAppSummary(app) && (
+                  {local === false && app.environmentMode !== 'unknown' && (
                     <Button
                       type="button"
                       size="sm"
@@ -273,6 +275,9 @@ export function AppLibraryView() {
           </ul>
         )}
       </div>
+      {target?.environmentMode === 'multi' && target.teamId === teamId && (
+        <EnvironmentDownloadDialog app={target} onClose={() => setTarget(null)} />
+      )}
     </div>
   )
 }

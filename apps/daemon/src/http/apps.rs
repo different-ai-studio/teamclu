@@ -567,6 +567,43 @@ pub async fn seed_app(
     State(state): State<HttpState>,
     Json(body): Json<SeedAppBody>,
 ) -> Result<Json<SeedAppResponse>, HttpError> {
+    checkout_app(principal, state, body, None).await
+}
+
+// A dedicated route makes older daemons fail closed instead of silently
+// ignoring a new optional field and checking out the repository default.
+#[derive(Deserialize)]
+pub struct BranchClone {
+    branch: String,
+    #[serde(flatten)]
+    seed: SeedAppBody,
+}
+
+pub async fn clone_branch(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Json(body): Json<BranchClone>,
+) -> Result<Json<SeedAppResponse>, HttpError> {
+    let seed = body.seed;
+    if seed.clone_only != Some(true)
+        || seed.adopt_existing == Some(true)
+        || seed
+            .git_remote_url
+            .as_deref()
+            .is_none_or(|url| url.trim().is_empty())
+        || seed.workdir.is_some()
+    {
+        return Err(HttpError::validation("expected a branch clone"));
+    }
+    checkout_app(principal, state, seed, Some(body.branch)).await
+}
+
+async fn checkout_app(
+    principal: Principal,
+    state: HttpState,
+    body: SeedAppBody,
+    branch: Option<String>,
+) -> Result<Json<SeedAppResponse>, HttpError> {
     let api_base = state.backend.as_ref().and_then(|b| b.cloud_base_url());
     require_scope(&principal, "workspace:write")?;
 
@@ -675,6 +712,7 @@ pub async fn seed_app(
                     key,
                     git_user_name.as_deref(),
                     git_user_email.as_deref(),
+                    branch.as_deref(),
                 )?;
                 account(url);
                 Ok(("ready", None))
@@ -697,6 +735,7 @@ pub async fn seed_app(
                     &app_id,
                     &workdir_path,
                     https_credential.as_ref(),
+                    branch.as_deref(),
                 )?;
                 Ok(("ready", None))
             }
