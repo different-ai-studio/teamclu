@@ -209,6 +209,68 @@ revoke all on function amux.app_api_origin_publication() from public,anon,authen
 create trigger origin_publication before insert on amux.app_api_document_publications
  for each row execute function amux.app_api_origin_publication();
 
+-- The legacy publisher retires every operation omitted from the latest
+-- App-wide document. Keep its registry, witness, version and receipt checks,
+-- but never retire a sibling operation. Scoped removal needs a separate
+-- lifecycle and is intentionally unavailable during this additive phase.
+create function amux.app_api_origin_publish(p_user uuid,p_team uuid,p_app uuid,p_env uuid,p_input jsonb)
+returns jsonb language plpgsql set search_path=pg_catalog as $$
+declare
+ d amux.app_api_documents; r amux.app_api_catalog_receipts;
+ idem text:=p_input->>'idempotencyKey'; fingerprint bytea:=sha256(convert_to(p_input::text,'UTF8'));
+ latest integer; result jsonb;
+begin
+ -- validate obtains the same app/link, grants and gateway scope locks.
+ latest:=(amux.app_api_catalog(p_user,'validate',p_team,p_app,p_input)->>'version')::integer;
+ perform amux.app_api_stage_one_lock_admin(p_app,p_user);
+ if coalesce(length(btrim(idem)),0) not between 1 and 200
+    or jsonb_typeof(p_input->'expectedVersion') is distinct from 'number'
+    or coalesce(p_input->>'digest','') !~ '^[0-9a-f]{64}$'
+ then raise exception 'app_api_invalid_input' using errcode='PT422'; end if;
+ select * into strict d from amux.app_api_documents where app_id=p_app and id=(p_input->>'documentId')::uuid;
+ result:=jsonb_build_object('documentId',d.id,'digest',d.digest,'version',d.version,'baseVersion',d.base_version);
+ select * into r from amux.app_api_catalog_receipts where app_id=p_app and key=idem;
+ if found then
+   if (r.action,r.payload_hash,r.actor_user_id,r.document_id) is distinct from ('publish'::text,fingerprint,p_user,d.id)
+   then raise exception 'app_api_idempotency_conflict' using errcode='PT409'; end if;
+   return result;
+ end if;
+ if d.version<>latest or p_input->'expectedVersion'<>to_jsonb(latest)
+   or d.base_version<>(select coalesce(max(version),0) from amux.app_api_document_publications where app_id=p_app)
+   or d.digest is distinct from p_input->>'digest'
+ then raise exception 'app_api_version_conflict' using errcode='PT409'; end if;
+ if d.deployment_id is not null and not exists(select from amux.app_environments e
+   join amux.app_environment_deployments dep on dep.environment_id=e.id and dep.id=e.current_deployment_id
+     and dep.verified_id=dep.id and dep.status='succeeded' and dep.finished_at is not null
+   where e.app_id=p_app and e.id=p_env and e.current_deployment_id=d.deployment_id)
+ then raise exception 'app_api_deployment_stale' using errcode='PT409'; end if;
+ if p_input->'confirmTeamVisibility' is distinct from 'true'::jsonb
+   or coalesce(btrim(p_input->>'compatibilityPolicy'),'')='' or coalesce(btrim(p_input->>'migrationNotes'),'')=''
+ then raise exception 'app_api_invalid_input' using errcode='PT422'; end if;
+ perform from amux.app_api_environments where id=(p_input->>'gatewayEnvironmentId')::uuid for update;
+ if not found then raise exception 'app_api_not_found' using errcode='PT404'; end if;
+ if exists(select from amux.app_api_operation_versions v join amux.app_api_operations o on o.id=v.operation_id
+   where v.document_id=d.id and (o.retiring_at is not null or o.retired_at is not null))
+ then raise exception 'app_api_operation_inactive' using errcode='PT409'; end if;
+ if coalesce(p_input->'retirementPreviews','{}'::jsonb)<>'{}'::jsonb or exists(
+   select v.operation_id from amux.app_api_origin_documents x
+   join amux.app_api_document_publications p using(app_id,document_id)
+   join amux.app_api_operation_versions v using(app_id,document_id)
+   join amux.app_api_operations o on o.id=v.operation_id
+   where x.app_id=p_app and x.app_environment_id=p_env and o.retiring_at is null and o.retired_at is null
+   except select operation_id from amux.app_api_operation_versions where document_id=d.id)
+ then raise exception 'app_api_removal_blocked' using errcode='PT409'; end if;
+ update amux.app_api_origin_documents set publish_xid=pg_current_xact_id()
+   where document_id=d.id and app_environment_id=p_env;
+ insert into amux.app_api_document_publications(app_id,document_id,version,publisher_user_id,compatibility_policy,migration_notes)
+   values(p_app,d.id,d.version,p_user,p_input->>'compatibilityPolicy',p_input->>'migrationNotes');
+ update amux.app_api_origin_documents set publish_xid=null where document_id=d.id;
+ insert into amux.app_api_catalog_receipts(app_id,key,actor_user_id,action,payload_hash,document_id)
+   values(p_app,idem,p_user,'publish',fingerprint,d.id);
+ return result;
+end $$;
+revoke all on function amux.app_api_origin_publish(uuid,uuid,uuid,uuid,jsonb) from public,anon,authenticated,service_role;
+
 create function amux.app_api_origin_catalog(p_caller_user_id uuid,p_action text,p_team_id uuid,p_app_id uuid,
  p_input jsonb,p_app_environment_id uuid,p_candidate jsonb)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
@@ -228,24 +290,25 @@ begin
  then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
  perform amux.app_api_origin_secret(p_app_id,p_app_environment_id,p_caller_user_id,'ensure',
    case when p_action='draft' then p_candidate end,null);
- if p_action='publish' then
-   update amux.app_api_origin_documents set publish_xid=pg_current_xact_id()
-     where document_id=(p_input->>'documentId')::uuid;
- end if;
  -- Include the environment in the original receipt fingerprint. A replay
  -- must not turn a historical App-wide publication into a scoped one.
- result:=amux.app_api_catalog(p_caller_user_id,p_action,p_team_id,p_app_id,
-   p_input||jsonb_build_object('originAppEnvironmentId',p_app_environment_id));
+ p_input:=p_input||jsonb_build_object('originAppEnvironmentId',p_app_environment_id);
  if p_action='publish' then
-   update amux.app_api_origin_documents set publish_xid=null where document_id=(p_input->>'documentId')::uuid;
+   return amux.app_api_origin_publish(p_caller_user_id,p_team_id,p_app_id,p_app_environment_id,p_input);
  end if;
- if p_action='draft' then
-   insert into amux.app_api_origin_documents(document_id,app_id,app_environment_id) values((result->>'documentId')::uuid,p_app_id,p_app_environment_id)
-     on conflict do nothing;
-   if not exists(select from amux.app_api_origin_documents where document_id=(result->>'documentId')::uuid
-     and app_id=p_app_id and app_environment_id=p_app_environment_id)
-   then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
- end if;
+ -- Legacy draft accepts only the App projection's deployment. Require
+ -- independent evidence for this specific environment before delegating.
+ if p_input->>'deploymentId' is not null and not exists(select from amux.app_environments e
+   join amux.app_environment_deployments dep on dep.environment_id=e.id and dep.id=e.current_deployment_id
+     and dep.verified_id=dep.id and dep.status='succeeded' and dep.finished_at is not null
+   where e.app_id=p_app_id and e.id=p_app_environment_id and e.current_deployment_id::text=p_input->>'deploymentId')
+ then raise exception 'app_api_deployment_stale' using errcode='PT409'; end if;
+ result:=amux.app_api_catalog(p_caller_user_id,p_action,p_team_id,p_app_id,p_input);
+ insert into amux.app_api_origin_documents(document_id,app_id,app_environment_id)
+   values((result->>'documentId')::uuid,p_app_id,p_app_environment_id) on conflict do nothing;
+ if not exists(select from amux.app_api_origin_documents where document_id=(result->>'documentId')::uuid
+   and app_id=p_app_id and app_environment_id=p_app_environment_id)
+ then raise exception 'app_api_context_conflict' using errcode='PT409'; end if;
  return result;
 end $$;
 revoke all on function amux.app_api_origin_secret(uuid,uuid,uuid,text,jsonb,bigint),

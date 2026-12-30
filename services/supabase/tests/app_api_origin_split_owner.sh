@@ -27,6 +27,7 @@ from unnest(array['apps','actors','app_environments','app_secrets','app_secret_m
  'app_api_environment_edges','app_api_apig_rules','app_releases','app_environment_fc_state',
  'app_api_b1_receipts','app_release_archive_recoveries','app_api_operations','app_api_gateway_candidates',
  'app_api_environment_operations','app_api_document_publications','app_api_operation_versions',
+ 'app_api_documents','app_api_catalog_receipts','app_api_environments',
  'app_api_signing_keys','app_api_enrollments','app_lifecycle_operations']) t \gexec
 select format('alter function %s owner to teamclu_migration_owner',oid::regprocedure)
 from pg_proc where pronamespace='amux'::regnamespace and proname in
@@ -35,7 +36,7 @@ from pg_proc where pronamespace='amux'::regnamespace and proname in
   'app_api_scoped_placement','app_api_resolve_environment_edge') \gexec
 grant execute on function amux.app_api_scoped_binding(uuid,uuid,uuid,text),
  amux.app_api_lock_grant_pair(uuid,uuid,uuid,uuid,uuid),
- amux.app_api_catalog(uuid,text,uuid,uuid,jsonb),
+ amux.app_api_catalog(uuid,text,uuid,uuid,jsonb),amux.app_api_stage_one_lock_admin(uuid,uuid),
  amux.is_environment_secret(uuid,text),amux.guard_scoped_secret(),
  amux.lock_environment_snapshots(uuid[],uuid[]),amux.read_environment_snapshot(uuid,uuid,uuid),
  amux.app_api_environment_admin(uuid,jsonb),amux.app_api_actor(uuid,uuid,text),
@@ -55,4 +56,4 @@ SQL
 for f in ../migrations/202612311{05000,10000,20000,21000}_app_api_origin_*.sql; do
   db -1 -c 'set local role teamclu_migration_owner' -f "$f"
 done
-bash run.sh app_api_origin_secret.sql app_api_origin_paths.sql app_api_origin_placement.sql app_api_origin_serving.sql
+bash run.sh app_api_origin_secret.sql app_api_origin_paths.sql app_api_origin_placement.sql app_api_origin_serving.sql app_api_origin_publication.sql
