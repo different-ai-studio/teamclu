@@ -280,3 +280,12 @@ Cloud API 复用服务端 RPC、现有 App Secrets 加密和 B2 部署流程。�
 - Kong 实际 4 条路由均要求请求方法同时等于 GET 和 POST。服务虽启用，规则不可匹配。不能单凭访问日志判断无流量，现场日志已关闭。
 - 先停止旧控制器并冻结授权写入。仅保留旧网关 ID 用于目录，配置 `APP_API_CATALOG_ACCESS_ENABLED=false`，不得重新打开旧控制器。确认 Cloud API 健康、任务队列仍为空后再移除专用工作负载和无引用的 Secret。保留共享基础设施和数据库记录。
 - 后续启用 APIG 前须撤掉旧的 `APP_API_GATEWAY_ENVIRONMENT_ID`，避免目录选中旧绑定。重新检查旧授权关联与逐网关撤出证据，缺失证据时保持阻断。禁止直接重放历史授权。
+
+#### 退役执行记录
+
+- [GitOps #770](https://github.com/different-ai-studio/teamclu-k8s/pull/770) 停止直管和新增授权，保留目录。Cloud API 镜像不变，Recreate 期间健康检查短暂 503，恢复后为 200，匿名目录 401。
+- [GitOps #771](https://github.com/different-ai-studio/teamclu-k8s/pull/771) 将两个 Deployment 缩至 0，Service 无端点。17:01 北京时间 Dev DMS 复核三个专用登录均无会话、无预备事务。发布代次 190/190，密钥和撤出队列、实际重叠、已启用路由和环境级授权均为 0。历史依赖仍有 6 个 Caller 引用、10 个 Provider 引用。
+- [GitOps #773](https://github.com/different-ai-studio/teamclu-k8s/pull/773) 定向移除专用工作负载、服务、引导 Job、旧签名 ConfigMap、写入器及准入规则。三个专属 DB 连接 Secret 已删除，需要恢复时由 DBA 重发口令。未实测恢复。原签名私钥未证实有备份，保留 `dev-apps-internal-kong-origin-keys`。数据库角色仍可登录，未删除 schema、改口令或修改 ACL。
+- [GitOps #774](https://github.com/different-ai-studio/teamclu-k8s/pull/774) 清理空 Application 声明和项目许可。共享 ALB 18080 监听器保留，旧入口规则已移除。对比渲染未改变平台和 Supabase 网关、公网网关和 Prod。
+- 本地提交 `bce6faf65` 和 `5b7aa84b3` 未随 GitOps 发布。FC 全套 4267 通过、58 跳过、0 失败，含跳过的本地依赖测试。隔离 PG17 联合 6/6，后续覆盖保留目录、拒绝新授权及旧配置的定向回归 166/166。未验登录后的目录写入或实际 APIG 流量。
+- 最终版本 `670cb1a966`。四个 PR 的 CI 均通过，Argo 共定向移除 19 项，原 Application 为 NotFound。Root、Dev Edge、Foundation、Cloud API 均 Synced/Healthy，未开启全局自动清理。最终健康检查 200、匿名目录 401。外部网关另有三个待清理 ConfigMap，保持原状。
