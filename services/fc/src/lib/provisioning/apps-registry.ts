@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 type Env = NodeJS.ProcessEnv;
 
 const trimmed = (v: string | undefined) => v?.trim() || "";
@@ -214,18 +216,54 @@ export async function verifyEnvironmentImagePush(cfg: AppsRegistryConfig, appId:
       !cfg.namespace.split("/").every(part => /^[a-z0-9][a-z0-9_.-]*$/.test(part)) ||
       !/^[a-f0-9-]{36}$/.test(appId) || !/^e[a-f0-9]{32}-d[a-f0-9]{32}$/.test(tag)) return false;
   try {
-    const path = "/v2/" + cfg.namespace + "/" + appImageRepository(appId) + "/manifests/" + tag;
-    const response = await fetch("https://" + cfg.host + path, {
-      method: "HEAD", redirect: "error", signal: AbortSignal.timeout(10_000),
-      headers: {
-        Authorization: "Basic " + Buffer.from(cfg.pull.username + ":" + cfg.pull.password).toString("base64"),
-        Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, " +
-          "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json",
-      },
-    });
+    const response = await readManifest(cfg, appId, tag, "HEAD");
     return response.status === 200 && response.headers.get("docker-content-digest") === "sha256:" + digest;
   } catch {
     // Network errors may include request details.
     return false;
   }
+}
+
+function readManifest(cfg: AppsRegistryConfig, appId: string, reference: string, method: "HEAD" | "GET") {
+  const path = "/v2/" + cfg.namespace + "/" + appImageRepository(appId) + "/manifests/" + reference;
+  return fetch("https://" + cfg.host + path, {
+    method, redirect: "error", signal: AbortSignal.timeout(10_000),
+    headers: {
+      Authorization: "Basic " + Buffer.from(cfg.pull.username + ":" + cfg.pull.password).toString("base64"),
+      Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, " +
+        "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json",
+    },
+  });
+}
+
+/** Registry v2 / ACR. Read bytes by digest between two reads of the reserved
+ * tag. A mutable tag is never the release locator. */
+export async function resolveEnvironmentImage(cfg: AppsRegistryConfig, appId: string,
+  environmentId: string, attemptId: string, image: string) {
+  const tag = environmentImageTag(environmentId, attemptId);
+  if (!await verifyEnvironmentImagePush(cfg, appId, image, tag)) throw Error();
+  const expected = "sha256:" + immutableImageDigest(image);
+  const response = await readManifest(cfg, appId, expected, "GET");
+  if (response.status !== 200 || !response.body || response.headers.get("docker-content-digest") !== expected) {
+    await response.body?.cancel();
+    throw Error();
+  }
+  const hash = createHash("sha256");
+  const reader = response.body.getReader();
+  try {
+    let length = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > 4 * 1024 * 1024) throw Error();
+      hash.update(value);
+    }
+    if (!length) throw Error();
+  } finally {
+    await reader.cancel();
+  }
+  const digest = "sha256:" + hash.digest("hex");
+  if (digest !== expected || !await verifyEnvironmentImagePush(cfg, appId, image, tag)) throw Error();
+  return { kind: "container" as const, locator: cfg.host + "/" + cfg.namespace + "/" + appImageRepository(appId) + "@" + digest, digest };
 }

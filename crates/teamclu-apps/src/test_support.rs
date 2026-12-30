@@ -110,6 +110,7 @@ impl Cloud for FakeCloud {
 #[derive(Default)]
 pub struct FakeDaemon {
     pub local: Mutex<Vec<(String, String)>>,
+    pub checkout_fixture: bool,
     pub manifest: Mutex<Option<Value>>,
     pub build: Mutex<Option<Result<Value, DaemonError>>>,
     pub seed: Mutex<Option<Result<Value, DaemonError>>>,
@@ -153,7 +154,18 @@ impl LocalDaemon for FakeDaemon {
             .unwrap_or_else(|| Err(down()))
     }
 
+    async fn move_workdir(&self, _app: &str, team: &str, dest: &str) -> Result<Value, DaemonError> {
+        if self.checkout_fixture && team == "t1" {
+            return Ok(serde_json::json!({"workdir":dest}));
+        }
+        Err(down())
+    }
     async fn inspect_dir(&self, _path: &str) -> Result<Value, DaemonError> {
+        if self.checkout_fixture {
+            return Ok(
+                serde_json::json!({"isGitRepo":true,"gitRemoteUrl":"https://git.example.com/team/project.git"}),
+            );
+        }
         Err(down())
     }
 

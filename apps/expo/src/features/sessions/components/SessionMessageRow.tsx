@@ -25,6 +25,8 @@ import { ImageLightbox } from "./ImageLightbox";
 import { buildMarkdownStyles, hasBlockMarkdown } from "./markdown-styles";
 import { SessionAvatar } from "./SessionAvatar";
 import { MessageMarkdown } from "./MessageMarkdown";
+import { DynamicUICard } from "./DynamicUICard";
+import { mayHaveExpoDynamicUI, parseExpoDynamicUISegments } from "../dynamic-ui-parse";
 import { OTHER_PALETTE, OWN_PALETTE } from "./markdown-palettes";
 import { PermissionBanner } from "./PermissionBanner";
 import { ToolCallLine } from "./ToolCallLine";
@@ -533,13 +535,37 @@ export function SessionMessageRow({
         <ImageLightbox onClose={() => setLightboxUrl(null)} url={lightboxUrl} />
 
         {body.length > 0 ? (
-          <MessageMarkdown
-            definiteWidth={isAgentReply || isFlatRow || hasBlockMarkdown(body)}
-            palette={isOwnMessage ? OWN_PALETTE : OTHER_PALETTE}
-            streaming={isStreaming}
-            style={isOwnMessage ? ownMarkdown : otherMarkdown}
-            text={body}
-          />
+          isAgentReply && mayHaveExpoDynamicUI(body) ? (
+            <View style={{ gap: 8 }}>
+              {parseExpoDynamicUISegments(body).map((seg, idx) =>
+                seg.kind === "text" ? (
+                  <MessageMarkdown
+                    key={`t-${idx}`}
+                    definiteWidth={isAgentReply || isFlatRow || hasBlockMarkdown(seg.content)}
+                    palette={isOwnMessage ? OWN_PALETTE : OTHER_PALETTE}
+                    streaming={isStreaming}
+                    style={isOwnMessage ? ownMarkdown : otherMarkdown}
+                    text={seg.content}
+                  />
+                ) : (
+                  <DynamicUICard
+                    key={`u-${idx}`}
+                    spec={seg.spec}
+                    templateRef={seg.templateRef}
+                    summary={seg.summary}
+                  />
+                ),
+              )}
+            </View>
+          ) : (
+            <MessageMarkdown
+              definiteWidth={isAgentReply || isFlatRow || hasBlockMarkdown(body)}
+              palette={isOwnMessage ? OWN_PALETTE : OTHER_PALETTE}
+              streaming={isStreaming}
+              style={isOwnMessage ? ownMarkdown : otherMarkdown}
+              text={body}
+            />
+          )
         ) : null}
 
         {isStreaming ? (

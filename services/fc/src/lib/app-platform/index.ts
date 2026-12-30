@@ -39,3 +39,4 @@ export function setAppPlatformForTests(resolver: ((profile: string | null) => Ap
   override = resolver;
 }
 export { appComputeAccount } from "./aliyun/fc.js";
+export { resolveApigTransport, type ApigCall } from "./aliyun/apig-client.js";

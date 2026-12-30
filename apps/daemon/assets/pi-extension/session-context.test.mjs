@@ -15,6 +15,8 @@ async function injectForPiTool(toolName, params, ctx, deps = {}) {
     "manage_participants",
     "archive_session",
     "export_pi_transcript",
+    "memory_search",
+    "memory_propose",
   ]);
   const base = toolName.split("/").pop()?.trim() ?? toolName;
   if (!SESSION_SCOPED.has(base)) {

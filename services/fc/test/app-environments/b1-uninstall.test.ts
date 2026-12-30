@@ -19,14 +19,14 @@ const appId = randomUUID(), initial = randomUUID(), environmentId = randomUUID()
 const operationId = randomUUID(), generation = "9007199254740993";
 const fence = { appId, environmentId, operationId, generation, token: null, attemptId: null };
 const code = "e-k7m2q9vx4n8p";
-function pilot(t: any) {
+function setup(t: any) {
   const saved = { ...process.env };
-  Object.assign(process.env, { TEAMCLU_APP_ENVIRONMENT_PILOT_IDS: appId, ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_OSS_BUCKET: "archive" });
+  Object.assign(process.env, { ALIYUN_ACCOUNT_ID: "123", APPS_REGION: "cn-hangzhou", APPS_OSS_BUCKET: "archive" });
   t.after(() => { process.env = saved; });
 }
 
 test("explicit environment admin schedules only the selected deployment", async t => {
-  pilot(t);
+  setup(t);
   const state = {
     apps: [{ id: appId, team_id: "team-1", created_by_actor_id: "actor-app-1", name: "test", slug: "test", app_code: "a-k7m2q9vx4n8p",
       default_environment_id: initial, default_work_environment_id: initial, multi_environment_enabled_at: "2026-01-01" }],
@@ -70,7 +70,7 @@ test("explicit environment admin schedules only the selected deployment", async 
 });
 
 test("worker resumes completed steps and keeps shared OAuth, artifacts and sibling resources", async t => {
-  pilot(t);
+  setup(t);
   const app = { id: appId, org_id: orgId, slug: "demo", app_code: "a-k7m2q9vx4n8p",
     infra_profile: null, function_naming_mode: "environment_code", fc_function_name: code, fc_region: "cn-hangzhou" };
   const resources = { app, environmentId, code, initial: false, generation, currentDeploymentId: randomUUID(),
@@ -80,8 +80,9 @@ test("worker resumes completed steps and keeps shared OAuth, artifacts and sibli
   const calls: string[] = [];
   const db = appsSupabase({ sharedState: { app_lifecycle_operations: [] } });
   db.rpc = async (name: string, args: any) => {
+    if (name === "environment_maintenance") return { data: args.p_action === "uninstall" ? [fence] : [] };
+    if (name === "read_fc_mode") return { data: "legacy" };
     if (name !== "environment_uninstall") return { data: [], error: null };
-    if (args.p_action === "list") return { data: [fence] };
     if (args.p_action === "claim") return { data: { lease: { ...fence, owner: randomUUID() }, resources,
       steps: { httpTrigger: { status: "succeeded" }, originDomain: { status: "succeeded" } } } };
     assert.equal(args.p_input.generation, generation);
@@ -127,7 +128,7 @@ test("worker resumes completed steps and keeps shared OAuth, artifacts and sibli
 
 const adminUrl = process.env.TEST_APP_ROLE_RETIREMENT_PG_URL;
 test("suspension drains just this login, verified reinstallation restores the same schema", { skip: !adminUrl }, async t => {
-  pilot(t);
+  setup(t);
   const { suspendEnvironmentRoles, resumeEnvironmentRoles } = await import("../../src/lib/provisioning/app-database-retirement.js");
   const target = { orgId, appId, slug: "sample" };
   const profile = { APPS_DB_ADMIN_URL: adminUrl, APPS_DB_APP_URL: adminUrl, APPS_SQL_WORKBENCH_LOGGING_VERIFIED: "1",

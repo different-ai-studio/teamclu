@@ -53,6 +53,44 @@ export interface ProviderPoolCooldown {
   at: string;
 }
 
+export interface ProviderPoolUsageWindow {
+  status: string;
+  percent: number;
+  resetsAt: string | null;
+}
+
+export interface ProviderPoolKeyUsage {
+  rolling?: ProviderPoolUsageWindow;
+  weekly?: ProviderPoolUsageWindow;
+  monthly?: ProviderPoolUsageWindow;
+  maxPercent: number;
+  exhaustedResetsAt: string | null;
+  checkedAt: string;
+  error: string | null;
+}
+
+export interface ProviderTierRouteRef {
+  tierId: string;
+  tierName: string;
+  kind: "chat" | "image";
+  routing: "priority" | "weighted" | "failover";
+  position: number;
+  weight?: number;
+}
+
+export interface ProviderBackendSummary {
+  backendId: string;
+  upstreamModel: string;
+  routes: ProviderTierRouteRef[];
+}
+
+export interface ProviderUsageProbeSummary {
+  kind: "opencode_go";
+  url: string;
+  intervalSeconds: number;
+  softLimitPercent: number;
+}
+
 export interface ProviderPoolKey {
   /** sha256 prefix. The key itself never leaves the gateway. */
   id: string;
@@ -63,11 +101,18 @@ export interface ProviderPoolKey {
   ok: number;
   failed: number;
   lastUsedAt: string | null;
+  draining?: boolean;
+  usage?: ProviderPoolKeyUsage | null;
   cooldowns: ProviderPoolCooldown[];
 }
 
 export interface ProviderPool {
   providerId: string;
+  apiBase?: string;
+  apiKeyEnv?: string;
+  usageMode?: "always" | "needs_stream_options";
+  usageProbe?: ProviderUsageProbeSummary | null;
+  backends?: ProviderBackendSummary[];
   keys: ProviderPoolKey[];
 }
 

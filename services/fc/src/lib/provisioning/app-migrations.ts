@@ -529,3 +529,47 @@ async function dropMigrator(admin: ReturnType<typeof postgres>, migrator: string
     console.warn(`[apps] migrator role ${migrator} left behind (SQLSTATE ${typeof code === "string" ? code : "?"}); it can no longer log in`);
   }
 }
+
+export type LedgerEvidence = {
+  ledgerState: "no_database" | "empty" | "present" | "unreadable";
+  ledgerDigest: string | null;
+};
+
+const unreadable = (): LedgerEvidence => ({ ledgerState: "unreadable", ledgerDigest: null });
+
+// Unlike planMigrations, this must never create or repair the table. A missing
+// table, failed login, or corrupt row cannot prove the ledger is empty.
+export async function readMigrationLedger(session: MigrationSession, schema: string): Promise<LedgerEvidence> {
+  try {
+    assertSafe(schema);
+    if (schema.length > 63) return unreadable();
+    return await session.transaction<LedgerEvidence>(async tx => {
+      await tx.query("set transaction read only");
+      // Abort if RLS would filter rows, even for an owner under FORCE RLS.
+      // This setting does not grant the app role permission to bypass RLS.
+      await tx.query("set local row_security = off");
+      await tx.query("set local search_path = pg_catalog");
+      await tx.query("set local statement_timeout = '10s'");
+      await tx.query("select pg_advisory_xact_lock($1, hashtext($2))", [APP_MIGRATION_ADVISORY_NAMESPACE, schema]);
+      const rows = await tx.query<{ name: string; checksum: string }>(
+        `select name, checksum from "${schema}".${LEDGER_TABLE} order by name collate "C"`);
+      const pairs = rows.map(({ name, checksum }, index) => {
+        if (typeof name !== "string" || !MIGRATION_NAME.test(name) || name === rows[index - 1]?.name ||
+            typeof checksum !== "string" || !/^[0-9a-f]{64}$/.test(checksum)) throw Error();
+        return [name, checksum];
+      });
+      return { ledgerState: rows.length ? "present" : "empty",
+        ledgerDigest: "sha256:" + migrationChecksum(JSON.stringify(pairs)) };
+    });
+  } catch { return unreadable(); }
+}
+
+/** The caller reconstructs this app login from the pinned platform endpoint
+ * and A2 credential. Never connect to an address obtained from FC. */
+export async function captureMigrationLedger(appLogin: string, schema: string): Promise<LedgerEvidence> {
+  try {
+    const sql = defaultConnect(appLogin);
+    try { return await readMigrationLedger(sessionOn(sql, 15000), schema); }
+    finally { await sql.end({ timeout: 1 }); }
+  } catch { return unreadable(); }
+}

@@ -31,6 +31,12 @@ importers:
       '@expo/vector-icons':
         specifier: ^15.1.1
         version: 15.1.1(expo-font@57.0.4)(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)
+      '@json-render/core':
+        specifier: ^0.24.0
+        version: 0.24.0(zod@4.6.7)
+      '@json-render/react-native':
+        specifier: ^0.24.0
+        version: 0.24.0(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)(zod@4.6.7)
       '@react-native-async-storage/async-storage':
         specifier: 2.2.0
         version: 2.2.0(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))
@@ -271,11 +277,14 @@ importers:
         specifier: ^3.4.2
         version: 3.4.2
       '@json-render/core':
-        specifier: ^0.23.2
-        version: 0.23.2(zod@4.6.7)
+        specifier: ^0.24.0
+        version: 0.24.0(zod@4.6.7)
       '@json-render/react':
-        specifier: ^0.23.2
-        version: 0.23.2(react@19.2.9)(zod@4.6.7)
+        specifier: ^0.24.0
+        version: 0.24.0(react@19.2.9)(zod@4.6.7)
+      '@json-render/yaml':
+        specifier: ^0.24.0
+        version: 0.24.0(zod@4.6.7)
       '@radix-ui/react-avatar':
         specifier: ^1.3.1
         version: 1.3.1(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
@@ -1614,15 +1623,25 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@json-render/core@0.23.2':
-    resolution: {integrity: sha512-2BRXjS2uWLLmlPnlw9kvtCYJFSmnYqBhUyqf6dx7MheKhedGoz80rf4s0XTdGDVue2MLwnFqpcamcEnHi1HLeQ==}
+  '@json-render/core@0.24.0':
+    resolution: {integrity: sha512-RoKG8fNTXJ2ovwT1tvb3f6xyjDrzqZo9LTelZZoYnssuMA50oxTlWyBgjWJNy4TP+C/iFNNaI/Qcv/JPS7Te1w==}
     peerDependencies:
       zod: ^4.0.0
 
-  '@json-render/react@0.23.2':
-    resolution: {integrity: sha512-DzHB+UekHk5acxjFU2+qleFhCncOmYLEZXXQT6D3hlE0PsJ/kKEb2be0WfwqFJ0ypDC0DQmnKp3/pQDlW64oAQ==}
+  '@json-render/react-native@0.24.0':
+    resolution: {integrity: sha512-pFuF5zFxS4SMiaXvgKT/73fegRA+nmT8OWwliJDodVja0DRqePGhKw8Mt5RfvS5KV3RIzV61OC8CbqKJ0eDLSQ==}
     peerDependencies:
-      react: ^19.2.3
+      react: ^18.0.0 || ^19.0.0
+      react-native: '>=0.71.0'
+      zod: ^4.0.0
+
+  '@json-render/react@0.24.0':
+    resolution: {integrity: sha512-xDz/yA3Uyw1d+dZXRWpXOT84+xBt7qF6DiNZtFVGk5sCXiPElfgaq1ixv260G1/kD3duGupctr4hs+tLpOA1RQ==}
+    peerDependencies:
+      react: ^18.0.0 || ^19.0.0
+
+  '@json-render/yaml@0.24.0':
+    resolution: {integrity: sha512-awWauxYBOkJXs3bCjPaH0JrrLYIuBZa1jj/1G5iZJ9Y7XMWwxDhv2zZsrBY5/RV0UG794tSrM1T1orDRmbkcoA==}
 
   '@keyv/bigmap@1.3.1':
     resolution: {integrity: sha512-WbzE9sdmQtKy8vrNPa9BRnwZh5UF4s1KTmSK0KUVLo3eff5BlQNNWDnFOouNpKfPKDnms9xynJjsMYjMaT/aFQ==}
@@ -9087,14 +9106,29 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@json-render/core@0.23.2(zod@4.6.7)':
+  '@json-render/core@0.24.0(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
-  '@json-render/react@0.23.2(react@19.2.9)(zod@4.6.7)':
+  '@json-render/react-native@0.24.0(react-native@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1))(react@19.2.9)(zod@4.6.7)':
     dependencies:
-      '@json-render/core': 0.23.2(zod@4.6.7)
+      '@json-render/core': 0.24.0(zod@4.6.7)
       react: 19.2.9
+      react-native: 0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(@react-native/metro-config@0.86.3(@babel/core@7.29.16(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.2.18)(react@19.2.9)(supports-color@8.1.1)
+      zod: 4.6.7
+
+  '@json-render/react@0.24.0(react@19.2.9)(zod@4.6.7)':
+    dependencies:
+      '@json-render/core': 0.24.0(zod@4.6.7)
+      react: 19.2.9
+    transitivePeerDependencies:
+      - zod
+
+  '@json-render/yaml@0.24.0(zod@4.6.7)':
+    dependencies:
+      '@json-render/core': 0.24.0(zod@4.6.7)
+      diff: 8.0.4
+      yaml: 2.9.1
     transitivePeerDependencies:
       - zod
 

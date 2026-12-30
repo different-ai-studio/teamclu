@@ -1,4 +1,5 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { assertDenialChallenge, type B1DenialProbes } from './b1-denial.js';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { request } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { privateFcTriggerUrl } from '../apps-origin-auth.js';
@@ -6,7 +7,7 @@ import { assertUuid, scopedSigningKey } from './runtime-types.js';
 import type { Scope, ScopedObserverDependencies } from './scoped-observer.js';
 import type { WithdrawalProbes } from './scoped-withdrawal.js';
 
-type Operation = 'deployment' | 'provider' | 'proxy' | 'members' | 'inspect';
+type Operation = 'deployment' | 'provider' | 'proxy' | 'members' | 'inspect' | 'denial';
 const limit = 256 * 1024;
 const invalid = () => Error('Scoped evidence unavailable');
 
@@ -20,6 +21,16 @@ function exact(value: unknown, fields: string[]) {
     throw invalid();
 }
 
+// The peer consumes the original request UUID. Keep the signed echo intact on
+// the wire, but claim a deterministic UUIDv8 in the reply domain so a shared
+// ledger rejects duplicate replies without rejecting the first valid one.
+function replyClaimId(nonce: string) {
+  const hash = createHash('sha256').update('teamclu/scoped-evidence/reply/v1:' + nonce).digest();
+  hash[6] = (hash[6] & 0x0f) | 0x80;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  return hash.toString('hex', 0, 16).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
 function proxyId(value: unknown) {
   if (typeof value !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value)) throw invalid();
 }
@@ -27,9 +38,10 @@ function proxyId(value: unknown) {
 /**
  * Dedicated loopback peer only. The peer must independently resolve serving
  * deployments, keys and proxy inventory. Neither host field is a destination.
- * Only readiness probes are permitted. Never log payloads or transport errors.
+ * Business endpoints must never be used as evidence transports. Never log payloads or transport errors.
  */
-export function createScopedEvidence(gateway: string, token: string, shutdown: AbortSignal) {
+export function createScopedEvidence(gateway: string, token: string, shutdown: AbortSignal,
+  claimReplyNonce?: (nonce: string) => Promise<boolean>) {
   assertUuid(gateway);
   if (!/^[\w-]{43}$/.test(token) || Buffer.from(token, 'base64url').toString('base64url') !== token)
     throw Error('Invalid scoped evidence configuration');
@@ -100,6 +112,8 @@ export function createScopedEvidence(gateway: string, token: string, shutdown: A
       const reply = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
       exact(reply, ['gatewayEnvironmentId', 'nonce', 'result']);
       if (reply.gatewayEnvironmentId !== gateway || reply.nonce !== nonce) throw invalid();
+      if (claimReplyNonce && await claimReplyNonce(replyClaimId(nonce)) !== true) throw invalid();
+      signal.throwIfAborted();
       return reply.result;
     } catch {
       throw invalid();
@@ -182,12 +196,22 @@ export function createScopedEvidence(gateway: string, token: string, shutdown: A
       return result;
     },
   };
-  const probes: WithdrawalProbes = {
+  const probes: WithdrawalProbes & B1DenialProbes = {
+    async inspectDenial(input, signal) {
+      exact(input, ['proxyId', 'nonce', 'challenge']);
+      proxyId(input.proxyId);
+      assertDenialChallenge(input.challenge, gateway);
+      const result = await post('denial', input, input.nonce, signal);
+      exact(result, ['proxyId', 'nonce', 'challenge', 'status', 'upstreamHits']);
+      return result;
+    },
     async members(gatewayEnvironmentId, signal) {
       if (gatewayEnvironmentId !== gateway) throw invalid();
       const result = await post('members', { gatewayEnvironmentId }, randomUUID(), signal);
       exact(result, ['revision', 'proxyIds']);
-      if (!Array.isArray(result.proxyIds) || !result.proxyIds.length) throw invalid();
+      if (typeof result.revision !== 'string' || !result.revision.trim() ||
+          !Array.isArray(result.proxyIds) || !result.proxyIds.length ||
+          new Set(result.proxyIds).size !== result.proxyIds.length) throw invalid();
       for (const id of result.proxyIds) proxyId(id);
       return result;
     },

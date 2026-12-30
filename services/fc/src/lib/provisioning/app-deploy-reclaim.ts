@@ -32,6 +32,7 @@ import { STALE_DEPLOY_MS, isStaleDeploy } from "./app-deploy.js";
  */
 
 export interface StaleDeployRow {
+  environmentId?: string | null;
   fcStatus: string | null;
   deployStartedAt: string | Date | null;
   deployToken: string | null;
@@ -76,6 +77,8 @@ export async function reclaimStaleDeploy(
 ): Promise<ReclaimOutcome> {
   const started = row.deployStartedAt ? new Date(row.deployStartedAt) : null;
   if (!row.fcStatus || !isStaleDeploy(row.fcStatus, started, now)) return "not_stale";
+  // A versioned operation may have no legacy lifecycle row at all.
+  if (row.environmentId && row.fcStatus === "deploying") return "blocked";
   const fcStatus = row.fcStatus;
   const message = abandonedDeployMessage(fcStatus);
 

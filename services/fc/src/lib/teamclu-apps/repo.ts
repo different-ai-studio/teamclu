@@ -14,7 +14,6 @@
  * Spread into the business repository like the other modules, so `this` is
  * the whole repository and the platform's methods are reached through it.
  */
-import { environmentPilotEnabled } from "../app-environments/access.js";
 import { AppCopyService } from "../app-copy/service.js";
 import { CopyStore } from "../app-copy/store.js";
 import type { AppCopyRepository } from "../repository-contract.js";
@@ -67,9 +66,9 @@ export function makeTeamCluAppsRepo(host: TeamCluAppsHost) {
     },
     async startAppCopy(appId, input) {
       const userId = await currentUserId();
-      const pilot = environmentPilotEnabled(appId);
-      if (input.appEnvironmentId && !pilot) throw new ApiError(404, "not_found", "App environment not found");
-      const store = new CopyStore(await serviceRoleClient("enqueue app copy"), process.env, pilot ? forge.copyGit : undefined);
+      // The legacy enqueue RPC rejects implicit selection after multi activation.
+      const store = new CopyStore(await serviceRoleClient("enqueue app copy"), process.env,
+        input.appEnvironmentId ? forge.copyGit : undefined);
       return new AppCopyService(store).start({ ...input, sourceAppId: appId, userId });
     },
     async getAppCopy(appId, copyId) {

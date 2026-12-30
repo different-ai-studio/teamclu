@@ -2,6 +2,10 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppObservabilityTabContent } from '../AppObservabilityTabContent'
 
+vi.mock('@/stores/apps-store', () => ({
+  useAppsStore: (select: (s: unknown) => unknown) => select({ items: [{ id: 'app-1', environmentMode: 'legacy' }] }),
+}))
+
 const backend = vi.hoisted(() => ({ readAppRdsObservability: vi.fn() }))
 vi.mock('../AppFcObservabilityTabContent', () => ({ AppFcObservabilityTabContent: () => <div>FC overview</div> }))
 vi.mock('@/lib/backend', () => ({ getBackend: () => ({ apps: backend }) }))

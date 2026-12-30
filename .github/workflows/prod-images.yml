@@ -340,8 +340,8 @@ jobs:
 
       - name: Prepare release tools
         run: |
-          python3 -m venv "$RUNNER_TEMP/dev-release-python"
-          "$RUNNER_TEMP/dev-release-python/bin/pip" install 'PyYAML==6.0.2'
+          python3 -m pip install --disable-pip-version-check --no-deps --no-compile \
+            --target "$RUNNER_TEMP/dev-release-python" 'PyYAML==6.0.2'
           kubectl version --client
 
       - name: Apply pending platform migrations, release workloads, and verify Argo CD
@@ -355,6 +355,7 @@ jobs:
           DEV_RELEASE_SERVICES: ${{ needs.plan.outputs.dev_services }}
           DEV_RDS_IPV4: ${{ vars.HANGZHOU_DEV_RDS_IPV4 }}
           DEV_RELEASE_MIN_SOURCE_SHA: ${{ vars.HANGZHOU_DEV_RELEASE_MIN_SOURCE_SHA }}
+          DEV_RELEASE_ARGO_REFRESH_ENABLED: ${{ github.event_name == 'push' && vars.HANGZHOU_DEV_ARGO_REFRESH_ENABLED == 'true' && 'true' || 'false' }}
         run: |
           args=(--work-dir "$RUNNER_TEMP/hangzhou-dev-release"
             --source-commit "$GITHUB_SHA" --source-run-id "$GITHUB_RUN_ID"
@@ -362,4 +363,4 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             args+=(--dry-run)
           fi
-          "$RUNNER_TEMP/dev-release-python/bin/python" ci/run_hangzhou_dev_release.py "${args[@]}"
+          PYTHONPATH="$RUNNER_TEMP/dev-release-python" python3 -s ci/run_hangzhou_dev_release.py "${args[@]}"

@@ -142,6 +142,11 @@ impl RuntimeContextService {
         self.host_for_process_chain(&chain, |pid| process_info(pid).map(|i| i.start_time))
     }
 
+    #[cfg(unix)]
+    pub fn unique_host_session(&self, host: &HostCaller) -> Option<String> {
+        self.inner.read().registry.unique_host_session(host)
+    }
+
     pub fn register_attached_session(
         &self,
         agent_type: amux::AgentType,

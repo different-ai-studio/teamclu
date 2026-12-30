@@ -3,6 +3,8 @@ import {
   encodeKnowledgeConflictTarget,
   encodeCloudVersionTarget,
   encodeKnowledgeReviewTarget,
+  encodeTeamMemoryTarget,
+  encodeTeamMemoryCandidatesTarget,
 } from '@/lib/tabs/teamshare-target'
 
 /**
@@ -40,6 +42,22 @@ export function openCloudVersion(path: string, label: string) {
   useTabsStore.getState().openTab({
     type: 'native',
     target: encodeCloudVersionTarget(path),
+    label,
+  })
+}
+
+export function openTeamMemory(id: string, label: string) {
+  useTabsStore.getState().openTab({
+    type: 'native',
+    target: encodeTeamMemoryTarget(id),
+    label,
+  })
+}
+
+export function openTeamMemoryCandidates(label = '待确认记忆') {
+  useTabsStore.getState().openTab({
+    type: 'native',
+    target: encodeTeamMemoryCandidatesTarget(),
     label,
   })
 }

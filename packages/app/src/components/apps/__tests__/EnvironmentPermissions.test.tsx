@@ -10,7 +10,7 @@ const backend = vi.hoisted(() => ({
 }))
 const invalidateAppSummary = vi.fn()
 const items = ['one', 'two', 'single'].map(id => ({
-  id, teamId: 'team', multiEnvironmentEnabledAt: id === 'single' ? null : '2026-12-29',
+  id, teamId: 'team', environmentMode: id === 'single' ? 'legacy' : 'multi', multiEnvironmentEnabledAt: id === 'single' ? null : '2026-12-29',
 })) as AppRow[]
 vi.mock('@/lib/backend', () => ({ getBackend: () => ({
   apps: backend, actors: { listTeamActorsForAppAccess: async () => [] },
@@ -129,4 +129,10 @@ it('removes all editors when the environment snapshot disappears during a refres
   await screen.findByTestId('app-access-readonly')
   expect(screen.queryByRole('combobox')).toBeNull()
   expect(screen.queryByTitle('撤销')).toBeNull()
+})
+
+it('keeps target permission changes disabled without a valid revision', async () => {
+  backend.listAppEnvironmentPermissions.mockResolvedValue([{ ...test, bindingRevision: '' }])
+  render(<AppAccessTabContent appId="one" />)
+  expect(await editor()).toBeDisabled()
 })

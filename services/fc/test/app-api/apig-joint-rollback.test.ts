@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import test from 'node:test';
+import { createApigClient } from '../../src/lib/app-api/apig-client.js';
+import { runApigOnce } from '../../src/lib/app-api/apig-controller.js';
+import { startDirectKongRuntime } from '../../src/lib/app-api/direct-kong-runtime.js';
+import { fixture } from './apig-fixture.js';
+
+const gatewayEnvironmentId = randomUUID(), targetAppEnvironmentId = randomUUID();
+const host = targetAppEnvironmentId + '.internal.example';
+const config = { gatewayEnvironmentId, instanceId: 'gw', httpApiId: 'api', environmentId: 'env',
+  accountId: '123', region: 'cn-hangzhou', domainIds: { [host]: 'dom' },
+  privateSuffix: 'internal.example', privateDnsVerified: true, quotaVerified: true };
+
+for (const state of ['migrating', 'cut-over']) {
+  test(`${state}: revoke then rollback requires current evidence on every gateway`, async () => {
+    const gateway = fixture(host);
+    const path = '/internal/api/v1/items';
+    const job = { gatewayEnvironmentId, targetAppEnvironmentId, reservationId: randomUUID(), jobId: randomUUID(),
+      edgeId: randomUUID(), revision: '2', teamId: randomUUID(), callerAppId: randomUUID(),
+      callerAppEnvironmentId: randomUUID(), targetAppId: randomUUID(), operationId: randomUUID(),
+      method: 'GET', path, withdrawal: true, instanceId: 'gw',
+      namespace: { accountId: '123', region: 'cn-hangzhou', environmentId: 'env', httpApiId: 'api' },
+      routeKey: [gatewayEnvironmentId, targetAppEnvironmentId, 'GET', path].join(':'),
+      consumerId: null, ruleId: null, routeId: null, serviceId: null };
+    // Seed a real rule, including the case where its creation receipt was lost.
+    await createApigClient(config, gateway.call).grant({ ...job, current: async () => true, apiKey: 'x'.repeat(43),
+      route: { gatewayEnvironmentId, targetAppEnvironmentId, method: 'GET', path, host, routeKey: job.routeKey,
+        backend: { region: config.region, accountId: '123', functionName: 'provider', qualifier: '4', serviceTls: 'SIMPLE' } } });
+    const beforeRevoke = gateway.writes.length;
+    let confirmed = state === 'cut-over', finishes = 0;
+    const run = () => runApigOnce({ config, owner: randomUUID(), call: gateway.call, rpc: async (name, args) => {
+      if (name === 'app_api_apig_next') return { ...job, lease: randomUUID() };
+      if (name === 'app_api_apig_current') return !args.p_check_withdrawal || confirmed;
+      assert.equal(name, 'app_api_apig_finish');
+      finishes++;
+      return true;
+    } });
+    if (confirmed) assert.equal(await run(), true);
+    else await assert.rejects(run(), /apig_unconfirmed/);
+    assert.equal(gateway.rows.QueryConsumerAuthorizationRules.length, 0, 'old uncertainty must not delay APIG removal');
+    const before = finishes;
+    confirmed = false; // rollback invalidates a previously current Kong generation
+    await assert.rejects(run(), /apig_unconfirmed/);
+    assert.equal(finishes, before);
+    confirmed = true;
+    assert.equal(await run(), true);
+    assert.deepEqual(gateway.writes.slice(beforeRevoke), ['RemoveConsumerAuthorizationRule']);
+  });
+}
+
+test('paused APIG admission keeps scoped Kong denial discovery running without a legacy database URL', async t => {
+  const original = process.env;
+  process.env = { SUPABASE_URL: 'https://database.invalid', SUPABASE_SERVICE_ROLE_KEY: 'local' };
+  t.after(() => { process.env = original; });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const name = new URL(url).pathname.split('/').at(-1)!;
+    calls.push(name);
+    return Response.json(name === 'app_api_withdrawal_metrics' ? { pendingCount: 0, oldestPendingAt: null } : []);
+  });
+  const stop = startDirectKongRuntime({ APP_API_APIG_CONFIG: JSON.stringify(config),
+    APP_API_APIG_ADMISSION_ENABLED: 'false', APP_API_DIRECT_KONG_ENABLED: 'true',
+    APP_API_GATEWAY_ENVIRONMENT_ID: '84e6a790-f9ff-47e5-926b-a7c977bd0b37',
+    APP_API_DIRECT_KONG_ADMIN_ORIGIN: 'http://dev-apps-internal-kong-admin.teamclu-dev.svc.cluster.local:8001',
+    APP_API_SCOPED_EVIDENCE_TOKEN: randomBytes(32).toString('base64url') });
+  assert.ok(stop);
+  await new Promise(resolve => setImmediate(resolve));
+  await stop();
+  assert.ok(calls.includes('app_api_b1_denial_challenges'));
+});

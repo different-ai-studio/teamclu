@@ -1,3 +1,4 @@
+import { prepareRuntimeSession } from "@/lib/apps/app-session-setup";
 import { getBackend } from "@/lib/backend";
 import i18n from "@/lib/i18n";
 import {
@@ -415,6 +416,7 @@ async function runEnsureRuntimeThenSetModel(
     throw new Error("agent not eligible for runtimeStart");
   }
 
+  await prepareRuntimeSession(args.sessionId, args.teamId);
   try {
     await ensureAgentIsSessionParticipant(args.sessionId, agentActorId);
   } catch (error) {
@@ -666,6 +668,7 @@ export async function ensureAgentRuntimesForSession(args: EnsureAgentRuntimeArgs
       return;
     }
 
+    await prepareRuntimeSession(args.sessionId, args.teamId);
     // Agents whose participant row could not be created are dropped from the
     // batch rather than started anyway. `sessions` is participant-only RLS, so
     // starting them would fail in the daemon as "session not found", blaming the

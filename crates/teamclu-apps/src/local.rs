@@ -109,7 +109,7 @@ impl AppOps<'_> {
             "action": "checkout_bind",
             "app_id": app_id,
             "workdir": workdir,
-            "git_origin": origin,
+            "git_origin": origin.as_deref().filter(|url|!url.contains(['?','#'])).map(crate::redact_url_credentials),
         });
         bind_workspace_fields(self, row, &workdir, &mut out).await;
         self.host.app_changed(row);

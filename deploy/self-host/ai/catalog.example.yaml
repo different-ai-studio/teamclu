@@ -58,6 +58,32 @@ providers:
     # never asked for.
     usage_mode: always
 
+  # Optional: OpenCode Go (subscription tier with rolling 5h / weekly / monthly
+  # quota windows) and OpenCode Zen (pay-as-you-go). Uncomment after setting
+  # OPENCODE_GO_API_KEY / OPENCODE_API_KEY in the deployment environment.
+  #
+  # OpenAI-compatible chat-completions models on OpenCode Go include
+  # deepseek-v4.1-flash, deepseek-v4-pro, glm-5.3, glm-5.4, kimi-k3,
+  # kimi-k3.1-pro, mimo-v2.6-pro, minimax-m3.1-flash, and minimax-m4.
+  # `usage_probe` polls GET /inference/go/v1/usage in the background so multi-key
+  # pools route to cooler keys first, drain keys >= soft_limit_percent, and
+  # recover at the exact `resetsAt` timestamp (Issue #2810).
+  #
+  # opencode_go:
+  #   api_base: https://opencode.ai/inference/go/openai/v1
+  #   api_key_env: OPENCODE_GO_API_KEY
+  #   usage_mode: always
+  #   usage_probe:
+  #     kind: opencode_go
+  #     url: https://opencode.ai/inference/go/v1/usage
+  #     interval_seconds: 60
+  #     soft_limit_percent: 90
+  #
+  # opencode_zen:
+  #   api_base: https://opencode.ai/inference/openai/v1
+  #   api_key_env: OPENCODE_API_KEY
+  #   usage_mode: always
+
 # Body keys forwarded upstream. Everything else is dropped with a debug log.
 # The equivalent of the old gateway's `drop_params: true`.
 #

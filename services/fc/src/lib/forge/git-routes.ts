@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { uuid } from "../app-environments/inventory.js";
 import { ApiError } from "../http-utils.js";
 import { createServiceRoleClient } from "../supabase.js";
 import { verifyTrustedExternalJwt } from "../trusted-external-jwt.js";
@@ -360,6 +361,20 @@ export function registerAppGitRoutes(router) {
   // reads only `sha`, so the extra forge round trip is not made for it.
   router.get("/v1/apps/:appId/git-head", async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
+    const query = ctx.event?.rawQueryString != null ? new URLSearchParams(ctx.event.rawQueryString) : ctx.query;
+    const ids = query.getAll("appEnvironmentId");
+    if (ids.length > 1 || [...query.keys()].some(key => key !== "compare" && key !== "appEnvironmentId")) {
+      throw new ApiError(400, "validation_failed", "Specify appEnvironmentId once without source overrides");
+    }
+    if (ids.length) {
+      const appEnvironmentId = ids[0].toLowerCase();
+      if (!uuid.test(appEnvironmentId) || !uuid.test(appId.toLowerCase())) {
+        throw new ApiError(400, "validation_failed", "Invalid application target");
+      }
+      const sourcePin = await ctx.repository.resolveBuildSource({ appId: appId.toLowerCase(), appEnvironmentId });
+      return { body: { sha: sourcePin.commitSha, branch: sourcePin.branch, deployedSha: null,
+        undeployedCommits: null, sourcePin } };
+    }
     const out = await ctx.repository.getAppGitHead(appId, {
       compare: ctx.query.get("compare") === "1",
     });

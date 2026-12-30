@@ -219,6 +219,8 @@ const SESSION_SCOPED_TOOLS = new Set([
   "manage_participants",
   "archive_session",
   "export_pi_transcript",
+  "memory_search",
+  "memory_propose",
 ]);
 
 const KNOWLEDGE_VAULT_PROMPT =

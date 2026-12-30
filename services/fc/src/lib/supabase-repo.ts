@@ -1,3 +1,4 @@
+import { makeB1GrantRepo } from "./app-api/b1-runtime.js";
 import { makeEnvironmentManagementRepo } from "./app-environments/management.js";
 import { makeEnvironmentAccessRepo } from "./app-environments/access.js";
 import { makeDiagnosticRepo } from "./supabase-repo/app-api-diagnostics.js";
@@ -161,6 +162,9 @@ import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
 import { makeDocumentTrashRepo } from "./supabase-repo/document-trash.js";
 import { makeKnowledgeAclRepo } from "./supabase-repo/knowledge-acl.js";
 import { makeWikiMaintainerRepo } from "./supabase-repo/wiki-maintainer.js";
+import { createUiTemplatesRepo } from "./supabase-repo/ui-templates.js";
+import { createAppViewsRepo } from "./supabase-repo/app-views.js";
+import { makeMemoriesRepo } from "./supabase-repo/memories.js";
 import { makeAppsRepo } from "./app-platform/service/apps.js";
 import { makeTeamCluAppsRepo } from "./teamclu-apps/repo.js";
 import { makeAppMainSessionRepo } from "./teamclu-apps/main-session-repo.js";
@@ -5153,6 +5157,7 @@ export function createSupabaseBusinessRepository(options) {
     ...makeCatalogAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeEnvironmentAccessRepo({ getCurrentUser, serviceRoleClient }),
     ...makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClient, forge }),
+    ...makeB1GrantRepo(getCurrentUser),
     ...makeStageOneManagementRepo({ getCurrentUser, serviceRoleClient }),
 
     // --- Apps domain: app-platform/service/apps.ts (P2.4a) ---
@@ -5926,6 +5931,28 @@ export function createSupabaseBusinessRepository(options) {
 
     // ─── Cross-device Wiki maintainer checkpoints ───────────────────────────
     ...makeWikiMaintainerRepo({
+      supabase,
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
+    }),
+
+    // ─── Team declarative dynamic UI templates (#2815) ──────────────────────
+    ...createUiTemplatesRepo({
+      client: supabase,
+      getUserId: async () => {
+        const { data } = await getCurrentUser();
+        return data?.user?.id ?? null;
+      },
+    }),
+
+    // ─── Self-built app declared chat views (#2816) ─────────────────────────
+    ...createAppViewsRepo({
+      client: supabase,
+      serviceClient: serviceRoleClient,
+    }),
+
+    // ─── Team Memory (#2801 / #2830) ────────────────────────────────────────
+    ...makeMemoriesRepo({
       supabase,
       serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,

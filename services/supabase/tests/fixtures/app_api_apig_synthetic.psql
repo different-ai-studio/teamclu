@@ -1,0 +1,7 @@
+-- Only the legacy job/lease tests use synthetic attempts. Stub the external
+-- delivery boundary inside their rollback transaction. The lifecycle suite
+-- executes the real observer, serving and B2 functions without this stub.
+create or replace function amux.app_api_apig_qualifier(e amux.app_api_environment_edges,b jsonb)
+returns text language sql stable set search_path=pg_catalog as $$ select '4'::text $$;
+revoke all on function amux.app_api_apig_qualifier(amux.app_api_environment_edges,jsonb)
+ from public,anon,authenticated,service_role;

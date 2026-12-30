@@ -5,7 +5,7 @@ import React from 'react'
 import { AppAccessTabContent } from '../AppAccessTabContent'
 import type { AppRow } from '@/lib/backend/types'
 
-const app = { id: 'app-1', teamId: 'team-1', name: 'Demo App', createdByActorId: 'owner' } as AppRow
+const app = { id: 'app-1', environmentMode: 'legacy', teamId: 'team-1', name: 'Demo App', createdByActorId: 'owner' } as AppRow
 const backend = vi.hoisted(() => ({ listAppAccess: vi.fn(), setAppAccess: vi.fn() }))
 const actors = vi.hoisted(() => ({ listTeamActorsForAppAccess: vi.fn() }))
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {createHash,generateKeyPairSync,sign,randomUUID} from 'node:crypto';
-import {createGuard} from './guard.mjs';
+import {createGuard, createApigGuard} from './guard.mjs';
 import {callProvider} from './caller.mjs';
 
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
@@ -144,4 +144,40 @@ test('caller chooses one exact gateway binding and never follows a redirect',asy
   for(const invalid of [undefined,'bad',123])
     await assert.rejects(callProvider(host,'GET',path,{...config(),TEAMCLU_INTERNAL_API_ATTEMPT_ID:invalid}));
   assert.deepEqual(received,[[other,'Basic '+Buffer.from(last.username+':example2').toString('base64')]]);
+});
+
+const consumer = 'tc-consumer-' + 'a'.repeat(24);
+const apigRequest = (url = path) => ({method: 'GET', url, headers: {
+  'x-mse-consumer': consumer, authorization: 'Bearer business',
+}});
+
+test('APIG requires independent per-request source verification and cannot replace RS256 implicitly', () => {
+  const trusted = apigRequest(path + '?page=2');
+  const check = createApigGuard(request => request === trusted);
+  assert.deepEqual(check(trusted, 'GET', path), {consumerName: consumer});
+  assert.deepEqual(check(apigRequest(trusted.url), 'GET', path), {status: 401});
+  assert.deepEqual(guard(apigRequest(), 'GET', path), {status: 401});
+  assert.throws(() => createApigGuard(), /source/i);
+  for (const verify of [() => false, () => 'true', async () => true, async () => { throw Error(); }, () => { throw Error(); }]) {
+    const request = apigRequest();
+    request.headers['x-teamclu-origin-token'] = token();
+    request.headers['x-teamclu-origin-authorization'] = 'Bearer public';
+    assert.deepEqual(createApigGuard(verify)(request, 'GET', path), {status: 401});
+  }
+});
+
+test('APIG rejects ambiguous consumers, wrong methods, path aliases and readiness', () => {
+  const check = createApigGuard(() => true);
+  for (const name of [undefined, '', ' ', 'forged', [consumer], consumer + ', ' + consumer]) {
+    const request = apigRequest();
+    request.headers['x-mse-consumer'] = name;
+    assert.deepEqual(check(request, 'GET', path), {status: 401});
+  }
+  for (const url of [path + '/', path + '%2f', path + '/../items', path.toUpperCase()]) {
+    assert.deepEqual(check(apigRequest(url), 'GET', path), {status: 404});
+  }
+  for (const url of ['/public', '/internal/api/v1/teamclu-readiness', path + '/../items']) {
+    assert.deepEqual(check(apigRequest(url), 'GET', url), {status: 404});
+  }
+  assert.deepEqual(check(apigRequest(), 'POST', path), {status: 404});
 });

@@ -978,7 +978,15 @@ export async function daemonAppOps(
     ok?: boolean
     data?: Record<string, unknown>
     error?: { code?: string; message?: string }
-  }>('/v1/app-ops', { method: 'POST', body: JSON.stringify(body) })
+  }>('/v1/app-ops', {
+    method: 'POST',
+    // Old daemons ignore extra JSON fields. A new action fails at dispatch
+    // instead of performing a legacy write against the default environment.
+    body: JSON.stringify({ ...body, action: `b2_${body.action}` }),
+  }, false)
+  if ((!result.ok && result.status === 404) || (result.ok && result.data.error?.code === 'unknown_action')) {
+    return { ok: false, code: 'daemon_too_old', message: 'Upgrade and restart amuxd for application environments.' }
+  }
   if (!result.ok) return { ok: false, code: 'daemon_unreachable', message: result.error }
   if (result.data.ok) return { ok: true, data: result.data.data ?? {} }
   return {

@@ -631,8 +631,8 @@ export async function startAgentRuntimesAsync(
   // behind the switch so the session list stays responsive), so wait for any
   // setup still in flight for this session first.
   if (args.sessionId?.trim()) {
-    const { waitForAppSessionSetup } = await import('@/lib/apps/app-session-setup')
-    await waitForAppSessionSetup(args.sessionId)
+    const { prepareRuntimeSession } = await import('@/lib/apps/app-session-setup')
+    await prepareRuntimeSession(args.sessionId, args.teamId)
   }
   const sessionWorkspacePath = args.sessionId?.trim()
     ? (await resolveSessionWorkspacePath(args.teamId, args.sessionId).catch(() => null))?.trim() ||

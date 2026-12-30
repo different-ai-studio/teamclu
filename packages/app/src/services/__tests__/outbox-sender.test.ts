@@ -589,4 +589,61 @@ describe('outbox sender', () => {
     })
     expect(resolveSessionWorkspaceHintForRuntimeStart).toHaveBeenCalled()
   })
+
+  it('prefetches participants and workspace hint in parallel with Cloud insert while ensuring runtime strictly after insert', async () => {
+    let releaseInsert!: () => void
+    const insertDone = new Promise<void>((resolve) => {
+      releaseInsert = resolve
+    })
+    let ensureCalledBeforeInsert = false
+    let insertResolved = false
+
+    mocks.insertOutgoingMessage.mockImplementationOnce(async () => {
+      await insertDone
+      insertResolved = true
+    })
+
+    const { resolveSessionWorkspaceHintForRuntimeStart } = await import(
+      '@/lib/teamclu/resolve-runtime-start-workspace'
+    )
+    vi.mocked(resolveSessionWorkspaceHintForRuntimeStart).mockResolvedValueOnce('ws-parallel')
+
+    const { ensureAgentRuntimesForSession } = await import('@/lib/teamclu/ensure-agent-runtime')
+    vi.mocked(ensureAgentRuntimesForSession).mockImplementationOnce(async () => {
+      if (!insertResolved) ensureCalledBeforeInsert = true
+    })
+
+    const { useOutboxStore } = await import('@/stores/outbox-store')
+    const { startOutboxSender } = await import('../outbox-sender')
+
+    await useOutboxStore.getState().enqueue({
+      messageId: 'msg-parallel',
+      teamId: 'team-1',
+      sessionId: 'session-1',
+      senderActorId: 'member-1',
+      content: '@Agent parallel',
+      model: null,
+      mentionActorIds: ['agent-1'],
+      attachmentUrls: [],
+      workspaceIdHint: null,
+    })
+
+    startOutboxSender()
+
+    // While Cloud insert is still pending, participant + workspace-hint prefetch must already have started!
+    await vi.waitFor(() => {
+      expect(mocks.listParticipants).toHaveBeenCalledWith('session-1')
+      expect(resolveSessionWorkspaceHintForRuntimeStart).toHaveBeenCalled()
+    })
+    expect(ensureAgentRuntimesForSession).not.toHaveBeenCalled()
+
+    releaseInsert()
+
+    await vi.waitFor(() => {
+      expect(ensureAgentRuntimesForSession).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceIdHint: 'ws-parallel' }),
+      )
+    })
+    expect(ensureCalledBeforeInsert).toBe(false)
+  })
 })

@@ -3,11 +3,6 @@ import { ApiError } from "../http-utils.js";
 import type { EnvironmentAccessRepository } from "../repository-contract.js";
 import { environmentUnavailable } from "./resolve.js";
 
-export function environmentPilotEnabled(appId: string): boolean {
-  return !!appId && (process.env.TEAMCLU_APP_ENVIRONMENT_PILOT_IDS ?? "")
-    .split(",").some(id => id.trim().toLowerCase() === appId);
-}
-
 export function isBindingRevision(value: unknown): value is string {
   return typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n;
 }
@@ -35,7 +30,6 @@ export function makeEnvironmentAccessRepo({ getCurrentUser, serviceRoleClient }:
     const identity = await getCurrentUser();
     const userId = identity?.data?.user?.id;
     if (identity?.error || !userId) throw new ApiError(401, "unauthorized", "Verified user required");
-    if (!environmentPilotEnabled(appId)) throw new ApiError(404, "not_found", "App environment not found");
     const service = await serviceRoleClient("manage environment permissions");
     const { data, error } = await service.rpc(operation, {
       p_caller_user_id: userId, p_app_id: appId, ...params,

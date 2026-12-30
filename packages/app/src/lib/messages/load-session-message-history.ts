@@ -8,6 +8,7 @@ import { syncMessagesForSession } from "@/lib/sync/message-sync";
 import { logExtMsgDiag, summarizeProtosForExtDiag } from "@/lib/diagnostics/extension-msg-diag";
 import { create as createMessage } from "@bufbuild/protobuf";
 import { MessageSchema, MessageKind, type Message } from "@/lib/proto/teamclu_pb";
+import { usePendingAttachmentUploadStore } from "@/stores/pending-attachment-upload-store";
 import { useSessionMessageStore } from "@/stores/session-message-store";
 
 const kindMap: Record<string, MessageKind> = {
@@ -91,11 +92,27 @@ export function sameMessageList(
   return true;
 }
 
+/** Preserve optimistic messages whose attachments are still uploading so a
+ * concurrent history refresh or session switch-back cannot wipe the bubble. */
+function withPendingUploadMessages(sessionId: string, next: Message[]): Message[] {
+  const pendingEntries = Object.values(
+    usePendingAttachmentUploadStore.getState().byMessageId,
+  ).filter((entry) => entry.sessionId === sessionId);
+  if (pendingEntries.length === 0) return next;
+  const existingIds = new Set(next.map((m) => m.messageId));
+  const missing = pendingEntries
+    .filter((entry) => !existingIds.has(entry.messageId))
+    .map((entry) => entry.optimisticMessage);
+  if (missing.length === 0) return next;
+  return [...next, ...missing];
+}
+
 // An identical replacement re-runs the adapter and re-renders the whole thread.
 function setMessagesIfChanged(sessionId: string, next: Message[]): void {
+  const merged = withPendingUploadMessages(sessionId, next);
   const store = useSessionMessageStore.getState();
-  if (sameMessageList(store.messages[sessionId], next)) return;
-  store.setMessages(sessionId, next);
+  if (sameMessageList(store.messages[sessionId], merged)) return;
+  store.setMessages(sessionId, merged);
 }
 
 /** Hydrate session-message store from local cache + cloud (same paths as main session). */
@@ -143,7 +160,10 @@ export async function loadSessionMessageHistory(
     const localMsgs = await loadMessagesForSession(sessionId, false);
     if (signal?.aborted) return;
     if (localMsgs.length > 0) {
-      const localProtos = messageRowsToProto(localMsgs);
+      const localProtos = withPendingUploadMessages(
+        sessionId,
+        messageRowsToProto(localMsgs),
+      );
       useSessionMessageStore.getState().setMessages(sessionId, localProtos);
       logExtMsgDiag("history.ext.hydrateLocal", {
         sessionId,
@@ -160,7 +180,9 @@ export async function loadSessionMessageHistory(
         error instanceof Error ? error.message : error,
       );
       if (!signal?.aborted && localMsgs.length === 0) {
-        useSessionMessageStore.getState().setMessages(sessionId, []);
+        useSessionMessageStore
+          .getState()
+          .setMessages(sessionId, withPendingUploadMessages(sessionId, []));
       }
       return;
     }
@@ -191,7 +213,10 @@ export async function loadSessionMessageHistory(
 
     const fresh = await loadMessagesForSession(sessionId, false);
     if (!signal?.aborted) {
-      const freshProtos = messageRowsToProto(fresh);
+      const freshProtos = withPendingUploadMessages(
+        sessionId,
+        messageRowsToProto(fresh),
+      );
       useSessionMessageStore.getState().setMessages(sessionId, freshProtos);
       logExtMsgDiag("history.ext.afterSetMessages", {
         sessionId,
@@ -208,7 +233,9 @@ export async function loadSessionMessageHistory(
   } catch (error) {
     console.warn("[history] load failed:", error instanceof Error ? error.message : error);
     if (!signal?.aborted) {
-      useSessionMessageStore.getState().setMessages(sessionId, []);
+      useSessionMessageStore
+        .getState()
+        .setMessages(sessionId, withPendingUploadMessages(sessionId, []));
     }
     return;
   }
@@ -234,5 +261,7 @@ export async function loadSessionMessageHistory(
       createdAt: BigInt(Math.floor(new Date(r.created_at).getTime() / 1000)),
     });
   });
-  useSessionMessageStore.getState().setMessages(sessionId, backendMsgs);
+  useSessionMessageStore
+    .getState()
+    .setMessages(sessionId, withPendingUploadMessages(sessionId, backendMsgs));
 }

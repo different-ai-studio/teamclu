@@ -30,6 +30,12 @@ const TEMPLATES: &[&str] = &["static-web", "slides", "tanstack-postgres"];
 fn main() {
     // Static VC runtime on MSVC; see the build-dependency comment in Cargo.toml.
     static_vcruntime::metabuild();
+    // Windows MSVC defaults the main thread stack to 1 MB (vs 8 MB on macOS/Linux).
+    // Debug builds of `amuxd` (large clap derive tree + unoptimized `main` frame)
+    // immediately hit STATUS_STACK_OVERFLOW (0xC00000FD) on startup without this.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/STACK:8388608");
+    }
     bake_update_channel();
 
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());

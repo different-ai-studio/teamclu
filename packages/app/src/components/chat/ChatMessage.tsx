@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Loader2 } from "lucide-react";
-import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { BookmarkPlus, Check, Copy, Loader2 } from "lucide-react";
+import { toast } from "sonner";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { Message as StoreMessage } from "@/stores/session-types";
 import {
@@ -9,21 +9,18 @@ import {
   MessageContent,
   MessageResponse,
 } from "@/packages/ai/message";
-// Leaf imports on purpose: the component catalog (zod + json-render schema)
-// and the renderer are not needed until a message actually carries a UI tree.
-// The renderer loads on first use.
-import { extractUITreeFromResponse } from "@/lib/dynamic-ui/generator";
-import { parseStreamingUITree } from "@/lib/dynamic-ui/streaming";
-import { lazyNamed } from "@/lib/lazy-component";
+// Leaf import on purpose: the component catalog (zod + json-render schema)
+// and the renderer are not needed until a message actually carries a UI block.
+import { InlineDynamicUIContent } from "@/lib/dynamic-ui/InlineDynamicUIContent";
 import { ToolCallCard } from "./ToolCallCard";
 import { AppLinkPrompt } from "./AppLinkPrompt";
 import { AppActionCard } from "./AppActionCard";
 import { SkillApprovalCard } from "./SkillApprovalCard";
 import { CompactionRow } from "./CompactionRow";
-import { StreamMarkdown } from "./StreamMarkdown";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { AgentProcessCollapsible } from "./AgentProcessCollapsible";
 import { UserMessageWithMentions } from "./UserMessageWithMentions";
+import { PendingAttachmentUploadSection } from "./PendingAttachmentUploadSection";
 import { AgentReplyAttachments } from "./AgentReplyAttachments";
 import { KnowledgeSources } from "./KnowledgeSources";
 import { MessageStatusDot } from "./MessageStatusDot";
@@ -50,11 +47,11 @@ import { ThreadBadge } from "./ThreadBadge";
 import { MessageActionIconButton } from "./MessageActionIconButton";
 import { useActorDisplayName } from "@/hooks/use-actor-display-name";
 import { useCurrentTeamStore } from "@/stores/current-team";
-
-const DynamicUIMessage = lazyNamed(
-  () => import("@/lib/dynamic-ui/DynamicUI"),
-  "DynamicUIMessage",
-);
+import { useTeamMemoryStore } from "@/stores/team-memory-store";
+import { distillMessageToMemory } from "@/lib/memory/distill-message";
+import { MemoryCandidateCard } from "@/components/memory/MemoryCandidateCard";
+import { MemoryCitationsPill } from "@/components/memory/MemoryCitationsPill";
+import type { MemoryCandidate } from "@/lib/backend/cloud-api/team-memories";
 
 const EMPTY_COMPACTION_PARTS: MessagePart[] = [];
 
@@ -188,6 +185,84 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     (s) => s.compactionPartsByMessageId[latestMessage.id]?.parts ?? EMPTY_COMPACTION_PARTS,
   );
   const textContent = latestMessage.content || "";
+  const activeTeamId = useCurrentTeamStore((s) => s.team?.id ?? null);
+  const storeCandidates = useTeamMemoryStore((s) => s.candidates);
+  const proposeMemory = useTeamMemoryStore((s) => s.propose);
+  const refreshMemoryCandidates = useTeamMemoryStore((s) => s.refreshCandidates);
+  const [savingMemory, setSavingMemory] = React.useState(false);
+  const [manualMemoryCandidate, setManualMemoryCandidate] =
+    React.useState<MemoryCandidate | null>(null);
+
+  const proposedIdsKey = (latestMessage.memoryProposedCandidateIds ?? []).join(",");
+  React.useEffect(() => {
+    if (!activeTeamId || !proposedIdsKey) return;
+    void refreshMemoryCandidates(activeTeamId, latestMessage.sessionId);
+  }, [activeTeamId, proposedIdsKey, latestMessage.sessionId, refreshMemoryCandidates]);
+
+  const inlineMemoryCandidates = React.useMemo(() => {
+    const out: MemoryCandidate[] = [];
+    const seen = new Set<string>();
+    if (manualMemoryCandidate && manualMemoryCandidate.status === "pending") {
+      seen.add(manualMemoryCandidate.id);
+      out.push(manualMemoryCandidate);
+    }
+    for (const cid of latestMessage.memoryProposedCandidateIds ?? []) {
+      if (seen.has(cid)) continue;
+      const found = storeCandidates.find(
+        (c) => c.id === cid && c.status === "pending",
+      );
+      if (found) {
+        seen.add(found.id);
+        out.push(found);
+      }
+    }
+    return out;
+  }, [manualMemoryCandidate, latestMessage.memoryProposedCandidateIds, storeCandidates]);
+
+  const handleSaveToMemory = React.useCallback(async () => {
+    if (!activeTeamId || savingMemory) return;
+    const raw = textContent.trim();
+    if (!raw) return;
+    setSavingMemory(true);
+    try {
+      const distilled = await distillMessageToMemory({
+        messageContent: raw,
+        previousContext: replyToMessage?.content,
+      });
+      const res = await proposeMemory(activeTeamId, {
+        content: distilled.content,
+        category: distilled.category,
+        scope: distilled.scope,
+        triggerSource: "manual_message",
+        sessionId: latestMessage.sessionId,
+        messageId: latestMessage.id,
+        evidenceQuote: raw.slice(0, 180),
+      });
+      if (res.action === "noop") {
+        toast.info(
+          res.reason === "duplicate"
+            ? "团队记忆中已有相似条目，无需重复写入"
+            : "未能提炼出新的可复用记忆",
+        );
+        return;
+      }
+      if (res.candidate) {
+        setManualMemoryCandidate(res.candidate);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "提炼记忆失败");
+    } finally {
+      setSavingMemory(false);
+    }
+  }, [
+    activeTeamId,
+    savingMemory,
+    textContent,
+    replyToMessage?.content,
+    proposeMemory,
+    latestMessage.sessionId,
+    latestMessage.id,
+  ]);
 
   const isDeferredProcess =
     !latestMessage.isStreaming && Boolean(latestMessage.processDeferred);
@@ -360,26 +435,6 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     latestMessage.isStreaming &&
     shouldShowThinking;
 
-  // Try to extract UITree from assistant message
-  const uiState = React.useMemo(() => {
-    if (isUser || !textContent)
-      return { tree: null, isComplete: false, elementCount: 0 };
-
-    if (latestMessage.isStreaming) {
-      return parseStreamingUITree(textContent);
-    } else {
-      const tree = extractUITreeFromResponse(textContent);
-      return {
-        tree,
-        isComplete: true,
-        elementCount: tree ? Object.keys(tree.elements).length : 0,
-      };
-    }
-  }, [isUser, latestMessage.isStreaming, textContent]);
-
-  const uiTree = uiState.tree;
-  const isStreamingUI = latestMessage.isStreaming && uiTree !== null;
-
   // Tool-call-only messages get tighter spacing
   const isToolCallOnly = !isUser && !textContent && hasToolCalls && !hasReasoning && !showLoadingIndicator;
 
@@ -525,13 +580,26 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
         >
           <MessageStatusDot messageId={message.id} />
           <MessageContent>
-            <UserMessageWithMentions
-              content={textContent}
-              basePath={basePath}
-              leadingMentionActorIds={latestMessage.mentionActorIds}
-              mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
-              metadataAttachments={latestMessage.userAttachments}
-              userBubble={isSelfUser ? "self" : "other"}
+            {textContent.trim().length > 0 ||
+            (latestMessage.mentionActorIds?.length ?? 0) > 0 ||
+            (latestMessage.userAttachments?.length ?? 0) > 0 ? (
+              <UserMessageWithMentions
+                content={textContent}
+                basePath={basePath}
+                leadingMentionActorIds={latestMessage.mentionActorIds}
+                mentionDeliverySnapshot={latestMessage.mentionDeliverySnapshot}
+                metadataAttachments={latestMessage.userAttachments}
+                userBubble={isSelfUser ? "self" : "other"}
+              />
+            ) : null}
+            <PendingAttachmentUploadSection
+              messageId={message.id}
+              surface={isSelfUser ? "self" : "other"}
+              hasTextContent={
+                textContent.trim().length > 0 ||
+                (latestMessage.mentionActorIds?.length ?? 0) > 0 ||
+                (latestMessage.userAttachments?.length ?? 0) > 0
+              }
             />
           </MessageContent>
         </Message>
@@ -591,11 +659,12 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
             return (
               <Message key={part.id} from="assistant" basePath={basePath}>
                 <MessageContent>
-                  {isGrowingPart ? (
-                    <StreamMarkdown text={partText} />
-                  ) : (
-                    <MessageResponse>{partText}</MessageResponse>
-                  )}
+                  <InlineDynamicUIContent
+                    text={partText}
+                    isStreaming={isGrowingPart}
+                    sessionId={latestMessage.sessionId}
+                    messageId={`${message.id}:${part.id}`}
+                  />
                 </MessageContent>
               </Message>
             );
@@ -603,7 +672,12 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           {showFallbackAssistantBody ? (
               <Message from="assistant" basePath={basePath}>
                 <MessageContent>
-                  <MessageResponse>{textContent}</MessageResponse>
+                  <InlineDynamicUIContent
+                    text={textContent}
+                    isStreaming={false}
+                    sessionId={latestMessage.sessionId}
+                    messageId={message.id}
+                  />
                 </MessageContent>
               </Message>
             ) : null}
@@ -618,40 +692,23 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
       )}
 
       {!isUser && !shouldRenderOrderedAssistantParts && textContent && (
-        <>
-          {uiTree ? (
-            <div className="mt-2">
-              <ErrorBoundary scope="Dynamic UI" inline>
-                <React.Suspense fallback={null}>
-                  <DynamicUIMessage tree={uiTree} loading={isStreamingUI} />
-                </React.Suspense>
-              </ErrorBoundary>
-              {isStreamingUI && (
-                <div className="flex items-center gap-2 mt-2 text-xs text-muted-foreground">
-                  <div className="h-3 w-3 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                  <span>{t("chat.generatingComponents", "Generating... ({{count}} components)", { count: uiState.elementCount })}</span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <Message from="assistant" basePath={basePath}>
-              <MessageContent>
-                {latestMessage.isStreaming ? (
-                  <StreamMarkdown text={textContent} />
-                ) : (
-                  <MessageResponse>{textContent}</MessageResponse>
-                )}
-                {latestMessage.isStreaming && textContent && (
-                  <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_infinite]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.2s_infinite]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.4s_infinite]" />
-                  </span>
-                )}
-              </MessageContent>
-            </Message>
-          )}
-        </>
+        <Message from="assistant" basePath={basePath}>
+          <MessageContent>
+            <InlineDynamicUIContent
+              text={textContent}
+              isStreaming={latestMessage.isStreaming}
+              sessionId={latestMessage.sessionId}
+              messageId={message.id}
+            />
+            {latestMessage.isStreaming && textContent && (
+              <span className="inline-flex items-center gap-0.5 ml-1.5 align-middle">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_infinite]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.2s_infinite]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-[bounce_1s_ease-in-out_0.4s_infinite]" />
+              </span>
+            )}
+          </MessageContent>
+        </Message>
       )}
 
       {!isUser &&
@@ -666,6 +723,38 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
       {!isUser && !latestMessage.isStreaming && latestMessage.knowledgeSources?.length ? (
         <div className="pl-1 max-w-full">
           <KnowledgeSources sources={latestMessage.knowledgeSources} />
+        </div>
+      ) : null}
+
+      {!isUser &&
+      !latestMessage.isStreaming &&
+      activeTeamId &&
+      latestMessage.memoryCitations &&
+      latestMessage.memoryCitations.length > 0 ? (
+        <div className="pl-1 max-w-full">
+          <MemoryCitationsPill
+            teamId={activeTeamId}
+            citations={latestMessage.memoryCitations}
+            sessionId={activeSessionId ?? undefined}
+          />
+        </div>
+      ) : null}
+
+      {!isUser &&
+      !latestMessage.isStreaming &&
+      activeTeamId &&
+      inlineMemoryCandidates.length > 0 ? (
+        <div className="pl-1 max-w-full">
+          {inlineMemoryCandidates.map((cand) => (
+            <MemoryCandidateCard
+              key={cand.id}
+              teamId={activeTeamId}
+              candidate={cand}
+              onDismissed={() =>
+                setManualMemoryCandidate((cur) => (cur?.id === cand.id ? null : cur))
+              }
+            />
+          ))}
         </div>
       ) : null}
 
@@ -864,19 +953,34 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           allowStartThread={allowStartThread}
           actionsRevealed={copied || actionsAlwaysVisible}
           copySlot={
-            shouldShowAssistantCopyAction ? (
-              <MessageActionIconButton
-                label={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
-                onClick={handleCopy}
-                testId="message-copy-action"
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5 text-green-500" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </MessageActionIconButton>
-            ) : null
+            <>
+              {shouldShowAssistantCopyAction ? (
+                <MessageActionIconButton
+                  label={copied ? t("common.copied", "Copied!") : t("common.copy", "Copy")}
+                  onClick={handleCopy}
+                  testId="message-copy-action"
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5 text-green-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </MessageActionIconButton>
+              ) : null}
+              {activeTeamId && shouldShowAssistantCopyAction ? (
+                <MessageActionIconButton
+                  label={t("teamMemory.saveMessageAction", "记入记忆")}
+                  onClick={() => void handleSaveToMemory()}
+                  testId="message-save-memory-action"
+                >
+                  {savingMemory ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <BookmarkPlus className="h-3.5 w-3.5" />
+                  )}
+                </MessageActionIconButton>
+              ) : null}
+            </>
           }
         />
       ) : null}

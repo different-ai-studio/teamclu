@@ -29,11 +29,13 @@ const INSIDE_SELECTORS = [
 export function SessionDrawer({
   open,
   title,
+  action,
   onClose,
   children,
 }: {
   open: boolean;
   title: string;
+  action?: React.ReactNode;
   onClose: () => void;
   children: React.ReactNode;
 }) {
@@ -99,6 +101,7 @@ export function SessionDrawer({
             <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-foreground">
               {title}
             </span>
+            {action}
             <button
               type="button"
               onClick={() => setPinned(!pinned)}

@@ -1,3 +1,5 @@
+import { usePanelActive } from './use-panel-target'
+import { panelTarget } from '@/lib/apps/environment-request'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -122,6 +124,7 @@ export function breadcrumbFor(prefix: string): { label: string; prefix: string }
 
 export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
   const { t } = useTranslation()
+  const active = usePanelActive()
   const [prefix, setPrefix] = React.useState('')
   const [state, setState] = React.useState<'loading' | 'error' | 'ready'>('loading')
   const [error, setError] = React.useState<string | null>(null)
@@ -139,8 +142,8 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
       setState('loading')
       try {
         const [page, u] = await Promise.all([
-          getBackend().apps.listAppFiles(app.id, { prefix: at, delimiter: '/', limit: PAGE_SIZE }),
-          getBackend().apps.getAppStorageUsage(app.id),
+          getBackend().apps.listAppFiles(panelTarget(app), { prefix: at, delimiter: '/', limit: PAGE_SIZE }),
+          getBackend().apps.getAppStorageUsage(panelTarget(app)),
         ])
         if (!page) {
           // 404 is also what a `view`-less member gets, so this is "nothing to
@@ -163,7 +166,7 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
         setState('error')
       }
     },
-    [app.id],
+    [app],
   )
 
   React.useEffect(() => {
@@ -174,7 +177,7 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
     if (!nextCursor) return
     setBusy(true)
     try {
-      const page = await getBackend().apps.listAppFiles(app.id, {
+      const page = await getBackend().apps.listAppFiles(panelTarget(app), {
         prefix,
         delimiter: '/',
         limit: PAGE_SIZE,
@@ -186,7 +189,7 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
         setNextCursor(page.nextCursor)
       }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      if (active.current) toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -197,17 +200,18 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
     try {
       // Into the folder being looked at, not the root — the alternative is an
       // upload button whose destination depends on nothing the user can see.
-      const signed = await getBackend().apps.createAppFileUploadUrl(app.id, {
+      const signed = await getBackend().apps.createAppFileUploadUrl(panelTarget(app), {
         path: `${prefix}${file.name}`,
         contentType: file.type || null,
       })
+      if (!active.current) return
       if (!signed) throw new Error(t('apps.files.uploadRefused', '没有上传权限'))
       const res = await fetch(signed.url, { method: 'PUT', body: file })
       if (!res.ok) throw new Error(`storage returned ${res.status}`)
-      toast.success(t('apps.files.uploaded', '已上传 {{name}}', { name: file.name }))
-      await load(prefix)
+      if (active.current) toast.success(t('apps.files.uploaded', '已上传 {{name}}', { name: file.name }))
+      if (active.current) await load(prefix)
     } catch (e) {
-      toast.error(t('apps.files.uploadFailed', '上传失败'), {
+      if (active.current) toast.error(t('apps.files.uploadFailed', '上传失败'), {
         description: describeUploadFailure(e, t),
       })
     } finally {
@@ -217,21 +221,22 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
 
   const download = async (path: string) => {
     try {
-      const signed = await getBackend().apps.createAppFileDownloadUrl(app.id, path)
+      const signed = await getBackend().apps.createAppFileDownloadUrl(panelTarget(app), path)
+      if (!active.current) return
       if (!signed) throw new Error(t('apps.files.missing', '文件不存在'))
       window.open(signed.url, '_blank', 'noopener')
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      if (active.current) toast.error(e instanceof Error ? e.message : String(e))
     }
   }
 
   const remove = async (path: string) => {
     setBusy(true)
     try {
-      await getBackend().apps.deleteAppFile(app.id, path)
-      await load(prefix)
+      await getBackend().apps.deleteAppFile(panelTarget(app), path)
+      if (active.current) await load(prefix)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      if (active.current) toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -240,13 +245,13 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
   const removeFolder = async (folder: string) => {
     setBusy(true)
     try {
-      const out = await getBackend().apps.deleteAppFolder(app.id, folder)
+      const out = await getBackend().apps.deleteAppFolder(panelTarget(app), folder)
       if (!out) throw new Error(t('apps.files.folderDeleteRefused', '没有删除权限'))
-      toast.success(t('apps.files.purged', '已删除 {{count}} 个文件', { count: out.deleted }))
+      if (active.current) toast.success(t('apps.files.purged', '已删除 {{count}} 个文件', { count: out.deleted }))
       setConfirmFolder(null)
-      await load(prefix)
+      if (active.current) await load(prefix)
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      if (active.current) toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -255,9 +260,9 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
   const refreshUsage = async () => {
     setBusy(true)
     try {
-      setUsage(await getBackend().apps.refreshAppStorageUsage(app.id))
+      setUsage(await getBackend().apps.refreshAppStorageUsage(panelTarget(app)))
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      if (active.current) toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
@@ -269,12 +274,12 @@ export function AppFilesSection({ app, canManage }: AppFilesSectionProps) {
     if (!window.confirm(t('apps.files.purgeConfirm', '删除这个应用的全部文件？无法恢复。'))) return
     setBusy(true)
     try {
-      const out = await getBackend().apps.purgeAppFiles(app.id)
-      toast.success(t('apps.files.purged', '已删除 {{count}} 个文件', { count: out?.deleted ?? 0 }))
+      const out = await getBackend().apps.purgeAppFiles(panelTarget(app))
+      if (active.current) toast.success(t('apps.files.purged', '已删除 {{count}} 个文件', { count: out?.deleted ?? 0 }))
       setPrefix('')
       await load('')
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : String(e))
+      if (active.current) toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }

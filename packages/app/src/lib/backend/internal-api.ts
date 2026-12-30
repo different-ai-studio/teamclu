@@ -133,7 +133,23 @@ export type EntryEvidence = {
     | 'risk_accepted'
   )[]
 }
+export type EnvironmentCaller = { callerAppId: string; callerAppEnvironmentId: string }
+export type EnvironmentProvider = { targetAppId: string; targetAppEnvironmentId: string }
+export type EnvironmentGrant = EnvironmentProvider & EnvironmentCaller & Route & { operationId: string }
+export type GrantReceipt = {
+  edgeId: string
+  status: 'accepted' | 'pending_deployment' | 'publication_confirmed' | 'revoking' | 'denial_verified' | 'revocation_confirmed'
+}
+export type KeyRotation = { requestId: string; affectedEdges: number; status: 'disabling' | 'pending_deployment' }
+export type KeyStatus = { reservationId: string; affectedEdges: number; status: 'available' | KeyRotation['status'] }
+
 export interface InternalApi {
+  checkEnvironmentGrant(input: EnvironmentGrant): Promise<{ grant: GrantReceipt | null }>
+  grantEnvironment(input: EnvironmentGrant): Promise<GrantReceipt>
+  environmentGrant(target: EnvironmentProvider, edgeId: string): Promise<GrantReceipt>
+  revokeEnvironment(target: EnvironmentProvider, edgeId: string): Promise<GrantReceipt>
+  environmentKeyStatus(caller: EnvironmentCaller): Promise<KeyStatus>
+  reauthorizeEnvironment(caller: EnvironmentCaller, reservationId: string): Promise<KeyRotation>
   entryEvidence(appId: string): Promise<EntryEvidence>
   catalog(team: string, q: string, cursor: string): Promise<Page<CatalogItem>>
   detail(team: string, id: string): Promise<CatalogDetail>

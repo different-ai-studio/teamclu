@@ -15,8 +15,8 @@ export function KnowledgeLibraryTabBar({
   tab,
   onTabChange,
 }: {
-  tab: 'documents' | 'knowledge'
-  onTabChange: (tab: 'documents' | 'knowledge') => void
+  tab: 'documents' | 'knowledge' | 'memory'
+  onTabChange: (tab: 'documents' | 'knowledge' | 'memory') => void
 }) {
   const { t } = useTranslation()
   return (
@@ -27,7 +27,7 @@ export function KnowledgeLibraryTabBar({
       <QuickFilterChips
         value={tab}
         onChange={onTabChange}
-        ariaLabel={t('teamShare.knowledgeTabs', '资料库与知识库')}
+        ariaLabel={t('teamShare.knowledgeTabs', '资料库、知识库与记忆')}
         testIdPrefix="knowledge-tab"
         className="shrink-0 flex-nowrap"
         // No counts: 资料库 lists what the manifest knows as well as what
@@ -35,6 +35,7 @@ export function KnowledgeLibraryTabBar({
         chips={[
           { value: 'documents' as const, label: t('teamShare.documentsTab', '资料库') },
           { value: 'knowledge' as const, label: t('teamShare.knowledgeTab', '知识库') },
+          { value: 'memory' as const, label: t('teamShare.memoryTab', '记忆') },
         ]}
       />
     </div>

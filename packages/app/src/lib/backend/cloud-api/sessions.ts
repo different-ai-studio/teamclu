@@ -43,6 +43,7 @@ type CloudSessionDetail = CloudSession & {
 
 function mapSessionDetail(row: CloudSessionDetail): SessionDetailRow {
   const mapped: SessionDetailRow = {
+    app_id: row.appId,
     id: row.id,
     team_id: row.teamId,
     title: row.title,

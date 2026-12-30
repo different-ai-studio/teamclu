@@ -1,3 +1,4 @@
+import { grantReceipt } from '../app-api/b1-runtime.js';
 import { isDeepStrictEqual } from 'node:util';
 import { projectEntryEvidence } from '../app-api/entry-evidence.js';
 import { assertUuid } from '../app-api/runtime-types.js';
@@ -14,6 +15,28 @@ type Dependencies = { readAppOriginSecurity?: typeof defaultReader; getCurrentUs
 
 export function makeDiagnosticRepo({ getCurrentUser, serviceRoleClient, readAppOriginSecurity = defaultReader }: Dependencies): DiagnosticRepository {
   return {
+    async diagnoseEnvironmentApiGrant(input) {
+      const identity = await getCurrentUser().catch(() => null);
+      const actor = identity?.data?.user?.id;
+      if (!actor || identity.error) throw new ApiError(401, 'unauthorized', 'Verified user required');
+      try {
+        const db = await serviceRoleClient('check internal API environment grant');
+        const { data, error } = await db.rpc('app_api_apig_diagnose', {
+          p_user: actor, p_target: input.targetAppId, p_te: input.targetAppEnvironmentId,
+          p_caller: input.callerAppId, p_ce: input.callerAppEnvironmentId, p_op: input.operationId,
+        });
+        if (error) throw error;
+        return { grant: data.grant === null ? null : grantReceipt(data.grant) };
+      } catch (error) {
+        switch ((error as { code?: string })?.code) {
+          case 'PT403': throw new ApiError(403, 'forbidden', 'Target environment administrator required');
+          case 'PT404': throw new ApiError(404, 'not_found', 'Environment pair or operation not found');
+          case 'PT409': case '40001': case '40P01':
+            throw new ApiError(409, 'app_api_context_conflict', 'Environment grant conflict');
+          default: throw new ApiError(503, 'unavailable', 'Environment grant evidence unavailable');
+        }
+      }
+    },
     async readEntryEvidence(appId, gatewayEnvironmentId) {
       const identity = await getCurrentUser().catch(() => null);
       const actor = identity?.data?.user?.id;
@@ -75,7 +98,7 @@ export function makeDiagnosticRepo({ getCurrentUser, serviceRoleClient, readAppO
       if (!actor || identity.error) throw new ApiError(401,'unauthorized','Verified user required');
       try {
         const db = await serviceRoleClient('diagnose internal API access');
-        const { data,error } = await db.rpc('app_api_diagnose', { p_caller_user_id:actor,
+        const { data,error } = await db.rpc('app_api_diagnose_single', { p_caller_user_id:actor,
           p_app_id:appId, p_operation_id:operationId, p_environment_id:gatewayEnvironmentId });
         if (error) throw error;
         return diagnosticReceipt(data,operationId);
@@ -83,7 +106,7 @@ export function makeDiagnosticRepo({ getCurrentUser, serviceRoleClient, readAppO
         const code = (e as {code?:string})?.code;
         if (code === 'PT403') throw new ApiError(403,'forbidden','Caller admin required');
         if (code === 'PT404') throw new ApiError(404,'not_found','Operation not found');
-        if (code === 'PT409') throw new ApiError(409,'conflict','Ambiguous gateway');
+        if (code === 'PT409') throw new ApiError(409,'conflict','Explicit environments required or ambiguous gateway');
         throw new ApiError(503,'unavailable','Gateway evidence unavailable');
       }
     },

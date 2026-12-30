@@ -13,7 +13,7 @@ vi.mock('@/lib/backend', () => ({
 
 vi.mock('@/stores/apps-store', () => ({
   useAppsStore: (selector: (s: unknown) => unknown) =>
-    selector({ items: [{ id: 'app-1', name: 'Demo' }] }),
+    selector({ items: [{ id: 'app-1', environmentMode: 'legacy', name: 'Demo' }] }),
 }))
 
 vi.mock('react-i18next', () => ({
