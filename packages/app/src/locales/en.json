@@ -4678,6 +4678,8 @@
       "countsLegend": "ok / failed calls since the gateway started, and when the key was last used.",
       "readOnlyNotice": "Read-only view from catalog.yaml. Edit the deployment catalog file and reload the gateway to change providers, keys, or routes.",
       "routesTitle": "Tier routing (catalog.yaml)",
+      "routesUnavailable": "The connected AI gateway does not yet report tier routing metadata. Deploy the updated ai-gateway to display default / pro / max provider mappings and failover chains.",
+      "backupRoute": "backup #{{n}}",
       "tierCount": "{{n}} tiers",
       "usageProbeBadge": "quota probe · drain ≥{{pct}}%",
       "draining": "Draining (soft limit)",

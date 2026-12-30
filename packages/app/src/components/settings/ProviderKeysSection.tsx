@@ -338,46 +338,57 @@ export function ProviderKeysSection() {
         </div>
       )}
 
-      {tierOverview.length > 0 && (
+      {!!pools?.length && (
         <SettingCard className="p-4" data-testid="provider-tiers-overview">
           <div className="mb-2.5 flex items-baseline justify-between gap-2">
             <h3 className="text-[12.5px] font-semibold text-foreground">
               {t('settings.providerKeys.routesTitle', 'Tier routing (catalog.yaml)')}
             </h3>
-            <span className="font-mono text-[10.5px] text-faint">
-              {t('settings.providerKeys.tierCount', '{{n}} tiers', { n: tierOverview.length })}
-            </span>
+            {tierOverview.length > 0 && (
+              <span className="font-mono text-[10.5px] text-faint">
+                {t('settings.providerKeys.tierCount', '{{n}} tiers', { n: tierOverview.length })}
+              </span>
+            )}
           </div>
-          <div className="divide-y divide-border-soft">
-            {tierOverview.map((tier) => (
-              <div
-                key={`${tier.kind}:${tier.tierId}`}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12px]"
-                data-testid={`provider-tier-${tier.tierId}`}
-              >
-                <div className="flex items-center gap-2">
-                  <span className="font-mono font-semibold text-foreground">{tier.tierId}</span>
-                  {tier.tierName && tier.tierName !== tier.tierId && (
-                    <span className="text-[11.5px] text-muted-foreground">{tier.tierName}</span>
-                  )}
-                  <span className="rounded border border-border-soft bg-panel px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                    {tier.routing}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-ink-2">
-                  {tier.steps.map((step, idx) => (
-                    <span key={`${step.backendId}-${idx}`} className="inline-flex items-center gap-1">
-                      {idx > 0 && <span className="text-faint">→</span>}
-                      <span className="rounded border border-border-soft bg-background px-1.5 py-0.5">
-                        {step.providerId}/{step.upstreamModel}
-                        {tier.routing === 'weighted' && step.weight !== undefined ? ` (${step.weight})` : ''}
-                      </span>
+          {tierOverview.length > 0 ? (
+            <div className="divide-y divide-border-soft">
+              {tierOverview.map((tier) => (
+                <div
+                  key={`${tier.kind}:${tier.tierId}`}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12px]"
+                  data-testid={`provider-tier-${tier.tierId}`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-foreground">{tier.tierId}</span>
+                    {tier.tierName && tier.tierName !== tier.tierId && (
+                      <span className="text-[11.5px] text-muted-foreground">{tier.tierName}</span>
+                    )}
+                    <span className="rounded border border-border-soft bg-panel px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      {tier.routing}
                     </span>
-                  ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-ink-2">
+                    {tier.steps.map((step, idx) => (
+                      <span key={`${step.backendId}-${idx}`} className="inline-flex items-center gap-1">
+                        {idx > 0 && <span className="text-faint">→</span>}
+                        <span className="rounded border border-border-soft bg-background px-1.5 py-0.5">
+                          {step.providerId}/{step.upstreamModel}
+                          {tier.routing === 'weighted' && step.weight !== undefined ? ` (${step.weight})` : ''}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[12px] text-muted-foreground" data-testid="provider-tiers-unavailable">
+              {t(
+                'settings.providerKeys.routesUnavailable',
+                'The connected AI gateway does not yet report tier routing metadata. Deploy the updated ai-gateway to display default / pro / max provider mappings and failover chains.',
+              )}
+            </p>
+          )}
         </SettingCard>
       )}
 
@@ -414,6 +425,39 @@ export function ProviderKeysSection() {
                     {pool.apiBase && pool.apiKeyEnv ? ' · ' : ''}
                     {pool.apiKeyEnv ? `env: ${pool.apiKeyEnv}` : ''}
                   </p>
+                )}
+                {!!pool.backends?.length && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center gap-1.5"
+                    data-testid={`provider-backends-${pool.providerId}`}
+                  >
+                    {pool.backends.flatMap((b) =>
+                      b.routes.length > 0
+                        ? b.routes.map((r) => (
+                            <span
+                              key={`${b.backendId}-${r.kind}-${r.tierId}-${r.position}`}
+                              className="inline-flex items-center gap-1 rounded border border-border-soft bg-background px-1.5 py-0.5 font-mono text-[10.5px] text-ink-2"
+                            >
+                              <span className="font-semibold text-foreground">{r.tierId}</span>
+                              {r.position > 0 && (
+                                <span className="text-[9.5px] text-faint">
+                                  {t('settings.providerKeys.backupRoute', 'backup #{{n}}', { n: r.position + 1 })}
+                                </span>
+                              )}
+                              <span className="text-faint">·</span>
+                              <span>{b.upstreamModel}</span>
+                            </span>
+                          ))
+                        : [
+                            <span
+                              key={b.backendId}
+                              className="inline-flex items-center gap-1 rounded border border-border-soft bg-background px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground"
+                            >
+                              {b.upstreamModel}
+                            </span>,
+                          ],
+                    )}
+                  </div>
                 )}
               </div>
               {hasActive(pool) && (

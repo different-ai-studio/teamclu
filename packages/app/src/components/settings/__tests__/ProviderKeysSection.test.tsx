@@ -233,6 +233,7 @@ describe('ProviderKeysSection', () => {
     expect(await screen.findByTestId('provider-keys-readonly-banner')).toBeTruthy()
     expect(screen.getByTestId('provider-tiers-overview')).toBeTruthy()
     expect(screen.getByTestId('provider-tier-default').textContent).toContain('opencode_go/deepseek-v4.1-flash')
+    expect(screen.getByTestId('provider-backends-opencode_go').textContent).toContain('default')
     expect(screen.getByTestId('provider-probe-badge-opencode_go').textContent).toContain('90%')
     expect(screen.getByTestId('provider-key-draining-aaaa1111')).toBeTruthy()
     const usage = screen.getByTestId('provider-key-usage-aaaa1111').textContent ?? ''
