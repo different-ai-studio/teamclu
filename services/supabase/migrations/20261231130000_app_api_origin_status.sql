@@ -138,7 +138,7 @@ revoke all on function amux.app_api_origin_discover(uuid,text,uuid,jsonb) from p
 create or replace function amux.app_api_origin_catalog(p_caller_user_id uuid,p_action text,p_team_id uuid,p_app_id uuid,
  p_input jsonb,p_app_environment_id uuid,p_candidate jsonb)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
-declare result jsonb; d amux.app_api_documents; actor uuid; admin boolean:=false;
+declare result jsonb; d amux.app_api_documents; actor uuid; team uuid; snapshot jsonb;
 begin
  if p_action in ('list','detail') then
    if p_app_id is not null or p_app_environment_id is not null or p_candidate is not null
@@ -152,7 +152,16 @@ begin
    -- Retain the existing provider ACL, registry locks and version counter.
    result:=amux.app_api_catalog(p_caller_user_id,'validate',p_team_id,p_app_id,p_input);
    if p_app_environment_id is not null then
-     perform amux.lock_environment_snapshots(array[p_app_id],array[p_app_environment_id]);
+     -- Check the effective environment role before returning even the
+     -- version counter or disclosing whether a draft exists.
+     select team_id into team from amux.apps where id=p_app_id;
+     actor:=coalesce(amux.app_api_actor(team,p_caller_user_id,'member'),
+                     amux.app_api_actor(team,p_caller_user_id,'agent'));
+     if actor is null then raise exception 'app_api_forbidden' using errcode='PT403'; end if;
+     snapshot:=amux.read_environment_snapshot(actor,p_app_id,p_app_environment_id);
+     if (snapshot->>'effectiveRole' in ('write','admin')) is not true then
+       raise exception 'app_api_forbidden' using errcode='PT403';
+     end if;
    end if;
    if p_action='validate' then return result; end if;
    select * into d from amux.app_api_documents where app_id=p_app_id and id=(p_input->>'documentId')::uuid;
@@ -162,12 +171,8 @@ begin
    if p_app_environment_id is null then
      return amux.app_api_catalog(p_caller_user_id,'diff',p_team_id,p_app_id,p_input);
    end if;
-   actor:=amux.app_api_actor(d.team_id,p_caller_user_id,'member');
-   if actor is not null then
-     admin:=amux.app_api_environment_admin(actor,amux.read_environment_snapshot(actor,p_app_id,p_app_environment_id));
-   end if;
    return jsonb_build_object('documentId',d.id,'digest',d.digest,'version',d.version,'baseVersion',d.base_version,
-     'changes',amux.app_api_origin_diff(d,p_app_environment_id,admin));
+     'changes',amux.app_api_origin_diff(d,p_app_environment_id,amux.app_api_environment_admin(actor,snapshot)));
  end if;
  if p_action is null or p_action not in ('draft','publish') then
    raise exception 'app_api_invalid_input' using errcode='PT422';

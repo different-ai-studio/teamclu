@@ -39,9 +39,44 @@ set local role service_role;
 select pg_temp.scoped('publish',:'bt',pg_temp.publish(:'a_doc')) first_pub \gset
 select pg_temp.scoped('draft',:'eb',pg_temp.single(1,'b')) b_doc \gset
 select ok(pg_temp.scoped('diff',:'eb',:'b_doc')#>'{changes,0}' ? 'callerAppIds','target admin sees impact');
+savepoint scope_denial;
+select format('select amux.app_api_origin_catalog(%L,%L,%L,%L,%L,%L,null)',
+ :'writer','diff',:'team',:'b',:'b_doc'::jsonb||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb') diff_sql \gset
+select throws_ok(:'diff_sql','PT403','app_api_forbidden','app grant alone does not grant environment access');
+reset role;
+insert into amux.app_member_access(app_id,member_id,permission_level)
+ values(:'b','00000000-0000-0010-0000-000000000402','write');
+set local role service_role;
+select is(amux.app_api_origin_catalog(:'writer','validate',:'team',:'b',
+ jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',null)->>'version','2','writer may validate');
 select ok(not (amux.app_api_origin_catalog(:'writer','diff',:'team',:'b',
  :'b_doc'::jsonb||jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb',null)#>'{changes,0}' ? 'callerAppIds'),
  'writer sees no caller identities');
+reset role;
+select is(amux.effective_environment_role('00000000-0000-0010-0000-000000000402',:'b',:'eb'),'write',
+ 'writer inherits environment write access');
+insert into amux.app_environment_permissions values(:'b',:'eb','00000000-0000-0010-0000-000000000402','read');
+set local role service_role;
+select throws_ok(:'diff_sql','PT403','app_api_forbidden','read override blocks writer access to drafts');
+reset role;
+update amux.app_grants set level='admin' where app_id=:'b' and principal_user_id=:'writer';
+update amux.app_member_access set permission_level='admin' where app_id=:'b'
+ and member_id='00000000-0000-0010-0000-000000000402';
+update amux.app_environment_permissions set level='none' where app_environment_id=:'eb';
+select is((select level::text from amux.app_access_for_user(:'b',:'writer')),'admin','app admin still has app access');
+select is(amux.effective_environment_role('00000000-0000-0010-0000-000000000402',:'b',:'eb'),'none',
+ 'explicit deny governs the environment');
+set local role service_role;
+select throws_ok(:'diff_sql','PT403','app_api_forbidden','app admin denied scoped diff');
+select throws_ok(format('select amux.app_api_origin_catalog(%L,''validate'',%L,%L,%L,%L,null)',
+ :'writer',:'team',:'b',jsonb_build_object('gatewayEnvironmentId',:'env'::text),:'eb'),
+ 'PT403','app_api_forbidden','app admin denied scoped validation');
+reset role;
+insert into amux.app_environment_permissions values(:'b',:'bt','00000000-0000-0010-0000-000000000402','none');
+set local role service_role;
+select is(pg_temp.directory('list','{}')#>>'{items,0,appEnvironmentId}',:'bt',
+ 'published team catalog remains readable');
+rollback to scope_denial;
 select is(jsonb_array_length(pg_temp.scoped('diff',:'eb',:'b_doc')->'changes'),1,
  'Prod diff excludes Test operations');
 select throws_ok(format('select pg_temp.scoped(''diff'',%L,%L)',:'bt',:'b_doc'),
