@@ -10701,6 +10701,40 @@ paths:
         "422": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
   /v1/apps/{targetAppId}/environments/{targetAppEnvironmentId}/internal-api/grants:
+    get:
+      operationId: diagnoseEnvironmentApiGrant
+      summary: Check a scoped grant as the target environment administrator
+      description: |
+        Returns the active grant or its most recent withdrawal for the exact pair and operation.
+        Only configuration metadata is checked. No business request is sent. Agents cannot
+        supply an actor or confirmation. An absent grant confers no access.
+      tags: [Apps]
+      parameters:
+        - { in: path, name: targetAppId, required: true, schema: { type: string, format: uuid } }
+        - { in: path, name: targetAppEnvironmentId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: callerAppId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: callerAppEnvironmentId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: operationId, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Configuration receipt, or null if the pair has no grant history
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [grant]
+                properties:
+                  grant:
+                    oneOf:
+                      - { $ref: "#/components/schemas/EnvironmentApiGrantReceipt" }
+                      - { type: "null" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
     post:
       operationId: prepareEnvironmentApiGrant
       summary: Prepare one explicit caller grant as target environment administrator
@@ -10828,6 +10862,7 @@ paths:
   /v1/apps/{appId}/internal-api/access/{operationId}/diagnose:
     get:
       operationId: diagnoseInternalApiAccess
+      description: Single-environment compatibility only. Multi-environment apps must check a scoped grant.
       summary: Read caller-specific deployment and gateway evidence without invoking the App
       tags: [Apps]
       parameters:

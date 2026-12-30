@@ -1,7 +1,7 @@
 import { isInternalApiRoute, stageOneUuid, STAGE_ONE_MAX_BODY_BYTES } from '../app-api/stage-one.js';
 import { ApiError } from '../http-utils.js';
 
-const collection = '/v1/apps/:targetAppId/environments/:targetAppEnvironmentId/internal-api/grants';
+export const environmentGrantsPath = '/v1/apps/:targetAppId/environments/:targetAppEnvironmentId/internal-api/grants';
 const reauthorize = '/v1/apps/:callerAppId/environments/:callerAppEnvironmentId/internal-api/reauthorize';
 const options = { rawBody: true, maxBodyBytes: STAGE_ONE_MAX_BODY_BYTES, noStore: true };
 const invalid = () => new ApiError(422, 'validation_failed', 'Invalid environment grant');
@@ -47,7 +47,7 @@ export function registerEnvironmentApiGrants(router) {
     const input = { ...caller(ctx), requestId: stageOneUuid(value.requestId), reservationId: stageOneUuid(value.reservationId) };
     return { statusCode: 202, body: await ctx.repository.reauthorizeEnvironmentApiKey(input) };
   });
-  router.post(collection, options, async ctx => {
+  router.post(environmentGrantsPath, options, async ctx => {
     const provider = target(ctx);
     const value = readBody(ctx, fields);
     if (!isInternalApiRoute(value.method, value.path) ||
@@ -59,10 +59,10 @@ export function registerEnvironmentApiGrants(router) {
     };
     return { statusCode: 202, body: await ctx.repository.prepareEnvironmentApiGrant(input, stageOneUuid(value.requestId)) };
   });
-  router.get(collection + '/:edgeId', options, async ctx => ({
+  router.get(environmentGrantsPath + '/:edgeId', options, async ctx => ({
     body: await ctx.repository.getEnvironmentApiGrant(key(ctx)),
   }));
-  router.delete(collection + '/:edgeId', options, async ctx => ({
+  router.delete(environmentGrantsPath + '/:edgeId', options, async ctx => ({
     statusCode: 202, body: await ctx.repository.revokeEnvironmentApiGrant(key(ctx)),
   }));
 }

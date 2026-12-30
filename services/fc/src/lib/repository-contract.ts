@@ -1422,7 +1422,9 @@ export type EntryEvidence = {
     'origin_drift' | 'public_url' | 'extra_trigger' | 'domain_alias' | 'guard_unverified' | 'risk_accepted'>;
 };
 
+export type EnvironmentApiGrantLookup = Omit<ApiEdgeInput, "method" | "path">;
 export interface DiagnosticRepository {
+  diagnoseEnvironmentApiGrant(input: EnvironmentApiGrantLookup): Promise<{ grant: EnvironmentApiGrantReceipt | null }>;
   readEntryEvidence(appId: string, gatewayEnvironmentId: string): Promise<EntryEvidence>;
   diagnoseAccess(appId: string, operationId: string, gatewayEnvironmentId: string): Promise<Record<string,unknown>>;
 }

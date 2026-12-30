@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Disposable PG17 only. Start with the pre-APIG dev migrations applied.
-# Fixtures and the five forward migrations commit. Discard this cluster afterwards.
+# Fixtures and the six forward migrations commit. Discard this cluster afterwards.
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ ${A1_DISPOSABLE_DATABASE:-} == 1 && ${PGDATABASE:-} == postgres &&
@@ -45,12 +45,13 @@ cp ../migrations/20261231060500_app_api_apig_bindings.sql \
    ../migrations/20261231060600_app_api_apig_reconcile.sql \
    ../migrations/20261231060700_app_api_apig_management.sql \
    ../migrations/20261231060800_app_api_apig_lifecycle.sql \
-   ../migrations/20261231060900_app_api_apig_retirement.sql "$batch/"
+   ../migrations/20261231060900_app_api_apig_retirement.sql \
+   ../migrations/20261231061000_app_api_apig_diagnostics.sql "$batch/"
 for run in 1 2; do
   APPLY_SEED=false MIGRATIONS_DIR="$batch" bash ../../../deploy/self-host/init/apply-migrations.sh >/dev/null
   after=$(snapshot)
   [[ "$before" == "$after" ]]
-  [[ $(db -c "select count(*) from _selfhost.schema_migrations where filename like '%_app_api_apig_%'") == 5 ]]
+  [[ $(db -c "select count(*) from _selfhost.schema_migrations where filename like '%_app_api_apig_%'") == 6 ]]
   [[ $(db -c 'select count(*) from amux.app_api_apig_jobs') == 0 ]]
   [[ $(db -c "select count(distinct gateway_environment_id) from amux.app_api_apig_legacy
     where kind='caller' and difference='unresolved_initial_environment' and app_environment_id is null") == 2 ]]

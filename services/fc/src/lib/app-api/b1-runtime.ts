@@ -13,6 +13,16 @@ import { stageOneUuid } from './stage-one.js';
 type Identity = () => Promise<{ error?: unknown; data?: { user?: { id?: string } } }>;
 const unavailable = () => new ApiError(503, 'unavailable', 'Environment grant service unavailable');
 
+export function grantReceipt(value: unknown): Receipt {
+  const { edgeId, status } = value as Receipt;
+  switch (status) {
+    case 'accepted': case 'pending_deployment': case 'publication_confirmed':
+    case 'revoking': case 'denial_verified': case 'revocation_confirmed':
+      return { edgeId: stageOneUuid(edgeId), status };
+    default: throw unavailable();
+  }
+}
+
 export function makeB1GrantRepo(
   getCurrentUser: Identity, rpc?: ServiceRpc, env: NodeJS.ProcessEnv = process.env,
 ): EnvironmentApiGrantRepository {
@@ -51,16 +61,11 @@ export function makeB1GrantRepo(
         p_te: stageOneUuid(key.targetAppEnvironmentId), p_edge: stageOneUuid(key.edgeId),
         ...(input ? grantArguments(input, env) : { p_gateway: null, p_input: null, p_secret: null, p_ciphertext: null }),
       };
-      const { edgeId, status } = await (rpc ?? makeControllerRpc())('app_api_apig_manage', args) as Receipt;
-      if (edgeId !== key.edgeId) throw unavailable();
-      switch (status) {
-        case 'accepted': case 'pending_deployment': case 'publication_confirmed':
-          if (action === 'revoke') throw unavailable();
-          return { edgeId, status };
-        case 'revoking': case 'denial_verified': case 'revocation_confirmed':
-          return { edgeId, status };
-        default: throw unavailable();
-      }
+      const result = await (rpc ?? makeControllerRpc())('app_api_apig_manage', args);
+      const receipt = grantReceipt(result);
+      if (receipt.edgeId !== key.edgeId || (action === 'revoke' &&
+          !['revoking','denial_verified','revocation_confirmed'].includes(receipt.status))) throw unavailable();
+      return receipt;
     } catch (error) {
       switch ((error as { code?: string })?.code) {
         case 'PT403': throw new ApiError(403, 'forbidden', 'Target environment administrator required');
