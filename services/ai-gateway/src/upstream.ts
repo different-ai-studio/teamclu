@@ -73,13 +73,15 @@ export async function callUpstream(call: UpstreamCall): Promise<UpstreamResult> 
     const model = route.backend.upstream_model;
     const keys = call.pools.candidates(providerId, model);
     // Whether this route's failure should send a failover tier to the next one.
-    // Everything except "every key was rejected": a broken key stays loud.
+    // Even if every key on the primary route was rejected (401) or missing, a
+    // failover tier still falls back to its backstop so users keep getting
+    // replies while console.error and /internal/provider-pools flag the dead key.
     let next = false;
 
     if (!keys.length) {
       const why = call.pools.unavailability(providerId, model);
       last = { kind: "no_keys", backendId: route.backendId, ...why };
-      next = !why.onlyInvalid;
+      next = true;
     }
 
     for (const key of keys.slice(0, MAX_KEYS_PER_ROUTE)) {
@@ -153,7 +155,7 @@ export async function callUpstream(call: UpstreamCall): Promise<UpstreamResult> 
           `${failure.class} for ${failure.scope === "key" ? "the whole key" : model}, ` +
           `benched ${Math.round((cooldown.until - cooldown.at) / 1000)}s: ${text.slice(0, 300)}`,
       );
-      next = !call.pools.unavailability(providerId, model).onlyInvalid;
+      next = true;
     }
 
     movedOn = next;
