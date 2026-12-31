@@ -5644,7 +5644,11 @@
       "succeeded": "已批准并执行成功",
       "failed": "已批准，但执行失败",
       "stale": "申请已作废，没有执行",
-      "unknown": "结果未知，请到业务系统核对"
+      "unknown": "结果未知，请到业务系统核对",
+      "approved": "已批准，等待执行",
+      "heldAgain": "批准后业务系统仍要求审批，没有修改",
+      "requesterNoEmail": "发起人没有已验证的邮箱，没有发出修改",
+      "approverNoEmail": "审批人没有已验证的邮箱，没有发出修改"
     },
     "newTitle": "有新的审批申请",
     "newBodyMany": "{{count}} 个申请等你审批",

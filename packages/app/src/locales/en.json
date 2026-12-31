@@ -5644,7 +5644,11 @@
       "succeeded": "Approved and carried out",
       "failed": "Approved, but the change failed",
       "stale": "The request was voided; nothing was carried out",
-      "unknown": "Result unknown; check the business system"
+      "unknown": "Result unknown; check the business system",
+      "approved": "Approved, waiting to run",
+      "heldAgain": "The business system still asked for approval after one was given; nothing was changed",
+      "requesterNoEmail": "The requester has no verified email; nothing was sent",
+      "approverNoEmail": "The approver has no verified email; nothing was sent"
     },
     "newTitle": "New approval request",
     "newBodyMany": "{{count}} requests are waiting for your approval",
