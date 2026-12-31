@@ -168,8 +168,11 @@ test("unavailability reports the soonest return, and whether every key was rejec
   const [a, b] = p.candidates("deepseek", "m");
   p.failed(a, "m", { class: "invalid", scope: "key" }, detail);
   assert.equal(p.unavailability("deepseek", "m").onlyInvalid, false, "b2 is healthy");
+  p.failed(b, "m", { class: "invalid", scope: "key" }, detail);
+  assert.deepEqual(p.unavailability("deepseek", "m"), { retryAfterMs: 60_000, onlyInvalid: true });
   p.failed(b, "m", { class: "exhausted", scope: "key" }, detail);
   assert.deepEqual(p.unavailability("deepseek", "m"), { retryAfterMs: 60_000, onlyInvalid: false });
+  assert.deepEqual(p.unavailability("missing-provider", "m"), { retryAfterMs: 0, onlyInvalid: false });
 });
 
 test("reset clears one key or the whole provider", () => {

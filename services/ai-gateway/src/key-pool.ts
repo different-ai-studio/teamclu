@@ -418,14 +418,16 @@ export class KeyPools {
 
   /**
    * Why a provider cannot serve this model: when the soonest key comes back,
-   * and whether every key is out because it was REJECTED. The latter decides
-   * failover — a broken key should be loud, not quietly served elsewhere.
+   * and whether every configured key is out because it was REJECTED (used to
+   * pick the operator-facing 503 message when no fallback route can serve).
    */
   unavailability(providerId: string, model: string): { retryAfterMs: number; onlyInvalid: boolean } {
     const now = this.now();
+    const providerKeys = this.keys.get(providerId) ?? [];
+    if (!providerKeys.length) return { retryAfterMs: 0, onlyInvalid: false };
     let soonest = Infinity;
     let onlyInvalid = true;
-    for (const key of this.keys.get(providerId) ?? []) {
+    for (const key of providerKeys) {
       const active = this.active(key, model, now);
       if (!active.length || active.some((c) => c.class !== "invalid")) onlyInvalid = false;
       if (active.length) soonest = Math.min(soonest, Math.max(...active.map((c) => c.until)));

@@ -88,8 +88,8 @@ function queue() {
 function build(fetchImpl: typeof fetch, env = ONE_KEY_EACH, clock?: () => number) {
   const sql = fakeSql();
   const catalog = parseCatalog(CATALOG_YAML, env);
-  const pools = clock ? new KeyPools(catalog, env, clock) : undefined;
-  return { app: createApp({ cfg, catalog, sql, tokens, env, fetchImpl, pools }), sql };
+  const pools = new KeyPools(catalog, env, clock);
+  return { app: createApp({ cfg, catalog, sql, tokens, env, fetchImpl, pools }), sql, pools };
 }
 
 const chat = (app: any, model: string) =>
@@ -123,7 +123,7 @@ const TWO_DS_KEYS = { ...ONE_KEY_EACH, DEEPSEEK_API_KEY: "sk-ds-aaaa,sk-ds-bbbb"
 
 // ── route failover (P0) ─────────────────────────────────────────────────────
 
-for (const status of [402, 429, 500, 503]) {
+for (const status of [401, 402, 429, 500, 503]) {
   test(`max fails over to its backstop when the primary answers ${status}`, async (t) => {
     t.mock.method(console, "warn", () => {});
     t.mock.method(console, "error", () => {});
@@ -148,11 +148,10 @@ test("a dead primary is logged, or it is invisible behind the backstop", async (
   );
 });
 
-for (const status of [400, 401, 403]) {
+for (const status of [400, 403]) {
   test(`max does not fail over on ${status}; it passes through verbatim`, async (t) => {
-    // Plain 400 is the request's fault and would fail on every route; 401/403
-    // without a moderation marker is a broken key or a permission, which
-    // should be loud rather than quietly served elsewhere.
+    // Plain 400 is the request's fault and would fail on every route; plain 403
+    // without a moderation or entitlement marker stays with the caller.
     t.mock.method(console, "error", () => {});
     const body = { error: { message: `upstream said ${status}` } };
     const up = upstream({ status, body });
@@ -519,19 +518,56 @@ test("a rejected key rotates within its pool", async (t) => {
   assert.deepEqual(up.models(), ["gpt-5.6-terra", "gpt-5.6-terra"], "served by the relay, not the backstop");
 });
 
-test("a pool whose every key was rejected does not fail over, even once benched", async (t) => {
+test("a pool whose every key was rejected fails over to the backstop and stays benched", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const q = queue();
+  const { app } = build(q.impl);
+
+  q.push({ status: 401, body: { error: { message: "invalid api key" } } }, OK);
+  const first = await chat(app, "max");
+  assert.equal(first.status, 200);
+  assert.deepEqual(q.take(), ["sk-mx-1111", "sk-ds-aaaa"]);
+
+  // Subsequent requests skip the benched primary and go straight to the backstop.
+  q.push(OK);
+  const second = await chat(app, "max");
+  assert.equal(second.status, 200);
+  assert.deepEqual(q.take(), ["sk-ds-aaaa"], "no second trip to the rejected primary while benched");
+
+  // The rejected key is still loudly surfaced in /internal/provider-pools.
+  const snap = await (await internal(app, "/provider-pools")).json() as any;
+  const mx5 = snap.providers.find((p: any) => p.providerId === "mx5");
+  assert.equal(mx5.keys[0].cooldowns[0].class, "invalid");
+  assert.equal(mx5.keys[0].cooldowns[0].status, 401);
+});
+
+test("a single-route tier whose every key was rejected still returns 401 then 503", async (t) => {
   t.mock.method(console, "error", () => {});
   const q = queue();
   const { app } = build(q.impl);
 
   q.push({ status: 401, body: { error: { message: "invalid api key" } } });
-  assert.equal((await chat(app, "max")).status, 401);
+  assert.equal((await chat(app, "default")).status, 401);
   q.take();
 
-  const r = await chat(app, "max");
+  const r = await chat(app, "default");
   assert.equal(r.status, 503);
-  assert.deepEqual(q.take(), [], "DeepSeek is not quietly serving a max tier with a broken key");
-  assert.equal((await r.json() as any).error.code, "upstream_keys_unavailable");
+  assert.deepEqual(q.take(), []);
+  const j = await r.json() as any;
+  assert.equal(j.error.code, "upstream_keys_unavailable");
+  assert.match(j.error.message, /rejected by the provider/);
+});
+
+test("a failover tier falls back when the primary provider has no keys in the pool", async () => {
+  const q = queue();
+  const { app, pools } = build(q.impl);
+  // Simulate a primary provider with zero keys in the pool.
+  (pools as any).keys.set("mx5", []);
+
+  q.push(OK);
+  const r = await chat(app, "max");
+  assert.equal(r.status, 200);
+  assert.deepEqual(q.take(), ["sk-ds-aaaa"]);
 });
 
 test("a 5xx does not burn through the pool or bench the key", async (t) => {
