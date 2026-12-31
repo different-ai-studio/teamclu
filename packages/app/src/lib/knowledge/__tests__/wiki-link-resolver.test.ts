@@ -102,6 +102,13 @@ describe('resolveWikiLinkPath', () => {
     await expect(resolveWikiLinkPath(ROOT, 'missing')).resolves.toBeNull()
   })
 
+  it('does not resolve to a deleted note or a conflict copy', async () => {
+    fs.putDir(ROOT, [{ name: '.trash', isDirectory: true }])
+    fs.putDir(`${ROOT}/.trash`, [{ name: 'old.md', isDirectory: false }])
+    const { resolveWikiLinkPath } = await load()
+    await expect(resolveWikiLinkPath(ROOT, 'old')).resolves.toBeNull()
+  })
+
   it('does not cache a failed walk as an empty vault', async () => {
     // A missing root (team not onboarded yet) must not park "unresolved" for
     // the TTL — the next click would otherwise create a stub over a real note
@@ -154,6 +161,15 @@ describe('createNoteFromLink', () => {
     await expect(createNoteFromLink(ROOT, '../secret')).rejects.toThrow(/Invalid page name/)
     await expect(createNoteFromLink(ROOT, '/abs')).rejects.toThrow(/Invalid page name/)
     await expect(createNoteFromLink(ROOT, 'a\\b')).rejects.toThrow(/Invalid page name/)
+    expect(fs.writeTextFile).not.toHaveBeenCalled()
+  })
+
+  it('does not double the extension, or make a note out of an attachment link', async () => {
+    fs.putDir(ROOT, [])
+    const { createNoteFromLink } = await load()
+    await expect(createNoteFromLink(ROOT, 'runbook.md')).resolves.toBe(`${ROOT}/runbook.md`)
+    fs.writeTextFile.mockClear()
+    await expect(createNoteFromLink(ROOT, 'image.png')).rejects.toThrow()
     expect(fs.writeTextFile).not.toHaveBeenCalled()
   })
 

@@ -51,6 +51,28 @@ describe('resolveWikiLink', () => {
     expect(resolveWikiLink(map, 'Q2排期')).toBe('knowledge/Q2排期.md')
   })
 
+  it('ignores surrounding spaces and a typed .md', () => {
+    expect(resolveWikiLink(map, ' roadmap ')).toBe('knowledge/project/roadmap.md')
+    expect(resolveWikiLink(map, 'Roadmap.md')).toBe('knowledge/project/roadmap.md')
+  })
+
+  it('matches a target with a folder against the path', () => {
+    const files = ['a/foo.md', 'deep/b/foo.md', 'b2/foo.md']
+    const folders = buildFileMap(files)
+    expect(resolveWikiLink(folders, 'b/foo', files)).toBe('deep/b/foo.md')
+    expect(resolveWikiLink(folders, 'c/foo', files)).toBeNull()
+  })
+
+  it('finds an attachment by its own name', () => {
+    const files = ['notes.md', '_assets/image.png']
+    expect(resolveWikiLink(buildFileMap(files), 'image.png', files)).toBe('_assets/image.png')
+  })
+
+  it('still finds a note whose name looks like an attachment', () => {
+    const files = ['合同.pdf.md']
+    expect(resolveWikiLink(buildFileMap(files), '合同.pdf', files)).toBe('合同.pdf.md')
+  })
+
   it('returns null for unresolved', () => {
     expect(resolveWikiLink(map, 'nonexistent')).toBeNull()
   })

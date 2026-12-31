@@ -31,7 +31,6 @@ describe('extractDocumentText', () => {
     await expect(
       extractDocumentText({
         teamId: 'team-1',
-        workspacePath: '/vault',
         absPath: '/vault/documents/hr/合同.pdf',
         documentPath: 'documents/hr/合同.pdf',
       }),
@@ -58,14 +57,12 @@ describe('extractDocumentText', () => {
     const { extractDocumentText } = await import('@/lib/knowledge/document-extract')
     await extractDocumentText({
       teamId: 'team-1',
-      workspacePath: '/vault',
       absPath: '/vault/documents/hr/合同.pdf',
       documentPath: 'documents/hr/合同.pdf',
     })
     expect(invokeMock).toHaveBeenCalledWith('kb_extract_document', {
       request: {
         teamId: 'team-1',
-        workspacePath: '/vault',
         path: '/vault/documents/hr/合同.pdf',
         sourcePath: 'documents/hr/合同.pdf',
         ocr: true,
@@ -79,7 +76,6 @@ describe('extractDocumentText', () => {
     const { extractDocumentText } = await import('@/lib/knowledge/document-extract')
     await extractDocumentText({
       teamId: 'team-1',
-      workspacePath: '/vault',
       absPath: '/vault/documents/hr/合同.pdf',
       documentPath: 'documents/hr/合同.pdf',
       ocr: false,
