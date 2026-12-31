@@ -114,21 +114,21 @@ try {
     if (-not $languageSelected) {
       $english = Find-AppButton $app.Id '^English$'
       if ($english) {
-        Invoke-AppButton $english
+        Invoke-AppButton $english $app.Id
         $languageSelected = $true
         Write-Host 'Completed the fresh-install language selection'
       }
     }
     $oldVersionButton = Find-AppButton $app.Id $oldVersionPattern
     if (-not $clickedCheck -and $oldVersionButton -and $oldVersionButton.Current.Name -match $checkPattern) {
-      Invoke-AppButton $oldVersionButton
+      Invoke-AppButton $oldVersionButton $app.Id
       $clickedCheck = $true
       Write-Host 'Invoked Check for updates on the previous Beta onboarding screen'
     }
     if ($retryClicks -lt 3 -and ((Get-Date) - $lastRetryAt).TotalSeconds -ge 8) {
       $retryButton = Find-AppButton $app.Id $retryPattern
       if ($retryButton) {
-        Invoke-AppButton $retryButton
+        Invoke-AppButton $retryButton $app.Id
         $retryClicks++
         $lastRetryAt = Get-Date
         Write-Host "Invoked Retry in updater UI (attempt $retryClicks)"
@@ -159,8 +159,17 @@ try {
   if (-not ($manifestRoute -and $installerRoute)) { throw 'The released updater did not download both HTTPS candidate objects' }
   Write-Host "Actual installer staged by the app after verification: $actualUpdateHash"
 
-  Invoke-AppButton $restartButton
-  Write-Host 'Invoked Restart Now in the official previous Beta updater'
+  $app.Refresh()
+  if (-not $app.HasExited) {
+    # Re-query the button after SHA-256 verification and screenshot capture in
+    # case WebView2 re-rendered the element (e.g. countdown tick).
+    $freshRestart = Find-AppButton $app.Id $restartPattern
+    if ($freshRestart) { $restartButton = $freshRestart }
+    Invoke-AppButton $restartButton $app.Id
+    Write-Host 'Invoked Restart Now in the official previous Beta updater'
+  } else {
+    Write-Host 'Official previous Beta updater already exited to begin restart'
+  }
   $restarted = $null
   $deadline = (Get-Date).AddSeconds(150)
   do {
