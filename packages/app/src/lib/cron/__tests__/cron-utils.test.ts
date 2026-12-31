@@ -85,6 +85,28 @@ describe('cron-utils permission mode', () => {
   })
 })
 
+describe('cron-utils wecom delivery registry', () => {
+  const entry = getRegistryEntry('wecom')!
+
+  it('keeps the bot a conversation belongs to', () => {
+    for (const [mode, values, to] of [
+      ['single', { botId: 'b1', userId: 'alice' }, 'bot:b1/single:alice'],
+      ['group', { botId: 'b1', chatId: 'g1' }, 'bot:b1/group:g1'],
+    ] as const) {
+      expect(entry.buildTarget(mode, values)).toBe(to)
+      expect(entry.parseTarget(to)).toEqual({ mode, values })
+    }
+    expect(entry.getTargetDisplay!('bot:b1/group:g1')).toBe('b1 · Group g1')
+  })
+
+  it('leaves targets saved without a bot as they were', () => {
+    expect(entry.buildTarget('single', { userId: 'alice' })).toBe('single:alice')
+    expect(entry.parseTarget('group:g1')).toEqual({ mode: 'group', values: { chatId: 'g1' } })
+    expect(entry.parseTarget('alice')).toEqual({ mode: 'single', values: { userId: 'alice' } })
+    expect(entry.getTargetDisplay!('single:alice')).toBe('DM @alice')
+  })
+})
+
 describe('cron-utils seatalk delivery registry', () => {
   it('builds and parses SeaTalk group/DM targets', () => {
     const entry = getRegistryEntry('seatalk')
