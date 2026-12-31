@@ -148,7 +148,10 @@ export async function activate(
     ensure(
       ids.length && ids.every((id) => uuid.test(id)) && digest(Object.keys(approved).sort()) === digest(ids),
     );
-    await store.authorize();
+    const inventoryDigest = digest(original);
+    const approvalDigest = digest(approved);
+    const authorize = () => store.authorize(inventoryDigest, approvalDigest);
+    if (!recoveryOnly) await authorize();
     const active = new Set<string>();
     const unchecked = new Map<string, Cutover>();
     function owns(id: string, c: Cutover | null) {
@@ -295,11 +298,6 @@ export async function activate(
         return false;
       }
       return true;
-    }
-    const approvalDigest = digest(approved);
-    async function authorize() {
-      await store.authorize();
-      ensure(digest(await store.load("verify")) === approvalDigest);
     }
     async function component(p: Receipt) {
       for (const id of p.appIds) await probe(id);
