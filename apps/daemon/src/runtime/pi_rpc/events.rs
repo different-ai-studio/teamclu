@@ -175,21 +175,21 @@ async fn handle_event(
         "compaction_start" | "compaction_end" => {
             let completed = event_type == "compaction_end";
             let payload = compaction_wire_payload(event, completed);
-            let (event_tx, reply_to) = {
+            let (event_tx, turn) = {
                 let routes = shared.routes.lock();
                 let Some(route) = routes.get(&session_id) else {
                     return;
                 };
-                (route.event_tx.clone(), route.turn_reply_to.clone())
+                (route.event_tx.clone(), route.turn_stamp())
             };
             let ev = translate::compaction_event(event_type, &payload);
             crate::runtime::agent_trace::log_acp_event(&session_id, &ev);
             let _ = event_tx
-                .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to))
+                .send(AcpEventFrame::new(session_id, ev).with_turn(turn))
                 .await;
         }
         _ => {
-            let (events, event_tx, reply_to) = {
+            let (events, event_tx, turn) = {
                 let mut routes = shared.routes.lock();
                 let Some(route) = routes.get_mut(&session_id) else {
                     // Unknown session (already detached, or an id this daemon
@@ -203,14 +203,14 @@ async fn handle_event(
                 (
                     translate::translate_event(&mut route.translate, event),
                     route.event_tx.clone(),
-                    route.turn_reply_to.clone(),
+                    route.turn_stamp(),
                 )
             };
             for ev in events {
                 crate::runtime::agent_trace::log_acp_event(&session_id, &ev);
                 let _ = event_tx
                     .send(
-                        AcpEventFrame::new(session_id.clone(), ev).with_reply_to(reply_to.clone()),
+                        AcpEventFrame::new(session_id.clone(), ev).with_turn(turn.clone()),
                     )
                     .await;
             }
@@ -293,9 +293,7 @@ pub(super) async fn close_turn(shared: &Arc<Shared>, session_id: &str) {
         if !route.turn_active {
             None
         } else {
-            route.turn_active = false;
-            let reply_to = route.turn_reply_to.take();
-            route.turn_requester = None;
+            let turn = route.end_turn();
             // Every path that settles a turn funnels through here — `agent_settled`,
             // a user cancel, a child that died mid-turn. Flushing the held
             // error at this one point is what makes "a failed turn always
@@ -311,26 +309,26 @@ pub(super) async fn close_turn(shared: &Arc<Shared>, session_id: &str) {
             };
             Some((
                 route.event_tx.clone(),
-                reply_to,
+                turn,
                 failure,
                 route.pool_key.clone(),
             ))
         }
     };
-    if let Some((event_tx, reply_to, failure, pool_key)) = closed {
+    if let Some((event_tx, turn, failure, pool_key)) = closed {
         // Failure first: `turn_aggregator` decides the turn's outcome from an
         // Error seen *before* Active→Idle.
         if let Some(ev) = failure {
             crate::runtime::agent_trace::log_acp_event(session_id, &ev);
             let _ = event_tx
-                .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to.clone()))
+                .send(AcpEventFrame::new(session_id, ev).with_turn(turn.clone()))
                 .await;
         }
         let ev =
             super::translate::status_change(amux::AgentStatus::Active, amux::AgentStatus::Idle);
         crate::runtime::agent_trace::log_acp_event(session_id, &ev);
         let _ = event_tx
-            .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to))
+            .send(AcpEventFrame::new(session_id, ev).with_turn(turn))
             .await;
         // After the frames, so the client sees the turn end before its host is
         // replaced: a credential change that arrived mid-turn waited for this.
@@ -409,7 +407,7 @@ async fn try_backfill(
         .pointer("/data/entries")
         .and_then(|v| v.as_array())
         .unwrap_or(&empty);
-    let (events, event_tx, reply_to) = {
+    let (events, event_tx, turn) = {
         let mut routes = shared.routes.lock();
         let Some(route) = routes.get_mut(session_id) else {
             return Ok(());
@@ -417,7 +415,7 @@ async fn try_backfill(
         (
             translate::replay_entries(&mut route.translate, entries),
             route.event_tx.clone(),
-            route.turn_reply_to.clone(),
+            route.turn_stamp(),
         )
     };
     info!(
@@ -428,7 +426,7 @@ async fn try_backfill(
     for ev in events {
         crate::runtime::agent_trace::log_acp_event(session_id, &ev);
         let _ = event_tx
-            .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to.clone()))
+            .send(AcpEventFrame::new(session_id, ev).with_turn(turn.clone()))
             .await;
     }
     Ok(())
@@ -552,12 +550,12 @@ async fn handle_ui_request(
                     .await;
                 return;
             };
-            let (event_tx, reply_to) = {
+            let (event_tx, turn) = {
                 let routes = shared.routes.lock();
                 let Some(route) = routes.get(&session_id) else {
                     return;
                 };
-                (route.event_tx.clone(), route.turn_reply_to.clone())
+                (route.event_tx.clone(), route.turn_stamp())
             };
             let tool_call_id = payload
                 .get("toolCallId")
@@ -574,7 +572,7 @@ async fn handle_ui_request(
             let ev = translate::question_asked_event(&id, &payload);
             crate::runtime::agent_trace::log_acp_event(&session_id, &ev);
             let _ = event_tx
-                .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to))
+                .send(AcpEventFrame::new(session_id, ev).with_turn(turn))
                 .await;
         }
         "setTitle" => {
@@ -590,17 +588,17 @@ async fn handle_ui_request(
                 debug!(worktree = %key.worktree, "pi setTitle with no session dropped");
                 return;
             };
-            let (event_tx, reply_to) = {
+            let (event_tx, turn) = {
                 let routes = shared.routes.lock();
                 let Some(route) = routes.get(&session_id) else {
                     return;
                 };
-                (route.event_tx.clone(), route.turn_reply_to.clone())
+                (route.event_tx.clone(), route.turn_stamp())
             };
             let ev = translate::session_title_event(title);
             crate::runtime::agent_trace::log_acp_event(&session_id, &ev);
             let _ = event_tx
-                .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to))
+                .send(AcpEventFrame::new(session_id, ev).with_turn(turn))
                 .await;
         }
         // Other dialog methods block until answered — cancel them.
@@ -662,7 +660,7 @@ mod tests {
                 turn_active: false,
                 user_cancel_requested: false,
                 turn_reply_to: None,
-                turn_requester: None,
+                turn_senders: Vec::new(),
                 translate: translate::TranslateState::default(),
                 last_entry_id: None,
             },
@@ -1168,5 +1166,45 @@ mod tests {
             amux::acp_event::Event::Error(_)
         ));
         assert!(is_status_change(&rx.try_recv().expect("then Active→Idle")));
+    }
+
+    /// 小李 asks, then 陈总 writes in while the agent is still working. pi folds
+    /// the second message into the same run, so from then on the turn is not
+    /// one person's any more — and stays that way until it ends.
+    #[tokio::test]
+    async fn a_second_persons_message_marks_the_turn_until_it_ends() {
+        let shared = test_shared();
+        let key = super::super::process::test_pool_key("/w");
+        let (mut route, mut rx) = test_route(key, "/s/a.jsonl");
+
+        route.admit_prompt(Some("li".into()), Some("m1".into()));
+        assert!(!route.turn_stamp().mixed_senders);
+        // The same person adding to their own request changes nothing.
+        route.admit_prompt(Some("li".into()), Some("m2".into()));
+        assert!(!route.turn_stamp().mixed_senders);
+
+        route.admit_prompt(Some("chen".into()), Some("m3".into()));
+        let stamp = route.turn_stamp();
+        assert!(stamp.mixed_senders);
+        assert_eq!(stamp.reply_to_message_id.as_deref(), Some("m3"));
+        // Nothing later in the turn takes that back.
+        route.admit_prompt(Some("li".into()), Some("m4".into()));
+        route.admit_prompt(None, None);
+        assert!(route.turn_stamp().mixed_senders);
+
+        shared.routes.lock().insert("pi:/s/a.jsonl".into(), route);
+        close_turn(&shared, "pi:/s/a.jsonl").await;
+        let idle = rx.try_recv().expect("Active→Idle");
+        assert!(is_status_change(&idle));
+        assert!(idle.turn_mixed_senders, "the turn's last frame still says so");
+
+        // The next turn starts from nobody.
+        let mut routes = shared.routes.lock();
+        let route = routes.get_mut("pi:/s/a.jsonl").unwrap();
+        assert!(!route.turn_active);
+        route.admit_prompt(Some("chen".into()), Some("m5".into()));
+        let stamp = route.turn_stamp();
+        assert!(!stamp.mixed_senders);
+        assert_eq!(stamp.reply_to_message_id.as_deref(), Some("m5"));
     }
 }
