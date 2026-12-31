@@ -143,9 +143,12 @@ try {
 
   $staged = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'teamclu-update-*' |
     ForEach-Object { Get-Item (Join-Path $_.FullName 'update-setup.exe') -ErrorAction SilentlyContinue })
-  if ($staged.Count -ne 1) { throw "Expected one installer staged by the previous Beta, found $($staged.Count)" }
-  $actualUpdateHash = Get-Sha256 $staged[0].FullName
-  if ($actualUpdateHash -ne $expectedNew) { throw "Updater staged unexpected SHA-256 $actualUpdateHash" }
+  if ($staged.Count -lt 1) { throw 'Expected at least one installer staged by the previous Beta, found 0' }
+  $stagedHashes = @($staged | ForEach-Object { Get-Sha256 $_.FullName } | Select-Object -Unique)
+  if ($stagedHashes.Count -ne 1 -or $stagedHashes[0] -ne $expectedNew) {
+    throw "Updater staged unexpected SHA-256 $($stagedHashes -join ',')"
+  }
+  $actualUpdateHash = $stagedHashes[0]
   if ((Get-Sha256 $program.FullName) -ne $beforeMainHash) { throw 'Desktop executable changed before the restart action' }
   $routeFile = Join-Path $proxyDir 'route.jsonl'
   if (-not (Test-Path $routeFile)) { throw 'The updater did not use the isolated candidate route' }
@@ -159,22 +162,51 @@ try {
   if (-not ($manifestRoute -and $installerRoute)) { throw 'The released updater did not download both HTTPS candidate objects' }
   Write-Host "Actual installer staged by the app after verification: $actualUpdateHash"
 
-  $app.Refresh()
-  if (-not $app.HasExited) {
-    # Re-query the button after SHA-256 verification and screenshot capture in
-    # case WebView2 re-rendered the element (e.g. countdown tick).
+  $invokedRestart = $false
+  $invokeDeadline = (Get-Date).AddSeconds(30)
+  do {
+    $app.Refresh()
+    if ($app.HasExited) {
+      Write-Host 'Official previous Beta updater already exited to begin restart'
+      $invokedRestart = $true
+      break
+    }
+    # Re-query the button each attempt: the previous Beta's 3s post-launch
+    # background update check can briefly unmount/remount UpdateDialog.
     $freshRestart = Find-AppButton $app.Id $restartPattern
-    if ($freshRestart) { $restartButton = $freshRestart }
-    Invoke-AppButton $restartButton $app.Id
-    Write-Host 'Invoked Restart Now in the official previous Beta updater'
-  } else {
-    Write-Host 'Official previous Beta updater already exited to begin restart'
-  }
+    if ($freshRestart) {
+      try {
+        $label = $freshRestart.Current.Name
+        Invoke-AppButton $freshRestart $app.Id
+        Write-Host "Invoked Restart Now in the official previous Beta updater ($label)"
+        $invokedRestart = $true
+        break
+      } catch {
+        Write-Host "Transient UI error invoking Restart Now (retrying): $($_.Exception.Message)"
+      }
+    }
+    Start-Sleep -Seconds 1
+  } until ((Get-Date) -ge $invokeDeadline)
+  if (-not $invokedRestart) { Show-AppDiagnostics $app.Id; throw 'Failed to invoke Restart Now in the previous Beta updater' }
+
   $restarted = $null
+  $lastRestartRetryAt = Get-Date
   $deadline = (Get-Date).AddSeconds(150)
   do {
     Start-Sleep -Seconds 2
     $app.Refresh()
+    if (-not $app.HasExited -and ((Get-Date) - $lastRestartRetryAt).TotalSeconds -ge 10) {
+      $stillVisibleRestart = Find-AppButton $app.Id $restartPattern
+      if ($stillVisibleRestart) {
+        try {
+          Invoke-AppButton $stillVisibleRestart $app.Id
+          Write-Host 'Re-invoked Restart Now after previous click did not trigger exit'
+        } catch {
+          Write-Host "Transient UI error re-invoking Restart Now: $($_.Exception.Message)"
+        }
+        $lastRestartRetryAt = Get-Date
+      }
+    }
     if ($app.HasExited -and (Test-Path $program.FullName)) {
       $restarted = Get-CimInstance Win32_Process -Filter "Name='$($program.Name)'" |
         Where-Object { $_.ExecutablePath -ieq $program.FullName -and $_.ProcessId -ne $app.Id } |
