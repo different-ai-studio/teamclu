@@ -54,7 +54,10 @@ try {
   $proxyArgs = @($proxyScript, $infoFile, $proxyDir, $opensslPath) | ForEach-Object { '"' + $_ + '"' }
   $proxy = Start-Process node.exe -ArgumentList $proxyArgs -PassThru -NoNewWindow
   $urlFile = Join-Path $proxyDir 'proxy-url.txt'
-  $proxyDeadline = (Get-Date).AddSeconds(20)
+  # Proxy pre-fetches and SHA-256 verifies both live HTTPS candidate objects from
+  # the domestic CDN before signaling readiness so the app's 30s updater timeout
+  # never races cross-Pacific cold handshakes.
+  $proxyDeadline = (Get-Date).AddSeconds(300)
   while (-not (Test-Path $urlFile)) {
     $proxy.Refresh()
     if ($proxy.HasExited -or (Get-Date) -ge $proxyDeadline) { throw 'Isolated candidate proxy failed to start' }
@@ -89,7 +92,10 @@ try {
   $restartPattern = '^(Restart Now|Restarting in|立即重启)'
   $oldVersionPattern = ('v?' + [regex]::Escape($oldVersion) + '([^0-9]|$)')
   $checkPattern = 'Check for updates|检查更新'
+  $retryPattern = '^(Retry|重试)$'
   $clickedCheck = $false
+  $retryClicks = 0
+  $lastRetryAt = [DateTime]::MinValue
   $languageSelected = $false
   $startSeen = $false
   $restartButton = $null
@@ -118,6 +124,15 @@ try {
       Invoke-AppButton $oldVersionButton
       $clickedCheck = $true
       Write-Host 'Invoked Check for updates on the previous Beta onboarding screen'
+    }
+    if ($retryClicks -lt 3 -and ((Get-Date) - $lastRetryAt).TotalSeconds -ge 8) {
+      $retryButton = Find-AppButton $app.Id $retryPattern
+      if ($retryButton) {
+        Invoke-AppButton $retryButton
+        $retryClicks++
+        $lastRetryAt = Get-Date
+        Write-Host "Invoked Retry in updater UI (attempt $retryClicks)"
+      }
     }
     $restartButton = Find-AppButton $app.Id $restartPattern
     if (-not $restartButton) { Start-Sleep -Seconds 2 }
