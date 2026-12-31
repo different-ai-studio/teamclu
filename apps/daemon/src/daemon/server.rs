@@ -182,7 +182,8 @@ pub struct DaemonServer {
     /// Channel manager (Discord/WeCom/Feishu/Kook/WeChat/Email gateways).
     /// `None` until `start_channels()` runs; held as `Option` so `shutdown(self)`
     /// can be `.take()`n on graceful exit.
-    channel_mgr: Option<ChannelManager>,
+    /// Shared with the tasks that carry out sends.
+    channel_mgr: Option<Arc<ChannelManager>>,
     /// Maps cron's logical `session_key` (e.g. `"cron/<job_id>/<run_id>"`) to
     /// the acp_session_id of a live agent spawned for that key. With the
     /// current "per-run new session" cron semantics, every prompt-await call
@@ -2127,18 +2128,24 @@ impl DaemonServer {
                                 self.save_gateway_locale(&locale);
                             }
                             Some(SockCommand::McpSend { payload, reply_tx }) => {
-                                let resp = match self.handle_mcp_send(&payload).await {
-                                    Ok(v) => serde_json::json!({ "ok": true, "result": v }),
-                                    Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-                                };
-                                let _ = reply_tx.send(resp.to_string());
+                                let mgr = self.channel_mgr.clone();
+                                tokio::spawn(async move {
+                                    let resp = match Self::handle_mcp_send(mgr, &payload).await {
+                                        Ok(v) => serde_json::json!({ "ok": true, "result": v }),
+                                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                                    };
+                                    let _ = reply_tx.send(resp.to_string());
+                                });
                             }
                             Some(SockCommand::ChannelSend { payload, reply_tx }) => {
-                                let resp = match self.handle_channel_send(&payload).await {
-                                    Ok(v) => serde_json::json!({ "ok": true, "result": v }),
-                                    Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-                                };
-                                let _ = reply_tx.send(resp.to_string());
+                                let mgr = self.channel_mgr.clone();
+                                tokio::spawn(async move {
+                                    let resp = match Self::handle_channel_send(mgr, &payload).await {
+                                        Ok(v) => serde_json::json!({ "ok": true, "result": v }),
+                                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                                    };
+                                    let _ = reply_tx.send(resp.to_string());
+                                });
                             }
                             Some(SockCommand::SkillsManage { payload, reply_tx }) => {
                                 self.handle_skills_manage(payload, reply_tx).await;

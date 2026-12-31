@@ -1,10 +1,12 @@
 /// Map a session binding URI to a `(channel, default_target)` pair. The
 /// channel scheme determines the platform; the rest of the URI determines
 /// the per-platform target shape used by `ChannelManager::dispatch_send`
-/// (`user:<id>` or `chat:<id>`).
+/// (`user:<id>` or `chat:<id>`, behind `bot:<id>/` when the binding names the
+/// bot, so the answer leaves through the bot the chat knows).
 ///
 /// Binding shapes (from `crates/teamclu-gateway/src/binding.rs`):
-///   wecom://{corp_id}/{agent_id}/single/{userid}
+///   wecom://{bot_id}/{bot_id}/single/{userid}
+///   wecom://{corp_id}/{agent_id}/single/{userid}      (older, names no bot)
 ///   wecom://{corp_id}/{agent_id}/external-single/{ext_userid}
 ///   wecom://{corp_id}/{agent_id}/group/{chat_id}
 ///   feishu://{app_id}/{chat_id}
@@ -36,6 +38,13 @@ pub(crate) fn parse_binding_to_target(
                 "single" | "external-single" => format!("user:{id}"),
                 "group" => format!("chat:{id}"),
                 other => anyhow::bail!("unknown wecom binding kind: {other}"),
+            };
+            // The smart-bot driver only knows its bot id and fills both slots
+            // with it. Two different values are not a bot id.
+            let target = if !parts[0].is_empty() && parts[0] == parts[1] {
+                format!("bot:{}/{target}", parts[0])
+            } else {
+                target
             };
             Ok(("wecom", Some(target)))
         }
@@ -89,6 +98,14 @@ pub(crate) fn resolve_mcp_send_route(
     }
 
     let raw_target = match target_override.map(str::trim).filter(|s| !s.is_empty()) {
+        // Another chat, same bot, unless the caller names one.
+        Some(t) if channel == "wecom" && !t.starts_with("bot:") => {
+            let t = normalize_dispatch_target(channel, t);
+            match default_target.as_deref().and_then(split_bot) {
+                Some((bot, _)) if channel == default_channel => format!("bot:{bot}/{t}"),
+                _ => t,
+            }
+        }
         Some(t) => t.to_string(),
         None => default_target.ok_or_else(|| {
             anyhow::anyhow!(
@@ -124,7 +141,15 @@ pub(crate) fn cron_delivery_target(binding: &str) -> anyhow::Result<(String, Str
     Ok((channel.to_string(), to))
 }
 
+/// `bot:<id>/<rest>` → `(<id>, <rest>)`.
+fn split_bot(target: &str) -> Option<(&str, &str)> {
+    target.strip_prefix("bot:")?.split_once('/')
+}
+
 fn wecom_dispatch_to_cron_to(dispatch: &str) -> anyhow::Result<String> {
+    if let Some((bot, rest)) = split_bot(dispatch) {
+        return Ok(format!("bot:{bot}/{}", wecom_dispatch_to_cron_to(rest)?));
+    }
     if let Some(id) = dispatch.strip_prefix("user:") {
         if id.is_empty() {
             anyhow::bail!("wecom user id is empty");
@@ -218,6 +243,34 @@ mod tests {
         let (channel, target) = parse_binding_to_target("wecom://corp/agent/group/chat-1").unwrap();
         assert_eq!(channel, "wecom");
         assert_eq!(target.as_deref(), Some("chat:chat-1"));
+    }
+
+    #[test]
+    fn a_wecom_chat_is_answered_by_its_own_bot() {
+        let single = "wecom://bot-b/bot-b/single/alice";
+        let (_, target) = parse_binding_to_target(single).unwrap();
+        assert_eq!(target.as_deref(), Some("bot:bot-b/user:alice"));
+        assert_eq!(
+            cron_delivery_target(single).unwrap().1,
+            "bot:bot-b/single:alice"
+        );
+        assert_eq!(
+            cron_delivery_target("wecom://bot-b/bot-b/group/g1")
+                .unwrap()
+                .1,
+            "bot:bot-b/group:g1"
+        );
+        // Another chat goes through the same bot; a named bot is left alone,
+        // and so is a send that starts outside WeCom.
+        let route = |binding: &str, to: &str| {
+            resolve_mcp_send_route(binding, Some("wecom"), Some(to))
+                .unwrap()
+                .1
+        };
+        assert_eq!(route(single, "group:g1"), "bot:bot-b/chat:g1");
+        assert_eq!(route(single, "bot:bot-c/chat:g1"), "bot:bot-c/chat:g1");
+        assert_eq!(route("cron://job", "single:bob"), "user:bob");
+        assert_eq!(route("seatalk://app/single/E1", "single:bob"), "user:bob");
     }
 
     #[test]
