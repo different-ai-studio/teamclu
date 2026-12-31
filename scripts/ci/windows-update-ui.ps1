@@ -1,5 +1,22 @@
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
+if (-not ('TeamCluUiInput' -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class TeamCluUiInput {
+  [DllImport("user32.dll")]
+  public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")]
+  public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr hWnd);
+  public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+  public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+}
+"@
+}
+
 $automationElement = [System.Windows.Automation.AutomationElement]
 $treeScope = [System.Windows.Automation.TreeScope]
 $controlType = [System.Windows.Automation.ControlType]
@@ -60,9 +77,53 @@ function Find-AppVersion([int]$AppId, [string]$Version) {
   } catch [System.Windows.Automation.ElementNotAvailableException] { return }
 }
 
-function Invoke-AppButton($Button) {
-  $invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
-  $Button.GetCurrentPattern($invokePattern).Invoke()
+function Invoke-AppButton($Button, [int]$AppId = 0) {
+  $pattern = $null
+  if ($Button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+    $pattern.Invoke()
+    return
+  }
+  if ($Button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+    $pattern.Toggle()
+    return
+  }
+
+  $buttonName = ''
+  try { $buttonName = $Button.Current.Name } catch {}
+  if ($AppId -gt 0) {
+    $process = Get-Process -Id $AppId -ErrorAction SilentlyContinue
+    if ($process -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
+      [void][TeamCluUiInput]::SetForegroundWindow($process.MainWindowHandle)
+      Start-Sleep -Milliseconds 100
+    }
+  }
+
+  $point = New-Object System.Windows.Point
+  $havePoint = $false
+  try { $havePoint = $Button.TryGetClickablePoint([ref]$point) } catch {}
+  if (-not $havePoint) {
+    $rect = $Button.Current.BoundingRectangle
+    if (-not $rect.IsEmpty -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+      $point = New-Object System.Windows.Point(($rect.Left + $rect.Width / 2.0), ($rect.Top + $rect.Height / 2.0))
+      $havePoint = $true
+    }
+  }
+  if ($havePoint) {
+    $x = [int][Math]::Round($point.X)
+    $y = [int][Math]::Round($point.Y)
+    [void][TeamCluUiInput]::SetCursorPos($x, $y)
+    Start-Sleep -Milliseconds 50
+    [TeamCluUiInput]::mouse_event([TeamCluUiInput]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 30
+    [TeamCluUiInput]::mouse_event([TeamCluUiInput]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+    Write-Host "Invoked button '$buttonName' via mouse click fallback at ($x, $y)"
+    return
+  }
+
+  $Button.SetFocus()
+  Start-Sleep -Milliseconds 50
+  [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+  Write-Host "Invoked button '$buttonName' via keyboard Enter fallback"
 }
 
 function Show-AppDiagnostics([int]$AppId) {
