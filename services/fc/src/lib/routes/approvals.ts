@@ -30,6 +30,20 @@ export function registerApprovals(router) {
     return { body: row };
   });
 
+  router.post("/v1/teams/:teamId/approval-connections/:connectionId/rotate-key", async (ctx) => {
+    const row = await ctx.repository.rotateApprovalConnectionKey(ctx.params.teamId, ctx.params.connectionId);
+    return { body: row };
+  });
+
+  router.put("/v1/teams/:teamId/approval-connections/:connectionId/approvers", async (ctx) => {
+    const row = await ctx.repository.putApprovalConnectionApprovers(
+      ctx.params.teamId,
+      ctx.params.connectionId,
+      ctx.json ?? {},
+    );
+    return { body: row };
+  });
+
   router.get("/v1/teams/:teamId/approval-actions", async (ctx) => {
     const items = await ctx.repository.listApprovalActions(ctx.params.teamId);
     return { body: { items } };
@@ -58,6 +72,22 @@ export function registerApprovals(router) {
   router.post("/v1/teams/:teamId/approval-calls", async (ctx) => {
     const out = await ctx.repository.submitApprovalCall(ctx.params.teamId, ctx.json ?? {});
     return { statusCode: out.decision === "allow" ? 200 : 201, body: out };
+  });
+
+  // Token connections: the cloud signs who asked, the agent's machine sends.
+  router.post("/v1/teams/:teamId/approval-tokens", async (ctx) => {
+    const out = await ctx.repository.issueApprovalToken(ctx.params.teamId, ctx.json ?? {});
+    return { statusCode: 201, body: out };
+  });
+
+  router.post("/v1/teams/:teamId/approval-tokens/:callId/result", async (ctx) => {
+    const out = await ctx.repository.reportApprovalTokenResult(ctx.params.teamId, ctx.params.callId, ctx.json ?? {});
+    return { body: out };
+  });
+
+  router.post("/v1/teams/:teamId/approval-requests/:requestId/token", async (ctx) => {
+    const out = await ctx.repository.takeApprovedRequestToken(ctx.params.teamId, ctx.params.requestId);
+    return { statusCode: 201, body: out };
   });
 
   router.get("/v1/teams/:teamId/approval-requests", async (ctx) => {
