@@ -9,6 +9,7 @@
 - **基线**: `origin/dev` `1cac3d669`（2026-12-30）。来自读代码，没有在环境里验证。
 - **给业务系统开发的接入说明**: [2026-12-31-business-system-integration-guide.md](2026-12-31-business-system-integration-guide.md)
 - **平台一侧的改动设计**: [2026-12-31-approval-token-platform-design.md](2026-12-31-approval-token-platform-design.md)（基线 `4b107de7f`）
+- **详细方案（每个场景的流程图）**: [2026-12-31-approval-token-detailed-design.md](2026-12-31-approval-token-detailed-design.md)
 
 ## 1. 模型
 
