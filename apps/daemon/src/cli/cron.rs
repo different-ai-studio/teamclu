@@ -75,7 +75,8 @@ pub enum CronAction {
         description: Option<String>,
         /// Where to post each result: this run's reply token (the chat you
         /// are in), or a channel's own target with --channel (wecom
-        /// single:<userid> / group:<chatid>).
+        /// single:<userid> / group:<chatid>, with bot:<bot_id>/ in front when
+        /// several bots are running).
         #[arg(long)]
         to: Option<String>,
         /// The channel for a --to that is not a reply token: wecom, feishu,
