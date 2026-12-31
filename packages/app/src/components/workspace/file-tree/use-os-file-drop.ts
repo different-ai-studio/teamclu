@@ -13,7 +13,7 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { basenameOf, dirnameOf, isPathUnder, isSamePath, joinPathLike } from "@/lib/fs-path";
+import { basenameOf, dirnameOf, isPathUnder, isSamePath } from "@/lib/fs-path";
 import type { CopyItemOptions } from "../file-tree-operations";
 import { allowFsScopeDirs } from "@/lib/fs-scope";
 import type { LibraryDropKind } from "@/lib/knowledge/documents-import";
@@ -40,7 +40,7 @@ export function useOsFileDrop({
   dragSourcePathRef,
   dragOverPathRef,
   flatNodesRef,
-  pushUndoRef,
+  moveIntoRef,
   setDragSourcePath,
   setDragOverPath,
   libraryKind = "workspace",
@@ -54,7 +54,8 @@ export function useOsFileDrop({
   dragSourcePathRef: React.MutableRefObject<string | null>;
   dragOverPathRef: React.MutableRefObject<string | null>;
   flatNodesRef: React.MutableRefObject<FlatTreeNode[]>;
-  pushUndoRef: React.MutableRefObject<WorkspaceState["pushUndo"]>;
+  /** Moves a dragged row into a directory, with the same checks as an HTML5 drop. */
+  moveIntoRef: React.MutableRefObject<(sourcePath: string, targetDir: string) => Promise<void>>;
   setDragSourcePath: (path: string | null) => void;
   setDragOverPath: (path: string | null) => void;
   /**
@@ -132,21 +133,7 @@ export function useOsFileDrop({
 
             // Drop landed on a directory in the file tree → move
             if (targetDir && !isSamePath(targetDir, sourcePath) && !isPathUnder(targetDir, sourcePath)) {
-              const fileName = basenameOf(sourcePath);
-              const newPath = joinPathLike(targetDir, fileName);
-              const { moveItem } = await import('../file-tree-operations');
-              const success = await moveItem(sourcePath, targetDir);
-              if (success) {
-                pushUndoRef.current({
-                  type: 'move',
-                  description: `Move ${fileName} to ${basenameOf(targetDir)}`,
-                  originalPath: sourcePath,
-                  newPath,
-                  isDirectory: false,
-                });
-                await refreshFileTree();
-                await expandDirectory(targetDir);
-              }
+              await moveIntoRef.current(sourcePath, targetDir);
               return;
             }
 
