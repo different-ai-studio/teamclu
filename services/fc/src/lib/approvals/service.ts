@@ -644,7 +644,10 @@ export function makeApprovalService(deps: ServiceDeps) {
       await store.settle(teamId);
       const outcome = await t.store.takeForAgent(requestId, caller.actorId);
       if (outcome === "not_found") throw new ApiError(404, "not_found", "approval request not found");
-      if (outcome === "expired") throw new ApiError(409, "approval_expired", "this request has expired; submit a new one");
+      // Settling may have expired it a moment ago; say so rather than "not approved".
+      const lapsed = outcome === "expired"
+        || (outcome === "not_approved" && (await store.getRequest(teamId, requestId))?.status === "expired");
+      if (lapsed) throw new ApiError(409, "approval_expired", "this request has expired; submit a new one");
       if (outcome !== "taken") {
         throw new ApiError(409, "approval_not_approved",
           "this request is not waiting to be sent: it is not approved, or it was already taken");
