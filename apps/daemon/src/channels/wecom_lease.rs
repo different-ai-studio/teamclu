@@ -1,9 +1,9 @@
 //! Team-wide WeCom bot leases (#2543).
 //!
-//! WeCom will keep two long connections for the same `bot_id` and split
-//! inbound messages across them. Channel config is per daemon, so this
-//! module asks the Cloud API who currently holds each bot before this
-//! machine opens a connection.
+//! WeCom keeps one long connection per `bot_id`: a new one closes the old, so
+//! two machines serving the same bot would keep cutting each other off.
+//! Channel config is per daemon, so this module asks the Cloud API who
+//! currently holds each bot before this machine opens a connection.
 
 use serde_json::{json, Value};
 
@@ -81,6 +81,15 @@ pub enum ClaimOutcome {
     Unavailable {
         message: String,
     },
+}
+
+/// Why this device may not connect a bot right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaseRefusal {
+    /// Another device holds the lease.
+    Conflict(String),
+    /// The Cloud API could not be asked.
+    Unavailable(String),
 }
 
 pub fn conflict_message(bot_id: &str, lease: &WecomBotLease) -> String {
@@ -333,15 +342,15 @@ pub async fn claim_bots_for_save(
     Ok(())
 }
 
-/// Claim bots at boot/reload. Conflicts are skipped (the other device keeps
-/// serving); Cloud API failures also skip so two machines do not both connect
-/// while the lease cannot be checked.
+/// Claim bots at boot/reload, and again for the ones refused then. Conflicts
+/// are skipped (the other device keeps serving); Cloud API failures also skip
+/// so two machines do not both connect while the lease cannot be checked.
 pub async fn claim_bots_for_start(
     backend: &dyn Backend,
     team_id: &str,
     device_id: &str,
     bot_ids: &[String],
-) -> (Vec<String>, Vec<(String, String)>) {
+) -> (Vec<String>, Vec<(String, LeaseRefusal)>) {
     let mut held = Vec::new();
     let mut blocked = Vec::new();
     for bot_id in bot_ids {
@@ -349,11 +358,11 @@ pub async fn claim_bots_for_start(
             ClaimOutcome::Held => held.push(bot_id.clone()),
             ClaimOutcome::Conflict { message, .. } => {
                 tracing::warn!(bot_id, %message, "WeCom bot lease conflict; not connecting");
-                blocked.push((bot_id.clone(), message));
+                blocked.push((bot_id.clone(), LeaseRefusal::Conflict(message)));
             }
             ClaimOutcome::Unavailable { message } => {
                 tracing::warn!(bot_id, %message, "WeCom bot lease unavailable; not connecting");
-                blocked.push((bot_id.clone(), message));
+                blocked.push((bot_id.clone(), LeaseRefusal::Unavailable(message)));
             }
         }
     }
