@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -69,21 +69,41 @@ const ICON_BY_KIND: Record<DocumentFileKind, IconName> = {
   other: "document-outline",
 };
 
+export type DocumentsPaneProps = {
+  embedded?: boolean;
+  initialRoot?: TeamDocumentRoot;
+  initialFolder?: string;
+  leftButton?: ReactNode;
+  onSelectDocument?: (doc: { path: string; name: string }) => void;
+};
+
 /**
  * 文档: read-only browse of the team's synced 资料库 (`documents/`) and 知识库
  * (`knowledge/`). One route per folder level — `folder` is the path below the
  * root — so the system back gesture walks up the tree.
  */
 export default function DocumentsRoute() {
+  const params = useLocalSearchParams<{ root?: string; folder?: string }>();
+  const folder = typeof params.folder === "string" ? params.folder : "";
+  return <DocumentsPane initialFolder={folder} initialRoot={parseRoot(params.root)} />;
+}
+
+export function DocumentsPane({
+  embedded = false,
+  initialRoot = "documents",
+  initialFolder = "",
+  leftButton,
+  onSelectDocument,
+}: DocumentsPaneProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const { state } = useOnboarding();
   const teamId = state.currentTeam?.id ?? "";
-  const params = useLocalSearchParams<{ root?: string; folder?: string }>();
-  const folder = typeof params.folder === "string" ? params.folder : "";
+  const [embeddedFolder, setEmbeddedFolder] = useState(initialFolder);
+  const folder = embedded ? embeddedFolder : initialFolder;
   const isTop = folder === "";
   // Only the top level switches roots; a folder belongs to the root it was opened from.
-  const [root, setRoot] = useState<TeamDocumentRoot>(() => parseRoot(params.root));
+  const [root, setRoot] = useState<TeamDocumentRoot>(initialRoot);
 
   const [listing, setListing] = useState<TeamDocumentListing | null>(
     () => listingCache.get(cacheKey(teamId, root)) ?? null,
@@ -156,7 +176,15 @@ export default function DocumentsRoute() {
 
   const openEntry = (entry: DocumentEntry) => {
     if (entry.kind === "folder") {
+      if (embedded) {
+        setEmbeddedFolder(entry.path);
+        return;
+      }
       router.push({ pathname: "/(app)/documents", params: { root, folder: entry.path } });
+      return;
+    }
+    if (onSelectDocument) {
+      onSelectDocument({ path: entry.path, name: entry.name });
       return;
     }
     router.push({
@@ -165,13 +193,26 @@ export default function DocumentsRoute() {
     });
   };
 
+  const popEmbeddedFolder = () => {
+    const slash = folder.lastIndexOf("/");
+    setEmbeddedFolder(slash < 0 ? "" : folder.slice(0, slash));
+  };
+
   const title = isTop ? t("Documents") : folder.slice(folder.lastIndexOf("/") + 1);
 
   return (
     <View style={styles.screen}>
       <GlassHeader>
         <View style={styles.headerSlot}>
-          <HeaderBackButton onPress={() => router.back()} />
+          {embedded ? (
+            isTop ? (
+              leftButton ?? null
+            ) : (
+              <HeaderBackButton onPress={popEmbeddedFolder} />
+            )
+          ) : (
+            <HeaderBackButton onPress={() => router.back()} />
+          )}
         </View>
         <Text numberOfLines={1} style={styles.headerTitle}>
           {title}

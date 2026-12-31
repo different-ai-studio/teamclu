@@ -9,10 +9,12 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { isAgentOnline, type ConnectedAgent } from "../../actors/connected-agent-types";
+import { isCompactLandscape, voiceMeterHeight } from "../../../ui/layout-metrics";
 import { colors, iosType, spacing, typography } from "../../../ui/theme";
 import { formatVoiceClock, voiceMeterBarHeight, voiceMeterBell, type VoicePhase } from "../voice-session";
 
@@ -46,6 +48,9 @@ export function VoiceCaptureScreen({
   onPickAgent,
 }: VoiceCaptureScreenProps) {
   const { t } = useTranslation();
+  const { width, height } = useWindowDimensions();
+  const compactLandscape = isCompactLandscape(width, height);
+  const meterHeight = voiceMeterHeight(width, height);
   const hint = (() => {
     switch (phase) {
       case "preparing":
@@ -65,23 +70,33 @@ export function VoiceCaptureScreen({
   const transcriptRef = useRef<ScrollView>(null);
 
   return (
-    <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
+    <SafeAreaView style={styles.root} edges={["top", "bottom", "left", "right"]}>
       {phase === "awaitingAgent" ? (
         <AgentPicker agents={pickableAgents} onCancel={onCancel} onPick={onPickAgent} />
       ) : (
-        <>
-          <View style={styles.center}>
-            <Text style={[styles.clock, phase !== "recording" && styles.hidden]}>
+        <View style={compactLandscape ? styles.bodyLandscape : styles.bodyPortrait}>
+          <View style={[styles.center, compactLandscape && styles.centerLandscape]}>
+            <Text
+              style={[
+                styles.clock,
+                compactLandscape && styles.clockLandscape,
+                phase !== "recording" && styles.hidden,
+              ]}
+            >
               {formatVoiceClock(durationMs)}
             </Text>
             {phase === "startingSession" || phase === "done" ? (
-              <View style={styles.meterSlot}>
+              <View style={[styles.meterSlot, { height: meterHeight }]}>
                 <ActivityIndicator color={colors.basalt} size="large" />
               </View>
             ) : (
-              <VoiceLevelMeter animating={phase === "recording"} level={phase === "recording" ? level : 0} />
+              <VoiceLevelMeter
+                animating={phase === "recording"}
+                height={meterHeight}
+                level={phase === "recording" ? level : 0}
+              />
             )}
-            <View style={styles.caption}>
+            <View style={[styles.caption, compactLandscape && styles.captionLandscape]}>
               {hint ? <Text style={styles.hint}>{hint}</Text> : null}
               {transcript ? (
                 <ScrollView
@@ -89,7 +104,10 @@ export function VoiceCaptureScreen({
                   onContentSizeChange={() => transcriptRef.current?.scrollToEnd({ animated: false })}
                   ref={transcriptRef}
                   showsVerticalScrollIndicator={false}
-                  style={styles.transcriptScroll}
+                  style={[
+                    styles.transcriptScroll,
+                    compactLandscape && styles.transcriptScrollLandscape,
+                  ]}
                 >
                   <Text style={styles.transcript}>{transcript}</Text>
                 </ScrollView>
@@ -97,7 +115,7 @@ export function VoiceCaptureScreen({
             </View>
           </View>
           {capturing ? (
-            <View style={styles.actions}>
+            <View style={[styles.actions, compactLandscape && styles.actionsLandscape]}>
               <Pressable
                 accessibilityLabel={t("Done recording")}
                 accessibilityRole="button"
@@ -113,14 +131,14 @@ export function VoiceCaptureScreen({
                 accessibilityRole="button"
                 hitSlop={12}
                 onPress={onCancel}
-                style={styles.cancel}
+                style={[styles.cancel, compactLandscape && styles.cancelLandscape]}
                 testID="voice.cancelRecordingButton"
               >
                 <Text style={styles.cancelText}>{t("Cancel")}</Text>
               </Pressable>
             </View>
           ) : null}
-        </>
+        </View>
       )}
     </SafeAreaView>
   );
@@ -192,7 +210,15 @@ const METER_BARS = 21;
 const TICK_MS = 60;
 
 /** iOS `VoiceLevelMeter`: a spindle of capsules riding a level-scaled wave. */
-function VoiceLevelMeter({ level, animating }: { level: number; animating: boolean }) {
+function VoiceLevelMeter({
+  level,
+  animating,
+  height = METER_HEIGHT,
+}: {
+  level: number;
+  animating: boolean;
+  height?: number;
+}) {
   const [time, setTime] = useState(0);
   const [reduceMotion, setReduceMotion] = useState(false);
   const startedAt = useRef(Date.now());
@@ -217,7 +243,7 @@ function VoiceLevelMeter({ level, animating }: { level: number; animating: boole
 
   const tick = animating && !reduceMotion ? time : 0;
   return (
-    <View style={styles.meterSlot}>
+    <View style={[styles.meterSlot, { height }]}>
       <View style={styles.meterBars}>
         {Array.from({ length: METER_BARS }, (_, index) => (
           <View
@@ -230,7 +256,7 @@ function VoiceLevelMeter({ level, animating }: { level: number; animating: boole
                   barCount: METER_BARS,
                   level,
                   time: tick,
-                  height: METER_HEIGHT,
+                  height,
                 }),
                 opacity: 0.3 + 0.55 * voiceMeterBell(index, METER_BARS),
               },
@@ -247,8 +273,23 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingBottom: 44,
   },
+  actionsLandscape: {
+    justifyContent: "center",
+    paddingBottom: 0,
+    paddingHorizontal: spacing.xxl,
+  },
+  bodyLandscape: {
+    flex: 1,
+    flexDirection: "row",
+  },
+  bodyPortrait: {
+    flex: 1,
+  },
   cancel: {
     marginTop: 24,
+  },
+  cancelLandscape: {
+    marginTop: 16,
   },
   cancelText: {
     color: colors.slate,
@@ -260,6 +301,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xxxl,
     paddingTop: spacing.xxxl,
     width: "100%",
+  },
+  captionLandscape: {
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.md,
   },
   card: {
     backgroundColor: colors.paper,
@@ -274,12 +319,18 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
   },
+  centerLandscape: {
+    paddingVertical: spacing.md,
+  },
   clock: {
     color: colors.slate,
     letterSpacing: 2,
     marginBottom: spacing.xxxl,
     ...iosType.captionMono,
     fontSize: 13,
+  },
+  clockLandscape: {
+    marginBottom: spacing.md,
   },
   doneButton: {
     alignItems: "center",
@@ -390,5 +441,8 @@ const styles = StyleSheet.create({
   transcriptScroll: {
     maxHeight: 180,
     width: "100%",
+  },
+  transcriptScrollLandscape: {
+    maxHeight: 110,
   },
 });

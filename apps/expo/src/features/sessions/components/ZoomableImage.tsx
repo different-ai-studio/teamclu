@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Animated, Image, StyleSheet, useWindowDimensions } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
@@ -37,6 +37,19 @@ export function ZoomableImage({ uri, onTap }: { uri: string; onTap?: () => void 
   const translateY = useRef(new Animated.Value(0)).current;
   // The animated values are write-only from JS; mirror them here.
   const current = useRef({ scale: 1, x: 0, y: 0, startScale: 1, startX: 0, startY: 0 }).current;
+
+  // Keep a zoomed photo inside the viewport after rotating the device.
+  useEffect(() => {
+    if (current.scale <= 1) return;
+    const x = clamp(current.x, panBound(width, current.scale));
+    const y = clamp(current.y, panBound(height, current.scale));
+    if (x !== current.x || y !== current.y) {
+      current.x = x;
+      current.y = y;
+      translateX.setValue(x);
+      translateY.setValue(y);
+    }
+  }, [current, height, translateX, translateY, width]);
 
   const settle = (nextScale: number, x: number, y: number, animated: boolean) => {
     current.scale = nextScale;

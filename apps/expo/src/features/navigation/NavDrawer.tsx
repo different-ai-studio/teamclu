@@ -36,13 +36,19 @@ export type NavDestination =
   | "mcp"
   | "env";
 
+/** All top-level sections reachable from the drawer / persistent sidebar. */
+export type NavSection = "sessions" | NavDestination;
+
 export type NavDrawerProps = {
   isPresented: boolean;
+  /** Currently active section (defaults to `"sessions"`). */
+  activeSection?: NavSection;
   /** A drag in from the left edge, or one released past the open threshold. */
   onOpen: () => void;
   onClose: () => void;
   onOpenSettings: () => void;
   onNavigate: (destination: NavDestination) => void;
+  onSelectSessions?: () => void;
   teamId: string;
   profileName: string;
   profileSubtitle?: string | null;
@@ -69,6 +75,90 @@ type IconName = React.ComponentProps<typeof Ionicons>["name"];
  */
 type NavIcon = IconName | { mci: React.ComponentProps<typeof MaterialCommunityIcons>["name"] };
 
+export type NavSidebarProps = {
+  activeSection?: NavSection;
+  onOpenSettings: () => void;
+  onNavigate: (destination: NavDestination) => void;
+  onSelectSessions?: () => void;
+  teamId: string;
+  profileName: string;
+  profileSubtitle?: string | null;
+  appsEnabled?: boolean;
+  width: number;
+};
+
+/**
+ * Persistent left navigation sidebar used in the three-column split layout
+ * (`width >= 1000dp`). Shares rows, order, and footer with `NavDrawer` and
+ * mirrors iOS `NavSidebarList` (`SessionsHome.columnSidebar`).
+ */
+export function NavSidebar({
+  activeSection = "sessions",
+  onOpenSettings,
+  onNavigate,
+  onSelectSessions,
+  teamId,
+  profileName,
+  profileSubtitle,
+  appsEnabled = false,
+  width,
+}: NavSidebarProps) {
+  const insets = useSafeAreaInsets();
+  const [appsCount, setAppsCount] = useState<number | null>(null);
+  const [moreExpanded, setMoreExpanded] = useState(cachedMoreExpanded);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadMoreExpanded().then((value) => {
+      if (!cancelled) setMoreExpanded(value);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!teamId || !appsEnabled) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const apps = await createConfiguredTeamAppsApi(cloudAuth).listApps(teamId);
+        if (!cancelled) setAppsCount(apps.length);
+      } catch {
+        // Keep whatever count we had; the row still opens the list.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [teamId, appsEnabled]);
+
+  const toggleMore = () => {
+    const next = !moreExpanded;
+    setMoreExpanded(next);
+    void saveMoreExpanded(next);
+  };
+
+  return (
+    <View style={[styles.sidebar, { width }]} testID="split.sidebar">
+      <NavSidebarContent
+        activeSection={activeSection}
+        appsCount={appsCount}
+        appsEnabled={appsEnabled}
+        bottomInset={insets.bottom}
+        moreExpanded={moreExpanded}
+        onNavigate={onNavigate}
+        onOpenSettings={onOpenSettings}
+        onSelectSessions={onSelectSessions ?? (() => {})}
+        onToggleMore={toggleMore}
+        profileName={profileName}
+        profileSubtitle={profileSubtitle ?? null}
+        showRowChevrons={false}
+      />
+    </View>
+  );
+}
+
 /**
  * Left-edge navigation drawer, laid out like the desktop sidebar
  * (`packages/app/src/components/sidebar/NavRail.tsx`):
@@ -84,9 +174,11 @@ type NavIcon = IconName | { mci: React.ComponentProps<typeof MaterialCommunityIc
  */
 export function NavDrawer({
   isPresented,
+  activeSection = "sessions",
   onClose,
   onOpenSettings,
   onNavigate,
+  onSelectSessions,
   teamId,
   profileName,
   profileSubtitle,
@@ -258,15 +350,18 @@ export function NavDrawer({
     setTimeout(() => onNavigate(destination), ANIMATION_DURATION + 16);
   };
 
+  const handleSelectSessions = () => {
+    onClose();
+    if (onSelectSessions) {
+      setTimeout(() => onSelectSessions(), ANIMATION_DURATION + 16);
+    }
+  };
+
   const toggleMore = () => {
     const next = !moreExpanded;
     setMoreExpanded(next);
     void saveMoreExpanded(next);
   };
-
-  const appVersion = Constants.expoConfig?.version
-    ? `v${Constants.expoConfig.version}`
-    : null;
 
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
@@ -307,123 +402,195 @@ export function NavDrawer({
           },
         ]}
       >
-        <ProfileHeader
-          displayName={profileName}
-          subtitle={profileSubtitle ?? null}
+        <NavSidebarContent
+          activeSection={activeSection}
+          appsCount={appsCount}
+          appsEnabled={appsEnabled}
+          bottomInset={insets.bottom}
+          moreExpanded={moreExpanded}
+          onNavigate={handleNavigate}
+          onOpenSettings={handleSettings}
+          onSelectSessions={handleSelectSessions}
+          onToggleMore={toggleMore}
+          profileName={profileName}
+          profileSubtitle={profileSubtitle ?? null}
         />
-
-        <ScrollView
-          contentContainerStyle={styles.listContent}
-          style={styles.list}
-        >
-          {/* 会话 is the screen underneath, so it is the active row and only closes.
-              Rows and order follow the desktop NavRail. */}
-          <NavRow active icon="file-tray-outline" label={t("Sessions")} onPress={onClose} />
-          <NavRow
-            icon="people-outline"
-            label={t("Contacts")}
-            onPress={() => handleNavigate("actors")}
-          />
-          <NavRow
-            icon="sparkles-outline"
-            label={t("Skills")}
-            onPress={() => handleNavigate("skills")}
-          />
-          {appsEnabled ? (
-            <NavRow
-              icon="browsers-outline"
-              label={t("Apps")}
-              onPress={() => handleNavigate("apps")}
-              trailing={appsCount ? String(appsCount) : null}
-            />
-          ) : null}
-
-          {/* A rule with the label floated in it, as the desktop draws it: the
-              line separates the everyday rows from the folded ones, and the
-              chevron flipping is the only motion needed. */}
-          <Pressable
-            accessibilityLabel={t("More")}
-            accessibilityRole="button"
-            accessibilityState={{ expanded: moreExpanded }}
-            hitSlop={4}
-            onPress={toggleMore}
-            style={styles.moreRule}
-          >
-            <View style={styles.moreLine} />
-            <View style={styles.moreLabelGroup}>
-              <Text style={styles.moreLabel}>{t("More")}</Text>
-              <Ionicons
-                color={colors.slate}
-                name={moreExpanded ? "chevron-up" : "chevron-down"}
-                size={11}
-              />
-            </View>
-            <View style={styles.moreLine} />
-          </Pressable>
-
-          {moreExpanded ? (
-            <>
-              <NavRow
-                icon="bookmark-outline"
-                label={t("Documents")}
-                onPress={() => handleNavigate("documents")}
-              />
-              <NavRow
-                icon="bulb-outline"
-                label={t("Ideas")}
-                onPress={() => handleNavigate("ideas")}
-              />
-              <NavRow
-                icon={{ mci: "keyboard-outline" }}
-                label={t("Shortcuts", { context: "nav" })}
-                onPress={() => handleNavigate("shortcuts")}
-              />
-              <NavRow
-                icon={{ mci: "power-plug-outline" }}
-                label={t("MCP")}
-                onPress={() => handleNavigate("mcp")}
-              />
-              <NavRow
-                icon="cube-outline"
-                label={t("Key vault")}
-                onPress={() => handleNavigate("env")}
-              />
-            </>
-          ) : null}
-        </ScrollView>
-
-        <View style={styles.footer}>
-          <Hairline />
-          <Pressable
-            accessibilityLabel={t("Settings")}
-            accessibilityRole="button"
-            onPress={handleSettings}
-            style={({ pressed }) => [
-              styles.footerRow,
-              pressed ? styles.pressed : null,
-              { paddingBottom: 14 + Math.max(insets.bottom - 4, 0) },
-            ]}
-          >
-            <Ionicons
-              color={colors.basalt}
-              name="settings-outline"
-              size={18}
-              style={styles.footerIcon}
-            />
-            <Text style={styles.footerLabel}>{t("Settings")}</Text>
-            <View style={styles.spacer} />
-            {appVersion ? (
-              <Text style={styles.trailing}>{appVersion}</Text>
-            ) : null}
-            <Ionicons
-              color={colors.slate}
-              name="chevron-forward"
-              size={14}
-            />
-          </Pressable>
-        </View>
       </Animated.View>
     </View>
+  );
+}
+
+function NavSidebarContent({
+  activeSection,
+  appsCount,
+  appsEnabled,
+  bottomInset,
+  moreExpanded,
+  onNavigate,
+  onOpenSettings,
+  onSelectSessions,
+  onToggleMore,
+  profileName,
+  profileSubtitle,
+  showRowChevrons = true,
+}: {
+  activeSection: NavSection;
+  appsCount: number | null;
+  appsEnabled: boolean;
+  bottomInset: number;
+  moreExpanded: boolean;
+  onNavigate: (destination: NavDestination) => void;
+  onOpenSettings: () => void;
+  onSelectSessions: () => void;
+  onToggleMore: () => void;
+  profileName: string;
+  profileSubtitle: string | null;
+  showRowChevrons?: boolean;
+}) {
+  const { t } = useTranslation();
+  const appVersion = Constants.expoConfig?.version
+    ? `v${Constants.expoConfig.version}`
+    : null;
+
+  return (
+    <>
+      <ProfileHeader
+        displayName={profileName}
+        subtitle={profileSubtitle}
+      />
+
+      <ScrollView
+        contentContainerStyle={styles.listContent}
+        style={styles.list}
+      >
+        {/* Rows and order follow the desktop NavRail. */}
+        <NavRow
+          active={activeSection === "sessions"}
+          icon="file-tray-outline"
+          label={t("Sessions")}
+          onPress={onSelectSessions}
+          showChevron={showRowChevrons}
+        />
+        <NavRow
+          active={activeSection === "actors"}
+          icon="people-outline"
+          label={t("Contacts")}
+          onPress={() => onNavigate("actors")}
+          showChevron={showRowChevrons}
+        />
+        <NavRow
+          active={activeSection === "skills"}
+          icon="sparkles-outline"
+          label={t("Skills")}
+          onPress={() => onNavigate("skills")}
+          showChevron={showRowChevrons}
+        />
+        {appsEnabled ? (
+          <NavRow
+            active={activeSection === "apps"}
+            icon="browsers-outline"
+            label={t("Apps")}
+            onPress={() => onNavigate("apps")}
+            showChevron={showRowChevrons}
+            trailing={appsCount ? String(appsCount) : null}
+          />
+        ) : null}
+
+        {/* A rule with the label floated in it, as the desktop draws it: the
+            line separates the everyday rows from the folded ones, and the
+            chevron flipping is the only motion needed. */}
+        <Pressable
+          accessibilityLabel={t("More")}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: moreExpanded }}
+          hitSlop={4}
+          onPress={onToggleMore}
+          style={styles.moreRule}
+        >
+          <View style={styles.moreLine} />
+          <View style={styles.moreLabelGroup}>
+            <Text style={styles.moreLabel}>{t("More")}</Text>
+            <Ionicons
+              color={colors.slate}
+              name={moreExpanded ? "chevron-up" : "chevron-down"}
+              size={11}
+            />
+          </View>
+          <View style={styles.moreLine} />
+        </Pressable>
+
+        {moreExpanded ? (
+          <>
+            <NavRow
+              active={activeSection === "documents"}
+              icon="bookmark-outline"
+              label={t("Documents")}
+              onPress={() => onNavigate("documents")}
+              showChevron={showRowChevrons}
+            />
+            <NavRow
+              active={activeSection === "ideas"}
+              icon="bulb-outline"
+              label={t("Ideas")}
+              onPress={() => onNavigate("ideas")}
+              showChevron={showRowChevrons}
+            />
+            <NavRow
+              active={activeSection === "shortcuts"}
+              icon={{ mci: "keyboard-outline" }}
+              label={t("Shortcuts", { context: "nav" })}
+              onPress={() => onNavigate("shortcuts")}
+              showChevron={showRowChevrons}
+            />
+            <NavRow
+              active={activeSection === "mcp"}
+              icon={{ mci: "power-plug-outline" }}
+              label={t("MCP")}
+              onPress={() => onNavigate("mcp")}
+              showChevron={showRowChevrons}
+            />
+            <NavRow
+              active={activeSection === "env"}
+              icon="cube-outline"
+              label={t("Key vault")}
+              onPress={() => onNavigate("env")}
+              showChevron={showRowChevrons}
+            />
+          </>
+        ) : null}
+      </ScrollView>
+
+      <View style={styles.footer}>
+        <Hairline />
+        <Pressable
+          accessibilityLabel={t("Settings")}
+          accessibilityRole="button"
+          onPress={onOpenSettings}
+          style={({ pressed }) => [
+            styles.footerRow,
+            pressed ? styles.pressed : null,
+            { paddingBottom: 14 + Math.max(bottomInset - 4, 0) },
+          ]}
+        >
+          <Ionicons
+            color={colors.basalt}
+            name="settings-outline"
+            size={18}
+            style={styles.footerIcon}
+          />
+          <Text style={styles.footerLabel}>{t("Settings")}</Text>
+          <View style={styles.spacer} />
+          {appVersion ? (
+            <Text style={styles.trailing}>{appVersion}</Text>
+          ) : null}
+          <Ionicons
+            color={colors.slate}
+            name="chevron-forward"
+            size={14}
+          />
+        </Pressable>
+      </View>
+    </>
   );
 }
 
@@ -432,12 +599,14 @@ function NavRow({
   icon,
   label,
   onPress,
+  showChevron = true,
   trailing = null,
 }: {
   active?: boolean;
   icon: NavIcon;
   label: string;
   onPress: () => void;
+  showChevron?: boolean;
   trailing?: string | null;
 }) {
   return (
@@ -475,7 +644,7 @@ function NavRow({
       </Text>
       <View style={styles.spacer} />
       {trailing ? <Text style={styles.trailing}>{trailing}</Text> : null}
-      {active ? null : (
+      {active || !showChevron ? null : (
         <Ionicons color={colors.slate} name="chevron-forward" size={14} />
       )}
     </Pressable>
@@ -548,6 +717,11 @@ const styles = StyleSheet.create({
     left: 0,
     position: "absolute",
     top: 0,
+  },
+  sidebar: {
+    backgroundColor: colors.mist,
+    borderRightColor: colors.hairline,
+    borderRightWidth: StyleSheet.hairlineWidth,
   },
   footer: {
     backgroundColor: colors.mist,

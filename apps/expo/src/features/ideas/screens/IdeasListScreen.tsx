@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import type { ReactNode } from "react";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -42,6 +43,8 @@ export type IdeasListScreenProps = {
   bottomInset?: number;
   /** Shown as a back chevron: the screen is pushed from the session home menu. */
   onBack?: () => void;
+  /** Optional leading button (e.g. menu button in two-column split mode). */
+  leftButton?: ReactNode;
   actorNames?: ReadonlyMap<string, string>;
   currentActorId: string | null;
   onArchiveBatch?: (ideaIds: string[]) => Promise<void>;
@@ -60,12 +63,14 @@ export type IdeasListScreenProps = {
 
 function HeaderBar({
   count,
+  leftButton,
   onBack,
   onCreate,
   onOpenArchived,
   onOpenStats,
 }: {
   count: number;
+  leftButton?: ReactNode;
   onBack?: () => void;
   onCreate?: () => void;
   onOpenArchived?: () => void;
@@ -75,7 +80,7 @@ function HeaderBar({
   return (
     <PageHeader
       count={count}
-      left={onBack ? <HeaderBackButton onPress={onBack} /> : undefined}
+      left={leftButton ?? (onBack ? <HeaderBackButton onPress={onBack} /> : undefined)}
       right={
         <View style={styles.toolbarGroup}>
           {onOpenStats ? (
@@ -123,6 +128,7 @@ function HeaderBar({
 
 export function IdeasListScreen({
   bottomInset = 0,
+  leftButton,
   onBack,
   actorNames,
   currentActorId,
@@ -272,6 +278,7 @@ export function IdeasListScreen({
   const headerBar = (
     <HeaderBar
       count={state.ideas.length}
+      leftButton={leftButton}
       onBack={onBack}
       onCreate={onCreate}
       onOpenArchived={onOpenArchived}

@@ -35,7 +35,7 @@ export type TeamResourceDetailScreenProps = {
   api: TeamResourcesApi;
   /** Display names for actor ids (owner, version authors). */
   actorName?: (actorId: string) => string | null;
-  onClose: () => void;
+  onClose?: () => void;
 };
 
 const skillMarkdownStyles = buildMarkdownStyles({
@@ -62,7 +62,7 @@ export function TeamResourceDetailScreen(props: TeamResourceDetailScreenProps) {
     <View style={styles.screen}>
       <GlassHeader>
         <View style={styles.headerSlot}>
-          <HeaderBackButton onPress={onClose} />
+          {onClose ? <HeaderBackButton onPress={onClose} /> : null}
         </View>
         <Text numberOfLines={1} style={styles.headerTitle}>
           {title}

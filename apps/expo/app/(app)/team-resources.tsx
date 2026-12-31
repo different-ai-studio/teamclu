@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { useConnectedAgentsStore, useOnboarding } from "../_layout";
@@ -12,6 +12,7 @@ import {
   saveStoredSubjectAgentId,
 } from "../../src/features/actors/resource-subject-agent";
 import { ActorResourceListScreen } from "../../src/features/actors/screens/ActorResourceListScreen";
+import type { TeamResourceDetailItem } from "../../src/features/actors/screens/TeamResourceDetailScreen";
 import {
   createTeamResourcesApi,
   type TeamEnvSecret,
@@ -36,6 +37,13 @@ const emptyAgentsState: ConnectedAgentsStoreState = {
 };
 const getEmptyAgentsState = () => emptyAgentsState;
 
+export type TeamResourcesPaneProps = {
+  kind: TeamResourceKind;
+  embedded?: boolean;
+  leftButton?: ReactNode;
+  onSelectItem?: (item: TeamResourceDetailItem, actorId: string | null) => void;
+};
+
 /**
  * The nav drawer's 技能 / MCP / 密钥保险箱 pages: the whole team catalog, not
  * one actor's installs. Skills and MCP are installed per agent, so — like the
@@ -43,11 +51,19 @@ const getEmptyAgentsState = () => emptyAgentsState;
  * installs. Env has no actor dimension.
  */
 export default function TeamResourcesRoute() {
+  const params = useLocalSearchParams<{ kind?: string }>();
+  return <TeamResourcesPane kind={parseKind(params.kind)} />;
+}
+
+export function TeamResourcesPane({
+  kind,
+  embedded = false,
+  leftButton,
+  onSelectItem,
+}: TeamResourcesPaneProps) {
   const { t } = useTranslation();
   const router = useRouter();
   const { state } = useOnboarding();
-  const params = useLocalSearchParams<{ kind?: string }>();
-  const kind = parseKind(params.kind);
   const teamId = state.currentTeam?.id ?? "";
   const usesAgent = isActorScopedResource(kind);
 
@@ -177,13 +193,18 @@ export default function TeamResourcesRoute() {
       isLoading={isLoading}
       isRefreshing={isRefreshing}
       kind={kind}
-      onClose={() => router.back()}
-      onOpen={(item) =>
+      leftButton={leftButton}
+      onClose={embedded ? undefined : () => router.back()}
+      onOpen={(item) => {
+        if (onSelectItem) {
+          onSelectItem(item, actorId);
+          return;
+        }
         router.push({
           pathname: "/(app)/team-resource-detail",
           params: { item: JSON.stringify(item), actorId: actorId ?? "" },
-        })
-      }
+        });
+      }}
       onRefresh={refresh}
       scope="team"
       servers={servers}

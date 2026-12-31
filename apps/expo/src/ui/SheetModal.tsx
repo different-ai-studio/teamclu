@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Modal, Platform, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { MODAL_SUPPORTED_ORIENTATIONS } from "./layout-metrics";
 import { colors } from "./theme";
 
 export type SheetModalProps = {
@@ -45,12 +46,18 @@ export function SheetModal({
       animationType="slide"
       onRequestClose={onRequestClose}
       presentationStyle={presentationStyle}
+      supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
       visible={visible}
     >
       <View
         style={[
           styles.container,
-          { paddingBottom: insets.bottom, paddingTop: Platform.OS === "ios" ? 0 : insets.top },
+          {
+            paddingBottom: insets.bottom,
+            paddingLeft: insets.left,
+            paddingRight: insets.right,
+            paddingTop: Platform.OS === "ios" ? 0 : insets.top,
+          },
         ]}
       >
         {children}

@@ -21,12 +21,28 @@ import { showToast } from "../../src/ui/Toast";
 
 type BusyAction = "toggleStatus" | "archive" | "save" | null;
 
+export type IdeaDetailPaneProps = {
+  ideaId: string | null;
+  embedded?: boolean;
+  onDismissed?: () => void;
+  onSelectSession?: (sessionId: string) => void;
+};
+
 export default function IdeaDetailRoute() {
+  const params = useLocalSearchParams<{ ideaId?: string }>();
+  const ideaId = typeof params.ideaId === "string" ? params.ideaId : null;
+  return <IdeaDetailPane ideaId={ideaId} />;
+}
+
+export function IdeaDetailPane({
+  ideaId,
+  embedded = false,
+  onDismissed,
+  onSelectSession,
+}: IdeaDetailPaneProps) {
   const { t: tHook } = useTranslation();
   const router = useRouter();
   const { state } = useOnboarding();
-  const params = useLocalSearchParams<{ ideaId?: string }>();
-  const ideaId = typeof params.ideaId === "string" ? params.ideaId : null;
   const teamId = state.currentTeam?.id ?? "";
   const currentActorId = state.currentMemberActorId;
 
@@ -270,7 +286,8 @@ export default function IdeaDetailRoute() {
         try {
           await ideasApi.archive(idea.ideaId);
           showToast("success", tHook("Idea archived"));
-          router.back();
+          if (embedded) onDismissed?.();
+          else router.back();
         } catch (err) {
           showToast(
             "error",
@@ -320,18 +337,28 @@ export default function IdeaDetailRoute() {
         void images.addImages(source);
       }}
       onArchive={handleArchive}
-      onClose={() => router.back()}
+      onClose={embedded ? undefined : () => router.back()}
       onRefresh={() => {
         void refresh();
       }}
       onRemoveProgressAttachment={images.removeAttachment}
       onSaveContent={handleSaveContent}
-      onSelectSession={(sessionId) => router.replace(`/(app)/sessions/${sessionId}`)}
+      onSelectSession={(sessionId) => {
+        if (onSelectSession) {
+          onSelectSession(sessionId);
+          return;
+        }
+        router.replace(`/(app)/sessions/${sessionId}`);
+      }}
       onSetStatus={handleSetStatus}
       onStartSession={
         idea
           ? () => {
-              router.replace(`/(app)/new-session?ideaId=${idea.ideaId}`);
+              if (embedded) {
+                router.push(`/(app)/new-session?ideaId=${idea.ideaId}`);
+              } else {
+                router.replace(`/(app)/new-session?ideaId=${idea.ideaId}`);
+              }
             }
           : undefined
       }

@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -30,7 +30,14 @@ import { rememberTeamApps } from "../../src/features/apps/team-apps-memory";
 import { cloudAuth } from "../../src/lib/auth/cloud-auth";
 import { Hairline } from "../../src/ui/atoms/Hairline";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../src/ui/GlassHeader";
+import { HeaderBackButton } from "../../src/ui/HeaderBackButton";
 import { colors, hai, radii, spacing, typography } from "../../src/ui/theme";
+
+export type TeamAppsPaneProps = {
+  embedded?: boolean;
+  leftButton?: ReactNode;
+  onSelectApp?: (appId: string) => void;
+};
 
 /**
  * Team apps list, opened from the shortcuts drawer. Port of iOS
@@ -38,6 +45,14 @@ import { colors, hai, radii, spacing, typography } from "../../src/ui/theme";
  * asks for the first app rather than shrugging.
  */
 export default function TeamAppsRoute() {
+  return <TeamAppsPane />;
+}
+
+export function TeamAppsPane({
+  embedded = false,
+  leftButton,
+  onSelectApp,
+}: TeamAppsPaneProps) {
   const { t } = useTranslation();
   const router = useRouter();
   const { state } = useOnboarding();
@@ -91,9 +106,11 @@ export default function TeamAppsRoute() {
   return (
     <View style={styles.screen}>
       <GlassHeader>
-        <View style={styles.headerSlot} />
+        <View style={styles.headerSlot}>
+          {leftButton ?? (embedded ? null : <HeaderBackButton onPress={() => router.back()} />)}
+        </View>
         <Text style={styles.headerTitle}>{t("Team apps")}</Text>
-        <View style={styles.headerSlotGroup}>
+        <View style={styles.headerSlot}>
           <Pressable
             accessibilityLabel={t("New app")}
             accessibilityRole="button"
@@ -102,15 +119,6 @@ export default function TeamAppsRoute() {
             style={styles.headerSlot}
           >
             <Ionicons color={colors.cinnabar} name="add" size={26} />
-          </Pressable>
-          <Pressable
-            accessibilityLabel={t("Close")}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={() => router.back()}
-            style={styles.headerSlot}
-          >
-            <Ionicons color={colors.onyx} name="close" size={26} />
           </Pressable>
         </View>
       </GlassHeader>
@@ -176,12 +184,16 @@ export default function TeamAppsRoute() {
                 <View key={app.id}>
                   <TeamAppRow
                     app={app}
-                    onPress={() =>
+                    onPress={() => {
+                      if (onSelectApp) {
+                        onSelectApp(app.id);
+                        return;
+                      }
                       router.push({
                         pathname: "/(app)/team-app-detail",
                         params: { appId: app.id },
-                      })
-                    }
+                      });
+                    }}
                   />
                   {index < visibleApps.length - 1 ? <Hairline style={styles.rowDivider} /> : null}
                 </View>

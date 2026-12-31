@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -106,7 +107,11 @@ export function ServerSettingsSheet({ onCancel, onSaved }: ServerSettingsSheetPr
         />
       </View>
       <Hairline />
-      <View style={styles.body}>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        style={styles.scroll}
+      >
         <Text style={styles.label}>{t("Server address")}</Text>
         <TextInput
           autoCapitalize="none"
@@ -162,7 +167,7 @@ export function ServerSettingsSheet({ onCancel, onSaved }: ServerSettingsSheetPr
             ) : null}
           </View>
         ) : null}
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -233,6 +238,9 @@ const styles = StyleSheet.create({
     color: colors.onyx,
     ...typography.body,
     fontWeight: "600",
+  },
+  scroll: {
+    flex: 1,
   },
   sheet: {
     backgroundColor: colors.mist,

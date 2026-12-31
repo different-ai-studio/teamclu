@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -44,7 +45,9 @@ export type ActorResourceListScreenProps = {
   errorMessage?: string | null;
   isLoading: boolean;
   kind: TeamResourceKind;
-  onClose: () => void;
+  /** Optional leading button (e.g. menu button in two-column split mode). */
+  leftButton?: ReactNode;
+  onClose?: () => void;
   servers?: ReadonlyArray<TeamMcpServer>;
   skills?: ReadonlyArray<TeamSkill>;
   /** `actor` (default): one actor's installs, closed with ✕. `team`: the whole catalog, pushed. */
@@ -127,6 +130,7 @@ export function ActorResourceListScreen({
   errorMessage,
   isLoading,
   kind,
+  leftButton,
   onClose,
   servers,
   skills,
@@ -148,15 +152,17 @@ export function ActorResourceListScreen({
     <View style={styles.screen}>
       <GlassHeader>
         <View style={styles.headerSlot}>
-          {isTeam ? <HeaderBackButton onPress={onClose} /> : null}
+          {leftButton ?? (isTeam && onClose ? <HeaderBackButton onPress={onClose} /> : null)}
         </View>
         <Text style={styles.headerTitle}>{screenTitle(kind, scope)}</Text>
         {isTeam ? (
           <View style={styles.headerSlot} />
-        ) : (
+        ) : onClose ? (
           <Pressable hitSlop={8} onPress={onClose} style={styles.headerSlot}>
             <Ionicons color={colors.onyx} name="close" size={26} />
           </Pressable>
+        ) : (
+          <View style={styles.headerSlot} />
         )}
       </GlassHeader>
 

@@ -1,9 +1,11 @@
 import * as Application from "expo-application";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AppState, Modal, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Hairline } from "../../ui/atoms/Hairline";
+import { MODAL_SUPPORTED_ORIENTATIONS } from "../../ui/layout-metrics";
 import { colors, radii, spacing, typography } from "../../ui/theme";
 import {
   androidUpdateManifestUrl,
@@ -34,6 +36,7 @@ function formatSize(bytes: number): string {
  */
 export function AndroidUpdatePrompt() {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const [manifest, setManifest] = useState<AndroidUpdateManifest | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "available" });
   const lastCheckedAt = useRef<number | null>(null);
@@ -141,30 +144,48 @@ export function AndroidUpdatePrompt() {
         : { label: t("Update now"), onPress: startDownload };
 
   return (
-    <Modal animationType="fade" onRequestClose={dismiss} transparent visible>
-      <View style={styles.backdrop}>
+    <Modal
+      animationType="fade"
+      onRequestClose={dismiss}
+      supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
+      transparent
+      visible
+    >
+      <View
+        style={[
+          styles.backdrop,
+          {
+            paddingBottom: spacing.lg + insets.bottom,
+            paddingLeft: spacing.lg + insets.left,
+            paddingRight: spacing.lg + insets.right,
+            paddingTop: spacing.lg + insets.top,
+          },
+        ]}
+      >
         <View style={styles.card}>
-          <Text style={styles.title}>{t("New version {{version}}", { version: manifest.version })}</Text>
-          {manifest.notes ? <Text style={styles.body}>{manifest.notes}</Text> : null}
-          {manifest.size > 0 ? (
-            <Text style={styles.meta}>{t("Download size {{size}}", { size: formatSize(manifest.size) })}</Text>
-          ) : null}
-          {phase.kind === "downloading" ? (
-            <View style={styles.progressWrap}>
-              <View style={styles.progressTrack}>
-                <View style={[styles.progressFill, { width: `${Math.round(phase.progress * 100)}%` }]} />
+          <ScrollView bounces={false} style={styles.cardBody}>
+            <Text style={styles.title}>{t("New version {{version}}", { version: manifest.version })}</Text>
+            {manifest.notes ? <Text style={styles.body}>{manifest.notes}</Text> : null}
+            {manifest.size > 0 ? (
+              <Text style={styles.meta}>{t("Download size {{size}}", { size: formatSize(manifest.size) })}</Text>
+            ) : null}
+            {phase.kind === "downloading" ? (
+              <View style={styles.progressWrap}>
+                <View style={styles.progressTrack}>
+                  <View style={[styles.progressFill, { width: `${Math.round(phase.progress * 100)}%` }]} />
+                </View>
+                <Text style={styles.meta}>
+                  {t("Downloading… {{percent}}%", { percent: Math.round(phase.progress * 100) })}
+                </Text>
               </View>
-              <Text style={styles.meta}>
-                {t("Downloading… {{percent}}%", { percent: Math.round(phase.progress * 100) })}
-              </Text>
-            </View>
-          ) : null}
-          {phase.kind === "downloaded" ? (
-            <Text style={styles.meta}>{t("Downloaded. Follow the system prompt to install.")}</Text>
-          ) : null}
-          {phase.kind === "failed" ? (
-            <Text style={styles.error}>{t("Update failed: {{message}}", { message: phase.message })}</Text>
-          ) : null}
+            ) : null}
+            {phase.kind === "downloaded" ? (
+              <Text style={styles.meta}>{t("Downloaded. Follow the system prompt to install.")}</Text>
+            ) : null}
+            {phase.kind === "failed" ? (
+              <Text style={styles.error}>{t("Update failed: {{message}}", { message: phase.message })}</Text>
+            ) : null}
+          </ScrollView>
           <Hairline style={styles.divider} />
           <View style={styles.buttons}>
             <Pressable
@@ -237,8 +258,13 @@ const styles = StyleSheet.create({
     borderColor: colors.hairline,
     borderRadius: radii.card,
     borderWidth: StyleSheet.hairlineWidth,
+    maxHeight: "100%",
     maxWidth: 380,
+    overflow: "hidden",
     width: "100%",
+  },
+  cardBody: {
+    flexShrink: 1,
   },
   divider: {
     marginTop: spacing.lg,

@@ -15,6 +15,8 @@ import {
 import { Image } from "expo-image";
 
 import { t } from "../../../lib/i18n";
+import { userBubbleMaxWidth } from "../../../ui/layout-metrics";
+import { usePaneWidth } from "../../../ui/pane-width";
 import { colors, hai, iosType, radii, spacing, typography } from "../../../ui/theme";
 import type { FeedbackKind } from "../cloud-api";
 import type { MessageAttachment, SessionMessage } from "../session-types";
@@ -182,6 +184,8 @@ export function SessionMessageRow({
   senderAvatar,
 }: SessionMessageRowProps) {
   const { t: tHook } = useTranslation();
+  const paneWidth = usePaneWidth();
+  const bubbleMaxWidth = userBubbleMaxWidth(paneWidth);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [noteExpanded, setNoteExpanded] = useState(false);
 
@@ -452,8 +456,8 @@ export function SessionMessageRow({
             ? [styles.surface, styles.surfaceAgent, styles.surfaceFlat]
             : [
                 styles.surface,
-                isAgentReply ? styles.surfaceAgent : styles.surfaceBounded,
-                !isAgentReply && hasBlockMarkdown(body) ? styles.surfaceBlock : null,
+                isAgentReply ? styles.surfaceAgent : { maxWidth: bubbleMaxWidth },
+                !isAgentReply && hasBlockMarkdown(body) ? { width: bubbleMaxWidth } : null,
                 isOwnMessage ? styles.surfaceOwn : styles.surfaceOther,
                 pressed ? styles.surfacePressed : null,
               ]
@@ -816,15 +820,6 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 14,
     paddingVertical: 10,
-  },
-  /* iOS caps user bubbles at 260pt in the compact size class; assistant
-     replies run to the full column width instead. */
-  surfaceBounded: {
-    maxWidth: 260,
-  },
-  // See `hasBlockMarkdown`: lists and headings need a definite width.
-  surfaceBlock: {
-    width: 260,
   },
   surfaceAgent: {
     alignSelf: "stretch",

@@ -1,5 +1,6 @@
+import { Ionicons } from "@expo/vector-icons";
 import { Redirect, useFocusEffect, useRouter } from "expo-router";
-import { AppState, StyleSheet, View } from "react-native";
+import { AppState, Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { rememberOpeningSession } from "../../../../src/features/sessions/opening-session";
 import { prefetchSessionMessages } from "../../../../src/features/sessions/session-detail-cache";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -41,8 +42,41 @@ import {
 } from "../../../../src/features/sessions/zero-agent-reminder-store";
 import {
   NavDrawer,
+  NavSidebar,
   type NavDestination,
+  type NavSection,
 } from "../../../../src/features/navigation/NavDrawer";
+import { SplitDetailPlaceholder } from "../../../../src/features/navigation/SplitDetailPlaceholder";
+import {
+  clearSplitSession,
+  getSplitSelectionSnapshot,
+  loadLastSplitSessionId,
+  pickRestoredSessionId,
+  selectSplitSession,
+  subscribeSplitSelection,
+} from "../../../../src/features/navigation/split-layout-store";
+import {
+  splitDetailPaneWidth,
+  splitLayoutMode,
+  splitListColumnWidth,
+  splitSidebarWidth,
+} from "../../../../src/ui/layout-metrics";
+import { PaneWidthProvider } from "../../../../src/ui/pane-width";
+import { colors } from "../../../../src/ui/theme";
+import { SessionDetailPane } from "./[sessionId]";
+import { ActorsListPane } from "../actors";
+import { IdeasListPane } from "../ideas";
+import { ActorDetailPane } from "../../actor-detail";
+import { IdeaDetailPane } from "../../idea-detail";
+import { TeamAppsPane } from "../../team-apps";
+import { TeamAppDetailPane } from "../../team-app-detail";
+import { TeamResourcesPane } from "../../team-resources";
+import { TeamResourceDetailPane } from "../../team-resource-detail";
+import { DocumentsPane } from "../../documents";
+import { DocumentPreviewPane } from "../../document-preview";
+import { ShortcutsBrowsePane } from "../../shortcuts-browse";
+import { ShortcutWebScreen } from "../../../../src/features/shortcuts/ShortcutWebScreen";
+import type { TeamResourceDetailItem } from "../../../../src/features/actors/screens/TeamResourceDetailScreen";
 import { useAppsFeatureEnabled } from "../../../../src/features/apps/use-apps-feature";
 import {
   createConfiguredTeamAppsApi,
@@ -85,14 +119,40 @@ type ContextNames = {
 const EMPTY_NAMES: ContextNames = { apps: new Map(), ideas: new Map() };
 const contextNamesByTeam = new Map<string, ContextNames>();
 
+type SplitSectionDetail =
+  | { kind: "actor"; actorId: string }
+  | { kind: "idea"; ideaId: string }
+  | { kind: "app"; appId: string }
+  | { kind: "resource"; item: TeamResourceDetailItem; actorId: string | null }
+  | { kind: "document"; path: string; name: string }
+  | { kind: "link"; url: string; title: string };
+
 export default function SessionsIndexRoute() {
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
+  const layoutMode = splitLayoutMode(windowWidth);
+  const usesSplitLayout = layoutMode !== "compact";
+  const sidebarWidth = layoutMode === "threeColumn" ? splitSidebarWidth(windowWidth) : 0;
+  const listWidth = usesSplitLayout ? splitListColumnWidth(windowWidth) : windowWidth;
+  const detailWidth = splitDetailPaneWidth(windowWidth);
+  const [activeSection, setActiveSection] = useState<NavSection>("sessions");
+  const [splitDetail, setSplitDetail] = useState<SplitSectionDetail | null>(null);
+
   const { state } = useOnboarding();
   const href = routeToHref(state.route);
   const controllerRef = useRef<ReturnType<typeof createSessionsController> | null>(null);
   const teamIdRef = useRef<string | null>(null);
   const activeTeamId = state.currentTeam?.id ?? "";
   const appsEnabled = useAppsFeatureEnabled();
+  const splitSelection = useSyncExternalStore(
+    subscribeSplitSelection,
+    getSplitSelectionSnapshot,
+    getSplitSelectionSnapshot,
+  );
+  const activeSplitSessionId =
+    splitSelection.teamId === activeTeamId ? splitSelection.sessionId : null;
+  const activeSplitFocusMessageId =
+    splitSelection.teamId === activeTeamId ? splitSelection.focusMessageId ?? undefined : undefined;
 
   if (controllerRef.current === null || teamIdRef.current !== activeTeamId) {
     controllerRef.current = createSessionsController(
@@ -466,6 +526,136 @@ export default function SessionsIndexRoute() {
     [activeTeamId],
   );
 
+  // Restore the last open session when entering split layout (mirrors iOS
+  // `SessionsHome.restoreDetailIfNeeded`).
+  const restoredTeamRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!usesSplitLayout || !activeTeamId) return;
+    if (activeSplitSessionId) {
+      restoredTeamRef.current = activeTeamId;
+      return;
+    }
+    if (restoredTeamRef.current === activeTeamId || listState.sessions.length === 0) return;
+    restoredTeamRef.current = activeTeamId;
+    let cancelled = false;
+    void loadLastSplitSessionId(activeTeamId).then((stored) => {
+      if (cancelled) return;
+      const picked = pickRestoredSessionId(listState.sessions, stored);
+      if (!picked) return;
+      const summary = listState.sessions.find((session) => session.sessionId === picked);
+      if (summary) rememberOpeningSession(summary);
+      prefetchSessionMessages(picked);
+      selectSplitSession(activeTeamId, picked);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSplitSessionId, activeTeamId, listState.sessions, usesSplitLayout]);
+
+  // If the team genuinely has no sessions left (e.g. after archiving the last
+  // one), drop any stale split selection so the detail column shows the
+  // placeholder. We avoid clearing a newly opened session (from New Session,
+  // Voice Capture, or a push) before the list refresh catches up.
+  useEffect(() => {
+    if (!usesSplitLayout || !activeTeamId || !activeSplitSessionId) return;
+    if (listState.status === "empty" && listState.sessions.length === 0) {
+      clearSplitSession(activeTeamId);
+    }
+  }, [activeSplitSessionId, activeTeamId, listState.sessions.length, listState.status, usesSplitLayout]);
+
+  // Reset non-session section state when switching teams or leaving split layout.
+  useEffect(() => {
+    setActiveSection("sessions");
+    setSplitDetail(null);
+  }, [activeTeamId]);
+
+  // If a deep link, push notification, or detail-route handoff selects a
+  // session while another section is open in split layout, bring Sessions to
+  // the front so the chat is visible immediately.
+  const prevSplitSessionRef = useRef<string | null>(activeSplitSessionId);
+  useEffect(() => {
+    const prev = prevSplitSessionRef.current;
+    prevSplitSessionRef.current = activeSplitSessionId;
+    if (usesSplitLayout && activeSplitSessionId && activeSplitSessionId !== prev) {
+      setActiveSection("sessions");
+      setSplitDetail(null);
+    }
+  }, [activeSplitSessionId, usesSplitLayout]);
+
+  // Folding / rotating from split back to portrait carries the open session
+  // onto the phone stack (mirrors iOS `onChange(of: usesSplitLayout)`).
+  const wasSplitRef = useRef(usesSplitLayout);
+  useEffect(() => {
+    const wasSplit = wasSplitRef.current;
+    wasSplitRef.current = usesSplitLayout;
+    if (!wasSplit || usesSplitLayout) return;
+    const prevSection = activeSection;
+    setActiveSection("sessions");
+    setSplitDetail(null);
+    if (prevSection === "sessions" && activeSplitSessionId) {
+      const summary = listState.sessions.find((session) => session.sessionId === activeSplitSessionId);
+      if (summary) rememberOpeningSession(summary);
+      prefetchSessionMessages(activeSplitSessionId);
+      router.push(`/(app)/sessions/${activeSplitSessionId}`);
+    }
+  }, [activeSection, activeSplitSessionId, listState.sessions, router, usesSplitLayout]);
+
+  const openSplitSession = useCallback(
+    (sessionId: string) => {
+      const summary = listState.sessions.find((session) => session.sessionId === sessionId);
+      if (summary) rememberOpeningSession(summary);
+      prefetchSessionMessages(sessionId);
+      setActiveSection("sessions");
+      setSplitDetail(null);
+      if (usesSplitLayout) {
+        selectSplitSession(activeTeamId, sessionId);
+        return;
+      }
+      router.push(`/(app)/sessions/${sessionId}`);
+    },
+    [activeTeamId, listState.sessions, router, usesSplitLayout],
+  );
+
+  const selectSessionsSection = useCallback(() => {
+    setActiveSection("sessions");
+    setSplitDetail(null);
+  }, []);
+
+  const navigateFromSidebar = useCallback(
+    (destination: NavDestination) => {
+      if (usesSplitLayout) {
+        if (destination !== activeSection) {
+          setActiveSection(destination);
+          setSplitDetail(null);
+        }
+        return;
+      }
+      switch (destination) {
+        case "actors":
+          router.push("/(app)/(tabs)/actors");
+          return;
+        case "ideas":
+          router.push("/(app)/(tabs)/ideas");
+          return;
+        case "apps":
+          router.push("/(app)/team-apps");
+          return;
+        case "documents":
+          router.push("/(app)/documents");
+          return;
+        case "shortcuts":
+          router.push("/(app)/shortcuts-browse");
+          return;
+        case "skills":
+        case "mcp":
+        case "env":
+          router.push({ pathname: "/(app)/team-resources", params: { kind: destination } });
+          return;
+      }
+    },
+    [activeSection, router, usesSplitLayout],
+  );
+
   if (state.route !== "ready") {
     return <Redirect href={href ?? "/"} />;
   }
@@ -486,186 +676,389 @@ export default function SessionsIndexRoute() {
     return <Redirect href="/" />;
   }
 
-  return (
-    <View style={styles.home}>
-    <SessionsListScreen
-      searchMessageContent={searchMessageContent}
-      actorsById={actorsById}
-      currentActorId={state.currentMemberActorId ?? null}
-      onOpenApp={appsEnabled ? (appId) => void openSessionApp(appId) : undefined}
-      runtimeBySessionId={runtimeBySessionId}
-      contextBySessionId={contextBySessionId}
-      hasAgents={hasAgents}
-      onInviteAgent={() => router.push("/(app)/invite")}
-      onArchiveBatch={async (sessionIds) => {
-        const now = new Date().toISOString();
-        const api = createConfiguredSessionsApi(cloudAuth);
-        for (const id of sessionIds) {
-          try {
-            await api.setSessionArchived(id, now);
-          } catch {
-            // continue
+  const sessionsColumn = (
+    <View style={styles.columnStack}>
+      <SessionsListScreen
+        searchMessageContent={searchMessageContent}
+        actorsById={actorsById}
+        currentActorId={state.currentMemberActorId ?? null}
+        onOpenApp={appsEnabled ? (appId) => void openSessionApp(appId) : undefined}
+        runtimeBySessionId={runtimeBySessionId}
+        contextBySessionId={contextBySessionId}
+        hasAgents={hasAgents}
+        onInviteAgent={() => router.push("/(app)/invite")}
+        onArchiveBatch={async (sessionIds) => {
+          const now = new Date().toISOString();
+          const api = createConfiguredSessionsApi(cloudAuth);
+          for (const id of sessionIds) {
+            try {
+              await api.setSessionArchived(id, now);
+            } catch {
+              // continue
+            }
           }
-        }
-        successTone();
-        await controller.refresh();
-      }}
-      onLoad={() => {
-        void controller.load();
-      }}
-      onMarkBatchRead={async (sessionIds) => {
-        selectionTick();
-        const actorId = state.currentMemberActorId;
-        if (!actorId) return;
-        const api = createConfiguredSessionsApi(cloudAuth);
-        for (const id of sessionIds) {
-          try {
-            await api.markSessionRead(id, actorId, null);
-          } catch {
-            // continue
-          }
-        }
-        await controller.refresh();
-      }}
-      onMarkBatchUnread={async (sessionIds) => {
-        selectionTick();
-        const actorId = state.currentMemberActorId;
-        if (!actorId) return;
-        const api = createConfiguredSessionsApi(cloudAuth);
-        for (const id of sessionIds) {
-          try {
-            await api.markSessionUnread(id, actorId);
-          } catch {
-            // continue
-          }
-        }
-        await controller.refresh();
-      }}
-      onTogglePin={async (sessionId) => {
-        selectionTick();
-        await togglePinnedSession(sessionId);
-      }}
-      pinnedSessionIds={pinnedSessionIds}
-      mutedSessionIds={mutedSessionIds}
-      activityBySessionId={activityBySessionId}
-      onRenameSession={async (sessionId, title) => {
-        try {
-          await createConfiguredSessionsApi(cloudAuth).renameSession(sessionId, title);
+          successTone();
           await controller.refresh();
-        } catch (err) {
-          showToast("error", err instanceof Error ? err.message : t("Couldn't rename session."));
-        }
-      }}
-      onToggleMute={async (sessionId, muted) => {
-        // Optimistic: flip the bell now, put it back if the server refuses.
-        setMutedSessionIds((prev) => {
-          const next = new Set(prev);
-          if (muted) next.add(sessionId);
-          else next.delete(sessionId);
-          return next;
-        });
-        try {
-          await createSessionMutesApi({
-            getAccessToken: cloudAccessToken(cloudAuth),
-          }).setMuted(sessionId, muted);
-        } catch (err) {
+          if (usesSplitLayout && activeSplitSessionId && sessionIds.includes(activeSplitSessionId)) {
+            const next = controller.getState().sessions.find(
+              (session) => !sessionIds.includes(session.sessionId),
+            );
+            if (next) {
+              rememberOpeningSession(next);
+              prefetchSessionMessages(next.sessionId);
+              selectSplitSession(activeTeamId, next.sessionId);
+            } else {
+              clearSplitSession(activeTeamId);
+            }
+          }
+        }}
+        onLoad={() => {
+          void controller.load();
+        }}
+        onMarkBatchRead={async (sessionIds) => {
+          selectionTick();
+          const actorId = state.currentMemberActorId;
+          if (!actorId) return;
+          const api = createConfiguredSessionsApi(cloudAuth);
+          for (const id of sessionIds) {
+            try {
+              await api.markSessionRead(id, actorId, null);
+            } catch {
+              // continue
+            }
+          }
+          await controller.refresh();
+        }}
+        onMarkBatchUnread={async (sessionIds) => {
+          selectionTick();
+          const actorId = state.currentMemberActorId;
+          if (!actorId) return;
+          const api = createConfiguredSessionsApi(cloudAuth);
+          for (const id of sessionIds) {
+            try {
+              await api.markSessionUnread(id, actorId);
+            } catch {
+              // continue
+            }
+          }
+          await controller.refresh();
+        }}
+        onTogglePin={async (sessionId) => {
+          selectionTick();
+          await togglePinnedSession(sessionId);
+        }}
+        pinnedSessionIds={pinnedSessionIds}
+        mutedSessionIds={mutedSessionIds}
+        activityBySessionId={activityBySessionId}
+        onRenameSession={async (sessionId, title) => {
+          try {
+            await createConfiguredSessionsApi(cloudAuth).renameSession(sessionId, title);
+            await controller.refresh();
+          } catch (err) {
+            showToast("error", err instanceof Error ? err.message : t("Couldn't rename session."));
+          }
+        }}
+        onToggleMute={async (sessionId, muted) => {
+          // Optimistic: flip the bell now, put it back if the server refuses.
           setMutedSessionIds((prev) => {
             const next = new Set(prev);
-            if (muted) next.delete(sessionId);
-            else next.add(sessionId);
+            if (muted) next.add(sessionId);
+            else next.delete(sessionId);
             return next;
           });
-          showToast("error", err instanceof Error ? err.message : t("Couldn't update notifications."));
-        }
-      }}
-      onRefresh={() => {
-        void controller.refresh();
-      }}
-      onSelectSession={(sessionId) => {
-        const summary = listState.sessions.find((session) => session.sessionId === sessionId);
-        if (summary) rememberOpeningSession(summary);
-        prefetchSessionMessages(sessionId);
-        router.push(`/(app)/sessions/${sessionId}`);
-      }}
-      onShortcuts={() => {
-        setShortcutsOpen(true);
-      }}
-      state={listState}
-    />
-    <HomeComposerBar
-      agent={defaultComposerAgent}
-      agentName={defaultAgentName}
-      onCompose={() => router.push("/(app)/new-session")}
-      onPickAgent={() => setAgentPickerOpen(true)}
-      onPlus={() => router.push("/(app)/attach?target=new-session")}
-      onVoice={() => router.push("/(app)/voice-capture")}
-    />
-    <SheetModal
-      onRequestClose={() => setAgentPickerOpen(false)}
-      presentationStyle="formSheet"
-      visible={agentPickerOpen}
-    >
-      <DefaultAgentPickerSheet
-        agents={composerAgents}
-        onClose={() => setAgentPickerOpen(false)}
-        onPick={pickDefaultAgent}
-        selectedAgentId={defaultAgentId}
-      />
-    </SheetModal>
-    <SheetModal
-      onRequestClose={dismissZeroAgentSheet}
-      visible={zeroAgentSheetOpen}
-    >
-      <ZeroAgentReminderSheet
-        onAdd={() => {
-          dismissZeroAgentSheet();
-          router.push("/(app)/invite");
+          try {
+            await createSessionMutesApi({
+              getAccessToken: cloudAccessToken(cloudAuth),
+            }).setMuted(sessionId, muted);
+          } catch (err) {
+            setMutedSessionIds((prev) => {
+              const next = new Set(prev);
+              if (muted) next.delete(sessionId);
+              else next.add(sessionId);
+              return next;
+            });
+            showToast("error", err instanceof Error ? err.message : t("Couldn't update notifications."));
+          }
         }}
-        onDismiss={dismissZeroAgentSheet}
+        onRefresh={() => {
+          void controller.refresh();
+        }}
+        onSelectSession={(sessionId) => {
+          const summary = listState.sessions.find((session) => session.sessionId === sessionId);
+          if (summary) rememberOpeningSession(summary);
+          prefetchSessionMessages(sessionId);
+          if (usesSplitLayout) {
+            selectSplitSession(activeTeamId, sessionId);
+            return;
+          }
+          router.push(`/(app)/sessions/${sessionId}`);
+        }}
+        onShortcuts={() => {
+          setShortcutsOpen(true);
+        }}
+        selectedSessionId={usesSplitLayout ? activeSplitSessionId : null}
+        showMenuButton={layoutMode !== "threeColumn"}
+        state={listState}
       />
-    </SheetModal>
-    <NavDrawer
-      isPresented={shortcutsOpen}
-      onOpen={() => setShortcutsOpen(true)}
-      onClose={() => setShortcutsOpen(false)}
-      appsEnabled={appsEnabled}
-      onNavigate={(destination: NavDestination) => {
-        switch (destination) {
-          case "actors":
-            router.push("/(app)/(tabs)/actors");
-            return;
-          case "ideas":
-            router.push("/(app)/(tabs)/ideas");
-            return;
-          case "apps":
-            router.push("/(app)/team-apps");
-            return;
-          case "documents":
-            router.push("/(app)/documents");
-            return;
-          case "shortcuts":
-            router.push("/(app)/shortcuts-browse");
-            return;
-          case "skills":
-          case "mcp":
-          case "env":
-            router.push({ pathname: "/(app)/team-resources", params: { kind: destination } });
-            return;
-        }
-      }}
-      onOpenSettings={() => router.push("/(app)/settings")}
-      profileName={state.currentTeam?.name ?? "Signed out"}
-      profileSubtitle={
-        state.currentTeam ? `Team · ${state.currentTeam.name}` : null
+      <HomeComposerBar
+        agent={defaultComposerAgent}
+        agentName={defaultAgentName}
+        onCompose={() => router.push("/(app)/new-session")}
+        onPickAgent={() => setAgentPickerOpen(true)}
+        onPlus={() => router.push("/(app)/attach?target=new-session")}
+        onVoice={() => router.push("/(app)/voice-capture")}
+      />
+    </View>
+  );
+
+  const twoColumnMenuButton =
+    layoutMode === "twoColumn" ? (
+      <Pressable
+        accessibilityLabel={t("Shortcuts")}
+        accessibilityRole="button"
+        hitSlop={8}
+        onPress={() => setShortcutsOpen(true)}
+        style={styles.menuButton}
+      >
+        <Ionicons color={colors.onyx} name="grid-outline" size={22} />
+      </Pressable>
+    ) : undefined;
+
+  const renderSplitListColumn = () => {
+    switch (activeSection) {
+      case "sessions":
+        return sessionsColumn;
+      case "actors":
+        return (
+          <ActorsListPane
+            embedded
+            leftButton={twoColumnMenuButton}
+            onSelectActor={(actorId) => setSplitDetail({ kind: "actor", actorId })}
+          />
+        );
+      case "skills":
+      case "mcp":
+      case "env":
+        return (
+          <TeamResourcesPane
+            embedded
+            key={activeSection}
+            kind={activeSection}
+            leftButton={twoColumnMenuButton}
+            onSelectItem={(item, actorId) => setSplitDetail({ kind: "resource", item, actorId })}
+          />
+        );
+      case "apps":
+        return (
+          <TeamAppsPane
+            embedded
+            leftButton={twoColumnMenuButton}
+            onSelectApp={(appId) => setSplitDetail({ kind: "app", appId })}
+          />
+        );
+      case "documents":
+        return (
+          <DocumentsPane
+            embedded
+            leftButton={twoColumnMenuButton}
+            onSelectDocument={(doc) => setSplitDetail({ kind: "document", ...doc })}
+          />
+        );
+      case "ideas":
+        return (
+          <IdeasListPane
+            embedded
+            leftButton={twoColumnMenuButton}
+            onSelectIdea={(ideaId) => setSplitDetail({ kind: "idea", ideaId })}
+          />
+        );
+      case "shortcuts":
+        return (
+          <ShortcutsBrowsePane
+            embedded
+            leftButton={twoColumnMenuButton}
+            onOpenLink={(link) => setSplitDetail({ kind: "link", ...link })}
+            onSelectSession={openSplitSession}
+          />
+        );
+    }
+  };
+
+  const renderSplitDetailColumn = () => {
+    if (activeSection === "sessions") {
+      if (activeSplitSessionId) {
+        return (
+          <SessionDetailPane
+            embedded
+            focusMessageId={activeSplitFocusMessageId}
+            key={activeSplitSessionId}
+            sessionId={activeSplitSessionId}
+          />
+        );
       }
-      teamId={activeTeamId}
-    />
+      return <SplitDetailPlaceholder section="sessions" />;
+    }
+    if (!splitDetail) {
+      return <SplitDetailPlaceholder section={activeSection} />;
+    }
+    switch (splitDetail.kind) {
+      case "actor":
+        return (
+          <ActorDetailPane
+            actorId={splitDetail.actorId}
+            embedded
+            key={splitDetail.actorId}
+            onDismissed={() => setSplitDetail(null)}
+            onSelectSession={openSplitSession}
+          />
+        );
+      case "idea":
+        return (
+          <IdeaDetailPane
+            embedded
+            ideaId={splitDetail.ideaId}
+            key={splitDetail.ideaId}
+            onDismissed={() => setSplitDetail(null)}
+            onSelectSession={openSplitSession}
+          />
+        );
+      case "app":
+        return (
+          <TeamAppDetailPane
+            appId={splitDetail.appId}
+            embedded
+            key={splitDetail.appId}
+            onSelectSession={openSplitSession}
+          />
+        );
+      case "resource":
+        return (
+          <TeamResourceDetailPane
+            actorId={splitDetail.actorId}
+            embedded
+            item={splitDetail.item}
+            key={`${splitDetail.item.kind}:${splitDetail.item.kind === "skills" ? splitDetail.item.skill.id : splitDetail.item.kind === "mcp" ? splitDetail.item.server.id : splitDetail.item.key.keyId}`}
+          />
+        );
+      case "document":
+        return (
+          <DocumentPreviewPane
+            embedded
+            key={splitDetail.path}
+            name={splitDetail.name}
+            path={splitDetail.path}
+          />
+        );
+      case "link":
+        return (
+          <ShortcutWebScreen
+            key={splitDetail.url}
+            title={splitDetail.title}
+            url={splitDetail.url}
+          />
+        );
+    }
+  };
+
+  return (
+    <View style={styles.home}>
+      {usesSplitLayout ? (
+        <View style={styles.splitRow} testID="sessions.splitLayout">
+          {layoutMode === "threeColumn" ? (
+            <NavSidebar
+              activeSection={activeSection}
+              appsEnabled={appsEnabled}
+              onNavigate={navigateFromSidebar}
+              onOpenSettings={() => router.push("/(app)/settings")}
+              onSelectSessions={selectSessionsSection}
+              profileName={state.currentTeam.name}
+              profileSubtitle={`Team · ${state.currentTeam.name}`}
+              teamId={activeTeamId}
+              width={sidebarWidth}
+            />
+          ) : null}
+
+          <View style={[styles.listColumn, { width: listWidth }]}>
+            {renderSplitListColumn()}
+          </View>
+
+          <View style={styles.detailColumn} testID="sessions.splitDetail">
+            <PaneWidthProvider width={detailWidth}>
+              {renderSplitDetailColumn()}
+            </PaneWidthProvider>
+          </View>
+        </View>
+      ) : (
+        sessionsColumn
+      )}
+
+      <SheetModal
+        onRequestClose={() => setAgentPickerOpen(false)}
+        presentationStyle="formSheet"
+        visible={agentPickerOpen}
+      >
+        <DefaultAgentPickerSheet
+          agents={composerAgents}
+          onClose={() => setAgentPickerOpen(false)}
+          onPick={pickDefaultAgent}
+          selectedAgentId={defaultAgentId}
+        />
+      </SheetModal>
+      <SheetModal
+        onRequestClose={dismissZeroAgentSheet}
+        visible={zeroAgentSheetOpen}
+      >
+        <ZeroAgentReminderSheet
+          onAdd={() => {
+            dismissZeroAgentSheet();
+            router.push("/(app)/invite");
+          }}
+          onDismiss={dismissZeroAgentSheet}
+        />
+      </SheetModal>
+      {layoutMode !== "threeColumn" ? (
+        <NavDrawer
+          activeSection={usesSplitLayout ? activeSection : "sessions"}
+          isPresented={shortcutsOpen}
+          onOpen={() => setShortcutsOpen(true)}
+          onClose={() => setShortcutsOpen(false)}
+          appsEnabled={appsEnabled}
+          onNavigate={navigateFromSidebar}
+          onOpenSettings={() => router.push("/(app)/settings")}
+          onSelectSessions={usesSplitLayout ? selectSessionsSection : undefined}
+          profileName={state.currentTeam.name}
+          profileSubtitle={`Team · ${state.currentTeam.name}`}
+          teamId={activeTeamId}
+        />
+      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  columnStack: {
+    flex: 1,
+  },
+  detailColumn: {
+    backgroundColor: colors.mist,
+    flex: 1,
+  },
   home: {
     flex: 1,
+  },
+  listColumn: {
+    backgroundColor: colors.mist,
+    borderRightColor: colors.hairline,
+    borderRightWidth: StyleSheet.hairlineWidth,
+  },
+  menuButton: {
+    alignItems: "center",
+    height: 40,
+    justifyContent: "center",
+    width: 40,
+  },
+  splitRow: {
+    flex: 1,
+    flexDirection: "row",
   },
 });
