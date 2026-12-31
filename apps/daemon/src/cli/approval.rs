@@ -1,5 +1,6 @@
 //! `amuxd approval …` — send a write request or submit a change for approval,
-//! read one request, and configure connections, actions and roles.
+//! send a request once it is approved, read one request, and configure
+//! connections, actions and roles.
 //!
 //! Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §7 and
 //! docs/specs/2026-12-26-approval-api-rules-design.md
@@ -33,11 +34,13 @@ pub struct ApprovalArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ApprovalAction {
-    /// Send one write request with the credential kept in the cloud.
+    /// Send one write request to a business system, as the person who asked.
     ///
     /// `data.decision` says what happened: `allow` means it was sent and
     /// `data.result` is the answer; `require_approval` means a person has to
-    /// approve first and the result comes back to this conversation. Exit 8
+    /// approve first. What follows an approval depends on the connection:
+    /// either the result comes back to this conversation, or this
+    /// conversation is told to run `amuxd approval run <request-id>`. Exit 8
     /// means it may have been sent: check, do not retry.
     ///
     /// Example: amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"
@@ -68,6 +71,14 @@ pub enum ApprovalAction {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Send a request that has been approved, exactly as it was submitted.
+    ///
+    /// Only for a request this conversation was told to run. It is sent once:
+    /// the method, path and body come from the stored request, not from this
+    /// command. Exit 8 means it may have been sent: check, do not retry.
+    ///
+    /// Example: amuxd approval run <request-id>
+    Run { id: String },
     /// One approval request this agent submitted or may see.
     ///
     /// Example: amuxd approval show <request-id>
@@ -164,7 +175,7 @@ pub enum OrgRoleAction {
 
 /// The conversation this command runs in, as the pi extension and amuxd put it
 /// in the environment. `None` outside an agent's shell, or under an older
-/// extension; the daemon then falls back to the only turn in flight.
+/// extension; the daemon then refuses, since it cannot tell whose turn this is.
 fn caller_context(env: impl Fn(&str) -> Option<String>) -> Option<Value> {
     use teamclu_runtime_env::session_context as ctx;
     let get = |name: &str| {
@@ -404,6 +415,32 @@ async fn run_async(action: &ApprovalAction) -> Value {
                     )
                     .await,
                 Some("amuxd approval show <request-id>"),
+            )
+        }
+        ApprovalAction::Run { id } => {
+            if id.trim().is_empty() {
+                return usage(
+                    "invalid",
+                    "request id must not be empty",
+                    Some("amuxd approval run --help"),
+                )
+                .envelope();
+            }
+            let daemon = match daemon().await {
+                Ok(d) => d,
+                Err(e) => return e,
+            };
+            call_envelope(
+                daemon
+                    .send(
+                        reqwest::Method::POST,
+                        &format!(
+                            "/v1/team/approval-requests/{}/run",
+                            urlencoding::encode(id.trim())
+                        ),
+                        Some(json!({})),
+                    )
+                    .await,
             )
         }
         ApprovalAction::Show { id } => {
