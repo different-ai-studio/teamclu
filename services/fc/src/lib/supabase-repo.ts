@@ -296,6 +296,26 @@ async function workspaceIdByAgentActor(
       if (id && workspaceId) defaults.set(id, workspaceId);
     }
   }
+  // Archiving a workspace leaves `default_workspace_id` pointing at it, so that
+  // restoring it restores the default. Until then the agent has none: the seat
+  // stays empty and the daemon picks the folder, as for an agent never given a
+  // default. Seating it anyway put new chats in a workspace the user retired.
+  const defaultIds = [...new Set(defaults.values())];
+  if (defaultIds.length > 0) {
+    const archived = await chunkedIn(defaultIds, async (chunk: string[]) => {
+      const { data, error } = await supabase
+        .from("workspaces")
+        .select("id")
+        .in("id", chunk)
+        .eq("archived", true);
+      if (error) throw error;
+      return data ?? [];
+    });
+    const archivedIds = new Set(archived.map((row) => row.id));
+    for (const [actorId, workspaceId] of defaults) {
+      if (archivedIds.has(workspaceId)) defaults.delete(actorId);
+    }
+  }
   const out = new Map<string, string>();
   for (const actorId of ids) {
     const override =
@@ -470,11 +490,17 @@ async function participantWorkspacesFromBindings(
   return out;
 }
 
+/**
+ * `baseName`, or the first `baseName (n)` no other row of the agent holds.
+ * Archived rows count: `workspaces_team_id_agent_id_name_key` covers them too.
+ * `excludeId` is the row being renamed, whose own name is free to it.
+ */
 async function findUniqueWorkspaceName(
   supabase,
   teamId: string,
   agentId: string | null | undefined,
   baseName: string,
+  excludeId: string | null = null,
 ): Promise<string> {
   let candidate = baseName;
   let suffix = 2;
@@ -485,12 +511,29 @@ async function findUniqueWorkspaceName(
       .eq("team_id", teamId)
       .eq("name", candidate);
     query = agentId ? query.eq("agent_id", agentId) : query.is("agent_id", null);
+    if (excludeId) query = query.neq("id", excludeId);
     const { data, error } = await query.limit(1);
     if (error) throw error;
     if (!data?.length) return candidate;
     candidate = `${baseName} (${suffix})`;
     suffix += 1;
   }
+}
+
+/**
+ * The row to reuse among those registered for one folder: the live one if there
+ * is one, else the most recently archived. A folder can have archived rows next
+ * to its live row (20260914010000 archived the duplicates it found), and
+ * reviving one of those collides with the live row on `workspaces_team_path_unique`.
+ */
+function pickWorkspaceRowForPath(rows: any[]): { id: string; archived: boolean } | null {
+  const live = rows.find((row) => row.archived !== true);
+  if (live) return live;
+  return rows.reduce(
+    (latest, row) =>
+      latest && String(latest.updated_at ?? "") >= String(row.updated_at ?? "") ? latest : row,
+    null,
+  );
 }
 
 /**
@@ -2512,35 +2555,37 @@ export function createSupabaseBusinessRepository(options) {
       // resolution used to reject every daemon `POST /v1/workspaces`.
       const { createdByMemberId, agentId } = await this.resolveWorkspaceUpsertAuth(input);
 
-      // Dedup key: explicit `id` always wins. Otherwise reuse by (team, path)
-      // or by (team, agent, name) — the table's unique constraint is
-      // (team_id, agent_id, name), and onConflict:"id" alone mints a fresh
-      // UUID that collides with that constraint when re-adding an existing /
-      // archived workspace.
+      // Dedup key: explicit `id` always wins, then the folder, (team, path).
+      // A name never identifies a folder: two projects called `app` are two
+      // workspaces, and taking over the archived one moved its sessions onto
+      // the other's files. The name only has to stay clear of the table's
+      // unique (team_id, agent_id, name), archived rows included.
       let targetId = input.id ?? null;
       const normalizedPath = normalizeWorkspacePath(input.path ?? input.slug ?? null);
       let resolvedName = input.name;
+      let matchedByPath = false;
 
       if (!targetId && normalizedPath) {
         const { data: byKey, error: keyErr } = await supabase
           .from("workspaces")
-          .select("id")
+          .select("id, archived, updated_at")
           .eq("team_id", input.teamId)
-          .eq("path_key", normalizedPath)
-          .limit(1);
+          .eq("path_key", normalizedPath);
         if (keyErr) throw keyErr;
-        if (byKey?.[0]?.id) targetId = byKey[0].id;
-      }
-
-      if (!targetId && normalizedPath) {
-        const { data: byPath, error: pathErr } = await supabase
-          .from("workspaces")
-          .select("id")
-          .eq("team_id", input.teamId)
-          .in("path", [normalizedPath, `${normalizedPath}/`])
-          .limit(1);
-        if (pathErr) throw pathErr;
-        if (byPath?.[0]?.id) targetId = byPath[0].id;
+        let match = pickWorkspaceRowForPath(byKey ?? []);
+        if (!match || match.archived) {
+          const { data: byPath, error: pathErr } = await supabase
+            .from("workspaces")
+            .select("id, archived, updated_at")
+            .eq("team_id", input.teamId)
+            .in("path", [normalizedPath, `${normalizedPath}/`]);
+          if (pathErr) throw pathErr;
+          match = pickWorkspaceRowForPath([...(byKey ?? []), ...(byPath ?? [])]);
+        }
+        if (match) {
+          targetId = match.id;
+          matchedByPath = true;
+        }
       }
 
       if (!targetId) {
@@ -2559,7 +2604,8 @@ export function createSupabaseBusinessRepository(options) {
           const existingPath = normalizeWorkspacePath(existingByName.path);
           if (normalizedPath && existingPath === normalizedPath) {
             targetId = existingByName.id;
-          } else if (existingByName.archived) {
+          } else if (existingByName.archived && !normalizedPath && !existingPath) {
+            // Neither side has a folder, so the name is all there is to go by.
             targetId = existingByName.id;
           } else {
             resolvedName = await findUniqueWorkspaceName(
@@ -2579,7 +2625,7 @@ export function createSupabaseBusinessRepository(options) {
       if (targetId) {
         const { data: existing, error: existingErr } = await supabase
           .from("workspaces")
-          .select("agent_id, created_by_member_id, archived, updated_at")
+          .select("name, agent_id, created_by_member_id, archived, updated_at")
           .eq("id", targetId)
           .maybeSingle();
         if (existingErr) throw existingErr;
@@ -2596,6 +2642,19 @@ export function createSupabaseBusinessRepository(options) {
         }
         if (existing?.archived === true && typeof existing.updated_at === "string") {
           archivedAtBeforeRevive = existing.updated_at;
+        }
+        // Clients name a workspace after its folder, so registering `/b/app`
+        // again asks for `app` though its row is `app (2)` because `/a/app` has
+        // that name. Keep the row's own name then, instead of failing on it.
+        if (matchedByPath && existing && existing.name !== resolvedName) {
+          const free = await findUniqueWorkspaceName(
+            supabase,
+            input.teamId,
+            agentIdForRow,
+            resolvedName,
+            targetId,
+          );
+          if (free !== resolvedName) resolvedName = existing.name || free;
         }
       }
 
