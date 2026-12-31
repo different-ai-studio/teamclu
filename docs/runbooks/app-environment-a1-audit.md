@@ -38,12 +38,12 @@
 ```
 
 - prod 使用独立 prod 键和运行 ID。platform 必须唯一等于 SUPABASE_URL。每个 profile 均按原账号独立维护，空 profile 使用 default。dbHost 取 URL.host。fileBuckets、history 和 markerHash 可省。history 只接受经独立核验的成功部署回执，容器使用 image-sha256 和裸 SHA256。revision 也可为原始 sha256:… 或 null。无证明不得补写。
-- 将检查点和报告分别放在 Git 外两个互不嵌套的现有 0700 目录中。Prod 的独立 QA 签核文件另存于受控目录，必须是当前用户拥有的 0600 普通文件。同一运行保持目标、密钥、构建与 pins 不变，每个运行 ID 仅允许一个执行进程。
+- 将检查点和报告分别放在 Git 外两个互不嵌套的现有 0700 目录中。同一运行保持目标、密钥、构建与 pins 不变，每个运行 ID 仅允许一个执行进程。
 - 本版检查点格式为 a1-batch-v1。未接管的旧演练请使用新运行 ID 从盘点开始。不要跨版本混用检查点。若发现已提交的旧版接管，先核实原始回执，禁止重置状态或重复切换。
 
 ## 批次核验与职责
 
-迁移工具从平台和云资源直接读数。无需持续生成业务或网关 JSON 文件，也没有五分钟刷新要求。HMAC 保护本地检查点完整性，独立 QA 签核仍有时效。只在受控执行环境注入权限，不在运行中的业务服务启动第二个发布器。
+迁移工具从平台和云资源直接读数。无需持续生成业务或网关 JSON 文件，也没有五分钟刷新要求。HMAC 保护本地检查点完整性。只在受控执行环境注入权限，不在运行中的业务服务启动第二个发布器。
 
 | 时点 | 谁检查什么 | 不通过时 |
 |---|---|---|
@@ -78,7 +78,7 @@ node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-
 
 ## 历史版本首次发布
 
-A1 迁移不更新 FC。历史部署的 `not_rebuildable` 仅提示缺少可验证的重建依据。即使当前实例仍在服，或 OSS 有旧 ZIP，也不能据此认定可以回滚。接管与首次发布均无需独立恢复证明。实际资源归属、集中网关验证、授权与 Dev 签核仍按原规则校验。
+A1 迁移不更新 FC。历史部署的 `not_rebuildable` 仅提示缺少可验证的重建依据。即使当前实例仍在服，或 OSS 有旧 ZIP，也不能据此认定可以回滚。接管与首次发布均无需独立恢复证明。仍须核对实际资源归属、集中网关和授权。Prod 接管前按下文取得用户确认。
 
 完成接管验收后，存量应用沿用现有发布预检和 FC LATEST 原地更新流程，不改绑 HTTP Trigger 或域名。切换代次、租约、冻结或云端结果未决仍可能阻止写入。只在隔离测试应用演练首次发布。更新可能覆盖旧代码并使旧凭据失效，迁移的逻辑退回无法还原业务版本。凭据复用归 A2，FC Version 和 Alias 手动回滚归 C1。
 
@@ -104,15 +104,15 @@ node --import tsx src/lib/app-environments/cli.ts verify --deployment dev --run-
 
 全量接管并复核后再由部署负责人开启新创建模式。刷新全量清单，任何新增都使用新 run 重新核对，旧窗口产生的应用按同一流程切换。新模式应用须核对平台返回的环境身份、creation-v1、单一活动初始环境、双默认值、源与目标修订及资源归属。QA 对照真实创建或 Copy 记录，复测 e- 地址。不得将非预期写入归为测试操作。新建应用无需再次切换，增量窗口仍须完成整批核验。
 
-## Prod 签核
+## Prod 接管前由用户确认
 
-独立 QA 在 Dev 全量通过、增量结清、T01–T10 与 M1/M2 逐项留证且 Cloud API、DBA、QA、内部 API 负责人确认后签发。Prod 必须独立部署、独立运行身份、独立清单和运行 ID，沿用相同候选 commit 和 buildDigest。仅用获准的无副作用请求。按 Dev 同一顺序全量执行，不允许指定应用或灰度。
+Prod 使用独立运行身份、清单、审计密钥和运行 ID。保留 Dev 兼容性测试证据和现网基线，A1 无需独立 QA 数字签名。通用发布授权不能代替本批接管确认。
 
-由发布系统在首次 inventory 前为 prod pin 增加 devPlatform（真实 Dev HTTPS 平台地址）、qaPublicKey（可信 Ed25519 SPKI 公钥 PEM）和 devAcceptance（独立 0600 文件的绝对路径）。签名私钥始终由独立 QA 控制。文件包含 body 和 signature，签名为对 UTF-8 的 JSON.stringify(body) 做 Ed25519 签名后的 Base64，保持字段顺序。body 必填字段如下。
-
-- deployment 固定 dev，platform 等于 devPlatform，runId 取 Dev 验收运行 ID。prodPlatform、prodRunId 分别绑定目标平台和运行。commit、buildDigest 与部署固定值完全一致。
-- verdict 固定 PASS，issuedAt 为 UTC ISO 毫秒，签发后 24 小时内有效。total 和 passed 为相等的正整数，含已解释警告。inventoryDigest 取 Dev 最终全量清单 SHA256。tests 为 T01 至 T10 十个键，每个值为该通过用例的证据 SHA256，均用小写十六进制。保留原始输入、期望、实际值与签核记录以备独立复核。签核过期后由 QA 重新核验、原子替换文件。
-- 工具验证签名和绑定，不生成验收结论。只有最终 verify 的全量 PASS 与 PASS_WITH_WARNINGS 之和等于最新清单数、无未处理项和非预期差异，且实际兼容性测试通过，才可关闭 A1。
+1. 依次执行全量 inventory、shadow 预检、shadow --apply、verify。保持新创建模式关闭。核对退出码为 0、清单总数等于 PASS 与 PASS_WITH_WARNINGS 之和、警告均有解释、无未处理项和非预期差异。不得筛选应用或跳过缺失项。
+2. **在 activate 前停下。** 向用户提交 Prod 运行 ID、提交和镜像摘要、应用数量、告警与孤立资源、校验结果、回退条件和本次 verify 报告的 `approvalId`。等用户明确同意本批接管，记录确认人、时间、确认原文和对应报告。确认码只匹配校验批次，确认人身份由审批记录核实。
+3. 确认后仅为本次 activate --apply 进程注入 `APP_ENVIRONMENT_APPROVED_VERIFY`，值为获批报告的 `approvalId`。禁止自动读取报告放行、预填或在常驻服务中配置。每次切换前 CLI 核对 HMAC 检查点、运行身份、清单和校验回执。确认码自校验起有效 24 小时。
+4. 中断时先对账。原批次仍获准且校验有效时，resume --apply 沿用该确认码。校验失效时仅可核对已有切换，不能新增切换。重跑 verify 会立即作废旧确认码，失败时不签发新码。过期须重验，任何新码均须重新取得用户确认。
+5. 完成后清除进程变量，执行最终全量 verify 和业务兼容性复测，核对回执和差异后关闭 A1。新创建模式和 A2 按各自手册另行决定。
 
 ## 存量 FC 接管核验
 
