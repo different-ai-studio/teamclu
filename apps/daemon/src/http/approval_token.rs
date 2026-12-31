@@ -146,11 +146,23 @@ impl Sent {
     }
 }
 
+/// A token travels over https only.
+#[cfg(not(test))]
+fn scheme_allowed(base: &reqwest::Url) -> bool {
+    base.scheme() == "https"
+}
+
+/// The tests of this crate also reach a stand-in business system on this machine.
+#[cfg(test)]
+fn scheme_allowed(base: &reqwest::Url) -> bool {
+    base.scheme() == "https" || (base.scheme() == "http" && base.host_str() == Some("127.0.0.1"))
+}
+
 /// `base_url + path`, refused unless it still points at the connection's own
 /// host: a path must not be able to send the token somewhere else.
 pub(crate) fn target_url(base_url: &str, path: &str) -> Option<reqwest::Url> {
     let base = reqwest::Url::parse(base_url.trim()).ok()?;
-    if base.scheme() != "https" || !path.starts_with('/') {
+    if !scheme_allowed(&base) || !path.starts_with('/') {
         return None;
     }
     let url = reqwest::Url::parse(&format!("{}{path}", base_url.trim().trim_end_matches('/'))).ok()?;
@@ -316,9 +328,405 @@ pub(crate) async fn send_and_report(
     }
 }
 
+/// A stand-in business system on this machine: it keeps what it was sent and
+/// answers what the test told it to.
+#[cfg(test)]
+pub(crate) mod stand_in {
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::{Body, Bytes};
+    use axum::http::{HeaderMap, Method, Response, Uri};
+
+    #[derive(Clone, Debug)]
+    pub(crate) struct Seen {
+        pub method: String,
+        /// Path and query, as received.
+        pub target: String,
+        pub headers: HeaderMap,
+        pub body: String,
+    }
+
+    impl Seen {
+        pub(crate) fn header(&self, name: &str) -> Option<&str> {
+            self.headers.get(name).and_then(|v| v.to_str().ok())
+        }
+    }
+
+    #[derive(Clone)]
+    struct Answer {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: String,
+    }
+
+    pub(crate) struct BusinessSystem {
+        pub base_url: String,
+        seen: Arc<Mutex<Vec<Seen>>>,
+        answer: Arc<Mutex<Answer>>,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl BusinessSystem {
+        pub(crate) async fn answering(status: u16, headers: &[(&str, &str)], body: &str) -> Self {
+            let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+            let answer = Arc::new(Mutex::new(Answer {
+                status,
+                headers: Vec::new(),
+                body: String::new(),
+            }));
+            let (seen_by_handler, answer_for_handler) = (seen.clone(), answer.clone());
+            let app = axum::Router::new().fallback(
+                move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+                    let (seen, answer) = (seen_by_handler.clone(), answer_for_handler.clone());
+                    async move {
+                        seen.lock().unwrap().push(Seen {
+                            method: method.to_string(),
+                            target: uri
+                                .path_and_query()
+                                .map(|p| p.to_string())
+                                .unwrap_or_default(),
+                            headers,
+                            body: String::from_utf8_lossy(&body).into_owned(),
+                        });
+                        let answer = answer.lock().unwrap().clone();
+                        let mut response = Response::builder().status(answer.status);
+                        for (name, value) in &answer.headers {
+                            response = response.header(name.as_str(), value.as_str());
+                        }
+                        response.body(Body::from(answer.body)).unwrap()
+                    }
+                },
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base_url = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+            let system = Self {
+                base_url,
+                seen,
+                answer,
+                task,
+            };
+            system.answer_with(status, headers, body);
+            system
+        }
+
+        pub(crate) fn answer_with(&self, status: u16, headers: &[(&str, &str)], body: &str) {
+            *self.answer.lock().unwrap() = Answer {
+                status,
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect(),
+                body: body.to_owned(),
+            };
+        }
+
+        pub(crate) fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for BusinessSystem {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::stand_in::BusinessSystem;
     use super::*;
+    use crate::backend::mock::MockBackend;
+
+    const TEAM: &str = "team-token-test";
+    const BODY: &str = r#"{"phone":"13900000000"}"#;
+
+    fn grant_for(system: &BusinessSystem) -> Grant {
+        Grant {
+            call_id: "call-1".into(),
+            token: "tok-abc".into(),
+            base_url: system.base_url.clone(),
+        }
+    }
+
+    fn cloud() -> (Arc<MockBackend>, Arc<dyn Backend>) {
+        let mock = Arc::new(MockBackend::with_identity(TEAM, "agent-me"));
+        let backend: Arc<dyn Backend> = mock.clone();
+        (mock, backend)
+    }
+
+    fn result_path(call_id: &str) -> String {
+        format!("/v1/teams/{TEAM}/approval-tokens/{call_id}/result")
+    }
+
+    /// The one report the cloud got, as (path, body).
+    fn the_report(mock: &MockBackend) -> (String, Value) {
+        let sent = mock.state().cloud_requests.clone();
+        assert_eq!(sent.len(), 1, "one report, nothing else: {sent:?}");
+        let (method, path, body) = sent.into_iter().next().unwrap();
+        assert_eq!(method, "POST");
+        (path, body.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_request_is_sent_once_with_its_token_and_the_result_is_reported() {
+        let system = BusinessSystem::answering(200, &[], r#"{"id":"C001"}"#).await;
+        let (mock, backend) = cloud();
+        let answer = send_and_report(
+            &backend,
+            TEAM,
+            &grant_for(&system),
+            "PATCH",
+            "/customers/C001?notify=1",
+            BODY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["decision"], "allow");
+        assert_eq!(answer["result"]["httpStatus"], 200);
+        assert_eq!(answer["result"]["body"], r#"{"id":"C001"}"#);
+
+        let seen = system.seen();
+        assert_eq!(seen.len(), 1, "sent once");
+        assert_eq!(seen[0].method, "PATCH");
+        assert_eq!(seen[0].target, "/customers/C001?notify=1");
+        assert_eq!(seen[0].header("x-teamclu-token"), Some("tok-abc"));
+        assert_eq!(seen[0].header("idempotency-key"), Some("call-1"));
+        assert_eq!(seen[0].header("content-type"), Some("application/json"));
+        assert_eq!(seen[0].header("authorization"), None);
+        assert_eq!(seen[0].body, BODY, "the bytes the digest was taken of");
+
+        let (path, report) = the_report(&mock);
+        assert_eq!(path, result_path("call-1"));
+        assert_eq!(report, json!({ "outcome": "succeeded", "httpStatus": 200 }));
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_body_is_sent_without_one() {
+        let system = BusinessSystem::answering(204, &[], "").await;
+        let (_mock, backend) = cloud();
+        let answer = send_and_report(
+            &backend,
+            TEAM,
+            &grant_for(&system),
+            "DELETE",
+            "/customers/C002",
+            "",
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["result"]["httpStatus"], 204);
+        let seen = system.seen();
+        assert_eq!(seen[0].method, "DELETE");
+        assert_eq!(seen[0].body, "");
+        assert_eq!(seen[0].header("content-type"), None);
+    }
+
+    #[tokio::test]
+    async fn a_held_request_is_registered_with_the_body_that_was_sent() {
+        let system =
+            BusinessSystem::answering(403, &[("X-TeamClu-Approval", "required")], "{}").await;
+        let (mock, backend) = cloud();
+        mock.state().cloud_replies.insert(
+            format!("POST {}", result_path("call-1")),
+            CloudReply {
+                status: 200,
+                body: json!({
+                    "recorded": true,
+                    "decision": "require_approval",
+                    "request": { "id": "req-1", "status": "pending" }
+                }),
+            },
+        );
+        let answer = send_and_report(
+            &backend,
+            TEAM,
+            &grant_for(&system),
+            "PATCH",
+            "/customers/C001",
+            BODY,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            answer,
+            json!({ "decision": "require_approval", "request": { "id": "req-1", "status": "pending" } })
+        );
+        assert_eq!(system.seen().len(), 1);
+        let (_, report) = the_report(&mock);
+        assert_eq!(
+            report,
+            json!({ "outcome": "approval_required", "httpStatus": 403, "bodyText": BODY })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_held_request_the_cloud_does_not_register_is_an_error() {
+        let system =
+            BusinessSystem::answering(403, &[("X-TeamClu-Approval", "required")], "{}").await;
+        let (mock, backend) = cloud();
+        mock.state().cloud_replies.insert(
+            format!("POST {}", result_path("call-1")),
+            CloudReply {
+                status: 409,
+                body: json!({ "error": { "code": "no_eligible_approver", "message": "nobody can approve this" } }),
+            },
+        );
+        let refused = send_and_report(&backend, TEAM, &grant_for(&system), "PATCH", "/c", BODY)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(refused.detail.contains("nobody can approve this"));
+        assert!(refused.detail.contains("nothing was changed"));
+
+        // Approved once already: the cloud records it and makes no second request.
+        mock.state().cloud_replies.insert(
+            format!("POST {}", result_path("call-1")),
+            CloudReply {
+                status: 200,
+                body: json!({ "recorded": true, "request": { "id": "req-1", "status": "failed" } }),
+            },
+        );
+        let again = send_and_report(&backend, TEAM, &grant_for(&system), "PATCH", "/c", BODY)
+            .await
+            .unwrap_err();
+        assert!(again.detail.contains("still asks for an approval"));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_repeated_and_reported_as_failed() {
+        let system =
+            BusinessSystem::answering(422, &[], r#"{"error":"phone is not valid"}"#).await;
+        let (mock, backend) = cloud();
+        let refused = send_and_report(&backend, TEAM, &grant_for(&system), "PATCH", "/c", BODY)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::ValidationFailed);
+        assert!(refused.detail.contains("422"));
+        assert!(refused.detail.contains("phone is not valid"));
+        assert!(!refused.detail.contains(CALL_RESULT_UNKNOWN));
+        let (_, report) = the_report(&mock);
+        assert_eq!(report, json!({ "outcome": "failed", "httpStatus": 422 }));
+
+        // A plain 403 is a refusal too: only the header asks for an approval.
+        system.answer_with(403, &[], "forbidden");
+        mock.state().cloud_requests.clear();
+        send_and_report(&backend, TEAM, &grant_for(&system), "PATCH", "/c", BODY)
+            .await
+            .unwrap_err();
+        let (_, report) = the_report(&mock);
+        assert_eq!(report, json!({ "outcome": "failed", "httpStatus": 403 }));
+    }
+
+    #[tokio::test]
+    async fn a_server_error_or_a_redirect_leaves_the_result_unknown() {
+        let system = BusinessSystem::answering(502, &[], "bad gateway").await;
+        let (mock, backend) = cloud();
+        let lost = send_and_report(&backend, TEAM, &grant_for(&system), "POST", "/orders", BODY)
+            .await
+            .unwrap_err();
+        assert_eq!(lost.code, ErrorCode::Conflict);
+        assert_eq!(lost.detail, CALL_RESULT_UNKNOWN);
+        let (_, report) = the_report(&mock);
+        assert_eq!(report, json!({ "outcome": "unknown", "httpStatus": 502 }));
+
+        let elsewhere = format!("{}/somewhere-else", system.base_url);
+        system.answer_with(307, &[("Location", elsewhere.as_str())], "");
+        mock.state().cloud_requests.clear();
+        let moved = send_and_report(&backend, TEAM, &grant_for(&system), "POST", "/orders", BODY)
+            .await
+            .unwrap_err();
+        assert_eq!(moved.detail, CALL_RESULT_UNKNOWN);
+        let seen = system.seen();
+        assert_eq!(seen.len(), 2, "the redirect was not followed");
+        assert!(seen.iter().all(|s| s.target == "/orders"));
+        let (_, report) = the_report(&mock);
+        assert_eq!(report, json!({ "outcome": "unknown", "httpStatus": 307 }));
+    }
+
+    #[tokio::test]
+    async fn a_business_system_that_cannot_be_reached_was_sent_nothing() {
+        // A port nothing listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let (mock, backend) = cloud();
+        let grant = Grant {
+            call_id: "call-1".into(),
+            token: "tok-abc".into(),
+            base_url,
+        };
+        let unreachable = send_and_report(&backend, TEAM, &grant, "POST", "/orders", BODY)
+            .await
+            .unwrap_err();
+        assert_eq!(unreachable.code, ErrorCode::ValidationFailed);
+        assert!(unreachable.detail.contains("nothing was sent"));
+        let (_, report) = the_report(&mock);
+        assert_eq!(report, json!({ "outcome": "failed", "httpStatus": null }));
+    }
+
+    #[tokio::test]
+    async fn a_path_that_leaves_the_connection_is_not_sent() {
+        let system = BusinessSystem::answering(200, &[], "{}").await;
+        let (mock, backend) = cloud();
+        for path in ["orders", "@127.0.0.1:1/orders", "/orders#x"] {
+            let refused = send_and_report(&backend, TEAM, &grant_for(&system), "POST", path, BODY)
+                .await
+                .unwrap_err();
+            assert!(refused.detail.contains("nothing was sent"), "{path}");
+        }
+        let outside = Grant {
+            call_id: "call-1".into(),
+            token: "tok-abc".into(),
+            base_url: "http://crm.example.com".into(),
+        };
+        send_and_report(&backend, TEAM, &outside, "POST", "/orders", BODY)
+            .await
+            .unwrap_err();
+        assert!(system.seen().is_empty());
+        let reports = mock.state().cloud_requests.clone();
+        assert_eq!(reports.len(), 4);
+        assert!(reports
+            .iter()
+            .all(|(_, _, body)| body.as_ref().unwrap()["outcome"] == "failed"));
+    }
+
+    #[tokio::test]
+    async fn a_success_stands_when_the_report_is_lost_and_the_token_is_never_repeated() {
+        let system =
+            BusinessSystem::answering(200, &[], r#"{"echo":{"x-teamclu-token":"tok-abc"}}"#).await;
+        let (mock, backend) = cloud();
+        mock.state().cloud_replies.insert(
+            format!("POST {}", result_path("call-1")),
+            CloudReply {
+                status: 503,
+                body: Value::Null,
+            },
+        );
+        let answer = send_and_report(&backend, TEAM, &grant_for(&system), "POST", "/orders", BODY)
+            .await
+            .unwrap();
+        assert_eq!(answer["decision"], "allow");
+        let said = answer["result"]["body"].as_str().unwrap();
+        assert!(!said.contains("tok-abc"));
+        assert!(said.contains("***"));
+    }
+
+    #[test]
+    fn a_grant_needs_its_three_parts() {
+        let full = json!({ "callId": "c", "token": "t", "baseUrl": "https://crm.example.com" });
+        assert_eq!(Grant::read(&full).unwrap().base_url, "https://crm.example.com");
+        for missing in ["callId", "token", "baseUrl"] {
+            let mut partial = full.clone();
+            partial[missing] = json!("  ");
+            let refused = Grant::read(&partial).err().unwrap();
+            assert!(refused.detail.contains(missing));
+            assert!(refused.detail.contains("nothing was sent"));
+        }
+    }
 
     #[test]
     fn the_digest_is_of_the_bytes_that_are_sent() {
