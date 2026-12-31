@@ -7,7 +7,7 @@
 // it too, and a claim burns the code. It only explains what to do and, outside
 // WeChat/WeCom (whose in-app browsers block custom schemes), offers a button to
 // hand the code to an installed app.
-import { DEVICE_LOGIN_QR_PREFIX, isDeviceLoginSecret } from "./device-login.js";
+import { deviceLoginAppUrl, isDeviceLoginSecret } from "./device-login.js";
 
 function escapeHtml(value: string): string {
   return value
@@ -23,7 +23,11 @@ export function isWeChatBrowser(userAgent: string | null | undefined): boolean {
   return /MicroMessenger|wxwork/i.test(userAgent ?? "");
 }
 
-export function renderDeviceLoginPage(args: { code: string | null; userAgent?: string | null }): {
+export function renderDeviceLoginPage(args: {
+  code: string | null;
+  server?: string | null;
+  userAgent?: string | null;
+}): {
   status: number;
   html: string;
 } {
@@ -42,7 +46,7 @@ export function renderDeviceLoginPage(args: { code: string | null; userAgent?: s
     <p>微信和企业微信不能直接完成登录。</p>
     ${steps}`;
   } else {
-    const appUrl = escapeHtml(`${DEVICE_LOGIN_QR_PREFIX}${args.code}`);
+    const appUrl = escapeHtml(deviceLoginAppUrl(args.code, args.server));
     body = `<h1>在手机上登录</h1>
     <p>已安装 App？点下面的按钮打开 App 继续登录。</p>
     <a class="button" href="${appUrl}">打开 App</a>

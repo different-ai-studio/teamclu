@@ -1,21 +1,31 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 
-const { startDeviceLogin, getDeviceLogin, decideDeviceLogin } = vi.hoisted(() => ({
+const { startDeviceLogin, getDeviceLogin, decideDeviceLogin, getEffectiveServerConfigSync } = vi.hoisted(() => ({
   startDeviceLogin: vi.fn(),
   getDeviceLogin: vi.fn(),
   decideDeviceLogin: vi.fn(),
+  getEffectiveServerConfigSync: vi.fn<() => { cloudApiUrl?: string }>(() => ({})),
 }))
 
 vi.mock("@/lib/backend", () => ({
   getBackend: () => ({ auth: { startDeviceLogin, getDeviceLogin, decideDeviceLogin } }),
 }))
 
+vi.mock("@/lib/config/server-config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/config/server-config")>()
+  return {
+    ...actual,
+    getEffectiveServerConfigSync: () => getEffectiveServerConfigSync(),
+  }
+})
+
 vi.mock("qrcode.react", () => ({
   QRCodeSVG: ({ value }: { value: string }) => <svg data-testid="qr-svg" data-value={value} />,
 }))
 
-const { DeviceLoginDialog, DEVICE_LOGIN_POLL_MS, nextDeviceLoginView } = await import("../DeviceLoginDialog")
+const { DeviceLoginDialog, DEVICE_LOGIN_POLL_MS, buildDeviceLoginQrValue, nextDeviceLoginView } =
+  await import("../DeviceLoginDialog")
 
 const TICKET = { id: "l1", qr: "teamclu://device-login?code=abc", expiresAt: "2026-12-12T00:02:00Z" }
 
@@ -47,15 +57,57 @@ describe("nextDeviceLoginView", () => {
   })
 })
 
+describe("buildDeviceLoginQrValue", () => {
+  it("embeds the active Cloud API URL into both web and app-scheme payloads", () => {
+    expect(buildDeviceLoginQrValue("teamclu://device-login?code=abc", "https://teamclu.mx5.cn/")).toBe(
+      "teamclu://device-login?code=abc&server=https%3A%2F%2Fteamclu.mx5.cn",
+    )
+    expect(
+      buildDeviceLoginQrValue("https://teamclu.mx5.cn/device-login?code=abc", "https://teamclu.mx5.cn"),
+    ).toBe("https://teamclu.mx5.cn/device-login?code=abc&server=https%3A%2F%2Fteamclu.mx5.cn")
+    // Overrides a stale/internal server query parameter with the desktop's actual Cloud API URL.
+    expect(
+      buildDeviceLoginQrValue(
+        "https://teamclu.mx5.cn/device-login?code=abc&server=http%3A%2F%2F127.0.0.1%3A9000",
+        "https://teamclu.mx5.cn",
+      ),
+    ).toBe("https://teamclu.mx5.cn/device-login?code=abc&server=https%3A%2F%2Fteamclu.mx5.cn")
+  })
+
+  it("leaves the payload untouched when no valid http(s) Cloud API URL is configured", () => {
+    expect(buildDeviceLoginQrValue("teamclu://device-login?code=abc", undefined)).toBe(
+      "teamclu://device-login?code=abc",
+    )
+    expect(buildDeviceLoginQrValue("teamclu://device-login?code=abc", "not-a-url")).toBe(
+      "teamclu://device-login?code=abc",
+    )
+  })
+})
+
 describe("DeviceLoginDialog", () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    getEffectiveServerConfigSync.mockReset().mockReturnValue({})
     startDeviceLogin.mockReset().mockResolvedValue(TICKET)
     getDeviceLogin.mockReset()
     decideDeviceLogin.mockReset().mockResolvedValue({ status: "approved", mismatch: false })
   })
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it("embeds the configured Cloud API server URL in the rendered QR code", async () => {
+    getEffectiveServerConfigSync.mockReturnValue({ cloudApiUrl: "https://teamclu.mx5.cn/" })
+    startDeviceLogin.mockResolvedValue({
+      ...TICKET,
+      qr: "https://teamclu.mx5.cn/device-login?code=abc",
+    })
+    getDeviceLogin.mockResolvedValue({ status: "pending", deviceLabel: null, expiresAt: "t" })
+    render(<DeviceLoginDialog open onOpenChange={() => {}} />)
+    await flush()
+    expect(screen.getByTestId("qr-svg").getAttribute("data-value")).toBe(
+      "https://teamclu.mx5.cn/device-login?code=abc&server=https%3A%2F%2Fteamclu.mx5.cn",
+    )
   })
 
   it("shows the QR code, asks to confirm the phone that scanned it, and approves", async () => {

@@ -6,6 +6,7 @@ import AMUXUI
 
 struct LoginView: View {
     @Bindable var coordinator: AppOnboardingCoordinator
+    var onOpenDeviceLogin: (() -> Void)? = nil
     @State private var email = ""
     @State private var password = ""
     @State private var phone = "+86"
@@ -376,7 +377,11 @@ struct LoginView: View {
             }
 
             socialButton(title: "Scan to sign in", icon: "qrcode.viewfinder") {
-                showDeviceLogin = true
+                if let onOpenDeviceLogin {
+                    onOpenDeviceLogin()
+                } else {
+                    showDeviceLogin = true
+                }
             }
             .accessibilityIdentifier("login.deviceLoginButton")
         }

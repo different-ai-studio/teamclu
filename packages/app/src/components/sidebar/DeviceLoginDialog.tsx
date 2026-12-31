@@ -5,6 +5,7 @@ import { CheckCircle2, Loader2, Smartphone } from "lucide-react"
 
 import { getBackend } from "@/lib/backend"
 import type { DeviceLoginState, DeviceLoginTicket } from "@/lib/backend/types"
+import { getEffectiveServerConfigSync, normalizeCloudApiUrl } from "@/lib/config/server-config"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -17,6 +18,23 @@ import {
 
 /** How often the open dialog asks where the login stands. */
 export const DEVICE_LOGIN_POLL_MS = 1500
+
+/**
+ * Ensures the QR payload carries the desktop's active Cloud API base URL as a
+ * `server` query parameter, compatible with both `https://<origin>/device-login?code=…`
+ * and `teamclu://device-login?code=…`.
+ */
+export function buildDeviceLoginQrValue(rawQr: string, cloudApiUrl?: string | null): string {
+  const server = normalizeCloudApiUrl(cloudApiUrl ?? "")
+  if (!server) return rawQr
+  try {
+    const parsed = new URL(rawQr)
+    parsed.searchParams.set("server", server)
+    return parsed.toString()
+  } catch {
+    return rawQr
+  }
+}
 
 /**
  * What the dialog shows. `expired` also covers a login the server no longer
@@ -163,7 +181,10 @@ export function DeviceLoginDialog({ open, onOpenChange }: { open: boolean; onOpe
           {view.kind === "qr" ? (
             <>
               <div className="rounded-xl border border-border bg-white p-3" data-testid="device-login-qr">
-                <QRCodeSVG value={view.ticket.qr} size={176} />
+                <QRCodeSVG
+                  value={buildDeviceLoginQrValue(view.ticket.qr, getEffectiveServerConfigSync().cloudApiUrl)}
+                  size={176}
+                />
               </div>
               <p className="text-[12px] text-muted-foreground">
                 {t("deviceLogin.qrHint", "二维码 2 分钟内有效，扫码后需在这里确认。")}
