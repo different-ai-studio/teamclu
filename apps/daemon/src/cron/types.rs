@@ -79,7 +79,9 @@ pub const MIN_CRON_WALL_TIMEOUT_SECS: u64 = 60;
 
 /// How long a cron turn may go without ACP progress before timing out. The
 /// daemon resets this on every event (tool start/end, streaming delta, etc.).
-pub const DEFAULT_CRON_IDLE_TIMEOUT_SECS: u64 = 300;
+/// Thirty minutes sits above the 25-minute default shell timeout so a silent
+/// bash can still return a tool result before the idle budget fires.
+pub const DEFAULT_CRON_IDLE_TIMEOUT_SECS: u64 = 1800;
 
 /// Extra seconds the scheduler waits beyond the job wall clock for the turn to
 /// come back, so a slow persist/finalize does not look like a hang.

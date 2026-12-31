@@ -3450,6 +3450,41 @@ mod tests {
         assert!(deadline <= now + 60 + 15 + 2);
     }
 
+    #[test]
+    fn poll_events_stamps_default_shell_deadline_when_timeout_omitted() {
+        let mut mgr = RuntimeManager::test_dummy_with_runtime("rt1");
+        let tx = mgr.get_handle_mut("rt1").unwrap().event_tx.clone();
+        tx.try_send(AcpEventFrame::new(
+            "acp-test",
+            amux::AcpEvent {
+                model: String::new(),
+                event: Some(amux::acp_event::Event::ToolUse(amux::AcpToolUse {
+                    tool_id: "1".into(),
+                    tool_name: "bash".into(),
+                    description: String::new(),
+                    params: Default::default(),
+                    tool_kind: "execute".into(),
+                    raw_input_json: r#"{"command":"ls"}"#.into(),
+                    raw_output_json: String::new(),
+                    content: vec![],
+                    locations: vec![],
+                    status: "in_progress".into(),
+                })),
+            },
+        ))
+        .expect("event channel ready");
+        mgr.poll_events();
+        let deadline = mgr
+            .get_handle("rt1")
+            .unwrap()
+            .in_flight_tool_deadline
+            .expect("undeclared bash stamps the default shell deadline");
+        let now = chrono::Utc::now().timestamp();
+        let default_secs = crate::runtime::turn_reply::DEFAULT_SHELL_TIMEOUT_SECS as i64;
+        assert!(deadline >= now + default_secs);
+        assert!(deadline <= now + default_secs + 15 + 2);
+    }
+
     #[tokio::test]
     async fn release_stuck_tool_turns_stops_active_runtime_past_deadline() {
         let mut mgr = RuntimeManager::test_dummy_with_runtime("rt-stuck");
