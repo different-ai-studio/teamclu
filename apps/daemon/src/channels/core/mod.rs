@@ -314,6 +314,9 @@ pub enum CoreError {
     TurnShown(String),
     #[error("render: {0}")]
     Render(String),
+    /// Nothing but attachments, and none could be fetched. Holds their names.
+    #[error("attachments not retrieved: {0}")]
+    Attachments(String),
 }
 
 /// How long a stored inbound may wait before the runtime accepts its prompt.
@@ -393,7 +396,10 @@ impl Core {
             Some(QuotedText::Ready(text)) => Some(text.clone()),
             _ => None,
         };
-        let uploads = resolve_uploads(&msg).await?;
+        let (uploads, mut unfetched) = resolve_uploads(&msg).await;
+        if msg.text.trim().is_empty() && uploads.is_empty() && !unfetched.is_empty() {
+            return Err(CoreError::Attachments(unfetched.join(", ")));
+        }
         let content = compose_prompt(driver, &msg, quoted_text.as_deref());
         let written = self
             .writer
@@ -408,7 +414,8 @@ impl Core {
         if let Some(hook) = &msg.after_persisted {
             hook.persisted().await;
         }
-        let content = match unretrieved_note(&written.failed_uploads) {
+        unfetched.extend(written.failed_uploads.iter().cloned());
+        let content = match unretrieved_note(&unfetched) {
             Some(note) => format!("{content}\n{note}"),
             None => content,
         };
@@ -651,7 +658,13 @@ impl Core {
         // Resolve attachments. Deferred by construction, so a text-only
         //    message spends nothing here — which is what keeps the common case
         //    starting its turn immediately.
-        let uploads = resolve_uploads(&msg).await?;
+        let (uploads, mut unfetched) = resolve_uploads(&msg).await;
+        // With a question beside it, the turn goes on and the agent is told
+        // what is missing. A lone file that did not arrive leaves nothing to
+        // answer, so the sender is asked for it again.
+        if msg.text.trim().is_empty() && uploads.is_empty() && !unfetched.is_empty() {
+            return Err(CoreError::Attachments(unfetched.join(", ")));
+        }
 
         // 6. Write BEFORE the turn, always. Writing after is what made a
         //    three-minute turn look like a frozen client everywhere else, then
@@ -672,7 +685,8 @@ impl Core {
         }
         // For the agent only: the stored message already names every file,
         // uploaded or not.
-        let prompt = match unretrieved_note(&written.failed_uploads) {
+        unfetched.extend(written.failed_uploads.iter().cloned());
+        let prompt = match unretrieved_note(&unfetched) {
             Some(note) => format!("{prompt}\n\n{note}"),
             None => prompt,
         };
@@ -930,6 +944,7 @@ impl Core {
                     text,
                     attachments: Vec::new(),
                     question,
+                    transient: true,
                 },
             )
             .await
@@ -1000,12 +1015,15 @@ impl Core {
             teamclu_gateway::i18n::MsgKey::TurnNotStarted,
             teamclu_gateway::i18n::locale(),
         );
-        if let Err(error) = self
-            .say(
-                driver,
+        if let Err(error) = driver
+            .deliver(
                 &msg.conversation,
                 msg.reply_context.as_deref(),
-                &notice,
+                &OutboundMessage {
+                    text: notice,
+                    transient: true,
+                    ..Default::default()
+                },
             )
             .await
         {
@@ -1273,9 +1291,8 @@ impl Core {
                     &msg.conversation,
                     msg.reply_context.as_deref(),
                     &OutboundMessage {
-                        text: String::new(),
                         attachments: outbound.attachments,
-                        question: None,
+                        ..Default::default()
                     },
                 )
                 .await
@@ -1287,7 +1304,23 @@ impl Core {
                         error = %e,
                         "gateway: file delivery failed after the reply was recorded"
                     );
-                    0
+                    // The reply may well say "here is the file".
+                    let detail = match &e {
+                        DriverError::Transport(detail) => detail.clone(),
+                        other => other.to_string(),
+                    };
+                    let notice = teamclu_gateway::i18n::t(
+                        teamclu_gateway::i18n::MsgKey::FileDeliveryFailed(&detail),
+                        teamclu_gateway::i18n::locale(),
+                    );
+                    let context = msg.reply_context.as_deref();
+                    match self.say(driver, &msg.conversation, context, &notice).await {
+                        Ok(_) => 1,
+                        Err(error) => {
+                            tracing::warn!(%error, "gateway: file failure not reported");
+                            0
+                        }
+                    }
                 }
             }
         };
@@ -1303,6 +1336,12 @@ impl Core {
 /// after a blank line for interactive CLI users; forwarding that tail would
 /// expose a device path without helping a gateway user resolve the failure.
 fn gateway_turn_failure_notice(error: &CoreError) -> String {
+    if let CoreError::Attachments(names) = error {
+        return teamclu_gateway::i18n::t(
+            teamclu_gateway::i18n::MsgKey::AttachmentFailed(names),
+            teamclu_gateway::i18n::locale(),
+        );
+    }
     let rendered = error.to_string();
     // An empty team wallet or a used-up member quota arrives as the gateway's
     // raw 402 JSON. Say what happened and who can fix it instead: a retry
@@ -1360,7 +1399,7 @@ fn render(
         return OutboundMessage {
             text: reply.to_string(),
             attachments,
-            question: None,
+            ..Default::default()
         };
     }
     let names = attachments
@@ -1374,16 +1413,27 @@ fn render(
     }
 }
 
-/// Fetch a message's attachments into uploads.
-async fn resolve_uploads(msg: &InboundMessage) -> Result<Vec<PendingUpload>, CoreError> {
+/// Fetch a message's attachments into uploads, and name the ones that could
+/// not be fetched. One dead link must not cost the sender the whole message.
+async fn resolve_uploads(msg: &InboundMessage) -> (Vec<PendingUpload>, Vec<String>) {
     let mut uploads = Vec::new();
+    let mut unfetched = Vec::new();
     for att in &msg.attachments {
         let bytes = match &att.source {
             AttachmentSource::Ready(b) => b.clone(),
-            AttachmentSource::Deferred(f) => f
-                .fetch()
-                .await
-                .map_err(|e| CoreError::Write(format!("attachment fetch: {e}")))?,
+            AttachmentSource::Deferred(f) => match f.fetch().await {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    tracing::warn!(
+                        external_id = %msg.external_message_id,
+                        filename = %att.filename,
+                        error = %e,
+                        "gateway: attachment could not be fetched"
+                    );
+                    unfetched.push(att.filename.clone());
+                    continue;
+                }
+            },
         };
         // A driver that cannot tell a file's type (WeCom) leaves the type
         // empty and the name bare; both are settled here from the bytes.
@@ -1401,7 +1451,7 @@ async fn resolve_uploads(msg: &InboundMessage) -> Result<Vec<PendingUpload>, Cor
             local_path: None,
         });
     }
-    Ok(uploads)
+    (uploads, unfetched)
 }
 
 /// What the agent is told the sender is called. Channels that carry no display
