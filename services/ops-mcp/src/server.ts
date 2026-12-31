@@ -19,10 +19,33 @@ const prodMcpResource = 'https://ops-mcp.teamclu.cn/mcp';
 const devMcpResource = 'https://ops-mcp.dev.teamclu.cn/mcp';
 const devPlatformHost = 'pgm-bp1611o8377gf3x6.rwlb.rds.aliyuncs.com';
 
-function isDevPlatformUrl(db: URL) {
-  return db.hostname === devPlatformHost && (!db.port || db.port === '5432') &&
-    db.pathname === '/teamclu_platform' && (!db.search || db.search === '?sslmode=disable');
+const prodPlatformHost = 'pgm-bp1n4sjje3fnz86a.rwlb.rds.aliyuncs.com';
+
+function databaseRole(
+  resource: string,
+  key: 'OPS_MCP_OAUTH_DATABASE_URL' | 'OPS_MCP_READ_DATABASE_URL',
+  value: string | undefined,
+) {
+  const stage = resource === devMcpResource ? 'dev' : resource === prodMcpResource ? 'prod' : undefined;
+  const suffix = key === 'OPS_MCP_READ_DATABASE_URL' ? '_reader' : '';
+  if (value === undefined) {
+    if (stage === 'prod') throw new Error(`missing ${key}`);
+    return undefined;
+  }
+
+  // The unified logins have the same names in both environments. Pin the endpoint independently.
+  const legacy = `teamclu_${stage}_ops_mcp${suffix}`;
+  const db = URL.parse(value);
+  if (!stage || !db || db.href !== value || !['postgresql:', 'postgres:'].includes(db.protocol) ||
+      db.hostname !== (stage === 'dev' ? devPlatformHost : prodPlatformHost) ||
+      (db.port && db.port !== '5432') || db.pathname !== '/teamclu_platform' ||
+      (db.search && db.search !== '?sslmode=disable') || value.includes('#') ||
+      (db.username !== legacy && db.username !== `teamclu_ops_mcp${suffix}`)) {
+    throw new Error(`invalid ${key}`);
+  }
+  return db.username;
 }
+
 const prodSlsProject = 'teamclu-prod-logs-1664167993086068';
 const studioServiceHostname = /^[a-z0-9-]+\.[a-z0-9-]+\.svc\.cluster\.local$/;
 
@@ -73,28 +96,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     throw new Error('OPS_MCP_STUDIO_URL must target the teamclu-dev namespace');
   }
   const oauthDatabaseUrl = env.OPS_MCP_OAUTH_DATABASE_URL;
-  if (oauthDatabaseUrl !== undefined) {
-    const db = URL.parse(oauthDatabaseUrl);
-    if (!db || !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname || !db.username ||
-        !db.pathname.slice(1) || db.hash ||
-        (isDev && (!['teamclu_dev_ops_mcp', 'teamclu_ops_mcp'].includes(db.username) ||
-          !isDevPlatformUrl(db)))) {
-      throw new Error('invalid OPS_MCP_OAUTH_DATABASE_URL');
-    }
-  }
+  const oauthDatabaseRole = databaseRole(resource.href, 'OPS_MCP_OAUTH_DATABASE_URL', oauthDatabaseUrl);
   const readDatabaseUrl = env.OPS_MCP_READ_DATABASE_URL;
-  let readDatabaseRole = `teamclu_${isDev ? 'dev' : 'prod'}_ops_mcp_reader`;
-  if (readDatabaseUrl !== undefined) {
-    const db = URL.parse(readDatabaseUrl);
-    if (isDev && db?.username === 'teamclu_ops_mcp_reader') {
-      readDatabaseRole = 'teamclu_ops_mcp_reader';
-    }
-    if ((!isDev && resource.href !== prodMcpResource) || !db ||
-        !['postgresql:', 'postgres:'].includes(db.protocol) || !db.hostname ||
-        (isDev && !isDevPlatformUrl(db)) || db.username !== readDatabaseRole || db.pathname !== '/teamclu_platform' || db.hash) {
-      throw new Error('invalid OPS_MCP_READ_DATABASE_URL for the resource environment');
-    }
-  }
+  const readDatabaseRole = databaseRole(resource.href, 'OPS_MCP_READ_DATABASE_URL', readDatabaseUrl);
   const slsEnabled = env.OPS_MCP_SLS_ENABLED ?? 'false';
   if (slsEnabled !== 'true' && slsEnabled !== 'false') throw new Error('invalid OPS_MCP_SLS_ENABLED');
   const workloadImages = env.OPS_MCP_WORKLOAD_IMAGES_ENABLED ?? 'false';
@@ -123,6 +127,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     cimdClientIds,
     cimdProxy,
     oauthDatabaseUrl,
+    oauthDatabaseRole,
     readDatabaseUrl,
     readDatabaseRole,
     policyPath: required('OPS_MCP_POLICY_PATH'),
@@ -255,7 +260,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const workloadImage = config.workloadImages
     ? createWorkloadImageTool(createKubernetesRead(), config.workloadImages)
     : undefined;
-  const business = config.readDatabaseUrl
+  const business = config.readDatabaseUrl && config.readDatabaseRole
     ? (await import('./postgres-business-read.js')).createPostgresBusinessRead(config.readDatabaseUrl, config.readDatabaseRole)
     : undefined;
   await business?.checkReady();
@@ -265,7 +270,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   await load();
   const { fetchMetadata } = createCimdFetch(config.cimdProxy, config.cimdClientIds);
   const oauthState = config.oauthDatabaseUrl
-    ? (await import('./postgres-oauth-state.js')).createPostgresOAuthState(config.oauthDatabaseUrl)
+    ? (await import('./postgres-oauth-state.js')).createPostgresOAuthState(config.oauthDatabaseUrl, config.oauthDatabaseRole)
     : undefined;
   await oauthState?.checkReady();
   const oauth = createOAuth({ ...config, jwks }, { loadPolicy: load, fetchMetadata, state: oauthState });

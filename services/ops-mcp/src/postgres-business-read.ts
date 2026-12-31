@@ -90,11 +90,13 @@ export function createPostgresBusinessRead(databaseUrl: string, expectedRole: st
   return {
     tool,
     async checkReady() {
-      const sql = connect();
+      let sql: ReturnType<typeof connect> | undefined;
       try {
+        sql = connect();
         const [result] = await sql<{ ready: boolean }[]>`
           SELECT current_user = ${expectedRole}
             AND session_user = current_user
+            AND current_database() = ${decodeURIComponent(new URL(databaseUrl).pathname.slice(1))}
             AND current_setting('default_transaction_read_only') = 'on'
             AND NOT EXISTS (
               SELECT 1 FROM pg_roles WHERE rolname = current_user
@@ -126,7 +128,7 @@ export function createPostgresBusinessRead(databaseUrl: string, expectedRole: st
       } catch {
         // Startup errors must not print connection details.
       } finally {
-        await sql.end({ timeout: 1 });
+        await sql?.end({ timeout: 1 });
       }
       throw new Error('Business read database is unavailable or its role is not read-only');
     },

@@ -26,60 +26,149 @@ function validatedPaths(info) {
   return { candidate, installer };
 }
 
-function candidateHandler(info, audit, get = https.get) {
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+const MAX_UPSTREAM_ATTEMPTS = 3;
+
+function candidateHandler(info, audit, get = https.get, onError = () => {}, retryDelayMs = 1000) {
   const { candidate, installer } = validatedPaths(info);
   return (req, res) => {
     const manifestRequest = req.url === "/beta/latest.json";
     const assetRequest = req.url === installer;
     if (req.method !== "GET" || ![host, host + ":443"].includes(req.headers.host) ||
         !req.headers["user-agent"]?.startsWith("teamclu-updater/") || !(manifestRequest || assetRequest)) {
+      onError({
+        kind: "client-rejected",
+        method: req.method,
+        host: req.headers.host || "",
+        url: req.url || "",
+        userAgent: req.headers["user-agent"] || "",
+      });
       res.writeHead(404).end();
       return;
     }
     const selected = manifestRequest ? candidate : installer;
     const upstreamUrl = `https://${host}${selected}`;
-    const upstream = get(upstreamUrl, { timeout: 45_000, agent: false }, (response) => {
-      if (response.statusCode !== 200 || response.headers["content-encoding"]) {
-        response.resume();
-        res.writeHead(502).end();
-        return;
-      }
-      if (manifestRequest) {
-        const chunks = [];
-        let size = 0;
-        response.on("error", () => res.destroy());
-        response.on("data", (chunk) => {
-          size += chunk.length;
-          if (size > 128 * 1024) response.destroy(new Error("Candidate manifest exceeds size limit"));
-          else chunks.push(chunk);
-        });
-        response.on("end", () => {
-          const data = Buffer.concat(chunks);
-          const sha256 = crypto.createHash("sha256").update(data).digest("hex");
-          if (sha256 !== info.candidate_sha256) {
-            res.writeHead(502).end();
-            return;
-          }
-          audit({ kind: "candidate-manifest", sha256, upstreamUrl });
-          res.writeHead(200, { "Content-Type": "application/json", "Content-Length": data.length });
-          res.end(data);
-        });
-        return;
-      }
-      const sha = crypto.createHash("sha256");
-      response.on("data", (chunk) => sha.update(chunk));
-      const headers = { "Content-Type": "application/octet-stream" };
-      if (response.headers["content-length"]) headers["Content-Length"] = response.headers["content-length"];
-      res.writeHead(200, headers);
-      pipeline(response, res, (error) => {
-        if (!error) audit({ kind: "candidate-installer", sha256: sha.digest("hex"), upstreamUrl });
-      });
-    });
-    upstream.on("timeout", () => upstream.destroy(new Error("Candidate CDN request timed out")));
-    upstream.on("error", () => {
+    const timeout = manifestRequest ? 12_000 : 60_000;
+    let settled = false;
+    let retryTimer = null;
+
+    const finishError = () => {
+      if (settled) return;
+      settled = true;
       if (res.headersSent) res.destroy();
-      else res.writeHead(502).end();
+      else if (!res.writableEnded) res.writeHead(502).end();
+    };
+
+    req.on("close", () => {
+      if (retryTimer) clearTimeout(retryTimer);
     });
+
+    const attemptFetch = (attempt) => {
+      if (settled || res.destroyed || res.writableEnded) return;
+      let retryScheduled = false;
+      const scheduleRetry = (details) => {
+        if (retryScheduled || settled || res.destroyed || res.writableEnded) return;
+        onError({ ...details, attempt, maxAttempts: MAX_UPSTREAM_ATTEMPTS, upstreamUrl });
+        if (attempt < MAX_UPSTREAM_ATTEMPTS && !res.headersSent) {
+          retryScheduled = true;
+          const delay = retryDelayMs * attempt;
+          if (delay <= 0) attemptFetch(attempt + 1);
+          else retryTimer = setTimeout(() => attemptFetch(attempt + 1), delay);
+        } else {
+          finishError();
+        }
+      };
+
+      const upstream = get(upstreamUrl, {
+        timeout,
+        agent: false,
+        family: 4,
+        headers: {
+          "Accept-Encoding": "identity",
+          "User-Agent": "teamclu-release-gate/1",
+        },
+      }, (response) => {
+        if (response.statusCode !== 200 || response.headers["content-encoding"]) {
+          response.resume();
+          const retryable = !response.headers["content-encoding"] && RETRYABLE_STATUSES.has(response.statusCode);
+          if (retryable) {
+            scheduleRetry({
+              kind: "upstream-status",
+              statusCode: response.statusCode,
+              contentEncoding: response.headers["content-encoding"] || null,
+            });
+          } else {
+            onError({
+              kind: response.headers["content-encoding"] ? "upstream-encoded" : "upstream-status",
+              attempt,
+              maxAttempts: MAX_UPSTREAM_ATTEMPTS,
+              upstreamUrl,
+              statusCode: response.statusCode,
+              contentEncoding: response.headers["content-encoding"] || null,
+            });
+            finishError();
+          }
+          return;
+        }
+        if (manifestRequest) {
+          const chunks = [];
+          let size = 0;
+          response.on("error", (err) => {
+            scheduleRetry({ kind: "upstream-response-error", code: err?.code || null, message: err?.message || String(err) });
+          });
+          response.on("data", (chunk) => {
+            size += chunk.length;
+            if (size > 128 * 1024) response.destroy(new Error("Candidate manifest exceeds size limit"));
+            else chunks.push(chunk);
+          });
+          response.on("end", () => {
+            if (retryScheduled || settled) return;
+            const data = Buffer.concat(chunks);
+            const sha256 = crypto.createHash("sha256").update(data).digest("hex");
+            if (sha256 !== info.candidate_sha256) {
+              onError({
+                kind: "candidate-sha256-mismatch",
+                attempt,
+                upstreamUrl,
+                expectedSha256: info.candidate_sha256,
+                actualSha256: sha256,
+                bytes: data.length,
+              });
+              finishError();
+              return;
+            }
+            settled = true;
+            audit({ kind: "candidate-manifest", sha256, upstreamUrl });
+            res.writeHead(200, { "Content-Type": "application/json", "Content-Length": data.length });
+            res.end(data);
+          });
+          return;
+        }
+        const sha = crypto.createHash("sha256");
+        response.on("data", (chunk) => sha.update(chunk));
+        const headers = { "Content-Type": "application/octet-stream" };
+        if (response.headers["content-length"]) headers["Content-Length"] = response.headers["content-length"];
+        settled = true;
+        res.writeHead(200, headers);
+        pipeline(response, res, (error) => {
+          if (error) {
+            onError({ kind: "installer-stream-error", attempt, upstreamUrl, code: error?.code || null, message: error?.message || String(error) });
+          } else {
+            audit({ kind: "candidate-installer", sha256: sha.digest("hex"), upstreamUrl });
+          }
+        });
+      });
+      upstream.on("timeout", () => upstream.destroy(new Error("Candidate CDN request timed out")));
+      upstream.on("error", (err) => {
+        scheduleRetry({
+          kind: "upstream-request-error",
+          code: err?.code || null,
+          message: err?.message || String(err),
+        });
+      });
+    };
+
+    attemptFetch(1);
   };
 }
 
@@ -90,13 +179,14 @@ function listen(server) {
   });
 }
 
-async function startProxy(info, certificate, audit, get) {
-  const tlsServer = https.createServer(certificate, candidateHandler(info, audit, get));
+async function startProxy(info, certificate, audit, get, onError, retryDelayMs) {
+  const tlsServer = https.createServer(certificate, candidateHandler(info, audit, get, onError, retryDelayMs));
   const tlsPort = await listen(tlsServer);
   const proxy = http.createServer((_, res) => res.writeHead(405).end());
   proxy.on("connect", (req, client, head) => {
     client.on("error", () => client.destroy());
     if (req.url !== `${host}:443`) {
+      if (onError) onError({ kind: "connect-rejected", target: req.url || "" });
       client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
@@ -141,7 +231,12 @@ async function main() {
   const info = JSON.parse(fs.readFileSync(infoFile, "utf8"));
   const certificate = certificates(directory, openssl);
   const audit = (entry) => fs.appendFileSync(path.join(directory, "route.jsonl"), JSON.stringify(entry) + "\n");
-  const { url } = await startProxy(info, certificate, audit);
+  const onError = (entry) => {
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...entry });
+    fs.appendFileSync(path.join(directory, "proxy-errors.jsonl"), line + "\n");
+    console.error(`[candidate-proxy] ${line}`);
+  };
+  const { url } = await startProxy(info, certificate, audit, undefined, onError);
   fs.writeFileSync(path.join(directory, "proxy-url.txt"), url);
 }
 
