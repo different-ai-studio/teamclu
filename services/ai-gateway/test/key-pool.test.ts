@@ -57,6 +57,23 @@ test("output moderation on 400/403 is a route problem, not the caller's", () => 
   assert.equal(cls(422, "inappropriate content"), "caller");
 });
 
+test("OpenCode Go MissingSessionID (400) and EntitlementError (403) trigger failover instead of caller error", () => {
+  assert.equal(
+    cls(
+      400,
+      '{"type":"error","error":{"type":"MissingSessionID","message":"Request is missing x-opencode-session and cannot be routed efficiently."}}',
+    ),
+    "route",
+  );
+  assert.equal(
+    cls(
+      403,
+      '{"type":"error","error":{"type":"EntitlementError","message":"OpenCode Go subscription required."}}',
+    ),
+    "exhausted/key",
+  );
+});
+
 test("a 429 is a quota when its text says so, and a throttle otherwise", () => {
   // Plain throttles — including OpenAI's, which says "limit reached".
   assert.equal(cls(429, '{"error":{"message":"Rate limit reached for requests"}}'), "rate_limited/model");

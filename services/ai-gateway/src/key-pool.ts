@@ -105,18 +105,32 @@ export function isModerationBlock(status: number, text: string): boolean {
 /** A Retry-After this long is not a throttle, whatever the body says. */
 const LONG_RETRY_MS = 5 * 60_000;
 
+const ENTITLEMENT_TEXT = /\bEntitlementError\b|subscription\s+required/i;
+const UPSTREAM_SESSION_HEADER_TEXT = /\bMissingSessionID\b|missing\s+x-opencode-session/i;
+
 export function classifyUpstream(status: number, headers: Headers, text: string): Verdict {
   if (status >= 500) return { kind: "route" };
   const hintMs = retryAfterMs(headers.get("retry-after"));
   if (status === 401) return { kind: "key", failure: { class: "invalid", scope: "key" } };
   // DeepSeek's "Insufficient Balance". The account, not the model, is empty.
   if (status === 402) return { kind: "key", failure: { class: "exhausted", scope: "key", hintMs } };
+  // OpenCode Go returns 403 EntitlementError when a key has no active Go
+  // subscription; bench the key so another key or failover backstop can serve.
+  if (status === 403 && ENTITLEMENT_TEXT.test(text)) {
+    return { kind: "key", failure: { class: "exhausted", scope: "key", hintMs } };
+  }
   if (status === 429) {
     const exhausted = QUOTA_TEXT.test(text) || (hintMs !== undefined && hintMs >= LONG_RETRY_MS);
     return {
       kind: "key",
       failure: { class: exhausted ? "exhausted" : "rate_limited", scope: "model", hintMs },
     };
+  }
+  // OpenCode Go requires x-opencode-session; if a route ever rejects a request
+  // for missing provider-specific session metadata, fail over rather than
+  // surfacing a 400 to every user.
+  if (status === 400 && UPSTREAM_SESSION_HEADER_TEXT.test(text)) {
+    return { kind: "route" };
   }
   // Content moderation on 400/403 is the provider's filter, not a bad request.
   // Region blocks and permission denials without these words stay with the caller.
