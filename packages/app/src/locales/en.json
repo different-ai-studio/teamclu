@@ -3623,7 +3623,7 @@
       "add": "Add Workspace",
       "alreadyRegistered": "That directory is already registered.",
       "availableTitle": "Local service workspaces",
-      "availableDesc": "Rows are read from public.workspaces. Default workspace updates public.agents.default_workspace_id.",
+      "availableDesc": "Folders the local agent can work in. New chats use the default workspace unless they name another.",
       "empty": "No local service workspaces configured yet.",
       "default": "Default",
       "defaultTitle": "Default workspace",
