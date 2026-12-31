@@ -2,7 +2,7 @@
 pub(crate) const DEFAULT_CRON_WALL_TIMEOUT_SECS: u64 = 3600;
 pub(crate) const MAX_CRON_WALL_TIMEOUT_SECS: u64 = 3600;
 pub(crate) const MIN_CRON_WALL_TIMEOUT_SECS: u64 = 60;
-pub(crate) const DEFAULT_CRON_IDLE_TIMEOUT_SECS: u64 = 300;
+pub(crate) const DEFAULT_CRON_IDLE_TIMEOUT_SECS: u64 = 1800;
 pub(crate) const MAX_CRON_IDLE_TIMEOUT_SECS: u64 = 1800;
 
 #[derive(Debug)]

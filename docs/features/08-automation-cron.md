@@ -137,7 +137,7 @@ pub struct CronState {
 | `DEFAULT_CRON_WALL_TIMEOUT_SECS` | 3600 | 单轮墙钟上限（60 分钟） |
 | `MAX_CRON_WALL_TIMEOUT_SECS` | 3600 | 任务可请求的上限 |
 | `MIN_CRON_WALL_TIMEOUT_SECS` | 60 | 下限 |
-| `DEFAULT_CRON_IDLE_TIMEOUT_SECS` | 300 | 无 ACP 进展的空闲超时 |
+| `DEFAULT_CRON_IDLE_TIMEOUT_SECS` | 1800 | 无 ACP 进展的空闲超时 |
 | `CRON_CLIENT_TIMEOUT_SLACK_SECS` | 60 | 桌面等 daemon 的额外宽容 |
 
 两个超时的关系：**墙钟是硬上限，空闲是「看着没动静了」的软上限。** daemon 在每次事件（工具开始/结束、流式 delta）时重置空闲计时——所以一个长时间在跑工具的任务不会被误杀，而一个卡死的任务会。
@@ -444,7 +444,7 @@ const STALE_RUN_ERROR: &str =
 它暴露的约束：
 
 - **间隔类型**：用 `every` 而不是 cron 表达式更自然。
-- **超时**：巡检可能卡在某个网络请求上，所以需要空闲超时（300 秒无进展就停），否则它会一直占着 agent。
+- **超时**：巡检可能卡在某个网络请求上，所以需要空闲超时（30 分钟无进展就停），否则它会一直占着 agent。
 - **静默运行**：正常时不想被通知，所以 `DeliveryMode::None` 是有用的。
 
 ### 19.3 周报与长任务
@@ -540,7 +540,7 @@ A：全局不绑 workspace（存在 config 目录），workspace 任务存在 wo
 A：因为无人值守，等审批等于不跑。旧任务（没有 permission_mode）也是全权限。
 
 **Q：任务超时了怎么办？**
-A：有两个超时：墙钟（默认 60 分钟）与空闲（300 秒无进展）。失败会在会话里看到一条解释性消息。
+A：有两个超时：墙钟（默认 60 分钟）与空闲（30 分钟无进展）。失败会在会话里看到一条解释性消息。
 
 **Q：时区怎么算？**
 A：`tz` 省略时用系统本地墙钟（crontab 语义）。

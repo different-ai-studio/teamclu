@@ -612,6 +612,24 @@ function sessionContextUnavailableResult() {
  * `powershell` alongside `bash` on Windows (see `assets/pi-host/host.mjs`). */
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
+/**
+ * Pi's shell schema leaves `timeout` optional and applies no default, so a
+ * hung command never returns. `tool_call` is the supported place to change
+ * arguments: mutate `event.input` in place. Pi then kills that process tree
+ * and returns the timeout as a tool error, and the agent loop continues.
+ * Twenty-five minutes sits under the desktop 30-minute idle detach. A timeout
+ * the model already set is left alone.
+ */
+const DEFAULT_SHELL_TIMEOUT_SECS = 1500;
+
+function applyDefaultShellTimeout(
+  toolName: string,
+  input: { timeout?: unknown } | undefined,
+): void {
+  if (!input || !SHELL_TOOLS.has(toolName) || input.timeout != null) return;
+  input.timeout = DEFAULT_SHELL_TIMEOUT_SECS;
+}
+
 // ---------------------------------------------------------------------------
 // Team shared LLM provider
 // ---------------------------------------------------------------------------
@@ -2332,6 +2350,10 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     try {
+      // Before every return, including a later block. The start event has
+      // already been published with the model's own arguments; this mutation
+      // is what the shell process actually runs with.
+      applyDefaultShellTimeout(event.toolName, event.input);
       // Before the ownTools shortcut: the library tools are ours.
       const knowledgeBlock = knowledgeGate.refusal(
         backendSessionIdFromContext(ctx),
