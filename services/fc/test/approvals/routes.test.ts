@@ -13,6 +13,8 @@ function fakeRepo() {
     listApprovalConnections: rec("listApprovalConnections", []),
     createApprovalConnection: rec("createApprovalConnection", { id: "c-1" }),
     updateApprovalConnection: rec("updateApprovalConnection", { id: "c-1" }),
+    rotateApprovalConnectionKey: rec("rotateApprovalConnectionKey", { id: "c-1", signingKeyId: "k_new" }),
+    putApprovalConnectionApprovers: rec("putApprovalConnectionApprovers", { id: "c-1", approverRoleIds: ["r-1"] }),
     listApprovalActions: rec("listApprovalActions", []),
     testApprovalRead: rec("testApprovalRead", { values: {}, fields: {}, missing: [] }),
     putApprovalAction: rec("putApprovalAction", { code: "customer.update_phone" }),
@@ -93,4 +95,17 @@ test("config routes reach the repository", async () => {
     ["listApprovalConnections", "createApprovalConnection", "updateApprovalConnection", "putApprovalAction", "putApprovalActionRoles"],
   );
   assert.deepEqual(repo.calls[0].args, ["t-1", { sessionId: "s-1", triggerMessageId: "m-1" }]);
+});
+
+test("a token connection's key and approvers have their own routes", async () => {
+  const repo = fakeRepo();
+  const rotated = await call(repo, "POST", "/v1/teams/t-1/approval-connections/c-1/rotate-key");
+  assert.equal(rotated.statusCode, 200);
+  assert.equal(JSON.parse(rotated.body).signingKeyId, "k_new");
+  const approvers = await call(repo, "PUT", "/v1/teams/t-1/approval-connections/c-1/approvers", { roleIds: ["r-1"] });
+  assert.equal(approvers.statusCode, 200);
+  assert.deepEqual(repo.calls, [
+    { method: "rotateApprovalConnectionKey", args: ["t-1", "c-1"] },
+    { method: "putApprovalConnectionApprovers", args: ["t-1", "c-1", { roleIds: ["r-1"] }] },
+  ]);
 });

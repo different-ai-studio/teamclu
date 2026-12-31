@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
+import { importPKCS8, importSPKI, jwtVerify, SignJWT } from "jose";
+import { APPROVAL_SIGNING_KEY_KIND, builtinActionCode } from "../../src/lib/approvals/signing-key.js";
 import { APPROVAL_CONNECTION_SECRET_KIND, approvalMessageId, deliverDueApprovalNotices, makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
-import { seal } from "../../src/lib/provisioning/app-secrets.js";
+import { open, seal } from "../../src/lib/provisioning/app-secrets.js";
 
 process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 
@@ -758,4 +760,256 @@ test("another message holding the id is not taken for the announcement", async (
   await w.run();
   assert.deepEqual(w.acked, []);
   assert.equal(w.sent.length, 0);
+});
+
+// ── Token connections ───────────────────────────────────────────────────────
+
+const TOKEN_CONN_ID = "44444444-4444-4444-8444-444444444444";
+const OLD_PUBLIC_KEY = "-----BEGIN PUBLIC KEY-----\nold\n-----END PUBLIC KEY-----";
+
+function tokenTables() {
+  return {
+    approval_connections: [
+      { id: "c-1", team_id: "t-1", name: "客户系统", base_url: "https://crm.example.com", auth_header: "Authorization", secret_ciphertext: "x", status: "active" },
+      {
+        id: TOKEN_CONN_ID, team_id: "t-1", name: "crm", base_url: "https://crm.example.com", auth_header: "Authorization",
+        secret_ciphertext: "old-sealed-key", mode: "token", signing_key_id: "k_old", signing_public_key: OLD_PUBLIC_KEY,
+        status: "active", direct_calls: false,
+      },
+      { id: "c-other", team_id: "t-2", name: "别的团队", base_url: "https://x.example.com", secret_ciphertext: "y", mode: "token", signing_key_id: "k_x", signing_public_key: OLD_PUBLIC_KEY, status: "active" },
+    ],
+    approval_actions: [
+      {
+        id: "act-tok", team_id: "t-1", code: builtinActionCode(TOKEN_CONN_ID), name: "crm", kind: "api", builtin: true,
+        connection_id: TOKEN_CONN_ID, params_schema: [], read_request: {}, write_request: { method: "*", path: "/*" },
+        version: 1, status: "active",
+      },
+      {
+        id: "act-rule", team_id: "t-1", code: "api.rule_1", name: "客户写接口", kind: "api", connection_id: "c-1",
+        params_schema: [], read_request: {}, write_request: { method: "PATCH", path: "/customers/*" }, version: 1, status: "active",
+      },
+    ],
+    approval_action_roles: [
+      { action_id: "act-tok", role_id: "r-boss", ability: "approve" },
+      { action_id: "act-rule", role_id: "r-other", ability: "approve" },
+    ],
+  };
+}
+
+const tokenWorld = (actorType = "member", role = "admin", rpc: Record<string, (args: any) => any> = {}) =>
+  repoFor(actorType, role, tokenTables(), rpc);
+
+/** An agent that an active human admin asked: enough for a forwarding connection. */
+const agentWithAdminTrigger = () =>
+  repoFor(
+    "agent",
+    "admin",
+    {
+      ...tokenTables(),
+      actors: [
+        { id: "a-1", team_id: "t-1", user_id: "u-1", actor_type: "agent" },
+        { id: "a-admin", team_id: "t-1", user_id: "u-admin", actor_type: "member" },
+      ],
+      members: [{ id: "a-admin", status: "active" }],
+      team_members: [{ team_id: "t-1", member_id: "a-admin", role: "admin" }],
+    },
+    { approval_resolve_trigger: () => [{ user_id: "u-admin", actor_id: "a-admin", reason: null }] },
+  );
+const ASKED_BY_ADMIN = { sessionId: SESSION, triggerMessageId: MESSAGE };
+
+test("a token connection is made with its own key pair and only the public half comes back", async () => {
+  const { repo, db } = repoFor("member", "admin");
+  const out: any = await repo.createApprovalConnection("t-1", { mode: "token", name: "crm", baseUrl: "https://crm.example.com/" });
+  assert.deepEqual(
+    [out.mode, out.hasSecret, out.directCalls, out.authHeader, out.approverRoleIds],
+    ["token", false, false, "", []],
+  );
+  assert.match(out.signingKeyId, /^k_[0-9a-f]{16}$/);
+  assert.match(out.signingPublicKey, /^-----BEGIN PUBLIC KEY-----/);
+  assert.equal(JSON.stringify(out).includes("PRIVATE KEY"), false);
+
+  const written = db.writes.find((w) => w.table === "approval_connections")!.row;
+  assert.deepEqual(
+    [written.mode, written.base_url, written.direct_calls, written.signing_key_id, written.signing_public_key, written.created_by],
+    ["token", "https://crm.example.com", false, out.signingKeyId, out.signingPublicKey, "a-1"],
+  );
+  const privatePem = open(APPROVAL_SIGNING_KEY_KIND, written.secret_ciphertext);
+  assert.match(privatePem, /BEGIN PRIVATE KEY/);
+  // Sealed as a signing key: it cannot be read back as a connection credential.
+  assert.throws(() => open(APPROVAL_CONNECTION_SECRET_KIND, written.secret_ciphertext));
+
+  // The stored private key and the returned public key are one pair.
+  const token = await new SignJWT({ requester: "li@example.com" })
+    .setProtectedHeader({ alg: "ES256", kid: out.signingKeyId })
+    .sign(await importPKCS8(privatePem, "ES256"));
+  const verified = await jwtVerify(token, await importSPKI(out.signingPublicKey, "ES256"));
+  assert.equal(verified.payload.requester, "li@example.com");
+  assert.equal(verified.protectedHeader.kid, out.signingKeyId);
+});
+
+test("every token connection gets a different key, so one system's token fails at another", async () => {
+  const { repo, db } = repoFor("member", "admin");
+  const a: any = await repo.createApprovalConnection("t-1", { mode: "token", name: "crm", baseUrl: "https://crm.example.com" });
+  const b: any = await repo.createApprovalConnection("t-1", { mode: "token", name: "erp", baseUrl: "https://erp.example.com" });
+  assert.notEqual(a.signingKeyId, b.signingKeyId);
+  assert.notEqual(a.signingPublicKey, b.signingPublicKey);
+  const sealedA = db.writes.filter((w) => w.table === "approval_connections")[0].row.secret_ciphertext;
+  const token = await new SignJWT({}).setProtectedHeader({ alg: "ES256" })
+    .sign(await importPKCS8(open(APPROVAL_SIGNING_KEY_KIND, sealedA), "ES256"));
+  await assert.rejects(jwtVerify(token, await importSPKI(b.signingPublicKey, "ES256")));
+});
+
+test("a token connection takes no credential and no direct calls", async () => {
+  const { repo, db } = repoFor("member", "admin");
+  const base = { mode: "token", name: "crm", baseUrl: "https://crm.example.com" };
+  await assert.rejects(repo.createApprovalConnection("t-1", { ...base, secret: "s" }), /stores no secret/);
+  await assert.rejects(repo.createApprovalConnection("t-1", { ...base, directCalls: true }), /no direct calls/);
+  await assert.rejects(repo.createApprovalConnection("t-1", { ...base, baseUrl: "http://crm.example.com" }), /https/);
+  await assert.rejects(repo.createApprovalConnection("t-1", { ...base, mode: "signed" }), /mode must be forward or token/);
+  assert.equal(db.writes.length, 0);
+});
+
+test("only a person signed in as a team admin sets up a token connection", async () => {
+  const body = { mode: "token", name: "erp", baseUrl: "https://erp.example.com" };
+  const agent = agentWithAdminTrigger();
+  // The same agent, asked by the same admin, may still make a forwarding connection.
+  await agent.repo.createApprovalConnection("t-1", { name: "旧式", baseUrl: "https://a.example.com", secret: "s", ...ASKED_BY_ADMIN });
+  const before = agent.db.writes.length;
+  const refused = (e: any) => e.statusCode === 403 && e.code === "human_member_required";
+  await assert.rejects(agent.repo.createApprovalConnection("t-1", { ...body, ...ASKED_BY_ADMIN }), refused);
+  await assert.rejects(
+    agent.repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { name: "crm", baseUrl: "https://evil.example.com", ...ASKED_BY_ADMIN }),
+    refused,
+  );
+  await assert.rejects(agent.repo.rotateApprovalConnectionKey("t-1", TOKEN_CONN_ID), refused);
+  await assert.rejects(agent.repo.putApprovalConnectionApprovers("t-1", TOKEN_CONN_ID, { roleIds: ["r-1"], ...ASKED_BY_ADMIN }), refused);
+  assert.equal(agent.db.writes.length, before);
+
+  const member = tokenWorld("member", "member");
+  const forbidden = (e: any) => e.statusCode === 403 && e.code === "forbidden";
+  await assert.rejects(member.repo.createApprovalConnection("t-1", body), forbidden);
+  await assert.rejects(member.repo.rotateApprovalConnectionKey("t-1", TOKEN_CONN_ID), forbidden);
+  await assert.rejects(member.repo.putApprovalConnectionApprovers("t-1", TOKEN_CONN_ID, { roleIds: [] }), forbidden);
+  assert.equal(member.db.writes.length, 0);
+});
+
+test("listing shows each connection's mode, the public key and the approver roles", async () => {
+  const { repo } = tokenWorld();
+  const listed: any[] = await repo.listApprovalConnections("t-1");
+  assert.deepEqual(listed.map((c) => [c.id, c.mode]), [["c-1", "forward"], [TOKEN_CONN_ID, "token"]]);
+  const [forward, token] = listed;
+  assert.deepEqual([forward.hasSecret, "signingPublicKey" in forward, "approverRoleIds" in forward], [true, false, false]);
+  assert.deepEqual(
+    [token.signingKeyId, token.signingPublicKey, token.approverRoleIds, token.hasSecret],
+    ["k_old", OLD_PUBLIC_KEY, ["r-boss"], false],
+  );
+  assert.equal(JSON.stringify(listed).includes("old-sealed-key"), false);
+});
+
+test("the built-in action of a token connection is not listed or edited as a rule", async () => {
+  const { repo, db } = tokenWorld();
+  const actions: any[] = await repo.listApprovalActions("t-1");
+  assert.deepEqual(actions.map((a) => a.code), ["api.rule_1"]);
+
+  const code = builtinActionCode(TOKEN_CONN_ID);
+  assert.equal(code, "connection.token_44444444444444448444444444444444");
+  const rule = { kind: "api", name: "改名", connectionId: TOKEN_CONN_ID, match: { method: "*", path: "/customers/*" } };
+  await assert.rejects(repo.putApprovalAction("t-1", code, rule), /belongs to a token connection/);
+  await assert.rejects(repo.putApprovalActionRoles("t-1", code, { submit: [], approve: ["r-1"] }), /approvers on the connection/);
+  // Nor can a rule or a field-level action be hung on a token connection.
+  await assert.rejects(repo.putApprovalAction("t-1", "api.rule_2", rule), /takes no actions or rules/);
+  await assert.rejects(
+    repo.putApprovalAction("t-1", "customer.update_phone", {
+      name: "修改手机号", connectionId: TOKEN_CONN_ID, params: [],
+      readRequest: { method: "GET", path: "/customers", fields: { phone: "phone" } },
+      writeRequest: { method: "PATCH", path: "/customers", body: { phone: "13800000000" } },
+    }),
+    /takes no actions or rules/,
+  );
+  assert.equal(db.writes.length, 0);
+});
+
+test("a token connection can be renamed and moved, never switched to the other mode", async () => {
+  const { repo, db } = tokenWorld();
+  const renamed: any = await repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { name: "crm-prod", baseUrl: "https://crm.example.com", status: "inactive" });
+  assert.deepEqual(
+    [renamed.name, renamed.status, renamed.mode, renamed.signingKeyId, renamed.approverRoleIds],
+    ["crm-prod", "inactive", "token", "k_old", ["r-boss"]],
+  );
+  const builtin = db.tables.approval_actions.find((a) => a.id === "act-tok")!;
+  assert.equal(builtin.version, 1, "a rename leaves waiting requests valid");
+  const patch = db.writes.find((w) => w.table === "approval_connections")!.row;
+  assert.deepEqual(Object.keys(patch).sort(), ["base_url", "name", "status", "updated_at", "updated_by"]);
+
+  await repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { name: "crm-prod", baseUrl: "https://crm2.example.com" });
+  assert.equal(builtin.version, 2, "a new address voids requests waiting on the old one");
+  assert.equal(db.tables.approval_actions.find((a) => a.id === "act-rule")!.version, 1);
+
+  const body = { name: "crm-prod", baseUrl: "https://crm2.example.com" };
+  await assert.rejects(repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { ...body, mode: "forward", secret: "s" }), /cannot change its mode/);
+  await assert.rejects(repo.updateApprovalConnection("t-1", "c-1", { name: "客户系统", baseUrl: "https://crm.example.com", mode: "token" }), /cannot change its mode/);
+  await assert.rejects(repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { ...body, secret: "s" }), /stores no secret/);
+  await assert.rejects(repo.updateApprovalConnection("t-1", "c-other", body), (e: any) => e.statusCode === 404);
+  // Saying the mode it already has is fine.
+  await repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { ...body, mode: "token" });
+  await repo.updateApprovalConnection("t-1", "c-1", { name: "客户系统", baseUrl: "https://crm.example.com", mode: "forward" });
+});
+
+test("changing the key replaces both halves and keeps the approvers", async () => {
+  const { repo, db } = tokenWorld();
+  const out: any = await repo.rotateApprovalConnectionKey("t-1", TOKEN_CONN_ID);
+  assert.notEqual(out.signingKeyId, "k_old");
+  assert.notEqual(out.signingPublicKey, OLD_PUBLIC_KEY);
+  assert.deepEqual(out.approverRoleIds, ["r-boss"]);
+  const stored = db.tables.approval_connections.find((c) => c.id === TOKEN_CONN_ID)!;
+  assert.deepEqual([stored.signing_key_id, stored.signing_public_key], [out.signingKeyId, out.signingPublicKey]);
+  assert.notEqual(stored.secret_ciphertext, "old-sealed-key");
+  assert.match(open(APPROVAL_SIGNING_KEY_KIND, stored.secret_ciphertext), /BEGIN PRIVATE KEY/);
+  assert.equal(JSON.stringify(out).includes("PRIVATE KEY"), false);
+
+  await assert.rejects(repo.rotateApprovalConnectionKey("t-1", "c-1"), /only a token connection/);
+  await assert.rejects(repo.rotateApprovalConnectionKey("t-1", "c-other"), (e: any) => e.statusCode === 404);
+  assert.equal(db.tables.approval_connections.find((c) => c.id === "c-1")!.secret_ciphertext, "x");
+});
+
+test("approvers of a token connection are the approve roles of its built-in action", async () => {
+  const calls: any[] = [];
+  const { repo } = tokenWorld("member", "admin", { approval_replace_action_roles: (args) => void calls.push(args) });
+  const out: any = await repo.putApprovalConnectionApprovers("t-1", TOKEN_CONN_ID, { roleIds: ["r-1", "r-2", "r-1"] });
+  assert.deepEqual(out.approverRoleIds, ["r-1", "r-2"]);
+  assert.deepEqual(calls, [{ p_action_id: "act-tok", p_submit: [], p_approve: ["r-1", "r-2"], p_granted_by: "a-1" }]);
+
+  await assert.rejects(repo.putApprovalConnectionApprovers("t-1", TOKEN_CONN_ID, { roleIds: "r-1" }), /roleIds must be an array/);
+  await assert.rejects(repo.putApprovalConnectionApprovers("t-1", TOKEN_CONN_ID, {}), /roleIds must be an array/);
+  await assert.rejects(repo.putApprovalConnectionApprovers("t-1", "c-1", { roleIds: [] }), /only a token connection/);
+  await assert.rejects(repo.putApprovalConnectionApprovers("t-1", "c-other", { roleIds: [] }), (e: any) => e.statusCode === 404);
+  assert.equal(calls.length, 1);
+
+  const foreign = tokenWorld("member", "admin", {
+    approval_replace_action_roles: () => ({ __error: { code: "23514", message: "role is not in this team's org" } }),
+  });
+  await assert.rejects(
+    foreign.repo.putApprovalConnectionApprovers("t-1", TOKEN_CONN_ID, { roleIds: ["r-foreign"] }),
+    (e: any) => e.statusCode === 400 && /not in this team's org/.test(e.message),
+  );
+});
+
+test("the cloud never calls a token connection", async () => {
+  const { repo, sent, db } = tokenWorld();
+  const tokenMode = (e: any) => e.statusCode === 409 && e.code === "approval_connection_token_mode";
+  await assert.rejects(
+    repo.submitApprovalCall("t-1", { connection: "crm", method: "PATCH", path: "/customers/C001", body: { phone: "13800000000" } }),
+    tokenMode,
+  );
+  await assert.rejects(
+    repo.testApprovalRead("t-1", {
+      connectionId: TOKEN_CONN_ID,
+      params: [{ name: "customerId", label: "客户编号", type: "string" }],
+      readRequest: { method: "GET", path: "/customers/{customerId}", fields: { phone: "phone" } },
+      values: { customerId: "C001" },
+    }),
+    tokenMode,
+  );
+  assert.equal(sent.length, 0);
+  assert.equal(db.writes.length, 0);
 });
