@@ -959,6 +959,19 @@ mod tests {
     }
 
     #[test]
+    fn run_takes_only_the_request_id() {
+        match parse(&["amuxd", "approval", "run", "req-1"]) {
+            ApprovalAction::Run { id } => assert_eq!(id, "req-1"),
+            other => panic!("{other:?}"),
+        }
+        assert!(crate::cli::Cli::try_parse_from(["amuxd", "approval", "run"]).is_err());
+        assert!(crate::cli::Cli::try_parse_from([
+            "amuxd", "approval", "run", "req-1", "--body-file", "b.json"
+        ])
+        .is_err());
+    }
+
+    #[test]
     fn show_takes_the_request_id() {
         match parse(&["amuxd", "approval", "show", "req-1"]) {
             ApprovalAction::Show { id } => assert_eq!(id, "req-1"),
