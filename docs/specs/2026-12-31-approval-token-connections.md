@@ -1,7 +1,7 @@
 # 签发身份凭证的业务连接
 
 - **Date**: 2026-12-31
-- **Status**: 代码已写完，**未编译、未测试、未部署**（见第 8 节）
+- **Status**: 代码已写完。云端、数据库和网页端的测试已跑通；**daemon 的代码和测试没有编译运行过，整体没有部署**（见第 8 节）
 - **一句话**: 业务系统自己按「是谁在操作」决定执行、拒绝或要求审批；云端只负责证明是谁，不保存业务系统的凭据，也不替它发请求。
 - **Related**: `2026-12-26-approval-api-rules-design.md`（云端代发的连接，继续可用）、`2026-12-24-skill-approval-phase1-design.md`
 
@@ -119,19 +119,29 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 
 ## 8. 现状和上线前要做的事
 
-这一批改动按要求只写了代码，**没有编译，没有跑任何测试，也没有在真实环境里走过一遍**。上线前至少要做：
+### 已经验证的（2026-12-31，开发机）
 
-1. `pnpm rust:check` 和 `pnpm daemon:test`：daemon 的 Rust 代码（`apps/daemon/src/http/approval_token.rs` 等）从未编译过。
-2. `services/fc` 的类型检查和审批相关测试；新接口还没有测试。
-3. 迁移在测试库上应用一遍，补 pgTAP 测试（`approved` 状态、`approval_take_for_agent`、过期）。
-4. 用一个测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
-5. `redocly lint` 检查契约。
+- **Cloud API**（`services/fc`）：`tsc -p tsconfig.test.json` 通过；`test/approvals/*.test.ts` 共 169 条全部通过，其中新增 36 条：
+  - `token.test.ts`：三个接口在服务层的行为。签出的凭证用连接的公钥验签，核对每一项声明；调用记录只有摘要没有 body；结果只能由签出凭证的 agent 上报一次；被要求审批时生成审批单；摘要对不上时拒绝且可以重报；批准后只交给提交它的 agent 一次；过期、连接改动、审批人没有邮箱；六种结果对应的终态和原因。
+  - `store.test.ts`：同一流程经过仓库层，核对写进 `approval_token_calls`、`approval_requests` 和会话消息的内容。
+  - `routes.test.ts`：三条路由的路径、参数和状态码。
+- **数据库**：全部迁移在 CI 使用的 Postgres 镜像上应用成功（`20261231160000` 是第一次应用）。新增 `tests/080_approval_token_calls.sql`，46 条断言全部通过：调用记录表的约束和权限、`approval_requester_email` 的取值规则、令牌连接批准后变成 `approved`、`approval_take_for_agent` 只交一次且只交给提交的 agent、批准后没人执行会过期并通知会话。全量 238 个测试文件跑了一遍，237 个通过；`app_promotion_requests.test.sql` 因为拿不到表锁失败一次，单独重跑通过，和审批无关。
+- **桌面和网页端**（`packages/app`）：审批相关 10 个测试文件 73 条全部通过，改动的文件 ESLint 通过。这一轮补了两处：审批人批准令牌连接的申请后提示「已批准，等待执行」；三种新的失败原因（批准后业务系统仍要求审批、发起人或审批人没有已验证的邮箱）有了中英文说明。全量 `tsc` 只剩 `src/lib/dynamic-ui/streaming.ts` 的两条报错，是开发机上依赖目录缺 `@json-render` 包，和这批改动无关。
+
+### 还没有验证的
+
+1. **daemon 没有编译通过过，它的测试一条都没有运行过。** 在 Docker 里启动过一次测试构建，21 分钟内没有出现编译错误，但没有等到链接和运行就停了；那一次构建不包含后来加进 `http/server.rs` 的路由测试。上线前要跑 `pnpm rust:check` 和 `pnpm daemon:test`，重点是：
+   - `http/approval_token.rs`：除原有 4 条外新增 10 条，用本机的一个假业务系统验证带凭证发送一次、请求头和 body 原样、五种结果的上报、不跟随重定向、路径不能离开连接的主机、成功后上报丢失仍算成功、回显里的凭证被遮盖。为了连本机的假业务系统，`target_url` 只在 `cfg(test)` 下接受 `http://127.0.0.1`，正式构建仍然只接受 https。
+   - `http/server.rs`：`a_token_connection_request_is_sent_from_this_machine`，从 `approval-calls` 和 `approval-requests/:id/run` 两条路由走完整流程。
+   - `cli/approval.rs` 的 `run_takes_only_the_request_id`，`daemon/server/messaging.rs` 的 `an_approved_request_tells_the_agent_the_one_command_to_run`。
+2. 用一个真实的测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
+3. `redocly lint` 检查契约。
 
 部署顺序：先应用迁移 `20261231150000` 和 `20261231160000`，再发布 Cloud API，最后发布 daemon。旧版 daemon 遇到这类连接会被云端拒绝（`approval_connection_token_mode`），不会发出请求。新版 daemon 遇到还没有新接口的旧云端，会退回原来的 `approval-calls`。
 
-还没有做的：
+### 还没有做的
 
-- 新接口和 daemon 新逻辑的自动化测试（只在 `approval_token.rs` 里写了几条未运行过的单元测试）。
-- 只给桌面和网页端聊天里的审批卡片加了「已批准，待执行」的文案；iOS 和 Expo 客户端没有改动，也没有查过它们怎么显示这个状态。
+- iOS 和 Expo 客户端没有改动，也没有查过它们怎么显示 `approved` 状态。
 - 调用记录（`approval_token_calls`）还没有查看界面。
+- 网页端审批按钮的文字仍是「批准并执行」，对令牌连接来说批准后是由 agent 所在的机器执行。
 - 云端代发的连接和接口规则的配置权限没有改动，仍然可以由受管理员委托的 agent 配置。
