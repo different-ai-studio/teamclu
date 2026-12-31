@@ -2,9 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   acceptChatCompletion, assistantPayloadUsable, completionChunkUsable,
-  computeCredits, estimateTokens, filterBody, generatedBytes, readUsage, teeSseUsage,
+  computeCredits, deriveConversationSessionId, estimateTokens, filterBody, generatedBytes,
+  OPENCODE_USER_AGENT, prepareUpstream, readUsage, teeSseUsage,
   type StreamEnd,
 } from "../src/proxy.js";
+import type { BackendModel, Catalog, Provider } from "../src/catalog.js";
 
 const PRICE = { input_per_1m_credits: 1_000_000, output_per_1m_credits: 4_000_000 };
 
@@ -262,4 +264,104 @@ test("a json completion with no assistant content is refused", async () => {
   };
   const accepted = await acceptChatCompletion(Response.json(body), false);
   assert.equal(accepted, null);
+});
+
+test("prepareUpstream injects stable x-opencode-session and User-Agent for OpenCode Go", () => {
+  const opencodeProvider: Provider = {
+    api_base: "https://opencode.ai/inference/go/openai/v1",
+    api_key_env: "OPENCODE_GO_API_KEY",
+    usage_mode: "always",
+    usage_probe: { kind: "opencode_go" },
+  };
+  const dashscopeProvider: Provider = {
+    api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    api_key_env: "DASHSCOPE_API_KEY",
+    usage_mode: "needs_stream_options",
+  };
+  const backend: BackendModel = { provider: "opencode_go", upstream_model: "deepseek-v4.1-flash" };
+  const cat = {
+    providers: { opencode_go: opencodeProvider, dashscope: dashscopeProvider },
+    backend_models: { "opencode-ds": backend },
+    public_models: {},
+    image_models: {},
+    default_supported_params: ["model", "messages", "stream"],
+    default_image_params: [],
+  } as Catalog;
+
+  const ac = new AbortController();
+  const turn1 = prepareUpstream(
+    cat,
+    opencodeProvider,
+    "opencode-ds",
+    backend,
+    {
+      model: "default",
+      messages: [
+        { role: "system", content: "You are helpful." },
+        { role: "user", content: "Refactor auth.ts" },
+      ],
+    },
+    "oc_sk_test",
+    ac.signal,
+    { teamId: "team-1", actorId: "actor-1" },
+  );
+  const turn2 = prepareUpstream(
+    cat,
+    opencodeProvider,
+    "opencode-ds",
+    backend,
+    {
+      model: "default",
+      messages: [
+        { role: "system", content: "You are helpful." },
+        { role: "user", content: "Refactor auth.ts" },
+        { role: "assistant", content: "Sure, looking at auth.ts..." },
+        { role: "user", content: "Now add tests." },
+      ],
+    },
+    "oc_sk_test",
+    ac.signal,
+    { teamId: "team-1", actorId: "actor-1" },
+  );
+  const otherChat = prepareUpstream(
+    cat,
+    opencodeProvider,
+    "opencode-ds",
+    backend,
+    {
+      model: "default",
+      messages: [{ role: "user", content: "Explain DNS" }],
+    },
+    "oc_sk_test",
+    ac.signal,
+    { teamId: "team-1", actorId: "actor-1" },
+  );
+
+  const h1 = turn1.init.headers as Record<string, string>;
+  const h2 = turn2.init.headers as Record<string, string>;
+  const hOther = otherChat.init.headers as Record<string, string>;
+  assert.equal(h1["User-Agent"], OPENCODE_USER_AGENT);
+  assert.match(h1["x-opencode-session"], /^tc-sess-[0-9a-f]{24}$/);
+  assert.equal(h1["x-opencode-session"], h2["x-opencode-session"], "multi-turn conversation keeps same session ID");
+  assert.notEqual(h1["x-opencode-session"], hOther["x-opencode-session"], "distinct conversations get distinct IDs");
+
+  // Explicit inbound session ID is preserved verbatim.
+  assert.equal(
+    deriveConversationSessionId({ messages: [] }, { teamId: "t", actorId: "a", sessionId: "sess-explicit-42" }),
+    "sess-explicit-42",
+  );
+
+  // Non-OpenCode providers do not receive OpenCode headers.
+  const ds = prepareUpstream(
+    cat,
+    dashscopeProvider,
+    "ds",
+    { provider: "dashscope", upstream_model: "deepseek-v4.1-flash" },
+    { model: "default", messages: [{ role: "user", content: "hi" }] },
+    "sk-ds",
+    ac.signal,
+    { teamId: "team-1", actorId: "actor-1" },
+  );
+  const hDs = ds.init.headers as Record<string, string>;
+  assert.equal(hDs["x-opencode-session"], undefined);
 });

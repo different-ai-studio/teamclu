@@ -205,6 +205,11 @@ export function createApp(deps: Deps) {
     }
     const clientAskedForUsage =
       (body.stream_options as { include_usage?: boolean } | undefined)?.include_usage === true;
+    const inboundSessionId =
+      c.req.header("x-opencode-session") ??
+      c.req.header("x-session-id") ??
+      c.req.header("x-teamclu-session-id") ??
+      null;
 
     const up = await callUpstream({
       pools,
@@ -212,7 +217,16 @@ export function createApp(deps: Deps) {
       routeCount: tier.routing === "failover" ? tier.routes.length : 1,
       pick: (attempt) => pickRoute(catalog, publicId, attempt),
       prepare: (route, apiKey) =>
-        prepareUpstream(catalog, route.provider, route.backendId, route.backend, body, apiKey, c.req.raw.signal),
+        prepareUpstream(
+          catalog,
+          route.provider,
+          route.backendId,
+          route.backend,
+          body,
+          apiKey,
+          c.req.raw.signal,
+          { teamId: a.teamId, actorId: a.actor.id, sessionId: inboundSessionId },
+        ),
       fetch: doFetch,
       signal: c.req.raw.signal,
       // Held until the first usable delta. An empty 200 is a failed attempt,

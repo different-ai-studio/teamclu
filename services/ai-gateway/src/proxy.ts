@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Catalog, ImagePricing, Pricing, Provider, BackendModel } from "./catalog.js";
 
 export type UpstreamUsage = {
@@ -55,6 +56,64 @@ export type PreparedRequest = {
   injectedUsageOption: boolean;
 };
 
+export type UpstreamRequestContext = {
+  teamId?: string;
+  actorId?: string;
+  sessionId?: string | null;
+};
+
+export const OPENCODE_USER_AGENT = "teamclu-ai-gateway/1.0";
+
+function isOpenCodeProvider(provider: Provider): boolean {
+  if (provider.usage_probe?.kind === "opencode_go") return true;
+  try {
+    const hostname = new URL(provider.api_base).hostname.toLowerCase();
+    return hostname === "opencode.ai" || hostname.endsWith(".opencode.ai");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Derive a stable per-conversation session ID for OpenCode Go (`x-opencode-session`).
+ *
+ * OpenCode Go rejects chat completions without `x-opencode-session` (HTTP 400
+ * `MissingSessionID`) and uses it for sticky routing and prompt cache affinity.
+ * When the caller does not pass an explicit session header, hashing the team,
+ * actor, and the first user message yields the same ID across every turn of one
+ * conversation while keeping distinct conversations separated.
+ */
+export function deriveConversationSessionId(
+  body: Record<string, unknown>,
+  ctx?: UpstreamRequestContext,
+): string {
+  const explicit = ctx?.sessionId?.trim();
+  if (explicit) return explicit.slice(0, 128);
+
+  for (const key of ["prompt_cache_key", "user"] as const) {
+    const val = body[key];
+    if (typeof val === "string" && val.trim()) return val.trim().slice(0, 128);
+  }
+
+  const messages = Array.isArray(body.messages) ? body.messages : [];
+  let seed: unknown = messages[0] ?? "";
+  for (const msg of messages) {
+    if (msg && typeof msg === "object" && (msg as { role?: unknown }).role === "user") {
+      seed = msg;
+      break;
+    }
+  }
+
+  const hash = createHash("sha256")
+    .update(ctx?.teamId ?? "")
+    .update("\0")
+    .update(ctx?.actorId ?? "")
+    .update("\0")
+    .update(JSON.stringify(seed))
+    .digest("hex");
+  return `tc-sess-${hash.slice(0, 24)}`;
+}
+
 export function prepareUpstream(
   cat: Catalog,
   provider: Provider,
@@ -63,6 +122,7 @@ export function prepareUpstream(
   body: Record<string, unknown>,
   apiKey: string,
   signal: AbortSignal,
+  ctx?: UpstreamRequestContext,
 ): PreparedRequest {
   const supported = backend.supported_params ?? cat.default_supported_params;
   const out = filterBody(body, supported);
@@ -82,11 +142,20 @@ export function prepareUpstream(
     }
   }
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${apiKey}`,
+  };
+  if (isOpenCodeProvider(provider)) {
+    headers["User-Agent"] = OPENCODE_USER_AGENT;
+    headers["x-opencode-session"] = deriveConversationSessionId(body, ctx);
+  }
+
   return {
     url: `${provider.api_base.replace(/\/+$/, "")}/chat/completions`,
     init: {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      headers,
       body: JSON.stringify(out),
       signal,
     },
