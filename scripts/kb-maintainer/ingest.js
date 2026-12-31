@@ -11,6 +11,8 @@ const { compile } = require("./agent-runner");
 const { validateSourceDiff, rebuildIndex, normalizeWikiLinks, dropDeadWikiLinks, listPageFiles } = require("./validator");
 const { normalizeCompiledPage, parseFrontmatter, serializeFrontmatter } = require("./frontmatter");
 const {
+  GIT_BYTE_ARGS,
+  gitShow,
   ensureWikiRepo,
   headCommit,
   changedRelPaths,
@@ -20,6 +22,7 @@ const {
 } = require("./git-store");
 const { limitCompileDiff } = require("./repair");
 const { planLargeSource } = require("./large-source");
+const { isRestrictedPath } = require("./acl-preflight");
 const { documentsFilePath } = require("./win-path");
 
 function loadState(statePath) {
@@ -49,63 +52,151 @@ function sha256String(text) {
 }
 
 const MAX_PRIOR_PAGE_CHARS = 60000;
+const MAX_RELATED_PAGES = 5;
 
-function currentPages(wikiRoot, rels) {
+/** Page texts for the prompt, most important first. A page that cites a source
+ * now restricted is left out: its text must not reach the model. */
+function currentPages(wikiRoot, rels, restrictedPrefixes = []) {
   const pages = [];
   let total = 0;
-  for (const rel of [...rels].filter((item) => item.startsWith("pages/")).sort()) {
+  for (const rel of new Set(rels)) {
+    if (!rel.startsWith("pages/")) continue;
     const abs = path.join(wikiRoot, rel);
     if (!fs.existsSync(abs)) continue;
     const text = fs.readFileSync(abs, "utf8");
-    if (total + text.length > MAX_PRIOR_PAGE_CHARS) break;
+    if (total + text.length > MAX_PRIOR_PAGE_CHARS) continue;
+    if (citedPaths(text).some((cited) => isRestrictedPath(cited, restrictedPrefixes))) continue;
     total += text.length;
     pages.push({ rel, text });
   }
   return pages;
 }
 
-async function compileUnit({ action, item, opts, config, wikiRoot, rawRoot, rawRel, rawMarkdown, unit, priorPages, touched }) {
+function citedPaths(text) {
+  let parsed;
+  try {
+    parsed = parseFrontmatter(text);
+  } catch {
+    return [];
+  }
+  const sources = Array.isArray(parsed.frontmatter.sources) ? parsed.frontmatter.sources : [];
+  return sources.map((source) => source && source.path).filter(Boolean);
+}
+
+function nameKey(text) {
+  return String(text || "").toLowerCase().replace(/[\s\-_·.,，、（）()《》【】]+/g, "");
+}
+
+/** Pages another source wrote that this one is likely to write to as well,
+ * because the page is named like the file or one of its headings. */
+function relatedPages(wikiRoot, sourcePath, locators) {
+  const stem = nameKey(path.posix.basename(sourcePath).replace(/\.[^.]+$/, ""));
+  const names = new Set([stem]);
+  for (const locator of locators || []) {
+    if (locator.startsWith("heading=")) names.add(nameKey(locator.slice("heading=".length)));
+  }
+  names.delete("");
+  const exact = [];
+  const similar = [];
+  for (const rel of listPageFiles(wikiRoot)) {
+    const heading = /^#{1,6}\s+(.+)$/m.exec(readPage(wikiRoot, rel)?.body || "");
+    const keys = [nameKey(rel.slice("pages/".length, -3)), nameKey(heading && heading[1])].filter(
+      (key) => key.length >= 2,
+    );
+    if (keys.some((key) => names.has(key))) exact.push(rel);
+    else if (stem.length >= 2 && keys.some((key) => stem.includes(key) || key.includes(stem))) {
+      similar.push(rel);
+    }
+  }
+  return [...exact, ...similar].slice(0, MAX_RELATED_PAGES);
+}
+
+/** Pages that stopped citing another source which is still in the Wiki. The
+ * model replaces whole files, so that source's facts went with the citation. */
+function droppedCitations(wikiRoot, beforeCommit, sourcePath, isLive) {
+  const dropped = new Map();
+  for (const rel of changedRelPaths(wikiRoot, beforeCommit)) {
+    if (!rel.startsWith("pages/") || !fileExistedAt(wikiRoot, beforeCommit, rel)) continue;
+    const abs = path.join(wikiRoot, rel);
+    const now = new Set(fs.existsSync(abs) ? citedPaths(fs.readFileSync(abs, "utf8")) : []);
+    const lost = citedPaths(gitShow(wikiRoot, beforeCommit, rel).toString("utf8")).filter(
+      (cited) => cited !== sourcePath && isLive(cited) && !now.has(cited),
+    );
+    if (lost.length > 0) dropped.set(rel, lost);
+  }
+  return dropped;
+}
+
+function liveSourceCheck(state, opts) {
+  const leaving = opts.leavingPaths || new Set();
+  return (sourcePath) =>
+    state.sources[sourcePath]?.status === "imported" && !leaving.has(sourcePath);
+}
+
+async function compileUnit({ action, item, opts, config, wikiRoot, rawRoot, rawRel, rawMarkdown, unit, priorPages, touched, isLive, resetUnit }) {
   const beforeCommit = headCommit(wikiRoot);
   const pageType = item.class === "training" ? "training" : item.class;
-  const compiled = await compile({
-    runner: opts.runner || "fake",
-    workRoot: opts.workRoot,
-    rawRoot,
-    action,
-    sourcePath: item.path,
-    sourceSha256: item.sourceSha256,
-    rawMarkdown: unit.rawMarkdown,
-    locators: unit.locators,
-    pageType,
-    affectedPages: priorPages,
-    part: unit.part,
-    parts: unit.parts,
-    priorPageContents: unit.part > 1 ? currentPages(wikiRoot, touched) : undefined,
-    schemaMarkdown: readOptional(path.join(opts.knowledgeRoot, "_schema.md")),
-    indexMarkdown: readOptional(path.join(wikiRoot, "index.md")),
-    compilerModel: opts.compilerModel,
-    createSession: opts.createSession,
-  });
-  normalizeCompiledPages(wikiRoot, beforeCommit, {
-    pageType,
-    sourcePath: item.path,
-    sourceSha256: item.sourceSha256,
-    locators: unit.locators,
-    rawMarkdown,
-    maxBytes: config.limits?.maxIndexChars || 8000,
-    maxSourceSummaryChars: config.limits?.maxSourceSummaryChars || 4000,
-  });
   const cap = config.limits?.maxPagesChangedPerSource ?? 15;
-  // Parts share the per-source page cap: a later part may revise pages an
-  // earlier part wrote, but only add new ones while the source is under it.
-  const revisits = changedRelPaths(wikiRoot, beforeCommit).filter(
-    (rel) => rel.startsWith("pages/") && touched.has(rel),
-  ).length;
-  limitCompileDiff(wikiRoot, beforeCommit, item.path, revisits + Math.max(0, cap - touched.size));
-  rebuildIndex(wikiRoot);
-  normalizeWikiLinks(wikiRoot);
-  dropDeadWikiLinks(wikiRoot);
-  rebuildIndex(wikiRoot);
+  const ownPages = [...touched, ...(priorPages || []), ...pagesStillCiting(wikiRoot, item.path)];
+  const related = relatedPages(wikiRoot, item.path, unit.locators);
+  const attempt = async (dropped) => {
+    const compiled = await compile({
+      runner: opts.runner || "fake",
+      workRoot: opts.workRoot,
+      rawRoot,
+      action,
+      sourcePath: item.path,
+      sourceSha256: item.sourceSha256,
+      rawMarkdown: unit.rawMarkdown,
+      locators: unit.locators,
+      pageType,
+      affectedPages: priorPages,
+      part: unit.part,
+      parts: unit.parts,
+      priorPageContents: currentPages(
+        wikiRoot,
+        [...dropped.keys(), ...ownPages, ...related],
+        opts.restrictedPrefixes,
+      ),
+      droppedCitations: [...dropped],
+      schemaMarkdown: readOptional(path.join(opts.knowledgeRoot, "_schema.md")),
+      indexMarkdown: readOptional(path.join(wikiRoot, "index.md")),
+      compilerModel: opts.compilerModel,
+      createSession: opts.createSession,
+    });
+    normalizeCompiledPages(wikiRoot, beforeCommit, {
+      pageType,
+      sourcePath: item.path,
+      sourceSha256: item.sourceSha256,
+      locators: unit.locators,
+      rawMarkdown,
+      maxBytes: config.limits?.maxIndexChars || 8000,
+      maxSourceSummaryChars: config.limits?.maxSourceSummaryChars || 4000,
+    });
+    // Parts share the per-source page cap: a later part may revise pages an
+    // earlier part wrote, but only add new ones while the source is under it.
+    const revisits = changedRelPaths(wikiRoot, beforeCommit).filter(
+      (rel) => rel.startsWith("pages/") && touched.has(rel),
+    ).length;
+    limitCompileDiff(wikiRoot, beforeCommit, item.path, revisits + Math.max(0, cap - touched.size));
+    rebuildIndex(wikiRoot);
+    normalizeWikiLinks(wikiRoot);
+    dropDeadWikiLinks(wikiRoot);
+    rebuildIndex(wikiRoot);
+    return compiled;
+  };
+  let compiled = await attempt(new Map());
+  let dropped = droppedCitations(wikiRoot, beforeCommit, item.path, isLive);
+  if (dropped.size > 0) {
+    // The model overwrote a page it had not read, or cut another source out of
+    // it. Show it that page and ask once more before giving up on this source.
+    resetUnit(beforeCommit);
+    compiled = await attempt(dropped);
+    dropped = droppedCitations(wikiRoot, beforeCommit, item.path, isLive);
+  }
+  if (dropped.size > 0) {
+    throw new Error(`compile dropped another source from ${[...dropped.keys()].join(", ")}`);
+  }
   const pageHits = (compiled.affectedPages || []).filter((rel) => rel.startsWith("pages/"));
   if (pageHits.length === 0) {
     throw new Error(
@@ -195,10 +286,17 @@ async function ingestOne({ action, item, opts, config, state, wikiRoot, rawRoot,
   const touched = new Set();
   let commit = beforeCommit;
   let keptParts = 0;
-  try {
-    // Parts of a re-split source do not line up with the old parts, so pages
-    // only this source wrote are rebuilt from the new parts.
+  // Parts of a re-split source do not line up with the old parts, so pages
+  // only this source wrote are rebuilt from the new parts.
+  const dropOldParts = () => {
     if (large?.mode === "segment" && previous) dropPagesOnlyCiting(wikiRoot, item.path);
+  };
+  const resetUnit = (unitCommit) => {
+    resetHard(wikiRoot, unitCommit);
+    if (keptParts === 0) dropOldParts();
+  };
+  try {
+    dropOldParts();
     for (const unit of units) {
       if (unit.parts && typeof opts.onProgress === "function") {
         opts.onProgress({ stage: "ingest", action, path: item.path, ...progress, part: unit.part, parts: unit.parts });
@@ -218,6 +316,8 @@ async function ingestOne({ action, item, opts, config, state, wikiRoot, rawRoot,
           unit: { ...unit, extractorName: extracted.extractorName },
           priorPages: touched.size > 0 ? [...touched] : previous?.affectedPages,
           touched,
+          isLive: liveSourceCheck(state, opts),
+          resetUnit,
         });
         keptParts += 1;
       } catch (error) {
@@ -305,7 +405,7 @@ function restorePages(wikiRoot, snap) {
 
 function fileExistedAt(wikiRoot, commit, rel) {
   try {
-    execFileSync("git", ["cat-file", "-e", `${commit}:${rel}`], {
+    execFileSync("git", [...GIT_BYTE_ARGS, "cat-file", "-e", `${commit}:${rel}`], {
       cwd: wikiRoot,
       stdio: "ignore",
     });
@@ -403,6 +503,7 @@ async function retractOne({ item, opts, config, state, wikiRoot, rawRoot, restri
       rebuildIndex(wikiRoot);
       const snap = snapshotPages(wikiRoot, [...citingBeforeModel, "index.md"]);
       let modelRejected = false;
+      let dropped = new Map();
       try {
         const rawAbs = path.join(rawRoot, rawRelativePath(item.path));
         await compile({
@@ -414,22 +515,31 @@ async function retractOne({ item, opts, config, state, wikiRoot, rawRoot, restri
           sourceSha256: previous.sourceSha256,
           rawMarkdown: !restricted && fs.existsSync(rawAbs) ? fs.readFileSync(rawAbs, "utf8") : "",
           affectedPages: previous.affectedPages,
+          // A restricted source's facts are still in these pages.
+          priorPageContents: restricted
+            ? []
+            : currentPages(wikiRoot, citingBeforeModel, opts.restrictedPrefixes),
           schemaMarkdown: readOptional(path.join(opts.knowledgeRoot, "_schema.md")),
           indexMarkdown: readOptional(path.join(wikiRoot, "index.md")),
           compilerModel: opts.compilerModel,
           createSession: opts.createSession,
         });
+        dropped = droppedCitations(wikiRoot, beforeCommit, item.path, liveSourceCheck(state, opts));
       } catch {
         modelRejected = true;
         restorePages(wikiRoot, snap);
       }
       const citingAfter = pagesStillCiting(wikiRoot, item.path);
       const damaged = citingBeforeModel.filter((rel) => !readPage(wikiRoot, rel));
-      // A blank page or a page that still lists the deleted source is not a
-      // retract. Put the previous page back and drop only that source line, so
-      // the rest of this run can still be published.
-      if (modelRejected || citingAfter.length > 0 || damaged.length > 0) {
+      // A blank page, a page that still lists the deleted source, or one that
+      // also lost a source still in the Wiki is not a retract. Put the previous
+      // page back and drop only that source line, so the rest of this run can
+      // still be published.
+      if (modelRejected || citingAfter.length > 0 || damaged.length > 0 || dropped.size > 0) {
         discardModelOnlyFiles(wikiRoot, beforeCommit, snap);
+        for (const rel of dropped.keys()) {
+          if (!snap.has(rel)) snap.set(rel, gitShow(wikiRoot, beforeCommit, rel));
+        }
         restorePages(wikiRoot, snap);
         if (restricted) {
           coSources = dropPagesCiting(wikiRoot, item.path);
@@ -493,10 +603,19 @@ async function ingestBatch(opts) {
   const rawRoot = path.join(opts.workRoot, "raw");
   fs.mkdirSync(rawRoot, { recursive: true });
   ensureWikiRepo(wikiRoot);
+  // A run that was killed mid-source leaves half-written pages, and the next
+  // source would commit them as its own. Finished sources and finished parts
+  // are commits already, so only the unfinished one is dropped; its state entry
+  // still has no matching hash and the plan above compiles it again.
+  resetHard(wikiRoot, headCommit(wikiRoot));
   const state = loadState(opts.statePath);
   if (!state.sources) state.sources = {};
   const ingestOpts = {
     ...opts,
+    restrictedPrefixes: planResult.restrictedPrefixes,
+    leavingPaths: new Set(
+      [...(planResult.plan.restrict || []), ...planResult.plan.delete].map((item) => item.path),
+    ),
     visionExtract: opts.acceptVisionEstimate ? opts.visionExtract : undefined,
   };
 

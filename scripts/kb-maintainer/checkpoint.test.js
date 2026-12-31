@@ -200,3 +200,38 @@ test("a newer checkpoint schema asks for a Desktop upgrade", () => {
     /Upgrade TeamClu/,
   );
 });
+
+test("checkpoint accepts document names that look like a key or a home folder, and nothing more", () => {
+  const save = (state) => {
+    const fx = fixture();
+    fs.writeFileSync(path.join(fx.workRoot, "state", "state.json"), `${JSON.stringify(state)}\n`);
+    return createCheckpoint({
+      workRoot: fx.workRoot,
+      teamId: "11111111-1111-1111-1111-111111111111",
+      generation: 1,
+      parentGeneration: 0,
+      configVersion: 1,
+      nodeId: "node-a",
+      compilerModel: "default",
+      preparedRun: {},
+    });
+  };
+  save({
+    sources: {
+      "documents/x/home/leave.md": { affectedPages: ["pages/leave.md"] },
+      "documents/x/risk-managementplan.md": {},
+      "documents/a b/Users/list.md": {},
+    },
+  });
+  for (const note of [
+    "/home/bob/x.md",
+    "documents/x.md: /home/bob/x.md",
+    "read documents/x.md from /Users/alice/x.md",
+    "/Users/alice/Team/documents/x.md",
+    "/srv/documents/home/bob",
+  ]) {
+    assert.throws(() => save({ note }), /absolute path/, note);
+  }
+  assert.throws(() => save({ note: "key sk-abcdefghijklmnop" }), /credential/);
+  assert.throws(() => save({ "documents/sk-abcdefghijklmnop.md": {} }), /credential/);
+});

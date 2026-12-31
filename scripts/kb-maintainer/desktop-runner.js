@@ -13,7 +13,7 @@ const { restrictedSourceFolders } = require("./acl-preflight");
 const { lintBatch } = require("./lint");
 const { loadConfig } = require("./config");
 const { buildPublishPlan, publishWiki } = require("./publish");
-const { commitAll, headCommit } = require("./git-store");
+const { commitAll, ensureWikiRepo, headCommit } = require("./git-store");
 const { gcOrphanPages } = require("./orphan-gc");
 const { repairWiki } = require("./repair");
 const { createCheckpoint, restoreCheckpoint } = require("./checkpoint");
@@ -156,7 +156,7 @@ function explainFailure(error, sourcePath = "") {
     return "This folder is not set up for Wiki compile. Choose another folder.";
   }
   if (
-    /dead wiki link|did not retract|PII|internal leak|copy ratio|illegal type|unreadable frontmatter|managed_by|schema_version|sha256 mismatch|locator not in raw|exceeds \d+ chars|source-summary too large|index summary mismatch|index missing|index repeats|index points|changed \d+ pages|diff escapes|link not allowed|missing frontmatter|unterminated frontmatter|sources required|quality check failed|source not in current set|wiki\/index\.md is missing|path escapes|raw cache missing/.test(
+    /dead wiki link|did not retract|dropped another source|PII|internal leak|copy ratio|illegal type|unreadable frontmatter|managed_by|schema_version|sha256 mismatch|locator not in raw|exceeds \d+ chars|source-summary too large|index summary mismatch|index missing|index repeats|index points|changed \d+ pages|diff escapes|link not allowed|missing frontmatter|unterminated frontmatter|sources required|quality check failed|source not in current set|wiki\/index\.md is missing|path escapes|raw cache missing/.test(
       text,
     )
   ) {
@@ -550,6 +550,7 @@ async function prepare(input, hooks = {}) {
 async function publish(input) {
   const config = loadConfig(input.configPath);
   const wikiRoot = path.join(input.workRoot, "wiki");
+  ensureWikiRepo(wikiRoot);
   const state = loadState(input.statePath);
   const repaired = repairWiki(wikiRoot, {
     state,

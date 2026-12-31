@@ -161,3 +161,30 @@ test("serializeFrontmatter quotes summaries that would confuse the parser", () =
   const parsed = parseFrontmatter(serialized);
   assert.equal(parsed.frontmatter.summary, "[~/.amuxd] 目录说明");
 });
+
+test("frontmatter written with CRLF keeps its sources", () => {
+  const { normalizeCompiledPage } = require("./frontmatter");
+  const text = [
+    "---",
+    "type: policy",
+    "summary: 请假",
+    "sources:",
+    "  - path: documents/a.md",
+    "    sha256: abc",
+    '    locators: ["heading=请假"]',
+    "---",
+    "# 请假",
+    "",
+  ].join("\r\n");
+  assert.equal(parseFrontmatter(text).frontmatter.sources[0].path, "documents/a.md");
+  const normalized = normalizeCompiledPage(text);
+  assert.equal(parseFrontmatter(normalized).frontmatter.sources[0].path, "documents/a.md");
+  assert.equal(normalized.includes("\r"), false);
+});
+
+test("a locator with an apostrophe survives parsing", () => {
+  const page = "---\nsources:\n  - path: documents/a.md\n    locators: [\"heading=What's new\"]\n---\nbody\n";
+  assert.deepEqual(parseFrontmatter(page).frontmatter.sources[0].locators, ["heading=What's new"]);
+  const yaml = "---\nsources:\n  - path: documents/a.md\n    locators: ['heading=New']\n---\nbody\n";
+  assert.deepEqual(parseFrontmatter(yaml).frontmatter.sources[0].locators, ["heading=New"]);
+});

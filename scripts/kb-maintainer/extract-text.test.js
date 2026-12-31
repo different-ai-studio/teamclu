@@ -73,3 +73,17 @@ test("extractorCacheKey is stable and includes extractor identity", () => {
   assert.equal(a.length, 64);
   assert.notEqual(a, c);
 });
+
+test("GBK and UTF-16 text is decoded, and one bad byte does not turn UTF-8 into GBK", () => {
+  const read = (sourcePath, bytes) =>
+    extractText({ sourcePath, bytes, sourceSha256: "ab".repeat(32) }).markdown;
+  // "请假制度" in GBK.
+  const gbk = Buffer.from([0xc7, 0xeb, 0xbc, 0xd9, 0xd6, 0xc6, 0xb6, 0xc8]);
+  assert.match(read("documents/a.txt", gbk), /请假制度/);
+  assert.match(read("documents/a.md", Buffer.concat([Buffer.from("# "), gbk])), /heading=请假制度/);
+  const le = Buffer.from("\uFEFF请假制度", "utf16le");
+  assert.match(read("documents/a.txt", le), /请假制度/);
+  assert.match(read("documents/a.txt", Buffer.from(le).swap16()), /请假制度/);
+  const damaged = Buffer.concat([Buffer.from("员工请假需要提前申请"), Buffer.from([0xff]), Buffer.from("部门审批")]);
+  assert.match(read("documents/a.txt", damaged), /员工请假需要提前申请/);
+});
