@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { colors, radii, spacing, typography } from "../../../ui/theme";
@@ -79,7 +79,11 @@ export function InviteJoinSheet({
         </Pressable>
       </View>
       <Hairline />
-      <View style={styles.body}>
+      <ScrollView
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        style={styles.scroll}
+      >
         <Text style={styles.caption}>
           {mode === "signedIn"
             ? t("Paste the link your teammate shared to join their team with this account.")
@@ -125,7 +129,7 @@ export function InviteJoinSheet({
             {isBusy ? t("Joining…") : t("Continue")}
           </Text>
         </Pressable>
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -177,6 +181,9 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.85,
+  },
+  scroll: {
+    flex: 1,
   },
   sheet: {
     backgroundColor: colors.mist,

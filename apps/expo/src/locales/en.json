@@ -673,6 +673,7 @@
   "No recent sessions yet.": "No recent sessions yet.",
   "No results": "No results",
   "No Scheduled Sessions": "No Scheduled Sessions",
+  "No Session Selected": "No Session Selected",
   "No Sessions": "No Sessions",
   "No sessions linked yet.": "No sessions linked yet.",
   "No sessions yet": "No sessions yet",
@@ -750,6 +751,7 @@
   "Photos": "Photos",
   "Pick a longer period, or create an idea.": "Pick a longer period, or create an idea.",
   "Pick a name for the shared workspace. You can refine the rest of the setup once you land in the app shell.": "Pick a name for the shared workspace. You can refine the rest of the setup once you land in the app shell.",
+  "Pick a session from the list, or start a new one.": "Pick a session from the list, or start a new one.",
   "Pin": "Pin",
   "Pin a URL, session, or team page to your shortcuts drawer to see it here.": "Pin a URL, session, or team page to your shortcuts drawer to see it here.",
   "Ping me when someone @mentions me in any session.": "Ping me when someone @mentions me in any session.",
@@ -1251,5 +1253,10 @@
   "Value": "Value",
   "Versions": "Versions",
   "When not to use": "When not to use",
-  "When to use": "When to use"
+  "When to use": "When to use",
+  "No Contact Selected": "No Contact Selected",
+  "Pick someone from the list.": "Pick someone from the list.",
+  "No Idea Selected": "No Idea Selected",
+  "Pick an idea from the list.": "Pick an idea from the list.",
+  "Pick an item from the list.": "Pick an item from the list."
 }

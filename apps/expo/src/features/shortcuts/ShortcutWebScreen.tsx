@@ -9,6 +9,7 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewNavigation } from "react-native-webview";
@@ -18,12 +19,13 @@ import { colors, spacing, typography } from "../../ui/theme";
 export type ShortcutWebScreenProps = {
   url: string;
   title: string;
-  onClose: () => void;
+  onClose?: () => void;
 };
 
 export function ShortcutWebScreen({ url, title, onClose }: ShortcutWebScreenProps) {
   const webviewRef = useRef<WebView>(null);
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const [nav, setNav] = useState<WebViewNavigation>({
     canGoBack: false,
     canGoForward: false,
@@ -57,17 +59,35 @@ export function ShortcutWebScreen({ url, title, onClose }: ShortcutWebScreenProp
   })();
 
   return (
-    <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <View style={styles.chrome}>
-        <Pressable
-          accessibilityLabel="Close"
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={onClose}
-          style={styles.closeButton}
-        >
-          <Ionicons color={colors.basalt} name="close" size={14} />
-        </Pressable>
+    <View
+      style={[
+        styles.screen,
+        {
+          paddingBottom: insets.bottom,
+          paddingTop: insets.top,
+        },
+      ]}
+    >
+      <View
+        style={[
+          styles.chrome,
+          {
+            paddingLeft: 14 + insets.left,
+            paddingRight: 14 + insets.right,
+          },
+        ]}
+      >
+        {onClose ? (
+          <Pressable
+            accessibilityLabel="Close"
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={onClose}
+            style={styles.closeButton}
+          >
+            <Ionicons color={colors.basalt} name="close" size={14} />
+          </Pressable>
+        ) : null}
 
         <View style={styles.titleColumn}>
           <Text numberOfLines={1} style={styles.title}>
@@ -95,7 +115,10 @@ export function ShortcutWebScreen({ url, title, onClose }: ShortcutWebScreenProp
               styles.loadingBar,
               {
                 transform: [{
-                  translateX: phase.interpolate({ inputRange: [0, 1], outputRange: [-80, 360] }),
+                  translateX: phase.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [-80, Math.max(360, windowWidth)],
+                  }),
                 }],
               },
             ]}

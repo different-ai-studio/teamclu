@@ -47,20 +47,34 @@ type Phase =
   | { kind: "error"; message: string }
   | { kind: "ready"; file: FetchedDocument };
 
+export type DocumentPreviewPaneProps = {
+  path: string;
+  name?: string;
+  embedded?: boolean;
+};
+
 /**
  * One team file. Markdown and plain text render here; a legacy encrypted blob
  * says so; anything else goes to the system — an in-app WebView on iOS (it
  * previews PDF, images and Office files), the installed viewer app on Android.
  */
 export default function DocumentPreviewRoute() {
+  const params = useLocalSearchParams<{ path?: string; name?: string }>();
+  const path = typeof params.path === "string" ? params.path : "";
+  const name = typeof params.name === "string" ? params.name : undefined;
+  return <DocumentPreviewPane name={name} path={path} />;
+}
+
+export function DocumentPreviewPane({
+  path,
+  name: rawName,
+  embedded = false,
+}: DocumentPreviewPaneProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const { state } = useOnboarding();
   const teamId = state.currentTeam?.id ?? "";
-  const params = useLocalSearchParams<{ path?: string; name?: string }>();
-  const path = typeof params.path === "string" ? params.path : "";
-  const name =
-    typeof params.name === "string" && params.name ? params.name : fileNameFromPath(path);
+  const name = rawName && rawName.length > 0 ? rawName : fileNameFromPath(path);
 
   const [phase, setPhase] = useState<Phase>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
@@ -118,7 +132,7 @@ export default function DocumentPreviewRoute() {
     <View style={styles.screen}>
       <GlassHeader>
         <View style={styles.headerSlot}>
-          <HeaderBackButton onPress={() => router.back()} />
+          {embedded ? null : <HeaderBackButton onPress={() => router.back()} />}
         </View>
         <Text numberOfLines={1} style={styles.headerTitle}>
           {name}

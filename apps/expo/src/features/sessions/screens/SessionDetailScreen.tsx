@@ -16,7 +16,9 @@ import {
   View,
 } from "react-native";
 import { FlashList, type FlashListRef } from "@shopify/flash-list";
-import { initialWindowMetrics, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { useWindowTopInset } from "../../../ui/window-insets";
 
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { StatusDot } from "../../../ui/atoms/StatusDot";
@@ -165,7 +167,7 @@ type SessionDetailScreenProps = {
   feedbackByMessageId?: ReadonlyMap<string, FeedbackKind>;
   onFeedback?: (messageId: string, kind: FeedbackKind) => void;
   onAttach?: () => void;
-  onBack: () => void;
+  onBack?: () => void;
   onChangeComposerText: (value: string) => void;
   /** "Ask again" on an agent reply: resend the turn's prompt to that agent. */
   onAskAgain?: (input: { content: string; replyToMessageId: string | null; agentId: string }) => void;
@@ -282,7 +284,7 @@ function SessionHeader({
   connectionState: SessionDetailConnectionState;
   headerAvatars?: ReadonlyArray<{ actorId: string; avatarUrl?: string | null; initial: string }>;
   isMuted?: boolean;
-  onBack: () => void;
+  onBack?: () => void;
   onOpenMembers?: () => void;
   onShare?: () => void;
   onSearch?: () => void;
@@ -299,9 +301,11 @@ function SessionHeader({
 
   return (
     <GlassHeader>
-      <PressableScale hitSlop={8} onPress={onBack} style={styles.headerSlot}>
+      {onBack ? (
+        <PressableScale hitSlop={8} onPress={onBack} style={styles.headerSlot}>
           <Ionicons name="chevron-back" size={26} color={colors.onyx} />
         </PressableScale>
+      ) : null}
         {headerAvatars && headerAvatars.length > 0 ? (
           <View style={styles.headerAvatars}>
             {headerAvatars.slice(0, 3).map((avatar, index) => (
@@ -802,7 +806,8 @@ function AgentTurnDetailModal({
 export function SessionDetailScreen(props: SessionDetailScreenProps) {
   const { t: tHook } = useTranslation();
   const safeAreaInsets = useSafeAreaInsets();
-  // The root layout reserves only the top inset; this screen pins the
+  const windowTopInset = useWindowTopInset();
+  // The root layout reserves top, left, and right; this screen pins the
   // composer to the bottom, so it owns the home-indicator / nav-bar strip.
   const bottomInset = safeAreaInsets.bottom;
   const {
@@ -1897,7 +1902,7 @@ export function SessionDetailScreen(props: SessionDetailScreenProps) {
         // `SafeAreaView` consumes the top edge, so this screen's own context
         // reports 0 there.
         keyboardVerticalOffset={Platform.select({
-          ios: (initialWindowMetrics?.insets.top ?? 0) + 8 - bottomInset,
+          ios: windowTopInset + 8 - bottomInset,
           default: 0,
         })}
       >

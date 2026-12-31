@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -39,6 +40,8 @@ export type ActorsListScreenProps = {
   bottomInset?: number;
   /** Shown as a back chevron: the screen is pushed from the session home menu. */
   onBack?: () => void;
+  /** Optional leading button (e.g. menu button in two-column split mode). */
+  leftButton?: ReactNode;
   currentActorId: string | null;
   onInvite?: () => void;
   onLoad: () => void;
@@ -52,11 +55,13 @@ export type ActorsListScreenProps = {
 
 function HeaderBar({
   count,
+  leftButton,
   onBack,
   onInvite,
   onOpenStats,
 }: {
   count: number;
+  leftButton?: ReactNode;
   onBack?: () => void;
   onInvite?: () => void;
   onOpenStats?: () => void;
@@ -65,7 +70,7 @@ function HeaderBar({
   return (
     <PageHeader
       count={count}
-      left={onBack ? <HeaderBackButton onPress={onBack} /> : undefined}
+      left={leftButton ?? (onBack ? <HeaderBackButton onPress={onBack} /> : undefined)}
       right={
         <View style={styles.toolbarGroup}>
           {onOpenStats ? (
@@ -133,6 +138,7 @@ function Section({
 
 export function ActorsListScreen({
   bottomInset = 0,
+  leftButton,
   onBack,
   currentActorId,
   onInvite,
@@ -174,6 +180,7 @@ export function ActorsListScreen({
   const headerBar = (
     <HeaderBar
       count={humans.length + agents.length}
+      leftButton={leftButton}
       onBack={onBack}
       onInvite={onInvite}
       onOpenStats={onOpenStats}

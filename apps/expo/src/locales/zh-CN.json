@@ -673,6 +673,7 @@
   "No recent sessions yet.": "暂无最近会话。",
   "No results": "没有结果",
   "No Scheduled Sessions": "暂无定时任务会话",
+  "No Session Selected": "未选择会话",
   "No Sessions": "暂无会话",
   "No sessions linked yet.": "还没有关联的会话。",
   "No sessions yet": "暂无会话",
@@ -750,6 +751,7 @@
   "Photos": "照片",
   "Pick a longer period, or create an idea.": "选择更长的周期，或创建一个想法。",
   "Pick a name for the shared workspace. You can refine the rest of the setup once you land in the app shell.": "给共享工作空间起个名字。进入应用后还可以再调整其他设置。",
+  "Pick a session from the list, or start a new one.": "从列表中选择一个会话，或发起新会话。",
   "Pin": "置顶",
   "Pin a URL, session, or team page to your shortcuts drawer to see it here.": "把网址、会话或团队页面固定到快捷入口，就会显示在这里。",
   "Ping me when someone @mentions me in any session.": "有人在任意会话中 @ 我时提醒我。",
@@ -1251,5 +1253,10 @@
   "Value": "值",
   "Versions": "版本",
   "When not to use": "何时不用",
-  "When to use": "何时使用"
+  "When to use": "何时使用",
+  "No Contact Selected": "未选择联系人",
+  "Pick someone from the list.": "从列表中选择一位联系人查看详情。",
+  "No Idea Selected": "未选择想法",
+  "Pick an idea from the list.": "从列表中选择一个想法查看详情。",
+  "Pick an item from the list.": "从列表中选择一项查看详情。"
 }

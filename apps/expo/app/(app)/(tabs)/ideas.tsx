@@ -1,5 +1,5 @@
 import { Redirect, useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { routeToHref, useOnboarding } from "../../_layout";
 import { createActorsApi } from "../../../src/features/actors/actor-api";
@@ -15,7 +15,21 @@ import { showToast } from "../../../src/ui/Toast";
 // Module-scoped: one cache handle for the app, not one per render.
 const ideasCache = createIdeasCache();
 
+export type IdeasListPaneProps = {
+  embedded?: boolean;
+  leftButton?: ReactNode;
+  onSelectIdea?: (ideaId: string) => void;
+};
+
 export default function IdeasIndexRoute() {
+  return <IdeasListPane />;
+}
+
+export function IdeasListPane({
+  embedded = false,
+  leftButton,
+  onSelectIdea,
+}: IdeasListPaneProps) {
   const router = useRouter();
   const { state } = useOnboarding();
   const href = routeToHref(state.route);
@@ -71,12 +85,12 @@ export default function IdeasIndexRoute() {
     };
   }, [teamId]);
 
-  if (state.route !== "ready") {
+  if (!embedded && state.route !== "ready") {
     return <Redirect href={href ?? "/"} />;
   }
 
   if (state.currentTeam === null) {
-    return <Redirect href="/" />;
+    return embedded ? null : <Redirect href="/" />;
   }
 
   /**
@@ -114,7 +128,12 @@ export default function IdeasIndexRoute() {
 
   return (
     <IdeasListScreen
-      onBack={() => (router.canGoBack() ? router.back() : router.replace("/(app)/sessions"))}
+      leftButton={leftButton}
+      onBack={
+        embedded
+          ? undefined
+          : () => (router.canGoBack() ? router.back() : router.replace("/(app)/sessions"))
+      }
       actorNames={actorNames}
       currentActorId={state.currentMemberActorId}
       onCreate={() => router.push("/(app)/new-idea")}
@@ -141,6 +160,10 @@ export default function IdeasIndexRoute() {
         void handleReorder(ideaId, destinationIndex);
       }}
       onSelectIdea={(ideaId) => {
+        if (onSelectIdea) {
+          onSelectIdea(ideaId);
+          return;
+        }
         router.push(`/(app)/idea-detail?ideaId=${ideaId}`);
       }}
       onToggleLike={(ideaId, liked) => {

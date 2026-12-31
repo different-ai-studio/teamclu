@@ -1,13 +1,13 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  Dimensions,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -18,6 +18,7 @@ import type {
   TodoItem,
   TodoItemStatus,
 } from "../plan-snapshot";
+import { plansPanelHeight } from "../../../ui/layout-metrics";
 import { colors, radii, shadows, spacing, typography } from "../../../ui/theme";
 
 export type SessionPlansPanelProps = {
@@ -58,11 +59,26 @@ function glyphForStatus(status: TodoItemStatus): Glyph {
  */
 export function SessionPlansPanel({ snapshots, onClose }: SessionPlansPanelProps) {
   const { t } = useTranslation();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [pageWidth, setPageWidth] = useState(
-    Dimensions.get("window").width - spacing.lg * 2,
+    Math.max(1, windowWidth - spacing.lg * 2),
   );
   const [pageIndex, setPageIndex] = useState(0);
+  const pageIndexRef = useRef(pageIndex);
+  pageIndexRef.current = pageIndex;
   const scrollRef = useRef<ScrollView>(null);
+  const panelHeight = plansPanelHeight(windowHeight);
+
+  // Re-align the horizontal pager to the active page after a rotation changes
+  // the panel width; otherwise `contentOffset.x` stays at the old page width
+  // and lands mid-page.
+  useEffect(() => {
+    if (pageWidth <= 0 || pageIndexRef.current <= 0) return;
+    scrollRef.current?.scrollTo({
+      x: pageIndexRef.current * pageWidth,
+      animated: false,
+    });
+  }, [pageWidth]);
 
   const handleLayout = (event: LayoutChangeEvent) => {
     const width = event.nativeEvent.layout.width;
@@ -83,7 +99,7 @@ export function SessionPlansPanel({ snapshots, onClose }: SessionPlansPanelProps
 
   return (
     <View accessibilityLabel={t("Plans panel")} style={styles.outer}>
-      <View style={styles.panel} onLayout={handleLayout}>
+      <View style={[styles.panel, { height: panelHeight }]} onLayout={handleLayout}>
         <ScrollView
           decelerationRate="fast"
           horizontal
@@ -92,10 +108,10 @@ export function SessionPlansPanel({ snapshots, onClose }: SessionPlansPanelProps
           ref={scrollRef}
           scrollEventThrottle={16}
           showsHorizontalScrollIndicator={false}
-          style={styles.pager}
+          style={[styles.pager, { height: panelHeight }]}
         >
           {snapshots.map((snapshot) => (
-            <View key={snapshot.agentId} style={[styles.page, { width: pageWidth }]}>
+            <View key={snapshot.agentId} style={[styles.page, { height: panelHeight, width: pageWidth }]}>
               <PlanPage snapshot={snapshot} onClose={onClose} />
             </View>
           ))}

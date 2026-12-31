@@ -53,13 +53,29 @@ type RecentSession = {
   lastMessageAt: string;
 };
 
+export type ActorDetailPaneProps = {
+  actorId: string | null;
+  embedded?: boolean;
+  onDismissed?: () => void;
+  onSelectSession?: (sessionId: string) => void;
+};
+
 export default function ActorDetailRoute() {
+  const params = useLocalSearchParams<{ actorId?: string }>();
+  const actorId = typeof params.actorId === "string" ? params.actorId : null;
+  return <ActorDetailPane actorId={actorId} />;
+}
+
+export function ActorDetailPane({
+  actorId,
+  embedded = false,
+  onDismissed,
+  onSelectSession,
+}: ActorDetailPaneProps) {
   const { t } = useTranslation();
   const router = useRouter();
   const { state } = useOnboarding();
   const teamMqtt = useTeamMqtt();
-  const params = useLocalSearchParams<{ actorId?: string }>();
-  const actorId = typeof params.actorId === "string" ? params.actorId : null;
   const teamId = state.currentTeam?.id ?? "";
   const isMe = actorId !== null && actorId === state.currentMemberActorId;
   const connectedAgentsStore = useConnectedAgentsStore();
@@ -436,7 +452,8 @@ export default function ActorDetailRoute() {
               .removeActor(actorId)
               .then(() => {
                 showToast("success", t("Actor removed from team."));
-                router.back();
+                if (embedded) onDismissed?.();
+                else router.back();
               })
               .catch((err) => {
                 showToast(
@@ -774,7 +791,7 @@ export default function ActorDetailRoute() {
       onEditAgentAvatar={mayEditAgentAvatar ? editAgentAvatar : undefined}
       daemonVersions={actor?.actorType === "agent" ? daemonVersions : null}
       onDaemonUpdate={ownsAgent && teamMqtt ? runDaemonUpdate : undefined}
-      onClose={() => router.back()}
+      onClose={embedded ? undefined : () => router.back()}
       onAddAgentWorkspace={canManageWorkspaces ? addAgentWorkspace : undefined}
       onCreateReinvite={canRemove ? createReinvite : undefined}
       onGrantAuthorizedHuman={canManageAccess ? grantAuthorizedHuman : undefined}
@@ -805,6 +822,10 @@ export default function ActorDetailRoute() {
           : undefined
       }
       onSelectSession={(sessionId) => {
+        if (onSelectSession) {
+          onSelectSession(sessionId);
+          return;
+        }
         router.replace(`/(app)/sessions/${sessionId}`);
       }}
       onStartSession={

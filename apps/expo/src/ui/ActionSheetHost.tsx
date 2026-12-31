@@ -1,9 +1,14 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { SheetAction } from "./action-sheet";
+import {
+  MODAL_SUPPORTED_ORIENTATIONS,
+  actionSheetMaxListHeight,
+  isRegularWidth,
+} from "./layout-metrics";
 import { colors, hai, radii, spacing, typography } from "./theme";
 import Reanimated, { SlideInDown } from "react-native-reanimated";
 
@@ -33,7 +38,10 @@ export function presentActionSheet(request: ActionSheetRequest): boolean {
  */
 export function ActionSheetHost() {
   const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
   const [request, setRequest] = useState<ActionSheetRequest | null>(null);
+  const regularWidth = isRegularWidth(width);
+  const listMaxHeight = actionSheetMaxListHeight(height);
 
   useEffect(() => {
     presenter = setRequest;
@@ -56,6 +64,7 @@ export function ActionSheetHost() {
       navigationBarTranslucent
       onRequestClose={close}
       statusBarTranslucent
+      supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
       transparent
       visible={request !== null}
     >
@@ -65,10 +74,18 @@ export function ActionSheetHost() {
           // The panel slides up while the backdrop fades (the Modal's own
           // animation), like a native bottom sheet.
           entering={SlideInDown.duration(260)}
-          style={[styles.panel, { paddingBottom: insets.bottom + spacing.sm }]}
+          style={[
+            styles.panel,
+            regularWidth ? styles.panelWide : null,
+            {
+              paddingBottom: insets.bottom + spacing.sm,
+              paddingLeft: regularWidth ? 0 : insets.left,
+              paddingRight: regularWidth ? 0 : insets.right,
+            },
+          ]}
         >
           {request.title ? <Text style={styles.title}>{request.title}</Text> : null}
-          <ScrollView bounces={false} style={styles.list}>
+          <ScrollView bounces={false} style={{ maxHeight: listMaxHeight }}>
             {request.actions.map((action, index) => (
               <Pressable
                 accessibilityRole="button"
@@ -124,9 +141,6 @@ const styles = StyleSheet.create({
     ...typography.body,
     fontSize: 16,
   },
-  list: {
-    maxHeight: 420,
-  },
   panel: {
     backgroundColor: colors.paper,
     borderTopLeftRadius: radii.card * 2,
@@ -136,6 +150,13 @@ const styles = StyleSheet.create({
     paddingTop: spacing.sm,
     position: "absolute",
     right: 0,
+  },
+  panelWide: {
+    alignSelf: "center",
+    left: undefined,
+    maxWidth: 560,
+    right: undefined,
+    width: "100%",
   },
   row: {
     alignItems: "center",

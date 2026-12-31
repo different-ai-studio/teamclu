@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { colors, radii, spacing, typography } from "../../../ui/theme";
 
@@ -17,7 +17,7 @@ export type ZeroAgentReminderSheetProps = {
 export function ZeroAgentReminderSheet({ onAdd, onDismiss }: ZeroAgentReminderSheetProps) {
   const { t } = useTranslation();
   return (
-    <View style={styles.screen}>
+    <ScrollView contentContainerStyle={styles.content} style={styles.screen}>
       <View style={styles.spacer} />
       <View style={styles.iconWrap}>
         <Ionicons color={colors.cinnabar} name="hardware-chip-outline" size={56} />
@@ -47,7 +47,7 @@ export function ZeroAgentReminderSheet({ onAdd, onDismiss }: ZeroAgentReminderSh
           <Text style={styles.secondaryLabel}>{t("Maybe later")}</Text>
         </Pressable>
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -62,6 +62,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     textAlign: "center",
     ...typography.secondaryBody,
+  },
+  content: {
+    flexGrow: 1,
+    paddingTop: spacing.lg,
   },
   iconWrap: {
     alignItems: "center",
@@ -83,7 +87,6 @@ const styles = StyleSheet.create({
   screen: {
     backgroundColor: colors.mist,
     flex: 1,
-    paddingTop: spacing.lg,
   },
   secondary: {
     alignItems: "center",
