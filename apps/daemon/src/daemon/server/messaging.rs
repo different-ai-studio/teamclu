@@ -2329,6 +2329,29 @@ mod app_action_prompt_tests {
     }
 
     #[test]
+    fn an_approved_request_tells_the_agent_the_one_command_to_run() {
+        let approved = serde_json::json!({
+            "skill_approval": { "id": "req-7", "status": "approved", "actionName": "crm" },
+        })
+        .to_string();
+        let prompt = skill_approval_prompt("[审批] crm · 已批准，待执行", &approved).unwrap();
+        assert!(prompt.starts_with("[审批] crm · 已批准，待执行"));
+        assert!(prompt.contains("`amuxd approval run req-7`"));
+        assert!(prompt.contains("不要自己重新拼请求"));
+        assert!(prompt.contains("不要重试"));
+        assert!(prompt.contains("\"status\": \"approved\""));
+        assert!(!prompt.contains("不要再改业务数据"));
+
+        // Every other status only reports; none of them names the command.
+        for status in ["pending", "rejected", "succeeded", "failed", "unknown", "expired"] {
+            let other = serde_json::json!({ "skill_approval": { "id": "req-7", "status": status } })
+                .to_string();
+            let prompt = skill_approval_prompt("x", &other).unwrap();
+            assert!(!prompt.contains("amuxd approval run"), "{status}");
+        }
+    }
+
+    #[test]
     fn any_other_message_is_left_alone() {
         assert_eq!(app_action_prompt("hi", "{}"), None);
         assert_eq!(app_action_prompt("hi", "not json"), None);
