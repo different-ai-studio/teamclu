@@ -1533,6 +1533,23 @@ mod tests {
             },
         );
         let backend_dyn: Arc<dyn Backend> = backend.clone();
+        let context = Arc::new(crate::runtime::context_service::RuntimeContextService::new());
+        let pi = crate::proto::amux::AgentType::Pi;
+        let host_token =
+            context.env_for_generation(pi, "gen-1")["TEAMCLU_RUNTIME_CONTEXT_TOKEN"].clone();
+        context.register_attached_session(
+            pi,
+            "gen-1",
+            "pi:/a.jsonl",
+            "22222222-2222-4222-8222-222222222222",
+            "rt-a",
+        );
+        let caller = serde_json::json!({
+            "backendSessionId": "pi:/a.jsonl",
+            "hostGenerationId": "gen-1",
+            "backendKind": "pi",
+            "token": host_token,
+        });
         let token_path = home.path().join("http-token");
         let cfg = HttpConfig {
             bind: "127.0.0.1:0".into(),
@@ -1557,7 +1574,7 @@ mod tests {
             None,
             None,
             None,
-            None,
+            Some(context),
             None,
             None,
         )
@@ -1584,7 +1601,8 @@ mod tests {
             .json(&serde_json::json!({
                 "action": "customer.update_phone",
                 "params": { "customerId": "C001", "phone": "13900000000" },
-                "reason": "客户来电要求更换"
+                "reason": "客户来电要求更换",
+                "caller": caller
             }))
             .send()
             .await
@@ -1595,6 +1613,35 @@ mod tests {
             "22222222-2222-4222-8222-222222222222".into(),
             "33333333-3333-4333-8333-333333333333".into(),
         )]);
+
+        // One turn is running and it is the only one, but a command that does
+        // not say which conversation it runs in is still not that turn's.
+        let unnamed = client
+            .post(format!("{base}/v1/team/approval-requests"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "action": "customer.update_phone",
+                "params": { "customerId": "C001", "phone": "13900000000" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unnamed.status(), 409);
+        let unnamed_call = client
+            .post(format!("{base}/v1/team/approval-calls"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "connection": "crm", "method": "POST", "path": "/orders", "body": {}
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unnamed_call.status(), 409);
+        assert!(
+            backend.state().cloud_requests.is_empty(),
+            "nothing reaches the cloud without a caller"
+        );
+
         let submitted = client
             .post(format!("{base}/v1/team/approval-requests"))
             .bearer_auth(token)
@@ -1602,7 +1649,8 @@ mod tests {
                 "action": "customer.update_phone",
                 "params": { "customerId": "C001", "phone": "13900000000" },
                 "reason": "客户来电要求更换",
-                "sessionId": "should-not-be-trusted"
+                "sessionId": "should-not-be-trusted",
+                "caller": caller
             }))
             .send()
             .await
@@ -1626,11 +1674,23 @@ mod tests {
                 .bearer_auth(token)
                 .json(&serde_json::json!({
                     "connection": "crm", "method": "POST", "path": "/orders",
-                    "body": { "sku": "A" }, "sessionId": "should-not-be-trusted"
+                    "body": { "sku": "A" }, "sessionId": "should-not-be-trusted",
+                    "caller": caller
                 }))
                 .send()
         };
         let calls = format!("POST /v1/teams/{team_id}/approval-calls");
+        // A token is asked for first. This connection is one the cloud sends
+        // for, so the cloud says so and the call goes to it.
+        backend.state().cloud_replies.insert(
+            format!("POST /v1/teams/{team_id}/approval-tokens"),
+            crate::backend::CloudReply {
+                status: 409,
+                body: serde_json::json!({
+                    "error": { "code": "approval_connection_forward_mode", "message": "the cloud sends it" }
+                }),
+            },
+        );
         backend.state().cloud_replies.insert(
             calls.clone(),
             crate::backend::CloudReply {
@@ -1641,6 +1701,12 @@ mod tests {
         let sent_now = call().await.unwrap();
         assert_eq!(sent_now.status(), 200);
         let sent = backend.state().cloud_requests.clone();
+        let (_, path, asked) = &sent[sent.len() - 2];
+        assert_eq!(path, &format!("/v1/teams/{team_id}/approval-tokens"));
+        let asked = asked.as_ref().unwrap();
+        assert_eq!(asked["sessionId"], "22222222-2222-4222-8222-222222222222");
+        assert_eq!(asked["bodySha256"].as_str().unwrap().len(), 64);
+        assert!(asked.get("body").is_none(), "only the digest of the body is sent when asking for a token");
         let (_, path, body) = sent.last().unwrap();
         assert_eq!(path, &format!("/v1/teams/{team_id}/approval-calls"));
         let body = body.as_ref().unwrap();
@@ -1658,6 +1724,23 @@ mod tests {
         let lost = call().await.unwrap();
         assert_eq!(lost.status(), 409);
         assert!(lost.text().await.unwrap().contains("do not retry"));
+
+        // A second person's message joined the turn: it no longer has one
+        // requester, so it may not ask for a write under either name.
+        runtime.mark_mixed_senders("22222222-2222-4222-8222-222222222222");
+        let before = backend.state().cloud_requests.len();
+        let mixed = call().await.unwrap();
+        assert_eq!(mixed.status(), 409);
+        assert!(mixed
+            .text()
+            .await
+            .unwrap()
+            .contains("more than one person"));
+        assert_eq!(
+            backend.state().cloud_requests.len(),
+            before,
+            "a turn with two senders sends nothing to the cloud"
+        );
         handle.shutdown().await;
     }
 
