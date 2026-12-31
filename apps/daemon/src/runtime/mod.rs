@@ -64,8 +64,8 @@ pub use local_agent::{
 };
 pub use manager::{
     catalog_probe_is_usable, is_gateway_workspace_id, restore_gateway_shape_for_resume,
-    team_catalog_requested, AgentLaunchConfig, CheckedOutTurn, RuntimeManager, SpawnRuntimeEnv,
-    WorkspaceOccupancy,
+    team_catalog_requested, AgentLaunchConfig, ApprovalTrigger, CheckedOutTurn, RuntimeManager,
+    SpawnRuntimeEnv, WorkspaceOccupancy,
 };
 pub use permission_policy::PermissionPolicy;
 pub use session_prompt::{SessionPromptResponse, SessionPromptService};
