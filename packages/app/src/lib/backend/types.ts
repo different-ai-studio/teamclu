@@ -132,11 +132,6 @@ export interface AuthBackend {
   /** Email + password. Returns null when the response carries no session. */
   signInWithPassword(email: string, password: string): Promise<AuthSession | null>;
   signOut(): Promise<void>;
-  /**
-   * Set or replace the signed-in account's password. The current session is
-   * the proof; the previous password is not sent.
-   */
-  updatePassword(password: string): Promise<void>;
   /** Current account only. The optional module is absent on older clients or backends. */
   wecomLink?: {
     status(): Promise<WecomAccountLinkStatus>;
