@@ -225,12 +225,22 @@ impl DaemonServer {
         // Promote to the agent's cloud default when none is set yet — mirrors
         // the old "first workspace ever added / no local default" heuristic
         // now that the cloud `agents.default_workspace_id` is the only copy.
-        let has_default = self
+        // An archived default is still "set" there but nothing runs in it, so
+        // it counts as none. The resolver's cache was dropped above.
+        let default_id = self
             .backend
             .get_agent_defaults(self.backend.actor_id())
             .await
-            .map(|d| d.default_workspace_id.is_some())
-            .unwrap_or(false);
+            .ok()
+            .and_then(|d| d.default_workspace_id);
+        let has_default = match default_id {
+            Some(id) => !self
+                .workspace_resolver
+                .resolve(&id)
+                .await
+                .is_ok_and(|default| default.archived),
+            None => false,
+        };
         if !has_default {
             if let Err(e) = self.backend.set_agent_default_workspace(&remote.id).await {
                 warn!(
