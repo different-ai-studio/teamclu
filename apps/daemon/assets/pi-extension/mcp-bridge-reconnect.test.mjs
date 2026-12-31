@@ -25,6 +25,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const nodeModules =
   process.env.TEAMCLU_PI_NODE_MODULES ?? path.join(os.homedir(), ".amuxd/cache/pi/node_modules");
 
+const SYMLINK_TYPE = process.platform === "win32" ? "junction" : "dir";
+
 function copyExtension(dir) {
   fs.copyFileSync(path.join(here, "teamclu.ts"), path.join(dir, "teamclu.ts"));
   fs.copyFileSync(path.join(here, "knowledge-gate.mjs"), path.join(dir, "knowledge-gate.mjs"));
@@ -45,6 +47,20 @@ function findJiti() {
 }
 
 const jitiModule = fs.existsSync(path.join(nodeModules, "@modelcontextprotocol/sdk")) ? findJiti() : null;
+
+async function closeAllBridges() {
+  globalThis.__teamcluMcpWatchState?.close?.();
+  const bridges = globalThis.__teamcluMcpBridges;
+  if (!bridges) return;
+  for (const entry of bridges.values()) {
+    entry.disposed = true;
+    try {
+      const bridge = await entry.ready;
+      await bridge.close();
+    } catch {}
+  }
+  bridges.clear();
+}
 
 const STUB_SERVER = `
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -67,7 +83,7 @@ test(
     // The extension resolves the SDK by walking up from its own file, so it
     // runs from a temp dir with pi's node_modules linked in beside it.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-reconnect-"));
-    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
+    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), SYMLINK_TYPE);
     copyExtension(dir);
     fs.writeFileSync(path.join(dir, "stub.mjs"), STUB_SERVER);
 
@@ -106,6 +122,7 @@ test(
       assert.equal(await call("whoami"), secondPid, "the new connection is reused");
     } finally {
       await call("crash").catch(() => {});
+      await closeAllBridges();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   },
@@ -116,7 +133,7 @@ test(
   { skip: jitiModule ? false : `pi node_modules not found at ${nodeModules}` },
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-effective-"));
-    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
+    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), SYMLINK_TYPE);
     copyExtension(dir);
     fs.writeFileSync(path.join(dir, "stub.mjs"), STUB_SERVER);
 
@@ -168,6 +185,7 @@ test(
       for (const name of tools.keys()) {
         if (name.endsWith("crash")) await call(name).catch(() => {});
       }
+      await closeAllBridges();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   },
@@ -181,7 +199,7 @@ test(
     // effective file instead. A session that starts on that host afterwards
     // must see the file's list; the spawn-time env would drop `added-later`.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-session-"));
-    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
+    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), SYMLINK_TYPE);
     copyExtension(dir);
     fs.writeFileSync(path.join(dir, "stub.mjs"), STUB_SERVER);
 
@@ -220,6 +238,7 @@ test(
       for (const name of tools.keys()) {
         if (name.endsWith("crash")) await call(name).catch(() => {});
       }
+      await closeAllBridges();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   },

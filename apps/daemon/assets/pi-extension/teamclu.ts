@@ -1511,8 +1511,11 @@ async function reconcileBridges(
  * any one session, cannot capture a `pi` and keep it. It reads the newest one
  * from here instead, which the entry point refreshes on every run.
  */
-const WATCH_STATE: { target: { pi: ExtensionAPI; ownTools: Set<string> } | null; started: boolean } =
-  ((globalThis as any).__teamcluMcpWatchState ??= { target: null, started: false });
+const WATCH_STATE: {
+  target: { pi: ExtensionAPI; ownTools: Set<string> } | null;
+  started: boolean;
+  close?: () => void;
+} = ((globalThis as any).__teamcluMcpWatchState ??= { target: null, started: false });
 
 /**
  * Watch the workspace MCP config and re-bridge on edit.
@@ -1535,7 +1538,7 @@ function ensureMcpConfigWatcher(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     // Not persistent: the watch alone must not keep a host process alive.
-    fs.watch(dir, { persistent: false }, (_event, filename) => {
+    const watcher = fs.watch(dir, { persistent: false }, (_event, filename) => {
       // A rename fires for the temp file too; only the real name matters.
       if (filename && filename !== base) return;
       if (timer) clearTimeout(timer);
@@ -1555,6 +1558,15 @@ function ensureMcpConfigWatcher(): void {
       }, 250);
     });
     WATCH_STATE.started = true;
+    WATCH_STATE.close = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      watcher.close();
+      WATCH_STATE.started = false;
+      WATCH_STATE.close = undefined;
+    };
   } catch (e) {
     // No watch ⇒ config changes need a pi restart, as before. Not fatal.
     console.error(`[teamclu] MCP config watch unavailable (${configPath}): ${e}`);

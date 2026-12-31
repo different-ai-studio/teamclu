@@ -314,7 +314,9 @@ fn split_model_id(model_id: &str) -> Option<(String, String)> {
 /// work fine.
 fn missing_command_path(command: &[serde_json::Value]) -> Option<String> {
     let first = command.first()?.as_str()?;
-    if !first.contains(std::path::MAIN_SEPARATOR) {
+    // Recognize both platform separators (`/` and `\` on Windows, `/` on Unix)
+    // so synced configs carrying forward-slash or Unix paths are still checked.
+    if !first.contains(std::path::is_separator) {
         return None;
     }
     if Path::new(first).exists() {
@@ -2430,6 +2432,11 @@ mod tests {
         assert_eq!(
             missing_command_path(&[serde_json::json!("/no/such/path/x")]).as_deref(),
             Some("/no/such/path/x")
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            missing_command_path(&[serde_json::json!(r"C:\no\such\path\x.exe")]).as_deref(),
+            Some(r"C:\no\such\path\x.exe")
         );
         assert_eq!(missing_command_path(&[serde_json::json!(here)]), None);
         assert_eq!(missing_command_path(&[serde_json::json!("npx")]), None);

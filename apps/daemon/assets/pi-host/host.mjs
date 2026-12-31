@@ -845,6 +845,18 @@ async function handleCommand(command) {
 
     case "open_session": {
       if (!command.sessionPath) return fail(id, "open_session", "sessionPath is required");
+      // Real pi's SessionManager.open() does not reject a missing file — it
+      // silently constructs a fresh SessionManager bound to that path, which
+      // bypasses amuxd's `forbid_new_session_fallback` and resume fallback.
+      // Check existence up front unless the host already holds this session.
+      const candidateKey = `pi:${command.sessionPath}`;
+      if (!sessions.has(candidateKey)) {
+        try {
+          await fs.access(command.sessionPath);
+        } catch {
+          return fail(id, "open_session", `Session file not found: ${command.sessionPath}`);
+        }
+      }
       const sessionManager = pi.SessionManager.open(command.sessionPath, sessionDir);
       const existing = `pi:${sessionManager.getSessionFile() ?? ""}`;
       // Idempotent: a re-attach of a session this host already holds must reuse
@@ -887,6 +899,11 @@ async function handleCommand(command) {
       }
       if (!command.forkLeafId) {
         return fail(id, "fork_session", "forkLeafId is required");
+      }
+      try {
+        await fs.access(command.parentSessionPath);
+      } catch {
+        return fail(id, "fork_session", `Parent session file not found: ${command.parentSessionPath}`);
       }
       const parentManager = pi.SessionManager.open(command.parentSessionPath, sessionDir);
       // pi 0.84.x: createBranchedSession returns the new jsonl path, not a SessionManager.
@@ -1235,9 +1252,24 @@ process.stdin.on("data", (chunk) => {
   }
 });
 
+let shuttingDown = false;
 async function shutdown(code) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const sessionId of [...sessions.keys()]) {
     await closeSession(sessionId);
+  }
+  // pi >= 1.11.0 exposes ModelRuntime.dispose() so an in-flight OAuth token
+  // refresh finishes writing auth.json before exit (#11692).
+  if (typeof services?.modelRuntime?.dispose === "function") {
+    try {
+      await Promise.race([
+        services.modelRuntime.dispose(),
+        new Promise((resolve) => setTimeout(resolve, 3_000)),
+      ]);
+    } catch (e) {
+      log(`modelRuntime dispose failed: ${e}`);
+    }
   }
   process.exit(code);
 }
