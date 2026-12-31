@@ -1816,6 +1816,9 @@
     "openInTerminal": "Open in Terminal",
     "collapseAll": "Collapse All",
     "undoFailed": "Cannot undo this operation",
+    "nameTaken": "\"{{name}}\" already exists in this folder",
+    "moveFailed": "Could not move \"{{name}}\"",
+    "deleteFailed": "Could not delete {{names}}",
     "confirmDeleteTitle": "Delete \"{{name}}\"?",
     "confirmBatchDeleteTitle": "Delete {{count}} items?",
     "confirmDeleteFileDesc": "This will permanently delete this file.",
@@ -5142,7 +5145,16 @@
     "restoreThisVersion": "Restore this version",
     "restoreTitle": "Restore this version?",
     "restoreDescription": "The file will be restored to the local draft and will not sync to the team immediately. This change will be pushed automatically on the next sync.",
-    "confirmRestore": "Restore"
+    "confirmRestore": "Restore",
+    "restored": "This version was restored",
+    "restoreFailed": "Could not restore: {{msg}}",
+    "loadFailed": "Could not load the version history. Close this tab and open it again to retry.",
+    "contentFailed": "Could not load this version. Select it again to retry.",
+    "notText": "This version is not text, so it cannot be shown here.",
+    "compareUnavailable": "The current file is missing or is not text, so there is nothing to compare with."
+  },
+  "wikiLink": {
+    "attachmentMissing": "Could not find \"{{name}}\" in the knowledge base"
   },
   "telemetry": {
     "rating": {
