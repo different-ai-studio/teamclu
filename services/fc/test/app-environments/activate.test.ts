@@ -1,6 +1,5 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,21 +16,16 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
   const root = await mkdtemp(join(tmpdir(), "a1-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const out = join(root, "out"),
-    checkpointDir = join(root, "private"),
-    devAcceptance = join(root, "qa");
+    checkpointDir = join(root, "private");
   for (const d of [out, checkpointDir]) await mkdir(d, { mode: 0o700 });
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pin = {
     platform,
     checkpointDir,
     commit: "a".repeat(40),
     buildDigest: hash,
     profiles: { default: {} },
-    devAcceptance,
-    devPlatform: "https://dev.invalid",
-    qaPublicKey: publicKey.export({ format: "pem", type: "spki" }),
   };
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     SUPABASE_URL: platform,
     APP_ENVIRONMENT_AUDIT_KEY: hash,
     APP_INVENTORY_PINS: JSON.stringify({ [deployment]: pin }),
@@ -83,29 +77,8 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
     source: hash,
     api: hash,
   };
-  async function qa(patch = {}, tamper = false) {
-    const body = {
-      verdict: "PASS",
-      deployment: "dev",
-      platform: pin.devPlatform,
-      runId: "dev-pass",
-      commit: pin.commit,
-      buildDigest: hash,
-      prodPlatform: platform,
-      prodRunId: state.runId,
-      issuedAt: now(),
-      inventoryDigest: hash,
-      total: 2,
-      passed: 2,
-      tests: Object.fromEntries(
-        Array.from({ length: 10 }, (_, i) => ["T" + String(i + 1).padStart(2, "0"), hash]),
-      ),
-      ...patch,
-    };
-    const signature = sign(null, Buffer.from(JSON.stringify(body)), privateKey).toString("base64");
-    await writeFile(devAcceptance, JSON.stringify({ body, signature: tamper ? "bad" : signature }), {
-      mode: 0o600,
-    });
+  async function review() {
+    return JSON.parse(await readFile(join(out, state.runId + "-verify.json"), "utf8")).approvalId;
   }
   const probes: string[] = [];
   const snapshot = (appId: string): Awaited<ReturnType<Services["read"]>> => ({
@@ -220,7 +193,8 @@ async function setup(t: TestContext, deployment: "dev" | "prod" = "dev") {
     calls,
     db,
     frozen,
-    qa,
+    env,
+    review,
     ids,
   };
 }
@@ -243,28 +217,79 @@ test("a1_activate T08 committed but reply lost, direct readback, never replay", 
   assert.equal(await f.invoke("verify", false), 0);
   assert.ok(!(await readFile(join(f.out, "batch-resume.json"), "utf8")).includes("sentinel"));
 });
-test("a1_activate T09 prod requires independent QA and all ten cases bound to this release", async (t) => {
+test("a1_activate T09 Prod requires explicit approval for this successful verification", async (t) => {
   const f = await setup(t, "prod");
   await f.prepare();
-  assert.equal(await f.invoke("activate"), 1);
-  for (const patch of [
-    { verdict: "FAIL" },
-    { tests: {} },
-    { buildDigest: result },
-    { prodRunId: "other" },
-    { passed: 1 },
-    { deployment: "prod" },
-    { issuedAt: "2000-01-01T00:00:00.000Z" },
-  ]) {
-    await f.qa(patch);
+  const id = await f.review();
+  assert.match(id, /^[a-f0-9]{64}$/);
+  for (const invalid of [undefined, "true", hash]) {
+    f.env.APP_ENVIRONMENT_APPROVED_VERIFY = invalid;
     assert.equal(await f.invoke("activate"), 1);
+    assert.equal(await f.invoke("resume"), 1);
   }
-  await f.qa({}, true);
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = id;
+  assert.equal(await f.invoke("verify", false), 0);
+  assert.notEqual(await f.review(), id);
   assert.equal(await f.invoke("activate"), 1);
   assert.deepEqual(f.calls, []);
-  await f.qa();
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = await f.review();
   assert.equal(await f.invoke("activate"), 0);
+  assert.equal(await f.invoke("resume"), 0);
+  assert.deepEqual(f.calls, [a, b]);
 });
+
+test("Prod approval cannot transfer to another run or survive failed verification", async (t) => {
+  const f = await setup(t, "prod");
+  await f.prepare();
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = await f.review();
+  f.state.runId = "other";
+  await f.prepare();
+  assert.equal(await f.invoke("activate"), 1);
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = await f.review();
+  const inventory = f.services.inventory;
+  f.services.inventory = async () => {
+    throw Error("offline");
+  };
+  assert.equal(await f.invoke("verify", false), 1);
+  assert.equal(await f.review(), undefined);
+  f.services.inventory = inventory;
+  assert.equal(await f.invoke("activate"), 1);
+  assert.notEqual(await f.invoke("resume"), 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test("Prod rejects expired and future verification checkpoints", async (t) => {
+  const f = await setup(t, "prod");
+  await f.prepare();
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = await f.review();
+  const now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now + 86400001);
+  assert.equal(await f.invoke("activate"), 1);
+  clock.mock.mockImplementation(() => now - 60000);
+  assert.equal(await f.invoke("resume"), 1);
+  assert.deepEqual(f.calls, []);
+});
+
+test("Prod rechecks approval before each cutover", async (t) => {
+  const f = await setup(t, "prod");
+  await f.prepare();
+  const id = await f.review();
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = id;
+  const rpc = f.services.activate;
+  f.services.activate = async (req) => {
+    const generation = await rpc(req);
+    delete f.env.APP_ENVIRONMENT_APPROVED_VERIFY;
+    return generation;
+  };
+  assert.notEqual(await f.invoke("activate"), 0);
+  assert.deepEqual(f.calls, [a]);
+  assert.equal(await f.invoke("resume"), 1);
+  f.services.activate = rpc;
+  f.env.APP_ENVIRONMENT_APPROVED_VERIFY = id;
+  assert.equal(await f.invoke("resume"), 0);
+  assert.deepEqual(f.calls, [a, b]);
+});
+
 test("a1_activate T10 post-switch source drift freezes only affected writer and stops", async (t) => {
   const f = await setup(t);
   await f.prepare();

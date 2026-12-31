@@ -105,18 +105,32 @@ export function isModerationBlock(status: number, text: string): boolean {
 /** A Retry-After this long is not a throttle, whatever the body says. */
 const LONG_RETRY_MS = 5 * 60_000;
 
+const ENTITLEMENT_TEXT = /\bEntitlementError\b|subscription\s+required/i;
+const UPSTREAM_SESSION_HEADER_TEXT = /\bMissingSessionID\b|missing\s+x-opencode-session/i;
+
 export function classifyUpstream(status: number, headers: Headers, text: string): Verdict {
   if (status >= 500) return { kind: "route" };
   const hintMs = retryAfterMs(headers.get("retry-after"));
   if (status === 401) return { kind: "key", failure: { class: "invalid", scope: "key" } };
   // DeepSeek's "Insufficient Balance". The account, not the model, is empty.
   if (status === 402) return { kind: "key", failure: { class: "exhausted", scope: "key", hintMs } };
+  // OpenCode Go returns 403 EntitlementError when a key has no active Go
+  // subscription; bench the key so another key or failover backstop can serve.
+  if (status === 403 && ENTITLEMENT_TEXT.test(text)) {
+    return { kind: "key", failure: { class: "exhausted", scope: "key", hintMs } };
+  }
   if (status === 429) {
     const exhausted = QUOTA_TEXT.test(text) || (hintMs !== undefined && hintMs >= LONG_RETRY_MS);
     return {
       kind: "key",
       failure: { class: exhausted ? "exhausted" : "rate_limited", scope: "model", hintMs },
     };
+  }
+  // OpenCode Go requires x-opencode-session; if a route ever rejects a request
+  // for missing provider-specific session metadata, fail over rather than
+  // surfacing a 400 to every user.
+  if (status === 400 && UPSTREAM_SESSION_HEADER_TEXT.test(text)) {
+    return { kind: "route" };
   }
   // Content moderation on 400/403 is the provider's filter, not a bad request.
   // Region blocks and permission denials without these words stay with the caller.
@@ -404,14 +418,16 @@ export class KeyPools {
 
   /**
    * Why a provider cannot serve this model: when the soonest key comes back,
-   * and whether every key is out because it was REJECTED. The latter decides
-   * failover — a broken key should be loud, not quietly served elsewhere.
+   * and whether every configured key is out because it was REJECTED (used to
+   * pick the operator-facing 503 message when no fallback route can serve).
    */
   unavailability(providerId: string, model: string): { retryAfterMs: number; onlyInvalid: boolean } {
     const now = this.now();
+    const providerKeys = this.keys.get(providerId) ?? [];
+    if (!providerKeys.length) return { retryAfterMs: 0, onlyInvalid: false };
     let soonest = Infinity;
     let onlyInvalid = true;
-    for (const key of this.keys.get(providerId) ?? []) {
+    for (const key of providerKeys) {
       const active = this.active(key, model, now);
       if (!active.length || active.some((c) => c.class !== "invalid")) onlyInvalid = false;
       if (active.length) soonest = Math.min(soonest, Math.max(...active.map((c) => c.until)));

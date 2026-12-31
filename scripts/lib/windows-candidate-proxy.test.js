@@ -97,7 +97,7 @@ test("the legacy HTTPS CONNECT route relays only the accepted candidate and its 
   }
 });
 
-test("transient upstream errors retry with IPv4 + identity headers while tamper mismatches fail fast", async (t) => {
+test("transient upstream errors retry with happy-eyeballs + identity headers while tamper mismatches fail fast", async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-candidate-proxy-retry-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const upstreamDir = fs.mkdirSync(path.join(temp, "upstream"), { recursive: true });
@@ -171,7 +171,7 @@ test("transient upstream errors retry with IPv4 + identity headers while tamper 
   const served = await exec("curl", [...args, info.public_feed]);
   assert.equal(JSON.parse(served.stdout).version, version);
   assert.equal(upstreamCalls, 2);
-  assert.equal(seenOptions[0].family, 4);
+  assert.equal(seenOptions[0].autoSelectFamily, true);
   assert.equal(seenOptions[0].headers["Accept-Encoding"], "identity");
   assert.equal(seenOptions[0].headers["User-Agent"], "teamclu-release-gate/1");
   assert.equal(errors.some((e) => e.kind === "upstream-status" && e.statusCode === 502 && e.attempt === 1), true);
@@ -182,4 +182,59 @@ test("transient upstream errors retry with IPv4 + identity headers while tamper 
   await assert.rejects(exec("curl", [...args, info.public_feed]));
   assert.equal(upstreamCalls, callsBeforeTamper + 1, "tampered manifest must not retry");
   assert.equal(errors.some((e) => e.kind === "candidate-sha256-mismatch"), true);
+});
+
+test("prefetched mode serves verified candidate manifest and installer immediately with audit records", async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-candidate-proxy-prefetch-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const proxyDir = fs.mkdirSync(path.join(temp, "proxy"), { recursive: true });
+  const openssl = process.env.OPENSSL || "openssl";
+  const proxyCertificate = certificates(proxyDir, openssl);
+  const proxyCa = path.join(proxyDir, "ca.pem");
+
+  const asset = Buffer.from("Prefetched installer fixture");
+  const assetHash = digest(asset);
+  const version = "0.4.1-beta.146";
+  const assetPath = `/beta/v${version}/sha256-${assetHash}/TeamClu_${version}_x64-setup.exe`;
+  const manifest = Buffer.from(JSON.stringify({
+    version, platforms: { "windows-x86_64": { url: cdn + assetPath } },
+  }));
+  const manifestHash = digest(manifest);
+  const manifestPath = `/beta/candidates/sha256-${manifestHash}/latest.json`;
+  const installerFile = path.join(temp, "prefetched-installer.exe");
+  fs.writeFileSync(installerFile, asset);
+
+  const audit = [];
+  const info = {
+    version, public_feed: cdn + "/beta/latest.json", candidate_url: cdn + manifestPath,
+    candidate_sha256: manifestHash, installer_url: cdn + assetPath, installer_sha256: assetHash,
+  };
+  let liveCalls = 0;
+  const proxy = await startProxy(
+    info,
+    proxyCertificate,
+    (record) => audit.push(record),
+    () => { liveCalls += 1; throw new Error("should not hit live upstream when prefetched"); },
+    () => {},
+    0,
+    { manifestBuffer: manifest, installerPath: installerFile },
+  );
+  t.after(async () => {
+    for (const server of [proxy.proxy, proxy.tlsServer]) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  const args = ["--fail", "--silent", "--show-error", "--max-time", "8",
+    ...(process.platform === "win32" ? ["--ssl-no-revoke"] : []),
+    "--noproxy", "", "--proxy", proxy.url, "--user-agent", "teamclu-updater/test",
+    "--cacert", proxyCa];
+
+  const servedManifest = await exec("curl", [...args, info.public_feed]);
+  const installerUrl = JSON.parse(servedManifest.stdout).platforms["windows-x86_64"].url;
+  const servedAsset = await exec("curl", [...args, installerUrl]);
+  assert.equal(servedAsset.stdout, asset.toString());
+  assert.equal(liveCalls, 0);
+  assert.deepEqual(audit.map(({ kind, sha256 }) => [kind, sha256]),
+    [["candidate-manifest", manifestHash], ["candidate-installer", assetHash]]);
 });

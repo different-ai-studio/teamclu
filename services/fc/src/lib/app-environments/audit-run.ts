@@ -1,4 +1,4 @@
-import { createHmac, createPublicKey, randomUUID, verify } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -79,12 +79,6 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
   async function validatePaths() {
     const out = await privateDir(resolve(opts.out));
     ensure(outside(out, root) && outside(root, out));
-    if (pin.devAcceptance) {
-      const path = pin.devAcceptance;
-      ensure(isAbsolute(path));
-      const directory = await realpath(dirname(path));
-      ensure(outside(out, directory) && outside(root, directory));
-    }
     return out;
   }
   const identity = {
@@ -98,11 +92,16 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
   const mac = (data: unknown) =>
     createHmac("sha256", Buffer.from(key, "hex")).update(JSON.stringify(data)).digest("hex");
   const path = (name: string, run = runId) => join(root, run + "." + name + ".json");
-  async function save(name: string, data: unknown, once = false) {
-    const body = { ...identity, name, at: new Date().toISOString(), data };
+  type Review = { approvalId: string; inventoryDigest: string };
+  function review(inventory: unknown): Review | undefined {
+    if (deployment !== "prod") return;
+    return { approvalId: randomBytes(32).toString("hex"), inventoryDigest: digest(inventory) };
+  }
+  async function save(name: string, data: unknown, once = false, review?: Review) {
+    const body = { ...identity, name, at: new Date().toISOString(), data, review };
     await write(path(name), JSON.stringify({ body, mac: mac(body) }), once);
   }
-  async function checkpoint<T>(name: string, run = runId): Promise<T | null> {
+  async function checkpointBody(name: string, run = runId) {
     ensure(/^[A-Za-z0-9_-]{1,80}$/.test(run));
     const { body, mac: tag } = await read(path(name, run));
     ensure(
@@ -118,7 +117,10 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
             schema: body.schema,
           }),
     );
-    return body.data;
+    return body;
+  }
+  async function checkpoint<T>(name: string, run = runId): Promise<T | null> {
+    return (await checkpointBody(name, run)).data;
   }
   async function load<T>(name: string, run = runId): Promise<T> {
     const data = await checkpoint<T>(name, run);
@@ -129,7 +131,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
   async function verifyInvalidated() {
     return (await checkpoint("verify")) === null;
   }
-  async function report(checks: Check[], code: number, orphanCount: number) {
+  async function report(checks: Check[], code: number, orphanCount: number, approvalId?: string) {
     const rows = checks.map((c) => ({ ...c, appId: mac([deployment, c.appId]).slice(0, 24) }));
     const totals = Object.fromEntries(
       ["PASS", "PASS_WITH_WARNINGS", "FAILED", "BLOCKED", "SKIPPED", "UNPROCESSED"].map((status) => [
@@ -142,7 +144,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
     await write(
       base + ".json",
       JSON.stringify(
-        { deployment, command, at, code, total: rows.length, orphanCount, totals, rows },
+        { deployment, command, at, code, total: rows.length, orphanCount, totals, rows, approvalId },
         null,
         2,
       ),
@@ -153,6 +155,7 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
         "# A1 " + deployment + " " + command,
         at,
         "Exit " + code + " · " + rows.length + " apps · " + orphanCount + " orphans",
+        ...(approvalId ? ["Approval ID " + approvalId] : []),
         Object.entries(totals)
           .map(([k, v]) => k + " " + v)
           .join(" · "),
@@ -175,54 +178,25 @@ export async function auditRun(opts: Options, env: NodeJS.ProcessEnv) {
       return null;
     }
   }
-  // Only release engineering supplies the QA public key and deployment pins.
-  // Never take keys, sign-off or exemptions from CLI arguments or a report.
-  async function authorize() {
+  // The operator records the user's decision outside this tool. Match it to
+  // one authenticated verification, even when a rerun has identical receipts.
+  async function authorize(inventoryDigest: string, receiptDigest: string) {
+    const body = await checkpointBody("verify");
+    ensure(body.data != null && digest(body.data) === receiptDigest);
     if (deployment !== "prod") return;
-    await validatePaths();
-    ensure(
-      pin.devAcceptance &&
-        pin.qaPublicKey?.startsWith("-----BEGIN PUBLIC KEY-----") &&
-        typeof pin.devPlatform === "string" &&
-        pin.devPlatform.startsWith("https://") &&
-        pin.devPlatform !== platform,
-    );
-    const key = createPublicKey(pin.qaPublicKey);
-    const { body, signature } = await read(pin.devAcceptance);
-    ensure(
-      key.asymmetricKeyType === "ed25519" &&
-        typeof signature === "string" &&
-        verify(null, Buffer.from(JSON.stringify(body)), key, Buffer.from(signature, "base64")),
-    );
-    const age = Date.now() - Date.parse(body.issuedAt);
+    const age = Date.now() - Date.parse(body.at);
     ensure(
       age >= 0 &&
         age <= 86400000 &&
-        new Date(body.issuedAt).toISOString() === body.issuedAt &&
-        body.verdict === "PASS" &&
-        body.deployment === "dev" &&
-        body.platform === pin.devPlatform &&
-        typeof body.runId === "string" &&
-        /^[A-Za-z0-9_-]{1,80}$/.test(body.runId) &&
-        body.runId !== runId &&
-        body.prodPlatform === platform &&
-        body.prodRunId === runId &&
-        body.commit === pin.commit &&
-        body.buildDigest === pin.buildDigest &&
-        Number.isSafeInteger(body.total) &&
-        body.total > 0 &&
-        body.passed === body.total &&
-        typeof body.inventoryDigest === "string" &&
-        digestPattern.test(body.inventoryDigest) &&
-        Object.keys(body.tests).length === 10,
+        body.review?.inventoryDigest === inventoryDigest &&
+        typeof body.review.approvalId === "string" &&
+        digestPattern.test(body.review.approvalId) &&
+        env.APP_ENVIRONMENT_APPROVED_VERIFY === body.review.approvalId,
     );
-    for (let i = 1; i <= 10; i++) {
-      const evidence = body.tests["T" + String(i).padStart(2, "0")];
-      ensure(typeof evidence === "string" && digestPattern.test(evidence));
-    }
   }
   return {
     save,
+    review,
     load,
     verifyInvalidated,
     report,

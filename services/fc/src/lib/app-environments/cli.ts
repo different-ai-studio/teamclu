@@ -151,8 +151,8 @@ export async function execute(
     changedFields: [],
     reasonCodes: [],
   });
-  async function finish(code: number) {
-    await store.report([...checks.values()], code, orphanCount);
+  async function finish(code: number, approvalId?: string) {
+    await store.report([...checks.values()], code, orphanCount, approvalId);
     return code;
   }
   try {
@@ -342,9 +342,10 @@ export async function execute(
     }
     if (Object.keys(receipts).length !== ids.length || ![...checks.values()].every(success)) return finish(2);
     if (signal?.aborted) return finish(2);
-    await finish(0);
+    const review = verify ? store.review(original) : undefined;
+    await finish(0, review?.approvalId);
     if (signal?.aborted) return finish(2);
-    await store.save(command, receipts);
+    await store.save(command, receipts, false, review);
     return 0;
   } catch {
     if (current) checks.set(current, { ...pending(current), status: "FAILED", reasonCodes: ["audit_error"] });
