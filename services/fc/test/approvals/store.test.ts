@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
 import { importPKCS8, importSPKI, jwtVerify, SignJWT } from "jose";
-import { APPROVAL_SIGNING_KEY_KIND, builtinActionCode } from "../../src/lib/approvals/signing-key.js";
+import { createHash, randomUUID } from "node:crypto";
+import { APPROVAL_SIGNING_KEY_KIND, builtinActionCode, newSigningKey } from "../../src/lib/approvals/signing-key.js";
 import { APPROVAL_CONNECTION_SECRET_KIND, approvalMessageId, deliverDueApprovalNotices, makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
 import { open, seal } from "../../src/lib/provisioning/app-secrets.js";
 
@@ -14,7 +15,7 @@ process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
 function fakeDb(
   tables: Record<string, any[]>,
   rpc: Record<string, (args: any) => any> = {},
-  opts: { maxRows?: number; failWrite?: (table: string, op: string, row: any) => boolean } = {},
+  opts: { maxRows?: number; failWrite?: (table: string, op: string, row: any) => boolean; newId?: () => string } = {},
 ) {
   const writes: Array<{ table: string; op: string; row: any }> = [];
   const reads: Array<{ table: string; rows: any[] }> = [];
@@ -56,8 +57,9 @@ function fakeDb(
           pending = null;
           return { data: null, error: { message: "duplicate key", code: "23505" } };
         }
-        for (const row of incoming) current.push({ id: row.id ?? "new-id", ...row });
-        rows = incoming.map((row) => ({ id: row.id ?? "new-id", ...row }));
+        const stored = incoming.map((row) => ({ id: row.id ?? opts.newId?.() ?? "new-id", ...row }));
+        for (const row of stored) current.push({ ...row });
+        rows = stored;
       } else if (pending.op === "update") {
         for (const row of current) {
           if (rows.includes(row) || rows.some((r) => r.id && r.id === row.id)) Object.assign(row, pending.row);
@@ -83,6 +85,7 @@ function fakeDb(
       select: () => q,
       eq: (k: string, v: unknown) => ((rows = rows.filter((r) => r[k] === v)), q),
       neq: (k: string, v: unknown) => ((rows = rows.filter((r) => r[k] !== v)), q),
+      is: (k: string, v: unknown) => ((rows = rows.filter((r) => (r[k] ?? null) === v)), q),
       in: (k: string, vs: unknown[]) => ((rows = rows.filter((r) => vs.includes(r[k]))), q),
       order: (k: string, orderOpts?: { ascending?: boolean }) => {
         orderKeys.push({ k, ascending: orderOpts?.ascending !== false });
@@ -142,7 +145,7 @@ function repoFor(
   role: string,
   extraTables: Record<string, any[]> = {},
   extraRpc: Record<string, (args: any) => any> = {},
-  fakeOpts: { maxRows?: number; failWrite?: (table: string, op: string, row: any) => boolean } = {},
+  fakeOpts: { maxRows?: number; failWrite?: (table: string, op: string, row: any) => boolean; newId?: () => string } = {},
 ) {
   const db = fakeDb(
     {
@@ -595,6 +598,18 @@ test("an unknown result tells the session to check the business system", () => {
   );
 });
 
+test("an approved request tells the session which command sends it", () => {
+  assert.equal(
+    skillApprovalContent({
+      id: "r1", teamId: "t-1", actionCode: "connection.token_c", actionName: "crm",
+      status: "approved", params: {}, paramLabels: {}, beforeValues: {}, reason: "", requesterActorId: null,
+      agentActorId: null, sessionId: null, decidedByActorId: null, decidedAt: null, decisionNote: null,
+      executedAt: null, result: null, expiresAt: "", createdAt: "",
+    }),
+    "[审批] crm · 已批准，待执行 · amuxd approval run r1",
+  );
+});
+
 const SAVED = "44444444-4444-4444-8444-444444444444";
 const FOREIGN = "55555555-5555-4555-8555-555555555555";
 const savedConnections = () => ({
@@ -1012,4 +1027,169 @@ test("the cloud never calls a token connection", async () => {
   );
   assert.equal(sent.length, 0);
   assert.equal(db.writes.length, 0);
+});
+
+// ── Tokens for a token connection ───────────────────────────────────────────
+
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** The agent a-1 answering u-req, on a token connection with a real key. */
+async function signingWorld(rpc: Record<string, (args: any) => any> = {}) {
+  const key = await newSigningKey();
+  const tables: Record<string, any[]> = {
+    ...tokenTables(),
+    actors: [
+      { id: "a-1", team_id: "t-1", user_id: "u-1", actor_type: "agent", display_name: "销售助手" },
+      { id: "a-req", team_id: "t-1", user_id: "u-req", actor_type: "member", display_name: "小李" },
+    ],
+    members: [{ id: "a-req", status: "active" }],
+    approval_requests: [],
+    approval_token_calls: [],
+    messages: [],
+  };
+  Object.assign(tables.approval_connections.find((c) => c.id === TOKEN_CONN_ID), {
+    secret_ciphertext: key.sealedPrivateKey, signing_key_id: key.keyId, signing_public_key: key.publicKeyPem,
+  });
+  const rpcCalls: Array<{ fn: string; args: any }> = [];
+  const seen = (fn: string, answer: (args: any) => any) => (args: any) => {
+    rpcCalls.push({ fn, args });
+    return answer(args);
+  };
+  const w = repoFor("agent", "member", tables, {
+    approval_resolve_trigger: () => [{ user_id: "u-req", actor_id: "a-req", reason: null }],
+    approval_requester_email: seen("approval_requester_email", (a) =>
+      ({ "u-req": "li@example.com", "u-lead": "chen@example.com" } as Record<string, string>)[a.p_user_id] ?? null),
+    approval_has_other_approver: () => true,
+    approval_take_for_agent: seen("approval_take_for_agent", (a) => {
+      const r = tables.approval_requests.find((x) => x.id === a.p_request_id && x.agent_actor_id === a.p_agent_actor_id);
+      if (!r) return "not_found";
+      if (r.status !== "approved") return "not_approved";
+      r.status = "executing";
+      return "taken";
+    }),
+    approval_finish: seen("approval_finish", (a) => {
+      const r = tables.approval_requests.find((x) => x.id === a.p_request_id);
+      if (!r || r.status !== "executing") return false;
+      Object.assign(r, { status: a.p_status, result_summary: a.p_result });
+      return true;
+    }),
+    approval_ack_notice: seen("approval_ack_notice", () => null),
+    ...rpc,
+  }, { newId: () => randomUUID() });
+  const ask = (bodyText: string, over: Record<string, unknown> = {}) =>
+    w.repo.issueApprovalToken("t-1", {
+      connection: "crm", method: "PATCH", path: "/customers/C001", bodySha256: sha256(bodyText),
+      reason: "客户来电要求更换", sessionId: SESSION, triggerMessageId: MESSAGE, ...over,
+    }) as Promise<any>;
+  const verify = async (token: string) =>
+    jwtVerify(token, await importSPKI(key.publicKeyPem, "ES256"), { issuer: "teamclu", audience: "crm" });
+  return { ...w, tables, key, rpcCalls, ask, verify };
+}
+
+test("a token is signed with the connection's own key and its record keeps no body", async () => {
+  const w = await signingWorld();
+  const grant = await w.ask('{"phone":"13900000000"}');
+  assert.equal(grant.baseUrl, "https://crm.example.com");
+  const { payload, protectedHeader } = await w.verify(grant.token);
+  assert.equal(protectedHeader.kid, w.key.keyId);
+  assert.deepEqual(
+    [payload.jti, payload.requester, payload.agent, payload.method, payload.path, payload.body_sha256],
+    [grant.callId, "li@example.com", "销售助手", "PATCH", "/customers/C001", sha256('{"phone":"13900000000"}')],
+  );
+
+  assert.equal(w.tables.approval_token_calls.length, 1);
+  const call = w.tables.approval_token_calls[0];
+  assert.deepEqual(
+    [call.id, call.team_id, call.connection_id, call.request_id, call.requester_user_id, call.requester_actor_id, call.agent_actor_id],
+    [grant.callId, "t-1", TOKEN_CONN_ID, null, "u-req", "a-req", "a-1"],
+  );
+  assert.deepEqual([call.session_id, call.trigger_message_id, call.method, call.path], [SESSION, MESSAGE, "PATCH", "/customers/C001"]);
+  assert.equal(JSON.stringify(w.tables).includes("13900000000"), false);
+  assert.equal(w.sent.length, 0, "the cloud sends nothing");
+});
+
+test("no token for a connection the cloud sends for, or for a requester without an email", async () => {
+  const w = await signingWorld();
+  await assert.rejects(
+    w.ask("{}", { connection: "客户系统" }),
+    (e: any) => e.statusCode === 409 && e.code === "approval_connection_forward_mode",
+  );
+  const anonymous = await signingWorld({ approval_requester_email: () => null });
+  await assert.rejects(anonymous.ask("{}"), (e: any) => e.statusCode === 409 && e.code === "requester_email_missing");
+  assert.equal(w.tables.approval_token_calls.length + anonymous.tables.approval_token_calls.length, 0);
+});
+
+test("a held request is stored on the connection's own action and shown in the session", async () => {
+  const w = await signingWorld();
+  const bodyText = '{"phone":"13900000000"}';
+  const grant = await w.ask(bodyText);
+  const out: any = await w.repo.reportApprovalTokenResult("t-1", grant.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText,
+  });
+  assert.equal(out.decision, "require_approval");
+  assert.equal(out.request.status, "pending");
+  assert.equal(out.request.actionName, "crm");
+
+  const row = w.tables.approval_requests[0];
+  assert.deepEqual(
+    [row.action_id, row.status, row.requester_user_id, row.agent_actor_id, row.session_id, row.reason],
+    ["act-tok", "pending", "u-req", "a-1", SESSION, "客户来电要求更换"],
+  );
+  assert.deepEqual(row.api_request, { method: "PATCH", path: "/customers/C001", body: { phone: "13900000000" }, bodyText });
+  const call = w.tables.approval_token_calls[0];
+  assert.deepEqual([call.outcome, call.http_status, typeof call.reported_at], ["approval_required", 403, "string"]);
+
+  const message = w.tables.messages[0];
+  assert.equal(message.kind, "skill_approval");
+  assert.equal(message.content, "[审批] crm · 待审批");
+  assert.equal(message.metadata.mention_actor_ids, undefined);
+
+  // A second report changes nothing.
+  await assert.rejects(
+    w.repo.reportApprovalTokenResult("t-1", grant.callId, { outcome: "succeeded", httpStatus: 200 }),
+    (e: any) => e.code === "approval_token_already_reported",
+  );
+  assert.equal(w.tables.approval_token_calls[0].outcome, "approval_required");
+});
+
+test("an approved request is handed to its agent once and ends with what the agent reports", async () => {
+  const w = await signingWorld();
+  const bodyText = '{"phone":"13900000000"}';
+  const first = await w.ask(bodyText);
+  const held: any = await w.repo.reportApprovalTokenResult("t-1", first.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText,
+  });
+  // What approving does in the database on a token connection.
+  Object.assign(w.tables.approval_requests[0], { status: "approved", decided_by_user_id: "u-lead", decided_by_actor_id: "a-lead" });
+
+  const grant: any = await w.repo.takeApprovedRequestToken("t-1", held.request.id);
+  assert.deepEqual(grant.request, { method: "PATCH", path: "/customers/C001", bodyText });
+  assert.deepEqual(w.rpcCalls.find((c) => c.fn === "approval_take_for_agent")!.args, {
+    p_request_id: held.request.id, p_agent_actor_id: "a-1",
+  });
+  const { payload } = await w.verify(grant.token);
+  assert.deepEqual(
+    [payload.jti, payload.requester, payload.approver, payload.body_sha256],
+    [grant.callId, "li@example.com", "chen@example.com", sha256(bodyText)],
+  );
+  assert.notEqual(grant.callId, first.callId);
+  const second = w.tables.approval_token_calls.find((c) => c.id === grant.callId);
+  assert.deepEqual([second.request_id, second.approver_user_id], [held.request.id, "u-lead"]);
+
+  await assert.rejects(
+    w.repo.takeApprovedRequestToken("t-1", held.request.id),
+    (e: any) => e.statusCode === 409 && e.code === "approval_not_approved",
+  );
+
+  const done: any = await w.repo.reportApprovalTokenResult("t-1", grant.callId, { outcome: "succeeded", httpStatus: 200 });
+  assert.equal(done.request.status, "succeeded");
+  assert.deepEqual(w.rpcCalls.find((c) => c.fn === "approval_finish")!.args, {
+    p_request_id: held.request.id, p_status: "succeeded",
+    p_result: { status: "succeeded", httpStatus: 200, reason: "ok", callId: grant.callId },
+  });
+  const last = w.tables.messages.at(-1);
+  assert.equal(last.content, "[审批] crm · 已成功");
+  assert.equal(last.metadata.mention_actor_ids, undefined, "the agent already has the answer");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.rpcCalls.filter((c) => c.fn === "approval_ack_notice").map((c) => c.args.p_request_id), [held.request.id]);
 });
