@@ -25,17 +25,21 @@ import {
 
 import { captureCameraMountError } from "../../../lib/telemetry/sentry";
 import { isCompactLandscape, scannerFrameSize } from "../../../ui/layout-metrics";
-import { colors, spacing, typography } from "../../../ui/theme";
+import { colors, radii, spacing, typography } from "../../../ui/theme";
 import {
   createDeviceLoginFlow,
+  displayDeviceLoginServer,
+  normalizeDeviceLoginServer,
   type DeviceLoginClient,
   type DeviceLoginEndedOutcome,
+  type DeviceLoginServerProbeFailure,
 } from "../device-login";
 import {
   requestDeviceLoginCameraPermission,
   resolveDeviceLoginCameraState,
   type ScannerFrameSize,
 } from "../device-login-camera";
+import type { ProbeOutcome } from "../../../lib/cloud-api/server-endpoint";
 
 /** Shown to the desktop when it asks the user to confirm ("iPhone", "Pixel 8"). */
 export function deviceLoginLabel(): string {
@@ -50,13 +54,20 @@ export function deviceLoginLabel(): string {
 type DeviceLoginScreenProps = {
   client: DeviceLoginClient;
   /**
-   * From a `…/device-login?code=…` link (deep link or the landing page's
-   * 打开 App button). Asks for confirmation before claiming — a link may have
-   * been planted by someone else.
+   * From a `…/device-login?code=…(&server=…)` link (deep link or the landing
+   * page's 打开 App button). Asks for confirmation before claiming — a link
+   * may have been planted by someone else.
    */
   initialCode?: string | null;
+  initialServer?: string | null;
   /** Whether this route currently holds navigation focus (gates CameraView). */
   isFocused?: boolean;
+  /** Current Cloud API base URL, used to detect whether a QR/link switches servers. */
+  currentServer?: () => string | null;
+  /** Persists the override and rebuilds the Cloud API / auth stack. */
+  adoptServer?: (server: string) => Promise<void>;
+  probeServer?: (server: string) => Promise<ProbeOutcome>;
+  createClient?: (baseUrl: string) => DeviceLoginClient;
   onBack: () => void;
   /** Adopts the approved session (onboarding controller `signInWithDeviceLogin`). */
   adopt: (refreshToken: string) => Promise<void>;
@@ -71,7 +82,12 @@ type DeviceLoginScreenProps = {
 export function DeviceLoginScreen({
   client,
   initialCode = null,
+  initialServer = null,
   isFocused = true,
+  currentServer,
+  adoptServer,
+  probeServer,
+  createClient,
   onBack,
   adopt,
 }: DeviceLoginScreenProps) {
@@ -89,9 +105,33 @@ export function DeviceLoginScreen({
   const [cameraReady, setCameraReady] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
   const [flow] = useState(() =>
-    createDeviceLoginFlow({ client, adopt, initialCode, deviceLabel: deviceLoginLabel() }),
+    createDeviceLoginFlow({
+      client,
+      adopt,
+      initialCode,
+      initialServer,
+      currentServer,
+      adoptServer,
+      probeServer,
+      createClient,
+      formatServerError: (outcome: DeviceLoginServerProbeFailure) =>
+        outcome.kind === "badStatus"
+          ? t(
+              "That server answered with HTTP {{status}} — it doesn't look like a TeamClu Cloud API.",
+              { status: outcome.status },
+            )
+          : t("Can't reach that server: {{reason}}", { reason: outcome.reason }),
+      deviceLabel: deviceLoginLabel(),
+    }),
   );
   const phase = useSyncExternalStore(flow.subscribe, flow.getPhase, flow.getPhase);
+
+  const linkTargetServer =
+    phase.kind === "confirmLink" &&
+    phase.server &&
+    phase.server !== normalizeDeviceLoginServer(currentServer?.())
+      ? displayDeviceLoginServer(phase.server)
+      : null;
 
   useEffect(() => () => flow.dispose(), [flow]);
 
@@ -347,6 +387,14 @@ export function DeviceLoginScreen({
             <Text style={styles.body}>
               {t("Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.")}
             </Text>
+            {linkTargetServer ? (
+              <View style={styles.serverBanner} testID="deviceLogin.confirmLink.server">
+                <Ionicons color={colors.cinnabar} name="globe-outline" size={16} />
+                <Text style={styles.serverBannerText}>
+                  {t("This will switch the server to {{server}}.", { server: linkTargetServer })}
+                </Text>
+              </View>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               onPress={flow.confirmLink}
@@ -582,6 +630,23 @@ const styles = StyleSheet.create({
   screen: {
     backgroundColor: colors.mist,
     flex: 1,
+  },
+  serverBanner: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    backgroundColor: colors.pebble,
+    borderRadius: radii.card,
+    flexDirection: "row",
+    gap: 8,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  serverBannerText: {
+    color: colors.onyx,
+    flex: 1,
+    fontFamily: typography.sans.fontFamily,
+    fontSize: 13,
+    lineHeight: 18,
   },
   subtitle: {
     color: colors.basalt,

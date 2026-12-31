@@ -21,6 +21,8 @@ public struct DeviceLoginSheet: View {
     @State private var debugPayload = ""
     #endif
     private let initialCode: String?
+    private let initialServer: URL?
+    private let currentBaseURL: @MainActor () -> URL?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
@@ -29,12 +31,20 @@ public struct DeviceLoginSheet: View {
     public init(
         baseURL: URL,
         initialCode: String? = nil,
+        initialServer: URL? = nil,
+        currentBaseURL: (@MainActor () -> URL?)? = nil,
+        onSwitchServer: (@MainActor (URL) async throws -> Void)? = nil,
         adopt: @escaping @MainActor (String) async throws -> Void
     ) {
+        let resolveBaseURL = currentBaseURL ?? { baseURL }
         self.initialCode = initialCode
+        self.initialServer = initialServer.flatMap { DeviceLoginQRCode.normalizeServer($0.absoluteString) }
+        self.currentBaseURL = resolveBaseURL
         _flow = State(initialValue: DeviceLoginFlow(
             api: CloudAPIDeviceLoginAPI(baseURL: baseURL),
             deviceLabel: UIDevice.current.model,
+            currentBaseURL: resolveBaseURL,
+            adoptServer: onSwitchServer,
             adopt: adopt
         ))
     }
@@ -65,7 +75,7 @@ public struct DeviceLoginSheet: View {
         .interactiveDismissDisabled(flow.isBusy)
         .task {
             if let initialCode {
-                flow.startFromLink(code: initialCode)
+                flow.startFromLink(code: initialCode, server: initialServer)
             } else {
                 await prepareCamera()
             }
@@ -83,7 +93,7 @@ public struct DeviceLoginSheet: View {
         switch flow.phase {
         case .idle:
             scanner
-        case .confirmingLink:
+        case .confirmingLink(_, let server):
             statusBlock(
                 title: "Sign in with a link?",
                 detail: nil,
@@ -93,6 +103,25 @@ public struct DeviceLoginSheet: View {
                 .font(.body)
                 .foregroundStyle(Color.amux.basalt)
                 .fixedSize(horizontal: false, vertical: true)
+            if let server,
+               let target = DeviceLoginQRCode.normalizeServer(server.absoluteString),
+               target != currentBaseURL().flatMap({ DeviceLoginQRCode.normalizeServer($0.absoluteString) })
+            {
+                let host = DeviceLoginQRCode.displayHost(for: target)
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "globe")
+                        .foregroundStyle(Color.amux.cinnabar)
+                    Text("This will switch the server to \(host).")
+                        .font(.footnote)
+                        .foregroundStyle(Color.amux.onyx)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(12)
+                .background(Color.amux.pebble)
+                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .accessibilityIdentifier("deviceLogin.confirmLink.server")
+            }
             primaryButton("Continue") { flow.confirmLink() }
                 .accessibilityIdentifier("deviceLogin.confirmLink")
             secondaryButton("Cancel") {

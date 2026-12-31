@@ -12,6 +12,9 @@ struct WelcomeView: View {
     /// Called after the user saves a different server address so the app
     /// shell can rebuild the Cloud API stack against it.
     var onServerChanged: () -> Void = {}
+    /// Opens the 扫码登录 sheet from ContentView so switching servers mid-scan
+    /// never unmounts the sheet.
+    var onOpenDeviceLogin: (() -> Void)? = nil
 
     @AppStorage(OnboardingFlags.hasSeenIntroKey) private var hasSeenIntro = false
     /// Written by `AMUXApp.handle(url:)` for `teamclu://invite?token=`, and by
@@ -24,9 +27,13 @@ struct WelcomeView: View {
         NavigationStack {
             Group {
                 if !pendingInviteLinkToken.isEmpty || !pendingJoinLinkToken.isEmpty {
-                    InvitedLoginView(coordinator: coordinator)
+                    InvitedLoginView(coordinator: coordinator, onOpenDeviceLogin: onOpenDeviceLogin)
                 } else if hasSeenIntro {
-                    OnboardingChoiceView(coordinator: coordinator, onServerChanged: onServerChanged)
+                    OnboardingChoiceView(
+                        coordinator: coordinator,
+                        onServerChanged: onServerChanged,
+                        onOpenDeviceLogin: onOpenDeviceLogin
+                    )
                 } else {
                     IntroView {
                         withAnimation(.easeOut(duration: 0.25)) { hasSeenIntro = true }
@@ -188,9 +195,10 @@ private struct IntroCardView: View {
 /// fails after sign-in lands on the no-team screen, not a fresh team.
 private struct InvitedLoginView: View {
     @Bindable var coordinator: AppOnboardingCoordinator
+    var onOpenDeviceLogin: (() -> Void)? = nil
 
     var body: some View {
-        LoginView(coordinator: coordinator)
+        LoginView(coordinator: coordinator, onOpenDeviceLogin: onOpenDeviceLogin)
             .safeAreaInset(edge: .top, spacing: 0) {
                 HStack(alignment: .top, spacing: 10) {
                     Circle()

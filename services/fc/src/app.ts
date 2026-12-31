@@ -32,6 +32,7 @@ import { renderLoginHandoffPage } from "./lib/login-handoff-page.js";
 import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "./lib/routes/config.js";
 import { requestOrigin } from "./lib/team-llm-defaults.js";
 import { renderDeviceLoginPage } from "./lib/device-login-page.js";
+import { normalizeDeviceLoginServer } from "./lib/device-login.js";
 
 export type AppDeps = {
   /** Trusted deployment override for tests; undefined reads process.env, null disables. */
@@ -426,7 +427,13 @@ export function createApp(deps: AppDeps): Hono {
   // Device-login QR landing page (#2322): what WeChat / the system camera open
   // when they scan the desktop's sign-in QR code. Never claims the code.
   app.get("/device-login", (c) => {
-    const page = renderDeviceLoginPage({ code: c.req.query("code") ?? null, userAgent: c.req.header("user-agent") });
+    const queryServer = normalizeDeviceLoginServer(c.req.query("server"));
+    const origin = requestOrigin((name) => c.req.header(name));
+    const page = renderDeviceLoginPage({
+      code: c.req.query("code") ?? null,
+      server: queryServer ?? origin,
+      userAgent: c.req.header("user-agent"),
+    });
     return c.html(page.html, page.status as 200 | 404, { "Cache-Control": "no-store" });
   });
 
