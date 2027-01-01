@@ -5603,6 +5603,60 @@ pub(crate) mod tests {
         assert_eq!(workspace.unwrap().workspace_id, "remote-ws-1");
     }
 
+    /// Archiving a workspace leaves the agent's default pointing at it. The
+    /// next folder added takes over then, but never from a live default.
+    #[tokio::test]
+    pub(crate) async fn apply_add_workspace_replaces_only_an_archived_default() {
+        for archived in [true, false] {
+            let mock = Arc::new(crate::backend::mock::MockBackend::with_identity(
+                "team-test",
+                "agent-actor",
+            ));
+            let mut ts = test_server_with_cloud_api(mock.clone());
+            let workspace_dir = ts._tmp.path().to_path_buf();
+            let display_name = workspace_dir
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            seed_startup_workspace_sync(&mock, &display_name, "remote-ws-1");
+            mock.state().workspaces_by_id.insert(
+                "ws-default".to_string(),
+                crate::backend::WorkspaceRow {
+                    id: "ws-default".to_string(),
+                    team_id: "team-test".to_string(),
+                    path: Some("/somewhere/else".to_string()),
+                    archived,
+                    agent_id: Some("agent-actor".to_string()),
+                },
+            );
+            mock.state().agent_defaults.insert(
+                "agent-actor".to_string(),
+                crate::backend::AgentDefaults {
+                    default_workspace_id: Some("ws-default".to_string()),
+                    ..Default::default()
+                },
+            );
+
+            let add = amux::AddWorkspace {
+                path: workspace_dir.to_string_lossy().to_string(),
+            };
+            let (accepted, error, _) = ts.server.apply_add_workspace(&add).await;
+
+            assert!(accepted, "add workspace failed: {error}");
+            let expected: Vec<String> = if archived {
+                vec!["remote-ws-1".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                mock.state().default_workspace_ids,
+                expected,
+                "default archived: {archived}"
+            );
+        }
+    }
+
     #[tokio::test]
     pub(crate) async fn handle_add_workspace_sock_registers_and_is_idempotent() {
         let mock = Arc::new(crate::backend::mock::MockBackend::with_identity(

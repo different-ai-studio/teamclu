@@ -3623,7 +3623,7 @@
       "add": "添加 Workspace",
       "alreadyRegistered": "这个目录已经注册过了。",
       "availableTitle": "本机服务的工作区",
-      "availableDesc": "数据读取自 public.workspaces。默认 workspace 会更新 public.agents.default_workspace_id。",
+      "availableDesc": "本机智能体可以在这些目录里工作。没有指定目录的新会话会使用默认工作区。",
       "empty": "还没有配置本机服务的工作区。",
       "default": "默认",
       "defaultTitle": "默认 Workspace",

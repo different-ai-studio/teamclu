@@ -49,6 +49,13 @@ async function stopWatching(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * Bumped by every switch of the shown folder, so one that was overtaken while
+ * it awaited can tell and stop. Sessions are clicked through faster than a
+ * large or remote folder answers.
+ */
+let folderSwitch = 0;
+
 // Expand ~ to home directory
 async function expandPath(path: string): Promise<string> {
   if (!path.startsWith("~")) return path;
@@ -478,10 +485,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   // session's seat, resolved through the daemon, and the Rust file commands
   // refuse any root the daemon does not know.
   setWorkspace: async (path: string) => {
+    const thisSwitch = ++folderSwitch;
     const expandedPath = await expandPath(path);
     // The webview's fs scope no longer covers the whole disk (SEC-2 /
     // ADR-0009); widen it to this folder before the tree reads it.
     await allowFsScopeDirs([expandedPath]);
+    if (thisSwitch !== folderSwitch) return;
 
     // Same folder: refresh the tree, keep everything else.
     const currentPath = get().workspacePath;
@@ -490,10 +499,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
-    if (currentPath) {
-      await stopWatching(currentPath);
-    }
-
+    // Shown first, then unwatched: an await in between would let another
+    // switch run against a folder whose watch is already gone.
     set({
       isLoadingWorkspace: true,
       workspacePath: expandedPath,
@@ -523,20 +530,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     try {
+      if (currentPath) await stopWatching(currentPath);
       await get().refreshFileTree();
+      if (get().workspacePath !== expandedPath) return;
       await startWatching(expandedPath);
+      // Left while the watch was being set up: whoever switched away unwatched
+      // this folder before there was anything to unwatch.
+      if (get().workspacePath !== expandedPath) await stopWatching(expandedPath);
     } catch (error) {
       console.error("Failed to load workspace:", error);
     } finally {
-      set({ isLoadingWorkspace: false });
+      // Another folder's switch owns the flag now, and clears it itself.
+      if (get().workspacePath === expandedPath) set({ isLoadingWorkspace: false });
     }
   },
 
   clearWorkspaceView: async () => {
+    // Also calls off a switch still on its way.
+    folderSwitch += 1;
     const currentPath = get().workspacePath;
     if (!currentPath) return;
-    await stopWatching(currentPath);
     set({
+      isLoadingWorkspace: false,
       workspacePath: null,
       workspaceName: null,
       fileTree: [],
@@ -554,6 +569,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clipboardPaths: [],
       clipboardMode: null,
     });
+    await stopWatching(currentPath);
   },
 
   clearWorkspace: async () => {
@@ -852,8 +868,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   // Refresh file tree from root, preserving expand states and selection
   refreshFileTree: async () => {
-    const { loadDirectory, expandedPaths } = get();
+    const { loadDirectory, expandedPaths, workspacePath } = get();
     const rootNodes = await loadDirectory(".");
+    if (get().workspacePath !== workspacePath) return; // workspace switched
 
     // Re-expand previously expanded directories
     const stillValid = new Set<string>();
@@ -874,6 +891,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     };
 
     const refreshedTree = await refreshExpanded(rootNodes);
+    if (get().workspacePath !== workspacePath) return;
     // This rebuilds the WORKSPACE tree only. Expansions inside an external root
     // are not represented in `rootNodes`, so dropping them here would collapse
     // the Knowledge tree every time a workspace file changed.

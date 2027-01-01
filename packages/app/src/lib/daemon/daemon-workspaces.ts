@@ -157,6 +157,19 @@ export async function updateDaemonWorkspace(input: {
   const data = await getBackend().workspaces.updateDaemonWorkspace(input)
   const workspace = mapWorkspace(data)
 
+  // Everything that remembers which folder a new chat runs in. A binding
+  // prefetched before an archive makes the first send fail with "workspace
+  // archived".
+  const [{ invalidateEffectiveWorkspacePath }, { invalidateViewerWorkspaceContext }, { invalidateWorkspaceBindingPrefetch }] =
+    await Promise.all([
+      import('@/lib/workspace/effective-workspace'),
+      import('@/lib/session/session-viewer-workspace'),
+      import('@/lib/session/session-create'),
+    ])
+  invalidateEffectiveWorkspacePath()
+  invalidateViewerWorkspaceContext(workspace.teamId || undefined)
+  invalidateWorkspaceBindingPrefetch()
+
   if (workspace.teamId) {
     void refreshSessionsAfterWorkspaceChange(workspace.teamId).catch((err) => {
       console.warn('[daemon-workspaces] failed to refresh sessions after workspace change:', err)

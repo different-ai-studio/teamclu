@@ -48,14 +48,14 @@ vi.mock('@/lib/daemon/local-daemon-workspaces', () => ({
 
 import {
   prefetchLocalDaemonWorkspaceBinding,
-  resetWorkspaceBindingPrefetchForTests,
+  invalidateWorkspaceBindingPrefetch,
   resolveLocalDaemonWorkspaceBinding,
 } from '@/lib/session/session-create'
 
 describe('resolveLocalDaemonWorkspaceBinding', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    resetWorkspaceBindingPrefetchForTests()
+    invalidateWorkspaceBindingPrefetch()
     listDaemonWorkspaces.mockResolvedValue([])
     loadAgentWorkspaceLookups.mockResolvedValue(new Map())
     resolveCloudWorkspaceIdForLocalPath.mockResolvedValue('')
