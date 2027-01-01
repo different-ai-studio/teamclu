@@ -327,11 +327,40 @@ separate DBA incident procedure.
 
 ## Release Cloud API
 
-After the DB receipt is verified, open a separate `teamclu-k8s` PR updating
-the Cloud API digest and linking the database receipt. If there is no schema
-change for the release, record the compatible deployed schema and skip the DB
-PR. Job failure, unexpected ledger contents, or an affected PostgREST check
-failure keeps the application release on hold.
+After the DB receipt is verified, select the Cloud API digest for the reviewed
+source commit. The Personal ACR `prod-release-teamclu-prod-cloud-api-*` artifact
+provides the build digest. Obtain a signed Enterprise ACR receipt before opening
+the separate `teamclu-k8s` release PR.
+
+1. On protected `main`, run
+   [Publish Cloud API to Hangzhou ACR Enterprise](https://github.com/different-ai-studio/teamclu/actions/workflows/publish-cloud-api-enterprise.yml).
+   Enter the exact build digest. For a digest already in Enterprise ACR,
+   select `verify_only` to read back the image without writing to either registry.
+   If automatic Enterprise publication is enabled, use its signed receipt from
+   the successful build run instead.
+2. Download `cloud-api-enterprise-receipt-<run-id>-<attempt>` from the successful
+   Actions run. Its `receipt.json` records the immutable Enterprise VPC image ref,
+   config digest, platform, OCI source commit, and verification run. Check the
+   source commit against the release you reviewed. Keep `receipt.bundle.jsonl`
+   with the JSON file so the signature can be verified after the Actions
+   artifact expires. You can verify the receipt locally with:
+
+   ```bash
+   gh attestation verify receipt.json --bundle receipt.bundle.jsonl \
+     --repo different-ai-studio/teamclu \
+     --signer-workflow different-ai-studio/teamclu/.github/workflows/publish-cloud-api-enterprise.yml \
+     --source-ref refs/heads/main --deny-self-hosted-runners
+   ```
+
+3. Use exactly the Enterprise VPC `image_ref` from the receipt in the GitOps PR.
+   Save both files in `teamclu-service/cloud-api/prod/releases/verified/` as
+   `<digest-hex>.json` and `<digest-hex>.jsonl`, respectively. Keep receipts for
+   deployed and rollback versions. Link the Cloud API verification run and the
+   database receipt in the PR. If there is no schema change, record the
+   compatible deployed schema and skip the DB PR.
+
+Hold the release if the signed receipt is missing, signature verification fails,
+the digest differs, or the database Job, ledger, or PostgREST checks fail.
 
 After review and merge, find the `cloud-api` job in the same GitHub workflow
 for that GitOps merge SHA. With auto-sync enabled, wait for `Synced` and
@@ -355,5 +384,9 @@ use `observe` and confirm the current operation before dispatching again.
 For `db-migrations` with auto-sync disabled, hold the release and coordinate
 with the DBA and platform owner.
 
-Use a reviewed GitOps PR to restore the prior Cloud API digest if needed.
-First check that the prior version works with the schema already committed.
+Use a reviewed GitOps PR to restore a known-good Enterprise VPC digest. Check
+that the prior version works with the deployed schema and reuse its signed
+receipt. If the receipt is missing, run the protected Enterprise workflow with
+that digest and `verify_only` before opening the rollback PR. This reads the
+image directly from Enterprise ACR, so a deleted Personal tag cannot block the
+verification. Stop if the Enterprise image or signature cannot be verified.
