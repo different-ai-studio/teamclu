@@ -41,7 +41,15 @@ jq -erj '.AuthorizationToken | select(type=="string" and length>0)' "$work/token
 candidate=$(docker image inspect teamclu-app-gateway:local | jq -er --arg sha "$GITHUB_SHA" '
   .[0] | select(.Os=="linux" and .Architecture=="amd64" and
     .Config.Labels["org.opencontainers.image.revision"]==$sha) | .Id')
-[[ "$candidate" =~ ^sha256:[a-f0-9]{64}$ ]]
+# Docker stores can identify the local image by either manifest or config.
+# Bind both remote digests to the exact build exercised by integration.sh.
+metadata="$RUNNER_TEMP/kong-build.json"
+built=$(jq -er '."containerimage.digest"' "$metadata")
+config=$(jq -er '."containerimage.config.digest"' "$metadata")
+[[ "$built" =~ ^sha256:[a-f0-9]{64}$ && "$config" =~ ^sha256:[a-f0-9]{64}$ &&
+   ( "$candidate" == "$built" || "$candidate" == "$config" ) ]] ||
+  fail 'Local image does not match the tested build'
+echo "Tested local=$candidate manifest=$built config=$config"
 manifest() { skopeo inspect --authfile "$auth" --raw "docker://$1"; }
 if ! manifest "$tag" > "$work/manifest" 2> "$work/error"; then
   grep -Fiq 'manifest unknown' "$work/error" || fail 'Cannot verify the existing tag'
@@ -49,10 +57,11 @@ if ! manifest "$tag" > "$work/manifest" 2> "$work/error"; then
   docker push "$tag"
   manifest "$tag" > "$work/manifest"
 fi
-jq -e --arg id "$candidate" '.schemaVersion==2 and .config.digest==$id and
+jq -e --arg id "$config" '.schemaVersion==2 and .config.digest==$id and
   (.layers | type=="array" and length>0)' "$work/manifest" >/dev/null ||
   fail 'Remote image differs from the tested image'
 digest="sha256:$(sha256sum "$work/manifest" | cut -d" " -f1)"
+[[ "$digest" == "$built" ]] || fail 'Remote manifest differs from the tested build'
 manifest "$image@$digest" | cmp - "$work/manifest"
 # An empty directory forces a download of the remote layers without Docker cache.
 skopeo copy --preserve-digests --src-authfile "$auth" "docker://$image@$digest" "dir:$work/pull"
@@ -63,3 +72,4 @@ jq -n --arg sha "$GITHUB_SHA" --arg image "$vpc" --arg digest "$digest" \
   '{source_commit:$sha,image:$image,digest:$digest,image_ref:($image+"@"+$digest),
     platform:"linux/amd64",build_run:$run}' > "$RUNNER_TEMP/release/image.json"
 echo "Verified $vpc@$digest"
+jq -c . "$RUNNER_TEMP/release/image.json"
