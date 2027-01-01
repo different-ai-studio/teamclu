@@ -1,3 +1,57 @@
+-- Same-owner databases install normally. In split-owner Hangzhou Dev, the
+-- original owner installs this file atomically before the runner records it.
+-- The runner only accepts all three pinned definitions with the DDL window closed.
+do $install_recycle$
+declare
+  legacy_owner oid:=to_regrole('teamclu_platform_admin');
+  migration_owner oid:=to_regrole('teamclu_migration_owner');
+  targets oid[]:=array['amux.environment_recycle(uuid,uuid,uuid,text,jsonb)'::regprocedure,
+    'amux.guard_environment_writer()'::regprocedure,'amux.purge_manifest(amux.app_recycle_batches)'::regprocedure];
+  before_hashes constant text[]:=array[
+    '2d9244375932e8e35d7379fceba17c2096dc2f032b7d7030da16d4659c860674',
+    'b16d767f0cc06e3cd04380687a5f21385ac8d7c73aa4db00d3296409a1009170',
+    'ad08154c1c8e8a52684e8e812583cb38830310f75d4c660b9bcc67ab14168b9f'];
+  after_hashes constant text[]:=array[
+    '085c8b38879c551c9da589d98398b7fa957d8f96842922f527c465260ae91443',
+    '712d37a621ee5a3f2d3de924fb55c856342d76a9e16b0f98b7458d3c51f1437e',
+    '39b03669106969eb79d11a2f75573bd6482f29beb530e8eed1c76c2daf61ed9d'];
+  owner_install boolean:=current_user::regrole=legacy_owner and migration_owner is not null;
+  verify_only boolean:=current_user::regrole=migration_owner and exists(
+    select from pg_catalog.pg_proc where oid=any(targets) and proowner<>migration_owner);
+  prior_search_path text:=current_setting('search_path');
+  idx integer;
+  routine pg_catalog.pg_proc;
+  digest text;
+begin
+  if owner_install or verify_only then
+    perform set_config('search_path','pg_catalog',true);
+    if has_schema_privilege(legacy_owner,'amux','CREATE') is distinct from owner_install then
+      raise exception 'Unexpected B1 recycle owner DDL window' using errcode='42501';
+    end if;
+    for idx in 1..cardinality(targets) loop
+      select * into strict routine from pg_catalog.pg_proc where oid=targets[idx];
+      if routine.proowner is distinct from legacy_owner or not routine.prosecdef
+        or cardinality(routine.proacl) is distinct from (case when idx=1 then 3 else 2 end)
+        or exists(select from aclexplode(routine.proacl) a where a.grantor<>legacy_owner
+          or (a.grantee not in (legacy_owner,migration_owner) and (idx<>1 or a.grantee<>'service_role'::regrole))
+          or a.privilege_type<>'EXECUTE' or a.is_grantable)
+        or not has_function_privilege(migration_owner,routine.oid,'EXECUTE')
+        or has_function_privilege('service_role',routine.oid,'EXECUTE') is distinct from (idx=1)
+        or has_function_privilege('anon',routine.oid,'EXECUTE')
+        or has_function_privilege('authenticated',routine.oid,'EXECUTE') then
+        raise exception 'Unexpected ownership or ACL for %',targets[idx]::regprocedure using errcode='42501';
+      end if;
+      digest:=encode(sha256(convert_to(pg_get_functiondef(routine.oid),'UTF8')),'hex');
+      if digest<>after_hashes[idx] and (verify_only or digest<>before_hashes[idx]) then
+        raise exception 'B1 recycle definition does not match for %',targets[idx]::regprocedure using errcode='55000';
+      end if;
+    end loop;
+    if verify_only then
+      perform set_config('search_path',prior_search_path,true);
+      return;
+    end if;
+  end if;
+
 create or replace function amux.environment_recycle(p_user uuid,p_app uuid,p_environment uuid,p_action text,p_input jsonb)
 returns jsonb language plpgsql security definer set search_path=pg_catalog as $$
 declare
@@ -205,3 +259,14 @@ begin
   end if;
   return new;
 end $$;
+
+  if owner_install then
+    for idx in 1..cardinality(targets) loop
+      if encode(sha256(convert_to(pg_get_functiondef(targets[idx]),'UTF8')),'hex')<>after_hashes[idx] then
+        raise exception 'B1 recycle installation does not match for %',targets[idx]::regprocedure using errcode='55000';
+      end if;
+    end loop;
+    perform set_config('search_path',prior_search_path,true);
+  end if;
+end
+$install_recycle$;
