@@ -544,8 +544,9 @@ impl ChannelManager {
             // Targets saved before they named a bot. Refusing them would stop
             // jobs that work today, so keep the old choice and say so.
             if running.wecom.len() > 1 {
+                let bot_id = first.bot_id().await;
                 tracing::warn!(
-                    bot_id = %first.bot_id().await,
+                    %bot_id,
                     "wecom target names no bot and several are running; using the first"
                 );
             }
