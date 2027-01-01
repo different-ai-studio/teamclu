@@ -1,6 +1,6 @@
 name: Publish production images
 
-# Dev uses the same service repositories with dev-prefixed tags. The workflow
+# Dev uses separate Enterprise repositories. The workflow
 # builds the immutable artifacts and then releases Hangzhou dev in the same run.
 on:
   push:
@@ -95,17 +95,14 @@ jobs:
                   ):
                       selected.append("db-migrate")
                   if dev:
-                      if b".github/workflows/prod-images.yml" in changed:
-                          selected = standard_images
-                      else:
-                          if any(path.startswith(b"services/ai-gateway/") for path in changed):
-                              selected.append("ai-gateway")
-                          if any(
-                              path.startswith((b"apps/daemon/", b"crates/", b"deploy/self-host/amuxd/", b"vendor/"))
-                              or path in (b"Cargo.toml", b"Cargo.lock", b"rust-toolchain.toml", b".dockerignore")
-                              for path in changed
-                          ):
-                              selected.append("amuxd")
+                      if any(path.startswith(b"services/ai-gateway/") for path in changed):
+                          selected.append("ai-gateway")
+                      if any(
+                          path.startswith((b"apps/daemon/", b"crates/", b"deploy/self-host/amuxd/", b"vendor/"))
+                          or path in (b"Cargo.toml", b"Cargo.lock", b"rust-toolchain.toml", b".dockerignore")
+                          for path in changed
+                      ):
+                          selected.append("amuxd")
           else:
               requested = os.environ["SELECTED"] or "all"
               if dev and requested == "dev-cloud-api-app-fc":
@@ -162,164 +159,20 @@ jobs:
   publish:
     needs: plan
     if: needs.plan.outputs.publish == 'true'
-    name: Publish ${{ matrix.image }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    name: Publish Dev ${{ matrix.service }} to Hangzhou ACR Enterprise
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    concurrency:
-      group: ${{ github.ref_name == 'dev' && 'dev' || 'prod' }}-image-${{ matrix.service == 'dev-cloud-api-app-fc' && matrix.service || matrix.image }}-${{ matrix.service == 'dev-cloud-api-app-fc' && format('{0}-{1}', inputs.dev_app_fc_patch_commit, inputs.dev_attachment_patch_commit) || github.sha }}
-      cancel-in-progress: false
-    env:
-      ACR_REGISTRY: registry.cn-hangzhou.aliyuncs.com
-      IMAGE: registry.cn-hangzhou.aliyuncs.com/teamclu/${{ matrix.image }}
-      ACK_IMAGE: registry-vpc.cn-hangzhou.aliyuncs.com/teamclu/${{ matrix.image }}
-      ATTACHMENT_PATCH_COMMIT: ${{ inputs.dev_attachment_patch_commit }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: ${{ matrix.service == 'dev-cloud-api-app-fc' && '0' || '1' }}
-          persist-credentials: false
-
-      - name: Stage psql migration image
-        if: matrix.service == 'db-migrate'
-        run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          sh deploy/db-migrate-psql/stage-image.sh "$RUNNER_TEMP/psql-image"
-          (cd "$RUNNER_TEMP/psql-image/migrations" && sha256sum -c migrations.sha256)
-
-      - name: Stage the fixed dev Cloud API source
-        if: matrix.service == 'dev-cloud-api-app-fc'
-        shell: bash
-        env:
-          PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
-        run: |
-          bash .github/scripts/stage-dev-app-fc-image.sh "$PATCH_COMMIT" "$RUNNER_TEMP/dev-app-fc" "$ATTACHMENT_PATCH_COMMIT"
-
-      - uses: docker/setup-buildx-action@v4
-
-      - name: Sign in to ACR
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.ACR_REGISTRY }}
-          username: ${{ secrets.PROD_ACR_USERNAME }}
-          password: ${{ secrets.PROD_ACR_PASSWORD }}
-
-      - name: Select publication tag
-        id: tag
-        env:
-          SERVICE: ${{ matrix.service }}
-          PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
-        run: |
-          tag="$GITHUB_SHA"
-          if [[ "$GITHUB_REF" == refs/heads/dev ]]; then
-            tag="dev-$tag"
-          fi
-          if [[ "$SERVICE" == db-migrate ]]; then
-            tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          elif [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
-            tag="dev-app-fc-$PATCH_COMMIT"
-            if [[ -n "$ATTACHMENT_PATCH_COMMIT" ]]; then
-              tag="$tag-$ATTACHMENT_PATCH_COMMIT"
-            fi
-          fi
-          printf 'reference=%s:%s\n' "$IMAGE" "$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Check for an existing service commit tag
-        if: matrix.service != 'db-migrate'
-        id: existing
-        env:
-          TAG_REF: ${{ steps.tag.outputs.reference }}
-        run: |
-          if digest=$(docker buildx imagetools inspect "$TAG_REF" --format '{{.Manifest.Digest}}' 2>"$RUNNER_TEMP/inspect-error"); then
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-            printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          elif ! grep -Eiq 'manifest unknown|not found' "$RUNNER_TEMP/inspect-error"; then
-            cat "$RUNNER_TEMP/inspect-error" >&2
-            exit 1
-          fi
-
-      - name: Build and publish
-        if: steps.existing.outputs.digest == ''
-        id: publish
-        uses: docker/build-push-action@v7
-        with:
-          context: ${{ matrix.service == 'dev-cloud-api-app-fc' && format('{0}/dev-app-fc', runner.temp) || matrix.service == 'db-migrate' && format('{0}/psql-image', runner.temp) || matrix.context }}
-          file: ${{ matrix.service == 'dev-cloud-api-app-fc' && format('{0}/dev-app-fc/Dockerfile', runner.temp) || matrix.service == 'db-migrate' && format('{0}/psql-image/Dockerfile', runner.temp) || matrix.dockerfile }}
-          platforms: linux/amd64
-          push: true
-          # Legacy ACR Personal rejects OCI attestation manifests.
-          provenance: false
-          sbom: false
-          tags: ${{ steps.tag.outputs.reference }}
-          labels: |
-            org.opencontainers.image.source=https://github.com/different-ai-studio/teamclu
-            org.opencontainers.image.revision=${{ matrix.service == 'dev-cloud-api-app-fc' && (inputs.dev_attachment_patch_commit || inputs.dev_app_fc_patch_commit) || github.sha }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,scope=${{ matrix.image }},mode=max
-
-      - name: Verify digest and write release artifact
-        shell: bash
-        env:
-          DIGEST: ${{ steps.existing.outputs.digest || steps.publish.outputs.digest }}
-          SERVICE: ${{ matrix.service }}
-          TAG_REF: ${{ steps.tag.outputs.reference }}
-          PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
-        run: |
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          published=$(docker buildx imagetools inspect "$TAG_REF" --format '{{.Manifest.Digest}}')
-          test "$published" = "$DIGEST"
-          ref="$ACK_IMAGE@$DIGEST"
-          public_ref="$IMAGE@$DIGEST"
-          docker logout "$ACR_REGISTRY"
-          docker buildx imagetools inspect --raw "$public_ref" |
-            jq -e '(.config.digest | type == "string") and (.layers | type == "array")' >/dev/null
-          mkdir "$RUNNER_TEMP/release"
-          jq -n --arg commit "$GITHUB_SHA" --arg image "$ACK_IMAGE" --arg digest "$DIGEST" \
-            --arg ref "$ref" --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{source_commit: $commit, image: $image, digest: $digest, image_ref: $ref, platform: "linux/amd64", build_run: $run}' \
-            > "$RUNNER_TEMP/release/image.json"
-          if [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
-            jq --arg patch "${ATTACHMENT_PATCH_COMMIT:-$PATCH_COMMIT}" --slurpfile base "$RUNNER_TEMP/dev-app-fc-release.json" \
-              '. + $base[0] + {source_commit: $patch, workflow_commit: .source_commit}' \
-              "$RUNNER_TEMP/release/image.json" > "$RUNNER_TEMP/release/dev-image.json"
-            mv "$RUNNER_TEMP/release/dev-image.json" "$RUNNER_TEMP/release/image.json"
-          fi
-          printf '`%s` from `%s`\n' "$ref" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$SERVICE" == db-migrate ]]; then
-            # Pull by digest and read the index from the published image itself.
-            docker pull --platform linux/amd64 "$public_ref"
-            docker run --rm --platform linux/amd64 --network none --read-only --entrypoint /bin/sh "$public_ref" -ec '
-              test "$(id -u):$(id -g)" = 70:70
-              version=$(psql --version)
-              printf "%s\n" "$version"
-              case "$version" in
-                "psql (PostgreSQL) 17."*) ;;
-                *) printf "Expected psql major version 17: %s\n" "$version" >&2; exit 1 ;;
-              esac
-              cd migrations
-              sha256sum -c migrations.sha256 >/dev/null
-            '
-            container=$(docker create --platform linux/amd64 "$public_ref")
-            trap 'docker rm -v "$container" >/dev/null' EXIT
-            docker cp "$container:/opt/teamclu/db-migrate/migrations/migrations.sha256" "$RUNNER_TEMP/release/migrations.sha256"
-            cmp "$RUNNER_TEMP/psql-image/migrations/migrations.sha256" "$RUNNER_TEMP/release/migrations.sha256"
-          fi
-
-      - name: Upload immutable image metadata and SQL index
-        uses: actions/upload-artifact@v7
-        with:
-          name: >-
-            ${{ format('{0}-release-{1}-{2}{3}',
-            github.ref_name == 'dev' && 'dev' || 'prod', matrix.image, github.sha,
-            github.ref_name == 'dev' && (matrix.service == 'cloud-api' || matrix.service == 'db-migrate' ||
-            matrix.service == 'ai-gateway' || matrix.service == 'ops-mcp' || matrix.service == 'amuxd')
-            && format('-attempt-{0}', github.run_attempt) || '') }}
-          path: ${{ runner.temp }}/release/
-          if-no-files-found: error
-          overwrite: true
+    uses: ./.github/workflows/publish-hangzhou-dev-image.yml
+    with:
+      service: ${{ matrix.service }}
+      context: ${{ matrix.context }}
+      dockerfile: ${{ matrix.dockerfile }}
+      dev_app_fc_patch_commit: ${{ inputs.dev_app_fc_patch_commit }}
+      dev_attachment_patch_commit: ${{ inputs.dev_attachment_patch_commit }}
+    permissions:
+      contents: read
+      id-token: write
 
   publish-cloud-api-enterprise:
     name: Publish Cloud API to Hangzhou ACR Enterprise
