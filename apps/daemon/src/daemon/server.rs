@@ -227,6 +227,8 @@ pub struct DaemonServer {
     live_tee: tokio::sync::broadcast::Sender<crate::teamclu::live::LiveTeeEvent>,
     rpc_client: Arc<AsyncMutex<crate::teamclu::rpc::RpcClient>>,
     team_skill_reconciler: Arc<crate::runtime::team_skills::TeamSkillReconciler>,
+    team_capability_pack_reconciler:
+        Arc<crate::runtime::team_capability_packs::TeamCapabilityPackReconciler>,
     runtime_context: Arc<crate::runtime::RuntimeContextService>,
     /// HTTP listener handle; shut down before local runtimes so loopback
     /// `/internal/runtime-context/*` does not outlive the process or serve
@@ -772,6 +774,11 @@ impl DaemonServer {
         let team_skill_reconciler = Arc::new(
             crate::runtime::team_skills::TeamSkillReconciler::new(backend.clone()),
         );
+        let team_capability_pack_reconciler = Arc::new(
+            crate::runtime::team_capability_packs::TeamCapabilityPackReconciler::new(
+                backend.clone(),
+            ),
+        );
         Ok(Self {
             config,
             config_path: config_path.to_path_buf(),
@@ -816,6 +823,7 @@ impl DaemonServer {
             live_tee,
             rpc_client,
             team_skill_reconciler,
+            team_capability_pack_reconciler,
             runtime_context,
             http_handle: None,
             agent_management_results: Arc::new(AsyncMutex::new(HashMap::new())),
@@ -1634,6 +1642,7 @@ impl DaemonServer {
         {
             use crate::runtime::team_skills::apply_team_skill_outcome;
             let reconciler = team_skill_reconciler.clone();
+            let pack_reconciler = self.team_capability_pack_reconciler.clone();
             let backend = Some(self.backend.clone());
             let refresh = self.refresh_coordinator.clone();
             let refresh_watch_registry = self.refresh_watch_registry.clone();
@@ -1642,6 +1651,7 @@ impl DaemonServer {
                 // made a change converges immediately rather than after a full
                 // interval.
                 let outcome = reconciler.reconcile_now(&team_id).await;
+                let _ = pack_reconciler.reconcile_now(&team_id).await;
                 apply_team_skill_outcome(
                     &team_id,
                     outcome,
@@ -1661,6 +1671,7 @@ impl DaemonServer {
                     // every tick lands a few seconds short of the TTL and skips,
                     // silently halving the cadence to 20 minutes.
                     let outcome = reconciler.reconcile_now(&team_id).await;
+                    let _ = pack_reconciler.reconcile_now(&team_id).await;
                     apply_team_skill_outcome(
                         &team_id,
                         outcome,
@@ -3735,7 +3746,12 @@ pub(crate) mod tests {
                     "agent-actor".to_string(),
                 ))),
                 team_skill_reconciler: Arc::new(
-                    crate::runtime::team_skills::TeamSkillReconciler::new(backend),
+                    crate::runtime::team_skills::TeamSkillReconciler::new(backend.clone()),
+                ),
+                team_capability_pack_reconciler: Arc::new(
+                    crate::runtime::team_capability_packs::TeamCapabilityPackReconciler::new(
+                        backend,
+                    ),
                 ),
                 runtime_context: Arc::new(crate::runtime::RuntimeContextService::new()),
                 http_handle: None,

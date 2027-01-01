@@ -462,6 +462,10 @@ pub fn build(state: HttpState) -> Router {
         .route("/v1/tools/connectors/status", post(tools::connector_status))
         .route("/v1/tools/connectors/remove", post(tools::remove_connector))
         .route("/v1/tools/connectors/login", post(tools::start_login))
+        .route(
+            "/v1/tools/connectors/bootstrap-login",
+            post(tools::bootstrap_login),
+        )
         .route("/v1/tools/connectors/login/:id", get(tools::login_status))
         .route(
             "/v1/tools/connectors/login/:id/cancel",
