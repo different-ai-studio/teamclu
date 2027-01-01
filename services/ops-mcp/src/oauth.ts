@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Provider, errors, type Configuration } from 'oidc-provider';
 import { createWeCom, type WeComConfig } from './wecom.js';
-import { createMemoryOAuthState, type OAuthState } from './oauth-state.js';
+import { createMemoryOAuthState, wecomLoginTtlSeconds, type OAuthState } from './oauth-state.js';
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { OpsIdentity, OpsPolicy } from './policy.js';
@@ -87,7 +87,7 @@ export function createOAuth(config: OAuthConfig, {
     scopes: ['openid', scope],
     responseTypes: ['code'],
     clientAuthMethods: ['none'],
-    ttl: { AccessToken: 30 * 24 * 60 * 60, AuthorizationCode: 60, Interaction: 300, Session: 600, Grant: 600 },
+    ttl: { AccessToken: 30 * 24 * 60 * 60, AuthorizationCode: 60, Interaction: wecomLoginTtlSeconds, Session: 600, Grant: 600 },
     // MCP calls outlive the interactive login session and recheck membership on every request.
     expiresWithSession: () => false,
     issueRefreshToken: () => false,
@@ -182,7 +182,7 @@ export function createOAuth(config: OAuthConfig, {
         url.searchParams.getAll('state').length !== 1 ||
         url.searchParams.getAll('code').length !== 1 ||
         !code || Buffer.byteLength(code) > 512 || !await store.consumeWeComState(state, details.uid)) {
-      res.writeHead(400).end('Invalid WeCom callback');
+      res.writeHead(400).end('Invalid or expired WeCom callback. Start a new sign-in from your MCP client.');
       return;
     }
     const userId = await wecom.identify(code);
@@ -199,8 +199,12 @@ export function createOAuth(config: OAuthConfig, {
       if (req.method !== 'GET') { res.writeHead(405, { Allow: 'GET' }).end(); return; }
       try {
         await interact(req, res, url);
-      } catch {
-        if (!res.headersSent) res.writeHead(400).end('WeCom sign-in could not be completed');
+      } catch (error) {
+        if (res.headersSent) return;
+        const message = error instanceof errors.SessionNotFound
+          ? 'WeCom sign-in session is no longer available. Start a new sign-in from your MCP client.'
+          : 'WeCom sign-in could not be completed';
+        res.writeHead(400).end(message);
       }
     },
     async verify(header?: string) {
