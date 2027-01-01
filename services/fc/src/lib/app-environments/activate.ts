@@ -237,7 +237,7 @@ export async function activate(
       return api;
     }
     async function census() {
-      const { snapshots, orphans } = await io.inventory();
+      const { snapshots, orphans, orphanProof } = await io.inventory();
       orphanCount = orphans.length;
       const byId = new Map<string, InventorySnapshot>();
       const duplicates = new Set<string>();
@@ -246,7 +246,8 @@ export async function activate(
         byId.set(row.appId, row);
         if (!checks.has(row.appId)) checks.set(row.appId, pending(row.appId));
       }
-      const orphanDrift = digest({ orphans }) !== original.orphans;
+      const orphanDrift = digest({ orphans }) !== original.orphans ||
+        digest(original.orphanProof ?? null) !== digest(orphanProof ?? null);
       const evidence: ApiEvidence[] = [];
       let drift = orphanDrift;
       // Recover a commit interrupted before its checked marker. Discover it
