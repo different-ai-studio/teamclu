@@ -18,8 +18,8 @@ function fixture(mode?: string) {
     router.get("/v1/apps/:appId", handle);
     router.post("/v1/apps/:appId/deploy/finalize", handle);
     router.delete("/v1/apps/:appId/deploy/preflight", handle);
-    router.get("/v1/apps/:appId/git-credential", handle);
-    router.delete("/v1/apps/:appId/git-credential/:deployKeyId", handle);
+    router.get("/v1/apps/:appId/git-credential", { appMaintenance: "issue" }, handle);
+    router.delete("/v1/apps/:appId/git-credential/:deployKeyId", { appMaintenance: "release" }, handle);
     router.put("/v1/apps/:appId/env/:key", handle);
     router.post("/v1/teams/:teamId/api-confirmations", handle);
     router.post("/v1/internal/app-cron/tick", { auth: "cron-tick" }, handle);

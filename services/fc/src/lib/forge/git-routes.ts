@@ -317,7 +317,7 @@ export function registerGit(router, deps: GitRouteDeps = defaultDeps()) {
  */
 export function registerAppGitRoutes(router) {
   // Secret response — never log the body (private deploy key).
-  router.get("/v1/apps/:appId/git-credential", async (ctx) => {
+  router.get("/v1/apps/:appId/git-credential", { appMaintenance: "issue" }, async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const out = await ctx.repository.getAppGitCredential(appId);
     if (!out) throw new ApiError(404, "not_found", "app not found");
@@ -327,7 +327,7 @@ export function registerAppGitRoutes(router) {
   // Handing a key back the moment ssh exits — see `amuxd git-ssh`. Idempotent:
   // a key already gone answers 200 with `revoked: false`, because "not usable
   // any more" is what the caller asked for either way.
-  router.delete("/v1/apps/:appId/git-credential/:deployKeyId", async (ctx) => {
+  router.delete("/v1/apps/:appId/git-credential/:deployKeyId", { appMaintenance: "release" }, async (ctx) => {
     const appId = decodeURIComponent(ctx.params.appId);
     const deployKeyId = Number.parseInt(decodeURIComponent(ctx.params.deployKeyId), 10);
     if (!Number.isInteger(deployKeyId)) {

@@ -22,6 +22,7 @@ type RouteOptions = {
   /** Bound raw uploads even when Content-Length is absent or dishonest. */
   maxBodyBytes?: number;
   noStore?: boolean;
+  appMaintenance?: "issue" | "release";
 };
 type LegacyCtx = Record<string, unknown>;
 type LegacyHandler = (ctx: LegacyCtx) => Promise<any> | any;
@@ -161,7 +162,7 @@ export function createHonoRouterAdapter(app: Hono, deps: Deps) {
     const [options, handler]: [RouteOptions, LegacyHandler] =
       typeof optionsOrHandler === "function" ? [{}, optionsOrHandler] : [optionsOrHandler, handlerMaybe as LegacyHandler];
     const auth = options.auth ?? "bearer";
-    const paused = blocked(method, pattern, auth);
+    const paused = blocked(method, pattern, auth, options.appMaintenance);
     const respond = (response: Response) => {
       if (options.noStore) response.headers.set("Cache-Control", "no-store");
       return response;

@@ -6,15 +6,15 @@ export function appManagementGate(mode = process.env.APPS_MANAGEMENT_MODE ?? "no
   }
 
   // Classify registered patterns, never user-supplied paths or headers.
-  return (method: string, route: string, auth: string): boolean => {
+  return (method: string, route: string, auth: string, operation?: "issue" | "release"): boolean => {
     if (mode === "normal" || auth === "app-token") return false;
     if (auth === "cron-tick") return mode === "paused";
     if (route !== "/v1/apps" && !route.startsWith("/v1/apps/") &&
         !route.startsWith("/v1/teams/:teamId/api-confirmations")) return false;
 
-    // Fetching a new deploy key mutates Forge. Returning one must stay possible.
-    if (method === "GET") return route === "/v1/apps/:appId/git-credential";
-    if (method === "DELETE" && route === "/v1/apps/:appId/git-credential/:deployKeyId") return false;
+    // Credential issuance may use GET. Always permit returning a lease.
+    if (method === "GET") return operation === "issue";
+    if (method === "DELETE" && operation === "release") return false;
     if (method === "POST" && route === "/v1/apps/:appId/actions/:actionId/ack") return false;
 
     if (mode === "drain") {
