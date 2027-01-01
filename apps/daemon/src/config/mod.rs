@@ -26,7 +26,7 @@ pub mod workspace_settings;
 pub use daemon_config::{
     daemon_host_label, daemon_machine_hostname, ChannelsConfig, DaemonConfig, DiscordChannel,
     EmailChannel, FeishuChannel, HttpConfig, KookChannel, SeaTalkChannel, TeamShareConfig,
-    WeChatChannel, WeChatPadChannel, WeComChannel, BOOTSTRAP_ACTOR_NAME,
+    WeChatChannel, WeChatPadChannel, WeComBot, WeComChannel, BOOTSTRAP_ACTOR_NAME,
 };
 // Only test fixtures build a `DaemonConfig` field by field.
 #[cfg(test)]

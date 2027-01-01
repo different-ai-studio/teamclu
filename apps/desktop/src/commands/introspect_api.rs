@@ -401,13 +401,7 @@ async fn handle_send_wecom(_app: &AppHandle, body: &[u8]) -> Result<String, Stri
     // This API's shape is `single:`/`group:`/bare; amuxd dispatch speaks
     // `user:`/`chat:`. Translate here rather than teaching the daemon a second
     // target vocabulary.
-    let dispatch_target = if let Some(userid) = target.strip_prefix("single:") {
-        format!("user:{userid}")
-    } else if let Some(chatid) = target.strip_prefix("group:") {
-        format!("chat:{chatid}")
-    } else {
-        format!("user:{target}")
-    };
+    let dispatch_target = wecom_dispatch_target(target);
 
     let media_bytes = match v.get("media_base64").and_then(|v| v.as_str()) {
         Some(b64) => Some(
@@ -451,7 +445,25 @@ async fn handle_send_wecom(_app: &AppHandle, body: &[u8]) -> Result<String, Stri
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Read the WeCom ownerId amuxd recorded (first DM to the bot).
+/// `single:`/`group:`/bare, with an optional `bot:<id>/` in front, as amuxd
+/// dispatch spells it.
+fn wecom_dispatch_target(target: &str) -> String {
+    if let Some((bot, rest)) = target
+        .strip_prefix("bot:")
+        .and_then(|rest| rest.split_once('/'))
+    {
+        return format!("bot:{bot}/{}", wecom_dispatch_target(rest));
+    }
+    if let Some(userid) = target.strip_prefix("single:") {
+        format!("user:{userid}")
+    } else if let Some(chatid) = target.strip_prefix("group:") {
+        format!("chat:{chatid}")
+    } else {
+        format!("user:{target}")
+    }
+}
+
+/// Read the WeCom ownerId an older amuxd recorded.
 ///
 /// Same roots as the daemon's own lookup (`cron/delivery.rs`
 /// `resolve_wecom_owner_id`): the team's default worktree under the amuxd home,
@@ -479,10 +491,7 @@ fn resolve_wecom_owner_id() -> Result<String, String> {
         }
     }
 
-    Err("No WeCom target specified and ownerId is not set. \
-         Send a DM to the bot first so ownerId is auto-recorded, \
-         or pass an explicit target."
-        .to_string())
+    Err("No WeCom target specified. Pass single:<userid> or group:<chatid>.".to_string())
 }
 
 // ─── Env Var Handlers ────────────────────────────────────────────────────────
@@ -1028,6 +1037,13 @@ mod tests {
     use super::*;
 
     const TOKEN: &str = "s3cr3t-token-value";
+
+    #[test]
+    fn wecom_targets_keep_their_bot() {
+        assert_eq!(wecom_dispatch_target("single:alice"), "user:alice");
+        assert_eq!(wecom_dispatch_target("alice"), "user:alice");
+        assert_eq!(wecom_dispatch_target("bot:b1/group:g1"), "bot:b1/chat:g1");
+    }
 
     /// Build the header map for a request carrying `extra_headers` on top of
     /// the ones every sidecar call has. The literals stay in the raw wire form

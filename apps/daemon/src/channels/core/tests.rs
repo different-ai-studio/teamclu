@@ -1263,6 +1263,54 @@ async fn a_streamed_reply_is_written_even_when_the_file_delivery_fails() {
         writer.replies.lock().unwrap().as_slice(),
         ["created /tmp/hello.txt"]
     );
+    // The reply names a file the chat never got, so the chat is told.
+    let delivered = d.delivered.lock().unwrap();
+    assert!(delivered.last().unwrap().0.contains("not running"));
+}
+
+/// A link that has expired by the time it is fetched.
+struct DeadLink;
+
+#[async_trait]
+impl teamclu_gateway::driver::FetchAttachment for DeadLink {
+    async fn fetch(&self) -> Result<Vec<u8>, DriverError> {
+        Err(DriverError::Transport("410 Gone".into()))
+    }
+}
+
+fn dead(filename: &str) -> InboundAttachment {
+    InboundAttachment {
+        source: AttachmentSource::Deferred(Arc::new(DeadLink)),
+        ..pdf(filename)
+    }
+}
+
+#[tokio::test]
+async fn a_question_is_answered_without_the_attachment_that_failed() {
+    let f = plain("done");
+    let mut msg = inbound("compare these");
+    msg.attachments.push(dead("a.pdf"));
+    msg.attachments.push(pdf("b.pdf"));
+
+    f.core.handle(&driver(MAIL), msg).await.unwrap();
+
+    let inputs = f.turn_inputs.lock().unwrap();
+    assert_eq!(inputs[0].1, ["bucket/b.pdf"]);
+    assert!(inputs[0].0.contains("could not be retrieved: a.pdf]"));
+}
+
+#[tokio::test]
+async fn a_lone_attachment_that_failed_is_asked_for_again() {
+    let f = plain("done");
+    let mut msg = inbound("");
+    msg.attachments.push(dead("a.pdf"));
+
+    let error = f.core.handle(&driver(MAIL), msg).await.unwrap_err();
+
+    assert!(f.turn_inputs.lock().unwrap().is_empty());
+    let notice = gateway_turn_failure_notice(&error);
+    assert!(notice.contains("a.pdf"), "{notice}");
+    assert!(!notice.contains("410"), "{notice}");
 }
 
 #[tokio::test]

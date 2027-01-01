@@ -485,7 +485,10 @@ impl DaemonServer {
     /// failures are logged but do NOT abort daemon startup.
     pub(crate) async fn start_channels(&mut self) {
         let cfg = self.config.clone();
-        self.channel_mgr = self.build_and_start_channel_manager(cfg).await;
+        self.channel_mgr = self
+            .build_and_start_channel_manager(cfg)
+            .await
+            .map(Arc::new);
     }
 
     /// Re-read `daemon.toml` from disk, tear down the running channel
@@ -519,7 +522,10 @@ impl DaemonServer {
         // Update the in-memory copy so subsequent paths that read
         // `self.config` see the new values.
         self.config = fresh_cfg.clone();
-        self.channel_mgr = self.build_and_start_channel_manager(fresh_cfg).await;
+        self.channel_mgr = self
+            .build_and_start_channel_manager(fresh_cfg)
+            .await
+            .map(Arc::new);
         info!("channel-reload: ok");
     }
 
@@ -730,8 +736,11 @@ impl DaemonServer {
     /// instead of the daemon's. It still does not write a session row — the
     /// caller has no session to write to — but channel I/O now happens in
     /// exactly one process.
+    ///
+    /// Takes the manager rather than `self`: the control loop runs this in a
+    /// task of its own, since a send waits on the channel's acks.
     pub(crate) async fn handle_channel_send(
-        &self,
+        mgr: Option<Arc<ChannelManager>>,
         payload: &serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
         let channel = payload
@@ -765,10 +774,7 @@ impl DaemonServer {
         if let Some(reason) = placeholder_target_reason(target) {
             anyhow::bail!("channel-send: refusing placeholder target '{target}' ({reason})");
         }
-        let mgr = self
-            .channel_mgr
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("channel manager not running"))?;
+        let mgr = mgr.ok_or_else(|| anyhow::anyhow!("channel manager not running"))?;
         let media_sent = media.is_some();
         let text = (!message.trim().is_empty()).then_some(message);
         let outcome = mgr
@@ -801,8 +807,10 @@ impl DaemonServer {
     /// no chat, so the caller must pass `channel` and `target` with it. That
     /// is how a scheduled job delivers to WeCom without a workspace
     /// `teamclu.json` binding.
+    ///
+    /// Runs outside the control loop, like [`Self::handle_channel_send`].
     pub(crate) async fn handle_mcp_send(
-        &self,
+        mgr: Option<Arc<ChannelManager>>,
         payload: &serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
         let binding_owned = binding_from_reply_token(payload)?;
@@ -834,10 +842,8 @@ impl DaemonServer {
             );
         }
 
-        let mgr = self
-            .channel_mgr
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("channel manager not running"))?;
+        let mgr = mgr.ok_or_else(|| anyhow::anyhow!("channel manager not running"))?;
+        let mut own_turn = false;
 
         // A file sent while this chat's own turn is running belongs TO that
         // reply, not beside it. Attaching it means the user sees one message —
@@ -869,10 +875,16 @@ impl DaemonServer {
                 // swallowing it left WeCom silent while the tool still said
                 // "Message sent."
                 if mcp_send_parks_file_on_open_turn(open, file_path.is_some()) {
-                    return self
-                        .attach_to_running_turn(mgr, &session_id, message, file_path, binding)
-                        .await;
+                    return Self::attach_to_running_turn(
+                        &mgr,
+                        &session_id,
+                        message,
+                        file_path,
+                        binding,
+                    )
+                    .await;
                 }
+                own_turn = open;
             }
         }
 
@@ -882,11 +894,18 @@ impl DaemonServer {
         // else — invisible on the desktop and unrecoverable. Writing first
         // inverts which failure is possible: a session row whose delivery
         // failed is at least visible, and the error is returned to the agent.
-        let media = self
-            .record_outbound_send(mgr, payload, message, file_path)
-            .await?;
+        let media = Self::record_outbound_send(&mgr, payload, message, file_path).await?;
 
-        mgr.dispatch_send(channel, target, message, media).await?;
+        // What the agent says mid-turn belongs above its answer, not after it.
+        let noted = match message {
+            Some(text) if own_turn && media.is_none() => {
+                mgr.note_on_open_reply(channel, target, text).await
+            }
+            _ => false,
+        };
+        if !noted {
+            mgr.dispatch_send(channel, target, message, media).await?;
+        }
 
         // `dispatch_send` returned Ok, so the channel adapter confirmed the
         // send. Echo the resolved binding/target so the caller's ACK can be
@@ -908,7 +927,6 @@ impl DaemonServer {
     /// Recording separately is what produced two rows — and, with the reply
     /// text usually describing the file, two copies of the same answer.
     async fn attach_to_running_turn(
-        &self,
         mgr: &ChannelManager,
         session_id: &str,
         message: Option<&str>,
@@ -980,7 +998,6 @@ impl DaemonServer {
     /// none, and refusing to deliver would be a worse answer than delivering
     /// something the desktop cannot show. That case warns and sends anyway.
     async fn record_outbound_send(
-        &self,
         mgr: &ChannelManager,
         payload: &serde_json::Value,
         message: Option<&str>,
@@ -1249,19 +1266,22 @@ impl DaemonServer {
         Ok(())
     }
 
-    /// Renew WeCom bot leases and drop any long connection this device lost.
+    /// Renew WeCom bot leases, drop any long connection this device lost, and
+    /// connect bots that could not get their lease at startup.
     pub(crate) async fn tick_wecom_leases(&mut self) {
-        let Some(mgr) = self.channel_mgr.as_ref() else {
+        let Some(mgr) = self.channel_mgr.clone() else {
             return;
         };
-        let bot_ids = mgr.running_wecom_bot_ids().await;
-        if bot_ids.is_empty() {
-            return;
-        }
         let Some(team_id) = self.config.team_id.clone() else {
             return;
         };
         let device_id = crate::device_id::daemon_device_id();
+        self.retry_blocked_wecom_bots(&mgr, &team_id, &device_id)
+            .await;
+        let bot_ids = mgr.running_wecom_bot_ids().await;
+        if bot_ids.is_empty() {
+            return;
+        }
         let lost = crate::channels::wecom_lease::heartbeat_leases(
             self.backend.as_ref(),
             &team_id,
@@ -1280,9 +1300,28 @@ impl DaemonServer {
                     format!("WeCom bot {bot_id} is no longer served by this device")
                 });
             warn!(bot_id, %reason, "WeCom bot lease lost; stopping local connection");
-            if let Some(mgr) = self.channel_mgr.as_ref() {
-                mgr.stop_wecom_bot(&bot_id, reason).await;
-            }
+            mgr.stop_wecom_bot(&bot_id, reason).await;
+        }
+    }
+
+    async fn retry_blocked_wecom_bots(&self, mgr: &ChannelManager, team_id: &str, device_id: &str) {
+        let waiting = mgr.wecom_bots_to_retry().await;
+        if waiting.is_empty() {
+            return;
+        }
+        let (held, refused) = crate::channels::wecom_lease::claim_bots_for_start(
+            self.backend.as_ref(),
+            team_id,
+            device_id,
+            &waiting,
+        )
+        .await;
+        for bot_id in held {
+            info!(bot_id, "WeCom bot lease obtained; connecting");
+            mgr.start_unblocked_wecom_bot(&bot_id).await;
+        }
+        for (bot_id, refusal) in refused {
+            mgr.note_wecom_refusal(&bot_id, refusal).await;
         }
     }
 
