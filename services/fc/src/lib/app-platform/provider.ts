@@ -166,6 +166,7 @@ export interface ReleaseArchiveDriver {
 export interface ObjectStoreDriver {
   /** Optional capability. Missing support must block scoped ZIP publication. */
   readonly releaseArchives?: ReleaseArchiveDriver;
+  verifyStagedZip?(key: string, signal?: AbortSignal): Promise<string>;
   /** A URL the developer's machine PUTs the build artifact to. */
   presignPut(key: string, expiresInSeconds: number): Promise<string>;
   /** Delete exact deployment archive keys in this profile’s artifact bucket. */
