@@ -32,13 +32,14 @@ TeamClu 的核心 ToB 战略之一是 **给传统垂直 SaaS 系统赋能 AI 能
 3. **全员自动安装**：组织内**每一个成员进入团队后自动拥有该能力包**（自动拉取 Skills + 本地 `amuxd` 静默安装锁版本 CLI），无需成员手工点击安装。
 4. **跳转即登录**：从合作方 SaaS 后台跳转登录 TeamClu 时（Partner Login Handoff），**自动完成合作方能力包 CLI 的登录授权**，全程无二次登录弹窗，且 TeamClu 不接触合作方密钥或长期业务 Token。
 5. **合作方自主更新**：合作方 SaaS 具备**独立发布与更新能力包**（Skills + CLI 版本 + 紧急回滚）的能力，更新后下游组织自动平滑跟进。
-6. **知识库能力预留（Phase B）**：协议层面预留 **只读挂载知识（`knowledgeMounts`）** 与 **一次性模板初始化（`knowledgeSeeds`）**，使合作方能力包演进为完整的「连接器 + Skills + 官方知识 + 行业模板」四件套。
+6. **知识库与交互呈现扩展（Phase B）**：协议层面预留 **声明式 Dynamic UI 模板（`uiTemplates`，Phase B1 / `#2933`）**、**只读挂载知识（`knowledgeMounts`）** 与 **一次性模板初始化（`knowledgeSeeds`）**，使合作方能力包演进为完整的「连接器（CLI / MCP） + 行为（Skills） + 交互呈现（Dynamic UI Templates） + 知识（Knowledge）」赋能套件。
 
 ### 2.2 明确非目标
 
 - **不做跨系统 JWT 密钥互信**：`saas-mono` 不信任 Prod GoTrue `JWT_SECRET`，TeamClu 也不替合作方签发或存储业务 OAuth Refresh Token。
 - **不把任意团队自定义能力包开放为全员静默安装**：`org_required` 自动安装仅对经过平台审核注册的 Partner 能力包生效，防止供应链与任意命令执行风险。
 - **Phase A 不做知识库双向同步覆盖**：不直接往客户可编辑的 `amuxc_files` 里持续覆写合作方文档（避免制造 `knowledge/.conflicts/*` 冲突）。
+- **不支持合作方下发任意 React/JS 代码组件或原始 `<iframe>`**：Dynamic UI 扩展严格限定在 TeamClu 白名单声明式 `json-render` 模板（`uiTemplates`）内；真正重交互定制页面通过 TeamClu Apps 的 `AppEntryCard` + `amux.app_views` 承载。
 
 ---
 
@@ -121,7 +122,8 @@ create table amux.partner_capability_packs (
                     check (install_policy in ('opt_in', 'org_required')),
   auto_enable       boolean not null default true,
   revision          integer not null default 1,
-  -- Phase B 预留：知识库只读挂载与一次性初始化模板声明
+  -- Phase B 预留：声明式 Dynamic UI 模板、知识库只读挂载与一次性初始化模板声明
+  ui_templates      jsonb not null default '[]'::jsonb,
   knowledge_mounts  jsonb not null default '[]'::jsonb,
   knowledge_seeds   jsonb not null default '[]'::jsonb,
   published_at      timestamptz not null default now(),
@@ -181,6 +183,7 @@ create table amux.partner_capability_pack_revisions (
 1. **何时生效与作用范围（已拍板：投射到全部团队）**：任意 `team` 只要其所属 `org` 在 `amux.sso_org_bindings` 中存在 `provider = P` 的有效绑定，服务端在读取以下接口时自动将 `P` 下所有 `auto_enable = true` 的 Partner Packs **投影到该组织下的全部团队**（含存量多团队及后续新建的团队）：
    - `GET /v1/teams/:teamId/capability-packs`：返回结果包含团队自建包 + 投影出的 Partner Packs（带只读标记 `managedByPartner: 'betly'`、`installPolicy: 'org_required'`、`revision`）。
    - `GET /v1/teams/:teamId/skills`：自动投影出 Partner Pack 关联的 Skills（`source: 'partner'`，版本号直接跟到合作方 `latest_version` 或 `pinned_version`）。
+   - `GET /v1/teams/:teamId/ui-templates`（Phase B1 / `#2933`）：自动投影出 Partner Pack 声明的 `uiTemplates`（`managedByPartner: 'betly'`，命名空间强制为 `<provider>/*`，团队自建同名模板可覆盖，不允许删除合作方托管行）。
 2. **新开通组织与 Belayo 迁移老组织完全统一**：
    - 新组织通过 Betly Portal 首次点击「打开 TeamClu」→ `ensure_handoff_identity` 写入 `sso_org_bindings(provider='betly')` → 立即生效，无需额外初始化脚本。
    - Belayo 迁移组织在 `02-export-and-transform.mjs` 中已自动生成 `sso_org_bindings(provider='betly')` → 导入 Prod 后立即生效。
@@ -312,9 +315,10 @@ Cloud API 校验规则：
 ```text
 apps/betly-cli/                 # ① CLI 源码（独立发 npm，如 @betly/cli@0.2.0）
 apps/customer-skills/           # ② 能力包源码目录（升级现有目录即可）
-├── pack.yaml                   # 总清单：声明 CLI 锁定版本、skills 列表、知识挂载/模板
+├── pack.yaml                   # 总清单：声明 CLI 锁定版本、skills、UI 模板、知识挂载/模板
 ├── skills/                     # Skills（每个含 SKILL.md + catalog.yaml + references/）
-└── knowledge/                  # ③ 知识库文档（Phase B）
+├── ui-templates/               # ③ 声明式 Dynamic UI 模板（Phase B1，json-render YAML/JSON）
+└── knowledge/                  # ④ 知识库文档（Phase B2）
     ├── managed/                # 只读挂载（官方手册、FAQ、指标口径）
     └── seeds/                  # 开通一次性模板（行业 SOP 骨架）
 ```
@@ -343,7 +347,15 @@ skills:
   - coach-commission
   - id-number-lookup
   - create-ticket
-# Phase B 预留
+# Phase B1 预留（#2933）：声明式 Dynamic UI 模板（强制 <provider>/* 命名空间）
+uiTemplates:
+  - slug: betly/store-daily-kpi
+    sourceFile: ui-templates/store-daily-kpi.yaml
+  - slug: betly/feedback-board
+    sourceFile: ui-templates/feedback-board.yaml
+  - slug: betly/ticket-draft
+    sourceFile: ui-templates/ticket-draft.yaml
+# Phase B2 预留
 knowledgeMounts:
   - mountKey: betly-guide
     title: Betly 官方手册
@@ -360,9 +372,10 @@ knowledgeSeeds:
 | 改动类型 | 合作方发版步骤 | 下游组织生效方式 |
 |---|---|---|
 | **只改了 Skill**（最常见，如改 `schema.md` / 提示词） | 合 PR → CI 跑安全扫描 → `teamclu partner skill publish` 仅上传变动 Skill → 刷新 `pack` revision | 全网订阅自动跟随新版，**不动 CLI** |
-| **只改了知识文档**（Phase B） | 合 PR → CI 将 `knowledge/managed/` 打包算 SHA-256 → `teamclu partner knowledge publish` → 刷新 `pack` revision | 全网只读目录 `knowledge/_betly/` 自动更新，**零冲突** |
+| **只改了 Dynamic UI 模板**（Phase B1） | 合 PR → CI 校验 `slug` 命名空间与 `json-render` schema → `teamclu partner pack publish` 刷新 `pack` revision | 全网 `GET /v1/teams/:teamId/ui-templates` 立即投影新版卡片，**不动 CLI** |
+| **只改了知识文档**（Phase B2） | 合 PR → CI 将 `knowledge/managed/` 打包算 SHA-256 → `teamclu partner knowledge publish` → 刷新 `pack` revision | 全网只读目录 `knowledge/_betly/` 自动更新，**零冲突** |
 | **改了 CLI** | ① 先跑 CLI 发布流把 `@betly/cli@x.y.z` 推上公共 npm；② PR 改 `pack.yaml` 的 `lockedVersion`（可与配套 Skill 同 PR）→ CI 先校验 npm 已可拉取该精确版本，再 `teamclu partner pack publish` | 全网本地 + 共享 `amuxd` 后台静默装好新版本并原子切软链（旧版保留） |
-| **任意改动出问题回滚** | 执行 `teamclu partner pack rollback --pack betly-core --to-revision <N>` | Skills、文档哈希、CLI `lockedVersion` **作为整体快照一键回退** |
+| **任意改动出问题回滚** | 执行 `teamclu partner pack rollback --pack betly-core --to-revision <N>` | Skills、Dynamic UI 模板、文档哈希、CLI `lockedVersion` **作为整体快照一键回退** |
 
 ### 4.7 知识库内容扩展（Phase B 预留，目标 6）
 
@@ -373,6 +386,20 @@ knowledgeSeeds:
 | **1. 工具参考说明**（如 `schema.md`、SQL 规则） | Skill 内的 `references/*.md` | **Phase A 即可用**，随 Skill 包同步 | 随 Skill 自动跟随 |
 | **2. 官方常青知识**（如 Betly 手册、指标百科、FAQ） | `knowledge_mounts`: `[{ mountKey, title, targetPrefix, bundleHash, version }]` | Phase B：服务端托管只读知识包，挂载到团队知识树指定只读路径（如 `knowledge/_partner/betly/`）；`amuxd` 同步层对该前缀**只 pull 不 push**，前端标记只读并支持「复制到团队知识库」再编辑 | **自动跟随上游更新，零冲突** |
 | **3. 行业 SOP 模板**（如交接班表、客诉流程骨架） | `knowledge_seeds`: `[{ seedKey, targetPrefix, bundleHash }]` | Phase B：组织首次开通时一次性拷贝写入团队 `amuxc_files`（记录 `applied_seeds` 防重复写入） | **不再覆盖**，所有权归客户团队 |
+
+### 4.8 声明式 Dynamic UI 模板扩展（Phase B1，#2933）
+
+TeamClu 已具备基于 `json-render` 0.24 的团队声明式 UI 模板体系（`amux.ui_templates` 与 `GET /v1/teams/:teamId/ui-templates`）。将声明式 `uiTemplates` 纳入合作方能力包协议，可让合作方在聊天流里直接输出风格统一、可交互的业务卡片，而无需让大模型每次现写大段 UI JSON：
+
+1. **严格安全边界**：
+   - **仅允许声明式 `json-render` 模板**（`root` + `elements` + `inputSchema`），所有元素类型必须在 TeamClu 既有白名单组件库（`Card`、`KpiGrid`、`MetricCard`、`KeyValueGrid`、`DataTable`、`Chart`、`Tabs`、`Form`、`ActionBar`、`Callout` 等）内；
+   - **禁止**任意自定义 React/JS 代码包或原始 `<iframe>`；重交互定制页面通过 TeamClu Apps 的 `AppEntryCard` + `amux.app_views` 承载。
+2. **命名空间与投影规则**：
+   - 合作方发布的模板 `slug` 强制以 `<provider>/` 为前缀（如 `betly/store-daily-kpi`、`betly/feedback-board`、`betly/ticket-draft`、`betly/coach-commission`），杜绝跨合作方命名冲突；
+   - 服务端在 `GET /v1/teams/:teamId/ui-templates` 中将绑定合作方 `auto_enable = true` 能力包的 `uiTemplates` 自动投影到该组织全部团队（附带 `managedByPartner: '<provider>'`）；若团队显式自建了同名 `slug`，以团队覆盖版优先；
+   - `uiTemplates` 随 `partner_capability_pack_revisions` 快照保存，支持随 `teamclu partner pack rollback` 一键回滚。
+3. **跨端兼容与降级**：
+   - Skill 指引 Agent 输出 `{ "template": "betly/store-daily-kpi", "state": { ... }, "summary": "..." }`；Desktop / Web 渲染富交互卡片，企微 / 飞书 / 历史搜索自动降级展示 `summary`。
 
 ---
 
@@ -441,4 +468,5 @@ knowledgeSeeds:
 | **Phase A1（Cloud API + DB + CLI）** | 合作方注册表、Partner Pack 表与修订快照、服务端投影（团队能力包 & Skills）、`connectorBootstrap` 透传与抹除、Partner Publish & Rollback API、`@teamclu/cli` 增加 `partner` 发布/回滚子命令 | Migration + pgTAP + OpenAPI + FC 路由与单测 + `@teamclu/cli` 发版 |
 | **Phase A2（Desktop + `amuxd`）** | `amuxd` 内置 `TeamCapabilityPackReconciler`（覆盖本地 + 共享 `amuxd` 自动安装与锁版本静默升级、旧版本保留、`BETLY_HOME` 隔离）、`POST /v1/tools/connectors/bootstrap-login`（stdin 传 grant + `runtime_env` 白名单）、Handoff 兑换后自动触发引导登录与降级 UI | `amuxd` Rust 实现与测试 + Desktop 对账与登录逻辑 |
 | **Phase A3（Betly 集成 + 联调）** | `@betly/cli` 发 npm + 开放 `tickets:write` 受控写权限 + 支持 `BETLY_API_KEY`（共享 `amuxd`）与 `--from-grant-stdin`（本地 `amuxd`）、`teamclu-handoff.ts` 透传 `grant`、新版 Skills 通过 Publish API 发到杭州 Prod、试点组织端到端验收 | `betlysaas/betly#18018` + 迁移脚本老 Skill 退场逻辑 |
-| **Phase B（知识库赋能）** | `knowledgeMounts` 只读挂载目录（服务端投影 + `amuxd` 只 pull 不 push + 前端只读与复制）、`knowledgeSeeds` 开通一次性模板写入 | 知识库只读挂载协议与客户端支持 |
+| **Phase B1（声明式 Dynamic UI 模板，#2933）** | 合作方能力包支持 `uiTemplates`（`pack.yaml` + `@teamclu/cli` 校验发布 + `partner_capability_packs` 快照与回滚 + `GET /v1/teams/:teamId/ui-templates` 投影与 `<provider>/*` 命名空间护栏） | Migration + OpenAPI + FC 投影与校验 + `@teamclu/cli` + Betly 首批业务卡片模板 |
+| **Phase B2（知识库赋能）** | `knowledgeMounts` 只读挂载目录（服务端投影 + `amuxd` 只 pull 不 push + 前端只读与复制）、`knowledgeSeeds` 开通一次性模板写入 | 知识库只读挂载协议与客户端支持 |
