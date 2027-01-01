@@ -72,7 +72,10 @@ node scripts/belayo-to-prod/02-export-and-transform.mjs \
 - 自动将 `amux.apps.infra_profile` 设为 `'belayo'`（并回填 `app_lifecycle_operations.snapshot.infraProfile`）；
 - 若两环境 `APP_SECRETS_ENCRYPTION_KEY` 不同，自动重加密 `app_secrets`（AAD=`kind`）和 `app_env_vars`（AAD=`env:<key>`）；
 - 合成 G1：`amux.sso_org_bindings` 与 `amux.sso_identities`（仅真人员工 `admin_type >= 2`，排除 agent 账号），保证老员工用 Betly 登录链接 100% 认回原 UUID；
-- 输出 `manifest.json`（含 SHA-256 校验和）与 `oss-prefixes.json`。
+- **老 Betly Skill 自动退场**（默认扫描 `dynamic-query,feedback-summary,coach-commission,id-number-lookup,create-ticket`，可用 `--partner-skill-slugs` / `--legacy-skill-hashes-file` 覆盖，或 `--no-retire-legacy-skills` 关闭）：
+  - 未被客户魔改的官方旧版（`origin='marketplace' AND upstream_subscribed=true`，或最新 `content_hash` 命中 Belayo `marketplace_skill_versions` 历史官方哈希）自动标记 `status='deprecated'`、`upstream_subscribed=false` 并清理过期 `team_skill_installs`，迁入杭州 Prod 后由 Betly Partner Capability Pack 投影的新版 Skill 无缝接管；
+  - 被客户手工修改/自建的同名副本原样保留并在预检、导出、导入报告中输出告警清单，不覆盖客户改动；
+- 输出 `manifest.json`（含 SHA-256 校验和与 `legacySkills` 退场/保留清单）与 `oss-prefixes.json`。
 
 ### Step 3：先 Dry-Run 校验，再原子导入 Prod
 
