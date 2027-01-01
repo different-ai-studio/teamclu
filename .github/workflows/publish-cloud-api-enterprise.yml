@@ -26,7 +26,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      attestations: write
     concurrency:
       group: hangzhou-prod-acr-cloud-api
       queue: max
@@ -127,26 +126,11 @@ jobs:
           rm -f -- "$work/token.json"
           mkdir "$RUNNER_TEMP/enterprise-release"
           bash .github/scripts/publish-cloud-api-enterprise.sh "$DIGEST" "$work/auth.json" \
-            "$RUNNER_TEMP/enterprise-release/receipt.json" "$OPERATION" "$SOURCE_COMMIT"
+            "$RUNNER_TEMP/enterprise-release/image.json" "$OPERATION" "$SOURCE_COMMIT"
 
-      - name: Attest the Enterprise ACR readback receipt
-        id: receipt
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
-        with:
-          subject-path: ${{ runner.temp }}/enterprise-release/receipt.json
-
-      - name: Package the signed receipt for GitOps
-        shell: bash
-        env:
-          BUNDLE: ${{ steps.receipt.outputs.bundle-path }}
-        run: |
-          set -euo pipefail
-          test -s "$BUNDLE"
-          cp "$BUNDLE" "$RUNNER_TEMP/enterprise-release/receipt.bundle.jsonl"
-
-      - name: Upload the signed Cloud API release receipt
+      - name: Upload verified Enterprise Cloud API image metadata
         uses: actions/upload-artifact@v7
         with:
-          name: cloud-api-enterprise-receipt-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/enterprise-release/
+          name: prod-enterprise-release-teamclu-prod-cloud-api-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/enterprise-release/image.json
           if-no-files-found: error
