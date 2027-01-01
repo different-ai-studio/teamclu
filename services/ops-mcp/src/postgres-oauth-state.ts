@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { errors, type AdapterFactory, type AdapterPayload } from 'oidc-provider';
 import postgres from 'postgres';
-import type { OAuthState } from './oauth-state.js';
+import { wecomLoginTtlSeconds, type OAuthState } from './oauth-state.js';
 
 const RECORD_CAPACITY = 4096;
 const WECOM_STATE_CAPACITY = 256;
@@ -130,7 +130,7 @@ export function createPostgresOAuthState(databaseUrl: string, expectedRole?: str
         await transaction`delete from ops_mcp.oauth_wecom_states where expires_at <= statement_timestamp()`;
         const rows = await transaction`
           insert into ops_mcp.oauth_wecom_states (state_hash, uid, expires_at)
-          select ${hash(state)}, ${uid}, statement_timestamp() + interval '5 minutes'
+          select ${hash(state)}, ${uid}, statement_timestamp() + make_interval(secs => ${wecomLoginTtlSeconds})
           where (select count(*) from ops_mcp.oauth_wecom_states) < ${WECOM_STATE_CAPACITY}
           on conflict (state_hash) do nothing
           returning state_hash
