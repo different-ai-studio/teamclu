@@ -23,6 +23,7 @@ import {
 import { clearSessionFeatures } from "@/lib/config/remote-features";
 import { getEffectiveServerConfig, getEffectiveServerConfigSync } from "@/lib/config/server-config";
 import { revokeGitCredential, syncGitCredential } from "@/lib/apps/git-credential";
+import { clearPendingConnectorBootstrap } from "@/lib/auth/connector-bootstrap";
 import { logSignOut, type SignOutReason } from "@/lib/auth/sign-out-log";
 import { markStartup } from "@/lib/telemetry/startup-perf";
 
@@ -499,12 +500,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       set({ loading: false, errorMessage: BACKEND_CONFIG_MISSING_MESSAGE });
       return { ok: false, code: "no_backend", message: BACKEND_CONFIG_MISSING_MESSAGE };
     }
+    const prevUserId = get().session?.user?.id ?? null;
     set({ loading: true, authFlow: "idle", errorMessage: null });
     try {
-      if (get().session) {
-        await get().signOut("handoff_switch");
-        set({ loading: true, authFlow: "idle", errorMessage: null });
-      }
       const auth = getBackend().auth;
       if (!auth.redeemLoginHandoff) {
         const msg = "Login links are not supported by this backend.";
@@ -516,6 +514,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const msg = "Login link did not return a session.";
         set({ loading: false, errorMessage: msg });
         return { ok: false, code: "no_session", message: msg };
+      }
+      // Same-account handoff link: keep the current team & workspace open so
+      // clicking "Open TeamClu" again smoothly refreshes connector credentials.
+      // Different-account switch: reset current team so the new user never
+      // inherits the previous account's team context.
+      if (prevUserId && prevUserId !== session.user.id) {
+        logSignOut("handoff_switch", { user: prevUserId, server: configuredServerUrl() });
+        try {
+          const { useCurrentTeamStore } = await import("@/stores/current-team");
+          useCurrentTeamStore.setState({
+            team: null,
+            currentMember: null,
+            loading: false,
+            error: null,
+          });
+        } catch (error) {
+          console.warn("[auth] reset current-team on handoff switch failed:", error);
+        }
       }
       set({
         session: storeSession(session),
@@ -652,6 +668,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // An operator signing out forgets any support session kept for later.
     support.forgetSupportSession();
     logSignOut(reason, { user: get().session?.user?.id, server: configuredServerUrl(), detail });
+    clearPendingConnectorBootstrap();
     // Before the session goes: revoking needs it to authenticate.
     await revokeGitCredential();
     await getBackend().auth.signOut();

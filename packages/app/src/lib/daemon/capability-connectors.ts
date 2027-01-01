@@ -20,6 +20,11 @@ export interface ConnectorLogin {
   qrPngBase64: string | null;
 }
 
+export interface ConnectorBootstrapOutcome {
+  authenticated: boolean;
+  version: string;
+}
+
 function bodyOf(connector: CapabilityPackConnector) {
   return {
     connectorKey: connector.key,
@@ -30,6 +35,8 @@ function bodyOf(connector: CapabilityPackConnector) {
     minVersion: connector.minVersion,
     loginCheckArgs: connector.loginCheckArgs,
     loginArgs: connector.loginArgs,
+    bootstrapLoginArgs: connector.bootstrapLoginArgs ?? [],
+    runtimeEnv: connector.runtimeEnv ?? {},
     loginMode: connector.loginMode,
     registryUrl: connector.registryUrl,
   };
@@ -73,4 +80,23 @@ export function cancelManagedConnectorLogin(id: string) {
     `/v1/tools/connectors/login/${encodeURIComponent(id)}/cancel`,
     { method: "POST" },
   );
+}
+
+/**
+ * Non-interactive CLI sign-in using a one-time opaque handoff grant.
+ * The local daemon pipes `grant` ONLY over stdin to `bootstrapLoginArgs`.
+ */
+export function bootstrapManagedConnectorLogin(
+  connector: CapabilityPackConnector,
+  grant: string,
+  teamId?: string | null,
+) {
+  return daemonRequest<ConnectorBootstrapOutcome>("/v1/tools/connectors/bootstrap-login", {
+    method: "POST",
+    body: JSON.stringify({
+      connector: bodyOf(connector),
+      grant,
+      ...(teamId ? { teamId } : {}),
+    }),
+  });
 }

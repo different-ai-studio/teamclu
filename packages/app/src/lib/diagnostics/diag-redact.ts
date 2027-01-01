@@ -4,7 +4,8 @@ type DiagData = Record<string, unknown>
 
 // `auth_?key` covers composite keys such as MqttLiveWiring's `mqttAuthKey`
 // (`userId:teamId:<access token>`), which leaked a live token before.
-const SENSITIVE_KEY = /(token|password|secret|authorization|jwt|auth_?key|api_?key|cookie|credential)/i
+// `connector_?bootstrap` and `grant` cover one-time partner CLI bootstrap tickets.
+const SENSITIVE_KEY = /(token|password|secret|authorization|jwt|auth_?key|api_?key|cookie|credential|connector_?bootstrap|\bgrant\b)/i
 // A JWT's header is base64url JSON, so it always starts with `eyJ` (`{"`).
 // Matching any three dot-joined words instead also ate IPs (127.0.0.1),
 // versions (0.4.1-beta.134), hostnames and every dotted trace stage name.
