@@ -48,10 +48,10 @@ if (process.argv[2] === "check") {
   assert.equal(res.headers["content-disposition"], undefined);
   assert.equal(res.headers["x-teamclu-origin-authorization"], undefined);
   assert.deepEqual(await (await fetch("http://127.0.0.1:9000/count")).json(), [3,1,1]);
-  console.log("Kong mTLS, direct FC, denial, timeout, cookies and legacy routing passed");
+  console.log("Kong HTTP authorization, direct FC, denial, timeout, cookies and legacy routing passed");
 } else {
   let auth=0, calls=0, legacy=0;
-  const tls = {key:readFileSync("tls.key"), cert:readFileSync("tls.crt"), ca:readFileSync("ca.crt")};
+  const tls = {key:readFileSync("tls.key"), cert:readFileSync("tls.crt")};
   http.createServer((req,res) => {
     if (req.url === "/count") return res.end(JSON.stringify([auth,calls,legacy]));
     legacy++;
@@ -59,10 +59,9 @@ if (process.argv[2] === "check") {
     assert.equal(req.headers["x-teamclu-apps-only"], "1");
     res.end("legacy");
   }).listen(9000);
-  https.createServer({...tls, requestCert:true, rejectUnauthorized:true}, async (req,res) => {
+  http.createServer(async (req,res) => {
     auth++;
-    assert(req.socket.authorized);
-    assert.equal(req.socket.servername, "app-gateway-auth.teamclu-dev.svc.cluster.local");
+    assert.equal(req.headers.host, "app-gateway-auth.teamclu-dev.svc.cluster.local");
     assert.equal(req.url, "/internal/app-gateway/authorize");
     assert(!req.headers.authorization && !req.headers.cookie);
     const input=JSON.parse(await read(req));
@@ -76,7 +75,7 @@ if (process.argv[2] === "check") {
     res.end(JSON.stringify(input.requestTarget === "/missing" ? {decision:"respond",status:404} :
       {decision:"allow", appId:id, environmentId:null, identity:null, renewalCookie:null,
         originHost:fc, originAuthorization:token}));
-  }).listen(9443);
+  }).listen(9001);
   https.createServer(tls, async (req,res) => {
     calls++;
     assert.equal(req.socket.servername, fc);

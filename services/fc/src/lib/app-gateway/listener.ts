@@ -1,7 +1,4 @@
-import { readFileSync } from "node:fs";
-import { createServer } from "node:https";
-import type { TLSSocket } from "node:tls";
-import { X509Certificate } from "node:crypto";
+import { createServer } from "node:http";
 import { authorizeAppRequest } from "./authorize.js";
 
 const maxBytes = 32 * 1024;
@@ -13,12 +10,10 @@ export function createGatewayListener(
 ) {
   const enabled = env.APPS_GATEWAY_AUTH_ENABLED;
   if (enabled === undefined || enabled === "false") return null;
-  const namespace = env.APPS_GATEWAY_AUTH_NAMESPACE;
-  const port = Number(env.APPS_GATEWAY_AUTH_PORT ?? 9443);
+  const port = Number(env.APPS_GATEWAY_AUTH_PORT ?? 9001);
   const publicPort = Number(env.PORT);
   if (
     enabled !== "true" ||
-    !["teamclu-dev", "teamclu-prod"].includes(namespace ?? "") ||
     !Number.isInteger(port) ||
     port < 1024 ||
     port > 65535 ||
@@ -26,27 +21,9 @@ export function createGatewayListener(
   ) {
     throw new Error("Invalid Apps gateway authorization listener settings");
   }
-  const expected = `app-external-gateway.${namespace}.svc.cluster.local`;
-  function pem(key: string) {
-    if (!env[key]) throw new Error("Missing " + key);
-    return readFileSync(env[key]!);
-  }
-  const ca = pem("APPS_GATEWAY_AUTH_CA_FILE");
-  if (!new X509Certificate(ca).ca) throw new Error("Expected an Apps gateway client CA");
-  const cert = pem("APPS_GATEWAY_AUTH_CERT_FILE");
-  const leaf = new X509Certificate(cert);
-  if (leaf.ca || Date.parse(leaf.validFrom) > Date.now() || Date.parse(leaf.validTo) <= Date.now()) {
-    throw new Error("Invalid Apps gateway server certificate");
-  }
+  // NetworkPolicy restricts this private port to the Apps gateway.
   const server = createServer(
     {
-      ca,
-      cert,
-      key: pem("APPS_GATEWAY_AUTH_KEY_FILE"),
-      requestCert: true,
-      rejectUnauthorized: true,
-      minVersion: "TLSv1.2",
-      handshakeTimeout: 5000,
       headersTimeout: 5000,
       requestTimeout: 10000,
     },
@@ -57,18 +34,6 @@ export function createGatewayListener(
         res.end();
       };
       try {
-        const tls = req.socket as TLSSocket;
-        const peer = tls.getPeerX509Certificate();
-        if (
-          !tls.authorized ||
-          !peer ||
-          peer.checkHost(expected, {
-            subject: "never",
-            wildcards: false,
-          }) !== expected ||
-          Date.parse(peer.validTo) <= Date.now()
-        )
-          return fail(403);
         if (req.url !== path) return fail(404);
         if (req.method !== "POST") {
           res.setHeader("Allow", "POST");

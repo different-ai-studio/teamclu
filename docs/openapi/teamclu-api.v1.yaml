@@ -45,10 +45,9 @@ paths:
       summary: Decide one ordinary App request on the private Apps Kong listener
       x-internal: true
       servers:
-        - url: https://app-gateway-auth.internal.invalid
-          description: Internal mTLS listener only. Placeholder, never publish on the API host.
-      security:
-        - appsGatewayMTLS: []
+        - url: http://app-gateway-auth.internal.invalid:9001
+          description: Private HTTP listener restricted by NetworkPolicy. Placeholder, never publish on the API host.
+      security: []
       requestBody:
         required: true
         content:
@@ -107,8 +106,6 @@ paths:
                       status: {type: integer, enum: [400, 403, 404, 503]}
         '400':
           description: Malformed JSON or invalid UTF-8.
-        '403':
-          description: Unauthorized service identity.
         '404':
           description: Unexpected request target on the private listener.
         '405':
@@ -16278,8 +16275,6 @@ components:
           uniqueItems: true
           items: { type: string, pattern: '^[A-Za-z_][A-Za-z0-9_]*$' }
   securitySchemes:
-    appsGatewayMTLS:
-      type: mutualTLS
     bearerAuth:
       type: http
       scheme: bearer

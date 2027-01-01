@@ -13,29 +13,22 @@
 
 ## B · 集群内传输（代码已实现，Dev 待验收）
 
-- [x] 在 services/fc/src/server.ts 独立启动默认关闭的 TLS 监听，显式配置客户端 CA、命名空间和服务身份 SAN。仅接受固定内部路径、POST、JSON、限长输入。普通监听不可访问。缺配置拒绝启用。
-- [x] 用临时证书测试未认证、错误 SAN、跨环境、过期、超限、错误方法和成功决定。响应 no-store，日志不记录原始请求、查询、Cookie 和决定。复用 server 的 lookup 与角色依赖。
-- [ ] 核实 Dev 证书来源及轮换、私网 DNS、FC 出站可限制范围。不可用则保留旧链路。
-
-### B 的启用条件与验收
-
-- Cloud API 只有在 `APPS_GATEWAY_AUTH_ENABLED=true` 时才启动独立 HTTPS 服务。端口 `APPS_GATEWAY_AUTH_PORT` 默认 9443。设置 `APPS_GATEWAY_AUTH_NAMESPACE` 为本环境的 teamclu-dev 或 teamclu-prod。客户端必须持有本环境专用 CA 签发的证书，DNS SAN 精确匹配 `app-external-gateway.<namespace>.svc.cluster.local`。Kong 也必须验证服务端证书链与服务 DNS。
-- 以只读 Secret 挂载 PEM 文件，分别通过 `APPS_GATEWAY_AUTH_CA_FILE`、`APPS_GATEWAY_AUTH_CERT_FILE`、`APPS_GATEWAY_AUTH_KEY_FILE` 指向客户端 CA、服务端证书链和私钥。进程启动时读取。轮换 CA 时先让双方信任新旧 CA，滚动更新叶证书并验证，再移除旧 CA 并滚动重启。禁止在公网 Service 或 ALB 暴露此端口。
-- 内部 POST 只接受最多 32768 字节的未压缩 UTF-8 JSON。仅 HTTP 200 携带授权决定。TLS 错误、超时、非 200 或无效决定均应终止请求，禁止转到旧代理重试。
-- 已核对 teamclu-k8s main 的 Dev 清单。网关出站仅 DNS 与 9000，Cloud API Service 仅 9000。Dev 启用前须核实签发与轮换责任方，为授权端口配置集群内 Service、网关出站和 Cloud API 入站限制，并实测其他 Pod 不可达。确认网关解析 FC 私网地址和限制出站范围后再放量。
-- 本地 229 项相关测试通过，含 6 项监听测试。临时 OpenSSL 证书和内存双工流执行真实 TLS 与 HTTP，覆盖无证书、过期、不受信任、错误 SAN、跨环境、通配符、固定长度与分块超限、公网隔离、404 决定及成功签发。私网归属使用替身。沙箱拒绝绑定端口，尚未验证真实 TCP、ACK 网络及证书轮换。保持旧链路。
+- [x] Cloud API 独立 HTTP 监听，默认关闭。仅在 `APPS_GATEWAY_AUTH_ENABLED=true` 时启用，`APPS_GATEWAY_AUTH_PORT` 默认 9001。公网 9000 拒绝此路径。
+- [x] 内存双工流执行 HTTP 测试，覆盖端口冲突、公网隔离、错误方法、固定长度与分块超限、404 决定以及成功签发。私网归属使用替身。
+- [x] 仅接受固定路径的 POST 和最多 32768 字节的未压缩 UTF-8 JSON。仅 HTTP 200 携带授权决定，响应 no-store。连接失败、超时、非 200 或无效决定均终止请求，禁止重试。
+- [ ] 先验证 Dev 集群策略并集和 Pod 标签权限。会话凭证和 Origin JWT 明文传输，必须确认只有同命名空间 Apps Kong 能访问授权端口。另需验证 FC 私网 DNS 和出站范围。
 
 ## C · Kong 插件（代码已实现，镜像待验证）
 
 - [x] 在 services/kong/plugins/teamclu-app-gateway/ 新增 schema.lua 和 handler.lua，先为 access/header_filter 写 PDK 测试。插件静态配置固定内部服务、区域、超时、灰度 Host，禁止用户指定目标。
 - [x] 明确区分旧登录、回调、动作与普通流量。拒绝 internal 和平台保留 Host。绑定校验失败不得进入普通 API。校验同一 raw path/query，禁重试，设置 HTTPS、目标、Host、SNI，清理头部，处理续期、下载与流式响应。
-- [ ] 以实际 Kong 镜像运行集成用例，覆盖错误证书、超时、匿名、重放、上传、下载、SSE、302、多 Cookie。对比现有代理，核实身份头和副作用次数。没有实测不得放量。
+- [ ] 以实际 Kong 镜像运行集成用例，覆盖错误 FC 证书、超时、匿名、重放、上传、下载、SSE、302、多 Cookie。对比现有代理，核实身份头和副作用次数。没有实测不得放量。
 
-本地 Lua 5.4 运行 test/gateway.lua，64 个模拟场景通过。Cloud API 377 个相关测试及 TypeScript 检查通过。新增 X-Teamclu-Apps-Only 限制旧入口的回落，未匹配绑定不会进入普通 API。services/kong/test/integration.sh 及 fixture.mjs 已通过语法检查。当前无法连接 Docker daemon，未构建镜像，未验证实际 OpenResty、Kong、TLS、网络和流式行为。
+本地 Lua 5.4 运行 test/gateway.lua，64 个模拟场景通过。Cloud API 376 个相关测试及 TypeScript 检查通过。新增 X-Teamclu-Apps-Only 限制旧入口的回落，未匹配绑定不会进入普通 API。services/kong/test/integration.sh 及 fixture.mjs 已通过语法检查。当前无法连接 Docker daemon，未构建镜像，未验证实际 OpenResty、Kong、TLS、网络和流式行为。
 
 ## D · GitOps 与验收（草稿隔离，未发布）
 
-- [x] teamclu-k8s 分支 feat/apps-kong-dev-draft 的 drafts/apps-gateway-dev 包含独立 ClusterIP、双向 9443 策略、只读证书挂载、现有明确 Host 灰度配置和离线检查。授权与直连关闭。当前基础镜像不能加载新插件，不可直接部署。Dev Cloud API 为单副本 Recreate，更新有中断窗口，轮换前须确认发布方式。
+- [x] teamclu-k8s 分支 feat/apps-kong-dev-draft 的 drafts/apps-gateway-dev 包含独立 ClusterIP、双向 9001 策略、现有明确 Host 灰度配置和离线检查。授权与直连关闭。当前基础镜像不能加载新插件，不可直接部署。Dev Cloud API 为单副本 Recreate，更新有中断窗口，发布前须确认中断窗口。
 - [x] 离线基线 df8d056，网关 Dev 清单、配置、Kustomization、Argo 入口及 Dev App Ingress 已与 GitHub main 对照。Dev 网关、Prod 网关、Dev Cloud API、Dev 公网入口渲染未变。合入前两个仓库均须同步最新基线后复测。
 - [ ] Dev、Prod 共用 teamclu-public。先确认隔离的验收入口和精确规则优先级，禁止向共享监听器同时添加两个环境的无 Host 规则。尚未获得真实集群证据，未放通 FC 443 或添加 ALB 兜底。
 

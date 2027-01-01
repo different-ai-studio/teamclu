@@ -2,16 +2,15 @@
 local null, answer, sent, upstream, response, calls, route, err = {}, nil
 package.loaded["cjson.safe"] = { null = null, encode = function(t) sent=t; return "metadata" end,
   decode = function(s) assert(s=="decision"); return answer end }
-package.loaded["ngx.ssl"] = {parse_pem_cert=function() return "cert" end, parse_pem_priv_key=function() return "key" end}
 package.loaded["resty.http"] = {new=function()
   return {
     set_timeouts=function(_,c,_,r) assert(c==300 and r==2000) end,
     connect=function(_,opts)
       calls=calls+1
-      assert(opts.host=="app-gateway-auth.teamclu-dev.svc.cluster.local" and opts.port==9443)
-      assert(opts.scheme=="https" and opts.ssl_verify and opts.ssl_server_name==opts.host)
-      assert(opts.ssl_client_cert=="cert" and opts.ssl_client_priv_key=="key")
-      if err=="tls" then return nil,"failed" end
+      assert(opts.host=="app-gateway-auth.teamclu-dev.svc.cluster.local" and opts.port==9001)
+      assert(opts.scheme=="http" and not opts.ssl_verify and not opts.ssl_server_name)
+      assert(not opts.ssl_client_cert and not opts.ssl_client_priv_key)
+      if err=="connect" then return nil,"failed" end
       return true
     end,
     request=function(_,req)
@@ -35,10 +34,6 @@ for _,field in ipairs(schema.fields[3].config.fields) do
 end
 assert(defaults.direct==false and defaults.all_apps==false)
 local plugin=dofile("plugins/teamclu-app-gateway/handler.lua")
-local open=io.open
-io.open=function() return {read=function() return "pem" end,close=function() end} end
-plugin:init_worker()
-io.open=open
 local host="fin.example.org"
 local conf={ namespace="teamclu-dev",region="cn-hangzhou",login_host="login.apps.dev.teamclu.cn",
   direct_hosts={host},reserved_hosts={"api.dev.teamclu.cn"},connect_timeout=300,read_timeout=2000,direct=true }
@@ -105,7 +100,7 @@ reset();route="user-apps";conf.direct=false;run(nil,0);assert(upstream["x-teamcl
 reset();run(404,0);conf.direct=true
 reset();upstream.cookie={"__teamclu_app_session=x","__teamclu_app_session=y"};run(400,0)
 reset();ngx.var.upstream_uri="/changed";run(400,0)
-for _,e in ipairs({"tls","timeout",302,401,500}) do reset();err=e;run(503,1) end
+for _,e in ipairs({"connect","timeout",302,401,500}) do reset();err=e;run(503,1) end
 for _,h in ipairs({"localhost","a.b.cn-hangzhou-vpc.fcapp.run","x.cn-beijing-vpc.fcapp.run",origin..":443",origin..".example.org","127.0.0.1"}) do reset();answer.originHost=h;run(503,1) end
 for _,patch in ipairs({{extra=true},{identity={userId="bad\r\nheader"}},{renewalCookie="a=1"},{originAuthorization=""},{decision="unknown"}}) do
   reset();for k,v in pairs(patch) do answer[k]=v end;run(503,1)

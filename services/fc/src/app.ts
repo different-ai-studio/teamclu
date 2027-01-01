@@ -131,7 +131,7 @@ function vanityRequestHost(c: { req: { header: (n: string) => string | undefined
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
-  // This route belongs exclusively to the private mTLS listener.
+  // This route belongs exclusively to the private HTTP listener.
   app.all("/internal/app-gateway/authorize", c => c.notFound());
 
   // This untrusted marker can only narrow routing. It grants no permissions.

@@ -59,7 +59,7 @@ function parseMetadata(raw: unknown) {
   return { host, path, origin, request: new Request(url, { method, headers }) };
 }
 
-// Only for the future authenticated internal listener. Never fall through to API routes.
+// Only for the network-restricted internal listener. Never fall through to API routes.
 export async function authorizeAppRequest(raw: unknown, deps: Dependencies): Promise<Decision> {
   const env = deps.env ?? process.env;
   const unavailable = { decision: "respond", status: 503 } as const;

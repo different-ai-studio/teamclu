@@ -1,36 +1,16 @@
 local http = require "resty.http"
 local json = require "cjson.safe"
-local ssl = require "ngx.ssl"
 local null = json.null
 local plugin = { VERSION = "0.1.0", PRIORITY = 950 }
-local cert, key
 local session = "__teamclu_app_session"
 
--- Only the authorization cosocket uses this client identity. Rotate by rollout.
-local function pem(file, parse)
-  local f = io.open("/etc/apps-gateway/" .. file, "rb")
-  if not f then return end
-  local data = f:read("*a")
-  f:close()
-  return parse(data)
-end
-
-function plugin:init_worker()
-  cert = pem("tls.crt", ssl.parse_pem_cert)
-  key = pem("tls.key", ssl.parse_pem_priv_key)
-end
-
 local function authorize(conf, input)
-  if not cert or not key then return end
   local body = json.encode(input)
   if not body or #body > 32768 then return end
   local host = "app-gateway-auth." .. conf.namespace .. ".svc.cluster.local"
   local client = http.new()
   client:set_timeouts(conf.connect_timeout, conf.read_timeout, conf.read_timeout)
-  local ok = client:connect({
-    scheme = "https", host = host, port = 9443, ssl_verify = true,
-    ssl_server_name = host, ssl_client_cert = cert, ssl_client_priv_key = key,
-  })
+  local ok = client:connect({ scheme = "http", host = host, port = 9001 })
   if not ok then return end
   local res = client:request({
     method = "POST", path = "/internal/app-gateway/authorize", body = body,
