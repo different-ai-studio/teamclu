@@ -18,8 +18,8 @@ export function placement(pins: Pins, name: string | null): Placement {
   const pin = pins.profiles[normalizeInfraProfile(name) ?? "default"];
   const { platform } = resolveAppPlatform(name);
   verify(platform?.inventory && pin && platform.bucket === pin.bucket && platform.region === pin.region);
-  const { account, region, bucket, fileBuckets } = pin;
-  return { ...pin, driver: platform.inventory({ account, region, bucket, fileBuckets }) };
+  const { account, region, bucket, fileBuckets, fcResourceGroupId } = pin;
+  return { ...pin, driver: platform.inventory({ account, region, bucket, fileBuckets, fcResourceGroupId }) };
 }
 
 export async function scanOrphans(pins: Pins, known: ReadonlySet<string>): Promise<Orphan[]> {

@@ -38,6 +38,7 @@
 ```
 
 - prod 使用独立 prod 键和运行 ID。platform 必须唯一等于 SUPABASE_URL。每个 profile 均按原账号独立维护，空 profile 使用 default。dbHost 取 URL.host。fileBuckets、history 和 markerHash 可省。history 只接受经独立核验的成功部署回执，容器使用 image-sha256 和裸 SHA256。revision 也可为原始 sha256:… 或 null。无证明不得补写。
+- 若 FC 读取身份限定在资源组内，先独立核对该 profile 的原始资源组，在不可变 pins 的 profile 中填写 `fcResourceGroupId` 并核实同组 `fc:ListFunctions` 权限。仅当应用未部署、无在服端点和回执，且 GetFunction 返回 403 AccessDenied 时，允许按该组和精确函数名查一次。只有明确的空列表且无下一页才能作为组内缺失证据。存在同名函数、响应不完整、权限不足或归属不清均停止，禁止把 403 直接当作 404。
 - 将检查点和报告分别放在 Git 外两个互不嵌套的现有 0700 目录中。同一运行保持目标、密钥、构建与 pins 不变，每个运行 ID 仅允许一个执行进程。
 - 本版检查点格式为 a1-batch-v1。未接管的旧演练请使用新运行 ID 从盘点开始。不要跨版本混用检查点。若发现已提交的旧版接管，先核实原始回执，禁止重置状态或重复切换。
 

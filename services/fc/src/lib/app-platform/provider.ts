@@ -192,7 +192,13 @@ export type LogsDriver =
   | { ops?: undefined; destination?: undefined; unavailableReason: string };
 
 // Inventory is optional. No provider fallback may infer resource ownership.
-export type InventoryPin = { account: string; region: string; bucket: string; fileBuckets?: string[] };
+export type InventoryPin = {
+  account: string;
+  region: string;
+  bucket: string;
+  fileBuckets?: string[];
+  fcResourceGroupId?: string;
+};
 export type InventoryCloudSource = Pick<Source,
   "appId" | "status" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
   "bucket" | "runtime" | "customDomain" | "verifiedAt">;

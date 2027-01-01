@@ -660,3 +660,40 @@ test("A1 adopts only observed legacy live Functions without inventing a Git or a
   fn.functionArn = "acs:fc:" + region + ":" + account + ":functions/" + s.environmentCode;
   await blocked();
 });
+
+test("A1 only accepts a denied FC lookup after an exact empty list in the pinned group", async () => {
+  const s = { ...source(), fcFunctionName: "example" };
+  const group = "rg-example";
+  const denied = { statusCode: 403, code: "AccessDenied" };
+  const calls: unknown[] = [];
+  let body: Record<string, unknown> = { functions: [] };
+  let failure = denied;
+  const client = {
+    getFunction: async () => { throw failure; },
+    listFunctions: async ({ resourceGroupId, functionName, limit }) => {
+      calls.push({ resourceGroupId, functionName, limit });
+      return { body };
+    },
+  } as unknown as Parameters<typeof readCompute>[3];
+  const pin = { account, region, fcResourceGroupId: group };
+  await assert.rejects(readCompute(s, { account, region }, undefined, client));
+  await assert.rejects(readCompute(s, { ...pin, fcResourceGroupId: " " }, undefined, client));
+  await assert.rejects(readCompute(s, pin, {
+    revision: null, attempt: b, artifact: "123", functionId: "function-1", kind: "fc-zip-checksum",
+  }, client));
+  await assert.rejects(readCompute({ ...s, status: "live" }, pin, undefined, client));
+  await assert.rejects(readCompute({ ...s, endpoint: "https://example.test" }, pin, undefined, client));
+  failure = { statusCode: 403, code: "Forbidden" };
+  await assert.rejects(readCompute(s, pin, undefined, client));
+  assert.equal(calls.length, 0);
+  failure = denied;
+  assert.deepEqual(await readCompute(s, pin, undefined, client), { runtime: { state: "absent" }, resources: [] });
+  assert.deepEqual(calls, [{ resourceGroupId: group, functionName: "example", limit: 1 }]);
+  for (body of [{}, { functions: [], nextToken: "more" }, { functions: [{ functionName: "example" }] },
+    { functions: [{ functionName: "other" }] }]) {
+    await assert.rejects(readCompute(s, pin, undefined, client));
+  }
+  await assert.rejects(readCompute(s, pin, undefined, {
+    ...client, listFunctions: async () => { throw Error("list denied"); },
+  }), /list denied/);
+});
