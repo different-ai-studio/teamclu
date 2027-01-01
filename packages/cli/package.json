@@ -1,8 +1,11 @@
 {
   "name": "@teamclu/cli",
   "version": "0.1.1",
-  "description": "TeamClu ops CLI — marketplace publish today; mcp / env / knowledge later",
+  "description": "TeamClu ops CLI — marketplace & partner catalog publish today; mcp / env / knowledge later",
   "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "bin": {
     "teamclu": "bin/teamclu.js"
   },

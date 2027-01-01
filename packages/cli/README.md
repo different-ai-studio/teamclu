@@ -69,11 +69,41 @@ export TEAMCLU_API_BASE=https://teamclaw-api.ucar.cc
 export TEAMCLU_ADMIN_SECRET=…
 ```
 
+## Partner Catalog (SaaS Partners)
+
+Publish partner-scoped skills and capability packs (`pack.yaml`) to TeamClu using an independent `TEAMCLU_PARTNER_PUBLISH_SECRET` (never shared with `MARKETPLACE_ADMIN_SECRET`):
+
+```bash
+export TEAMCLU_PARTNER_PUBLISH_SECRET=…
+export TEAMCLU_API_BASE=https://api.teamclu.cn
+
+# 1. Publish a partner skill (hidden files like .DS_Store are automatically excluded)
+teamclu partner skill publish ./skills/dynamic-query \
+  --provider betly \
+  --changelog "切换到 betly-cli"
+
+# 2. Publish or update a capability pack manifest (verifies exact npm versions first)
+teamclu partner pack publish ./pack.yaml \
+  --provider betly \
+  --changelog "升级 @betly/cli 到 0.2.0"
+
+# 3. Inspect current revision & history
+teamclu partner pack status --provider betly --pack betly-core
+
+# 4. Roll back to an earlier revision snapshot
+teamclu partner pack rollback \
+  --provider betly \
+  --pack betly-core \
+  --to-revision 1 \
+  --changelog "回滚 0.2.0 回归"
+```
+
 ## Domains
 
 | Domain | Status |
 |--------|--------|
 | `marketplace` | ready (`publish`) |
+| `partner` | ready (`skill publish`, `pack publish/status/rollback`) |
 | `mcp` | planned |
 | `env` | planned |
 | `knowledge` | planned |

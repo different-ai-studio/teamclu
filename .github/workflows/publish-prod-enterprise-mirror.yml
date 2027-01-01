@@ -1,0 +1,131 @@
+name: Publish a production mirror to Hangzhou ACR Enterprise
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - deploy/image-mirrors/**
+      - .github/scripts/publish-enterprise-mirror.py
+      - .github/workflows/publish-prod-enterprise-mirror.yml
+      - scripts/lib/test_enterprise_mirror.py
+  workflow_dispatch:
+    inputs:
+      image:
+        description: Approved entry in deploy/image-mirrors/hangzhou-prod.json
+        required: true
+        type: string
+      verify_only:
+        description: Verify the existing immutable Enterprise image without publishing
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/publish-enterprise-mirror.py deploy/image-mirrors/hangzhou-prod.json
+      - run: python3 scripts/lib/test_enterprise_mirror.py
+
+  mirror:
+    if: >-
+      github.repository == 'different-ai-studio/teamclu' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    environment: hangzhou-prod-acr-mirror
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: hangzhou-prod-acr-mirror
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check that the Enterprise publisher is configured
+        shell: bash
+        env:
+          PUBLISHER_ROLE: ${{ vars.HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN }}
+          OIDC_PROVIDER: ${{ vars.HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN }}
+          ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
+        run: |
+          if [[ ! "$PUBLISHER_ROLE" =~ ^acs:ram::[0-9]+:role/[a-zA-Z0-9_-]+$ ||
+            ! "$OIDC_PROVIDER" =~ ^acs:ram::[0-9]+:oidc-provider/[a-zA-Z0-9_-]+$ ||
+            ! "$ACR_INSTANCE" =~ ^cri-[a-z0-9]+$ ]]; then
+            printf '%s\n' 'Configure the publisher role ARN, OIDC provider ARN, and Enterprise ACR instance ID.' >&2
+            exit 1
+          fi
+
+      - name: Install registry clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          mkdir -p "$RUNNER_TEMP/aliyun-acr-cli"
+          archive="$RUNNER_TEMP/aliyun-acr-cli/aliyun-cli-linux-3.5.1-amd64.tgz"
+          curl --fail --silent --show-error --location \
+            'https://github.com/aliyun/aliyun-cli/releases/download/v3.5.1/aliyun-cli-linux-3.5.1-amd64.tgz' \
+            --output "$archive"
+          printf '%s  %s\n' '3a9a45b9c7899228074135612d2b7ebbf32abb97826d825787cb454cd3011bdc' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP/aliyun-acr-cli" aliyun
+          printf '%s\n' "$RUNNER_TEMP/aliyun-acr-cli" >> "$GITHUB_PATH"
+
+      - name: Assume the Enterprise mirror publisher role
+        id: alibaba_cloud
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1
+        with:
+          oidc-provider-arn: ${{ vars.HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN }}
+          role-to-assume: ${{ vars.HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN }}
+          role-session-name: mirror-${{ github.run_id }}-${{ github.run_attempt }}
+          role-session-expiration: 3600
+
+      - name: Copy and verify the approved manifest with a temporary registry token
+        shell: bash
+        env:
+          MIRROR: ${{ inputs.image }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
+          ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-id }}
+          ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-secret }}
+          ALIBABA_CLOUD_SECURITY_TOKEN: ${{ steps.alibaba_cloud.outputs.aliyun-security-token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/acr-auth.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          export REGISTRY_AUTH_FILE="$work/auth.json"
+          if ! aliyun cr GetAuthorizationToken --region cn-hangzhou \
+            --InstanceId "$ACR_INSTANCE" --ExpiresInHours 1 > "$work/token.json" 2>/dev/null; then
+            printf 'ACR token exchange failed for the mirror publisher role.\n' >&2
+            exit 1
+          fi
+          username=$(jq -er 'select((.Code | ascii_downcase) == "success") | .TempUsername | select(length > 0)' "$work/token.json")
+          jq -erj '.AuthorizationToken | select(length > 0)' "$work/token.json" |
+            skopeo login --username "$username" --password-stdin teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+          rm -f -- "$work/token.json"
+
+          args=()
+          if [[ "$VERIFY_ONLY" == false ]]; then args+=(--publish); fi
+          mkdir "$RUNNER_TEMP/enterprise-mirror"
+          python3 .github/scripts/publish-enterprise-mirror.py deploy/image-mirrors/hangzhou-prod.json \
+            --name "$MIRROR" --metadata "$RUNNER_TEMP/enterprise-mirror/image.json" "${args[@]}"
+          jq -r '.image_ref' "$RUNNER_TEMP/enterprise-mirror/image.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified mirror digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: prod-enterprise-mirror-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/enterprise-mirror/image.json
+          if-no-files-found: error
