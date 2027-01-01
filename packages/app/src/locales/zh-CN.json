@@ -5003,6 +5003,34 @@
       "personalHint": "这是个人 Agent，只有你能使用。要让团队里的人使用，请先「与团队共享」。",
       "saved": "已保存",
       "menuEntry": "权限"
+    },
+    "acp": {
+      "title": "ACP 智能体状态",
+      "desc": "当前通过标准 Agent Client Protocol 连接外部 CLI，直接使用该 CLI 本机已登录的账号与模型配额",
+      "refresh": "刷新状态与模型",
+      "modelsUnit": "models",
+      "executable": "可执行路径",
+      "binaryMissing": "未在 PATH 中找到 {{cmd}}",
+      "capabilities": "协议能力",
+      "authNote": "账号与订阅由外部 CLI 自行管理。如果未登录或配额变更，请在终端完成登录后点击右上角刷新。"
+    },
+    "runtime": {
+      "title": "本地运行时",
+      "desc": "选择内置托管的 Pi，或通过标准 ACP 协议接入本机已登录的外部智能体（切换后需重启本地服务）",
+      "engineLabel": "运行模式",
+      "piLabel": "Pi（默认托管）",
+      "acpLabel": "ACP（外部智能体）",
+      "acpProviderLabel": "选择 ACP 智能体",
+      "customCmdHint": "自定义命令",
+      "noCommand": "（未设置命令）",
+      "advanced": "自定义命令",
+      "commandLabel": "可执行文件（留空用预设）",
+      "argsLabel": "启动参数（留空用预设）",
+      "commandRequired": "请先填写自定义 ACP 可执行命令",
+      "pendingRestart": "配置文件已指向新运行时，重启本地服务后生效。",
+      "restartNotice": "切换运行时会自动重启本机 amuxd 服务并刷新模型列表。",
+      "applyAndRestart": "保存并重启服务",
+      "restarting": "正在保存并重启…"
     }
   },
   "knowledgeStale": {
