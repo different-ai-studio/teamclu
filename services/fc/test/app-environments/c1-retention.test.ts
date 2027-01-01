@@ -11,7 +11,7 @@ const env = { APPS_FC_ORIGIN_MODE:"private-trigger-jwt",
 const candidate = { versionId:"1", publisher:"first", pending:false };
 const plan = { target, generation:"7", revision:"4", serving:"7", aliasOwner:"last", triggerId:"http-id",
   versions:{"1":"first","7":"last"}, candidates:[candidate], profile:null };
-function fixture(settings = env, overrides = {}, pending = false) {
+function fixture(settings = env, overrides = {}, pending = false, inventory = plan) {
   const actions: string[] = [];
   let present = true;
   const page = (body: any) => async () => ({ body });
@@ -32,7 +32,7 @@ function fixture(settings = env, overrides = {}, pending = false) {
   const provider = makeFcVersions(client as any,target);
   const db = {rpc:async (_, {p_action,p_input}) => {
     actions.push(p_action);
-    const data = ["schedule","list"].includes(p_action) ? pageOf({...plan,candidates:[{...candidate,pending}]})
+    const data = ["schedule","list"].includes(p_action) ? pageOf({...inventory,candidates:[{...candidate,pending}]})
       : p_action==="claim" ? {target,operationId:"gc",versionId:p_input.versionId,pending,publisher:"first"} : true;
     return {data,error:null};
   }};
@@ -73,6 +73,34 @@ test("incomplete pagination, external alias, missing writer authority or replace
     assert.equal((await run()).deleted,0);
     assert.ok(!actions.includes("delete:1"));
   }
+});
+
+test("GC stops when a registered retained version disappears before dispatch", async () => {
+  const inventory = {...plan, versions:{...plan.versions, "6":"retained"}};
+  for (const disappearsOnRead of [1, 2]) {
+    let reads = 0;
+    const {actions, run} = fixture(env, {
+      listFunctionVersionsWithOptions: async () => ({body:{versions:[
+        {versionId:"1",description:"teamclu:first"},
+        ...(++reads < disappearsOnRead ? [{versionId:"6",description:"teamclu:retained"}] : []),
+        {versionId:"7",description:"teamclu:last"},
+      ]}}),
+    }, false, inventory);
+    assert.deepEqual(await run(), {deleted:0,skipped:1});
+    assert.deepEqual(actions, ["schedule","skip"]);
+  }
+});
+
+test("a missing pending version still reconciles via an exact 404 without a delete", async () => {
+  const {actions, run} = fixture(env, {
+    listFunctionVersionsWithOptions: async () => ({body:{versions:[{versionId:"7",description:"teamclu:last"}]}}),
+    getFunctionWithOptions: async (_, request) => {
+      if (request.qualifier === "1") throw {code:"VersionNotFound",statusCode:404};
+      return {body:target};
+    },
+  }, true);
+  assert.deepEqual(await run(), {deleted:1,skipped:0});
+  assert.deepEqual(actions, ["schedule","claim","absent"]);
 });
 
 test("uninstall refuses foreign children and tears down only managed stable before numeric versions",async()=>{

@@ -18,8 +18,11 @@ export type FcInventory = {
   triggerId: string; versions: Record<string, string>;
 };
 
+export type FcGcCandidate = { versionId: string; publisher: string; pending: boolean };
+export type FcGcInventory = FcInventory & { candidates: readonly FcGcCandidate[] };
+
 export interface FcVersions {
-  checkGc?(plan: FcInventory, id: string): Promise<boolean>;
+  checkGc?(plan: FcGcInventory, id: string): Promise<boolean>;
   absent?(ref: VersionRef): Promise<boolean>;
   cleanupManaged?(plan: FcInventory, stage: "before" | "aliases" | "versions" | "function",
     signal: AbortSignal, beforeDelete: () => void): Promise<void | string>;
@@ -34,7 +37,7 @@ export interface FcVersions {
   readStable(target: FcTarget, proof?: AliasProof): Promise<{ primary: string; weighted: string[] } | null>;
   switchStable(target: FcTarget, intent: SwitchIntent, proof?: DispatchProof): Promise<void>;
   references(target: FcTarget): Promise<Set<string>>;
-  remove(ref: VersionRef, authorize?: () => Promise<void>): Promise<void>;
+  remove(ref: VersionRef | (VersionRef & FcGcInventory), authorize?: () => Promise<void>): Promise<void>;
 }
 
 /** Server-side expected ZIP write, never returned to the caller. */
@@ -243,6 +246,15 @@ export function makeFcVersions(
     return { ids, alias, qualifiers };
   }
 
+  async function checkGc(plan: FcGcInventory, versionId: string) {
+    check(versionId !== plan.serving && plan.versions[numeric(versionId)]);
+    const { ids } = await inspect(plan, "gc");
+    const pending = new Set(plan.candidates.filter(candidate => candidate.pending).map(candidate => candidate.versionId));
+    // Only a recorded delete attempt can explain an absent registry entry.
+    check(Object.keys(plan.versions).every(id => ids.has(id) || pending.has(id)));
+    return ids.has(versionId);
+  }
+
   async function absent({ target, versionId }: VersionRef) {
     await identity(target);
     if ((await versions(target)).some(row => row.versionId === numeric(versionId))) return false;
@@ -255,10 +267,7 @@ export function makeFcVersions(
   }
 
   return {
-    checkGc: (plan, id) => read(async () => {
-      check(id !== plan.serving && plan.versions[numeric(id)]);
-      return (await inspect(plan, "gc")).ids.has(id);
-    }),
+    checkGc: (plan, id) => read(() => checkGc(plan, id)),
     absent: ref => read(() => absent(ref)),
     cleanupManaged: (plan, stage, signal, beforeDelete) => read(async () => {
       const name = plan.target.functionName;
@@ -378,8 +387,13 @@ export function makeFcVersions(
       }
     },
     references: target => read(() => references(target)),
-    async remove({ target, versionId }, authorize) {
+    async remove(ref, authorize) {
+      const { target, versionId } = ref;
       await read(async () => {
+        if ("candidates" in ref) {
+          check(await checkGc(ref, versionId));
+          return;
+        }
         await identity(target);
         check((await versions(target)).some(row => row.versionId === numeric(versionId)));
         check(!(await references(target)).has(versionId));
