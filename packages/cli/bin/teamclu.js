@@ -6,12 +6,18 @@
  * Reserved (planned): mcp, env, knowledge
  */
 import { runMarketplace } from "../src/marketplace/index.mjs";
+import { runPartner } from "../src/partner/index.mjs";
 
 const DOMAINS = {
   marketplace: {
     status: "ready",
     run: runMarketplace,
     help: "marketplace publish <dir> --slug <slug> --changelog <text> [--promote] [--no-create]",
+  },
+  partner: {
+    status: "ready",
+    run: runPartner,
+    help: "partner <skill|pack> <publish|status|rollback> …",
   },
   mcp: {
     status: "planned",
@@ -42,6 +48,10 @@ function printHelp(code = 0) {
     "Env (marketplace):",
     "  TEAMCLU_API_BASE or MARKETPLACE_API_BASE   default https://api.teamclu.cn",
     "  TEAMCLU_ADMIN_SECRET or MARKETPLACE_ADMIN_SECRET  required (x-webhook-secret)",
+    "",
+    "Env (partner):",
+    "  TEAMCLU_PARTNER_PUBLISH_SECRET             required (Authorization: Bearer)",
+    "  TEAMCLU_PARTNER_API_BASE or TEAMCLU_API_BASE  default https://api.teamclu.cn",
     "",
     "Install:",
     "  npx @teamclu/cli marketplace publish ./skill --slug x --changelog '…' --promote",
