@@ -138,6 +138,7 @@ test("uses the immutable run-attempt tag for DB migration builds", (t) => {
   const valid = runPublisher(t, { operation: "promote", service: "db-migrate", requestedSourceCommit: sourceCommit, sourceTag: sourceCommit + "-12345-2" });
   assert.equal(valid.status, 0, valid.stderr);
   assert.match(valid.metadata.image_ref, /teamclu-prod-db-migrate@sha256:/);
+  assert.deepEqual(Object.keys(valid.metadata).sort(), ["build_run", "digest", "image", "image_ref", "platform", "source_commit"]);
   const stale = runPublisher(t, { operation: "promote", service: "db-migrate", requestedSourceCommit: sourceCommit, sourceTag: sourceCommit + "-12345-1" });
   assert.notEqual(stale.status, 0);
   assert.equal(stale.metadata, false);

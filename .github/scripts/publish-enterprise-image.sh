@@ -107,11 +107,12 @@ if [[ "$operation" != verify ]]; then
 fi
 
 jq -n --arg image "$vpc_image" --arg ref "$vpc_reference" --arg digest "$expected_digest" \
-  --arg config "$config_digest" --arg source "$source_commit" --arg operation "$operation" \
+  --arg config "$config_digest" --arg source "$source_commit" --arg operation "$operation" --arg service "$service" \
   --arg run "https://github.com/different-ai-studio/teamclu/actions/runs/$GITHUB_RUN_ID" '
   {source_commit: $source, image: $image, digest: $digest, image_ref: $ref,
    platform: "linux/amd64", config_digest: $config, verification_run: $run}
   | if $operation == "promote" then . + {build_run: $run} else . end
+  | if $service == "db-migrate" then del(.config_digest, .verification_run) else . end
 ' > "$work/image.json"
 mv "$work/image.json" "$metadata"
 
