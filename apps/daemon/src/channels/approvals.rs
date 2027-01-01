@@ -5,8 +5,9 @@
 //! card for either, but nobody may be at that desktop, and the person in the
 //! chat used to wait out the whole turn timeout with no idea why. So the
 //! request is also put to the chat — as buttons where the channel has them —
-//! and anyone in it can settle it: `/allow`, `/always`, `/deny` for a
-//! permission, `/answer` (or `/deny` to skip) for a question.
+//! and the person who started the turn — or a configured approver — can
+//! settle it: `/allow`, `/always`, `/deny` for a permission, `/answer` (or
+//! `/deny` to skip) for a question. In a group chat a passer-by cannot.
 //!
 //! The chat never resolves anything itself. Its decision goes to the daemon's
 //! run loop, through the same first-come gate a desktop answer uses, so
@@ -286,6 +287,17 @@ pub struct ApprovalDesk {
     pending: Mutex<HashMap<String, Vec<ApprovalRequest>>>,
     watchers: Mutex<HashMap<String, mpsc::UnboundedSender<ApprovalRequest>>>,
     resolver: mpsc::Sender<ChatDecision>,
+    /// Who started the turn that raised the request, keyed by ACP session.
+    requesters: Mutex<HashMap<String, TurnRequester>>,
+    /// Extra people who may approve, besides the requester. Empty = only the
+    /// requester (DMs already have a single sender).
+    approvers: Mutex<Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+struct TurnRequester {
+    sender_id: String,
+    is_group: bool,
 }
 
 enum Pick {
@@ -301,7 +313,50 @@ impl ApprovalDesk {
             pending: Mutex::new(HashMap::new()),
             watchers: Mutex::new(HashMap::new()),
             resolver,
+            requesters: Mutex::new(HashMap::new()),
+            approvers: Mutex::new(Vec::new()),
         }
+    }
+
+    pub fn set_approvers(&self, approvers: Vec<String>) {
+        *self.approvers.lock().unwrap() = approvers
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+
+    pub fn note_requester(&self, session: &str, sender_id: &str, is_group: bool) {
+        self.requesters.lock().unwrap().insert(
+            session.to_string(),
+            TurnRequester {
+                sender_id: sender_id.to_string(),
+                is_group,
+            },
+        );
+    }
+
+    /// Whether `sender_id` may settle a request in this session.
+    ///
+    /// Direct chats have one human, so anyone there is the requester. In a
+    /// group only the person who started the turn, or someone on
+    /// `approval_from`, may allow or deny.
+    pub fn may_decide(&self, session: &str, sender_id: &str) -> bool {
+        let requester = self.requesters.lock().unwrap().get(session).cloned();
+        let Some(requester) = requester else {
+            return true;
+        };
+        if !requester.is_group {
+            return true;
+        }
+        if requester.sender_id == sender_id {
+            return true;
+        }
+        self.approvers
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|id| id == "*" || id == sender_id)
     }
 
     /// Receive this session's requests for as long as the guard lives. The
@@ -341,6 +396,7 @@ impl ApprovalDesk {
     /// The turn is over; nothing it asked for can be answered any more.
     pub fn clear(&self, session: &str) {
         self.pending.lock().unwrap().remove(session);
+        self.requesters.lock().unwrap().remove(session);
     }
 
     /// Take the request `decision` is about: the one `target` names, or the
@@ -850,5 +906,18 @@ mod tests {
             DecideOutcome::NothingPending
         );
         assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_group_passer_by_cannot_approve() {
+        let (tx, _rx) = mpsc::channel(1);
+        let desk = ApprovalDesk::new(tx);
+        desk.note_requester("s1", "alice", true);
+        assert!(desk.may_decide("s1", "alice"));
+        assert!(!desk.may_decide("s1", "bob"));
+        desk.set_approvers(vec!["bob".into()]);
+        assert!(desk.may_decide("s1", "bob"));
+        desk.note_requester("s2", "alice", false);
+        assert!(desk.may_decide("s2", "carol"));
     }
 }

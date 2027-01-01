@@ -26,12 +26,25 @@ use crate::config::{
 };
 
 /// What a proactive send actually did. `delivery` is `sent` when the channel
-/// acked the message, or `queued` when WeCom parked the text in its in-memory
-/// outbox because the long connection was down.
+/// acked the message, or `queued` when WeCom parked the text in its outbox
+/// because the long connection was down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendOutcome {
     pub delivery: &'static str,
     pub bot_id: Option<String>,
+}
+
+/// One WeCom bot as `wecom-bots-status` reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeComBotStatusRow {
+    pub bot_id: String,
+    pub connected: bool,
+    pub error: Option<String>,
+    pub last_frame_at: Option<String>,
+    pub disconnected_secs: Option<u64>,
+    pub outbox_pending: u64,
+    pub outbox_dropped_full: u64,
+    pub outbox_dropped_retries: u64,
 }
 
 #[derive(Default)]
@@ -343,6 +356,9 @@ impl ChannelManager {
 
         if let Some(c) = &self.cfg.channels.wecom {
             if c.enabled {
+                let mut approvers = c.approval_from.clone();
+                approvers.extend(c.allow_from.iter().cloned());
+                self.approvals.set_approvers(approvers);
                 running.wecom = self.start_wecom_bots(c).await;
             }
         }
@@ -680,23 +696,36 @@ impl ChannelManager {
         ]
     }
 
-    /// Per-bot WeCom status: `(bot_id, connected, last_error, last_frame_at)`.
-    pub async fn wecom_bots_status(&self) -> Vec<(String, bool, Option<String>, Option<String>)> {
+    /// Per-bot WeCom status, including disconnect duration and outbox drops.
+    pub async fn wecom_bots_status(&self) -> Vec<WeComBotStatusRow> {
         let running = self.running.lock().await;
         let mut out = Vec::new();
         for g in running.wecom.iter() {
             let s = g.get_status().await;
-            out.push((
-                g.bot_id().await,
-                s.status == WeComGatewayStatus::Connected,
-                s.error_message,
-                s.last_frame_at,
-            ));
+            out.push(WeComBotStatusRow {
+                bot_id: g.bot_id().await,
+                connected: s.status == WeComGatewayStatus::Connected,
+                error: s.error_message,
+                last_frame_at: s.last_frame_at,
+                disconnected_secs: s.disconnected_secs,
+                outbox_pending: s.outbox_pending,
+                outbox_dropped_full: s.outbox_dropped_full,
+                outbox_dropped_retries: s.outbox_dropped_retries,
+            });
         }
         drop(running);
         for b in self.wecom_blocked.lock().await.iter() {
-            if !out.iter().any(|(id, _, _, _)| id == &b.bot_id) {
-                out.push((b.bot_id.clone(), false, Some(b.reason.clone()), None));
+            if !out.iter().any(|row| row.bot_id == b.bot_id) {
+                out.push(WeComBotStatusRow {
+                    bot_id: b.bot_id.clone(),
+                    connected: false,
+                    error: Some(b.reason.clone()),
+                    last_frame_at: None,
+                    disconnected_secs: None,
+                    outbox_pending: 0,
+                    outbox_dropped_full: 0,
+                    outbox_dropped_retries: 0,
+                });
             }
         }
         out
@@ -847,8 +876,14 @@ impl ChannelManager {
             stream_max_secs: c.stream_max_secs,
             progress_frame_gap_secs: c.progress_frame_gap_secs,
             final_max_retries: c.final_max_retries,
+            allow_from: c.allow_from.clone(),
+            group_allow_from: c.group_allow_from.clone(),
+            approval_from: c.approval_from.clone(),
         };
         gw.set_config(cfg).await;
+        let outbox_path = crate::config::layout::team_state_dir(&self.team_id)
+            .join(format!("wecom-outbox-{}.json", bot.bot_id.trim()));
+        gw.set_outbox_path(outbox_path);
         // One pipeline for every channel; the gateway is left with the
         // protocol. Keep the same Arc the sink holds so MCP sends can
         // piggyback on an open stream bubble.

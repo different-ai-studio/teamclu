@@ -138,6 +138,9 @@ function toDaemonConfig(platform: ChannelPlatform, config: ChannelConfig): Chann
           api_key: b.apiKey || undefined,
           ...runtimeToDaemon(b),
         })),
+        allow_from: stringList(config.allowFrom),
+        group_allow_from: stringList(config.groupAllowFrom),
+        approval_from: stringList(config.approvalFrom),
       };
     }
     case "feishu":
@@ -270,6 +273,9 @@ function fromDaemonConfig(platform: ChannelPlatform, config: ChannelConfig): Cha
             apiKey: b.api_key ?? undefined,
             ...runtimeFromDaemon(b),
           })),
+          allowFrom: stringList(config.allow_from),
+          groupAllowFrom: stringList(config.group_allow_from),
+          approvalFrom: stringList(config.approval_from),
         };
       }
       // Legacy single-bot migration: top-level bot_id/secret/encoding_aes_key
@@ -286,6 +292,9 @@ function fromDaemonConfig(platform: ChannelPlatform, config: ChannelConfig): Cha
       return {
         enabled: Boolean(config.enabled),
         bots: legacy,
+        allowFrom: stringList(config.allow_from),
+        groupAllowFrom: stringList(config.group_allow_from),
+        approvalFrom: stringList(config.approval_from),
       };
     }
     case "feishu":

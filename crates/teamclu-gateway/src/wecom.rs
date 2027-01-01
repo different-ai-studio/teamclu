@@ -705,9 +705,12 @@ pub struct WeComGateway {
     /// been through a real WeCom round trip.
     inbound_sink: Arc<RwLock<Option<Arc<dyn driver::InboundSink>>>>,
     /// Proactive sends that failed while the socket was down. Flushed after
-    /// the next successful subscribe. Process crash is not covered — the
-    /// session already has the reply.
+    /// the next successful subscribe. When a persist path is set, the queue
+    /// survives a daemon restart.
     outbox: WeComOutbox,
+    /// When the link last left Connected. Used to report how long a bot has
+    /// been down, past a transient reconnect.
+    disconnected_since: Arc<RwLock<Option<Instant>>>,
     /// The core-pipeline driver that owns in-flight stream pacers. MCP
     /// `send_to_user` has no `reply_context`, so it cannot `deliver()`; it
     /// upgrades this weak ref to piggyback onto an open stream instead of
@@ -1689,6 +1692,7 @@ impl WeComDriver {
         let Some(pacer) = bubble else {
             let body = match end {
                 driver::TurnEnd::NoAnswer => PROGRESS_CANCELLED.to_string(),
+                driver::TurnEnd::Empty => empty_reply_text(),
                 driver::TurnEnd::Answered => answer,
             };
             if !body.trim().is_empty() {
@@ -1826,6 +1830,10 @@ const PROGRESS_DONE: &str = "✅ 已完成";
 /// …or once it was stopped, which is a different thing from finishing.
 const PROGRESS_CANCELLED: &str = "⏹️ 已取消";
 
+fn empty_reply_text() -> String {
+    i18n::t(i18n::MsgKey::ReplyFinishedNoText, i18n::locale())
+}
+
 /// `button_interaction` takes at most six buttons.
 const MAX_CARD_BUTTONS: usize = 6;
 /// Marks a `reply_context` as the event of a card press (`tcard|req|task`).
@@ -1950,6 +1958,10 @@ fn stream_finish_parts(
         driver::TurnEnd::NoAnswer => (
             format!("⏹️ 已停止 · {}", wecom_delivery::format_elapsed(elapsed)),
             PROGRESS_CANCELLED.to_string(),
+        ),
+        driver::TurnEnd::Empty => (
+            wecom_delivery::elapsed_closing_line(elapsed),
+            empty_reply_text(),
         ),
         driver::TurnEnd::Answered => {
             let body = text.trim();
@@ -2078,6 +2090,24 @@ fn slash_token_start(text: &str) -> Option<usize> {
     None
 }
 
+/// Keep a sender id out of the log. The first two characters stay so two
+/// people can still be told apart in a trace; the rest is not written.
+pub(crate) fn redact_userid(userid: &str) -> String {
+    let userid = userid.trim();
+    if userid.is_empty() {
+        return "-".into();
+    }
+    let prefix: String = userid.chars().take(2).collect();
+    format!("{prefix}…")
+}
+
+fn listed(allow: &[String], id: &str) -> bool {
+    allow.iter().any(|entry| {
+        let entry = entry.trim();
+        entry == "*" || entry == id
+    })
+}
+
 /// Whether a proactive WeCom send reached the long connection.
 ///
 /// `Queued` is an accepted outbox item, not an acknowledgement. Callers that
@@ -2143,6 +2173,7 @@ impl WeComGateway {
             inbound_sink: Arc::new(RwLock::new(None)),
             pending_responses: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             outbox: WeComOutbox::new(),
+            disconnected_since: Arc::new(RwLock::new(None)),
             live_driver: Arc::new(RwLock::new(Weak::new())),
             ws_endpoint: Arc::new(RwLock::new(WECOM_WS_ENDPOINT.to_string())),
             link_timings: Arc::new(RwLock::new(WeComLinkTimings::default())),
@@ -2184,6 +2215,16 @@ impl WeComGateway {
         *self.config.write().await = config;
     }
 
+    /// Persist the outbox under this path so a daemon restart does not drop
+    /// queued proactive sends.
+    pub fn set_outbox_path(&self, path: std::path::PathBuf) {
+        self.outbox.set_persist_path(path);
+    }
+
+    pub fn outbox_stats(&self) -> crate::wecom_outbox::OutboxStats {
+        self.outbox.stats()
+    }
+
     /// The configured bot id for this gateway. Used by the channel manager to
     /// route bot-pinned sends and report per-bot status across a multi-bot fleet.
     pub async fn bot_id(&self) -> String {
@@ -2208,13 +2249,35 @@ impl WeComGateway {
     }
 
     pub async fn get_status(&self) -> WeComGatewayStatusResponse {
-        self.status.read().await.clone()
+        let mut status = self.status.read().await.clone();
+        let stats = self.outbox.stats();
+        status.outbox_pending = stats.pending as u64;
+        status.outbox_dropped_full = stats.dropped_full;
+        status.outbox_dropped_retries = stats.dropped_retries;
+        if status.status != WeComGatewayStatus::Connected {
+            if let Some(since) = *self.disconnected_since.read().await {
+                status.disconnected_secs = Some(since.elapsed().as_secs());
+            }
+        }
+        status
     }
 
     async fn set_status(&self, status: WeComGatewayStatus, error: Option<String>) {
-        let mut s = self.status.write().await;
-        s.status = status;
-        s.error_message = error;
+        {
+            let mut s = self.status.write().await;
+            s.status = status.clone();
+            s.error_message = error;
+        }
+        let mut since = self.disconnected_since.write().await;
+        match status {
+            WeComGatewayStatus::Connected => *since = None,
+            WeComGatewayStatus::Disconnected | WeComGatewayStatus::Error => {
+                if since.is_none() {
+                    *since = Some(Instant::now());
+                }
+            }
+            WeComGatewayStatus::Connecting => {}
+        }
     }
 
     pub async fn start(&self) -> Result<(), String> {
@@ -2712,7 +2775,10 @@ impl WeComGateway {
         let userid = msg.from.as_ref().map(|f| f.userid.as_str()).unwrap_or("");
         println!(
             "[WeCom] Callback: msgid={}, msgtype={}, chattype={}, userid={}",
-            msg.msgid, msg.msgtype, msg.chattype, userid
+            msg.msgid,
+            msg.msgtype,
+            msg.chattype,
+            redact_userid(userid)
         );
         // The core pipeline, when the daemon has wired it. Dedup lives inside
         // it (one store for every channel), so this branch sits ABOVE the
@@ -2726,6 +2792,14 @@ impl WeComGateway {
             };
             match normalize_callback(&msg, &bot_id, &req_id, bot_name.as_deref()) {
                 Some(inbound) => {
+                    if enabled && !self.sender_allowed(&inbound).await {
+                        println!(
+                            "[WeCom] inbound refused by allow_from (chattype={}, userid={})",
+                            msg.chattype,
+                            redact_userid(userid)
+                        );
+                        return;
+                    }
                     if enabled {
                         for att in &inbound.attachments {
                             if let driver::AttachmentSource::Deferred(fetch) = &att.source {
@@ -2939,6 +3013,20 @@ impl WeComGateway {
             .await
     }
 
+    async fn sender_allowed(&self, msg: &driver::InboundMessage) -> bool {
+        let cfg = self.config.read().await;
+        if !cfg.allow_from.is_empty() && !listed(&cfg.allow_from, &msg.sender.external_id) {
+            return false;
+        }
+        if msg.conversation.kind == driver::ConversationKind::Group
+            && !cfg.group_allow_from.is_empty()
+            && !listed(&cfg.group_allow_from, &msg.conversation.id)
+        {
+            return false;
+        }
+        true
+    }
+
     /// Send a proactive message to a WeCom conversation via aibot_send_msg.
     /// Requires the gateway to be connected and the target user to have
     /// previously messaged the bot in that conversation.
@@ -2953,6 +3041,9 @@ impl WeComGateway {
         chat_type: u32,
         text: &str,
     ) -> Result<ProactiveDelivery, String> {
+        if chat_type == 1 && wecom_delivery::is_open_userid(chatid) {
+            return Err(wecom_delivery::open_userid_diagnostic(Some(chatid)));
+        }
         if !text.trim().is_empty() {
             let driver = self.live_driver.read().await.upgrade();
             if let Some(driver) = driver {
@@ -2961,7 +3052,22 @@ impl WeComGateway {
                 }
             }
         }
-        self.send_or_queue(chatid, chat_type, text).await
+        let chunks = if text.len() > wecom_delivery::PROACTIVE_CHUNK_BYTES {
+            wecom_delivery::split_proactive_text(text, wecom_delivery::PROACTIVE_CHUNK_BYTES)
+        } else {
+            vec![text.to_string()]
+        };
+        let mut delivery = ProactiveDelivery::Sent;
+        for (i, chunk) in chunks.iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
+            }
+            match self.send_or_queue(chatid, chat_type, chunk).await? {
+                ProactiveDelivery::Queued => delivery = ProactiveDelivery::Queued,
+                ProactiveDelivery::Sent => {}
+            }
+        }
+        Ok(delivery)
     }
 
     /// Something the agent says to the chat whose turn it is running: shown in
@@ -2989,13 +3095,18 @@ impl WeComGateway {
         {
             Ok(()) => Ok(ProactiveDelivery::Sent),
             Err(e) if is_outbox_failure(&e) => {
-                self.outbox.enqueue(PendingSend {
-                    chatid: chatid.to_string(),
+                if let Some(dropped) = self.outbox.enqueue(PendingSend::text(
+                    chatid.to_string(),
                     chat_type,
-                    text: text.to_string(),
-                    retry_count: 0,
-                });
-                eprintln!("[WeCom] queued proactive send to {chatid} after {e}");
+                    text.to_string(),
+                )) {
+                    eprintln!(
+                        "[WeCom] outbox full; dropped a pending send (dropped_full={})",
+                        self.outbox.stats().dropped_full
+                    );
+                    let _ = dropped;
+                }
+                eprintln!("[WeCom] queued proactive send (chat_type={chat_type}) after {e}");
                 self.schedule_outbox_retry();
                 Ok(ProactiveDelivery::Queued)
             }
@@ -3089,13 +3200,22 @@ impl WeComGateway {
         });
 
         let ack_timeout = self.link_timings.read().await.send_ack_timeout;
-        self.send_json_acked_retry(msg, &req_id, &ws_sink, ack_timeout)
-            .await?;
+        match self
+            .send_json_acked_retry(msg, &req_id, &ws_sink, ack_timeout)
+            .await
+        {
+            Ok(()) => {}
+            Err(SendError::Rejected(reason))
+                if reason.contains("93006") || wecom_delivery::is_open_userid(chatid) =>
+            {
+                return Err(SendError::Rejected(wecom_delivery::open_userid_diagnostic(
+                    Some(chatid),
+                )));
+            }
+            Err(e) => return Err(e),
+        }
 
-        println!(
-            "[WeCom] Proactive message sent to chatid={}, chat_type={}",
-            chatid, chat_type
-        );
+        println!("[WeCom] Proactive message sent (chat_type={chat_type})");
         Ok(())
     }
 
@@ -3203,7 +3323,7 @@ impl WeComGateway {
             userid.clone()
         };
         let bot_id = self.config.read().await.bot_id.clone();
-        sink.accept(driver::InboundMessage {
+        let inbound = driver::InboundMessage {
             conversation: driver::Conversation {
                 channel: "wecom",
                 bot_id: (!bot_id.is_empty()).then_some(bot_id),
@@ -3223,8 +3343,15 @@ impl WeComGateway {
             context_prefix: None,
             after_persisted: None,
             reply_context: Some(card_reply_context(req_id, task_id)),
-        })
-        .await;
+        };
+        if !self.sender_allowed(&inbound).await {
+            println!(
+                "[WeCom] card press refused by allow_from (userid={})",
+                redact_userid(&inbound.sender.external_id)
+            );
+            return true;
+        }
+        sink.accept(inbound).await;
         true
     }
 
@@ -3239,24 +3366,49 @@ impl WeComGateway {
             if i > 0 {
                 tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
             }
-            match self
-                .send_chat_message_attempt(&item.chatid, item.chat_type, &item.text)
-                .await
-            {
+            let send_result = self.flush_one_pending(&item).await;
+            match send_result {
                 Ok(()) => {}
                 Err(e) => {
                     if should_requeue(item.retry_count, max_retries, &e) {
                         item.retry_count += 1;
                         self.outbox.enqueue(item);
                     } else {
+                        self.outbox.note_retry_drop();
                         eprintln!(
-                            "[WeCom] dropping pending send to {} after {}: {e}",
-                            item.chatid, max_retries
+                            "[WeCom] dropping pending send after {max_retries} retries (dropped_retries={}): {e}",
+                            self.outbox.stats().dropped_retries
                         );
                     }
                 }
             }
         }
+    }
+
+    async fn flush_one_pending(&self, item: &PendingSend) -> Result<(), SendError> {
+        if let (Some(filename), Some(encoded)) = (&item.media_filename, &item.media_base64) {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|e| SendError::Rejected(format!("queued file unreadable: {e}")))?;
+            let ws_sink =
+                self.shared_ws_sink.read().await.clone().ok_or_else(|| {
+                    SendError::Transport("WeCom gateway is not connected.".into())
+                })?;
+            let media_type = outbound_media_type(filename, bytes.len());
+            let media_id = self
+                .upload_media(&bytes, filename, media_type, &ws_sink)
+                .await
+                .map_err(SendError::Transport)?;
+            self.send_media_to_chat(&item.chatid, item.chat_type, &media_id, media_type)
+                .await
+                .map_err(SendError::Transport)?;
+        }
+        if item.text.trim().is_empty() {
+            return Ok(());
+        }
+        self.send_chat_message_attempt(&item.chatid, item.chat_type, &item.text)
+            .await
     }
 
     /// Send a WS command and wait for the response (matched by req_id).
@@ -3546,13 +3698,37 @@ impl WeComGateway {
         text: &str,
         media: Option<(Vec<u8>, String)>,
     ) -> Result<ProactiveDelivery, String> {
+        if chat_type == 1 && wecom_delivery::is_open_userid(chatid) {
+            return Err(wecom_delivery::open_userid_diagnostic(Some(chatid)));
+        }
         if let Some((bytes, filename)) = media {
-            let ws_sink = self
-                .shared_ws_sink
-                .read()
-                .await
-                .clone()
-                .ok_or_else(|| "WeCom gateway is not connected.".to_string())?;
+            if self.shared_ws_sink.read().await.is_none() {
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                if let Some(dropped) = self.outbox.enqueue(PendingSend {
+                    chatid: chatid.to_string(),
+                    chat_type,
+                    text: text.to_string(),
+                    retry_count: 0,
+                    media_filename: Some(filename),
+                    media_base64: Some(encoded),
+                }) {
+                    eprintln!(
+                        "[WeCom] outbox full; dropped a pending file send (dropped_full={})",
+                        self.outbox.stats().dropped_full
+                    );
+                    let _ = dropped;
+                }
+                eprintln!(
+                    "[WeCom] queued file send (chat_type={chat_type}); socket is down, will retry after reconnect"
+                );
+                self.schedule_outbox_retry();
+                return Ok(ProactiveDelivery::Queued);
+            }
+            let ws_sink = self.shared_ws_sink.read().await.clone().ok_or_else(|| {
+                "WeCom gateway is not connected. File send is retryable after reconnect."
+                    .to_string()
+            })?;
             let media_type = outbound_media_type(&filename, bytes.len());
             let media_id = self
                 .upload_media(&bytes, &filename, media_type, &ws_sink)
@@ -4082,6 +4258,19 @@ mod progress_line_tests {
     }
 
     #[test]
+    fn an_empty_finished_turn_does_not_look_like_a_stop() {
+        let closing = finish(driver::TurnEnd::Empty, "", &[], Duration::ZERO);
+        assert!(
+            !closing.contains("已停止") && !closing.contains(PROGRESS_CANCELLED),
+            "{closing}"
+        );
+        assert!(
+            closing.contains("未生成文本回复") || closing.contains("without a text reply"),
+            "{closing}"
+        );
+    }
+
+    #[test]
     fn the_kept_bubble_closes_the_progress_block_above_the_answer() {
         let steps = vec!["bash: date".to_string()];
         let closing = finish(
@@ -4491,9 +4680,10 @@ mod normalize_tests {
 
 #[cfg(test)]
 mod proactive_delivery_tests {
-    use super::{proactive_delivery_after, ProactiveDelivery, WeComGateway};
+    use super::{proactive_delivery_after, redact_userid, ProactiveDelivery, WeComGateway};
     use crate::agent::{AgentError, AgentHandle, AmuxSessionId, TurnOutcome};
     use crate::channel_store::{AttachmentRecord, ChannelStore, EnsureSessionOutcome, StoreError};
+    use crate::driver;
     use crate::wecom_delivery::SendError;
     use async_trait::async_trait;
     use std::sync::Arc;
@@ -4726,14 +4916,91 @@ mod proactive_delivery_tests {
     }
 
     #[tokio::test]
-    async fn a_file_is_not_queued_when_the_socket_is_down() {
+    async fn a_file_is_queued_when_the_socket_is_down() {
         let gw = gateway();
-        let err = gw
+        let outcome = gw
             .send_to_user_with_optional_media("alice", "hi", Some((b"hi".to_vec(), "a.txt".into())))
             .await
+            .unwrap();
+        assert_eq!(outcome, ProactiveDelivery::Queued);
+        let pending = gw.outbox.drain();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].media_filename.as_deref(), Some("a.txt"));
+        assert!(pending[0].media_base64.is_some());
+        assert_eq!(pending[0].text, "hi");
+    }
+
+    #[tokio::test]
+    async fn a_wo_prefixed_userid_is_rejected_before_send() {
+        let gw = gateway();
+        let err = gw
+            .send_chat_message("woABCDEF", 1, "hello")
+            .await
             .unwrap_err();
-        assert!(err.contains("not connected"), "{err}");
+        assert!(err.contains("open_userid"), "{err}");
+        assert!(err.contains("93006"), "{err}");
         assert!(gw.outbox.drain().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_long_proactive_text_is_chunked_into_the_outbox() {
+        let gw = gateway();
+        let text = "字".repeat(2000); // 6000 bytes
+        let outcome = gw.send_chat_message("alice", 1, &text).await.unwrap();
+        assert_eq!(outcome, ProactiveDelivery::Queued);
+        let pending = gw.outbox.drain();
+        assert!(pending.len() > 1, "{}", pending.len());
+        assert!(pending.iter().all(|p| p.text.len() <= 4000));
+    }
+
+    #[test]
+    fn userid_is_redacted_in_logs() {
+        assert_eq!(redact_userid("zhangsan"), "zh…");
+        assert_eq!(redact_userid(""), "-");
+    }
+
+    #[tokio::test]
+    async fn allow_from_blocks_unlisted_senders_and_groups() {
+        let gw = gateway();
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "bot-a".into(),
+            allow_from: vec!["alice".into()],
+            group_allow_from: vec!["g-ok".into()],
+            ..super::WeComConfig::default()
+        })
+        .await;
+        let dm = driver::InboundMessage {
+            conversation: driver::Conversation {
+                channel: "wecom",
+                bot_id: Some("bot-a".into()),
+                kind: driver::ConversationKind::Direct,
+                id: "bob".into(),
+            },
+            sender: driver::ExternalSender {
+                external_id: "bob".into(),
+                display_name: String::new(),
+                email: None,
+            },
+            external_message_id: "m".into(),
+            text: "hi".into(),
+            attachments: Vec::new(),
+            addressed_to_bot: true,
+            quoted_text: None,
+            context_prefix: None,
+            after_persisted: None,
+            reply_context: None,
+        };
+        assert!(!gw.sender_allowed(&dm).await);
+        let mut allowed = dm;
+        allowed.sender.external_id = "alice".into();
+        allowed.conversation.id = "alice".into();
+        assert!(gw.sender_allowed(&allowed).await);
+        allowed.conversation.kind = driver::ConversationKind::Group;
+        allowed.conversation.id = "g-no".into();
+        assert!(!gw.sender_allowed(&allowed).await);
+        allowed.conversation.id = "g-ok".into();
+        assert!(gw.sender_allowed(&allowed).await);
     }
 }
 

@@ -1455,9 +1455,19 @@ impl crate::cron::CronExecutor for SockCronExecutor {
             "target": target,
             "message": message,
         });
-        self.call(|reply_tx| super::SockCommand::ChannelSend { payload, reply_tx })
-            .await
-            .map(|_| ())
+        let reply = self
+            .call(|reply_tx| super::SockCommand::ChannelSend { payload, reply_tx })
+            .await?;
+        match result_str(&reply, "delivery").as_deref() {
+            Some("queued") => Err(
+                "queued: WeCom parked the message because the long connection is down; it has not been delivered"
+                    .into(),
+            ),
+            Some("sent") | None => Ok(()),
+            Some(other) => Err(format!(
+                "channel send finished with delivery {other}; not treated as delivered"
+            )),
+        }
     }
 
     async fn resolve_reply_token(
@@ -1539,7 +1549,8 @@ mod tests {
             }
         });
         assert_eq!(
-            executor.prepare_session("cron/j/r", None, Default::default())
+            executor
+                .prepare_session("cron/j/r", None, Default::default())
                 .await
                 .unwrap(),
             "s-1"

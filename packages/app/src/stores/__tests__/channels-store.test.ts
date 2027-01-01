@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn().mockResolvedValue([]),
+}))
+
 vi.mock('@/lib/daemon/amuxd-channels', () => {
   class AmuxdUnreachableError extends Error {
     constructor() {

@@ -187,6 +187,7 @@ pub enum MsgKey<'a> {
     /// A turn stopped on a tool permission. `bool`: whether "always allow" is
     /// on offer for this request.
     ApprovalRequested(&'a str, bool),
+    ApprovalNotAllowed,
     /// Reply to the approver, also recorded in the session. Who approved is
     /// the sender of the command, so the reply names them.
     ApprovalAllowedOnce(&'a str, &'a str),
@@ -586,6 +587,12 @@ pub fn t(key: MsgKey, locale: Locale) -> String {
         (ApprovalRequested(tool, false), ZhCN) => format!(
             "⏸ 需要审批：{tool}\n回复 /allow 允许 · /deny 拒绝（群聊里请先 @我）。"
         ),
+        (ApprovalNotAllowed, En) => {
+            "Only the person who asked, or a configured approver, can allow or deny this.".into()
+        }
+        (ApprovalNotAllowed, ZhCN) => {
+            "只有发起这次请求的人，或配置的审批人，可以允许或拒绝。".into()
+        }
         (ApprovalAllowedOnce(who, tool), En) => format!("✅ {who} allowed this once: {tool}"),
         (ApprovalAllowedOnce(who, tool), ZhCN) => format!("✅ {who} 允许了本次：{tool}"),
         (ApprovalAllowedAlways(who, tool), En) => format!("✅ {who} always allowed: {tool}"),

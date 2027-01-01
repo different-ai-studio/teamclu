@@ -35,6 +35,18 @@ pub struct WeComConfig {
     pub progress_frame_gap_secs: u64,
     /// How many times a failed proactive send is retried from the outbox.
     pub final_max_retries: u32,
+    /// Sender userids allowed to talk to the bot. Empty means everyone
+    /// (today's behaviour). `*` is also treated as everyone.
+    #[serde(default)]
+    pub allow_from: Vec<String>,
+    /// Group chat ids the bot answers in. Empty means any group.
+    #[serde(default)]
+    pub group_allow_from: Vec<String>,
+    /// Extra people who may approve a tool action in a group, besides the
+    /// person who started the turn. Empty means only the requester (and
+    /// [`Self::owner_id`] when set).
+    #[serde(default)]
+    pub approval_from: Vec<String>,
 }
 
 impl Default for WeComConfig {
@@ -49,6 +61,9 @@ impl Default for WeComConfig {
             stream_max_secs: DEFAULT_STREAM_MAX_SECS,
             progress_frame_gap_secs: DEFAULT_PROGRESS_FRAME_GAP_SECS,
             final_max_retries: DEFAULT_FINAL_MAX_RETRIES,
+            allow_from: Vec::new(),
+            group_allow_from: Vec::new(),
+            approval_from: Vec::new(),
         }
     }
 }
@@ -76,6 +91,22 @@ pub struct WeComGatewayStatusResponse {
     /// silent can be diagnosed without reading daemon logs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_frame_at: Option<String>,
+    /// Seconds this bot has been disconnected. Absent while connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnected_secs: Option<u64>,
+    /// Outbox items waiting to be retried.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outbox_pending: u64,
+    /// Messages dropped because the outbox was full.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outbox_dropped_full: u64,
+    /// Messages dropped after retries were exhausted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outbox_dropped_retries: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Default for WeComGatewayStatusResponse {
@@ -86,6 +117,10 @@ impl Default for WeComGatewayStatusResponse {
             bot_id: None,
             active_sessions: Vec::new(),
             last_frame_at: None,
+            disconnected_secs: None,
+            outbox_pending: 0,
+            outbox_dropped_full: 0,
+            outbox_dropped_retries: 0,
         }
     }
 }
@@ -262,6 +297,8 @@ mod tests {
         assert_eq!(cfg.stream_max_secs, DEFAULT_STREAM_MAX_SECS);
         assert_eq!(cfg.progress_frame_gap_secs, DEFAULT_PROGRESS_FRAME_GAP_SECS);
         assert_eq!(cfg.final_max_retries, DEFAULT_FINAL_MAX_RETRIES);
+        assert!(cfg.allow_from.is_empty());
+        assert!(cfg.approval_from.is_empty());
     }
 
     #[test]

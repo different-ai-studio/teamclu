@@ -232,9 +232,11 @@ impl ChannelCaps {
 pub enum TurnEnd {
     /// The turn produced this text — show it as the answer.
     Answered,
-    /// The turn ended with nothing to show: cancelled, or stopped before it
-    /// wrote anything.
+    /// The user stopped the turn (`/stop`) before it wrote anything.
     NoAnswer,
+    /// The turn finished on its own with no text and no file. Distinct from
+    /// [`Self::NoAnswer`]: the user did not cancel it.
+    Empty,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
