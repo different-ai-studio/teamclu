@@ -63,6 +63,45 @@ test("repairWiki drops dead links, secrets, and stale hashes before lint", () =>
   assert.equal(lint.ok, true, JSON.stringify(lint));
 });
 
+test("repairWiki does not truncate an oversized page", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kb-repair-"));
+  const wikiRoot = path.join(root, "wiki");
+  ensureWikiRepo(wikiRoot);
+  const body = `# 请假\n\n员工请假需提前申请。\n\n病假需要医院证明。\n\n${"细节".repeat(5000)}\n`;
+  write(
+    path.join(wikiRoot, "pages", "leave.md"),
+    serializeFrontmatter(
+      {
+        type: "policy",
+        summary: "请假",
+        managed_by: "llm-wiki",
+        schema_version: 1,
+        sources: [
+          { path: "documents/handbook/leave.md", sha256: "ab".repeat(32), locators: ["heading=请假"] },
+          { path: "documents/handbook/sick.md", sha256: "cd".repeat(32), locators: ["heading=请假"] },
+        ],
+        updated: "2026-09-20",
+      },
+      body,
+    ),
+  );
+  commitAll(wikiRoot, "seed");
+  const before = fs.readFileSync(path.join(wikiRoot, "pages", "leave.md"), "utf8");
+  repairWiki(wikiRoot, {
+    state: {
+      sources: {
+        "documents/handbook/leave.md": { status: "imported", sourceSha256: "ab".repeat(32) },
+        "documents/handbook/sick.md": { status: "imported", sourceSha256: "cd".repeat(32) },
+      },
+    },
+    maxBytes: 8000,
+  });
+  const after = fs.readFileSync(path.join(wikiRoot, "pages", "leave.md"), "utf8");
+  assert.equal(after, before);
+  assert.match(after, /病假需要医院证明/);
+  assert.ok(Buffer.byteLength(after) > 8000);
+});
+
 test("limitCompileDiff drops a file outside the wiki and keeps the compiled page", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "kb-repair-"));
   const wikiRoot = path.join(root, "wiki");

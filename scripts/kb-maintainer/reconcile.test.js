@@ -118,11 +118,11 @@ test("reconcile sorts each queue by priority then path", () => {
   );
 });
 
-test("reconcile ignores extractor cache unless both sides have it", () => {
-  const plan = reconcile({
+test("reconcile recompiles when the extractor cache key changed or was never stored", () => {
+  const changed = reconcile({
     current: [
       {
-        path: "documents/handbook/a.pdf",
+        path: "documents/handbook/a.md",
         sourceSha256: "aaa",
         extractorCacheKey: "v2",
         priority: 10,
@@ -130,15 +130,39 @@ test("reconcile ignores extractor cache unless both sides have it", () => {
     ],
     state: {
       sources: {
-        "documents/handbook/a.pdf": {
+        "documents/handbook/a.md": {
           sourceSha256: "aaa",
           extractorCacheKey: "v1",
+          affectedPages: ["pages/a.md"],
         },
       },
     },
   });
   assert.deepEqual(
-    plan.update.map((x) => x.path),
-    ["documents/handbook/a.pdf"],
+    changed.update.map((x) => x.path),
+    ["documents/handbook/a.md"],
+  );
+
+  const missing = reconcile({
+    current: [
+      {
+        path: "documents/handbook/b.md",
+        sourceSha256: "bbb",
+        extractorCacheKey: "v2",
+        priority: 10,
+      },
+    ],
+    state: {
+      sources: {
+        "documents/handbook/b.md": {
+          sourceSha256: "bbb",
+          affectedPages: ["pages/b.md"],
+        },
+      },
+    },
+  });
+  assert.deepEqual(
+    missing.update.map((x) => x.path),
+    ["documents/handbook/b.md"],
   );
 });
