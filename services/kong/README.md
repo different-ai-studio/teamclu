@@ -7,6 +7,8 @@
 - 授权使用集群内 HTTP，依靠同命名空间 NetworkPolicy 限制调用方。会话凭证和 Origin JWT 明文传输，隔离未经验证时保持关闭。FC 原生代理必须设置 `KONG_NGINX_PROXY_PROXY_SSL_VERIFY=on`，让 Nginx 在启动时加载 CA。仅在 access 中调用 set_tls_verify(true) 会导致 502。通过 KONG_NGINX_PROXY_PROXY_SSL_TRUSTED_CERTIFICATE 信任系统 CA。检查镜像证书路径、私网 DNS 和出站范围，禁用自动重试。
 - 仅在离线镜像或 Dev 使用测试。不要提交实际 Secret。网关默认访问日志保持关闭，检查错误日志脱敏。
 
+CI 使用 test/dev-draft.yaml，来自 teamclu-k8s 9e2d242 的 drafts/apps-gateway-dev/kong.yaml。变更路由时同步更新测试样本，灰度前使用实际候选配置重跑。
+
 从 services/kong 运行下列命令。集成脚本使用已有 node:20-slim 和候选镜像，在 Docker 内部网络为模拟 FC 生成临时证书，使用模拟授权服务及 FC，结束后删除环境。参数为 teamclu-k8s 草稿配置路径。
 
 ```sh
