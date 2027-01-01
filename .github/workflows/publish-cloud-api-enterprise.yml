@@ -2,6 +2,10 @@ name: Publish Cloud API to Hangzhou ACR Enterprise
 
 on:
   workflow_call:
+    inputs:
+      build:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       digest:
@@ -35,31 +39,13 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Download the immutable Personal ACR release metadata
-        if: inputs.digest == ''
-        uses: actions/download-artifact@v8
-        with:
-          name: prod-release-teamclu-prod-cloud-api-${{ github.sha }}
-          path: ${{ runner.temp }}/personal-release
-
-      - name: Select and validate the source manifest digest
-        id: source
+      - name: Validate the requested digest
+        if: inputs.build != true
         shell: bash
         env:
           REQUESTED_DIGEST: ${{ inputs.digest }}
         run: |
-          set -euo pipefail
-          digest="$REQUESTED_DIGEST"
-          if [[ -z "$digest" ]]; then
-            digest=$(jq -er --arg commit "$GITHUB_SHA" '
-              select(.source_commit == $commit and .platform == "linux/amd64"
-                and .image == "registry-vpc.cn-hangzhou.aliyuncs.com/teamclu/teamclu-prod-cloud-api"
-                and .image_ref == (.image + "@" + .digest)) | .digest
-            ' "$RUNNER_TEMP/personal-release/image.json")
-            printf 'source_commit=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          fi
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          [[ "$REQUESTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
 
       - name: Check that the Enterprise publisher is configured
         shell: bash
@@ -99,12 +85,16 @@ jobs:
           role-session-name: cloud-api-${{ github.run_id }}-${{ github.run_attempt }}
           role-session-expiration: 3600
 
-      - name: Log in with a temporary registry token and verify the image
+      - name: Set up the Cloud API builder
+        if: inputs.build == true
+        uses: docker/setup-buildx-action@v4
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+
+      - name: Log in to Enterprise ACR with a temporary registry token
         shell: bash
         env:
-          DIGEST: ${{ steps.source.outputs.digest }}
-          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
-          OPERATION: ${{ inputs.verify_only && 'verify' || 'copy' }}
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
           ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
           ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-id }}
           ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-secret }}
@@ -112,6 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          mkdir -p "$DOCKER_CONFIG"
           work=$(mktemp -d "$RUNNER_TEMP/acr-auth.XXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           if ! aliyun cr GetAuthorizationToken --region cn-hangzhou \
@@ -121,16 +112,74 @@ jobs:
           fi
           username=$(jq -er 'select((.Code | ascii_downcase) == "success") | .TempUsername | select(length > 0)' "$work/token.json")
           jq -erj '.AuthorizationToken | select(length > 0)' "$work/token.json" |
-            skopeo login --authfile "$work/auth.json" --username "$username" --password-stdin \
-              teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
-          rm -f -- "$work/token.json"
+            docker login --username "$username" --password-stdin teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+
+      - name: Check for an Enterprise image for this source commit
+        if: inputs.build == true
+        id: existing
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+        run: |
+          set -euo pipefail
+          reference="teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/teamclu/teamclu-prod-cloud-api:$GITHUB_SHA"
+          if skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --raw "docker://$reference" \
+            > "$RUNNER_TEMP/existing-manifest.json" 2> "$RUNNER_TEMP/inspect-error"; then
+            printf 'digest=sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/existing-manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          elif ! grep -Fiq 'manifest unknown' "$RUNNER_TEMP/inspect-error"; then
+            cat "$RUNNER_TEMP/inspect-error" >&2
+            exit 1
+          fi
+
+      - name: Build and push directly to Enterprise ACR
+        if: inputs.build == true && steps.existing.outputs.digest == ''
+        id: build
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+        with:
+          context: services/fc
+          file: services/fc/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/teamclu/teamclu-prod-cloud-api:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/different-ai-studio/teamclu
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=teamclu-prod-cloud-api
+          cache-to: type=gha,scope=teamclu-prod-cloud-api,mode=max
+
+      - name: Verify the image and write immutable metadata
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+          DIGEST: ${{ inputs.build && (steps.existing.outputs.digest || steps.build.outputs.digest) || inputs.digest }}
+          SOURCE_COMMIT: ${{ inputs.build && github.sha || '' }}
+          OPERATION: ${{ inputs.build && 'promote' || inputs.verify_only && 'verify' || 'copy' }}
+        run: |
+          set -euo pipefail
           mkdir "$RUNNER_TEMP/enterprise-release"
-          bash .github/scripts/publish-cloud-api-enterprise.sh "$DIGEST" "$work/auth.json" \
+          bash .github/scripts/publish-cloud-api-enterprise.sh "$DIGEST" "$DOCKER_CONFIG/config.json" \
             "$RUNNER_TEMP/enterprise-release/image.json" "$OPERATION" "$SOURCE_COMMIT"
 
       - name: Upload verified Enterprise Cloud API image metadata
         uses: actions/upload-artifact@v7
         with:
-          name: prod-enterprise-release-teamclu-prod-cloud-api-${{ github.run_id }}-${{ github.run_attempt }}
+          name: >-
+            ${{ inputs.build && format('prod-release-teamclu-prod-cloud-api-{0}', github.sha)
+            || format('prod-enterprise-release-teamclu-prod-cloud-api-{0}-{1}', github.run_id, github.run_attempt) }}
           path: ${{ runner.temp }}/enterprise-release/image.json
           if-no-files-found: error
+          overwrite: ${{ inputs.build == true }}
+
+      - name: Remove temporary registry credentials
+        if: always()
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+        run: |
+          if [[ -f "$DOCKER_CONFIG/config.json" ]]; then
+            docker logout teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+          fi

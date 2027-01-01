@@ -41,7 +41,7 @@ if (args[0] === 'copy') {
   fs.appendFileSync(f.copies, ref + '\\n');
   process.exit(0);
 }
-if (!onEnterprise && f.fault === 'source-gone') process.exit(4);
+if (!onEnterprise && ['source-gone', 'enterprise-only'].includes(f.fault)) process.exit(4);
 if (onEnterprise && f.fault === 'auth') {
   console.error('authentication required');
   process.exit(4);
@@ -51,6 +51,7 @@ if (onEnterprise && ['missing', 'after-copy'].includes(f.fault) && ref.includes(
   process.exit(4);
 }
 if (onEnterprise && f.fault === 'tag' && ref.includes(':sha256-')) process.stdout.write(f.badManifest);
+else if (onEnterprise && f.fault === 'commit-tag' && /:[a-f0-9]{40}$/.test(ref)) process.stdout.write(f.badManifest);
 else if (onEnterprise && ['digest', 'after-copy'].includes(f.fault) && ref.includes('@sha256:')) process.stdout.write(f.badManifest);
 else if (args.includes('--config')) process.stdout.write(onEnterprise && f.fault === 'config' ? '{}' : f.config);
 else process.stdout.write(f.manifest);
@@ -114,4 +115,21 @@ test("does not emit metadata when copy succeeds but Enterprise readback differs"
   assert.notEqual(result.status, 0);
   assert.equal(result.metadata, false);
   assert.equal(result.copied, true);
+});
+
+
+test("finalizes an Enterprise commit build without a Personal image", (t) => {
+  const result = runPublisher(t, { operation: "promote", fault: "enterprise-only", requestedSourceCommit: sourceCommit });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.metadata.digest, result.digest);
+  assert.equal(result.metadata.source_commit, sourceCommit);
+  assert.equal(result.metadata.build_run, result.metadata.verification_run);
+});
+
+
+test("refuses direct build metadata when the Enterprise commit tag resolves elsewhere", (t) => {
+  const result = runPublisher(t, { operation: "promote", fault: "commit-tag", requestedSourceCommit: sourceCommit });
+  assert.notEqual(result.status, 0);
+  assert.equal(result.metadata, false);
+  assert.equal(result.copied, false);
 });
