@@ -202,6 +202,7 @@ export interface EnsureFunctionArgs {
   ossObjectName: string;
   ossBucketName?: string;
   archiveEvidence?: ZipArtifact;
+  verifiedStagingChecksum?: string;
   physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
   checkScopedArchive?: (bucket: string, key: string, checksum: string | undefined, artifact?: ZipArtifact) => string | undefined;
   env: Record<string, string>;
@@ -997,14 +998,14 @@ export function makeFcOps(client: any, cfg: FcOpsConfig) {
 
   async function codeLocation(args: EnsureFunctionArgs, signal?: AbortSignal) {
     const bucket = cfg.bucket;
-    const pinned = args.archiveEvidence?.crc64;
+    const pinned = args.archiveEvidence?.crc64 ?? args.verifiedStagingChecksum;
     if ((args.ossBucketName !== undefined || args.archiveEvidence !== undefined || args.ossObjectName?.startsWith("app-releases/")) &&
         (!args.verifyDeployment || !args.declaration || isContainerKind(args.declaration.build.kind) ||
           args.ossBucketName !== bucket || !validArchiveSource(bucket, args.ossObjectName, args.archiveEvidence))) {
       throw new FunctionArchiveRejectedError();
     }
     let checksum: string | undefined;
-    if (args.verifyDeployment && args.declaration && !isContainerKind(args.declaration.build.kind)) {
+    if ((args.verifyDeployment || pinned !== undefined) && args.declaration && !isContainerKind(args.declaration.build.kind)) {
       try {
         checksum = await verificationCall(signal, async () => cfg.readArchiveChecksum?.(args.ossObjectName, signal, bucket, args.physicalArchive));
       } catch {

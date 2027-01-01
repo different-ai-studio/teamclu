@@ -18,7 +18,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { assertReleaseBucket, assertStagingKey, resolveOssArchive, sealOssArchive, getAppsS3Client, readOssArchiveChecksum, resolveAppsOss, type AppsOssProfile } from "./oss.js";
+import { assertReleaseBucket, assertStagingKey, resolveOssArchive, sealOssArchive, getAppsS3Client, readOssArchiveChecksum, verifyStagedOssZip, resolveAppsOss, type AppsOssProfile } from "./oss.js";
 import type { AppStorageOps } from "../../provisioning/app-storage.js";
 import { aliyunInventory, verifyRemoval, deleteChildren } from "./inventory.js";
 import { aliyunRuntimeDiscovery } from "./runtimes.js";
@@ -122,6 +122,7 @@ function aliyunObjectStore(profile: AppsOssProfile, env: NodeJS.ProcessEnv): Obj
   const client = () => (s3 ??= getAppsS3Client(profile));
   return {
     releaseArchives: aliyunReleaseArchives(profile, client),
+    verifyStagedZip: (key, signal) => verifyStagedOssZip(client(), profile.bucket, key, signal),
     async presignPut(key, expiresInSeconds) {
       if (key.startsWith("app-releases/")) throw Error("Protected release prefix");
       return getSignedUrl(client() as any, new PutObjectCommand({ Bucket: profile.bucket, Key: key }), {
