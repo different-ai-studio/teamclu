@@ -86,7 +86,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP/aliyun-acr-cli" aliyun
           printf '%s\n' "$RUNNER_TEMP/aliyun-acr-cli" >> "$GITHUB_PATH"
 
-      - name: Assume the Enterprise Cloud API publisher role
+      - name: Assume the Enterprise production image publisher role
         id: alibaba_cloud
         uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1
         with:
@@ -95,7 +95,7 @@ jobs:
           role-session-name: ${{ inputs.service }}-${{ github.run_id }}-${{ github.run_attempt }}
           role-session-expiration: 3600
 
-      - name: Set up the Cloud API builder
+      - name: Set up the production image builder
         uses: docker/setup-buildx-action@v4
         env:
           DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
