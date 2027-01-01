@@ -33,10 +33,12 @@ docker run -d --pull=never --name "$net-kong" --network "$net" --network-alias g
   -v "$dir/client:/etc/apps-gateway:ro" -e KONG_DATABASE=off -e KONG_ADMIN_LISTEN=off \
   -e KONG_DECLARATIVE_CONFIG=/etc/apps-gateway/kong.yaml -e KONG_PROXY_ACCESS_LOG=off \
   -e KONG_NGINX_WORKER_PROCESSES=1 \
+  -e KONG_NGINX_PROXY_PROXY_SSL_VERIFY=on -e KONG_NGINX_PROXY_PROXY_SSL_VERIFY_DEPTH=4 \
   -e KONG_NGINX_PROXY_PROXY_SSL_TRUSTED_CERTIFICATE=/etc/apps-gateway/ca.crt \
   -e KONG_DNS_RESOLVER=127.0.0.11 "$image" >/dev/null
 docker exec "$net-fixture" node fixture.mjs check || {
-  docker logs --tail 25 "$net-kong"
+  docker exec "$net-kong" grep -E "proxy_ssl_(verify|trusted)" /usr/local/kong/nginx-kong.conf || true
+  docker logs --tail 25 "$net-kong" |& grep -v request-debug || true
   docker logs --tail 25 "$net-fixture"
   exit 1
 }
