@@ -189,10 +189,11 @@ Provision an approved stable IPv4 egress for the Ubuntu x86-64 runner and add
 its CIDR to the ACR public endpoint allowlist in `teamclu-infra`. Use an existing
 approved egress when available. Create the `hangzhou-prod-acr-publish` GitHub
 environment and restrict deployments to the protected `main` branch. In the
-production account, give its GitHub OIDC RAM role token-exchange permission on
-the Enterprise instance and pull/push access to the private
-`teamclu/teamclu-prod-cloud-api` repository. Keep endpoint administration and
-other repositories outside the publisher policy.
+production account, allow `cr:GetAuthorizationToken` in a separate statement
+with `Resource: "*"`, as required by the ACR API. Scope `cr:PullRepository` and
+`cr:PushRepository` to the exact Enterprise repository ARN for
+`teamclu/teamclu-prod-cloud-api`. Keep endpoint administration and other
+repositories outside the publisher policy. See [ACR RAM authorization](https://help.aliyun.com/en/acr/user-guide/ram-authorization-information).
 
 | GitHub Actions variable | Value |
 | --- | --- |
