@@ -20,11 +20,11 @@
 
 ## C · Kong 插件（代码已实现，镜像待验证）
 
-- [x] 在 services/kong/plugins/teamclu-app-gateway/ 新增 schema.lua 和 handler.lua，先为 access/header_filter 写 PDK 测试。插件静态配置固定内部服务、区域、超时、灰度 Host，禁止用户指定目标。
+- [x] 在 services/kong-plugins/teamclu-app-gateway/ 新增 schema.lua 和 handler.lua，先为 access/header_filter 写 PDK 测试。插件静态配置固定内部服务、区域、超时、灰度 Host，禁止用户指定目标。
 - [x] 明确区分旧登录、回调、动作与普通流量。拒绝 internal 和平台保留 Host。绑定校验失败不得进入普通 API。校验同一 raw path/query，禁重试，设置 HTTPS、目标、Host、SNI，清理头部，处理续期、下载与流式响应。
 - [ ] 以实际 Kong 镜像运行集成用例，覆盖错误 FC 证书、超时、匿名、重放、上传、下载、SSE、302、多 Cookie。对比现有代理，核实身份头和副作用次数。没有实测不得放量。
 
-本地 Lua 5.4 运行 test/gateway.lua，67 个模拟场景通过。Cloud API 376 个相关测试及 TypeScript 检查通过。新增 X-Teamclu-Apps-Only 限制旧入口的回落，未匹配绑定不会进入普通 API。services/kong/test/integration.sh 及 fixture.mjs 已通过语法检查。当前无法连接 Docker daemon，未构建镜像，未验证实际 OpenResty、Kong、TLS、网络和流式行为。
+本地 Lua 5.4 运行 test/gateway.lua，67 个模拟场景通过。Cloud API 376 个相关测试及 TypeScript 检查通过。新增 X-Teamclu-Apps-Only 限制旧入口的回落，未匹配绑定不会进入普通 API。services/kong-plugins/teamclu-app-gateway/test/integration.sh 及 fixture.mjs 已通过语法检查。当前无法连接 Docker daemon，未构建镜像，未验证实际 OpenResty、Kong、TLS、网络和流式行为。
 
 ## D · GitOps 与验收（草稿隔离，未发布）
 

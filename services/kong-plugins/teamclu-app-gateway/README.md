@@ -9,7 +9,7 @@
 
 CI 使用 test/dev-draft.yaml，来自 teamclu-k8s 9e2d242 的 drafts/apps-gateway-dev/kong.yaml。变更路由时同步更新测试样本，灰度前使用实际候选配置重跑。
 
-从 services/kong 运行下列命令。集成脚本使用已有 node:20-slim 和候选镜像，在 Docker 内部网络为模拟 FC 生成临时证书，使用模拟授权服务及 FC，结束后删除环境。参数为 teamclu-k8s 草稿配置路径。
+从 services/kong-plugins/teamclu-app-gateway 运行下列命令。集成脚本使用已有 node:20-slim 和候选镜像，在 Docker 内部网络为模拟 FC 生成临时证书，使用模拟授权服务及 FC，结束后删除环境。参数为 teamclu-k8s 草稿配置路径。
 
 ```sh
 lua test/gateway.lua

@@ -1,4 +1,4 @@
--- Run from services/kong with Lua or OpenResty. No network or app bodies.
+-- Run from services/kong-plugins/teamclu-app-gateway with Lua or OpenResty. No network or app bodies.
 local null, answer, sent, upstream, response, calls, route, err = {}, nil
 package.loaded["cjson.safe"] = { null = null, encode = function(t) sent=t; return "metadata" end,
   decode = function(s) assert(s=="decision"); return answer end }
@@ -26,14 +26,14 @@ end}
 package.loaded["kong.db.schema.typedefs"] = {
   host=function(opts) return opts end, protocols_http={}, no_consumer={},
 }
-local schema=dofile("plugins/teamclu-app-gateway/schema.lua")
+local schema=dofile("schema.lua")
 assert(schema.name=="teamclu-app-gateway")
 local defaults={}
 for _,field in ipairs(schema.fields[3].config.fields) do
   for k,v in pairs(field) do defaults[k]=v.default end
 end
 assert(defaults.direct==false and defaults.all_apps==false)
-local plugin=dofile("plugins/teamclu-app-gateway/handler.lua")
+local plugin=dofile("handler.lua")
 local host="fin.example.org"
 local conf={ namespace="teamclu-dev",region="cn-hangzhou",login_host="login.apps.dev.teamclu.cn",
   direct_hosts={host},reserved_hosts={"api.dev.teamclu.cn"},connect_timeout=300,read_timeout=2000,direct=true }

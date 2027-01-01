@@ -3,7 +3,7 @@ on:
   pull_request:
     branches: [dev, main]
     paths:
-      - services/kong/**
+      - services/kong-plugins/teamclu-app-gateway/**
       - .github/workflows/apps-kong-acceptance.yml
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 8
     defaults:
       run:
-        working-directory: services/kong
+        working-directory: services/kong-plugins/teamclu-app-gateway
     steps:
       - uses: actions/checkout@v7
         with:
