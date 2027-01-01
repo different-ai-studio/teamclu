@@ -55,6 +55,38 @@ create function pg_temp.age(age interval) returns void language sql as $$
  update amux.app_recycle_batches set deleted_at=now()-age,purge_after=now()-age+interval '720 hours'
  where state in ('recycled','purging')
 $$;
+savepoint unpublished_default;
+select pg_temp.recycle(:'ea','restore');
+update amux.apps set default_environment_id=:'ea',default_work_environment_id=:'ea' where id=:'a';
+update amux.app_environment_runtime set projection=projection||'{"fc_status":null}' where environment_id=:'ea';
+update amux.app_environment_runtime set projection=projection||jsonb_build_object('fc_status','uninstalled','undeploy_operation',
+  jsonb_build_object('id',gen_random_uuid(),'status','succeeded')) where environment_id=:'et';
+select pg_temp.recycle(:'et') test_receipt \gset
+select pg_temp.recycle(null) unpublished_receipt \gset
+select pg_temp.age('31 days');
+select pg_temp.claim() first_job \gset
+select is(:'first_job'::jsonb->>'batchId',:'test_receipt'::jsonb->>'operationId','earlier Test batch purges first');
+select throws_ok(format('update amux.app_environments set name=null,branch=null,lifecycle=''purged'',recycle_batch_id=null where id=%L',:'et'),
+ 'PT409','environment_busy','a worker lease cannot clear the branch under a whole-app drain');
+select pg_temp.advance(:'first_job');
+
+savepoint drift;
+update amux.app_environment_runtime set projection=projection-'fc_status' where environment_id=:'ea';
+select is(pg_temp.claim()#>'{targets,0,status}','null'::jsonb,'missing status cannot produce a worker-safe manifest');
+rollback to drift;
+update amux.app_environment_runtime set projection=projection||'{"fc_function_name":"leftover"}' where environment_id=:'ea';
+select is(pg_temp.claim()#>'{targets,0,status}','null'::jsonb,'FC residue cannot produce a worker-safe manifest');
+rollback to drift;
+
+select pg_temp.claim() unpublished_job \gset
+select is(:'unpublished_job'::jsonb->>'batchId',:'unpublished_receipt'::jsonb->>'operationId','whole batch follows Test');
+select is(:'unpublished_job'::jsonb#>>'{targets,0,status}','not_deployed','manifest translates verified explicit null for the worker');
+select is((select prior->:'ea' from amux.app_recycle_batches where id=(:'unpublished_job'::jsonb->>'batchId')::uuid),
+  'null'::jsonb,'manifest translation preserves the original batch receipt');
+select pg_temp.advance(:'unpublished_job');
+select ok(not exists(select from amux.apps where id=:'a'),'unpublished default permits finishing whole purge');
+rollback to unpublished_default;
+
 savepoint early;
 select pg_temp.recycle(:'ea','purge',:'receipt');
 select is(pg_temp.claim(),null::jsonb,'early purge waits for outstanding STS');

@@ -27,6 +27,47 @@ select is(amux.environment_recycle(:'admin',:'b',null,'delete','{}'),'{"legacy":
 select throws_ok(format('select amux.environment_recycle(%L,%L,%L,''delete'',''{}'')',:'admin',:'a',:'eb'),'PT404',null,'foreign target');
 select throws_ok(format('select amux.environment_recycle(%L,%L,null,''delete'',''{"legacySelector":"ignored"}'')',:'admin',:'a'),'PT400',null,'no legacy selector on sticky apps');
 insert into amux.app_forge_repos(app_id,remote_url) values(:'a','https://fixture.invalid/repo.git');
+savepoint null_status;
+update amux.app_environment_runtime set projection=projection||'{"fc_status":null}' where environment_id=:'ea';
+update amux.app_environment_runtime set projection=projection||'{"fc_status":"uninstalled","undeploy_operation":{"status":"succeeded"}}' where environment_id=:'et';
+select throws_ok(format('select pg_temp.recycle(%L)',:'ea'),'PT409','default_or_last','unpublished default still cannot be recycled alone');
+
+savepoint residue;
+update amux.app_environment_runtime set projection=projection||'{"fc_function_name":"leftover"}' where environment_id=:'ea';
+select throws_ok('select pg_temp.recycle(null)','PT409','unverified_residue','null status cannot hide an FC function');
+rollback to residue;
+insert into amux.app_environment_deployments(environment_id,status,finished_at) values(:'ea','succeeded',now());
+select throws_ok('select pg_temp.recycle(null)','PT409','unverified_residue','null status cannot hide a prior successful deployment');
+rollback to residue;
+insert into amux.app_environment_deployments(environment_id,status) values(:'ea','running');
+select throws_ok('select pg_temp.recycle(null)','PT409','runtime_present','null status cannot hide a running deployment');
+rollback to residue;
+update amux.app_environment_runtime set projection=projection-'fc_status' where environment_id=:'ea';
+select throws_ok('select pg_temp.recycle(null)','PT409','uninstall_required','missing status is still unsafe');
+rollback to residue;
+delete from amux.app_environment_runtime where environment_id=:'ea';
+select throws_ok('select pg_temp.recycle(null)','PT409','runtime_present','missing projection is still unsafe');
+rollback to residue;
+
+select lives_ok('select pg_temp.recycle(null)','recycle unpublished default with a successfully uninstalled Test');
+select is((select prior from amux.app_recycle_batches where app_id=:'a'),
+  jsonb_build_object(:'ea','null'::jsonb,:'et','uninstalled'::text),'batch records each original FC status');
+select is(pg_temp.recycle(null)->>'lifecycle','recycled','retry accepts the original null in the batch');
+select is(pg_temp.recycle(null,'restore')->>'lifecycle','active','restore the mixed batch');
+select ok((amux.runtime_app(:'a',:'ea')).fc_status is null and (amux.runtime_app(:'a',:'et')).fc_status='uninstalled',
+  'restore leaves both environments offline');
+rollback to null_status;
+
+savepoint new_app;
+insert into amux.apps(team_id,created_by_actor_id,org_id,name,slug,type)
+  values(:'team','00000000-0000-0010-0000-000000000401',:'team','Unpublished','unpublished','static_web') returning id new_app \gset
+insert into amux.app_environments(app_id,name,branch) values(:'new_app','test','main');
+select ok((select r.projection->'fc_status'='null'::jsonb from amux.apps a join amux.app_environment_runtime r
+  on r.environment_id=a.default_environment_id where a.id=:'new_app'),'new default inherits the initial null status');
+select is(amux.environment_recycle(:'admin',:'new_app',null,'delete','{}')->>'lifecycle','recycled','new app needs no first deploy');
+select is(amux.environment_recycle(:'admin',:'new_app',null,'restore','{}')->>'lifecycle','active','new app restores offline');
+rollback to new_app;
+
 savepoint conflicts;
 update amux.app_forge_repos set auth_kind='gitea_deploy_key' where app_id=:'a';
 select pg_temp.recycle(null) hosted \gset
