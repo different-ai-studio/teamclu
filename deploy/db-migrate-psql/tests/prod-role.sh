@@ -38,6 +38,10 @@ else
     mkdir "$work/prod"
     (cd "$work/prod" && echo fixture > placeholder && sha256sum placeholder > outputs.sha256 && cp outputs.sha256 inputs.sha256)
 fi
+# These synthetic probes exercise the original and legacy adapter paths.
+mkdir "$work/unified"
+cp "$here/unified/steps.sql" "$work/unified/"
+touch "$work/unified/outputs.sha256"
 cd "$work"
 export MIGRATION_PLAN_FILE="$work/migrations/migrations.sha256"
 # Exercise the original entrypoint and runner. Redirect libpq only to the
@@ -56,6 +60,7 @@ run() {
 bundle() {
  echo "$1" > migrations/20261230010101_probe.sql
  (cd migrations && sha256sum *.sql >migrations.sha256)
+ cp migrations/migrations.sha256 unified/legacy.sha256
 }
 deny() {
  local reason=$1
