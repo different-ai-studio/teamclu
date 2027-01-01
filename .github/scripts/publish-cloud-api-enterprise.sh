@@ -3,19 +3,20 @@ set -euo pipefail
 
 expected_digest=${1:?Supply the immutable Cloud API manifest digest}
 auth_file=${2:?Supply the temporary Skopeo authentication file}
-receipt=${3:?Supply the path for the verified release receipt}
+metadata=${3:?Supply the path for the verified image metadata}
 operation=${4:?Supply copy or verify}
 expected_source_commit=${5:-}
 
 [[ "$expected_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Expected a sha256 image manifest digest.' >&2; exit 1; }
 [[ "$operation" == copy || "$operation" == verify ]]
-[[ ! -e "$receipt" ]]
-[[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+[[ ! -e "$metadata" ]]
+[[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
 
 repository=teamclu/teamclu-prod-cloud-api
 source="registry.cn-hangzhou.aliyuncs.com/$repository@$expected_digest"
 enterprise="teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/$repository"
-vpc_reference="teamclu-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/$repository@$expected_digest"
+vpc_image="teamclu-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/$repository"
+vpc_reference="$vpc_image@$expected_digest"
 tag_reference="$enterprise:sha256-${expected_digest#sha256:}"
 
 work=$(mktemp -d)
@@ -83,15 +84,13 @@ if [[ "$operation" == copy ]]; then
   cmp "$work/source-config.json" "$work/target-config.json"
 fi
 
-jq -n --arg ref "$vpc_reference" --arg digest "$expected_digest" --arg config "$config_digest" \
-  --arg source "$source_commit" --arg workflow "$GITHUB_SHA" \
-  --arg run "https://github.com/different-ai-studio/teamclu/actions/runs/$GITHUB_RUN_ID" \
-  --argjson attempt "$GITHUB_RUN_ATTEMPT" '
-  {schema_version: 1, service: "cloud-api", source_commit: $source, image_ref: $ref,
-   digest: $digest, config_digest: $config, platform: "linux/amd64",
-   verification_run: $run, verification_run_attempt: $attempt, workflow_commit: $workflow}
-' > "$work/receipt.json"
-mv "$work/receipt.json" "$receipt"
+jq -n --arg image "$vpc_image" --arg ref "$vpc_reference" --arg digest "$expected_digest" \
+  --arg config "$config_digest" --arg source "$source_commit" \
+  --arg run "https://github.com/different-ai-studio/teamclu/actions/runs/$GITHUB_RUN_ID" '
+  {source_commit: $source, image: $image, digest: $digest, image_ref: $ref,
+   platform: "linux/amd64", config_digest: $config, verification_run: $run}
+' > "$work/image.json"
+mv "$work/image.json" "$metadata"
 
 printf 'Verified image (linux/amd64) by tag and digest: %s\n' "$vpc_reference"
 printf 'Verified config digest: %s\n' "$config_digest"
