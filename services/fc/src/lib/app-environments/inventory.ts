@@ -15,7 +15,11 @@ export type Orphan = {
   versions: number;
   deletes: number;
 };
+export type OrphanProof = {
+  prefixes: number; versions: number; deletes: number; latest: number; active: number; detailDigest: string;
+};
 export interface EvidenceReader {
+  orphanProof?: OrphanProof;
   read(appId: string): Promise<InventorySnapshot>;
   count?(): Promise<number>;
   page?(after: Cursor | null): Promise<Cursor[]>;
@@ -64,7 +68,7 @@ export function namespace(account: string, region: string, id: string, prefix: s
 }
 
 /** A complete census is required before deciding whether a namespace has one owner. */
-export async function collectAll(reader: EvidenceReader) {
+export async function collectAll(reader: EvidenceReader): Promise<{ snapshots: InventorySnapshot[]; orphans: Orphan[]; orphanProof?: OrphanProof }> {
   if (!reader?.page || !reader.orphans) throw Error("inventory_reader_required");
   const rows = await enumerate(reader);
   const owners = new Map<string, Snapshot>();
@@ -99,5 +103,6 @@ export async function collectAll(reader: EvidenceReader) {
   );
   if (JSON.stringify(rows) !== JSON.stringify(await enumerate(reader)))
     throw Error("inventory_source_changed");
-  return { snapshots, orphans };
+  if (reader.orphanProof && orphans.length !== reader.orphanProof.prefixes) throw Error("inventory_orphan_drift");
+  return { snapshots, orphans, ...(reader.orphanProof && { orphanProof: reader.orphanProof }) };
 }

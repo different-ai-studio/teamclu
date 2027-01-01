@@ -28,13 +28,17 @@ export function loadYamlish(path) {
 /**
  * Store-only zip (no compression). Sorted walk so sha256(zip) is stable across
  * APFS vs ext4 readdir order.
+ *
+ * When `excludeHidden` is true, skips dot-prefixed entries (`.DS_Store`, `.git`,
+ * `.env`, etc.) so partner skill packages never leak local artifacts.
  */
-export function zipDir(root) {
+export function zipDir(root, { excludeHidden = false } = {}) {
   const files = [];
   function walk(rel) {
     const abs = join(root, rel);
     for (const name of readdirSync(abs).sort()) {
       if (name === "." || name === "..") continue;
+      if (excludeHidden && name.startsWith(".")) continue;
       const child = rel ? `${rel}/${name}` : name;
       const st = statSync(join(root, child));
       if (st.isDirectory()) walk(child);
