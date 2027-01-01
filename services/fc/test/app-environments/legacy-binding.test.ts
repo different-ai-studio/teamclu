@@ -10,7 +10,7 @@ const account = "1234567890123456", region = "cn-hangzhou", name = "a-0123456789
 const endpoint = "https://example.cn-hangzhou-vpc.fcapp.run";
 for (const container of [false, true]) test("sealed A1 observation with no receipt " + (container ? "image" : "ZIP"), async () => {
   const version = container ? "f".repeat(64) : "123", kind = container ? "image-sha256" : "fc-zip-checksum";
-  const source = { appId: id, teamId: team, status: "live", appCode: name, fcFunctionName: name,
+  const source = { appId: id, tenantId: team, status: "live", appCode: name, fcFunctionName: name,
     functionNamingMode: "app_code" as const, runtime: container ? "container" : "zip", endpoint, operations: [],
     history: [{ id: op, kind: "deploy", status: "succeeded", in_flight: false }], receipts: [] };
   const env: Record<string,string> = {TEAMCLU_DEPLOY_MARKER: "sample"};
@@ -27,7 +27,7 @@ for (const container of [false, true]) test("sealed A1 observation with no recei
   assert.match(runtime.id, /^legacy-adoption:/);
   await assert.rejects(readCompute(source, {account,region}, undefined, client));
   for (const [obj, key, value] of [
-    [source,"teamId",id],[source,"functionNamingMode","legacy"],[source,"status","deploy_error"],
+    [source,"tenantId",id],[source,"functionNamingMode","legacy"],[source,"status","deploy_error"],
     [source,"receipts",[{}]],[source,"operations",["pending"]],[source.history[0],"status","failed"],
     [source.history[0],"in_flight",true],[source.history[0],"id",id],[fn,"functionId","recreated"],
     [trigger,"triggerId","replaced"],[trigger.httpTrigger,"urlIntranet",endpoint+"x"],

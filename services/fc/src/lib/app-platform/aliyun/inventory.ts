@@ -265,12 +265,12 @@ export async function readCompute(
       !Object.hasOwn(env, "TEAMCLU_APP_ID") && !Object.hasOwn(env, "TEAMCLU_APP_ENVIRONMENT_ID") &&
       !s.environmentId && !s.environmentCode && s.status === "live" &&
       s.functionNamingMode === "app_code" && name === s.appCode &&
-      uuid.test(s.appId) && uuid.test(s.teamId) && last && uuid.test(last.id) &&
+      uuid.test(s.appId) && uuid.test(s.tenantId) && last && uuid.test(last.id) &&
       last.status === "succeeded" && !s.history.some(h => h.in_flight || h.status === "running" || h.status === "pending") &&
       Array.isArray(s.operations) && !s.operations.length &&
       origin && origin === privateFcTriggerUrl(trigger.httpTrigger?.urlIntranet, region) &&
       typeof version === "string" &&
-      binding === digest(JSON.stringify([account, region, s.teamId, s.appId, name, last.id,
+      binding === digest(JSON.stringify([account, region, s.tenantId, s.appId, name, last.id,
         f.functionId, trigger.triggerId, s.endpoint, container ? "image-sha256" : "fc-zip-checksum",
         version, digest(env.TEAMCLU_DEPLOY_MARKER ?? "")])));
   }

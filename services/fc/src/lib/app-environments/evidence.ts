@@ -140,7 +140,7 @@ function adapters(deployment: Deployment): Adapters {
     },
     placement: (s) => placement(pins, s.profile),
     async cloud(s, p, receipt) {
-      const result = await p.driver.compute(s, receipt);
+      const result = await p.driver.compute({ ...s, tenantId: s.teamId }, receipt);
       const id = createHash("sha256").update(s.appId).digest("hex");
       if (p.legacyBindings?.[id] && result.runtime.state === "serving" && result.runtime.adopted)
         remaining.delete(id);

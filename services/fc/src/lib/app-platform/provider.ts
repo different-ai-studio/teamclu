@@ -203,7 +203,7 @@ export type InventoryPin = {
 export type InventoryCloudSource = Pick<Source,
   "appId" | "status" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
   "bucket" | "runtime" | "customDomain" | "verifiedAt"> &
-  Partial<Pick<Source, "teamId" | "history" | "receipts" | "operations">>;
+  { tenantId?: string } & Partial<Pick<Source, "history" | "receipts" | "operations">>;
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
   storage(source: InventoryCloudSource): Promise<Resource[]>;
