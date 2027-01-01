@@ -147,6 +147,80 @@ pub struct TeamEnvSecretRow {
 /// needs the metadata too: the frontmatter rewrite that makes a skill legible
 /// to an agent (`when_to_use`, `when_not_to_use`, owner) is fed from these
 /// fields, and the install list carries only versions.
+/// One CLI connector entry returned by `GET /v1/teams/:id/capability-packs`.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCapabilityPackConnectorRow {
+    pub key: String,
+    pub npm_package: String,
+    pub locked_version: String,
+    pub detect_bin: String,
+    #[serde(default = "default_connector_detect_args")]
+    pub detect_args: Vec<String>,
+    pub min_version: String,
+    #[serde(default)]
+    pub login_check_args: Vec<String>,
+    #[serde(default)]
+    pub login_args: Vec<String>,
+    #[serde(default)]
+    pub bootstrap_login_args: Vec<String>,
+    #[serde(default)]
+    pub runtime_env: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub login_mode: Option<crate::tools_install::LoginMode>,
+    #[serde(default)]
+    pub registry_url: Option<String>,
+}
+
+fn default_connector_detect_args() -> Vec<String> {
+    vec!["--version".to_string()]
+}
+
+impl TeamCapabilityPackConnectorRow {
+    pub fn to_connector_spec(&self) -> crate::tools_install::ConnectorSpec {
+        let login_mode = self.login_mode.unwrap_or_else(|| {
+            crate::tools_install::LoginMode::derive(&self.login_check_args, &self.login_args)
+        });
+        crate::tools_install::ConnectorSpec {
+            key: self.key.clone(),
+            npm_package: self.npm_package.clone(),
+            locked_version: self.locked_version.clone(),
+            detect_bin: self.detect_bin.clone(),
+            detect_args: self.detect_args.clone(),
+            min_version: self.min_version.clone(),
+            login_check_args: self.login_check_args.clone(),
+            login_args: self.login_args.clone(),
+            bootstrap_login_args: self.bootstrap_login_args.clone(),
+            runtime_env: self.runtime_env.clone(),
+            login_mode,
+            registry_url: self.registry_url.clone().filter(|u| !u.is_empty()),
+        }
+    }
+}
+
+/// One capability pack entry returned by `GET /v1/teams/:id/capability-packs`.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCapabilityPackRow {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub managed_by_partner: Option<String>,
+    #[serde(default)]
+    pub install_policy: Option<String>,
+    #[serde(default)]
+    pub revision: Option<i64>,
+    #[serde(default)]
+    pub connectors: Vec<TeamCapabilityPackConnectorRow>,
+}
+
+/// One team skill from `GET /v1/teams/:id/skills`.
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamSkillRow {
@@ -486,6 +560,17 @@ pub trait Backend: Send + Sync {
     /// reconcile reads an empty list as "the team removed everything" and
     /// clears the agent's skill root — the one interpretation that must never
     /// be reachable by forgetting to wire something up.
+    /// List the team's capability-pack catalog (`GET /v1/teams/:id/capability-packs`),
+    /// including server-projected partner packs (`managedByPartner`, `installPolicy`).
+    async fn team_capability_packs(
+        &self,
+        _team_id: &str,
+    ) -> BackendResult<Vec<TeamCapabilityPackRow>> {
+        Err(BackendError::NotFound(
+            "team capability packs unavailable on this backend".to_string(),
+        ))
+    }
+
     async fn team_skills(&self, _team_id: &str) -> BackendResult<Vec<TeamSkillRow>> {
         Err(BackendError::NotFound(
             "team skills unavailable on this backend".to_string(),
