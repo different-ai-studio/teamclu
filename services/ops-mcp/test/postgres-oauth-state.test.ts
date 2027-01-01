@@ -140,7 +140,7 @@ describe('PostgreSQL OAuth state', { skip: !databaseUrl }, () => {
       from ops_mcp.oauth_wecom_states
     `;
     assert.equal(stored.state_hash, createHash('sha256').update('callback-state').digest('hex'));
-    assert.ok(stored.ttl >= 295 && stored.ttl <= 300);
+    assert.ok(stored.ttl >= 895 && stored.ttl <= 900);
 
     const otherWorker = createPostgresOAuthState(databaseUrl!);
     try {
