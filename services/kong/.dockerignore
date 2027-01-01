@@ -1,4 +1,0 @@
-*
-!plugins/
-!plugins/teamclu-app-gateway/
-!plugins/teamclu-app-gateway/*.lua

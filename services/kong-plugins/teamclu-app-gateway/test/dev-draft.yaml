@@ -1,0 +1,68 @@
+_format_version: "3.0"
+services:
+- name: cloud-api-app-ingress
+  url: http://cloud-api.teamclu-dev.svc.cluster.local:9000
+  retries: 0
+  routes:
+  - name: app-login
+    hosts:
+    - login.apps.dev.teamclu.cn
+    preserve_host: true
+    strip_path: false
+    request_buffering: false
+    response_buffering: false
+  - name: user-apps
+    hosts:
+    - "*.apps.dev.teamclu.cn"
+    preserve_host: true
+    strip_path: false
+    request_buffering: false
+    response_buffering: false
+  - name: wecom-2233-custom-domain
+    hosts:
+    - wecom-2233.dev.teamclu.cn
+    preserve_host: true
+    strip_path: false
+    request_buffering: false
+    response_buffering: false
+  plugins:
+  - name: pre-function
+    config:
+      access:
+      - |
+        local path = kong.request.get_path()
+        local prefix = "/internal"
+        if path == prefix or path:sub(1, #prefix + 1) == prefix .. "/"
+          or path == "/v1/internal" or path:sub(1, 13) == "/v1/internal/"
+          or path == "/v1/auth/signup" or path:sub(1, 16) == "/v1/auth/signup/" then
+          return kong.response.exit(404)
+        end
+        kong.service.request.set_header("X-Forwarded-Host", kong.request.get_host())
+        -- The ALB exposes this gateway on HTTPS only and proxies over HTTP.
+        -- Kong sends this Nginx variable instead of the raw request header.
+        ngx.var.upstream_x_forwarded_proto = "https"
+        for _, header in ipairs({
+          "X-Teamclu-User-Id",
+          "X-Teamclu-User-Email",
+          "X-Teamclu-Org-Id",
+          "X-Teamclu-User-Roles",
+          "X-Teamclu-Origin-Token",
+          "X-Teamclu-Origin-Authorization",
+          "X-Teamclu-Origin-Version",
+        }) do
+          kong.service.request.clear_header(header)
+        end
+  - name: teamclu-app-gateway
+    config:
+      namespace: teamclu-dev
+      region: cn-hangzhou
+      login_host: login.apps.dev.teamclu.cn
+      direct: false
+      all_apps: false
+      direct_hosts: [wecom-2233.dev.teamclu.cn]
+      reserved_hosts:
+        - api.dev.teamclu.cn
+        - mqtt.dev.teamclu.cn
+        - gitea.dev.teamclu.cn
+        - registry-push.dev.teamclu.cn
+        - ops-mcp.dev.teamclu.cn

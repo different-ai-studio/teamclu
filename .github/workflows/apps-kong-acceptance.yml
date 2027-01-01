@@ -1,0 +1,32 @@
+name: Apps Kong isolated acceptance
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - services/kong-plugins/teamclu-app-gateway/**
+      - .github/workflows/apps-kong-acceptance.yml
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: services/kong-plugins/teamclu-app-gateway
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and verify the Hangzhou Kong base
+        run: |
+          set -euo pipefail
+          digest=$(sed -n 's/^FROM .*@//p' Dockerfile)
+          index=docker.io/library/kong@sha256:ad6cc0c8cca5b66b3cdab3bde7bc7ca973d4d820dd2c6651a7e3042f5428a76a
+          amd64=$(docker buildx imagetools inspect --raw "$index" | jq -r '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest')
+          echo "Kong 3.9.4 amd64 $amd64, Dev mirror $digest"
+          test "$amd64" = "$digest"
+          sed 's@registry-vpc.cn-hangzhou.aliyuncs.com/teamclu/teamclu-services-kong-mirror@docker.io/library/kong@' Dockerfile | docker build --network=none -t teamclu-app-gateway:local -f - .
+          docker pull node:20-slim
+      - name: Exercise the Dev draft on a Docker internal network
+        run: test/integration.sh test/dev-draft.yaml
