@@ -1,0 +1,216 @@
+name: Publish a production image to Hangzhou ACR Enterprise
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        type: string
+        required: true
+      context:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'different-ai-studio/teamclu' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-latest
+    environment: hangzhou-prod-acr-publish
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: hangzhou-prod-acr-${{ inputs.service }}
+      queue: max
+    env:
+      SERVICE: ${{ inputs.service }}
+      IMAGE: teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/teamclu/teamclu-prod-${{ inputs.service }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Select the Enterprise image tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_SHA"
+          case "$SERVICE" in
+            db-migrate) tag="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ;;
+            ai-gateway|ops-mcp|amuxd) ;;
+            *) printf 'Unknown production image: %s\n' "$SERVICE" >&2; exit 1 ;;
+          esac
+          printf 'name=%s\nreference=%s\n' "$tag" "$IMAGE:$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Stage psql migration image
+        if: inputs.service == 'db-migrate'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh deploy/db-migrate-psql/stage-image.sh "$RUNNER_TEMP/psql-image"
+          (cd "$RUNNER_TEMP/psql-image/migrations" && sha256sum -c migrations.sha256)
+
+      - name: Check that the Enterprise publisher is configured
+        shell: bash
+        env:
+          PUBLISHER_ROLE: ${{ vars.HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN }}
+          OIDC_PROVIDER: ${{ vars.HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN }}
+          ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
+        run: |
+          if [[ ! "$PUBLISHER_ROLE" =~ ^acs:ram::[0-9]+:role/[a-zA-Z0-9_-]+$ ||
+            ! "$OIDC_PROVIDER" =~ ^acs:ram::[0-9]+:oidc-provider/[a-zA-Z0-9_-]+$ ||
+            ! "$ACR_INSTANCE" =~ ^cri-[a-z0-9]+$ ]]; then
+            printf '%s\n' 'Configure the publisher role ARN, OIDC provider ARN, and Enterprise ACR instance ID.' >&2
+            exit 1
+          fi
+
+      - name: Install registry clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          mkdir -p "$RUNNER_TEMP/aliyun-acr-cli"
+          archive="$RUNNER_TEMP/aliyun-acr-cli/aliyun-cli-linux-3.5.1-amd64.tgz"
+          curl --fail --silent --show-error --location \
+            'https://github.com/aliyun/aliyun-cli/releases/download/v3.5.1/aliyun-cli-linux-3.5.1-amd64.tgz' \
+            --output "$archive"
+          printf '%s  %s\n' '3a9a45b9c7899228074135612d2b7ebbf32abb97826d825787cb454cd3011bdc' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP/aliyun-acr-cli" aliyun
+          printf '%s\n' "$RUNNER_TEMP/aliyun-acr-cli" >> "$GITHUB_PATH"
+
+      - name: Assume the Enterprise Cloud API publisher role
+        id: alibaba_cloud
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1
+        with:
+          oidc-provider-arn: ${{ vars.HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN }}
+          role-to-assume: ${{ vars.HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN }}
+          role-session-name: ${{ inputs.service }}-${{ github.run_id }}-${{ github.run_attempt }}
+          role-session-expiration: 3600
+
+      - name: Set up the Cloud API builder
+        uses: docker/setup-buildx-action@v4
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+
+      - name: Log in to Enterprise ACR with a temporary registry token
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+          ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
+          ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-id }}
+          ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-secret }}
+          ALIBABA_CLOUD_SECURITY_TOKEN: ${{ steps.alibaba_cloud.outputs.aliyun-security-token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$DOCKER_CONFIG"
+          work=$(mktemp -d "$RUNNER_TEMP/acr-auth.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          if ! aliyun cr GetAuthorizationToken --region cn-hangzhou \
+            --InstanceId "$ACR_INSTANCE" --ExpiresInHours 1 > "$work/token.json" 2>/dev/null; then
+            printf 'ACR token exchange failed for the publisher role.\n' >&2
+            exit 1
+          fi
+          username=$(jq -er 'select((.Code | ascii_downcase) == "success") | .TempUsername | select(length > 0)' "$work/token.json")
+          jq -erj '.AuthorizationToken | select(length > 0)' "$work/token.json" |
+            docker login --username "$username" --password-stdin teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+
+      - name: Check for an Enterprise image for this build
+        id: existing
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+          REFERENCE: ${{ steps.tag.outputs.reference }}
+        run: |
+          set -euo pipefail
+          if skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --raw "docker://$REFERENCE" \
+            > "$RUNNER_TEMP/existing-manifest.json" 2> "$RUNNER_TEMP/inspect-error"; then
+            printf 'digest=sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/existing-manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          elif ! grep -Fiq 'manifest unknown' "$RUNNER_TEMP/inspect-error"; then
+            cat "$RUNNER_TEMP/inspect-error" >&2
+            exit 1
+          fi
+
+      - name: Build and push directly to Enterprise ACR
+        if: steps.existing.outputs.digest == ''
+        id: build
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+        with:
+          context: ${{ inputs.service == 'db-migrate' && format('{0}/psql-image', runner.temp) || inputs.context }}
+          file: ${{ inputs.service == 'db-migrate' && format('{0}/psql-image/Dockerfile', runner.temp) || inputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tag.outputs.reference }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/different-ai-studio/teamclu
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=teamclu-prod-${{ inputs.service }}
+          cache-to: type=gha,scope=teamclu-prod-${{ inputs.service }},mode=max
+
+      - name: Verify the image and write immutable metadata
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          SOURCE_TAG: ${{ steps.tag.outputs.name }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/enterprise-release"
+          bash .github/scripts/publish-enterprise-image.sh "$DIGEST" "$DOCKER_CONFIG/config.json" \
+            "$RUNNER_TEMP/enterprise-release/image.json" promote "$GITHUB_SHA" "$SERVICE" "$SOURCE_TAG"
+
+      - name: Verify the migration index from the published image
+        if: inputs.service == 'db-migrate'
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+        run: |
+          set -euo pipefail
+          digest=$(jq -er .digest "$RUNNER_TEMP/enterprise-release/image.json")
+          ref="$IMAGE@$digest"
+          docker pull --platform linux/amd64 "$ref"
+          docker run --rm --platform linux/amd64 --network none --read-only --entrypoint /bin/sh "$ref" -ec '
+            test "$(id -u):$(id -g)" = 70:70
+            version=$(psql --version)
+            printf "%s\n" "$version"
+            case "$version" in
+              "psql (PostgreSQL) 17."*) ;;
+              *) printf "Expected psql major version 17: %s\n" "$version" >&2; exit 1 ;;
+            esac
+            cd migrations
+            sha256sum -c migrations.sha256 >/dev/null
+          '
+          container=$(docker create --platform linux/amd64 "$ref")
+          trap 'docker rm -v "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/teamclu/db-migrate/migrations/migrations.sha256" "$RUNNER_TEMP/enterprise-release/migrations.sha256"
+          cmp "$RUNNER_TEMP/psql-image/migrations/migrations.sha256" "$RUNNER_TEMP/enterprise-release/migrations.sha256"
+
+      - name: Upload immutable image metadata and SQL index
+        uses: actions/upload-artifact@v7
+        with:
+          name: prod-release-teamclu-prod-${{ inputs.service }}-${{ github.sha }}
+          path: ${{ runner.temp }}/enterprise-release/
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Remove temporary registry credentials
+        if: always()
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/enterprise-docker
+        run: |
+          if [[ -f "$DOCKER_CONFIG/config.json" ]]; then
+            docker logout teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+          fi

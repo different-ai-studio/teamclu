@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-expected_digest=${1:?Supply the immutable Cloud API manifest digest}
+expected_digest=${1:?Supply the immutable manifest digest}
 auth_file=${2:?Supply the temporary Skopeo authentication file}
 metadata=${3:?Supply the path for the verified image metadata}
 operation=${4:?Supply copy, promote or verify}
@@ -12,7 +12,15 @@ expected_source_commit=${5:-}
 [[ ! -e "$metadata" ]]
 [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
 
-repository=teamclu/teamclu-prod-cloud-api
+service=${6:-cloud-api}
+source_tag=${7:-$expected_source_commit}
+case "$service" in
+  cloud-api|db-migrate|ai-gateway|ops-mcp|amuxd) ;;
+  *) printf 'Unsupported Enterprise image service: %s\n' "$service" >&2; exit 1 ;;
+esac
+[[ "$operation" == promote || "$service" == cloud-api ]] || exit 1
+
+repository="teamclu/teamclu-prod-$service"
 enterprise="teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/$repository"
 vpc_image="teamclu-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/$repository"
 vpc_reference="$vpc_image@$expected_digest"
@@ -46,16 +54,22 @@ validate_image() {
     | .config.Labels["org.opencontainers.image.revision"] | select(test("^[0-9a-f]{40}$"))
   ' "$config") || return 1
   if [[ -n "$expected_source_commit" && "$revision" != "$expected_source_commit" ]]; then
-    printf 'OCI source commit %s does not match the Personal build artifact commit %s.\n' "$revision" "$expected_source_commit" >&2
+    printf 'OCI source commit %s does not match the expected build commit %s.\n' "$revision" "$expected_source_commit" >&2
     return 1
   fi
   printf '%s\t%s\n' "$digest" "$revision"
 }
 
 if [[ "$operation" == promote ]]; then
-  [[ "$expected_source_commit" =~ ^[0-9a-f]{40}$ ]]
+  [[ "$expected_source_commit" =~ ^[0-9a-f]{40}$ ]] || exit 1
+  if [[ "$service" == db-migrate ]]; then
+    [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || exit 1
+    [[ "$source_tag" == "$expected_source_commit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || exit 1
+  else
+    [[ "$source_tag" == "$expected_source_commit" ]] || exit 1
+  fi
   source="$enterprise@$expected_digest"
-  read_manifest "$enterprise:$expected_source_commit" > "$work/commit-manifest.json"
+  read_manifest "$enterprise:$source_tag" > "$work/commit-manifest.json"
   test "$(file_digest "$work/commit-manifest.json")" = "$expected_digest"
 else
   source="registry.cn-hangzhou.aliyuncs.com/$repository@$expected_digest"

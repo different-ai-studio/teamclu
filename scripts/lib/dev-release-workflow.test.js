@@ -43,6 +43,7 @@ function releaseOutputs(ref, changed, requested, { enterprise = false, protected
       built: JSON.parse(outputs.matrix).include.map(({ service }) => service),
       released: outputs.dev_services,
       enterprise: outputs.enterprise_cloud_api === "true",
+      enterpriseImages: JSON.parse(outputs.enterprise_matrix ?? '{"include":[]}').include.map(({ service }) => service),
     };
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -91,31 +92,39 @@ test("platform inputs retain the paired images alongside independent workloads",
 
 test("main builds do not select a Hangzhou dev rollout", () => {
   assert.deepEqual(releasePlan("main", ["services/ops-mcp/src/server.ts"]), {
-    built: ["ops-mcp"],
+    built: [],
     released: "",
   });
   assert.deepEqual(releasePlan("main", [], "ai-gateway"), {
-    built: ["ai-gateway"],
+    built: [],
     released: "",
   });
 });
 
 
 test("an explicit main Cloud API dispatch only schedules the Enterprise builder", () => {
-  assert.deepEqual(releaseOutputs("main", [], "cloud-api"), { built: [], released: "", enterprise: true });
+  assert.deepEqual(releaseOutputs("main", [], "cloud-api"), { built: [], released: "", enterprise: true, enterpriseImages: [] });
 });
 
 test("the Enterprise switch only moves main Cloud API out of the Personal matrix", () => {
   const changed = ["services/fc/src/app.ts", "services/supabase/migrations/20261213000000_example.sql"];
-  assert.deepEqual(releaseOutputs("main", changed), { built: ["cloud-api", "db-migrate"], released: "", enterprise: false });
+  assert.deepEqual(releaseOutputs("main", changed), { built: [], released: "", enterprise: false, enterpriseImages: ["db-migrate"] });
   assert.deepEqual(releaseOutputs("main", changed, undefined, { enterprise: true }), {
-    built: ["db-migrate"], released: "", enterprise: true,
+    built: [], released: "", enterprise: true, enterpriseImages: ["db-migrate"],
   });
   assert.deepEqual(releaseOutputs("dev", changed, undefined, { enterprise: true }), {
-    built: ["cloud-api", "db-migrate"], released: "cloud-api,db-migrate", enterprise: false,
+    built: ["cloud-api", "db-migrate"], released: "cloud-api,db-migrate", enterprise: false, enterpriseImages: [],
   });
 });
 
 test("does not silently fall back to Personal on an unprotected main ref", () => {
   assert.throws(() => releaseOutputs("main", [], "cloud-api", { protectedRef: false }), /Enterprise Cloud API requires protected main/);
+});
+
+test("production selects only the Enterprise matrix for other first-party services", () => {
+  for (const service of ["ops-mcp", "ai-gateway", "amuxd", "db-migrate"]) {
+    assert.deepEqual(releaseOutputs("main", [], service), {
+      built: [], released: "", enterprise: false, enterpriseImages: [service],
+    });
+  }
 });

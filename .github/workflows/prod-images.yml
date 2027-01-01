@@ -37,6 +37,8 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       publish: ${{ steps.plan.outputs.publish }}
       enterprise_cloud_api: ${{ steps.plan.outputs.enterprise_cloud_api }}
+      enterprise_matrix: ${{ steps.plan.outputs.enterprise_matrix }}
+      enterprise_publish: ${{ steps.plan.outputs.enterprise_publish }}
       dev_services: ${{ steps.plan.outputs.dev_services }}
     steps:
       - uses: actions/checkout@v7
@@ -127,19 +129,32 @@ jobs:
                   or (os.environ["EVENT"] == "workflow_dispatch" and os.environ["SELECTED"] == "cloud-api")
               )
           )
-          if enterprise_cloud_api:
-              if os.environ["PROTECTED_REF"] != "true":
-                  raise SystemExit("Enterprise Cloud API requires protected main")
-              selected.remove("cloud-api")
-
-          matrix = [
-              {"service": service, "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
-               "context": images[service][0], "dockerfile": images[service][1]}
-              for service in selected
+          production_services = [] if dev else [
+              service for service in selected if service not in ("cloud-api", "dev-cloud-api-app-fc")
           ]
+          if (enterprise_cloud_api or production_services) and os.environ["PROTECTED_REF"] != "true":
+              raise SystemExit("Enterprise Cloud API requires protected main" if enterprise_cloud_api
+                               else "Enterprise production images require protected main")
+
+          def build_matrix(services):
+              return [
+                  {"service": service,
+                   "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
+                   "context": images[service][0], "dockerfile": images[service][1]}
+                  for service in services
+              ]
+
+          # The dedicated App FC patch remains a Dev image even though it runs
+          # from main. All normal production destinations use Enterprise ACR.
+          matrix = build_matrix(selected if dev else [
+              service for service in selected if service == "dev-cloud-api-app-fc"
+          ])
+          enterprise_matrix = build_matrix(production_services)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("matrix=" + json.dumps({"include": matrix}), file=output)
               print("publish=" + str(bool(matrix)).lower(), file=output)
+              print("enterprise_matrix=" + json.dumps({"include": enterprise_matrix}), file=output)
+              print("enterprise_publish=" + str(bool(enterprise_matrix)).lower(), file=output)
               print("enterprise_cloud_api=" + str(enterprise_cloud_api).lower(), file=output)
               print("dev_services=" + ",".join(dev_services), file=output)
           PY
@@ -313,6 +328,22 @@ jobs:
     uses: ./.github/workflows/publish-cloud-api-enterprise.yml
     with:
       build: true
+    permissions:
+      contents: read
+      id-token: write
+
+  publish-prod-enterprise:
+    name: Publish ${{ matrix.image }} to Hangzhou ACR Enterprise
+    needs: plan
+    if: needs.plan.outputs.enterprise_publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.enterprise_matrix) }}
+    uses: ./.github/workflows/publish-prod-enterprise-image.yml
+    with:
+      service: ${{ matrix.service }}
+      context: ${{ matrix.context }}
+      dockerfile: ${{ matrix.dockerfile }}
     permissions:
       contents: read
       id-token: write

@@ -161,7 +161,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/enterprise-release"
-          bash .github/scripts/publish-cloud-api-enterprise.sh "$DIGEST" "$DOCKER_CONFIG/config.json" \
+          bash .github/scripts/publish-enterprise-image.sh "$DIGEST" "$DOCKER_CONFIG/config.json" \
             "$RUNNER_TEMP/enterprise-release/image.json" "$OPERATION" "$SOURCE_COMMIT"
 
       - name: Upload verified Enterprise Cloud API image metadata

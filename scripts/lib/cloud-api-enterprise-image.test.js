@@ -6,14 +6,14 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 
-const publisher = path.join(__dirname, "../../.github/scripts/publish-cloud-api-enterprise.sh");
+const publisher = path.join(__dirname, "../../.github/scripts/publish-enterprise-image.sh");
 const sourceCommit = "1".repeat(40);
 const differentCommit = "2".repeat(40);
 const enterprise = "teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com";
 const repository = "teamclu/teamclu-prod-cloud-api";
 const sha256 = (data) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
 
-function runPublisher(t, { operation = "verify", fault = "", requestedSourceCommit = "" } = {}) {
+function runPublisher(t, { operation = "verify", fault = "", requestedSourceCommit = "", service = "cloud-api", sourceTag = "" } = {}) {
   const work = mkdtempSync(path.join(tmpdir(), "cloud-api-enterprise-test-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const metadata = path.join(work, "image.json");
@@ -56,9 +56,9 @@ else if (onEnterprise && ['digest', 'after-copy'].includes(f.fault) && ref.inclu
 else if (args.includes('--config')) process.stdout.write(onEnterprise && f.fault === 'config' ? '{}' : f.config);
 else process.stdout.write(f.manifest);
 `, { mode: 0o700 });
-  const result = spawnSync("bash", [publisher, digest, authfile, metadata, operation, requestedSourceCommit], {
+  const result = spawnSync("bash", [publisher, digest, authfile, metadata, operation, requestedSourceCommit, service, sourceTag || requestedSourceCommit], {
     env: { ...process.env, PATH: `${work}${path.delimiter}${process.env.PATH}`, TEST_REGISTRY_FIXTURE: fixture,
-      GITHUB_RUN_ID: "12345", GITHUB_STEP_SUMMARY: "" },
+      GITHUB_RUN_ID: "12345", GITHUB_RUN_ATTEMPT: "2", GITHUB_STEP_SUMMARY: "" },
     encoding: "utf8",
   });
   return { ...result, digest, configDigest: sha256(config), copied: existsSync(copies), metadata: existsSync(metadata) && JSON.parse(readFileSync(metadata, "utf8")) };
@@ -132,4 +132,13 @@ test("refuses direct build metadata when the Enterprise commit tag resolves else
   assert.notEqual(result.status, 0);
   assert.equal(result.metadata, false);
   assert.equal(result.copied, false);
+});
+
+test("uses the immutable run-attempt tag for DB migration builds", (t) => {
+  const valid = runPublisher(t, { operation: "promote", service: "db-migrate", requestedSourceCommit: sourceCommit, sourceTag: sourceCommit + "-12345-2" });
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.match(valid.metadata.image_ref, /teamclu-prod-db-migrate@sha256:/);
+  const stale = runPublisher(t, { operation: "promote", service: "db-migrate", requestedSourceCommit: sourceCommit, sourceTag: sourceCommit + "-12345-1" });
+  assert.notEqual(stale.status, 0);
+  assert.equal(stale.metadata, false);
 });
