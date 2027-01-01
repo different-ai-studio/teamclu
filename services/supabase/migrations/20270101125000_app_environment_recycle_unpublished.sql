@@ -147,3 +147,61 @@ begin
     'deletedAt',case when next_state<>'active' then b.deleted_at end,
     'purgeAfter',case when next_state<>'active' then b.purge_after end);
 end $$;
+
+-- The purge claim already fences live resources and in-flight work. For a
+-- recorded null status, recheck unpublished evidence before using the worker's
+-- existing not_deployed contract. Missing status and uncertain residue fail closed.
+create or replace function amux.purge_manifest(b amux.app_recycle_batches) returns jsonb
+language sql stable security definer set search_path=pg_catalog set timezone='UTC' as $$
+ select jsonb_build_object('appId',a.id,'batchId',b.id,'environmentId',b.environment_id,
+   'oauth',case when b.environment_id is null then a.oauth_client_id end,
+   'repository',case when b.environment_id is null then (select jsonb_build_object('remote',f.remote_url,
+     'provider',b.repository_provider,'id',b.repository_id,
+     'hosted',f.auth_kind is not distinct from 'gitea_deploy_key') from amux.app_forge_repos f where f.app_id=a.id) end,
+   'targets',(select jsonb_agg(jsonb_build_object(
+     'environmentId',e.id,'initial',e.id=m.initial_environment_id,'generation',e.generation::text,'code',e.code,
+     'currentDeploymentId',e.current_deployment_id,'uninstallId',r.projection#>>'{undeploy_operation,id}',
+     'status',case when r.projection->'fc_status'='null'::jsonb and b.prior->e.id::text='null'::jsonb
+       and r.projection->>'fc_function_name' is null and r.projection->>'start_spec' is null
+       and r.projection->>'deployed_revision' is null and r.projection->>'undeploy_operation' is null
+       and not a.copy_deployment_pending
+       and not exists(select from amux.app_environment_deployments d where d.environment_id=e.id and d.status='succeeded')
+       and not exists(select from amux.app_environment_bindings x where x.environment_id=e.id and x.purpose in ('database','role','schema'))
+       then 'not_deployed' else r.projection->>'fc_status' end,'app',jsonb_build_object(
+       'id',a.id,'org_id',a.org_id,'slug',a.slug,'app_code',a.app_code,'infra_profile',a.infra_profile,
+       'function_naming_mode',r.projection->>'function_naming_mode','fc_function_name',r.projection->>'fc_function_name',
+       'fc_region',r.projection->>'fc_region','oss_bucket',a.oss_bucket),
+     'bindings',coalesce((select jsonb_agg((to_jsonb(x)-'credential_ref')||jsonb_build_object('generation',x.generation::text)
+       order by x.id) from amux.app_environment_bindings x where x.environment_id=e.id),'[]'::jsonb)
+   ) order by e.id) from amux.app_environments e join amux.app_environment_runtime r on r.environment_id=e.id
+     where e.app_id=a.id and e.recycle_batch_id=b.id))
+ from amux.apps a join amux.app_environment_migrations m on m.app_id=a.id and m.phase='active' where a.id=b.app_id
+$$;
+
+-- A whole-app drain can coexist with an older environment batch. Only its
+-- existing private finish transaction may clear the earlier target's branch.
+create or replace function amux.guard_environment_writer() returns trigger
+language plpgsql security definer set search_path=pg_catalog as $$
+declare aid uuid:=new.app_id;
+begin
+  perform from amux.apps where id=aid and multi_environment_enabled_at is not null for no key update nowait;
+  if not found then return new; end if;
+  if tg_table_name='app_environment_registrations' then
+    if exists(select from amux.app_environment_drains where app_id=aid) then
+      raise exception 'environment_busy' using errcode='PT409';
+    end if;
+  elsif tg_table_name='app_lifecycle_operations' then
+    if exists(select from amux.app_environment_operations where app_id=aid and finished_at is null)
+      or exists(select from amux.app_environment_drains where app_id=aid)
+      or new.kind='deploy' then raise exception 'lifecycle_conflict' using errcode='55000'; end if;
+  elsif old.lifecycle='purging' and new.lifecycle='purged'
+    and (new.id,new.app_id)=(old.id,old.app_id)
+    and new.name is null and new.branch is null and new.recycle_batch_id is null
+    and amux.purge_finishing(aid,new.id) then
+    return new;
+  elsif exists(select from amux.app_environment_drains where app_id=aid)
+    or exists(select from amux.app_environment_operations where environment_id=new.id and finished_at is null) then
+    raise exception 'environment_busy' using errcode='PT409';
+  end if;
+  return new;
+end $$;
