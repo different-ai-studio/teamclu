@@ -207,6 +207,7 @@ pub async fn proxy(
             pending: String::new(),
             skipping_long_line: false,
             credits: None,
+            recorded: false,
             finished: false,
             teamclu_session,
             ledger,
@@ -232,6 +233,8 @@ struct CreditScanStream<S> {
     pending: String,
     skipping_long_line: bool,
     credits: Option<u64>,
+    /// Set once the scanned sum has been added, so EOF and Drop cannot add it again.
+    recorded: bool,
     finished: bool,
     teamclu_session: Option<String>,
     ledger: Option<crate::runtime::turn_credits::TurnCreditLedger>,
@@ -251,12 +254,35 @@ impl<S> CreditScanStream<S> {
                 line.pop();
             }
             if let Some(credits) = parse_credits_comment(&line) {
-                self.credits = Some(credits);
+                self.note_credits(credits);
             }
         }
         if self.pending.len() > MAX_PENDING_LINE {
             self.pending.clear();
             self.skipping_long_line = true;
+        }
+    }
+
+    fn note_credits(&mut self, credits: u64) {
+        self.credits = Some(credits);
+        self.record_credits();
+    }
+
+    /// Add the scanned sum as soon as the comment is complete. The turn can
+    /// persist or go idle before the HTTP body is dropped, and a later add
+    /// would miss that take or land on the next turn.
+    fn record_credits(&mut self) {
+        if self.recorded {
+            return;
+        }
+        let Some(credits) = self.credits else {
+            return;
+        };
+        self.recorded = true;
+        if let (Some(session), Some(ledger)) =
+            (self.teamclu_session.as_deref(), self.ledger.as_ref())
+        {
+            ledger.add(session, credits);
         }
     }
 
@@ -271,13 +297,7 @@ impl<S> CreditScanStream<S> {
                 self.credits = Some(credits);
             }
         }
-        if let (Some(session), Some(ledger), Some(credits)) = (
-            self.teamclu_session.as_deref(),
-            self.ledger.as_ref(),
-            self.credits,
-        ) {
-            ledger.add(session, credits);
-        }
+        self.record_credits();
     }
 }
 
@@ -367,6 +387,7 @@ mod tests {
             pending: String::new(),
             skipping_long_line: false,
             credits: None,
+            recorded: false,
             finished: false,
             teamclu_session: None,
             ledger: None,
@@ -386,6 +407,7 @@ mod tests {
                 pending: String::new(),
                 skipping_long_line: false,
                 credits: None,
+                recorded: false,
                 finished: false,
                 teamclu_session: Some("sess-1".into()),
                 ledger: Some(ledger.clone()),
@@ -393,5 +415,45 @@ mod tests {
             scan.feed(b": teamclu-credits 7\n\n");
         }
         assert_eq!(ledger.take("sess-1"), Some(7));
+    }
+
+    #[test]
+    fn scan_records_credits_before_the_stream_finishes() {
+        let ledger = crate::runtime::turn_credits::TurnCreditLedger::new();
+        let mut scan = CreditScanStream {
+            inner: Box::pin(futures_util::stream::empty::<Result<Bytes, std::io::Error>>()),
+            pending: String::new(),
+            skipping_long_line: false,
+            credits: None,
+            recorded: false,
+            finished: false,
+            teamclu_session: Some("sess-1".into()),
+            ledger: Some(ledger.clone()),
+        };
+        scan.feed(b": teamclu-credits 7\n\n");
+        assert_eq!(ledger.take("sess-1"), Some(7));
+        scan.finish();
+        assert_eq!(ledger.take("sess-1"), None);
+    }
+
+    #[test]
+    fn finish_records_a_comment_that_never_got_a_newline() {
+        let ledger = crate::runtime::turn_credits::TurnCreditLedger::new();
+        let mut scan = CreditScanStream {
+            inner: Box::pin(futures_util::stream::empty::<Result<Bytes, std::io::Error>>()),
+            pending: String::new(),
+            skipping_long_line: false,
+            credits: None,
+            recorded: false,
+            finished: false,
+            teamclu_session: Some("sess-1".into()),
+            ledger: Some(ledger.clone()),
+        };
+        scan.feed(b": teamclu-credits 11");
+        assert_eq!(ledger.take("sess-1"), None);
+        scan.finish();
+        assert_eq!(ledger.take("sess-1"), Some(11));
+        scan.finish();
+        assert_eq!(ledger.take("sess-1"), None);
     }
 }
