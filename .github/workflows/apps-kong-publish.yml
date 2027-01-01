@@ -1,0 +1,69 @@
+name: Publish Apps Kong to Dev Enterprise ACR
+on:
+  push:
+    branches: [dev]
+    paths:
+      - services/kong-plugins/teamclu-app-gateway/*.lua
+      - services/kong-plugins/teamclu-app-gateway/Dockerfile
+      - services/kong-plugins/teamclu-app-gateway/.dockerignore
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'different-ai-studio/teamclu' &&
+      github.ref == 'refs/heads/dev' && github.ref_protected &&
+      vars.HANGZHOU_DEV_APPS_KONG_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: hangzhou-dev-apps-kong-publish
+    timeout-minutes: 20
+    concurrency:
+      group: dev-apps-kong-${{ github.sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACR_INSTANCE: ${{ vars.HANGZHOU_DEV_ACR_INSTANCE_ID }}
+      ACR_REGISTRY: ${{ vars.HANGZHOU_DEV_ACR_REGISTRY }}
+      ACR_NAMESPACE: ${{ vars.HANGZHOU_DEV_ACR_NAMESPACE }}
+      PUBLISHER_ROLE: ${{ vars.HANGZHOU_DEV_APPS_KONG_ROLE_ARN }}
+      OIDC_PROVIDER: ${{ vars.HANGZHOU_DEV_ACR_OIDC_PROVIDER_ARN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Dev destination and install clients
+        run: |
+          bash .github/scripts/publish-dev-apps-kong.sh check
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lua5.4 skopeo
+          cd "$RUNNER_TEMP"
+          curl -fsSL https://github.com/aliyun/aliyun-cli/releases/download/v3.5.1/aliyun-cli-linux-3.5.1-amd64.tgz -o cli.tgz
+          echo '3a9a45b9c7899228074135612d2b7ebbf32abb97826d825787cb454cd3011bdc  cli.tgz' | sha256sum -c
+          mkdir acr-cli
+          tar -xzf cli.tgz -C acr-cli aliyun
+          echo "$RUNNER_TEMP/acr-cli" >> "$GITHUB_PATH"
+      - name: Build and test the Apps Kong candidate
+        run: bash services/kong-plugins/teamclu-app-gateway/test/candidate.sh
+      - id: ram
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6
+        with:
+          oidc-provider-arn: ${{ env.OIDC_PROVIDER }}
+          role-to-assume: ${{ env.PUBLISHER_ROLE }}
+          role-session-name: dev-kong-${{ github.run_id }}-${{ github.run_attempt }}
+          role-session-expiration: 3600
+      - name: Publish the tested image and verify by digest
+        env:
+          ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ steps.ram.outputs.aliyun-access-key-id }}
+          ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ steps.ram.outputs.aliyun-access-key-secret }}
+          ALIBABA_CLOUD_SECURITY_TOKEN: ${{ steps.ram.outputs.aliyun-security-token }}
+        run: bash .github/scripts/publish-dev-apps-kong.sh publish
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dev-release-teamclu-apps-kong-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release/image.json
+          if-no-files-found: error
