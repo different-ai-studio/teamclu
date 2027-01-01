@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import postgres from "postgres";
 import { infraEnv, infraProfileNames, normalizeInfraProfile } from "../app-platform/infra.js";
 import { resolveAppPlatform, type InventoryDriver, type InventoryPin } from "../app-platform/index.js";
@@ -5,10 +6,10 @@ import { pgNames, pgEndpoints } from "../provisioning/pg-name.js";
 import { withDatabaseName } from "../provisioning/app-postgres.js";
 import type { Resource } from "./classify.js";
 import type { Source, Receipt } from "./evidence.js";
-import { namespace, type Orphan } from "./inventory.js";
+import { namespace, type Orphan, type OrphanProof } from "./inventory.js";
 
 type Pin = InventoryPin & { dbHost?: string; instance?: string; history?: Record<string, Receipt> };
-type Pins = { profiles: Record<string, Pin> };
+type Pins = { orphanProof?: OrphanProof; profiles: Record<string, Pin> };
 export type Placement = Partial<Pin> & { account: string; region: string; driver?: InventoryDriver };
 function verify(ok: unknown): asserts ok {
   if (!ok) throw Error("inventory_evidence_unverified");
@@ -18,11 +19,12 @@ export function placement(pins: Pins, name: string | null): Placement {
   const pin = pins.profiles[normalizeInfraProfile(name) ?? "default"];
   const { platform } = resolveAppPlatform(name);
   verify(platform?.inventory && pin && platform.bucket === pin.bucket && platform.region === pin.region);
-  const { account, region, bucket, fileBuckets, fcResourceGroupId } = pin;
-  return { ...pin, driver: platform.inventory({ account, region, bucket, fileBuckets, fcResourceGroupId }) };
+  const { account, region, bucket, fileBuckets, fcResourceGroupId, legacyBindings } = pin;
+  return { ...pin, driver: platform.inventory({ account, region, bucket, fileBuckets, fcResourceGroupId, legacyBindings }) };
 }
 
 export async function scanOrphans(pins: Pins, known: ReadonlySet<string>): Promise<Orphan[]> {
+  const details: string[] = [];
   const seen = new Set<string>(),
     result = new Map<string, Orphan>();
   try {
@@ -46,6 +48,13 @@ export async function scanOrphans(pins: Pins, known: ReadonlySet<string>): Promi
               versions: 0,
               deletes: 0,
             };
+            if (pins.orphanProof) {
+              verify(root === "apps/" && typeof row.object === "string" && !!row.object &&
+                typeof row.version === "string" && !!row.version && typeof row.latest === "boolean" &&
+                typeof row.deleted === "boolean" && Number.isSafeInteger(row.size) && row.size >= 0);
+              details.push(JSON.stringify([account, region, bucket, row.prefix, row.object,
+                row.version, row.latest, row.deleted, row.size]));
+            }
             item.versions++;
             if (row.deleted) item.deletes++;
             result.set(id, item);
@@ -53,6 +62,7 @@ export async function scanOrphans(pins: Pins, known: ReadonlySet<string>): Promi
         }
       }
     }
+    if (pins.orphanProof) checkDeletedVersions(details, result.size, pins.orphanProof);
     return [...result.values()];
   } catch {
     throw Error("inventory_bucket_scan_failed");
@@ -129,4 +139,25 @@ export async function readCatalog(s: Source, p: Placement): Promise<Resource[]> 
   } finally {
     await sql.end();
   }
+}
+
+// Same canonical rows as the independent read-only audit. An object needs
+// exactly one current version and it must be a delete marker.
+export function checkDeletedVersions(details: string[], prefixes: number, proof: OrphanProof) {
+  const keys = new Set<string>(), latest = new Set<string>();
+  let deletes = 0;
+  for (const line of details) {
+    const row = JSON.parse(line);
+    const key = JSON.stringify(row.slice(0, 5));
+    keys.add(key);
+    if (row[7]) deletes++;
+    if (row[6]) {
+      verify(row[7] && !latest.has(key));
+      latest.add(key);
+    }
+  }
+  verify(prefixes > 0 && proof.prefixes === prefixes && proof.versions === details.length &&
+    proof.active === 0 && proof.deletes === deletes && proof.latest === latest.size &&
+    latest.size === keys.size && keys.size >= prefixes &&
+    proof.detailDigest === createHash("sha256").update(JSON.stringify(details.sort())).digest("hex"));
 }

@@ -124,3 +124,13 @@ Prod 使用独立运行身份、清单、审计密钥和运行 ID。保留 Dev �
 使用新运行 ID 从 inventory 开始。逐步核验报告、绑定及版本读回，发现漂移即停。迁移不改写 FC、环境变量、凭据、Trigger 或域名。失败更新的旧版本识别、原生环境和正常发布仍沿用严格验证。入口业务行为须另行回归。
 
 若未激活候选的在服版本已改变，预检返回 `adoption_candidate_changed`。先核对变更来源和旧候选，按漂移处理流程废弃未激活候选后再重新盘点。禁止覆盖、忽略或自动删除既有部署。
+
+### Prod 存量应用缺少归属标记时的独立核验
+
+仅离线 A1 使用。先用独立只读任务比对平台已保存的应用编码、成功部署操作及内网端点和 FC 实况。按团队、应用逐条核对，任务应检查采集前后源修订一致。任何无法追溯的绑定均须停下。不要修改 FC、补写历史回执或从本次迁移进程生成自己的授权清单。
+
+- 在受控的不可变配置中，按 profile 固定 `legacyBindings`。键为应用 UUID 的 SHA-256，值为下列数组紧凑 JSON 的 SHA-256。摘要均按 UTF-8 计算，输出小写十六进制。
+  `[account,region,teamId,appId,appCode,lastDeployId,functionId,triggerId,endpoint,kind,checksum,sha256(marker ?? "")]`。容器使用 image-sha256 和裸摘要，ZIP 使用 fc-zip-checksum 和十进制字符串。
+- 限定 live、app_code、最近部署成功、无在途操作、无环境标记及任何部署回执的老应用。要求直接匹配平台记录的私网触发器。维护窗口内重新读取函数、触发器及制品，任一缺项、归属变化、历史冲突或遗漏均停止。继续保留 legacy_adoption 标识及不可恢复状态。
+- 本批同时固定 `prod.orphanProof`。独立任务逐版本对 apps/ 下所有未匹配前缀采集 `[account,region,bucket,prefix,object,version,latest,deleted,size]`。使用版本读取器规范化的标识。逐行 JSON 编码后按字符串排序，再对整个字符串数组的紧凑 JSON 取 SHA-256 作为 detailDigest。核对 prefixes、versions、deletes、latest、active 数量及每个对象唯一最新版本为删除标记。禁止删除历史、仅核对数量或对活动对象放行。
+- Inventory 保存原始前缀摘要和已验证的 orphanProof。Shadow、Verify 和接管前重新采集。保留受保护的批次配置、检查点与独立核验记录。复查失败时停止本批，按上文漂移处理。配置及摘要清单不要写入源码或公共日志。
