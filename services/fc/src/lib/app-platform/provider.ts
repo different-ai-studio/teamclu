@@ -198,15 +198,17 @@ export type InventoryPin = {
   bucket: string;
   fileBuckets?: string[];
   fcResourceGroupId?: string;
+  legacyBindings?: Record<string, string>;
 };
 export type InventoryCloudSource = Pick<Source,
   "appId" | "status" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
-  "bucket" | "runtime" | "customDomain" | "verifiedAt">;
+  "bucket" | "runtime" | "customDomain" | "verifiedAt"> &
+  Partial<Pick<Source, "teamId" | "history" | "receipts" | "operations">>;
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
   storage(source: InventoryCloudSource): Promise<Resource[]>;
   verifyBucket?(bucket: string, signal: AbortSignal): Promise<void>;
-  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean }[]>;
+  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean; version?: string; size?: number }[]>;
 }
 
 export interface AppPlatform {

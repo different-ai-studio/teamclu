@@ -115,6 +115,7 @@ export function options(args: string[]): Options {
 
 export type Inventory = {
   orphans: string;
+  orphanProof?: import("./inventory.js").OrphanProof;
   rows: Record<string, { fields: Baseline; sourceRevision: string; initialId: string; active?: boolean }>;
 };
 export type Receipt = {
@@ -164,11 +165,13 @@ export async function execute(
     io ??= services(deployment);
     const original = inventory ? null : await store.load<Inventory>("inventory");
     if (original) for (const id of Object.keys(original.rows)) checks.set(id, pending(id));
-    const { snapshots, orphans } = await io.inventory();
+    const { snapshots, orphans, orphanProof } = await io.inventory();
     orphanCount = orphans.length;
     const ids = snapshots.map((s) => s.appId);
     for (const id of ids) checks.set(id, pending(id));
     const orphanDigest = digest({ orphans });
+    if (original && digest(original.orphanProof ?? null) !== digest(orphanProof ?? null))
+      throw Error("inventory_orphan_drift");
     if (
       !ids.length ||
       new Set(ids).size !== ids.length ||
@@ -188,7 +191,7 @@ export async function execute(
           checks.set(id, { ...pending(id), status: "FAILED", reasonCodes: ["inventory_drift"] });
       return finish(1);
     }
-    const baseline: Inventory = { orphans: orphanDigest, rows: {} };
+    const baseline: Inventory = { orphans: orphanDigest, ...(orphanProof && { orphanProof }), rows: {} };
     const prior = verify ? await store.load<Record<string, Receipt>>("shadow") : null;
     const rows = new Map<string, Snapshot>();
     // Complete a read-only preflight before writing even the first candidate.
