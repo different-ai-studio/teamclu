@@ -128,3 +128,18 @@ test("production selects only the Enterprise matrix for other first-party servic
     });
   }
 });
+
+test("a Dev publisher-only push does not select images or a database release", () => {
+  assert.deepEqual(releasePlan("dev", [
+    ".github/workflows/prod-images.yml",
+    ".github/workflows/publish-hangzhou-dev-image.yml",
+    ".github/scripts/verify-dev-enterprise-image.sh",
+  ]), { built: [], released: "" });
+});
+
+test("the Dev-only App FC patch remains a main-only build with no Dev release", () => {
+  assert.deepEqual(releasePlan("main", [], "dev-cloud-api-app-fc"), {
+    built: ["dev-cloud-api-app-fc"], released: "",
+  });
+  assert.throws(() => releasePlan("dev", [], "dev-cloud-api-app-fc"), /must run from main/);
+});
