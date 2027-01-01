@@ -33,6 +33,14 @@ import {
   formatDiscoveredOrgsFile,
   resolvePrecheckConfig,
 } from "./lib/precheck-options.mjs";
+import {
+  belayoOfficialSkillHashesSql,
+  formatLegacySkillsSummaryLines,
+  loadLegacySkillHashesFile,
+  mergeOfficialHashes,
+  parsePartnerSkillSlugs,
+  planAndTransformLegacySkills,
+} from "./lib/legacy-skills.mjs";
 import { decodeAes256Key, openCiphertext } from "./lib/reencrypt.mjs";
 
 let config;
@@ -49,10 +57,20 @@ const {
   writeOrgsFile,
   belayoOnly,
   showConflicts,
+  partnerSkillSlugsRaw,
+  legacySkillHashesFile,
+  noRetireLegacySkills,
   belayoUrl,
   prodUrl,
   belayoAppSecretsKey,
 } = config;
+
+const legacySkillSlugs = parsePartnerSkillSlugs(partnerSkillSlugsRaw, {
+  disabled: noRetireLegacySkills,
+});
+const extraLegacyHashes = legacySkillHashesFile
+  ? loadLegacySkillHashesFile(legacySkillHashesFile)
+  : null;
 
 const blockers = [];
 const warnings = [];
@@ -94,7 +112,7 @@ const modeLabel = belayoOnly ? "Belayo-only Read-Only Audit" : "Belayo -> Hangzh
 console.log(`=== ${modeLabel} (${orgIds.length} target orgs) ===\n`);
 
 if (discoveredRows) {
-  console.log(`[0/6] Discovered ${discoveredRows.length} active Belayo org(s):`);
+  console.log(`[0/7] Discovered ${discoveredRows.length} active Belayo org(s):`);
   for (const r of discoveredRows) {
     console.log(
       `  ${String(r.id).toLowerCase()}  teams=${String(r.teams).padStart(2)}  actors=${String(r.actors).padStart(3)}  sessions=${String(r.sessions).padStart(5)}  apps=${String(r.apps).padStart(2)}  staff=${String(r.staff_users).padStart(3)}  ${r.name || "(unnamed)"}`,
@@ -115,7 +133,7 @@ if (unclassified.length > 0) {
   );
 }
 console.log(
-  `[1/6] amux table coverage: ${belayoAmuxTables.length} tables on Belayo, ${unclassified.length} unclassified.`,
+  `[1/7] amux table coverage: ${belayoAmuxTables.length} tables on Belayo, ${unclassified.length} unclassified.`,
 );
 
 // 2. Verify all target orgs exist on Belayo and check per-table counts + schema diff
@@ -164,7 +182,7 @@ for (const entry of MIGRATION_TABLES) {
   counts.push({ group: entry.group, table: fqName(entry), rows: cnt });
 }
 
-console.log(`[2/6] Row inventory across ${counts.length} active tables:`);
+console.log(`[2/7] Row inventory across ${counts.length} active tables:`);
 for (const c of counts) {
   if (c.rows > 0 || c.group === "G0" || c.group === "G2") {
     console.log(`  [${c.group}] ${c.table.padEnd(38)} ${c.rows}`);
@@ -203,10 +221,10 @@ if (prodUrl) {
     );
   }
   console.log(
-    `[3/6] Prod readiness: ensure_handoff_identity=${hasHandoffRpc}, apps.infra_profile=${hasInfraProfile}`,
+    `[3/7] Prod readiness: ensure_handoff_identity=${hasHandoffRpc}, apps.infra_profile=${hasInfraProfile}`,
   );
 } else {
-  console.log("[3/6] Prod readiness: skipped (--belayo-only; re-run with PROD_DATABASE_URL before export).");
+  console.log("[3/7] Prod readiness: skipped (--belayo-only; re-run with PROD_DATABASE_URL before export).");
 }
 
 // 4. Cross-database unique-key collision scans (or Belayo-side key summary in --belayo-only mode)
@@ -263,12 +281,12 @@ if (prodUrl) {
     cCustomDomain = checkOverlap("amux.apps.custom_domain", bApps, pApps, (r) => r.custom_domain);
   }
   console.log(
-    `[4/6] Collisions: orgs=${cOrg}, auth.email=${cEmail}, teams.slug=${cTeamSlug}, apps.slug=${cAppSlug}, apps.app_code=${cAppCode}, custom_domain=${cCustomDomain}`,
+    `[4/7] Collisions: orgs=${cOrg}, auth.email=${cEmail}, teams.slug=${cTeamSlug}, apps.slug=${cAppSlug}, apps.app_code=${cAppCode}, custom_domain=${cCustomDomain}`,
   );
 } else {
   const customDomains = bApps.filter((a) => Boolean(a.custom_domain)).length;
   console.log(
-    `[4/6] Belayo key inventory (--belayo-only, Prod collision scan skipped): orgs=${bOrgIds.length}, auth.emails=${bEmails.length}, teams.slug=${bTeamSlugs.length}, apps=${bApps.length}, custom_domains=${customDomains}`,
+    `[4/7] Belayo key inventory (--belayo-only, Prod collision scan skipped): orgs=${bOrgIds.length}, auth.emails=${bEmails.length}, teams.slug=${bTeamSlugs.length}, apps=${bApps.length}, custom_domains=${customDomains}`,
   );
 }
 
@@ -316,7 +334,7 @@ if (belayoAmuxTables.includes("app_env_vars")) {
   }
 }
 console.log(
-  `[5/6] Encrypted rows: app_secrets=${secretCounts.appSecrets}, app_env_vars(secret)=${secretCounts.secretEnvVars} (${secretSampleStatus})`,
+  `[5/7] Encrypted rows: app_secrets=${secretCounts.appSecrets}, app_env_vars(secret)=${secretCounts.secretEnvVars} (${secretSampleStatus})`,
 );
 
 // 6. Active lifecycle ops check
@@ -333,7 +351,54 @@ if (belayoAmuxTables.includes("app_lifecycle_operations")) {
     );
   }
 }
-console.log(`[6/6] In-flight app lifecycle operations: ${inflightOps}`);
+console.log(`[6/7] In-flight app lifecycle operations: ${inflightOps}`);
+
+// 7. Partner legacy skill overlap inspection (auto-retire vs customized preserve)
+if (
+  legacySkillSlugs.length > 0 &&
+  belayoAmuxTables.includes("team_skills") &&
+  belayoAmuxTables.includes("team_skill_versions")
+) {
+  const skillRows = psqlQueryJson(
+    belayoUrl,
+    `${cte} SELECT id, team_id, slug, status, origin, upstream_slug, upstream_subscribed, latest_version FROM amux.team_skills WHERE id IN (SELECT id FROM target_skills)`,
+  );
+  const versionRows = psqlQueryJson(
+    belayoUrl,
+    `${cte} SELECT skill_id, version, content_hash FROM amux.team_skill_versions WHERE skill_id IN (SELECT id FROM target_skills)`,
+  );
+  const installRows = belayoAmuxTables.includes("team_skill_installs")
+    ? psqlQueryJson(
+        belayoUrl,
+        `${cte} SELECT id, skill_id FROM amux.team_skill_installs WHERE skill_id IN (SELECT id FROM target_skills)`,
+      )
+    : [];
+  const marketHashSql =
+    belayoAmuxTables.includes("marketplace_skills") &&
+    belayoAmuxTables.includes("marketplace_skill_versions")
+      ? belayoOfficialSkillHashesSql(legacySkillSlugs)
+      : null;
+  const marketHashRows = marketHashSql ? psqlQueryJson(belayoUrl, marketHashSql) : [];
+  const officialHashesBySlug = mergeOfficialHashes(marketHashRows, extraLegacyHashes);
+
+  const { report } = planAndTransformLegacySkills({
+    teamSkills: skillRows,
+    teamSkillVersions: versionRows,
+    teamSkillInstalls: installRows,
+    targetSlugs: legacySkillSlugs,
+    officialHashesBySlug,
+  });
+
+  console.log(`[7/7] ${formatLegacySkillsSummaryLines(report)[0]}`);
+  for (const item of report.preservedCustomized) {
+    const hashShort = item.contentHash ? item.contentHash.slice(0, 12) : "none";
+    warnings.push(
+      `Customized legacy Betly skill preserved: team=${item.teamId} slug=${item.slug} origin=${item.origin} v${item.latestVersion} hash=${hashShort} (will NOT be auto-retired; review before cutover).`,
+    );
+  }
+} else {
+  console.log("[7/7] Partner legacy skill scan: skipped.");
+}
 
 console.log("\n=== Summary ===");
 if (warnings.length > 0) {
