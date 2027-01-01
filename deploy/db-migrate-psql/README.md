@@ -57,6 +57,22 @@ ownership cutover before releasing this runner. Preflight and apply check the
 role switch, then restore the login for ledger writes. Apply requires
 `ops_mcp_reader_admin.reconcile_business_reads()` before recording each file.
 
+### Verify a Dev release after a DBA intervention
+
+The planner reads the last Cloud API GitOps ledger checkpoint. A file already
+committed by the DBA can therefore still appear in the next release plan.
+Before releasing, independently verify the approved file digest, installed
+definition, privileges, reader access and unique ledger entry. The runner
+checks filenames only when deciding which files to skip.
+
+Confirm the recorded files form a contiguous prefix of the new plan and
+that excluding them reproduces the checkpoint count and MD5. Stop on drift.
+For each such file, verify `skip <filename>` in the new apply Job log.
+That branch runs neither the SQL nor reader reconciliation. Require
+`dev final migration ledger verified`, then compare the new Cloud API
+release ledger with the independently verified result before closing the
+release. Never advance the GitOps checkpoint by hand.
+
 Dev uses `dev_readers_auto` for full reads on ordinary and partitioned tables
 in `amux` and `public` for the new MCP and Studio readers. The legacy Dev MCP
 reader retains its `frozen_read_scope` exclusions.
