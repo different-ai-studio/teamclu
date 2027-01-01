@@ -149,3 +149,11 @@ respond 仅传现有鉴权器产生的受限响应。跳转目标须为配置的
 - Kong PDK · [set_target](https://developer.konghq.com/gateway/pdk/reference/kong.service/)、[Host 与 SNI](https://developer.konghq.com/gateway/pdk/reference/kong.service.request/)、[路由优先级](https://developer.konghq.com/gateway/routing/traditional/)。ACK · [ALB 规则顺序](https://www.alibabacloud.com/help/en/ack/ack-managed-and-ack-dedicated/user-guide/advanced-alb-ingress-configurations)。
 
 文档基于本地 dev 快照 ba676fbe3，另核对 GitHub dev 238e76add 的入口与关键模块。本文只定义目标行为，未实施插件、接口、证书、网络变更或发布。
+
+## 8. 2027-01-01 复审结论
+
+- **P0 · 签发面隔离。** 公网 Hono 入口含通用 API 回落，禁止把可签发 Origin JWT 的处理器直接挂到此监听。内部接口使用独立 mTLS 监听并验证客户端服务身份。实现前先交付无监听的纯决策模块。开发阶段不接受替代身份 Header。
+- **P0 · 路径一致性。** Kong 按原始请求目标校验，授权和代理使用相同路径字节。首批拒绝路径中的百分号编码、分号、反斜杠、点段、双斜线及 URL 解析改写。查询串允许合法编码和重复键。包含编码路径的应用在兼容性实测前不进灰度。不得因非法输入自动回退。
+- **P0 · 禁止错发。** 仅当前有效 appOrigins 和受控私网触发器可签发。必须先检查用户权限及函数归属。现有 verifyAppPrivateOrigin 自带短期归属读回缓存，不能把它当授权缓存。解绑、角色撤销和会话校验仍逐请求执行。
+- **P1 · 响应边界。** 首批 respond 只表达固定拒绝状态和登录跳转，不传任意 HTML、响应头或 Cookie。回调、退出、动作保留原链路，滑动续期仅经 allow.renewalCookie。拒绝页样式差异在灰度前验证。内部传输错误与 respond 拒绝分开统计。
+- **P1 · 没有隐式旧入口。** 兜底不得指向插件未加载时仍能访问通用 API 的默认服务。插件可用性和关闭时拒绝未知 Host 都要有集成证明。
