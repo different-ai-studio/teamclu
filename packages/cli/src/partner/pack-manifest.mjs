@@ -5,13 +5,41 @@
  * Design: docs/specs/2027-01-01-partner-capability-packs-design.md (§4.6.1)
  */
 import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const UI_TEMPLATE_SLUG_RE = /^[a-z0-9][a-z0-9/_-]{0,95}$/;
 const NPM_PACKAGE_RE = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/;
 const BIN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const DANGEROUS_URI_RE = /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i;
+
+export const ALLOWED_UI_COMPONENT_TYPES = new Set([
+  "Card",
+  "Stack",
+  "KpiGrid",
+  "Tabs",
+  "TabPanel",
+  "Divider",
+  "Metric",
+  "MetricCard",
+  "KeyValueGrid",
+  "DataTable",
+  "Chart",
+  "Callout",
+  "Text",
+  "Badge",
+  "Form",
+  "FormField",
+  "Input",
+  "Textarea",
+  "Select",
+  "Button",
+  "ActionBar",
+  "AppEntryCard",
+]);
 
 const ALLOWED_REGISTRIES = new Set([
   "https://registry.npmjs.org",
@@ -213,13 +241,114 @@ export function parsePackYaml(text) {
   return parseBlock(0);
 }
 
-export function loadPackManifestFile(filePath) {
-  const raw = readFileSync(filePath, "utf8");
+export function loadPackManifestFile(filePath, opts = {}) {
+  const absPath = resolve(filePath);
+  const raw = readFileSync(absPath, "utf8");
   const parsed = parsePackYaml(raw);
-  return validatePackManifest(parsed);
+  return validatePackManifest(parsed, { ...opts, baseDir: dirname(absPath) });
 }
 
-export function validatePackManifest(raw) {
+function assertSafeJsonTree(value, label, depth = 0) {
+  if (depth > 20) throw new Error(`${label} exceeds max nesting depth`);
+  if (typeof value === "string") {
+    if (DANGEROUS_URI_RE.test(value)) {
+      throw new Error(`${label} contains disallowed URI scheme`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) assertSafeJsonTree(value[i], `${label}[${i}]`, depth + 1);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") {
+        throw new Error(`${label} contains forbidden property key: ${k}`);
+      }
+      assertSafeJsonTree(v, `${label}.${k}`, depth + 1);
+    }
+  }
+}
+
+function normalizeUiTemplateEntry(entry, { baseDir, provider }) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("each uiTemplate entry must be an object");
+  }
+  let merged = { ...entry };
+  if (entry.sourceFile) {
+    if (!baseDir) {
+      throw new Error(`uiTemplate sourceFile requires a manifest baseDir: ${entry.sourceFile}`);
+    }
+    const tplPath = resolve(baseDir, String(entry.sourceFile));
+    const loaded = parsePackYaml(readFileSync(tplPath, "utf8"));
+    if (!loaded || typeof loaded !== "object" || Array.isArray(loaded)) {
+      throw new Error(`uiTemplate file must parse to an object: ${entry.sourceFile}`);
+    }
+    merged = { ...loaded, ...entry };
+  }
+  const slug = String(merged.slug ?? "").trim();
+  if (!UI_TEMPLATE_SLUG_RE.test(slug) || slug.includes("..")) {
+    throw new Error(`invalid uiTemplate slug: ${slug || "(empty)"}`);
+  }
+  if (provider) {
+    const prefix = `${String(provider).trim().toLowerCase()}/`;
+    if (!slug.startsWith(prefix) || slug.length <= prefix.length) {
+      throw new Error(`uiTemplate slug must be namespaced under ${prefix}: ${slug}`);
+    }
+  }
+  const name = String(merged.name ?? "").trim();
+  if (!name || name.length > 80) {
+    throw new Error(`uiTemplate ${slug} name must be 1-80 characters`);
+  }
+  const description = merged.description == null ? "" : String(merged.description).trim();
+  if (description.length > 400) {
+    throw new Error(`uiTemplate ${slug} description must be at most 400 characters`);
+  }
+  const inputSchema =
+    merged.inputSchema && typeof merged.inputSchema === "object" && !Array.isArray(merged.inputSchema)
+      ? merged.inputSchema
+      : {};
+  const specTemplate = merged.specTemplate;
+  if (!specTemplate || typeof specTemplate !== "object" || Array.isArray(specTemplate)) {
+    throw new Error(`uiTemplate ${slug} specTemplate must be a json-render Spec object`);
+  }
+  const root = typeof specTemplate.root === "string" ? specTemplate.root.trim() : "";
+  if (!root) {
+    throw new Error(`uiTemplate ${slug} specTemplate.root must be a non-empty string`);
+  }
+  const elements = specTemplate.elements;
+  if (!elements || typeof elements !== "object" || Array.isArray(elements)) {
+    throw new Error(`uiTemplate ${slug} specTemplate.elements must be an object`);
+  }
+  const entries = Object.entries(elements);
+  if (entries.length === 0 || !Object.prototype.hasOwnProperty.call(elements, root)) {
+    throw new Error(`uiTemplate ${slug} specTemplate.elements must contain root ${root}`);
+  }
+  for (const [elKey, elVal] of entries) {
+    const elType = String(elVal?.type ?? "").trim();
+    if (!ALLOWED_UI_COMPONENT_TYPES.has(elType)) {
+      throw new Error(`uiTemplate ${slug} element ${elKey} uses disallowed component type: ${elType}`);
+    }
+  }
+  assertSafeJsonTree(inputSchema, `uiTemplate(${slug}).inputSchema`);
+  assertSafeJsonTree(specTemplate, `uiTemplate(${slug}).specTemplate`);
+
+  const boundSkillOrApi =
+    merged.boundSkillOrApi != null && String(merged.boundSkillOrApi).trim() !== ""
+      ? String(merged.boundSkillOrApi).trim()
+      : null;
+
+  return {
+    slug,
+    name,
+    description,
+    inputSchema,
+    specTemplate,
+    boundSkillOrApi,
+  };
+}
+
+export function validatePackManifest(raw, opts = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("pack manifest must be a YAML/JSON object");
   }
@@ -350,8 +479,20 @@ export function validatePackManifest(raw) {
     };
   });
 
-  if (skills.length === 0 && connectors.length === 0) {
-    throw new Error("pack manifest needs at least one skill or connector");
+  const rawUiTemplates = raw.uiTemplates ?? [];
+  if (!Array.isArray(rawUiTemplates)) throw new Error("uiTemplates must be an array");
+  const seenUiTemplates = new Set();
+  const uiTemplates = rawUiTemplates.map((entry) => {
+    const tpl = normalizeUiTemplateEntry(entry, opts);
+    if (seenUiTemplates.has(tpl.slug)) {
+      throw new Error(`duplicate uiTemplate slug in pack: ${tpl.slug}`);
+    }
+    seenUiTemplates.add(tpl.slug);
+    return tpl;
+  });
+
+  if (skills.length === 0 && connectors.length === 0 && uiTemplates.length === 0) {
+    throw new Error("pack manifest needs at least one skill, connector, or uiTemplate");
   }
 
   const knowledgeMounts = Array.isArray(raw.knowledgeMounts) ? raw.knowledgeMounts : [];
@@ -365,6 +506,7 @@ export function validatePackManifest(raw) {
     autoEnable,
     skills,
     connectors,
+    uiTemplates,
     knowledgeMounts,
     knowledgeSeeds,
   };

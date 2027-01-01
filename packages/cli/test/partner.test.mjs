@@ -270,3 +270,101 @@ test("publishPartnerPack checks npm version first, publishes pack, queries statu
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("loadPackManifestFile resolves uiTemplates sourceFile, enforces namespace and component whitelist", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tc-cli-uitpl-"));
+  try {
+    mkdirSync(join(dir, "ui-templates"));
+    writeFileSync(
+      join(dir, "ui-templates", "store-daily-kpi.json"),
+      JSON.stringify({
+        name: "门店日报 KPI",
+        description: "每日核心经营指标",
+        boundSkillOrApi: "dynamic-query",
+        specTemplate: {
+          root: "main",
+          elements: {
+            main: { type: "Card", props: { title: "门店日报" }, children: ["m1"] },
+            m1: { type: "MetricCard", props: { label: "营业额", valuePath: "/revenue", format: "currency" } },
+          },
+        },
+      }),
+    );
+
+    const manifestPath = join(dir, "pack.yaml");
+    writeFileSync(
+      manifestPath,
+      [
+        "slug: betly-core",
+        "displayName: Betly 智能体能力包",
+        "uiTemplates:",
+        "  - slug: betly/store-daily-kpi",
+        "    sourceFile: ui-templates/store-daily-kpi.json",
+      ].join("\n"),
+    );
+
+    const loaded = loadPackManifestFile(manifestPath, { provider: "betly" });
+    assert.equal(loaded.uiTemplates.length, 1);
+    assert.equal(loaded.uiTemplates[0].slug, "betly/store-daily-kpi");
+    assert.equal(loaded.uiTemplates[0].name, "门店日报 KPI");
+    assert.equal(loaded.uiTemplates[0].boundSkillOrApi, "dynamic-query");
+
+    // Wrong provider namespace fails locally
+    assert.throws(
+      () => loadPackManifestFile(manifestPath, { provider: "acme" }),
+      /namespaced under acme\//,
+    );
+
+    // Disallowed component (Iframe) fails locally
+    writeFileSync(
+      join(dir, "ui-templates", "evil.json"),
+      JSON.stringify({
+        name: "Evil",
+        specTemplate: {
+          root: "main",
+          elements: { main: { type: "Iframe", props: { src: "https://evil.example" } } },
+        },
+      }),
+    );
+    const evilManifest = join(dir, "evil-pack.yaml");
+    writeFileSync(
+      evilManifest,
+      [
+        "slug: betly-evil",
+        "displayName: Evil",
+        "uiTemplates:",
+        "  - slug: betly/evil",
+        "    sourceFile: ui-templates/evil.json",
+      ].join("\n"),
+    );
+    assert.throws(
+      () => loadPackManifestFile(evilManifest, { provider: "betly" }),
+      /disallowed component type/,
+    );
+
+    // publishPartnerPack sends resolved uiTemplates payload
+    let sentBody = null;
+    await publishPartnerPack({
+      manifestPath,
+      provider: "betly",
+      changelog: "add ui templates",
+      skipNpmCheck: true,
+      base: "https://api.teamclu.cn",
+      secret: "pub-secret",
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/v1/partners/betly/packs/betly-core") && init.method === "PUT") {
+          sentBody = JSON.parse(init.body);
+          return new Response(JSON.stringify({ provider: "betly", slug: "betly-core", revision: 1 }), {
+            status: 200,
+          });
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      },
+      log: () => {},
+    });
+    assert.equal(sentBody.uiTemplates.length, 1);
+    assert.equal(sentBody.uiTemplates[0].slug, "betly/store-daily-kpi");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

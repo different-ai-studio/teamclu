@@ -12,19 +12,63 @@ import {
 
 const PROVIDER_RE = /^[a-z0-9][a-z0-9-]{1,31}$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const UI_TEMPLATE_SLUG_RE = /^[a-z0-9][a-z0-9/_-]{0,95}$/;
 const SKILL_SLUG_UNSAFE = /[/\\]|[\u0000-\u001f\u007f]/;
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const DANGEROUS_URI_RE = /^\s*(?:javascript|vbscript|data\s*:\s*text\/html)\s*:/i;
 
 export const PARTNER_INSTALL_POLICIES = ["opt_in", "org_required"] as const;
 export type PartnerInstallPolicy = (typeof PARTNER_INSTALL_POLICIES)[number];
 
 const MAX_SKILLS = 50;
 const MAX_CONNECTORS = 10;
+const MAX_UI_TEMPLATES = 30;
+const MAX_UI_TEMPLATE_ELEMENTS = 100;
+const MAX_UI_TEMPLATE_BYTES = 64 * 1024;
 const MAX_RUNTIME_ENV_KEYS = 20;
 const MAX_RUNTIME_ENV_VALUE_LEN = 512;
 const MAX_BOOTSTRAP_ITEMS = 5;
 const MAX_BOOTSTRAP_GRANT_BYTES = 4096;
+
+/**
+ * Built-in declarative Dynamic UI component types (`packages/app/src/lib/dynamic-ui/catalog.ts`).
+ * Partner UI templates may ONLY reference these whitelisted json-render components —
+ * arbitrary React/JS bundles, raw HTML, or `<iframe>` elements are forbidden.
+ */
+export const ALLOWED_DYNAMIC_UI_COMPONENT_TYPES = new Set([
+  "Card",
+  "Stack",
+  "KpiGrid",
+  "Tabs",
+  "TabPanel",
+  "Divider",
+  "Metric",
+  "MetricCard",
+  "KeyValueGrid",
+  "DataTable",
+  "Chart",
+  "Callout",
+  "Text",
+  "Badge",
+  "Form",
+  "FormField",
+  "Input",
+  "Textarea",
+  "Select",
+  "Button",
+  "ActionBar",
+  "AppEntryCard",
+]);
+
+export interface PartnerPackUiTemplateInput {
+  slug: string;
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  specTemplate: Record<string, unknown>;
+  boundSkillOrApi: string | null;
+}
 
 /**
  * Environment variables that a partner connector's static `runtimeEnv` must
@@ -82,6 +126,7 @@ export interface PartnerPackWrite {
   changelog: string;
   skills: PartnerPackSkillInput[];
   connectors: PartnerPackConnectorInput[];
+  uiTemplates: PartnerPackUiTemplateInput[];
   knowledgeMounts: Record<string, unknown>[];
   knowledgeSeeds: Record<string, unknown>[];
 }
@@ -213,6 +258,125 @@ export function readPartnerPackConnector(
   };
 }
 
+function assertSafeTemplateJson(value: unknown, pathLabel: string, depth = 0): void {
+  if (depth > 20) fail(`${pathLabel} exceeds maximum nesting depth`);
+  if (typeof value === "string") {
+    if (DANGEROUS_URI_RE.test(value)) {
+      fail(`${pathLabel} contains a disallowed URI scheme`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      assertSafeTemplateJson(value[i], `${pathLabel}[${i}]`, depth + 1);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") {
+        fail(`${pathLabel} contains forbidden property key: ${k}`);
+      }
+      assertSafeTemplateJson(v, `${pathLabel}.${k}`, depth + 1);
+    }
+  }
+}
+
+export function readPartnerPackUiTemplate(
+  raw: unknown,
+  provider?: string,
+): PartnerPackUiTemplateInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail("each uiTemplate must be an object");
+  }
+  const row = raw as Record<string, unknown>;
+  const slug = String(row.slug ?? "").trim();
+  if (!UI_TEMPLATE_SLUG_RE.test(slug) || slug.includes("..")) {
+    fail(`uiTemplate slug is invalid: ${slug || "(empty)"}`);
+  }
+  if (provider) {
+    const prefix = `${provider}/`;
+    if (!slug.startsWith(prefix) || slug.length <= prefix.length) {
+      fail(`uiTemplate slug must be namespaced under ${prefix}: ${slug}`);
+    }
+  }
+  const name = String(row.name ?? "").trim();
+  if (!name || name.length > 80) {
+    fail(`uiTemplate ${slug} name must be 1-80 characters`);
+  }
+  const description = row.description == null ? "" : String(row.description).trim();
+  if (description.length > 400) {
+    fail(`uiTemplate ${slug} description must be at most 400 characters`);
+  }
+
+  let inputSchema: Record<string, unknown> = {};
+  if (row.inputSchema !== undefined && row.inputSchema !== null) {
+    if (typeof row.inputSchema !== "object" || Array.isArray(row.inputSchema)) {
+      fail(`uiTemplate ${slug} inputSchema must be an object`);
+    }
+    inputSchema = row.inputSchema as Record<string, unknown>;
+    assertSafeTemplateJson(inputSchema, `uiTemplate(${slug}).inputSchema`);
+  }
+
+  const specRaw = row.specTemplate;
+  if (!specRaw || typeof specRaw !== "object" || Array.isArray(specRaw)) {
+    fail(`uiTemplate ${slug} specTemplate must be a json-render Spec object`);
+  }
+  const spec = specRaw as Record<string, unknown>;
+  const root = typeof spec.root === "string" ? spec.root.trim() : "";
+  if (!root) {
+    fail(`uiTemplate ${slug} specTemplate.root must be a non-empty string`);
+  }
+  if (!spec.elements || typeof spec.elements !== "object" || Array.isArray(spec.elements)) {
+    fail(`uiTemplate ${slug} specTemplate.elements must be an object`);
+  }
+  const elements = spec.elements as Record<string, unknown>;
+  const entries = Object.entries(elements);
+  if (entries.length === 0) {
+    fail(`uiTemplate ${slug} specTemplate.elements must not be empty`);
+  }
+  if (entries.length > MAX_UI_TEMPLATE_ELEMENTS) {
+    fail(`uiTemplate ${slug} exceeds max ${MAX_UI_TEMPLATE_ELEMENTS} elements`);
+  }
+  if (!Object.prototype.hasOwnProperty.call(elements, root)) {
+    fail(`uiTemplate ${slug} specTemplate.elements is missing root element ${root}`);
+  }
+  for (const [elKey, elVal] of entries) {
+    if (!elVal || typeof elVal !== "object" || Array.isArray(elVal)) {
+      fail(`uiTemplate ${slug} element ${elKey} must be an object`);
+    }
+    const elType = String((elVal as Record<string, unknown>).type ?? "").trim();
+    if (!ALLOWED_DYNAMIC_UI_COMPONENT_TYPES.has(elType)) {
+      fail(
+        `uiTemplate ${slug} element ${elKey} uses disallowed component type: ${elType || "(empty)"}`,
+      );
+    }
+  }
+  assertSafeTemplateJson(spec, `uiTemplate(${slug}).specTemplate`);
+
+  const serializedBytes = Buffer.byteLength(JSON.stringify(spec), "utf8");
+  if (serializedBytes > MAX_UI_TEMPLATE_BYTES) {
+    fail(`uiTemplate ${slug} specTemplate exceeds max size (${MAX_UI_TEMPLATE_BYTES} bytes)`);
+  }
+
+  let boundSkillOrApi: string | null = null;
+  if (row.boundSkillOrApi !== undefined && row.boundSkillOrApi !== null && String(row.boundSkillOrApi).trim() !== "") {
+    boundSkillOrApi = String(row.boundSkillOrApi).trim();
+    if (boundSkillOrApi.length > 128 || CONTROL_CHAR_RE.test(boundSkillOrApi)) {
+      fail(`uiTemplate ${slug} boundSkillOrApi is invalid`);
+    }
+  }
+
+  return {
+    slug,
+    name,
+    description,
+    inputSchema,
+    specTemplate: spec,
+    boundSkillOrApi,
+  };
+}
+
 function readJsonObjectArray(label: string, raw: unknown): Record<string, unknown>[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) fail(`${label} must be an array`);
@@ -227,7 +391,7 @@ function readJsonObjectArray(label: string, raw: unknown): Record<string, unknow
 
 export function readPartnerPackWrite(
   body: Record<string, unknown>,
-  opts: { allowedNpmScopes: readonly string[] },
+  opts: { allowedNpmScopes: readonly string[]; provider?: string },
 ): PartnerPackWrite {
   const displayName = String(body.displayName ?? "").trim();
   if (!displayName || displayName.length > 80) {
@@ -269,8 +433,20 @@ export function readPartnerPackWrite(
     seenConnectors.add(c.key);
   }
 
-  if (skills.length === 0 && connectors.length === 0) {
-    fail("a partner capability pack needs at least one skill or connector");
+  const rawUiTemplates = body.uiTemplates ?? [];
+  if (!Array.isArray(rawUiTemplates)) fail("uiTemplates must be an array");
+  if (rawUiTemplates.length > MAX_UI_TEMPLATES) {
+    fail(`a pack can declare at most ${MAX_UI_TEMPLATES} uiTemplates`);
+  }
+  const uiTemplates = rawUiTemplates.map((t) => readPartnerPackUiTemplate(t, opts.provider));
+  const seenUiTemplates = new Set<string>();
+  for (const t of uiTemplates) {
+    if (seenUiTemplates.has(t.slug)) fail(`uiTemplate ${t.slug} is listed twice`);
+    seenUiTemplates.add(t.slug);
+  }
+
+  if (skills.length === 0 && connectors.length === 0 && uiTemplates.length === 0) {
+    fail("a partner capability pack needs at least one skill, connector, or uiTemplate");
   }
 
   const knowledgeMounts = readJsonObjectArray("knowledgeMounts", body.knowledgeMounts);
@@ -284,6 +460,7 @@ export function readPartnerPackWrite(
     changelog,
     skills,
     connectors,
+    uiTemplates,
     knowledgeMounts,
     knowledgeSeeds,
   };

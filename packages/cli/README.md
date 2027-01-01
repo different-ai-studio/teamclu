@@ -82,10 +82,10 @@ teamclu partner skill publish ./skills/dynamic-query \
   --provider betly \
   --changelog "切换到 betly-cli"
 
-# 2. Publish or update a capability pack manifest (verifies exact npm versions first)
+# 2. Publish or update a capability pack manifest (verifies exact npm versions and declarative uiTemplates first)
 teamclu partner pack publish ./pack.yaml \
   --provider betly \
-  --changelog "升级 @betly/cli 到 0.2.0"
+  --changelog "升级 @betly/cli 到 0.2.0 并新增门店日报卡片模板"
 
 # 3. Inspect current revision & history
 teamclu partner pack status --provider betly --pack betly-core

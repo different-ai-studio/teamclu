@@ -18,6 +18,7 @@ import { assertPartnerPublishAuthorized, readPartnerPublishSecrets } from "../sr
 import {
   assertAllowedNpmPackage,
   readConnectorBootstrap,
+  readPartnerPackUiTemplate,
   readRuntimeEnv,
 } from "../src/lib/validation/partner-packs.js";
 import {
@@ -26,6 +27,7 @@ import {
 } from "../src/lib/supabase-repo/partner-packs.js";
 import { makeCapabilityPacksRepo } from "../src/lib/supabase-repo/capability-packs.js";
 import { makeSupabaseMarketplaceMethods } from "../src/lib/supabase-repo/marketplace.js";
+import { createUiTemplatesRepo } from "../src/lib/supabase-repo/ui-templates.js";
 import { createSsoService, type HandoffPayload, type SsoBinding, type SsoFlow, type SsoStore } from "../src/lib/sso/sso-service.js";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 
@@ -66,6 +68,7 @@ function createMemorySupabase() {
     team_capability_pack_connectors: [],
     team_capability_pack_installs: [],
     team_skills: [],
+    ui_templates: [],
   };
 
   let seq = 1;
@@ -138,6 +141,23 @@ function createMemorySupabase() {
     const builder: any = {
       select() { return builder; },
       insert(v: any) { op = "insert"; payload = v; return builder; },
+      upsert(v: any, opts?: { onConflict?: string }) {
+        op = "insert";
+        if (opts?.onConflict) {
+          const cols = opts.onConflict.split(",").map((c) => c.trim());
+          const list = rows();
+          const idx = list.findIndex((r) => cols.every((c) => r[c] === v[c]));
+          if (idx >= 0) {
+            list[idx] = { ...list[idx], ...v };
+            payload = [];
+            op = "select";
+            filters.push((r) => cols.every((c) => r[c] === v[c]));
+            return builder;
+          }
+        }
+        payload = v;
+        return builder;
+      },
       update(v: any) { op = "update"; payload = v; return builder; },
       delete() { op = "delete"; return builder; },
       eq(col: string, val: any) { filters.push((r) => r[col] === val); return builder; },
@@ -166,6 +186,7 @@ function createMemorySupabase() {
   return {
     tables,
     client: {
+      schema() { return { from }; },
       from,
       async rpc(fn: string) {
         if (fn === "current_team_role") return { data: "owner", error: null };
@@ -652,4 +673,194 @@ test("HTTP /v1/partners/:provider/* enforces partner-publisher secret and dispat
     if (prev === undefined) delete process.env.PARTNER_CATALOG_PUBLISH_SECRETS;
     else process.env.PARTNER_CATALOG_PUBLISH_SECRETS = prev;
   }
+});
+
+// ── 8. Phase B1: Declarative Dynamic UI Templates (uiTemplates, #2933) ──────
+
+test("validation: uiTemplates enforces <provider>/* namespace, catalog whitelist, and safe JSON", () => {
+  const validSpec = {
+    root: "main",
+    elements: {
+      main: { type: "Card", props: { title: "门店日报" }, children: ["kpis"] },
+      kpis: { type: "KpiGrid", props: { columns: 2 }, children: ["m1"] },
+      m1: { type: "MetricCard", props: { label: "营业额", valuePath: "/revenue", format: "currency" } },
+    },
+  };
+
+  const parsed = readPartnerPackUiTemplate(
+    {
+      slug: "betly/store-daily-kpi",
+      name: "门店日报 KPI",
+      description: "门店核心指标卡片",
+      specTemplate: validSpec,
+      boundSkillOrApi: "dynamic-query",
+    },
+    "betly",
+  );
+  assert.equal(parsed.slug, "betly/store-daily-kpi");
+  assert.equal(parsed.boundSkillOrApi, "dynamic-query");
+
+  // Wrong namespace rejected
+  assert.throws(
+    () =>
+      readPartnerPackUiTemplate(
+        { slug: "other/store-daily-kpi", name: "Wrong", specTemplate: validSpec },
+        "betly",
+      ),
+    (e: any) => e.statusCode === 400 && /namespaced under betly\//.test(e.message),
+  );
+  assert.throws(
+    () =>
+      readPartnerPackUiTemplate(
+        { slug: "store-daily-kpi", name: "Unprefixed", specTemplate: validSpec },
+        "betly",
+      ),
+    (e: any) => e.statusCode === 400,
+  );
+
+  // Disallowed component type (iframe / arbitrary React) rejected
+  assert.throws(
+    () =>
+      readPartnerPackUiTemplate(
+        {
+          slug: "betly/evil-iframe",
+          name: "Evil",
+          specTemplate: {
+            root: "main",
+            elements: { main: { type: "Iframe", props: { src: "https://evil.example" } } },
+          },
+        },
+        "betly",
+      ),
+    (e: any) => e.statusCode === 400 && /disallowed component type/.test(e.message),
+  );
+
+  // javascript: URI rejected
+  assert.throws(
+    () =>
+      readPartnerPackUiTemplate(
+        {
+          slug: "betly/evil-uri",
+          name: "Evil URI",
+          specTemplate: {
+            root: "main",
+            elements: { main: { type: "Card", props: { title: "javascript:alert(1)" } } },
+          },
+        },
+        "betly",
+      ),
+    (e: any) => e.statusCode === 400 && /disallowed URI/.test(e.message),
+  );
+});
+
+test("partner uiTemplates: all-teams projection, non-partner isolation, local override, read-only delete 403, and rollback", async () => {
+  const db = createMemorySupabase();
+  const partnerRepo = makePartnerPacksRepo({
+    serviceRoleClient: async () => db.client,
+  });
+
+  const kpiSpecV1 = {
+    root: "main",
+    elements: {
+      main: { type: "Card", props: { title: "Betly 门店日报 v1" } },
+    },
+  };
+  const kpiSpecV2 = {
+    root: "main",
+    elements: {
+      main: { type: "Card", props: { title: "Betly 门店日报 v2" } },
+    },
+  };
+
+  // Publish revision 1 with uiTemplates only (skills/connectors optional when uiTemplates present)
+  const p1: any = await partnerRepo.upsertPartnerPack("betly", "betly-ui", {
+    displayName: "Betly UI 模板包",
+    installPolicy: "org_required",
+    autoEnable: true,
+    changelog: "v1 templates",
+    uiTemplates: [
+      {
+        slug: "betly/store-daily-kpi",
+        name: "门店日报 KPI",
+        description: "v1",
+        specTemplate: kpiSpecV1,
+        boundSkillOrApi: "dynamic-query",
+      },
+    ],
+  });
+  assert.equal(p1.revision, 1);
+  assert.equal(p1.uiTemplates.length, 1);
+
+  const uiRepo = createUiTemplatesRepo({
+    client: db.client as any,
+    getUserId: async () => "user-1",
+    serviceRoleClient: async () => db.client,
+    resolveCallerActorForTeam: async () => ({ id: "actor-1" }),
+  });
+
+  // Non-partner org never sees Betly templates
+  assert.deepEqual(await uiRepo.listUiTemplates("team-other-1"), []);
+
+  // ALL teams of Betly org receive projected template
+  for (const tid of ["team-betly-1", "team-betly-2"]) {
+    const items = await uiRepo.listUiTemplates(tid);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].slug, "betly/store-daily-kpi");
+    assert.equal(items[0].managedByPartner, "betly");
+    assert.equal(items[0].packSlug, "betly-ui");
+    assert.equal(items[0].version, 1);
+    assert.equal((items[0].specTemplate as any).elements.main.props.title, "Betly 门店日报 v1");
+  }
+
+  // Deleting a read-only partner template with no local override throws 403
+  await assert.rejects(
+    () => uiRepo.deleteUiTemplate("team-betly-1", "betly/store-daily-kpi"),
+    (e: any) => e.statusCode === 403,
+  );
+
+  // Team-owned override takes precedence over partner template
+  await uiRepo.upsertUiTemplate("team-betly-1", {
+    slug: "betly/store-daily-kpi",
+    name: "香蕉攀岩定制日报",
+    description: "team custom",
+    inputSchema: {},
+    specTemplate: { root: "main", elements: { main: { type: "Card", props: { title: "定制版" } } } },
+    boundSkillOrApi: "dynamic-query",
+    visibility: "team",
+  });
+  const overridden = await uiRepo.listUiTemplates("team-betly-1");
+  assert.equal(overridden.length, 1);
+  assert.equal(overridden[0].name, "香蕉攀岩定制日报");
+  assert.equal(overridden[0].managedByPartner, undefined);
+
+  // Deleting local override restores projected partner template cleanly
+  await uiRepo.deleteUiTemplate("team-betly-1", "betly/store-daily-kpi");
+  const restoredProj = await uiRepo.listUiTemplates("team-betly-1");
+  assert.equal(restoredProj.length, 1);
+  assert.equal(restoredProj[0].managedByPartner, "betly");
+
+  // Update pack to revision 2 (v2 template), then rollback to revision 1 -> revision 3 restores v1
+  await partnerRepo.upsertPartnerPack("betly", "betly-ui", {
+    displayName: "Betly UI 模板包",
+    installPolicy: "org_required",
+    autoEnable: true,
+    changelog: "v2 templates",
+    uiTemplates: [
+      {
+        slug: "betly/store-daily-kpi",
+        name: "门店日报 KPI v2",
+        description: "v2",
+        specTemplate: kpiSpecV2,
+        boundSkillOrApi: "dynamic-query",
+      },
+    ],
+  });
+  const afterV2 = await uiRepo.listUiTemplates("team-betly-2");
+  assert.equal(afterV2[0].version, 2);
+  assert.equal((afterV2[0].specTemplate as any).elements.main.props.title, "Betly 门店日报 v2");
+
+  await partnerRepo.rollbackPartnerPack("betly", "betly-ui", { revision: 1, changelog: "revert" });
+  const afterRollback = await uiRepo.listUiTemplates("team-betly-2");
+  assert.equal(afterRollback[0].version, 3);
+  assert.equal((afterRollback[0].specTemplate as any).elements.main.props.title, "Betly 门店日报 v1");
 });

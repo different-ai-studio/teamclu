@@ -173,7 +173,7 @@ export async function publishPartnerPack({
   if (!secret) throw new Error("TEAMCLU_PARTNER_PUBLISH_SECRET is required");
   if (!provider) throw new Error("--provider is required");
 
-  const manifest = loadPackManifestFile(resolve(manifestPath));
+  const manifest = loadPackManifestFile(resolve(manifestPath), { provider });
 
   if (!skipNpmCheck) {
     for (const c of manifest.connectors) {
@@ -197,6 +197,7 @@ export async function publishPartnerPack({
       changelog: changelog ? String(changelog).trim() : "",
       skills: manifest.skills,
       connectors: manifest.connectors,
+      uiTemplates: manifest.uiTemplates,
       knowledgeMounts: manifest.knowledgeMounts,
       knowledgeSeeds: manifest.knowledgeSeeds,
     },
@@ -228,8 +229,9 @@ export async function getPartnerPackStatus({
     undefined,
     fetchImpl,
   );
+  const uiCount = Array.isArray(data.uiTemplates) ? data.uiTemplates.length : 0;
   log(
-    `${data.provider}/${data.slug} (${data.displayName}) — revision ${data.revision}, installPolicy=${data.installPolicy}, autoEnable=${data.autoEnable}`,
+    `${data.provider}/${data.slug} (${data.displayName}) — revision ${data.revision}, installPolicy=${data.installPolicy}, autoEnable=${data.autoEnable}, uiTemplates=${uiCount}`,
   );
   for (const rev of data.revisions ?? []) {
     log(`  rev ${rev.revision}  ${rev.publishedAt ?? ""}  ${rev.changelog ?? ""}`);

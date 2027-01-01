@@ -297,6 +297,63 @@ describe("DynamicUIMessage rendering (json-render 0.24)", () => {
     expect(screen.getByText("华东科技有限公司")).toBeInTheDocument()
     expect(screen.getByText("A级战略客户")).toBeInTheDocument()
   })
+
+  it("renders partner-managed declarative UI templates and prevents read-only deletion (#2933)", async () => {
+    useUiTemplatesStore.getState().registerLocalTemplate({
+      id: "partner:betly:pack-1:betly/store-daily-kpi",
+      teamId: "team-betly-1",
+      slug: "betly/store-daily-kpi",
+      name: "门店日报 KPI",
+      description: "Betly 托管日报卡片",
+      inputSchema: {},
+      specTemplate: {
+        root: "main",
+        elements: {
+          main: {
+            type: "Card",
+            props: { title: "香蕉攀岩 · 门店日报" },
+            children: ["kv"],
+          },
+          kv: {
+            type: "KeyValueGrid",
+            props: {
+              items: [
+                { label: "门店", value: { $state: "/storeName" } },
+                { label: "客流", value: { $state: "/checkins" } },
+              ],
+            },
+          },
+        },
+      },
+      boundSkillOrApi: "dynamic-query",
+      version: 1,
+      visibility: "org",
+      managedByPartner: "betly",
+      packSlug: "betly-core",
+      updatedAt: new Date().toISOString(),
+    })
+
+    const { container } = render(
+      <DynamicUIMessage
+        tree={null}
+        templateRef={{
+          template: "betly/store-daily-kpi",
+          state: { storeName: "深圳福田店", checkins: "428" },
+          summary: "深圳福田店今日客流 428 人次",
+        }}
+      />,
+    )
+
+    expect(screen.getByText("香蕉攀岩 · 门店日报")).toBeInTheDocument()
+    expect(screen.getByText("深圳福田店")).toBeInTheDocument()
+    expect(screen.getByText("428")).toBeInTheDocument()
+    expect(container.querySelector("iframe")).toBeNull()
+
+    await expect(
+      useUiTemplatesStore.getState().deleteTemplate("team-betly-1", "betly/store-daily-kpi"),
+    ).rejects.toThrow(/read-only/)
+    expect(useUiTemplatesStore.getState().getTemplate("betly/store-daily-kpi")?.managedByPartner).toBe("betly")
+  })
 })
 
 describe("dynamic-ui streaming & segment parser (json-render 0.24)", () => {

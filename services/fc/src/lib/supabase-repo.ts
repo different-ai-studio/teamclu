@@ -6152,13 +6152,15 @@ export function createSupabaseBusinessRepository(options) {
       resolveCallerActorForTeam: callerActorForTeam,
     }),
 
-    // ─── Team declarative dynamic UI templates (#2815) ──────────────────────
+    // ─── Team declarative dynamic UI templates (#2815, #2933) ───────────────
     ...createUiTemplatesRepo({
       client: supabase,
       getUserId: async () => {
         const { data } = await getCurrentUser();
         return data?.user?.id ?? null;
       },
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
     }),
 
     // ─── Self-built app declared chat views (#2816) ─────────────────────────
