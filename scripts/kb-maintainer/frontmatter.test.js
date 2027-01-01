@@ -108,7 +108,7 @@ updated: 2026-09-22
   assert.equal(parsed.frontmatter.type, undefined);
 });
 
-test("normalizeCompiledPage fills a missing type, keeps the real source hash, and trims to 8000 bytes", () => {
+test("normalizeCompiledPage fills a missing type and keeps the real source hash", () => {
   const raw = "<!-- source-locator: heading=频道 -->\n# 频道\n";
   const page = normalizeCompiledPage(
     `---
@@ -123,7 +123,7 @@ sources:
 
 # 频道
 
-${"长".repeat(9000)}
+网关把消息送到会话。
 `,
     {
       pageType: "process",
@@ -134,12 +134,44 @@ ${"长".repeat(9000)}
       maxBytes: 8000,
     },
   );
-  assert.ok(Buffer.byteLength(page) <= 8000);
   const parsed = parseFrontmatter(page);
   assert.equal(parsed.frontmatter.type, "process");
   assert.equal(parsed.frontmatter.managed_by, "llm-wiki");
   assert.equal(parsed.frontmatter.sources[0].sha256, "cd".repeat(32));
   assert.deepEqual(parsed.frontmatter.sources[0].locators, ["heading=频道"]);
+});
+
+test("normalizeCompiledPage refuses a page over 8000 bytes instead of dropping later paragraphs", () => {
+  const raw = "<!-- source-locator: heading=频道 -->\n# 频道\n";
+  assert.throws(
+    () =>
+      normalizeCompiledPage(
+        `---
+summary: 频道网关。
+sources:
+- path: documents/features/07-channel-gateways.md
+  sha256: nope
+  locators:
+  - heading=频道
+---
+
+# 频道
+
+第一段还在。
+
+${"长".repeat(9000)}
+`,
+        {
+          pageType: "process",
+          sourcePath: "documents/features/07-channel-gateways.md",
+          sourceSha256: "cd".repeat(32),
+          locators: ["heading=频道"],
+          rawMarkdown: raw,
+          maxBytes: 8000,
+        },
+      ),
+    /page exceeds 8000 bytes/,
+  );
 });
 
 test("serializeFrontmatter quotes summaries that would confuse the parser", () => {

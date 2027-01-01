@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { dryRun } = require("./dry-run");
 const { extractorCacheKey, rawRelativePath } = require("./extract-text");
-const { extractSource } = require("./extract");
+const { extractSource, compileExtractorCacheKey } = require("./extract");
 const { compile } = require("./agent-runner");
 const { validateSourceDiff, rebuildIndex, normalizeWikiLinks, dropDeadWikiLinks, listPageFiles } = require("./validator");
 const { normalizeCompiledPage, parseFrontmatter, serializeFrontmatter } = require("./frontmatter");
@@ -52,7 +52,6 @@ function sha256String(text) {
 }
 
 const MAX_PRIOR_PAGE_CHARS = 60000;
-const MAX_RELATED_PAGES = 5;
 
 /** Page texts for the prompt, most important first. A page that cites a source
  * now restricted is left out: its text must not reach the model. */
@@ -64,7 +63,7 @@ function currentPages(wikiRoot, rels, restrictedPrefixes = []) {
     const abs = path.join(wikiRoot, rel);
     if (!fs.existsSync(abs)) continue;
     const text = fs.readFileSync(abs, "utf8");
-    if (total + text.length > MAX_PRIOR_PAGE_CHARS) continue;
+    if (total + text.length > MAX_PRIOR_PAGE_CHARS) break;
     if (citedPaths(text).some((cited) => isRestrictedPath(cited, restrictedPrefixes))) continue;
     total += text.length;
     pages.push({ rel, text });
@@ -108,21 +107,72 @@ function relatedPages(wikiRoot, sourcePath, locators) {
       similar.push(rel);
     }
   }
-  return [...exact, ...similar].slice(0, MAX_RELATED_PAGES);
+  return [...exact, ...similar];
 }
 
-/** Pages that stopped citing another source which is still in the Wiki. The
- * model replaces whole files, so that source's facts went with the citation. */
-function droppedCitations(wikiRoot, beforeCommit, sourcePath, isLive) {
+function normalizeSnippet(text) {
+  return String(text || "")
+    .replace(/<!-- source-locator: .*? -->/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function pageBodyOf(text) {
+  try {
+    return parseFrontmatter(text).body || "";
+  } catch {
+    return String(text || "");
+  }
+}
+
+function rawBodyOfSource(rawRoot, sourcePath) {
+  if (!rawRoot || !sourcePath) return "";
+  const abs = path.join(rawRoot, rawRelativePath(sourcePath));
+  if (!fs.existsSync(abs)) return "";
+  return pageBodyOf(fs.readFileSync(abs, "utf8"));
+}
+
+function bodyParagraphs(text) {
+  return String(text || "")
+    .split(/\n+/)
+    .map((line) => line.replace(/^#{1,6}\s+/, "").replace(/\s+/g, " ").trim())
+    .filter((line) => line.length >= 8);
+}
+
+/** Other live sources whose citation stayed, but whose earlier body text left. */
+function lostOtherSourceBody(prevText, nextText, sourcePath, liveCited, rawRoot) {
+  const nextBody = normalizeSnippet(pageBodyOf(nextText));
+  const currentRaw = normalizeSnippet(rawBodyOfSource(rawRoot, sourcePath));
+  for (const para of bodyParagraphs(pageBodyOf(prevText))) {
+    if (currentRaw.includes(para)) continue;
+    if (!nextBody.includes(para)) return liveCited;
+  }
+  return [];
+}
+
+/** Pages that stopped citing another source which is still in the Wiki, or
+ * kept that citation after deleting the source's body. The model replaces
+ * whole files, so either change drops the other source's facts. */
+function droppedCitations(wikiRoot, beforeCommit, sourcePath, isLive, rawRoot) {
   const dropped = new Map();
   for (const rel of changedRelPaths(wikiRoot, beforeCommit)) {
     if (!rel.startsWith("pages/") || !fileExistedAt(wikiRoot, beforeCommit, rel)) continue;
     const abs = path.join(wikiRoot, rel);
-    const now = new Set(fs.existsSync(abs) ? citedPaths(fs.readFileSync(abs, "utf8")) : []);
-    const lost = citedPaths(gitShow(wikiRoot, beforeCommit, rel).toString("utf8")).filter(
+    const prevText = gitShow(wikiRoot, beforeCommit, rel).toString("utf8");
+    const nextText = fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : "";
+    const now = new Set(nextText ? citedPaths(nextText) : []);
+    const lost = citedPaths(prevText).filter(
       (cited) => cited !== sourcePath && isLive(cited) && !now.has(cited),
     );
-    if (lost.length > 0) dropped.set(rel, lost);
+    if (lost.length > 0) {
+      dropped.set(rel, lost);
+      continue;
+    }
+    const kept = citedPaths(prevText).filter(
+      (cited) => cited !== sourcePath && isLive(cited) && now.has(cited),
+    );
+    const lostBody = lostOtherSourceBody(prevText, nextText, sourcePath, kept, rawRoot);
+    if (lostBody.length > 0) dropped.set(rel, lostBody);
   }
   return dropped;
 }
@@ -155,7 +205,7 @@ async function compileUnit({ action, item, opts, config, wikiRoot, rawRoot, rawR
       parts: unit.parts,
       priorPageContents: currentPages(
         wikiRoot,
-        [...dropped.keys(), ...ownPages, ...related],
+        [...dropped.keys(), ...ownPages, ...related, ...listPageFiles(wikiRoot)],
         opts.restrictedPrefixes,
       ),
       droppedCitations: [...dropped],
@@ -186,13 +236,13 @@ async function compileUnit({ action, item, opts, config, wikiRoot, rawRoot, rawR
     return compiled;
   };
   let compiled = await attempt(new Map());
-  let dropped = droppedCitations(wikiRoot, beforeCommit, item.path, isLive);
+  let dropped = droppedCitations(wikiRoot, beforeCommit, item.path, isLive, rawRoot);
   if (dropped.size > 0) {
     // The model overwrote a page it had not read, or cut another source out of
     // it. Show it that page and ask once more before giving up on this source.
     resetUnit(beforeCommit);
     compiled = await attempt(dropped);
-    dropped = droppedCitations(wikiRoot, beforeCommit, item.path, isLive);
+    dropped = droppedCitations(wikiRoot, beforeCommit, item.path, isLive, rawRoot);
   }
   if (dropped.size > 0) {
     throw new Error(`compile dropped another source from ${[...dropped.keys()].join(", ")}`);
@@ -271,11 +321,16 @@ async function ingestOne({ action, item, opts, config, state, wikiRoot, rawRoot,
 
   const importedEntry = (commit, touched, sourceSha256) => ({
     sourceSha256,
-    extractorCacheKey: extractorCacheKey({
-      sourceSha256: item.sourceSha256,
-      extractorName: extracted.extractorName,
-      extractorVersion: extracted.extractorVersion,
-    }),
+    extractorCacheKey:
+      compileExtractorCacheKey({
+        sourcePath: item.path,
+        sourceSha256: item.sourceSha256,
+      }) ||
+      extractorCacheKey({
+        sourceSha256: item.sourceSha256,
+        extractorName: extracted.extractorName,
+        extractorVersion: extracted.extractorVersion,
+      }),
     rawMarkdownSha256: sha256String(rawMarkdown),
     affectedPages: [...touched],
     status: "imported",
@@ -355,7 +410,12 @@ function normalizeCompiledPages(wikiRoot, beforeCommit, defaults) {
     const abs = path.join(wikiRoot, rel);
     if (!fs.existsSync(abs)) continue;
     const before = fs.readFileSync(abs, "utf8");
-    const after = normalizeCompiledPage(before, defaults);
+    let after;
+    try {
+      after = normalizeCompiledPage(before, defaults);
+    } catch (error) {
+      throw new Error(`${rel}: ${error.message}`);
+    }
     if (after !== before) fs.writeFileSync(abs, after);
   }
 }
@@ -524,7 +584,7 @@ async function retractOne({ item, opts, config, state, wikiRoot, rawRoot, restri
           compilerModel: opts.compilerModel,
           createSession: opts.createSession,
         });
-        dropped = droppedCitations(wikiRoot, beforeCommit, item.path, liveSourceCheck(state, opts));
+        dropped = droppedCitations(wikiRoot, beforeCommit, item.path, liveSourceCheck(state, opts), rawRoot);
       } catch {
         modelRejected = true;
         restorePages(wikiRoot, snap);

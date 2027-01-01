@@ -84,6 +84,8 @@ test("GBK and UTF-16 text is decoded, and one bad byte does not turn UTF-8 into 
   const le = Buffer.from("\uFEFF请假制度", "utf16le");
   assert.match(read("documents/a.txt", le), /请假制度/);
   assert.match(read("documents/a.txt", Buffer.from(le).swap16()), /请假制度/);
+  assert.match(read("documents/a.txt", Buffer.from("请假制度", "utf16le")), /请假制度/);
+  assert.match(read("documents/a.txt", Buffer.from("Hello wiki", "utf16le")), /Hello wiki/);
   const damaged = Buffer.concat([Buffer.from("员工请假需要提前申请"), Buffer.from([0xff]), Buffer.from("部门审批")]);
   assert.match(read("documents/a.txt", damaged), /员工请假需要提前申请/);
 });

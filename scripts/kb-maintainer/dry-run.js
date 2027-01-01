@@ -9,6 +9,7 @@ const { classifySource } = require("./whitelist");
 const { reconcile } = require("./reconcile");
 const { normalizeDocumentsPath } = require("./paths");
 const { plainPathForNode } = require("./win-path");
+const { compileExtractorCacheKey } = require("./extract");
 
 function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
@@ -89,11 +90,14 @@ function dryRun(opts) {
       continue;
     }
     const stat = fs.statSync(abs);
+    const sourceSha256 = sha256File(abs);
+    const extractorCacheKey = compileExtractorCacheKey({ sourcePath: documentsPath, sourceSha256 });
     localByPath.set(documentsPath, {
       path: documentsPath,
       size: stat.size,
-      sourceSha256: sha256File(abs),
+      sourceSha256,
       local: true,
+      ...(extractorCacheKey ? { extractorCacheKey } : {}),
     });
   }
 
