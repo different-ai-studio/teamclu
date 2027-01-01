@@ -36,6 +36,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       publish: ${{ steps.plan.outputs.publish }}
+      cloud_api: ${{ steps.plan.outputs.cloud_api }}
       dev_services: ${{ steps.plan.outputs.dev_services }}
     steps:
       - uses: actions/checkout@v7
@@ -124,6 +125,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("matrix=" + json.dumps({"include": matrix}), file=output)
               print("publish=" + str(bool(matrix)).lower(), file=output)
+              print("cloud_api=" + str("cloud-api" in selected).lower(), file=output)
               print("dev_services=" + ",".join(dev_services), file=output)
           PY
 
@@ -288,6 +290,18 @@ jobs:
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
           overwrite: true
+
+  publish-cloud-api-enterprise:
+    name: Publish Cloud API to Hangzhou ACR Enterprise
+    needs: [plan, publish]
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.cloud_api == 'true' &&
+      vars.HANGZHOU_PROD_ACR_CLOUD_API_ENABLED == 'true'
+    uses: ./.github/workflows/publish-cloud-api-enterprise.yml
+    permissions:
+      contents: read
+      id-token: write
 
   release-hangzhou-dev:
     name: Release Hangzhou dev
