@@ -41,13 +41,15 @@ if (process.argv[2] === "check") {
   assert.equal((await request("/__teamclu/sdk.js")).body, "legacy");
   assert.equal((await request("/missing")).status, 404);
   assert.equal((await request("/timeout")).status, 503);
+  // Same server and CA, but a different DNS name must fail before HTTP.
+  assert.equal((await request("/wrong-cert")).status, 502);
   const res = await request(path, body);
   assert.equal(res.status, 200);
   assert.equal(res.body, "data: ok\n\n");
   assert.deepEqual(res.headers["set-cookie"], ["a=1", "b=2"]);
   assert.equal(res.headers["content-disposition"], undefined);
   assert.equal(res.headers["x-teamclu-origin-authorization"], undefined);
-  assert.deepEqual(await (await fetch("http://127.0.0.1:9000/count")).json(), [3,1,1]);
+  assert.deepEqual(await (await fetch("http://127.0.0.1:9000/count")).json(), [4,1,1]);
   console.log("Kong HTTP authorization, direct FC, denial, timeout, cookies and legacy routing passed");
 } else {
   let auth=0, calls=0, legacy=0;
@@ -69,12 +71,13 @@ if (process.argv[2] === "check") {
     assert.equal(input.appSession, "session");
     assert(!input.body && !input.authorization);
     if (input.requestTarget === "/timeout") return;
-    if (input.requestTarget !== "/missing") assert.equal(input.requestTarget, path);
+    const mismatch = input.requestTarget === "/wrong-cert";
+    if (!mismatch && input.requestTarget !== "/missing") assert.equal(input.requestTarget, path);
     res.setHeader("Content-Type","application/json");
     res.setHeader("Cache-Control","no-store");
     res.end(JSON.stringify(input.requestTarget === "/missing" ? {decision:"respond",status:404} :
       {decision:"allow", appId:id, environmentId:null, identity:null, renewalCookie:null,
-        originHost:fc, originAuthorization:token}));
+        originHost:mismatch ? "mismatch.cn-hangzhou-vpc.fcapp.run" : fc, originAuthorization:token}));
   }).listen(9001);
   https.createServer(tls, async (req,res) => {
     calls++;

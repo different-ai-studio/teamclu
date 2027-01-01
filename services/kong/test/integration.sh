@@ -27,7 +27,7 @@ openssl req -new -nodes -newkey rsa:2048 -subj /CN=server -keyout server/tls.key
 openssl x509 -req -in req.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out server/tls.crt
 docker network create --internal "$net" >/dev/null
 docker run -d --pull=never --name "$net-fixture" --network "$net" --network-alias "$auth" \
-  --network-alias "$fc" --network-alias cloud-api.teamclu-dev.svc.cluster.local \
+  --network-alias "$fc" --network-alias mismatch.cn-hangzhou-vpc.fcapp.run --network-alias cloud-api.teamclu-dev.svc.cluster.local \
   -v "$dir/server:/fixture:ro" -w /fixture node:20-slim node fixture.mjs >/dev/null
 docker run -d --pull=never --name "$net-kong" --network "$net" --network-alias gateway \
   -v "$dir/client:/etc/apps-gateway:ro" -e KONG_DATABASE=off -e KONG_ADMIN_LISTEN=off \
@@ -38,7 +38,7 @@ docker run -d --pull=never --name "$net-kong" --network "$net" --network-alias g
   -e KONG_DNS_RESOLVER=127.0.0.11 "$image" >/dev/null
 docker exec "$net-fixture" node fixture.mjs check || {
   docker exec "$net-kong" grep -E "proxy_ssl_(verify|trusted)" /usr/local/kong/nginx-kong.conf || true
-  docker logs --tail 25 "$net-kong" |& grep -v request-debug || true
+  docker logs --tail 25 "$net-kong" 2>&1 | grep -v request-debug || true
   docker logs --tail 25 "$net-fixture"
   exit 1
 }
