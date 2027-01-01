@@ -17,6 +17,8 @@ import {
   resolveTeamPartnerPacks,
   type ProjectedPartnerPack,
 } from "./partner-packs.js";
+import { partnerKnowledgeObjectPath } from "../validation/marketplace-paths.js";
+import { partnerKnowledgeMountPath } from "../validation/partner-packs.js";
 
 type Caller = { id: string } | null;
 
@@ -409,6 +411,155 @@ export function makeCapabilityPacksRepo(host: Host) {
         .eq("actor_id", actorId)
         .eq("pack_id", existing.data.id);
       if (error) throw error;
+    },
+
+    async getPartnerKnowledgeMountDownload(
+      teamId: string,
+      packSlug: string,
+      mountKey: string,
+    ) {
+      await requireMember(host, teamId);
+      const packs = await loadProjectedPartnerPacks(host, teamId);
+      const pack = packs.find((p) => p.slug === packSlug);
+      if (!pack) {
+        throw new ApiError(404, "not_found", `partner capability pack not found: ${packSlug}`);
+      }
+      const mount = (pack.knowledgeMounts as any[]).find((m) => m?.mountKey === mountKey);
+      if (!mount) {
+        throw new ApiError(
+          404,
+          "not_found",
+          `knowledge mount not found: ${packSlug}/${mountKey}`,
+        );
+      }
+      return {
+        provider: pack.managedByPartner,
+        packSlug: pack.slug,
+        mountKey: String(mount.mountKey),
+        mountPath:
+          typeof mount.mountPath === "string"
+            ? mount.mountPath
+            : partnerKnowledgeMountPath(pack.managedByPartner, String(mount.mountKey)),
+        contentHash: String(mount.contentHash),
+        size: Number(mount.size ?? 0),
+        objectPath: partnerKnowledgeObjectPath(pack.managedByPartner, String(mount.contentHash)),
+      };
+    },
+
+    async getPartnerKnowledgeSeedDownload(
+      teamId: string,
+      packSlug: string,
+      seedKey: string,
+    ) {
+      await requireMember(host, teamId);
+      const packs = await loadProjectedPartnerPacks(host, teamId);
+      const pack = packs.find((p) => p.slug === packSlug);
+      if (!pack) {
+        throw new ApiError(404, "not_found", `partner capability pack not found: ${packSlug}`);
+      }
+      const seed = (pack.knowledgeSeeds as any[]).find((s) => s?.seedKey === seedKey);
+      if (!seed) {
+        throw new ApiError(
+          404,
+          "not_found",
+          `knowledge seed not found: ${packSlug}/${seedKey}`,
+        );
+      }
+      return {
+        provider: pack.managedByPartner,
+        packSlug: pack.slug,
+        seedKey: String(seed.seedKey),
+        targetPrefix: String(seed.targetPrefix),
+        contentHash: String(seed.contentHash),
+        size: Number(seed.size ?? 0),
+        objectPath: partnerKnowledgeObjectPath(pack.managedByPartner, String(seed.contentHash)),
+      };
+    },
+
+    async listAppliedKnowledgeSeeds(teamId: string) {
+      await requireMember(host, teamId);
+      const { data, error } = await host.supabase
+        .from("team_applied_knowledge_seeds")
+        .select("*")
+        .eq("team_id", teamId)
+        .order("applied_at", { ascending: true });
+      if (error) throw error;
+      return (data ?? []).map((r: any) => ({
+        teamId: r.team_id,
+        provider: r.provider,
+        packSlug: r.pack_slug,
+        seedKey: r.seed_key,
+        contentHash: r.content_hash,
+        appliedAt: r.applied_at ? new Date(r.applied_at).toISOString() : null,
+      }));
+    },
+
+    async ackAppliedKnowledgeSeed(
+      teamId: string,
+      packSlug: string,
+      seedKey: string,
+      body: Record<string, unknown> = {},
+    ) {
+      await requireMember(host, teamId);
+      const packs = await loadProjectedPartnerPacks(host, teamId);
+      const pack = packs.find((p) => p.slug === packSlug);
+      if (!pack) {
+        throw new ApiError(404, "not_found", `partner capability pack not found: ${packSlug}`);
+      }
+      const seed = (pack.knowledgeSeeds as any[]).find((s) => s?.seedKey === seedKey);
+      if (!seed) {
+        throw new ApiError(
+          404,
+          "not_found",
+          `knowledge seed not found: ${packSlug}/${seedKey}`,
+        );
+      }
+      const contentHash =
+        typeof body.contentHash === "string" && /^[a-f0-9]{64}$/i.test(body.contentHash.trim())
+          ? body.contentHash.trim().toLowerCase()
+          : String(seed.contentHash);
+
+      const { data: existing, error: eErr } = await host.supabase
+        .from("team_applied_knowledge_seeds")
+        .select("*")
+        .eq("team_id", teamId)
+        .eq("provider", pack.managedByPartner)
+        .eq("seed_key", seedKey)
+        .maybeSingle();
+      if (eErr) throw eErr;
+      if (existing) {
+        return {
+          teamId: existing.team_id,
+          provider: existing.provider,
+          packSlug: existing.pack_slug,
+          seedKey: existing.seed_key,
+          contentHash: existing.content_hash,
+          appliedAt: existing.applied_at ? new Date(existing.applied_at).toISOString() : null,
+        };
+      }
+
+      const now = new Date().toISOString();
+      const { data, error } = await host.supabase
+        .from("team_applied_knowledge_seeds")
+        .insert({
+          team_id: teamId,
+          provider: pack.managedByPartner,
+          pack_slug: pack.slug,
+          seed_key: seedKey,
+          content_hash: contentHash,
+          applied_at: now,
+        })
+        .select("*")
+        .single();
+      if (error) throw error;
+      return {
+        teamId: data.team_id,
+        provider: data.provider,
+        packSlug: data.pack_slug,
+        seedKey: data.seed_key,
+        contentHash: data.content_hash,
+        appliedAt: data.applied_at ? new Date(data.applied_at).toISOString() : now,
+      };
     },
   };
 }

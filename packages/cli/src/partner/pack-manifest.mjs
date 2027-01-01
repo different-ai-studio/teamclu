@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SHA256_RE = /^[a-f0-9]{64}$/i;
 const UI_TEMPLATE_SLUG_RE = /^[a-z0-9][a-z0-9/_-]{0,95}$/;
 const NPM_PACKAGE_RE = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/;
@@ -348,6 +349,75 @@ function normalizeUiTemplateEntry(entry, { baseDir, provider }) {
   };
 }
 
+function normalizeKnowledgeMountEntry(entry, { baseDir }) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("each knowledgeMount entry must be an object");
+  }
+  const mountKey = String(entry.mountKey ?? "").trim();
+  if (!SLUG_RE.test(mountKey)) {
+    throw new Error(`invalid knowledgeMount mountKey: ${mountKey || "(empty)"}`);
+  }
+  const title = String(entry.title ?? mountKey).trim();
+  if (!title || title.length > 80 || CONTROL_CHAR_RE.test(title)) {
+    throw new Error(`knowledgeMount ${mountKey} title must be 1-80 characters`);
+  }
+  const sourceDir = entry.sourceDir
+    ? baseDir
+      ? resolve(baseDir, String(entry.sourceDir))
+      : String(entry.sourceDir)
+    : null;
+  const contentHash = entry.contentHash ? String(entry.contentHash).trim().toLowerCase() : null;
+  const size = entry.size != null ? Number(entry.size) : null;
+  const fileCount = entry.fileCount != null ? Number(entry.fileCount) : 0;
+  if (!sourceDir && (!contentHash || !SHA256_RE.test(contentHash) || !Number.isInteger(size) || size < 1)) {
+    throw new Error(`knowledgeMount ${mountKey} requires sourceDir or contentHash + size`);
+  }
+  return { mountKey, title, sourceDir, contentHash, size, fileCount };
+}
+
+function normalizeKnowledgeSeedEntry(entry, { baseDir }) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("each knowledgeSeed entry must be an object");
+  }
+  const seedKey = String(entry.seedKey ?? "").trim();
+  if (!SLUG_RE.test(seedKey)) {
+    throw new Error(`invalid knowledgeSeed seedKey: ${seedKey || "(empty)"}`);
+  }
+  const title = String(entry.title ?? seedKey).trim();
+  if (!title || title.length > 80 || CONTROL_CHAR_RE.test(title)) {
+    throw new Error(`knowledgeSeed ${seedKey} title must be 1-80 characters`);
+  }
+  const targetPrefix = String(entry.targetPrefix ?? "").trim().replace(/\/+$/, "");
+  if (
+    !targetPrefix.startsWith("knowledge/") ||
+    targetPrefix.length <= "knowledge/".length ||
+    targetPrefix === "knowledge/_partner" ||
+    targetPrefix.startsWith("knowledge/_partner/") ||
+    targetPrefix.includes("\\") ||
+    CONTROL_CHAR_RE.test(targetPrefix)
+  ) {
+    throw new Error(
+      `knowledgeSeed ${seedKey} targetPrefix must be under knowledge/ and not knowledge/_partner/`,
+    );
+  }
+  for (const seg of targetPrefix.split("/").slice(1)) {
+    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+      throw new Error(`knowledgeSeed ${seedKey} targetPrefix contains invalid segment: ${seg}`);
+    }
+  }
+  const sourceDir = entry.sourceDir
+    ? baseDir
+      ? resolve(baseDir, String(entry.sourceDir))
+      : String(entry.sourceDir)
+    : null;
+  const contentHash = entry.contentHash ? String(entry.contentHash).trim().toLowerCase() : null;
+  const size = entry.size != null ? Number(entry.size) : null;
+  if (!sourceDir && (!contentHash || !SHA256_RE.test(contentHash) || !Number.isInteger(size) || size < 1)) {
+    throw new Error(`knowledgeSeed ${seedKey} requires sourceDir or contentHash + size`);
+  }
+  return { seedKey, title, targetPrefix, sourceDir, contentHash, size };
+}
+
 export function validatePackManifest(raw, opts = {}) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("pack manifest must be a YAML/JSON object");
@@ -491,12 +561,35 @@ export function validatePackManifest(raw, opts = {}) {
     return tpl;
   });
 
-  if (skills.length === 0 && connectors.length === 0 && uiTemplates.length === 0) {
-    throw new Error("pack manifest needs at least one skill, connector, or uiTemplate");
-  }
+  const rawMounts = raw.knowledgeMounts ?? [];
+  if (!Array.isArray(rawMounts)) throw new Error("knowledgeMounts must be an array");
+  const seenMounts = new Set();
+  const knowledgeMounts = rawMounts.map((entry) => {
+    const m = normalizeKnowledgeMountEntry(entry, opts);
+    if (seenMounts.has(m.mountKey)) throw new Error(`duplicate knowledgeMount: ${m.mountKey}`);
+    seenMounts.add(m.mountKey);
+    return m;
+  });
 
-  const knowledgeMounts = Array.isArray(raw.knowledgeMounts) ? raw.knowledgeMounts : [];
-  const knowledgeSeeds = Array.isArray(raw.knowledgeSeeds) ? raw.knowledgeSeeds : [];
+  const rawSeeds = raw.knowledgeSeeds ?? [];
+  if (!Array.isArray(rawSeeds)) throw new Error("knowledgeSeeds must be an array");
+  const seenSeeds = new Set();
+  const knowledgeSeeds = rawSeeds.map((entry) => {
+    const s = normalizeKnowledgeSeedEntry(entry, opts);
+    if (seenSeeds.has(s.seedKey)) throw new Error(`duplicate knowledgeSeed: ${s.seedKey}`);
+    seenSeeds.add(s.seedKey);
+    return s;
+  });
+
+  if (
+    skills.length === 0 &&
+    connectors.length === 0 &&
+    uiTemplates.length === 0 &&
+    knowledgeMounts.length === 0 &&
+    knowledgeSeeds.length === 0
+  ) {
+    throw new Error("pack manifest needs at least one skill, connector, uiTemplate, or knowledge bundle");
+  }
 
   return {
     slug,

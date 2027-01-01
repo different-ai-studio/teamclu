@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +17,7 @@ import {
   resolvePartnerEnv,
   rollbackPartnerPack,
 } from "../src/partner/commands.mjs";
-import { zipDir } from "../src/_shared/fs-pack.mjs";
+import { zipDir, zipKnowledgeDir } from "../src/_shared/fs-pack.mjs";
 
 const SAMPLE_PACK_YAML = `
 slug: betly-core
@@ -42,7 +42,8 @@ skills:
     pinnedVersion: 2
 knowledgeMounts:
   - mountKey: betly-guide
-    targetPrefix: knowledge/_betly
+    title: Betly 官方手册
+    sourceDir: knowledge/managed
 `;
 
 test("parsePackYaml + validatePackManifest parses nested connectors, runtimeEnv, skills, and mounts", () => {
@@ -188,6 +189,8 @@ test("publishPartnerSkill enforces 6 required fields, uploads blob, and uses Bea
 test("publishPartnerPack checks npm version first, publishes pack, queries status, and rolls back", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tc-cli-pack-"));
   try {
+    mkdirSync(join(dir, "knowledge", "managed"), { recursive: true });
+    writeFileSync(join(dir, "knowledge", "managed", "guide.md"), "# Betly Guide\n");
     const manifestPath = join(dir, "pack.yaml");
     writeFileSync(manifestPath, SAMPLE_PACK_YAML);
     assert.equal(loadPackManifestFile(manifestPath).slug, "betly-core");
@@ -204,6 +207,19 @@ test("publishPartnerPack checks npm version first, publishes pack, queries statu
       calls.push({ url, method: init.method, auth: init.headers?.authorization });
       if (url === "https://registry.npmjs.org/%40betly%2Fcli/0.2.0") {
         return new Response(JSON.stringify({ name: "@betly/cli", version: "0.2.0" }), { status: 200 });
+      }
+      if (url === "https://api.teamclu.cn/v1/partners/betly/knowledge-blobs/prepare" && init.method === "POST") {
+        const body = JSON.parse(init.body);
+        return new Response(
+          JSON.stringify({
+            contentHash: body.contentHash,
+            size: body.size,
+            objectPath: "partner-knowledge/betly/blobs/sha256/00/00/mock",
+            requiresUpload: false,
+            presignedPut: null,
+          }),
+          { status: 200 },
+        );
       }
       if (url === "https://api.teamclu.cn/v1/partners/betly/packs/betly-core" && init.method === "PUT") {
         return new Response(JSON.stringify({ provider: "betly", slug: "betly-core", revision: 2 }), {
@@ -265,7 +281,7 @@ test("publishPartnerPack checks npm version first, publishes pack, queries statu
       log: () => {},
     });
     assert.equal(rb.revision, 3);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 5);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -364,6 +380,120 @@ test("loadPackManifestFile resolves uiTemplates sourceFile, enforces namespace a
     });
     assert.equal(sentBody.uiTemplates.length, 1);
     assert.equal(sentBody.uiTemplates[0].slug, "betly/store-daily-kpi");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("zipKnowledgeDir enforces extension allowlist, rejects symlinks, skips hidden files, and publishPartnerPack uploads bundles (#2940)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tc-cli-kb-"));
+  try {
+    const mountDir = join(dir, "knowledge", "managed");
+    const seedDir = join(dir, "knowledge", "seeds");
+    mkdirSync(mountDir, { recursive: true });
+    mkdirSync(seedDir, { recursive: true });
+    writeFileSync(join(mountDir, "index.md"), "# Betly Manual\n");
+    writeFileSync(join(mountDir, ".DS_Store"), "hidden");
+    writeFileSync(join(seedDir, "sop.md"), "# Opening Checklist\n");
+
+    const packed = zipKnowledgeDir(mountDir);
+    assert.equal(packed.fileCount, 1);
+    assert.match(packed.contentHash, /^[a-f0-9]{64}$/);
+    assert.ok(!packed.zip.toString("latin1").includes(".DS_Store"));
+
+    // Disallowed extension rejected
+    const badExtDir = join(dir, "bad-ext");
+    mkdirSync(badExtDir);
+    writeFileSync(join(badExtDir, "run.sh"), "#!/bin/sh\n");
+    assert.throws(() => zipKnowledgeDir(badExtDir), /disallowed extension/);
+
+    // Symlink rejected
+    const symDir = join(dir, "bad-sym");
+    mkdirSync(symDir);
+    symlinkSync(join(mountDir, "index.md"), join(symDir, "link.md"));
+    assert.throws(() => zipKnowledgeDir(symDir), /symlinks/);
+
+    // Seed targeting reserved knowledge/_partner/ rejected
+    assert.throws(
+      () =>
+        validatePackManifest({
+          slug: "betly-kb",
+          displayName: "Betly KB",
+          knowledgeSeeds: [
+            {
+              seedKey: "sop",
+              title: "SOP",
+              targetPrefix: "knowledge/_partner/betly",
+              sourceDir: "knowledge/seeds",
+            },
+          ],
+        }),
+      /knowledge\/_partner\//,
+    );
+
+    // End-to-end publishPartnerPack uploads both mount and seed blobs
+    const manifestPath = join(dir, "pack.yaml");
+    writeFileSync(
+      manifestPath,
+      [
+        "slug: betly-kb",
+        "displayName: Betly 知识包",
+        "knowledgeMounts:",
+        "  - mountKey: betly-guide",
+        "    title: Betly 官方手册",
+        "    sourceDir: knowledge/managed",
+        "knowledgeSeeds:",
+        "  - seedKey: climbing-gym-sop",
+        "    title: 门店 SOP",
+        "    targetPrefix: knowledge/门店SOP",
+        "    sourceDir: knowledge/seeds",
+      ].join("\n"),
+    );
+
+    let uploadedBlobs = 0;
+    let packPayload = null;
+    await publishPartnerPack({
+      manifestPath,
+      provider: "betly",
+      changelog: "publish kb",
+      skipNpmCheck: true,
+      base: "https://api.teamclu.cn",
+      secret: "pub-secret",
+      fetchImpl: async (url, init) => {
+        if (url === "https://api.teamclu.cn/v1/partners/betly/knowledge-blobs/prepare") {
+          const body = JSON.parse(init.body);
+          return new Response(
+            JSON.stringify({
+              contentHash: body.contentHash,
+              size: body.size,
+              objectPath: `partner-knowledge/betly/blobs/sha256/00/00/${body.contentHash}`,
+              requiresUpload: true,
+              presignedPut: `https://storage.example/upload/${body.contentHash}`,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.startsWith("https://storage.example/upload/") && init.method === "PUT") {
+          uploadedBlobs++;
+          return new Response(null, { status: 200 });
+        }
+        if (url === "https://api.teamclu.cn/v1/partners/betly/packs/betly-kb" && init.method === "PUT") {
+          packPayload = JSON.parse(init.body);
+          return new Response(JSON.stringify({ provider: "betly", slug: "betly-kb", revision: 1 }), {
+            status: 200,
+          });
+        }
+        throw new Error(`unexpected fetch: ${init.method} ${url}`);
+      },
+      log: () => {},
+    });
+
+    assert.equal(uploadedBlobs, 2);
+    assert.equal(packPayload.knowledgeMounts.length, 1);
+    assert.equal(packPayload.knowledgeMounts[0].mountKey, "betly-guide");
+    assert.equal(packPayload.knowledgeMounts[0].fileCount, 1);
+    assert.equal(packPayload.knowledgeSeeds.length, 1);
+    assert.equal(packPayload.knowledgeSeeds[0].targetPrefix, "knowledge/门店SOP");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

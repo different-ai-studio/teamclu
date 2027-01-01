@@ -26,6 +26,11 @@ const MAX_CONNECTORS = 10;
 const MAX_UI_TEMPLATES = 30;
 const MAX_UI_TEMPLATE_ELEMENTS = 100;
 const MAX_UI_TEMPLATE_BYTES = 64 * 1024;
+export const MAX_KNOWLEDGE_MOUNTS = 10;
+export const MAX_KNOWLEDGE_SEEDS = 10;
+export const MAX_KNOWLEDGE_BLOB_BYTES = 20 * 1024 * 1024;
+export const MAX_KNOWLEDGE_FILES = 500;
+const SHA256_RE = /^[a-f0-9]{64}$/;
 const MAX_RUNTIME_ENV_KEYS = 20;
 const MAX_RUNTIME_ENV_VALUE_LEN = 512;
 const MAX_BOOTSTRAP_ITEMS = 5;
@@ -118,6 +123,22 @@ export interface PartnerPackConnectorInput extends CapabilityPackConnectorInput 
   runtimeEnv: Record<string, string>;
 }
 
+export interface PartnerKnowledgeMountInput {
+  mountKey: string;
+  title: string;
+  contentHash: string;
+  size: number;
+  fileCount: number;
+}
+
+export interface PartnerKnowledgeSeedInput {
+  seedKey: string;
+  title: string;
+  targetPrefix: string;
+  contentHash: string;
+  size: number;
+}
+
 export interface PartnerPackWrite {
   displayName: string;
   summary: string;
@@ -127,8 +148,8 @@ export interface PartnerPackWrite {
   skills: PartnerPackSkillInput[];
   connectors: PartnerPackConnectorInput[];
   uiTemplates: PartnerPackUiTemplateInput[];
-  knowledgeMounts: Record<string, unknown>[];
-  knowledgeSeeds: Record<string, unknown>[];
+  knowledgeMounts: PartnerKnowledgeMountInput[];
+  knowledgeSeeds: PartnerKnowledgeSeedInput[];
 }
 
 export interface ConnectorBootstrapItem {
@@ -377,16 +398,79 @@ export function readPartnerPackUiTemplate(
   };
 }
 
-function readJsonObjectArray(label: string, raw: unknown): Record<string, unknown>[] {
-  if (raw === undefined || raw === null) return [];
-  if (!Array.isArray(raw)) fail(`${label} must be an array`);
-  if (raw.length > 20) fail(`${label} has too many entries`);
-  return raw.map((item, i) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      fail(`${label}[${i}] must be an object`);
+export function partnerKnowledgeMountPath(provider: string, mountKey: string): string {
+  return `knowledge/_partner/${provider.trim().toLowerCase()}/${mountKey.trim()}`;
+}
+
+export function readPartnerKnowledgeMount(raw: unknown): PartnerKnowledgeMountInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail("each knowledgeMount must be an object");
+  }
+  const row = raw as Record<string, unknown>;
+  const mountKey = String(row.mountKey ?? "").trim();
+  if (!SLUG_RE.test(mountKey)) {
+    fail(`knowledgeMount mountKey must be lowercase letters, digits and hyphens: ${mountKey || "(empty)"}`);
+  }
+  const title = String(row.title ?? "").trim();
+  if (!title || title.length > 80 || CONTROL_CHAR_RE.test(title)) {
+    fail(`knowledgeMount ${mountKey} title must be 1-80 characters without control characters`);
+  }
+  const contentHash = String(row.contentHash ?? "").trim().toLowerCase();
+  if (!SHA256_RE.test(contentHash)) {
+    fail(`knowledgeMount ${mountKey} contentHash must be a sha256 hex digest`);
+  }
+  const size = Number(row.size ?? NaN);
+  if (!Number.isInteger(size) || size < 1 || size > MAX_KNOWLEDGE_BLOB_BYTES) {
+    fail(`knowledgeMount ${mountKey} size must be 1..${MAX_KNOWLEDGE_BLOB_BYTES} bytes`);
+  }
+  const fileCount = row.fileCount === undefined || row.fileCount === null ? 0 : Number(row.fileCount);
+  if (!Number.isInteger(fileCount) || fileCount < 0 || fileCount > MAX_KNOWLEDGE_FILES) {
+    fail(`knowledgeMount ${mountKey} fileCount must be 0..${MAX_KNOWLEDGE_FILES}`);
+  }
+  return { mountKey, title, contentHash, size, fileCount };
+}
+
+export function readPartnerKnowledgeSeed(raw: unknown): PartnerKnowledgeSeedInput {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    fail("each knowledgeSeed must be an object");
+  }
+  const row = raw as Record<string, unknown>;
+  const seedKey = String(row.seedKey ?? "").trim();
+  if (!SLUG_RE.test(seedKey)) {
+    fail(`knowledgeSeed seedKey must be lowercase letters, digits and hyphens: ${seedKey || "(empty)"}`);
+  }
+  const title = String(row.title ?? "").trim();
+  if (!title || title.length > 80 || CONTROL_CHAR_RE.test(title)) {
+    fail(`knowledgeSeed ${seedKey} title must be 1-80 characters without control characters`);
+  }
+  const targetPrefix = String(row.targetPrefix ?? "").trim().replace(/\/+$/, "");
+  if (
+    !targetPrefix.startsWith("knowledge/") ||
+    targetPrefix.length <= "knowledge/".length ||
+    targetPrefix.length > 200 ||
+    targetPrefix.includes("\\") ||
+    CONTROL_CHAR_RE.test(targetPrefix)
+  ) {
+    fail(`knowledgeSeed ${seedKey} targetPrefix must be a relative path under knowledge/`);
+  }
+  if (targetPrefix === "knowledge/_partner" || targetPrefix.startsWith("knowledge/_partner/")) {
+    fail(`knowledgeSeed ${seedKey} targetPrefix may not target reserved knowledge/_partner/`);
+  }
+  const segments = targetPrefix.split("/").slice(1);
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === ".." || seg.startsWith(".")) {
+      fail(`knowledgeSeed ${seedKey} targetPrefix contains invalid segment: ${seg || "(empty)"}`);
     }
-    return item as Record<string, unknown>;
-  });
+  }
+  const contentHash = String(row.contentHash ?? "").trim().toLowerCase();
+  if (!SHA256_RE.test(contentHash)) {
+    fail(`knowledgeSeed ${seedKey} contentHash must be a sha256 hex digest`);
+  }
+  const size = Number(row.size ?? NaN);
+  if (!Number.isInteger(size) || size < 1 || size > MAX_KNOWLEDGE_BLOB_BYTES) {
+    fail(`knowledgeSeed ${seedKey} size must be 1..${MAX_KNOWLEDGE_BLOB_BYTES} bytes`);
+  }
+  return { seedKey, title, targetPrefix, contentHash, size };
 }
 
 export function readPartnerPackWrite(
@@ -445,12 +529,39 @@ export function readPartnerPackWrite(
     seenUiTemplates.add(t.slug);
   }
 
-  if (skills.length === 0 && connectors.length === 0 && uiTemplates.length === 0) {
-    fail("a partner capability pack needs at least one skill, connector, or uiTemplate");
+  const rawMounts = body.knowledgeMounts ?? [];
+  if (!Array.isArray(rawMounts)) fail("knowledgeMounts must be an array");
+  if (rawMounts.length > MAX_KNOWLEDGE_MOUNTS) {
+    fail(`a pack can declare at most ${MAX_KNOWLEDGE_MOUNTS} knowledgeMounts`);
+  }
+  const knowledgeMounts = rawMounts.map(readPartnerKnowledgeMount);
+  const seenMounts = new Set<string>();
+  for (const m of knowledgeMounts) {
+    if (seenMounts.has(m.mountKey)) fail(`knowledgeMount ${m.mountKey} is listed twice`);
+    seenMounts.add(m.mountKey);
   }
 
-  const knowledgeMounts = readJsonObjectArray("knowledgeMounts", body.knowledgeMounts);
-  const knowledgeSeeds = readJsonObjectArray("knowledgeSeeds", body.knowledgeSeeds);
+  const rawSeeds = body.knowledgeSeeds ?? [];
+  if (!Array.isArray(rawSeeds)) fail("knowledgeSeeds must be an array");
+  if (rawSeeds.length > MAX_KNOWLEDGE_SEEDS) {
+    fail(`a pack can declare at most ${MAX_KNOWLEDGE_SEEDS} knowledgeSeeds`);
+  }
+  const knowledgeSeeds = rawSeeds.map(readPartnerKnowledgeSeed);
+  const seenSeeds = new Set<string>();
+  for (const s of knowledgeSeeds) {
+    if (seenSeeds.has(s.seedKey)) fail(`knowledgeSeed ${s.seedKey} is listed twice`);
+    seenSeeds.add(s.seedKey);
+  }
+
+  if (
+    skills.length === 0 &&
+    connectors.length === 0 &&
+    uiTemplates.length === 0 &&
+    knowledgeMounts.length === 0 &&
+    knowledgeSeeds.length === 0
+  ) {
+    fail("a partner capability pack needs at least one skill, connector, uiTemplate, or knowledge bundle");
+  }
 
   return {
     displayName,

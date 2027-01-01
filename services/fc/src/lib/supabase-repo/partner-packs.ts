@@ -14,12 +14,19 @@
 import { ApiError } from "../http-utils.js";
 import { statSkillObject as defaultStatSkillObject } from "../skills-storage.js";
 import { deriveLoginMode } from "../validation/capability-pack.js";
-import { marketplaceObjectPath } from "../validation/marketplace-paths.js";
+import {
+  marketplaceObjectPath,
+  partnerKnowledgeObjectPath,
+} from "../validation/marketplace-paths.js";
 import {
   assertPartnerPackSlug,
   assertPartnerProvider,
+  MAX_KNOWLEDGE_BLOB_BYTES,
+  partnerKnowledgeMountPath,
   readPartnerPackWrite,
   type PartnerInstallPolicy,
+  type PartnerKnowledgeMountInput,
+  type PartnerKnowledgeSeedInput,
   type PartnerPackConnectorInput,
   type PartnerPackSkillInput,
   type PartnerPackUiTemplateInput,
@@ -137,8 +144,13 @@ function mapPartnerPackRecord(
       .map(mapPartnerConnector)
       .sort((a, b) => String(a.key).localeCompare(String(b.key))),
     uiTemplates: Array.isArray(row.ui_templates) ? row.ui_templates : [],
-    knowledgeMounts: row.knowledge_mounts ?? [],
-    knowledgeSeeds: row.knowledge_seeds ?? [],
+    knowledgeMounts: (Array.isArray(row.knowledge_mounts) ? row.knowledge_mounts : []).map(
+      (m: any) => ({
+        ...m,
+        mountPath: partnerKnowledgeMountPath(row.provider, m.mountKey),
+      }),
+    ),
+    knowledgeSeeds: Array.isArray(row.knowledge_seeds) ? row.knowledge_seeds : [],
     publishedAt: iso(row.published_at),
     createdAt: iso(row.created_at),
     updatedAt: iso(row.updated_at),
@@ -474,8 +486,13 @@ export async function resolveTeamPartnerPacks(
       installPolicy,
       revision: row.revision,
       uiTemplates: rawUiTemplates,
-      knowledgeMounts: row.knowledge_mounts ?? [],
-      knowledgeSeeds: row.knowledge_seeds ?? [],
+      knowledgeMounts: (Array.isArray(row.knowledge_mounts) ? row.knowledge_mounts : []).map(
+        (m: any) => ({
+          ...m,
+          mountPath: partnerKnowledgeMountPath(row.provider, m.mountKey),
+        }),
+      ),
+      knowledgeSeeds: Array.isArray(row.knowledge_seeds) ? row.knowledge_seeds : [],
       createdBy: null,
       updatedBy: null,
       createdAt: iso(row.created_at),
@@ -527,6 +544,28 @@ export function mapProjectedPartnerSkillRow(
   };
 }
 
+async function assertPartnerKnowledgeBlobsReady(
+  statObject: typeof defaultStatSkillObject,
+  provider: string,
+  mounts: PartnerKnowledgeMountInput[],
+  seeds: PartnerKnowledgeSeedInput[],
+) {
+  const checked = new Map<string, number>();
+  for (const m of mounts) checked.set(m.contentHash, m.size);
+  for (const s of seeds) checked.set(s.contentHash, s.size);
+  for (const [contentHash, size] of checked.entries()) {
+    const objectPath = partnerKnowledgeObjectPath(provider, contentHash);
+    const stat = await statObject(objectPath);
+    if (!stat || stat.size !== size) {
+      throw new ApiError(
+        422,
+        "blob_missing",
+        `knowledge bundle blob must be uploaded first: ${contentHash}`,
+      );
+    }
+  }
+}
+
 export function makePartnerPacksRepo(host: PartnerPacksHost) {
   const statObject = host.statSkillObject ?? defaultStatSkillObject;
 
@@ -547,6 +586,27 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
         throw new ApiError(400, "validation_failed", "size must be a non-negative number");
       }
       const objectPath = marketplaceObjectPath(contentHash);
+      const stat = await statObject(objectPath);
+      const verified = !!(stat && stat.size === size);
+      return { contentHash, size, objectPath, verified, requiresUpload: !verified };
+    },
+
+    async preparePartnerKnowledgeBlob(provider: string, body: Record<string, unknown> = {}) {
+      const a = await admin();
+      const partner = await requireActivePartner(a, provider);
+      const contentHash = String(body.contentHash ?? "").trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(contentHash)) {
+        throw new ApiError(400, "validation_failed", "contentHash must be a sha256 hex digest");
+      }
+      const size = Number(body.size ?? NaN);
+      if (!Number.isInteger(size) || size < 1 || size > MAX_KNOWLEDGE_BLOB_BYTES) {
+        throw new ApiError(
+          400,
+          "validation_failed",
+          `size must be 1..${MAX_KNOWLEDGE_BLOB_BYTES} bytes`,
+        );
+      }
+      const objectPath = partnerKnowledgeObjectPath(partner.provider, contentHash);
       const stat = await statObject(objectPath);
       const verified = !!(stat && stat.size === size);
       return { contentHash, size, objectPath, verified, requiresUpload: !verified };
@@ -792,6 +852,12 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
         provider: partner.provider,
       });
       await assertPartnerSkillsReady(a, partner.provider, fields.skills);
+      await assertPartnerKnowledgeBlobsReady(
+        statObject,
+        partner.provider,
+        fields.knowledgeMounts,
+        fields.knowledgeSeeds,
+      );
 
       const { data: existing, error: eErr } = await a
         .from("partner_capability_packs")
@@ -905,6 +971,12 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
         { allowedNpmScopes: partner.allowed_npm_scopes ?? [], provider: partner.provider },
       );
       await assertPartnerSkillsReady(a, partner.provider, restored.skills);
+      await assertPartnerKnowledgeBlobsReady(
+        statObject,
+        partner.provider,
+        restored.knowledgeMounts,
+        restored.knowledgeSeeds,
+      );
 
       const now = new Date().toISOString();
       const nextRevision = (pack.revision ?? 0) + 1;

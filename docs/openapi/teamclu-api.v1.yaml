@@ -5397,6 +5397,103 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/applied-knowledge-seeds:
+    get:
+      operationId: listAppliedKnowledgeSeeds
+      summary: List one-time partner knowledge seeds already applied to this team (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Applied seed records for this team.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppliedKnowledgeSeed" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/knowledge-mounts/{mountKey}/download:
+    get:
+      operationId: downloadPartnerKnowledgeMount
+      summary: Get a short-lived signed download URL for a projected partner read-only knowledge mount (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+        - { name: mountKey, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Signed download URL and bundle metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, packSlug, mountKey, mountPath, contentHash, size, downloadUrl]
+                properties:
+                  provider: { type: string }
+                  packSlug: { type: string }
+                  mountKey: { type: string }
+                  mountPath: { type: string }
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  downloadUrl: { type: string }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/knowledge-seeds/{seedKey}/download:
+    get:
+      operationId: downloadPartnerKnowledgeSeed
+      summary: Get a short-lived signed download URL for a projected partner one-time knowledge seed (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+        - { name: seedKey, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Signed download URL and seed metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, packSlug, seedKey, targetPrefix, contentHash, size, downloadUrl]
+                properties:
+                  provider: { type: string }
+                  packSlug: { type: string }
+                  seedKey: { type: string }
+                  targetPrefix: { type: string }
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  downloadUrl: { type: string }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/knowledge-seeds/{seedKey}/ack:
+    post:
+      operationId: ackAppliedKnowledgeSeed
+      summary: Record that a one-time partner knowledge seed has been unpacked for this team (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+        - { name: seedKey, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Idempotent ack record.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppliedKnowledgeSeed" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/mcp-servers:
     get:
       operationId: listTeamMcpServers
@@ -10346,6 +10443,46 @@ paths:
               properties:
                 contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
                 size: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Blob status and optional presigned PUT URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contentHash, size, objectPath, requiresUpload, presignedPut]
+                properties:
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  objectPath: { type: string }
+                  requiresUpload: { type: boolean }
+                  presignedPut: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/knowledge-blobs/prepare:
+    post:
+      operationId: partnerPrepareKnowledgeBlob
+      summary: Prepare a content-addressed blob upload for a partner knowledge mount or seed bundle (S2S, #2940)
+      description: |
+        Authenticated by `PARTNER_CATALOG_PUBLISH_SECRETS[provider]` via
+        `Authorization: Bearer <secret>`. Returns a presigned upload URL when
+        the zip bundle is not already stored (max 20 MiB).
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentHash, size]
+              properties:
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+                size: { type: integer, minimum: 1, maximum: 20971520 }
       responses:
         "200":
           description: Blob status and optional presigned PUT URL.
@@ -18071,6 +18208,39 @@ components:
         managedByPartner: { type: [string, "null"] }
         packSlug: { type: [string, "null"] }
         updatedAt: { type: string, format: date-time }
+    PartnerKnowledgeMount:
+      type: object
+      required: [mountKey, title, contentHash, size]
+      properties:
+        mountKey: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        title: { type: string, minLength: 1, maxLength: 80 }
+        contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+        size: { type: integer, minimum: 1, maximum: 20971520 }
+        fileCount: { type: integer, minimum: 0, maximum: 500 }
+        mountPath:
+          type: string
+          readOnly: true
+          description: Derived fixed read-only path `knowledge/_partner/<provider>/<mountKey>`.
+    PartnerKnowledgeSeed:
+      type: object
+      required: [seedKey, title, targetPrefix, contentHash, size]
+      properties:
+        seedKey: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        title: { type: string, minLength: 1, maxLength: 80 }
+        targetPrefix:
+          type: string
+          description: Destination folder under `knowledge/` (never `knowledge/_partner/`).
+        contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+        size: { type: integer, minimum: 1, maximum: 20971520 }
+    AppliedKnowledgeSeed:
+      type: object
+      properties:
+        teamId: { type: string, format: uuid }
+        provider: { type: string }
+        packSlug: { type: string }
+        seedKey: { type: string }
+        contentHash: { type: string }
+        appliedAt: { type: string, format: date-time }
     PartnerCapabilityPackWrite:
       type: object
       required: [displayName]
@@ -18091,10 +18261,10 @@ components:
           items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
         knowledgeMounts:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/PartnerKnowledgeMount" }
         knowledgeSeeds:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/PartnerKnowledgeSeed" }
     PartnerCapabilityPack:
       type: object
       properties:
@@ -18117,10 +18287,10 @@ components:
           items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
         knowledgeMounts:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/PartnerKnowledgeMount" }
         knowledgeSeeds:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/PartnerKnowledgeSeed" }
         revisions:
           type: array
           items:
