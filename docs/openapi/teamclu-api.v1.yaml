@@ -105,10 +105,18 @@ paths:
                     properties:
                       decision: {type: string, const: respond}
                       status: {type: integer, enum: [400, 403, 404, 503]}
+        '400':
+          description: Malformed JSON or invalid UTF-8.
         '403':
           description: Unauthorized service identity.
+        '404':
+          description: Unexpected request target on the private listener.
+        '405':
+          description: Only POST is accepted.
         '413':
-          description: Metadata exceeds the internal listener limit.
+          description: Metadata exceeds 32768 bytes.
+        '415':
+          description: Expected uncompressed application/json in UTF-8.
         '503':
           description: Authorization service unavailable. Never retry through a different proxy.
   /v1/diagnostics:

@@ -131,6 +131,8 @@ function vanityRequestHost(c: { req: { header: (n: string) => string | undefined
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
+  // This route belongs exclusively to the private mTLS listener.
+  app.all("/internal/app-gateway/authorize", c => c.notFound());
 
   // --- Deployed apps on their own hostnames -------------------------------
   //

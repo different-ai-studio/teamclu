@@ -2,7 +2,7 @@
 
 执行依据：[设计及复审](../specs/2027-01-01-apps-kong-plugin-mvp-design.md)。以阶段为提交与撤销单位。任务分支 feat/apps-kong-plugin-mvp。离线起点 ba676fbe3，合入前需与远端 dev 对齐。所有开关默认关闭。
 
-## A · Cloud API 决策核心（本批）
+## A · Cloud API 决策核心（已实现）
 
 - [x] 在 docs/openapi/teamclu-api.v1.yaml 先声明内部 POST 契约，安全方案独立于用户 bearer。测试用例用 JSON Schema 校验。
 - [x] services/fc/test/app-gateway-authorize.test.ts 先证明非法 Host、路径或多余字段在 lookup 前终止，未知域名返回 404，依赖失败返回 503，私网归属失败无凭证。执行 node --import tsx --test test/app-gateway-authorize.test.ts 并观察失败。
@@ -11,11 +11,19 @@
 
 验证记录：10 个授权决策测试；OpenAPI 3.1 使用 Ajv 2020 离线检查 allow、302、404 和多余字段，未验证 format。私网归属读取用测试替身，真实链路留待 Dev。
 
-## B · 集群内传输（后续独立提交）
+## B · 集群内传输（代码已实现，Dev 待验收）
 
-- [ ] 在 services/fc/src/server.ts 独立启动默认关闭的 TLS 监听，显式配置客户端 CA、命名空间和服务身份 SAN。仅接受固定内部路径、POST、JSON、限长输入。普通监听不可访问。缺配置拒绝启用。
-- [ ] 用临时证书测试未认证、错误 SAN、跨环境、过期、超限、错误方法和成功决定。响应 no-store，日志不记录原始请求、查询、Cookie 和决定。复用 server 的 lookup 与角色依赖。
+- [x] 在 services/fc/src/server.ts 独立启动默认关闭的 TLS 监听，显式配置客户端 CA、命名空间和服务身份 SAN。仅接受固定内部路径、POST、JSON、限长输入。普通监听不可访问。缺配置拒绝启用。
+- [x] 用临时证书测试未认证、错误 SAN、跨环境、过期、超限、错误方法和成功决定。响应 no-store，日志不记录原始请求、查询、Cookie 和决定。复用 server 的 lookup 与角色依赖。
 - [ ] 核实 Dev 证书来源及轮换、私网 DNS、FC 出站可限制范围。不可用则保留旧链路。
+
+### B 的启用条件与验收
+
+- Cloud API 只有在 `APPS_GATEWAY_AUTH_ENABLED=true` 时才启动独立 HTTPS 服务。端口 `APPS_GATEWAY_AUTH_PORT` 默认 9443。设置 `APPS_GATEWAY_AUTH_NAMESPACE` 为本环境的 teamclu-dev 或 teamclu-prod。客户端必须持有本环境专用 CA 签发的证书，DNS SAN 精确匹配 `app-external-gateway.<namespace>.svc.cluster.local`。Kong 也必须验证服务端证书链与服务 DNS。
+- 以只读 Secret 挂载 PEM 文件，分别通过 `APPS_GATEWAY_AUTH_CA_FILE`、`APPS_GATEWAY_AUTH_CERT_FILE`、`APPS_GATEWAY_AUTH_KEY_FILE` 指向客户端 CA、服务端证书链和私钥。进程启动时读取。轮换 CA 时先让双方信任新旧 CA，滚动更新叶证书并验证，再移除旧 CA 并滚动重启。禁止在公网 Service 或 ALB 暴露此端口。
+- 内部 POST 只接受最多 32768 字节的未压缩 UTF-8 JSON。仅 HTTP 200 携带授权决定。TLS 错误、超时、非 200 或无效决定均应终止请求，禁止转到旧代理重试。
+- 已核对 teamclu-k8s main 的 Dev 清单。网关出站仅 DNS 与 9000，Cloud API Service 仅 9000。Dev 启用前须核实签发与轮换责任方，为授权端口配置集群内 Service、网关出站和 Cloud API 入站限制，并实测其他 Pod 不可达。确认网关解析 FC 私网地址和限制出站范围后再放量。
+- 本地 229 项相关测试通过，含 6 项监听测试。临时 OpenSSL 证书和内存双工流执行真实 TLS 与 HTTP，覆盖无证书、过期、不受信任、错误 SAN、跨环境、通配符、固定长度与分块超限、公网隔离、404 决定及成功签发。私网归属使用替身。沙箱拒绝绑定端口，尚未验证真实 TCP、ACK 网络及证书轮换。保持旧链路。
 
 ## C · Kong 插件（独立于网络发布）
 
