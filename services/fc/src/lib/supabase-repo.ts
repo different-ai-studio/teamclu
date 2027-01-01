@@ -156,6 +156,11 @@ function turnTraceRpcError(error: { code?: string; message?: string }): unknown 
 
 import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
 import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
+import {
+  makePartnerPacksRepo,
+  mapProjectedPartnerSkillRow,
+  resolveTeamPartnerPacks,
+} from "./supabase-repo/partner-packs.js";
 import { makeApprovalsRepo } from "./approvals/store.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
 import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
@@ -5309,12 +5314,37 @@ export function createSupabaseBusinessRepository(options) {
         if (error) throw error;
         rows = data ?? [];
       }
-      if (!rows.length) return [];
+      const installs =
+        rows.length && subjectActorId
+          ? await teamSkillInstallRows(supabase, subjectActorId, rows.map((r: any) => r.id))
+          : new Map();
+      const mappedTeamSkills = rows.map((r: any) => mapTeamSkillRow(r, installs.get(r.id)));
 
-      const installs = subjectActorId
-        ? await teamSkillInstallRows(supabase, subjectActorId, rows.map((r: any) => r.id))
-        : new Map();
-      return rows.map((r: any) => mapTeamSkillRow(r, installs.get(r.id)));
+      // Project partner-managed capability-pack skills onto every team of
+      // orgs bound to that partner (§4.3 / §7.3). A non-deprecated local skill
+      // with the same slug stays visible so customized copies are not hidden.
+      let projectedSkills: Record<string, unknown>[] = [];
+      if (subjectActorId) {
+        const admin = await serviceRoleClient("project partner team skills");
+        const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+        if (skillsBySlug.size > 0) {
+          const activeLocalSlugs = new Set(
+            rows
+              .filter((r: any) => r.status !== "deprecated")
+              .map((r: any) => String(r.slug)),
+          );
+          for (const proj of skillsBySlug.values()) {
+            if (activeLocalSlugs.has(proj.skillRow.slug)) continue;
+            if (opts.status && opts.status !== "published") continue;
+            if (opts.category && proj.skillRow.category !== opts.category) continue;
+            projectedSkills.push(mapProjectedPartnerSkillRow(teamId, proj));
+          }
+        }
+      }
+      if (!projectedSkills.length) return mappedTeamSkills;
+      return [...mappedTeamSkills, ...projectedSkills].sort((a: any, b: any) =>
+        String(a.slug).localeCompare(String(b.slug)),
+      );
     },
 
     async getTeamSkill(teamId, slug, opts: any = {}) {
@@ -5329,7 +5359,38 @@ export function createSupabaseBusinessRepository(options) {
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!data) throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      if (!data) {
+        if (subjectActorId) {
+          const admin = await serviceRoleClient("project partner team skill");
+          const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+          const proj = skillsBySlug.get(slug);
+          if (proj) {
+            const { data: mVersions, error: mvErr } = await admin
+              .from("marketplace_skill_versions")
+              .select("*")
+              .eq("skill_id", proj.skillRow.id)
+              .not("published_at", "is", null)
+              .order("version", { ascending: false });
+            if (mvErr) throw mvErr;
+            return {
+              ...mapProjectedPartnerSkillRow(teamId, proj),
+              versions: (mVersions ?? []).map((v: any) => ({
+                version: v.version,
+                contentHash: v.content_hash,
+                size: v.size ?? 0,
+                changelog: v.changelog,
+                summary: v.summary,
+                whenToUse: v.when_to_use ?? "",
+                whenNotToUse: v.when_not_to_use ?? "",
+                requires: v.requires ?? null,
+                createdBy: v.created_by ?? null,
+                createdAt: v.created_at ? new Date(v.created_at).toISOString() : null,
+              })),
+            };
+          }
+        }
+        throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      }
 
       const { data: versions, error: vErr } = await supabase
         .from("team_skill_versions")
@@ -5653,7 +5714,32 @@ export function createSupabaseBusinessRepository(options) {
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!skill) throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      if (!skill) {
+        const caller = await this.resolveCallerActorForTeam(teamId);
+        if (caller?.id) {
+          const admin = await serviceRoleClient("project partner skill version");
+          const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+          const proj = skillsBySlug.get(slug);
+          if (proj) {
+            const { data: mVer, error: mvErr } = await admin
+              .from("marketplace_skill_versions")
+              .select("*")
+              .eq("skill_id", proj.skillRow.id)
+              .eq("version", version)
+              .not("published_at", "is", null)
+              .maybeSingle();
+            if (mvErr) throw mvErr;
+            if (!mVer) throw new ApiError(404, "not_found", `version ${version} not found`);
+            return {
+              ...mapTeamSkillVersionRow(mVer),
+              slug: proj.skillRow.slug,
+              skillId: proj.skillRow.id,
+              teamId,
+            };
+          }
+        }
+        throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      }
 
       const { data, error: vErr } = await supabase
         .from("team_skill_versions")
@@ -5674,7 +5760,38 @@ export function createSupabaseBusinessRepository(options) {
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!skill) throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      if (!skill) {
+        const caller = await this.resolveCallerActorForTeam(teamId);
+        if (caller?.id) {
+          const admin = await serviceRoleClient("download projected partner skill");
+          const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+          const proj = skillsBySlug.get(slug);
+          if (proj) {
+            const { data: mVer, error: mvErr } = await admin
+              .from("marketplace_skill_versions")
+              .select("*")
+              .eq("skill_id", proj.skillRow.id)
+              .eq("version", version)
+              .not("published_at", "is", null)
+              .maybeSingle();
+            if (mvErr) throw mvErr;
+            if (!mVer) throw new ApiError(404, "not_found", `version ${version} not found`);
+            if (!mVer.object_path) {
+              throw new ApiError(
+                409,
+                "blob_missing",
+                `partner skill package path missing for ${slug}@${version}`,
+              );
+            }
+            return {
+              contentHash: mVer.content_hash,
+              size: mVer.size ?? 0,
+              ossKey: mVer.object_path,
+            };
+          }
+        }
+        throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      }
 
       const { data: ver, error: vErr } = await supabase
         .from("team_skill_versions")
@@ -5937,16 +6054,46 @@ export function createSupabaseBusinessRepository(options) {
         .eq("team_id", teamId)
         .eq("actor_id", actorId);
       if (error) throw error;
-      return (data ?? [])
-        .map((r: any) => ({
-          ...mapTeamSkillInstallRow(r),
-          slug: r.team_skills?.slug ?? null,
-          latestVersion: r.team_skills?.latest_version ?? 0,
-          status: r.team_skills?.status ?? null,
-          hasUpdate: (r.installed_version ?? 0) < (r.team_skills?.latest_version ?? 0),
-        }))
-        .sort((a: any, b: any) => String(a.slug).localeCompare(String(b.slug)));
+      const items = (data ?? []).map((r: any) => ({
+        ...mapTeamSkillInstallRow(r),
+        slug: r.team_skills?.slug ?? null,
+        latestVersion: r.team_skills?.latest_version ?? 0,
+        status: r.team_skills?.status ?? null,
+        hasUpdate: (r.installed_version ?? 0) < (r.team_skills?.latest_version ?? 0),
+      }));
+
+      // Include org_required partner skills so amuxd's TeamSkillReconciler
+      // installs and updates them automatically for both local and shared agents.
+      const admin = await serviceRoleClient("project partner skill installs");
+      const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+      if (skillsBySlug.size > 0) {
+        const existingSlugs = new Set(items.map((it: any) => String(it.slug)));
+        for (const proj of skillsBySlug.values()) {
+          if (proj.installPolicy !== "org_required") continue;
+          if (existingSlugs.has(proj.skillRow.slug)) continue;
+          items.push({
+            id: `partner:${proj.provider}:${proj.skillRow.id}`,
+            teamId,
+            actorId,
+            skillId: proj.skillRow.id,
+            installedVersion: proj.effectiveVersion,
+            scope: "global",
+            workspaceId: null,
+            installedAt: proj.skillRow.updated_at ?? null,
+            slug: proj.skillRow.slug,
+            latestVersion: proj.effectiveVersion,
+            status: "published",
+            hasUpdate: false,
+          });
+        }
+      }
+
+      return items.sort((a: any, b: any) => String(a.slug).localeCompare(String(b.slug)));
     },
+
+    ...makePartnerPacksRepo({
+      serviceRoleClient,
+    }),
 
     ...makeSupabaseMarketplaceMethods({
       supabase,
@@ -6031,6 +6178,7 @@ export function createSupabaseBusinessRepository(options) {
     // the binary is placed by the local daemon, not by this row.
     ...makeCapabilityPacksRepo({
       supabase,
+      serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,
     }),
 

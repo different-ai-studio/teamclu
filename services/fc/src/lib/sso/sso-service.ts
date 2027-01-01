@@ -35,6 +35,10 @@ import crypto from "crypto";
 
 import { ApiError } from "../http-utils.js";
 import {
+  readConnectorBootstrap,
+  type ConnectorBootstrapItem,
+} from "../validation/partner-packs.js";
+import {
   openWecomCallback,
   verifyWecomSignature,
   xmlField,
@@ -66,6 +70,7 @@ export interface HandoffPayload {
   mobile: string | null;
   email: string | null;
   willProvisionOrg: boolean;
+  connectorBootstrap?: ConnectorBootstrapItem[];
 }
 
 const FLOW_TTL_MS = 10 * 60 * 1000;
@@ -144,8 +149,16 @@ export interface SsoStore {
   }): Promise<void>;
   /** Read-only lookup of a handoff flow by hashed code (never consumes). */
   getHandoffByCodeHash?(codeHash: string): Promise<SsoFlow | null>;
-  /** Atomically mark an active, unconsumed handoff flow consumed and return it. */
+  /** Atomically mark an active, unconsumed handoff flow consumed, wipe connectorBootstrap in DB, and return it once. */
   consumeHandoffCode?(codeHash: string): Promise<SsoFlow | null>;
+  /**
+   * Verify that every requested connectorKey is registered under `provider`
+   * with non-empty `bootstrap_login_args`. Returns any invalid keys.
+   */
+  validatePartnerBootstrapConnectors?(
+    provider: string,
+    connectorKeys: readonly string[],
+  ): Promise<string[]>;
   /** Resolve or JIT-provision a partner handoff identity. Throws SsoTenantNotBoundError on unbound member. */
   ensureHandoffIdentity?(args: {
     provider: string;
@@ -375,8 +388,12 @@ export function createSsoService(deps: SsoServiceDeps) {
     return deps.handoff;
   }
 
-  function assertHandoffProvider(provider: string): asserts provider is HandoffProvider {
-    if (!(HANDOFF_PROVIDERS as readonly string[]).includes(provider)) {
+  function assertHandoffProvider(provider: string, cfg: HandoffSsoConfig): void {
+    const normalized = provider.trim().toLowerCase();
+    const isKnown =
+      (HANDOFF_PROVIDERS as readonly string[]).includes(normalized) ||
+      Boolean(cfg.partnerSecrets[normalized]?.length);
+    if (!isKnown || !/^[a-z0-9][a-z0-9-]{1,31}$/.test(normalized)) {
       throw new ApiError(404, "not_found", `unknown handoff provider: ${provider}`);
     }
   }
@@ -1095,11 +1112,13 @@ export function createSsoService(deps: SsoServiceDeps) {
       displayName?: string | null;
       mobile?: string | null;
       email?: string | null;
+      connectorBootstrap?: unknown;
       requestOrigin: string | null;
     }) {
       const cfg = handoffConfig();
-      assertHandoffProvider(args.provider);
-      const secrets = cfg.partnerSecrets[args.provider];
+      const provider = args.provider.trim().toLowerCase();
+      assertHandoffProvider(provider, cfg);
+      const secrets = cfg.partnerSecrets[provider];
       if (!secrets || secrets.length === 0) {
         throw new ApiError(501, "not_implemented", `partner login handoff is not configured for ${args.provider}`);
       }
@@ -1140,6 +1159,28 @@ export function createSsoService(deps: SsoServiceDeps) {
         throw new ApiError(501, "not_implemented", "handoff store is not available");
       }
 
+      const connectorBootstrap = readConnectorBootstrap(args.connectorBootstrap);
+      if (connectorBootstrap?.length) {
+        if (!store.validatePartnerBootstrapConnectors) {
+          throw new ApiError(
+            501,
+            "not_implemented",
+            "partner connector bootstrap validation is not available",
+          );
+        }
+        const invalidKeys = await store.validatePartnerBootstrapConnectors(
+          args.provider,
+          connectorBootstrap.map((b) => b.connectorKey),
+        );
+        if (invalidKeys.length > 0) {
+          throw new ApiError(
+            400,
+            "validation_failed",
+            `connectorBootstrap contains unregistered or non-bootstrappable connectorKey(s) for ${args.provider}: ${invalidKeys.join(", ")}`,
+          );
+        }
+      }
+
       const code = randomToken();
       const state = randomToken();
       const expiresAt = iso(nowMs() + HANDOFF_TTL_MS);
@@ -1152,6 +1193,7 @@ export function createSsoService(deps: SsoServiceDeps) {
         mobile,
         email,
         willProvisionOrg,
+        ...(connectorBootstrap?.length ? { connectorBootstrap } : {}),
       };
       await store.createHandoffFlow({
         state,
@@ -1239,7 +1281,12 @@ export function createSsoService(deps: SsoServiceDeps) {
         throw e;
       }
       const refreshToken = await store.mintSession(identity.userId);
-      return refreshSession(refreshToken);
+      const session = await refreshSession(refreshToken);
+      const bootstrap = flow.payload.connectorBootstrap;
+      if (Array.isArray(bootstrap) && bootstrap.length > 0) {
+        return { ...session, connectorBootstrap: bootstrap };
+      }
+      return session;
     },
 
     /**

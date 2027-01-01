@@ -208,6 +208,7 @@ export function registerSso(router) {
       displayName: typeof body.displayName === "string" ? body.displayName : null,
       mobile: typeof body.mobile === "string" ? body.mobile : null,
       email: typeof body.email === "string" ? body.email : null,
+      connectorBootstrap: body.connectorBootstrap,
       requestOrigin: origin(ctx),
     });
     return { body: out };

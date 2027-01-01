@@ -8,6 +8,7 @@ import {
   ApiError,
 } from "./http-utils.js";
 import { sharedSecretMatches } from "./shared-secret.js";
+import { assertPartnerPublishAuthorized } from "./partner-auth.js";
 
 type Deps = {
   createRepository: (args: { accessToken: string }) => unknown | Promise<unknown>;
@@ -16,7 +17,7 @@ type Deps = {
   createSystemRepository?: () => unknown | Promise<unknown>;
 };
 type RouteOptions = {
-  auth?: "bearer" | "none" | "marketplace-admin" | "app-token" | "cron-tick";
+  auth?: "bearer" | "none" | "marketplace-admin" | "partner-publisher" | "app-token" | "cron-tick";
   rawBody?: boolean;
   /** Bound raw uploads even when Content-Length is absent or dishonest. */
   maxBodyBytes?: number;
@@ -178,6 +179,18 @@ export function createHonoRouterAdapter(app: Hono, deps: Deps) {
           }
           if (!deps.createSystemRepository) {
             throw new ApiError(503, "unavailable", "marketplace admin repository not configured");
+          }
+          repository = await deps.createSystemRepository();
+        } else if (auth === "partner-publisher") {
+          const url = new URL(c.req.url);
+          const parts = url.pathname.split("/").filter(Boolean);
+          const params = rawParams(c.req.routePath, parts);
+          const provider = params.provider ? decodeURIComponent(params.provider) : "";
+          const authHeader = c.req.header("authorization") ?? "";
+          const bearer = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() ?? null;
+          assertPartnerPublishAuthorized(provider, bearer);
+          if (!deps.createSystemRepository) {
+            throw new ApiError(503, "unavailable", "partner catalog repository not configured");
           }
           repository = await deps.createSystemRepository();
         } else if (auth === "cron-tick") {

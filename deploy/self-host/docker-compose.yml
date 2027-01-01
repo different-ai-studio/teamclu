@@ -596,6 +596,7 @@ services:
       WECOM_DOMAIN_VERIFY_CODES: "${WECOM_DOMAIN_VERIFY_CODES:-}"
       SSO_ALLOWED_REDIRECT_SCHEMES: "${SSO_ALLOWED_REDIRECT_SCHEMES:-}"
       SSO_HANDOFF_PARTNER_SECRETS: "${SSO_HANDOFF_PARTNER_SECRETS:-}"
+      PARTNER_CATALOG_PUBLISH_SECRETS: "${PARTNER_CATALOG_PUBLISH_SECRETS:-}"
       # Desktop download link served by /v1/config/public (iOS onboarding).
       # Empty falls back to the GitHub releases page inside FC.
       DESKTOP_DOWNLOAD_URL: "${DESKTOP_DOWNLOAD_URL:-}"
