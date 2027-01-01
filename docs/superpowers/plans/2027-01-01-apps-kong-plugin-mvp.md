@@ -1,6 +1,6 @@
 # Apps Kong MVP 实施计划
 
-执行依据：[设计及复审](../specs/2027-01-01-apps-kong-plugin-mvp-design.md)。以阶段为提交与撤销单位。任务分支 feat/apps-kong-plugin-mvp。离线起点 ba676fbe3，合入前需与远端 dev 对齐。所有开关默认关闭。
+执行依据：[设计及复审](../specs/2027-01-01-apps-kong-plugin-mvp-design.md)。以阶段为提交与撤销单位。任务分支 feat/apps-kong-plugin-mvp。已基于 dev 0e4d18c8e 复测。所有开关默认关闭。
 
 ## A · Cloud API 决策核心（已实现）
 
@@ -24,12 +24,12 @@
 - [x] 明确区分旧登录、回调、动作与普通流量。拒绝 internal 和平台保留 Host。绑定校验失败不得进入普通 API。校验同一 raw path/query，禁重试，设置 HTTPS、目标、Host、SNI，清理头部，处理续期、下载与流式响应。
 - [ ] 以实际 Kong 镜像运行集成用例，覆盖错误 FC 证书、超时、匿名、重放、上传、下载、SSE、302、多 Cookie。对比现有代理，核实身份头和副作用次数。没有实测不得放量。
 
-本地 Lua 5.4 运行 test/gateway.lua，64 个模拟场景通过。Cloud API 376 个相关测试及 TypeScript 检查通过。新增 X-Teamclu-Apps-Only 限制旧入口的回落，未匹配绑定不会进入普通 API。services/kong/test/integration.sh 及 fixture.mjs 已通过语法检查。当前无法连接 Docker daemon，未构建镜像，未验证实际 OpenResty、Kong、TLS、网络和流式行为。
+本地 Lua 5.4 运行 test/gateway.lua，67 个模拟场景通过。Cloud API 376 个相关测试及 TypeScript 检查通过。新增 X-Teamclu-Apps-Only 限制旧入口的回落，未匹配绑定不会进入普通 API。services/kong/test/integration.sh 及 fixture.mjs 已通过语法检查。当前无法连接 Docker daemon，未构建镜像，未验证实际 OpenResty、Kong、TLS、网络和流式行为。
 
 ## D · GitOps 与验收（草稿隔离，未发布）
 
 - [x] teamclu-k8s 分支 feat/apps-kong-dev-draft 的 drafts/apps-gateway-dev 包含独立 ClusterIP、双向 9001 策略、现有明确 Host 灰度配置和离线检查。授权与直连关闭。当前基础镜像不能加载新插件，不可直接部署。Dev Cloud API 为单副本 Recreate，更新有中断窗口，发布前须确认中断窗口。
-- [x] 离线基线 df8d056，网关 Dev 清单、配置、Kustomization、Argo 入口及 Dev App Ingress 已与 GitHub main 对照。Dev 网关、Prod 网关、Dev Cloud API、Dev 公网入口渲染未变。合入前两个仓库均须同步最新基线后复测。
+- [x] 复测基线 a4f3b0b，网关 Dev 清单、配置、Kustomization、Argo 入口及 Dev App Ingress 已与 GitHub main 对照。Dev 网关、Prod 网关、Dev Cloud API、Dev 公网入口渲染未变。
 - [ ] Dev、Prod 共用 teamclu-public。先确认隔离的验收入口和精确规则优先级，禁止向共享监听器同时添加两个环境的无 Host 规则。尚未获得真实集群证据，未放通 FC 443 或添加 ALB 兜底。
 
 - [ ] teamclu-k8s 先更新 Dev 的镜像、NetworkPolicy、授权服务和 ci/validate.py，先测明确 Host。运行 python3 ci/validate.py 和 Kustomize 对照。测试插件未加载时拒绝未知 Host。

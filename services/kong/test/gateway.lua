@@ -53,7 +53,7 @@ local function reset(path,h)
     req={get_headers=function() local t={};for k,v in pairs(upstream) do t[k]=v end;return t end},
     now=function() return 1 end,header=response}
   kong={ctx={plugin={}},router={get_route=function() return {name=route,hosts=route~="apps-fallback" and {host} or nil} end},
-    request={get_method=function() return "POST" end,get_host=function() return h or host end},
+    request={get_path=function() return ngx.var.upstream_uri end,get_method=function() return "POST" end,get_host=function() return h or host end},
     service={set_target=function(t,p) assert(p==443);upstream.target=t end,
       set_tls_verify=function(on) upstream.verify=on;return true end,set_retries=function(n) upstream.retries=n end,
       request={set_scheme=function(s) upstream.scheme=s end,clear_header=set,set_header=set}},
@@ -130,4 +130,10 @@ reset();answer.originHost="-a.cn-hangzhou-vpc.fcapp.run";run(503,1)
 reset();answer.originHost="a.cn-hangzhou-vpc.fcapp.run/";run(503,1)
 reset();upstream.cookie="__teamclu_sso=private";run(nil,1);assert(not upstream.cookie)
 reset();answer.identity={userId=id,email=false};run(503,1)
+conf.direct=false
+reset("/reports/%E8%B4%A2%E5%8A%A1.pdf");route="user-apps";run(nil,0)
+assert(upstream["x-teamclu-apps-only"]=="1" and not upstream.target)
+reset("/%69nternal/app-gateway/authorize");route="user-apps";ngx.var.upstream_uri="/internal/app-gateway/authorize";run(404,0)
+conf.direct=true
+reset("/reports/%E8%B4%A2%E5%8A%A1.pdf");run(400,0)
 print(n.." gateway scenarios passed")

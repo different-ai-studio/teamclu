@@ -126,17 +126,22 @@ function plugin:access(conf)
   for label in host:gmatch("[^.]+") do
     if #label > 63 then return finish(400) end
   end
+  local login = host == conf.login_host
+  local direct = conf.direct and (conf.all_apps or contains(conf.direct_hosts,host))
+  -- Legacy routes keep Kong's path handling. Only direct FC requests must
+  -- match the exact, unambiguous target sent to the authorization service.
   local target = v.request_uri
-  local path = target:match("^(/[^?]*)")
-  if not path or #target > 8192 or target:find("[%c #]") or path:find("[%%\\;]") or path:find("//")
-      or (path.."/"):find("/%.%./") or (path.."/"):find("/%./") or path ~= v.upstream_uri
-      or target ~= path .. (v.args and "?"..v.args or "") then return finish(400) end
+  local path = kong.request.get_path()
+  if direct and not login then
+    local raw = target:match("^(/[^?]*)")
+    if not raw or #target > 8192 or target:find("[%c #]") or raw:find("[%%\\;]") or raw:find("//")
+        or (raw.."/"):find("/%.%./") or (raw.."/"):find("/%./") or raw ~= v.upstream_uri
+        or raw ~= path or target ~= raw .. (v.args and "?"..v.args or "") then return finish(400) end
+  end
   local lower = path:lower()
   if under(lower,"/internal") or under(lower,"/v1/internal") or under(lower,"/v1/auth/signup")
       or contains(conf.reserved_hosts, host) then return finish(404) end
 
-  local login = host == conf.login_host
-  local direct = conf.direct and (conf.all_apps or contains(conf.direct_hosts,host))
   local route = kong.router.get_route()
   if not login and not direct and (not route or type(route.hosts) ~= "table" or #route.hosts == 0) then return finish(404) end
   local special = path == "/__teamclu/auth/callback" or path == "/__teamclu/auth/logout"
