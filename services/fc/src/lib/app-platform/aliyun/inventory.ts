@@ -153,7 +153,7 @@ export async function readCompute(
   client: Pick<
     ReturnType<typeof getFcClient>,
     "getFunction" | "getTrigger" | "getCustomDomain"
-  > & Partial<Pick<ReturnType<typeof getFcClient>, "getAlias">> = getFcClient(p.profile),
+  > & Partial<Pick<ReturnType<typeof getFcClient>, "getAlias" | "listFunctions">> = getFcClient(p.profile),
   logs: () => Pick<ReturnType<typeof getSlsClient>, "getProject" | "getLogStore"> = () =>
     getSlsClient(p.profile),
 ) {
@@ -171,8 +171,18 @@ export async function readCompute(
     verify(alias?.aliasName === "stable" && alias.versionId === stable &&
       !Object.keys(alias.additionalVersionWeight ?? {}).length && privateFcTriggerUrl(s.endpoint, region));
   }
-  const fn = await client.getFunction(name, new GetFunctionRequest({ qualifier: stable })).catch((err) => {
+  const fn = await client.getFunction(name, new GetFunctionRequest({ qualifier: stable })).catch(async (err) => {
     if (err?.code === "FunctionNotFound") return null;
+    // A group-scoped audit identity can be denied GetFunction for an unused
+    // name. Never infer absence from the denial itself or contradict a deployment.
+    const group = p.fcResourceGroupId;
+    if (
+      err?.statusCode === 403 && err.code === "AccessDenied" &&
+      typeof group === "string" && /^rg-[a-zA-Z0-9]+$/.test(group) &&
+      !receipt && !s.endpoint && (s.status == null || s.status === "not_deployed") &&
+      client.listFunctions &&
+      !(await functionExistsInGroup(group, name, request => client.listFunctions(request)))
+    ) return null;
     throw err;
   });
   if (stable) verify(fn);
