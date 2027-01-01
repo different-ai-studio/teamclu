@@ -32,7 +32,16 @@ the PR description.
 ## After merge
 
 Open **Publish production images** in [TeamClu Actions](https://github.com/different-ai-studio/teamclu/actions/workflows/prod-images.yml)
-for the exact dev SHA. Check the image selections and record each relevant
+for the exact dev SHA. Protected Dev builds publish directly into private
+Enterprise ACR repositories named `teamclu-dev-<service>`. The publisher uses
+the `hangzhou-dev-acr-publish` GitHub environment and a short-lived OIDC
+credential. The main-only App FC patch uses the same Dev Cloud API repository.
+Image metadata uses the Enterprise VPC digest reference. Existing artifact
+names and the DB migration index format are unchanged. Workflow-only pushes
+do not select application or database images; use an explicit dispatch to
+validate publisher-only changes.
+
+Check the image selections and record each relevant
 `dev-release-*` artifact's source SHA and ACR digest from `image.json`.
 If the build or rollout was skipped, inspect the plan and job summaries for
 the reason and use the [release receipt rules](#when-the-candidate-has-no-new-rollout)
