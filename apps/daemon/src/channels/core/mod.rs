@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use teamclu_gateway::driver::{
-    AttachmentSource, BufferedReply, ChannelDriver, Conversation, DeliveryId, ExternalSender,
-    InboundMessage, InteractiveChoice, InteractiveQuestion, OutboundMessage, QuotedText,
-    SessionAttachment, TurnEnd,
+    AttachmentSource, BufferedReply, ChannelDriver, Conversation, DeliveryId, DriverError,
+    ExternalSender, InboundMessage, InteractiveChoice, InteractiveQuestion, OutboundMessage,
+    QuotedText, SessionAttachment, TurnEnd,
 };
 use teamclu_gateway::i18n::{self, MsgKey};
 use teamclu_gateway::TurnUpdate;
