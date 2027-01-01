@@ -39,6 +39,83 @@ tags:
   - name: Memories
     description: Team and personal operational memories, candidates, core prompt digests, and recall.
 paths:
+  /internal/app-gateway/authorize:
+    post:
+      operationId: authorizeAppGatewayRequest
+      summary: Decide one ordinary App request on the private Apps Kong listener
+      x-internal: true
+      servers:
+        - url: http://app-gateway-auth.internal.invalid:9001
+          description: Private HTTP listener restricted by NetworkPolicy. Placeholder, never publish on the API host.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [host, method, requestTarget, requestId]
+              properties:
+                host: {type: string, minLength: 1, maxLength: 253}
+                method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]}
+                requestTarget: {type: string, minLength: 1, maxLength: 8192}
+                requestId: {type: string, minLength: 1, maxLength: 128}
+                appSession: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+                embedToken: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+      responses:
+        '200':
+          description: One non-cacheable decision, never forward this JSON to the browser.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, appId, environmentId, originHost, originAuthorization, identity, renewalCookie]
+                    properties:
+                      decision: {type: string, const: allow}
+                      appId: {type: string, format: uuid}
+                      environmentId: {type: [string, 'null'], format: uuid}
+                      originHost: {type: string, format: hostname}
+                      originAuthorization: {type: string, pattern: '^Bearer .+'}
+                      renewalCookie: {type: [string, 'null']}
+                      identity:
+                        type: [object, 'null']
+                        additionalProperties: false
+                        required: [userId]
+                        properties:
+                          userId: {type: string}
+                          email: {type: string}
+                          orgId: {type: string}
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, status, location]
+                    properties:
+                      decision: {type: string, const: respond}
+                      status: {type: integer, const: 302}
+                      location: {type: string, format: uri}
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, status]
+                    properties:
+                      decision: {type: string, const: respond}
+                      status: {type: integer, enum: [400, 403, 404, 503]}
+        '400':
+          description: Malformed JSON or invalid UTF-8.
+        '404':
+          description: Unexpected request target on the private listener.
+        '405':
+          description: Only POST is accepted.
+        '413':
+          description: Metadata exceeds 32768 bytes.
+        '415':
+          description: Expected uncompressed application/json in UTF-8.
+        '503':
+          description: Authorization service unavailable. Never retry through a different proxy.
   /v1/diagnostics:
     post:
       operationId: uploadDiagnosticZip
