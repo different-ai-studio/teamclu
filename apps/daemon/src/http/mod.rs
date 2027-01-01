@@ -29,6 +29,7 @@
 pub mod ai;
 pub mod app_op_jobs;
 pub mod app_ops;
+mod approval_token;
 pub mod apps;
 pub mod auth;
 pub mod config;
@@ -43,7 +44,6 @@ pub mod observ;
 pub mod pi_auth;
 pub mod pi_transcript;
 #[cfg(unix)]
-mod approval_token;
 mod promotion_session;
 #[cfg(unix)]
 pub(crate) use promotion_session::ExecutionReceipt;
