@@ -327,22 +327,18 @@ separate DBA incident procedure.
 
 ## Release Cloud API
 
-After the DB receipt is verified, select the Cloud API digest for the reviewed
-source commit. The Personal ACR `prod-release-teamclu-prod-cloud-api-*` artifact
-provides the build digest.
+After the DB receipt is verified, obtain the Cloud API image for the reviewed
+source commit from a successful protected-main
+[Publish production images workflow](https://github.com/different-ai-studio/teamclu/actions/workflows/prod-images.yml).
+For a manual build, select only Cloud API. The Enterprise publisher builds
+directly into Enterprise ACR, assigns its canonical digest tag, and verifies the
+manifest and config before uploading release metadata.
 
-1. On protected `main`, run
-   [Publish Cloud API to Hangzhou ACR Enterprise](https://github.com/different-ai-studio/teamclu/actions/workflows/publish-cloud-api-enterprise.yml)
-   with the exact build digest. If the digest is already in Enterprise ACR,
-   select `verify_only` to read it back without writing to the registry. If
-   automatic Enterprise publication is enabled, use the verification result from
-   the successful build run.
-2. Download `image.json` from the successful run's
-   `prod-enterprise-release-teamclu-prod-cloud-api-<run-id>-<attempt>` artifact.
-   Check that its `source_commit` matches the reviewed release. Use its exact
-   Enterprise VPC `image_ref` in the `teamclu-k8s` release PR and link the
-   verification run and the database receipt. If there is no schema change,
-   record the compatible deployed schema and skip the DB PR.
+1. Download `image.json` from the `prod-release-teamclu-prod-cloud-api-<commit>`
+   artifact. Check that the `source_commit` matches the reviewed release and use
+   its exact Enterprise VPC `image_ref` in the separate `teamclu-k8s` release PR.
+2. Link the verification run and the database receipt in the PR. If there is no
+   schema change, record the compatible deployed schema and skip the DB PR.
 
 Hold the release if the Enterprise readback fails, the metadata is missing,
 the digest differs, or the database Job, ledger, or PostgREST checks fail.

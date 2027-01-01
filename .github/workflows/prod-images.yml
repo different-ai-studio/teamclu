@@ -36,7 +36,7 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       publish: ${{ steps.plan.outputs.publish }}
-      cloud_api: ${{ steps.plan.outputs.cloud_api }}
+      enterprise_cloud_api: ${{ steps.plan.outputs.enterprise_cloud_api }}
       dev_services: ${{ steps.plan.outputs.dev_services }}
     steps:
       - uses: actions/checkout@v7
@@ -50,6 +50,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           SELECTED: ${{ inputs.image }}
+          ENTERPRISE_CLOUD_API_ENABLED: ${{ vars.HANGZHOU_PROD_ACR_CLOUD_API_ENABLED }}
+          PROTECTED_REF: ${{ github.ref_protected }}
         run: |
           python3 - <<'PY'
           import json
@@ -117,6 +119,19 @@ jobs:
           deployable = platform_services | {"ai-gateway", "ops-mcp", "amuxd"}
           dev_services = [service for service in selected if dev and service in deployable]
 
+          # An explicit main Cloud API dispatch validates the Enterprise path
+          # while the automatic switch is still disabled.
+          enterprise_cloud_api = (
+              not dev and "cloud-api" in selected and (
+                  os.environ["ENTERPRISE_CLOUD_API_ENABLED"] == "true"
+                  or (os.environ["EVENT"] == "workflow_dispatch" and os.environ["SELECTED"] == "cloud-api")
+              )
+          )
+          if enterprise_cloud_api:
+              if os.environ["PROTECTED_REF"] != "true":
+                  raise SystemExit("Enterprise Cloud API requires protected main")
+              selected.remove("cloud-api")
+
           matrix = [
               {"service": service, "image": "teamclu-prod-" + ("cloud-api" if service == "dev-cloud-api-app-fc" else service),
                "context": images[service][0], "dockerfile": images[service][1]}
@@ -125,7 +140,7 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               print("matrix=" + json.dumps({"include": matrix}), file=output)
               print("publish=" + str(bool(matrix)).lower(), file=output)
-              print("cloud_api=" + str("cloud-api" in selected).lower(), file=output)
+              print("enterprise_cloud_api=" + str(enterprise_cloud_api).lower(), file=output)
               print("dev_services=" + ",".join(dev_services), file=output)
           PY
 
@@ -293,12 +308,11 @@ jobs:
 
   publish-cloud-api-enterprise:
     name: Publish Cloud API to Hangzhou ACR Enterprise
-    needs: [plan, publish]
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      needs.plan.outputs.cloud_api == 'true' &&
-      vars.HANGZHOU_PROD_ACR_CLOUD_API_ENABLED == 'true'
+    needs: plan
+    if: needs.plan.outputs.enterprise_cloud_api == 'true'
     uses: ./.github/workflows/publish-cloud-api-enterprise.yml
+    with:
+      build: true
     permissions:
       contents: read
       id-token: write

@@ -4,16 +4,15 @@ set -euo pipefail
 expected_digest=${1:?Supply the immutable Cloud API manifest digest}
 auth_file=${2:?Supply the temporary Skopeo authentication file}
 metadata=${3:?Supply the path for the verified image metadata}
-operation=${4:?Supply copy or verify}
+operation=${4:?Supply copy, promote or verify}
 expected_source_commit=${5:-}
 
 [[ "$expected_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Expected a sha256 image manifest digest.' >&2; exit 1; }
-[[ "$operation" == copy || "$operation" == verify ]]
+[[ "$operation" == copy || "$operation" == promote || "$operation" == verify ]]
 [[ ! -e "$metadata" ]]
 [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]]
 
 repository=teamclu/teamclu-prod-cloud-api
-source="registry.cn-hangzhou.aliyuncs.com/$repository@$expected_digest"
 enterprise="teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/$repository"
 vpc_image="teamclu-prod-registry-vpc.cn-hangzhou.cr.aliyuncs.com/$repository"
 vpc_reference="$vpc_image@$expected_digest"
@@ -53,7 +52,16 @@ validate_image() {
   printf '%s\t%s\n' "$digest" "$revision"
 }
 
-if [[ "$operation" == copy ]]; then
+if [[ "$operation" == promote ]]; then
+  [[ "$expected_source_commit" =~ ^[0-9a-f]{40}$ ]]
+  source="$enterprise@$expected_digest"
+  read_manifest "$enterprise:$expected_source_commit" > "$work/commit-manifest.json"
+  test "$(file_digest "$work/commit-manifest.json")" = "$expected_digest"
+else
+  source="registry.cn-hangzhou.aliyuncs.com/$repository@$expected_digest"
+fi
+
+if [[ "$operation" != verify ]]; then
   read_manifest "$source" > "$work/source-manifest.json"
   read_config "$source" > "$work/source-config.json"
   validate_image "$work/source-manifest.json" "$work/source-config.json" > /dev/null
@@ -79,16 +87,17 @@ read_config "$enterprise@$expected_digest" > "$work/target-config.json"
 cmp "$work/tag-manifest.json" "$work/target-manifest.json"
 validation=$(validate_image "$work/target-manifest.json" "$work/target-config.json")
 IFS=$'\t' read -r config_digest source_commit <<< "$validation"
-if [[ "$operation" == copy ]]; then
+if [[ "$operation" != verify ]]; then
   cmp "$work/source-manifest.json" "$work/target-manifest.json"
   cmp "$work/source-config.json" "$work/target-config.json"
 fi
 
 jq -n --arg image "$vpc_image" --arg ref "$vpc_reference" --arg digest "$expected_digest" \
-  --arg config "$config_digest" --arg source "$source_commit" \
+  --arg config "$config_digest" --arg source "$source_commit" --arg operation "$operation" \
   --arg run "https://github.com/different-ai-studio/teamclu/actions/runs/$GITHUB_RUN_ID" '
   {source_commit: $source, image: $image, digest: $digest, image_ref: $ref,
    platform: "linux/amd64", config_digest: $config, verification_run: $run}
+  | if $operation == "promote" then . + {build_run: $run} else . end
 ' > "$work/image.json"
 mv "$work/image.json" "$metadata"
 
