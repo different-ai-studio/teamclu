@@ -1,21 +1,98 @@
+import * as React from 'react'
 import { PiLLMSection } from './PiLLMSection'
 import { AgentModelDefaults } from './llm/AgentModelDefaults'
+import { RuntimeSelectorCard } from './llm/RuntimeSelectorCard'
+import { AcpRuntimeSection } from './llm/AcpRuntimeSection'
+import {
+  getAcpRuntimeStatus,
+  type AcpRuntimeStatus,
+} from '@/lib/daemon/daemon-acp-runtime'
+import { encodeWorkspaceId } from '@/lib/daemon/daemon-local-client'
+import { useEffectiveWorkspacePath } from '@/lib/workspace/effective-workspace'
+import { ensureLocalDaemonCatalog } from '@/stores/local-daemon-catalog-store'
+import { isTauri } from '@/lib/utils'
 
 /**
  * The LLM settings pane.
  *
- * pi is the only local agent runtime (#1247), so there is one pane: pi's
- * providers live in its own `auth.json` / `models.json` and are reached through
- * the pi SDK, which the daemon drives on our behalf (`/v1/pi/*`).
- *
- * The defaults block sits above the runtime pane: "which model does each
- * surface run on" is a property of the device, not of the runtime.
+ * Supports switching the local daemon between the managed `pi` runtime and a
+ * generic ACP v1 stdio runtime (Antigravity, Claude Code, Codex, Cursor, or
+ * custom). Defaults live above the runtime-specific panel and read from the
+ * active backend's live catalog.
  */
 export function LLMSection() {
+  const workspacePath = useEffectiveWorkspacePath()
+  const workspaceId = React.useMemo(
+    () => (workspacePath ? encodeWorkspaceId(workspacePath) : null),
+    [workspacePath],
+  )
+
+  const [status, setStatus] = React.useState<AcpRuntimeStatus | null>(null)
+  const [loading, setLoading] = React.useState<boolean>(isTauri())
+  const [refreshing, setRefreshing] = React.useState<boolean>(false)
+  const [reloadKey, setReloadKey] = React.useState<number>(0)
+
+  const loadStatus = React.useCallback(
+    async (refresh = false) => {
+      if (!isTauri()) {
+        setLoading(false)
+        return
+      }
+      if (refresh) setRefreshing(true)
+      try {
+        const next = await getAcpRuntimeStatus(workspaceId, { refresh })
+        setStatus(next)
+      } catch {
+        // Older daemons without `/v1/acp/status` run pi; keep default fallback.
+      } finally {
+        setLoading(false)
+        setRefreshing(false)
+      }
+    },
+    [workspaceId],
+  )
+
+  React.useEffect(() => {
+    void loadStatus(false)
+  }, [loadStatus])
+
+  const handleRuntimeApplied = React.useCallback(async () => {
+    await loadStatus(true)
+    if (workspacePath) {
+      void ensureLocalDaemonCatalog(workspacePath, undefined, { force: true })
+    }
+    setReloadKey((k) => k + 1)
+  }, [loadStatus, workspacePath])
+
+  const handleRefreshAcp = React.useCallback(() => {
+    void (async () => {
+      await loadStatus(true)
+      if (workspacePath) {
+        void ensureLocalDaemonCatalog(workspacePath, undefined, { force: true })
+      }
+      setReloadKey((k) => k + 1)
+    })()
+  }, [loadStatus, workspacePath])
+
+  const activeRuntime = status?.activeRuntime ?? 'pi'
+
   return (
     <>
-      <AgentModelDefaults />
-      <PiLLMSection />
+      <RuntimeSelectorCard
+        status={status}
+        loading={loading}
+        onApplied={handleRuntimeApplied}
+      />
+      <AgentModelDefaults key={reloadKey} />
+      {activeRuntime === 'acp' && status ? (
+        <AcpRuntimeSection
+          status={status}
+          refreshing={refreshing}
+          onRefresh={handleRefreshAcp}
+        />
+      ) : (
+        <PiLLMSection />
+      )}
     </>
   )
 }

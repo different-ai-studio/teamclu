@@ -354,13 +354,93 @@ pub struct MqttConfig {
 
 /// `[agents.*]` — machine-level runtime settings.
 ///
-/// pi is the only local agent runtime (#1247 / #1250, ADR-0014). Legacy
-/// `claude_code` / `opencode` / `codex` / `cursor` / `claude` sections in an
-/// old daemon.toml are ignored (serde skips unknown tables).
+/// Defaults to the amuxd-managed `pi` runtime (ADR-0014 / ADR-0015). Setting
+/// `runtime = "acp"` switches the daemon (on next restart) to the generic
+/// stdio Agent Client Protocol v1 backend configured under `[agents.acp]`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentsConfig {
+    /// Active local runtime: `"pi"` (default) or `"acp"`.
+    #[serde(default)]
+    pub runtime: Option<String>,
     #[serde(default)]
     pub pi: Option<PiAgentConfig>,
+    #[serde(default)]
+    pub acp: Option<AcpAgentConfig>,
+}
+
+/// Selected local agent runtime kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveLocalRuntime {
+    Pi,
+    Acp,
+}
+
+impl ActiveLocalRuntime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pi => "pi",
+            Self::Acp => "acp",
+        }
+    }
+}
+
+impl AgentsConfig {
+    /// Resolve which local runtime this daemon should instantiate.
+    ///
+    /// `AMUXD_AGENT_BACKEND` (`"acp"` / `"agy"` / `"pi"`) overrides `daemon.toml`
+    /// so developers can test switching without rewriting config on disk.
+    pub fn active_runtime(&self) -> ActiveLocalRuntime {
+        if let Ok(env_val) = std::env::var("AMUXD_AGENT_BACKEND") {
+            match env_val.trim().to_ascii_lowercase().as_str() {
+                "acp" | "agy" | "antigravity" => return ActiveLocalRuntime::Acp,
+                "pi" => return ActiveLocalRuntime::Pi,
+                _ => {}
+            }
+        }
+        match self
+            .runtime
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("acp") | Some("agy") | Some("antigravity") => ActiveLocalRuntime::Acp,
+            _ => ActiveLocalRuntime::Pi,
+        }
+    }
+
+    /// Best-effort read of `[agents]` from the active `daemon.toml`.
+    /// Tests never touch the user's real `~/.amuxd/daemon.toml`.
+    pub fn load_default() -> Self {
+        if cfg!(test) {
+            return Self::default();
+        }
+        DaemonConfig::load(&DaemonConfig::default_path())
+            .map(|cfg| cfg.agents)
+            .unwrap_or_default()
+    }
+}
+
+/// `[agents.acp]` — generic Agent Client Protocol (ACP v1 stdio) runtime config.
+///
+/// `provider` selects a built-in preset (`"antigravity"`, `"claude"`, `"codex"`,
+/// `"cursor"`, or `"custom"`). `command` and `args` override the preset's
+/// default launch command when set.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct AcpAgentConfig {
+    /// Built-in ACP preset id (defaults to `"antigravity"`).
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Override executable name or path.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// Override command arguments.
+    #[serde(default)]
+    pub args: Option<Vec<String>>,
+    /// Extra environment variables injected into the ACP child process.
+    #[serde(default)]
+    pub env: Option<std::collections::HashMap<String, String>>,
 }
 
 /// `[agents.pi]` — the one runtime's settings.
@@ -996,6 +1076,44 @@ session_host = "rpc"
         )
         .unwrap();
         assert!(bare.agents.pi.is_none());
+        assert!(bare.agents.acp.is_none());
+        assert_eq!(bare.agents.active_runtime(), ActiveLocalRuntime::Pi);
+    }
+
+    #[test]
+    fn agents_acp_section_parses_two_level_config() {
+        let toml_src = r#"
+[actor]
+id = "d1"
+name = "Win"
+
+[mqtt]
+broker_url = "tcp://localhost:1883"
+
+[agents]
+runtime = "acp"
+
+[agents.acp]
+provider = "antigravity"
+command = "agy"
+args = ["acp", "--stdio", "--dangerously-skip-permissions=false"]
+"#;
+        let cfg: DaemonConfig = toml::from_str(toml_src).unwrap();
+        assert_eq!(cfg.agents.runtime.as_deref(), Some("acp"));
+        let acp = cfg.agents.acp.as_ref().expect("[agents.acp] parsed");
+        assert_eq!(acp.provider.as_deref(), Some("antigravity"));
+        assert_eq!(acp.command.as_deref(), Some("agy"));
+        assert_eq!(
+            acp.args.as_deref(),
+            Some(
+                [
+                    "acp".to_string(),
+                    "--stdio".to_string(),
+                    "--dangerously-skip-permissions=false".to_string()
+                ]
+                .as_slice()
+            )
+        );
     }
 
     #[test]

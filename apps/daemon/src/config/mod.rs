@@ -24,13 +24,14 @@ mod workspace_resolver;
 pub mod workspace_settings;
 
 pub use daemon_config::{
-    daemon_host_label, daemon_machine_hostname, ChannelsConfig, DaemonConfig, DiscordChannel,
-    EmailChannel, FeishuChannel, HttpConfig, KookChannel, SeaTalkChannel, TeamShareConfig,
-    WeChatChannel, WeChatPadChannel, WeComBot, WeComChannel, BOOTSTRAP_ACTOR_NAME,
+    daemon_host_label, daemon_machine_hostname, AcpAgentConfig, ActiveLocalRuntime, AgentsConfig,
+    ChannelsConfig, DaemonConfig, DiscordChannel, EmailChannel, FeishuChannel, HttpConfig,
+    KookChannel, SeaTalkChannel, TeamShareConfig, WeChatChannel, WeChatPadChannel, WeComBot,
+    WeComChannel, BOOTSTRAP_ACTOR_NAME,
 };
 // Only test fixtures build a `DaemonConfig` field by field.
 #[cfg(test)]
-pub use daemon_config::{ActorConfig, AgentsConfig, MqttConfig};
+pub use daemon_config::{ActorConfig, MqttConfig};
 pub use managed_skill_writer::{
     create_pack, get_pack, list_personal_packs, pack_digest, update_pack, ClaimedTeamContext,
     CreatePackRequest, ManageSkillResponse, ManagedSkillError, ManagedSkillErrorCode,

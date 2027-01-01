@@ -713,9 +713,10 @@ impl DaemonServer {
         let history_dir = state_dir.join("history");
         let history = EventHistory::new(&history_dir);
 
-        let agents = Arc::new(AsyncMutex::new(RuntimeManager::new(
+        let agents = Arc::new(AsyncMutex::new(RuntimeManager::new_with_agents_config(
             launch_configs,
             Some(backend.clone()),
+            &config.agents,
         )));
         let runtime_context = Arc::new(crate::runtime::RuntimeContextService::new());
         {
