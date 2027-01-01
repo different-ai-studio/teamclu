@@ -5359,7 +5359,7 @@ export function createSupabaseBusinessRepository(options) {
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!data) {
+      if (!data || data.status === "deprecated") {
         if (subjectActorId) {
           const admin = await serviceRoleClient("project partner team skill");
           const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
@@ -5389,7 +5389,9 @@ export function createSupabaseBusinessRepository(options) {
             };
           }
         }
-        throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        if (!data) {
+          throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        }
       }
 
       const { data: versions, error: vErr } = await supabase
@@ -5709,12 +5711,12 @@ export function createSupabaseBusinessRepository(options) {
     async getTeamSkillVersion(teamId, slug, version) {
       const { data: skill, error } = await supabase
         .from("team_skills")
-        .select("id, slug")
+        .select("id, slug, status")
         .eq("team_id", teamId)
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!skill) {
+      if (!skill || skill.status === "deprecated") {
         const caller = await this.resolveCallerActorForTeam(teamId);
         if (caller?.id) {
           const admin = await serviceRoleClient("project partner skill version");
@@ -5738,7 +5740,9 @@ export function createSupabaseBusinessRepository(options) {
             };
           }
         }
-        throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        if (!skill) {
+          throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        }
       }
 
       const { data, error: vErr } = await supabase
@@ -5755,12 +5759,12 @@ export function createSupabaseBusinessRepository(options) {
     async getTeamSkillDownload(teamId, slug, version) {
       const { data: skill, error } = await supabase
         .from("team_skills")
-        .select("id, slug")
+        .select("id, slug, status")
         .eq("team_id", teamId)
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!skill) {
+      if (!skill || skill.status === "deprecated") {
         const caller = await this.resolveCallerActorForTeam(teamId);
         if (caller?.id) {
           const admin = await serviceRoleClient("download projected partner skill");
@@ -5790,7 +5794,9 @@ export function createSupabaseBusinessRepository(options) {
             };
           }
         }
-        throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        if (!skill) {
+          throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        }
       }
 
       const { data: ver, error: vErr } = await supabase
@@ -6067,10 +6073,14 @@ export function createSupabaseBusinessRepository(options) {
       const admin = await serviceRoleClient("project partner skill installs");
       const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
       if (skillsBySlug.size > 0) {
-        const existingSlugs = new Set(items.map((it: any) => String(it.slug)));
+        const activeExistingSlugs = new Set(
+          items
+            .filter((it: any) => it.status !== "deprecated")
+            .map((it: any) => String(it.slug)),
+        );
         for (const proj of skillsBySlug.values()) {
           if (proj.installPolicy !== "org_required") continue;
-          if (existingSlugs.has(proj.skillRow.slug)) continue;
+          if (activeExistingSlugs.has(proj.skillRow.slug)) continue;
           items.push({
             id: `partner:${proj.provider}:${proj.skillRow.id}`,
             teamId,
