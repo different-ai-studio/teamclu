@@ -4,6 +4,10 @@
 import { AuthError, type AuthUser, type OtpType, type Session } from "@/lib/auth/types";
 import { base64UrlToText } from "@/lib/base64";
 import {
+  parseConnectorBootstrapList,
+  setPendingConnectorBootstrap,
+} from "@/lib/auth/connector-bootstrap";
+import {
   configureSessionStore,
   getSession,
   refreshSession,
@@ -327,16 +331,25 @@ export function createAuthClient(opts: AuthClientOptions): AuthClient {
       return data;
     },
     async redeemLoginHandoff(code): Promise<Session> {
-      const data = (await post("/v1/auth/sso/handoff/redeem", { code })) as Session;
+      const raw = (await post("/v1/auth/sso/handoff/redeem", { code })) as Session & {
+        connectorBootstrap?: unknown;
+      };
       if (
-        typeof data?.access_token !== "string" ||
-        !data.access_token ||
-        typeof data.user?.id !== "string"
+        typeof raw?.access_token !== "string" ||
+        !raw.access_token ||
+        typeof raw.user?.id !== "string"
       ) {
         throw new AuthError("Login link did not return a session.", 200, "no_session");
       }
-      setSession(data, "SIGNED_IN");
-      return data;
+      // Keep one-time opaque connector grants strictly in memory; strip before
+      // persisting the session so grants never reach localStorage or BroadcastChannel.
+      const { connectorBootstrap: rawBootstrap, ...sessionOnly } = raw;
+      const bootstrapItems = parseConnectorBootstrapList(rawBootstrap);
+      setSession(sessionOnly, "SIGNED_IN");
+      if (bootstrapItems.length > 0) {
+        setPendingConnectorBootstrap(bootstrapItems);
+      }
+      return sessionOnly;
     },
     refresh,
   };
