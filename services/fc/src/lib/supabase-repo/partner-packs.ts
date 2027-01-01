@@ -22,6 +22,7 @@ import {
   type PartnerInstallPolicy,
   type PartnerPackConnectorInput,
   type PartnerPackSkillInput,
+  type PartnerPackUiTemplateInput,
 } from "../validation/partner-packs.js";
 
 const SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
@@ -55,12 +56,29 @@ export interface ProjectedPartnerPack {
   managedByPartner: string;
   installPolicy: PartnerInstallPolicy;
   revision: number;
+  uiTemplates: PartnerPackUiTemplateInput[];
   knowledgeMounts: unknown[];
   knowledgeSeeds: unknown[];
   createdBy: null;
   updatedBy: null;
   createdAt: string | null;
   updatedAt: string | null;
+}
+
+export interface ProjectedPartnerUiTemplate {
+  id: string;
+  teamId: string;
+  slug: string;
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  specTemplate: Record<string, unknown>;
+  boundSkillOrApi: string | null;
+  version: number;
+  visibility: "org";
+  managedByPartner: string;
+  packSlug: string;
+  updatedAt: string;
 }
 
 export interface ProjectedPartnerSkill {
@@ -118,6 +136,7 @@ function mapPartnerPackRecord(
       .filter((c) => c.pack_id === row.id)
       .map(mapPartnerConnector)
       .sort((a, b) => String(a.key).localeCompare(String(b.key))),
+    uiTemplates: Array.isArray(row.ui_templates) ? row.ui_templates : [],
     knowledgeMounts: row.knowledge_mounts ?? [],
     knowledgeSeeds: row.knowledge_seeds ?? [],
     publishedAt: iso(row.published_at),
@@ -141,6 +160,7 @@ function buildRevisionSnapshot(
     summary: string;
     install_policy: PartnerInstallPolicy;
     auto_enable: boolean;
+    ui_templates?: unknown[];
     knowledge_mounts: unknown[];
     knowledge_seeds: unknown[];
   },
@@ -153,6 +173,7 @@ function buildRevisionSnapshot(
     summary: row.summary,
     installPolicy: row.install_policy,
     autoEnable: row.auto_enable,
+    uiTemplates: Array.isArray(row.ui_templates) ? row.ui_templates : [],
     knowledgeMounts: row.knowledge_mounts,
     knowledgeSeeds: row.knowledge_seeds,
     skills: skills.map((s) => ({ slug: s.slug, pinnedVersion: s.pinnedVersion })),
@@ -339,10 +360,11 @@ export async function resolveTeamPartnerPacks(
 ): Promise<{
   packs: ProjectedPartnerPack[];
   skillsBySlug: Map<string, ProjectedPartnerSkill>;
+  uiTemplatesBySlug: Map<string, ProjectedPartnerUiTemplate>;
 }> {
   const providers = await resolveActivePartnerProvidersForTeam(admin, teamId);
   if (!providers.length) {
-    return { packs: [], skillsBySlug: new Map() };
+    return { packs: [], skillsBySlug: new Map(), uiTemplatesBySlug: new Map() };
   }
 
   const { data: packRows, error: pErr } = await admin
@@ -353,7 +375,7 @@ export async function resolveTeamPartnerPacks(
     .order("slug", { ascending: true });
   if (pErr) throw pErr;
   if (!packRows?.length) {
-    return { packs: [], skillsBySlug: new Map() };
+    return { packs: [], skillsBySlug: new Map(), uiTemplatesBySlug: new Map() };
   }
 
   const packIds = packRows.map((p: any) => p.id);
@@ -383,6 +405,7 @@ export async function resolveTeamPartnerPacks(
   }
 
   const skillsBySlug = new Map<string, ProjectedPartnerSkill>();
+  const uiTemplatesBySlug = new Map<string, ProjectedPartnerUiTemplate>();
   const packs: ProjectedPartnerPack[] = [];
 
   for (const row of packRows) {
@@ -415,6 +438,29 @@ export async function resolveTeamPartnerPacks(
       .map(mapPartnerConnector)
       .sort((a, b) => String(a.key).localeCompare(String(b.key)));
 
+    const rawUiTemplates: PartnerPackUiTemplateInput[] = Array.isArray(row.ui_templates)
+      ? (row.ui_templates as PartnerPackUiTemplateInput[])
+      : [];
+    const packUpdatedAt = iso(row.updated_at) ?? iso(row.published_at) ?? new Date().toISOString();
+    for (const tpl of rawUiTemplates) {
+      if (!tpl?.slug || uiTemplatesBySlug.has(tpl.slug)) continue;
+      uiTemplatesBySlug.set(tpl.slug, {
+        id: `partner:${row.provider}:${row.id}:${tpl.slug}`,
+        teamId,
+        slug: tpl.slug,
+        name: tpl.name,
+        description: tpl.description ?? "",
+        inputSchema: tpl.inputSchema ?? {},
+        specTemplate: tpl.specTemplate ?? {},
+        boundSkillOrApi: tpl.boundSkillOrApi ?? null,
+        version: Number(row.revision ?? 1),
+        visibility: "org",
+        managedByPartner: row.provider,
+        packSlug: row.slug,
+        updatedAt: packUpdatedAt,
+      });
+    }
+
     packs.push({
       id: row.id,
       teamId,
@@ -427,6 +473,7 @@ export async function resolveTeamPartnerPacks(
       managedByPartner: row.provider,
       installPolicy,
       revision: row.revision,
+      uiTemplates: rawUiTemplates,
       knowledgeMounts: row.knowledge_mounts ?? [],
       knowledgeSeeds: row.knowledge_seeds ?? [],
       createdBy: null,
@@ -436,7 +483,7 @@ export async function resolveTeamPartnerPacks(
     });
   }
 
-  return { packs, skillsBySlug };
+  return { packs, skillsBySlug, uiTemplatesBySlug };
 }
 
 /**
@@ -742,6 +789,7 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
       const slug = assertPartnerPackSlug(rawSlug);
       const fields = readPartnerPackWrite(body, {
         allowedNpmScopes: partner.allowed_npm_scopes ?? [],
+        provider: partner.provider,
       });
       await assertPartnerSkillsReady(a, partner.provider, fields.skills);
 
@@ -765,6 +813,7 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
             install_policy: fields.installPolicy,
             auto_enable: fields.autoEnable,
             revision: nextRevision,
+            ui_templates: fields.uiTemplates,
             knowledge_mounts: fields.knowledgeMounts,
             knowledge_seeds: fields.knowledgeSeeds,
             published_at: now,
@@ -786,6 +835,7 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
             install_policy: fields.installPolicy,
             auto_enable: fields.autoEnable,
             revision: 1,
+            ui_templates: fields.uiTemplates,
             knowledge_mounts: fields.knowledgeMounts,
             knowledge_seeds: fields.knowledgeSeeds,
             published_at: now,
@@ -852,7 +902,7 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
           ...revRow.snapshot,
           changelog: body.changelog?.trim() || `rollback to revision ${targetRev}`,
         },
-        { allowedNpmScopes: partner.allowed_npm_scopes ?? [] },
+        { allowedNpmScopes: partner.allowed_npm_scopes ?? [], provider: partner.provider },
       );
       await assertPartnerSkillsReady(a, partner.provider, restored.skills);
 
@@ -866,6 +916,7 @@ export function makePartnerPacksRepo(host: PartnerPacksHost) {
           install_policy: restored.installPolicy,
           auto_enable: restored.autoEnable,
           revision: nextRevision,
+          ui_templates: restored.uiTemplates,
           knowledge_mounts: restored.knowledgeMounts,
           knowledge_seeds: restored.knowledgeSeeds,
           published_at: now,

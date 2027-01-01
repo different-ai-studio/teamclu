@@ -4143,13 +4143,18 @@ paths:
   /v1/teams/{teamId}/ui-templates:
     get:
       operationId: listUiTemplates
-      summary: List team declarative dynamic UI templates (#2815)
+      summary: List team and projected partner declarative dynamic UI templates (#2815, #2933)
+      description: >
+        Returns team-owned declarative UI templates merged with read-only
+        templates projected from active partner capability packs bound to the
+        team's organization. A team-owned template with the same slug overrides
+        the projected partner template.
       tags: [DynamicUI]
       parameters:
         - $ref: "#/components/parameters/TeamId"
       responses:
         "200":
-          description: Team UI templates list.
+          description: Team UI templates list (including partner-projected templates carrying `managedByPartner`).
           content:
             application/json:
               schema:
@@ -4157,7 +4162,7 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { type: object }
+                    items: { $ref: "#/components/schemas/TeamUiTemplate" }
         "403": { $ref: "#/components/responses/Error" }
     put:
       operationId: upsertUiTemplate
@@ -4180,6 +4185,9 @@ paths:
     delete:
       operationId: deleteUiTemplate
       summary: Delete a team declarative dynamic UI template (#2815)
+      description: >
+        Deletes a team-owned UI template. Returns 403 when attempting to delete
+        a read-only partner-managed template with no team-owned override.
       tags: [DynamicUI]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -4189,6 +4197,7 @@ paths:
           schema: { type: string }
       responses:
         "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/views:
     get:
       operationId: listAppViews
@@ -18030,6 +18039,38 @@ components:
       properties:
         slug: { type: string }
         pinnedVersion: { type: [integer, "null"], minimum: 1 }
+    PartnerCapabilityPackUiTemplate:
+      type: object
+      required: [slug, name, specTemplate]
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9/_-]{0,95}$"
+          description: Must be namespaced under `<provider>/` (e.g. `betly/store-daily-kpi`).
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, maxLength: 400 }
+        inputSchema: { type: object }
+        specTemplate:
+          type: object
+          required: [root, elements]
+          description: Declarative json-render Spec using only whitelisted TeamClu catalog components.
+        boundSkillOrApi: { type: [string, "null"], maxLength: 128 }
+    TeamUiTemplate:
+      type: object
+      properties:
+        id: { type: string }
+        teamId: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        inputSchema: { type: object }
+        specTemplate: { type: object }
+        boundSkillOrApi: { type: [string, "null"] }
+        version: { type: integer, minimum: 1 }
+        visibility: { type: string, enum: [team, org] }
+        managedByPartner: { type: [string, "null"] }
+        packSlug: { type: [string, "null"] }
+        updatedAt: { type: string, format: date-time }
     PartnerCapabilityPackWrite:
       type: object
       required: [displayName]
@@ -18045,6 +18086,9 @@ components:
         connectors:
           type: array
           items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        uiTemplates:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
         knowledgeMounts:
           type: array
           items: { type: object }
@@ -18068,6 +18112,9 @@ components:
         connectors:
           type: array
           items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        uiTemplates:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
         knowledgeMounts:
           type: array
           items: { type: object }
