@@ -5,16 +5,20 @@ on:
   workflow_dispatch:
     inputs:
       digest:
-        description: Immutable manifest digest of an image already published to the Cloud API production repository
+        description: Immutable Cloud API production manifest digest
         type: string
         required: true
+      verify_only:
+        description: Read back an existing Enterprise image without copying or writing to ACR
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   publish:
-    name: Copy and verify production Cloud API
+    name: Verify the production Cloud API release image
     if: github.repository == 'different-ai-studio/teamclu' && github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-latest
     environment: hangzhou-prod-acr-publish
@@ -22,6 +26,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: write
     concurrency:
       group: hangzhou-prod-acr-cloud-api
       queue: max
@@ -52,6 +57,7 @@ jobs:
                 and .image == "registry-vpc.cn-hangzhou.aliyuncs.com/teamclu/teamclu-prod-cloud-api"
                 and .image_ref == (.image + "@" + .digest)) | .digest
             ' "$RUNNER_TEMP/personal-release/image.json")
+            printf 'source_commit=%s\n' "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
@@ -94,10 +100,12 @@ jobs:
           role-session-name: cloud-api-${{ github.run_id }}-${{ github.run_attempt }}
           role-session-expiration: 3600
 
-      - name: Log in with a temporary registry token and verify the copy
+      - name: Log in with a temporary registry token and verify the image
         shell: bash
         env:
           DIGEST: ${{ steps.source.outputs.digest }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+          OPERATION: ${{ inputs.verify_only && 'verify' || 'copy' }}
           ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
           ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-id }}
           ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-secret }}
@@ -117,4 +125,28 @@ jobs:
             skopeo login --authfile "$work/auth.json" --username "$username" --password-stdin \
               teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
           rm -f -- "$work/token.json"
-          bash .github/scripts/publish-cloud-api-enterprise.sh "$DIGEST" "$work/auth.json"
+          mkdir "$RUNNER_TEMP/enterprise-release"
+          bash .github/scripts/publish-cloud-api-enterprise.sh "$DIGEST" "$work/auth.json" \
+            "$RUNNER_TEMP/enterprise-release/receipt.json" "$OPERATION" "$SOURCE_COMMIT"
+
+      - name: Attest the Enterprise ACR readback receipt
+        id: receipt
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: ${{ runner.temp }}/enterprise-release/receipt.json
+
+      - name: Package the signed receipt for GitOps
+        shell: bash
+        env:
+          BUNDLE: ${{ steps.receipt.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -s "$BUNDLE"
+          cp "$BUNDLE" "$RUNNER_TEMP/enterprise-release/receipt.bundle.jsonl"
+
+      - name: Upload the signed Cloud API release receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: cloud-api-enterprise-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/enterprise-release/
+          if-no-files-found: error

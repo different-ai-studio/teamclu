@@ -302,6 +302,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: write
 
   release-hangzhou-dev:
     name: Release Hangzhou dev
