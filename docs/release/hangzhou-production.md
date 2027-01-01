@@ -146,9 +146,8 @@ cluster access when needed.
    as able to use those privileges. Keep production connection settings in
    private GitOps and credentials in the Secret. Repeat the Job preflight
    after credential rotation.
-3. Confirm the Hangzhou ACR Personal repository
-   `teamclu/teamclu-prod-db-migrate` is public and reachable from Hangzhou
-   ACK. The release preflight Job runs the selected image in ACK before
+3. Confirm Hangzhou ACK can pull from the private Enterprise ACR repository
+   `teamclu/teamclu-prod-db-migrate` through its VPC endpoint. The release preflight Job runs the selected image in ACK before
    the apply PR is merged.
 4. Configure the [Argo CD Actions integration](https://github.com/different-ai-studio/teamclu-k8s/blob/main/docs/production-argocd-actions.md).
    GitHub-hosted runners use the scoped Argo CD credentials in repository
@@ -163,8 +162,8 @@ image. Top-level SQL changes in `services/supabase/migrations/` or changes in
 `deploy/db-migrate-psql/` publish the psql migration image. When both inputs
 change, both builds use the same `main` commit. Use **Run workflow** on `main`
 to publish current inputs on demand, including AI Gateway and amuxd. This
-workflow publishes to `registry.cn-hangzhou.aliyuncs.com/teamclu` using
-the existing GitHub Actions ACR credentials. It has no cluster or database access.
+workflow publishes directly to private Hangzhou Enterprise ACR using GitHub
+OIDC and a short-lived registry token. It has no cluster or database access.
 
 Each matrix entry uploads `prod-release-<image-name>-<source-commit>`. Download
 `image.json` and record its `image_ref` (the ACR VPC digest reference),
@@ -174,6 +173,33 @@ build checkout. Treat those records as inputs to the release plan. Preserve
 them and the release receipt in the private GitOps PR before Actions artifacts
 expire. The build contains the current public migration SQL inventory. Review
 a batch against the live ledger before deciding which files are pending.
+
+### Enterprise ACR authentication and readback
+
+Production builds publish directly to the private Enterprise repositories for
+Cloud API, DB migrations, AI Gateway, Ops MCP, and amuxd. The workflow verifies
+the source tag and canonical digest tag, raw manifest, config digest, and
+`linux/amd64` platform before it uploads release metadata. Dev builds keep
+their existing registry.
+
+Complete the [Enterprise ACR infrastructure setup](https://github.com/different-ai-studio/teamclu-infra/blob/main/docs/prod-acr.md).
+GitHub-hosted `ubuntu-latest` reaches the production Enterprise registry over
+HTTPS. The `hangzhou-prod-acr-publish` GitHub environment restricts deployments
+to the protected `main` branch. The publisher role may use
+`cr:GetAuthorizationToken` and pull and push only to the five production
+repositories above. Keep endpoint administration outside the publisher policy.
+
+| GitHub Actions variable | Value |
+| --- | --- |
+| `HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN` | OIDC provider ARN in the publisher environment. |
+| `HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN` | Scoped publisher role ARN in the environment. |
+| `HANGZHOU_PROD_ACR_INSTANCE_ID` | Hangzhou production Enterprise ACR instance ID in the environment. |
+| `HANGZHOU_PROD_ACR_CLOUD_API_ENABLED` | Repository-level `true` enables automatic Cloud API builds on `main`. |
+
+To verify the current Cloud API image or a rollback image without a registry
+write, run **Publish Cloud API to Hangzhou ACR Enterprise** on protected
+`main` with the approved digest and `verify_only`. Use the resulting
+Enterprise VPC digest in the separate, reviewed GitOps release.
 
 ## Plan the database release
 
@@ -291,11 +317,21 @@ separate DBA incident procedure.
 
 ## Release Cloud API
 
-After the DB receipt is verified, open a separate `teamclu-k8s` PR updating
-the Cloud API digest and linking the database receipt. If there is no schema
-change for the release, record the compatible deployed schema and skip the DB
-PR. Job failure, unexpected ledger contents, or an affected PostgREST check
-failure keeps the application release on hold.
+After the DB receipt is verified, obtain the Cloud API image for the reviewed
+source commit from a successful protected-main
+[Publish production images workflow](https://github.com/different-ai-studio/teamclu/actions/workflows/prod-images.yml).
+For a manual build, select only Cloud API. The Enterprise publisher builds
+directly into Enterprise ACR, assigns its canonical digest tag, and verifies the
+manifest and config before uploading release metadata.
+
+1. Download `image.json` from the `prod-release-teamclu-prod-cloud-api-<commit>`
+   artifact. Check that the `source_commit` matches the reviewed release and use
+   its exact Enterprise VPC `image_ref` in the separate `teamclu-k8s` release PR.
+2. Link the verification run and the database receipt in the PR. If there is no
+   schema change, record the compatible deployed schema and skip the DB PR.
+
+Hold the release if the Enterprise readback fails, the metadata is missing,
+the digest differs, or the database Job, ledger, or PostgREST checks fail.
 
 After review and merge, find the `cloud-api` job in the same GitHub workflow
 for that GitOps merge SHA. With auto-sync enabled, wait for `Synced` and
@@ -319,5 +355,9 @@ use `observe` and confirm the current operation before dispatching again.
 For `db-migrations` with auto-sync disabled, hold the release and coordinate
 with the DBA and platform owner.
 
-Use a reviewed GitOps PR to restore the prior Cloud API digest if needed.
-First check that the prior version works with the schema already committed.
+Use a reviewed GitOps PR to restore a known-good Enterprise VPC digest. Check
+that the prior version works with the deployed schema and use the exact
+Enterprise reference from its successful verification run. Run the protected
+workflow with that digest and `verify_only` if you need to verify it again.
+This reads the image directly from Enterprise ACR, so a deleted Personal tag
+cannot block the verification.
