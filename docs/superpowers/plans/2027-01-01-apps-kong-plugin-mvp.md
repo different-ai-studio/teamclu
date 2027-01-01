@@ -4,10 +4,12 @@
 
 ## A · Cloud API 决策核心（本批）
 
-- [ ] 在 docs/openapi/teamclu-api.v1.yaml 先声明内部 POST 契约，安全方案独立于用户 bearer。测试用例用 JSON Schema 校验。
-- [ ] services/fc/test/app-gateway-authorize.test.ts 先证明非法 Host、路径或多余字段在 lookup 前终止，未知域名返回 404，依赖失败返回 503，私网归属失败无凭证。执行 node --import tsx --test test/app-gateway-authorize.test.ts 并观察失败。
-- [ ] 在 services/fc/src/lib/app-gateway/authorize.ts 实现 authorizeAppRequest，复用现有 gate、appOrigins、私网验证和签发函数。只在 allow 中返回上游和最少身份信息，不能自行消费回调。保留现有 HTTP 入口行为。
-- [ ] 重跑上述用例和 apps-auth-gate、apps-origin-auth、apps-vanity，验证 OpenAPI、tsc 和 git diff --check。此阶段不注册可访问的端点。
+- [x] 在 docs/openapi/teamclu-api.v1.yaml 先声明内部 POST 契约，安全方案独立于用户 bearer。测试用例用 JSON Schema 校验。
+- [x] services/fc/test/app-gateway-authorize.test.ts 先证明非法 Host、路径或多余字段在 lookup 前终止，未知域名返回 404，依赖失败返回 503，私网归属失败无凭证。执行 node --import tsx --test test/app-gateway-authorize.test.ts 并观察失败。
+- [x] 在 services/fc/src/lib/app-gateway/authorize.ts 实现 authorizeAppRequest，复用现有 gate、appOrigins、私网验证和签发函数。只在 allow 中返回上游和最少身份信息，不能自行消费回调。保留现有 HTTP 入口行为。
+- [x] 重跑上述用例和 apps-auth-gate、apps-origin-auth、apps-vanity，验证 OpenAPI、tsc 和 git diff --check。此阶段不注册可访问的端点。
+
+验证记录：10 个授权决策测试；OpenAPI 3.1 使用 Ajv 2020 离线检查 allow、302、404 和多余字段，未验证 format。私网归属读取用测试替身，真实链路留待 Dev。
 
 ## B · 集群内传输（后续独立提交）
 
