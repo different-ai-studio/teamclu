@@ -228,6 +228,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
     ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/bot/mcp/oauth/callback'],
     ['https://cursor.com/oauth/mcp-client.json', 'http://localhost:8787/callback'],
     ['https://grok.com/oauth/mcp-client.json', 'https://grok.com/connectors-oauth-exchange-code/'],
+    ['https://antigravity.google/oauth/client-metadata.json', 'https://antigravity.google/oauth-callback'],
     ['teamclu-claude-code', 'http://localhost:8788/callback'],
     ['teamclu-claude-code', 'http://127.0.0.1:8788/callback'],
   ]) {
@@ -245,6 +246,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
   for (const [id, redirect] of [
     ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/agents/mcp/oauth/unregistered'],
     ['https://grok.com/oauth/mcp-client.json', 'https://unknown.example.test/callback'],
+    ['https://antigravity.google/oauth/client-metadata.json', 'https://antigravity.google/other'],
     ['teamclu-claude-code', 'http://localhost:8788/other'],
     ['https://unknown.example.test/client.json', 'https://unknown.example.test/callback'],
   ]) {

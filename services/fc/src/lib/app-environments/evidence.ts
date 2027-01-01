@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import type { Snapshot, Resource } from "./classify.js";
 import { type EvidenceReader, type InventorySnapshot, type Cursor, uuid } from "./inventory.js";
@@ -67,7 +68,7 @@ type Adapters = {
   storage(s: Source, p: Placement): Promise<Resource[]>;
   catalog(s: Source, p: Placement): Promise<Resource[]>;
   repository(s: Source): Promise<RepositoryEvidence>;
-} & Pick<EvidenceReader, "page" | "orphans" | "count">;
+} & Pick<EvidenceReader, "page" | "orphans" | "count" | "orphanProof">;
 
 function adapters(deployment: Deployment): Adapters {
   // Provisioned separately from the workload's credentials and new-app placement.
@@ -75,6 +76,21 @@ function adapters(deployment: Deployment): Adapters {
   const url = process.env.SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!pins || !url || pins.platform !== url || !key || !pins.profiles?.default) throw Error();
+  if (deployment !== "prod" && (pins.orphanProof ||
+    Object.values<Placement>(pins.profiles).some(p => p.legacyBindings))) throw Error();
+  // Each inventory pass creates a reader. Every sealed observation must
+  // actually be checked in the selected profile before the pass may finish.
+  const remaining = new Set<string>();
+  for (const profile of Object.values<Placement>(pins.profiles)) {
+    if (profile.legacyBindings === undefined) continue;
+    const entries = Object.entries(profile.legacyBindings);
+    if (!entries.length || !pins.orphanProof) throw Error("inventory_configuration_required");
+    for (const [id, hash] of entries) {
+      if (!/^[a-f0-9]{64}$/.test(id) || !/^[a-f0-9]{64}$/.test(hash) || remaining.has(id))
+        throw Error("inventory_configuration_required");
+      remaining.add(id);
+    }
+  }
   const client = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   }).schema("amux");
@@ -123,11 +139,21 @@ function adapters(deployment: Deployment): Adapters {
       return data;
     },
     placement: (s) => placement(pins, s.profile),
-    cloud: (s, p, receipt) => p.driver.compute(s, receipt),
+    async cloud(s, p, receipt) {
+      const result = await p.driver.compute({ ...s, tenantId: s.teamId }, receipt);
+      const id = createHash("sha256").update(s.appId).digest("hex");
+      if (p.legacyBindings?.[id] && result.runtime.state === "serving" && result.runtime.adopted)
+        remaining.delete(id);
+      return result;
+    },
     storage: (s, p) => p.driver.storage(s),
     catalog: readCatalog,
     repository: readInventoryRepository,
-    orphans: (known) => scanOrphans(pins, known),
+    orphanProof: pins.orphanProof,
+    orphans(known) {
+      if (remaining.size) throw Error("inventory_legacy_binding_missing");
+      return scanOrphans(pins, known);
+    },
   };
 }
 
@@ -240,6 +266,7 @@ export function buildReader(deployment: Deployment, providers?: Adapters): Evide
   return {
     count: ops.count,
     page: ops.page,
+    orphanProof: ops.orphanProof,
     orphans: ops.orphans,
     async read(appId) {
       if (!uuid.test(appId)) throw Error("inventory_invalid_id");

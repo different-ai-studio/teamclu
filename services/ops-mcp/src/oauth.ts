@@ -48,6 +48,11 @@ const registeredClients: NonNullable<Configuration['clients']> = [
     ],
   },
   {
+    client_id: 'https://antigravity.google/oauth/client-metadata.json',
+    client_name: 'Antigravity',
+    redirect_uris: ['https://antigravity.google/oauth-callback'],
+  },
+  {
     client_id: 'teamclu-claude-code',
     client_name: 'Claude Code',
     redirect_uris: ['http://localhost:8788/callback', 'http://127.0.0.1:8788/callback'],

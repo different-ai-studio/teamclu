@@ -32,6 +32,10 @@ After signing in, tell Codex which environment to inspect. If Codex asks you to 
 
 Add the URL for your environment as a remote HTTP MCP server and sign in with WeCom. If Grok Bot asks for an OAuth Client ID, use `https://cursor.com/oauth/mcp-client.json`. In Cursor, you can set the same ID as `auth.CLIENT_ID` in the server entry in `mcp.json`.
 
+## Antigravity
+
+Add `https://ops-mcp.teamclu.cn/mcp` to `~/.gemini/config/mcp_config.json` as `{"mcpServers": {"ops-mcp": {"serverUrl": "https://ops-mcp.teamclu.cn/mcp"}}}`, then authenticate with WeCom from the MCP servers menu. The server registers Antigravity's client ID `https://antigravity.google/oauth/client-metadata.json` with the callback `https://antigravity.google/oauth-callback`.
+
 ## Claude Code
 
 ```sh
