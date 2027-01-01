@@ -1,3 +1,4 @@
+import { appManagementGate } from "./app-management-mode.js";
 import type { Context, Hono } from "hono";
 import {
   errorResponse,
@@ -155,10 +156,12 @@ function errorToResponse(err: unknown, requestId: string): Response {
 }
 
 export function createHonoRouterAdapter(app: Hono, deps: Deps) {
+  const blocked = appManagementGate();
   function register(method: Method, pattern: string, optionsOrHandler: RouteOptions | LegacyHandler, handlerMaybe?: LegacyHandler) {
     const [options, handler]: [RouteOptions, LegacyHandler] =
       typeof optionsOrHandler === "function" ? [{}, optionsOrHandler] : [optionsOrHandler, handlerMaybe as LegacyHandler];
     const auth = options.auth ?? "bearer";
+    const paused = blocked(method, pattern, auth);
     const respond = (response: Response) => {
       if (options.noStore) response.headers.set("Cache-Control", "no-store");
       return response;
@@ -241,6 +244,13 @@ export function createHonoRouterAdapter(app: Hono, deps: Deps) {
           repository = await deps.createRepository({ accessToken: token });
         } else {
           repository = deps.createAuthRepository();
+        }
+        if (paused) {
+          const response = errorToResponse(new ApiError(503, "app_management_paused",
+            "App management is temporarily paused. Retry later."), requestId);
+          response.headers.set("Retry-After", "60");
+          response.headers.set("Cache-Control", "no-store");
+          return respond(response);
         }
         const ctx = await buildCtxFromHono(c, repository, options);
         const result = await handler(ctx);
