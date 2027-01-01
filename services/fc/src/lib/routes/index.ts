@@ -36,6 +36,7 @@ import { registerStripe } from "./stripe.js";
 import { registerAccount } from "./account.js";
 import { registerTeamSkills } from "./team-skills.js";
 import { registerMarketplace } from "./marketplace.js";
+import { registerPartnerCatalog } from "./partner-catalog.js";
 import { registerTeamMcp } from "./team-mcp.js";
 import { registerTeamCapabilityPacks } from "./team-capability-packs.js";
 import { registerApprovals } from "./approvals.js";
@@ -88,6 +89,7 @@ export function registerAllRoutes(router, appCopyAvailable?: () => boolean, appC
   // /v1/teams/:teamId/skills* and must not be shadowed by a broader match.
   registerTeamSkills(router);
   registerMarketplace(router);
+  registerPartnerCatalog(router);
   registerAdmin(router);
   // Same ordering reason: these own /v1/teams/:teamId/mcp-servers* and
   // /v1/teams/:teamId/env-secrets* and must not be shadowed by workspaces'

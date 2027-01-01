@@ -192,16 +192,43 @@ export function createSupabaseSsoStore(options: SupabaseSsoStoreOptions): SsoSto
     },
 
     async consumeHandoffCode(codeHash) {
-      const { data, error } = await admin
-        .from("sso_flows")
-        .update({ consumed_at: nowIso() })
-        .eq("exchange_code_hash", codeHash)
-        .eq("kind", "handoff")
-        .is("consumed_at", null)
-        .gt("expires_at", nowIso())
-        .select(FLOW_COLS);
+      // Atomic consume + wipe of `payload.connectorBootstrap` via SQL RPC so
+      // opaque CLI bootstrap grants are never left behind in sso_flows.
+      const { data, error } = await admin.rpc("consume_handoff_flow", {
+        p_code_hash: codeHash,
+      });
       if (error) fail("consume handoff code", error);
-      return data?.[0] ? flowFromRow(data[0]) : null;
+      const row = Array.isArray(data) ? data[0] : data;
+      return row ? flowFromRow(row) : null;
+    },
+
+    async validatePartnerBootstrapConnectors(provider, connectorKeys) {
+      if (!connectorKeys.length) return [];
+      const normalized = provider.trim().toLowerCase();
+      const { data: packs, error: pErr } = await admin
+        .from("partner_capability_packs")
+        .select("id")
+        .eq("provider", normalized);
+      if (pErr) fail("lookup partner packs for bootstrap", pErr);
+      const packIds = (packs ?? []).map((p: any) => p.id);
+      if (!packIds.length) return [...connectorKeys];
+
+      const { data: connectors, error: cErr } = await admin
+        .from("partner_capability_pack_connectors")
+        .select("connector_key, bootstrap_login_args")
+        .in("pack_id", packIds)
+        .in("connector_key", [...connectorKeys]);
+      if (cErr) fail("lookup partner connectors for bootstrap", cErr);
+
+      const allowed = new Set<string>(
+        (connectors ?? [])
+          .filter(
+            (c: any) =>
+              Array.isArray(c.bootstrap_login_args) && c.bootstrap_login_args.length > 0,
+          )
+          .map((c: any) => String(c.connector_key)),
+      );
+      return connectorKeys.filter((key) => !allowed.has(key));
     },
 
     async ensureHandoffIdentity({ provider, tenantId, tenantName, subject, role, nickname, mobile, email }) {

@@ -320,6 +320,28 @@ export const SKIPPED_AMUX_TABLES = new Set([
   "app_secret_retirements",
   "app_recycle_batches",
   "environment_cron_claims",
+  // Hangzhou-only tables created after the Belayo freeze (absent on Belayo, nothing to migrate)
+  "team_memories",
+  "team_memory_candidates",
+  "app_releases",
+  "app_release_references",
+  "app_release_reclaim_claims",
+  "app_release_archive_recoveries",
+  "fc_write_permits",
+  "app_fc_references",
+  "app_fc_scans",
+  "ui_templates",
+  "app_views",
+  "app_change_requests",
+  "app_change_executions",
+  "app_change_policies",
+  "app_release_inputs",
+  "promotion_permits",
+  "partners",
+  "partner_capability_packs",
+  "partner_capability_pack_skills",
+  "partner_capability_pack_connectors",
+  "partner_capability_pack_revisions",
 ]);
 
 /**
