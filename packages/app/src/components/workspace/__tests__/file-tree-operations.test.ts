@@ -73,7 +73,8 @@ describe('file-tree-operations', () => {
     it('creates an empty text file at the given path', async () => {
       const result = await createNewFile('/workspace/src', 'hello.ts');
       expect(result).toBe(true);
-      expect(mockWriteTextFile).toHaveBeenCalledWith('/workspace/src/hello.ts', '');
+      // A plain write empties a note that already has this name.
+      expect(mockWriteTextFile).toHaveBeenCalledWith('/workspace/src/hello.ts', '', { createNew: true });
     });
 
     it('returns false on error', async () => {
@@ -102,6 +103,29 @@ describe('file-tree-operations', () => {
   // ── renameItem ───────────────────────────────────────────────────────
 
   describe('renameItem', () => {
+    it('refuses a name that is already taken', async () => {
+      mockExists.mockResolvedValue(true);
+      expect(await renameItem('/workspace/old.md', '/workspace/new.md')).toBe(false);
+      expect(mockRename).not.toHaveBeenCalled();
+    });
+
+    it('allows a change of case, which a case-insensitive disk reports as existing', async () => {
+      mockExists.mockResolvedValue(true);
+      mockReadDir.mockResolvedValue([{ name: 'readme.md', isDirectory: false }]);
+      expect(await renameItem('C:\\ws\\readme.md', 'C:\\ws\\README.md')).toBe(true);
+      expect(mockRename).toHaveBeenCalledWith('C:\\ws\\readme.md', 'C:\\ws\\README.md');
+    });
+
+    it('refuses a change of case onto a second file', async () => {
+      mockExists.mockResolvedValue(true);
+      mockReadDir.mockResolvedValue([
+        { name: 'readme.md', isDirectory: false },
+        { name: 'README.md', isDirectory: false },
+      ]);
+      expect(await renameItem('/ws/readme.md', '/ws/README.md')).toBe(false);
+      expect(mockRename).not.toHaveBeenCalled();
+    });
+
     it('renames file from old to new path', async () => {
       const result = await renameItem('/workspace/old.ts', '/workspace/new.ts');
       expect(result).toBe(true);
@@ -152,6 +176,12 @@ describe('file-tree-operations', () => {
   // ── moveItem ─────────────────────────────────────────────────────────
 
   describe('moveItem', () => {
+    it('refuses to replace a file of the same name in the target', async () => {
+      mockExists.mockResolvedValue(true);
+      expect(await moveItem('/workspace/a.md', '/workspace/sub')).toBe(false);
+      expect(mockRename).not.toHaveBeenCalled();
+    });
+
     it('moves file to target directory', async () => {
       const result = await moveItem('/workspace/a.ts', '/workspace/sub');
       expect(result).toBe(true);

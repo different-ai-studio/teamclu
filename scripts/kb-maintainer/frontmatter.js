@@ -17,6 +17,11 @@ function parseScalar(raw) {
   }
   if (value.startsWith("[")) {
     try {
+      return JSON.parse(value);
+    } catch {
+      // Models also write YAML lists with single quotes.
+    }
+    try {
       return JSON.parse(value.replace(/'/g, '"'));
     } catch {
       return value;
@@ -41,7 +46,12 @@ function quoteYamlScalar(value) {
   return text;
 }
 
-function parseFrontmatter(text) {
+function toLf(text) {
+  return String(text || "").replace(/\r\n/g, "\n");
+}
+
+function parseFrontmatter(input) {
+  const text = toLf(input);
   if (!text.startsWith("---\n")) {
     throw new Error("missing frontmatter");
   }
@@ -191,7 +201,8 @@ function fitPage(frontmatter, body, maxBytes) {
  * longer than the reader can load. Repair that here so a finished compile is
  * not thrown away.
  */
-function normalizeCompiledPage(text, defaults = {}) {
+function normalizeCompiledPage(input, defaults = {}) {
+  const text = toLf(input);
   const hint = PAGE_TYPES.has(defaults.pageType) ? defaults.pageType : "source-summary";
   let parsed;
   try {

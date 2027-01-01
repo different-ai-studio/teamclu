@@ -1,4 +1,4 @@
-import { basenameOf, dirnameOf, isSamePath, joinPathLike } from '@/lib/fs-path';
+import { basenameOf, dirnameOf, isSamePath, joinPathLike, normalizePathForCompare } from '@/lib/fs-path';
 import { disambiguatedName } from '@/lib/knowledge/documents-add';
 import { isTauri } from '@/lib/utils';
 
@@ -11,7 +11,8 @@ export async function createNewFile(
   try {
     const { writeTextFile } = await import("@tauri-apps/plugin-fs");
     const fullPath = joinPathLike(dirPath, fileName);
-    await writeTextFile(fullPath, "");
+    // `createNew` fails on an existing file. A plain write would empty it.
+    await writeTextFile(fullPath, "", { createNew: true });
     return true;
   } catch (error) {
     console.error("[FileTree] Failed to create file:", error);
@@ -35,10 +36,39 @@ export async function createNewFolder(
   }
 }
 
+/** Whether something is already on disk at `path`. False when that cannot be checked. */
+export async function pathExists(path: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { exists } = await import("@tauri-apps/plugin-fs");
+    return await exists(path);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether renaming onto `newPath` would replace something else.
+ *
+ * `rename` silently replaces an existing file on every platform. A change of
+ * case only is the exception: Windows and macOS report the new spelling as
+ * existing because it is the same file, so the listing decides instead.
+ */
+async function renameWouldReplace(oldPath: string, newPath: string): Promise<boolean> {
+  const { exists, readDir } = await import("@tauri-apps/plugin-fs");
+  if (!(await exists(newPath))) return false;
+  const fold = (path: string) => normalizePathForCompare(path).normalize("NFC").toLowerCase();
+  if (fold(oldPath) !== fold(newPath)) return true;
+  const name = basenameOf(newPath);
+  return (await readDir(dirnameOf(newPath))).some((entry) => entry.name === name);
+}
+
+/** Rename in place. Refuses (false) when the new name is already taken. */
 export async function renameItem(oldPath: string, newPath: string): Promise<boolean> {
   if (!isTauri()) return false;
   try {
     const { rename } = await import("@tauri-apps/plugin-fs");
+    if (await renameWouldReplace(oldPath, newPath)) return false;
     await rename(oldPath, newPath);
     return true;
   } catch (error) {
@@ -102,13 +132,15 @@ export async function openInTerminal(dirPath: string): Promise<void> {
   }
 }
 
+/** Move into `toDir`. Refuses (false) when that name is already taken there. */
 export async function moveItem(fromPath: string, toDir: string): Promise<boolean> {
   if (!isTauri()) return false;
   try {
-    const { rename } = await import("@tauri-apps/plugin-fs");
+    const { exists, rename } = await import("@tauri-apps/plugin-fs");
     const fileName = basenameOf(fromPath);
     const newPath = joinPathLike(toDir, fileName);
     if (isSamePath(fromPath, newPath)) return false;
+    if (await exists(newPath)) return false;
     await rename(fromPath, newPath);
     return true;
   } catch (error) {

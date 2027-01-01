@@ -58,3 +58,29 @@ test("adopt refuses a vault page that does not cite sources", () => {
     /missing sources/,
   );
 });
+
+test("adopt records the sources of the adopted pages", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kb-adopt-state-"));
+  const knowledgeRoot = path.join(root, "knowledge");
+  const workRoot = path.join(root, "work");
+  const sha256 = "ab".repeat(32);
+  write(
+    path.join(knowledgeRoot, "wiki", "pages", "leave.md"),
+    `---\nsources:\n  - path: documents/handbook/leave.md\n    sha256: ${sha256}\n  - path: documents/hr/old.md\n---\n# Leave\n`,
+  );
+  write(path.join(workRoot, "config.json"), "{}\n");
+  adoptExistingWiki({
+    knowledgeRoot,
+    workRoot,
+    configPath: path.join(workRoot, "config.json"),
+    teamId: "11111111-1111-1111-1111-111111111111",
+    expectedGeneration: 0,
+    configVersion: 1,
+    nodeId: "node-a",
+  });
+  const state = JSON.parse(fs.readFileSync(path.join(workRoot, "state", "state.json"), "utf8"));
+  assert.deepEqual(state.sources, {
+    "documents/handbook/leave.md": { sourceSha256: sha256, affectedPages: ["pages/leave.md"], status: "imported" },
+    "documents/hr/old.md": { sourceSha256: null, affectedPages: ["pages/leave.md"], status: "imported" },
+  });
+});

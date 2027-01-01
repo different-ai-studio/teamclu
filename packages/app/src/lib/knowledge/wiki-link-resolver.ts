@@ -1,5 +1,12 @@
 import { exists, readDir, mkdir, writeTextFile } from "@tauri-apps/plugin-fs";
-import { buildFileMap, resolveWikiLink, type WikiFileMap } from "@/lib/knowledge/wiki-link-index";
+import i18n from "@/lib/i18n";
+import {
+  buildFileMap,
+  isAttachmentTarget,
+  resolveWikiLink,
+  wikiPageName,
+  type WikiFileMap,
+} from "@/lib/knowledge/wiki-link-index";
 
 // Standalone wiki-link resolution against a knowledge tree, addressed by its
 // ABSOLUTE root. Callers pass the root the open document lives under — normally
@@ -26,7 +33,12 @@ const MAX_DEPTH = 12;
  */
 const CACHE_TTL_MS = 5_000;
 
-const cache = new Map<string, { at: number; map: WikiFileMap }>();
+interface WikiFiles {
+  map: WikiFileMap;
+  files: string[];
+}
+
+const cache = new Map<string, WikiFiles & { at: number }>();
 
 /** Drop a cached map (or all of them) after something writes into the tree. */
 function invalidateWikiFileMap(rootDir?: string): void {
@@ -43,6 +55,9 @@ async function readDirRecursive(rootPath: string): Promise<string[]> {
     if (depth > MAX_DEPTH) return;
     const entries = await readDir(dir);
     for (const entry of entries) {
+      // `.trash/`, `.conflicts/`, `.obsidian/`: deleted notes, parked copies and
+      // app settings, none of which a link means.
+      if (entry.isDirectory && entry.name.startsWith(".")) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory) {
         await walk(`${dir}/${entry.name}`, rel, depth + 1);
@@ -55,23 +70,23 @@ async function readDirRecursive(rootPath: string): Promise<string[]> {
   return results;
 }
 
-/** Map of page name → path relative to `rootDir`. */
-async function buildWikiFileMap(rootDir: string): Promise<WikiFileMap> {
+/** Every file under `rootDir`, and the page name → relative path map over them. */
+async function buildWikiFileMap(rootDir: string): Promise<WikiFiles> {
   const hit = cache.get(rootDir);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    return hit.map;
+    return hit;
   }
   try {
-    const relFiles = await readDirRecursive(rootDir);
-    const map = buildFileMap(relFiles);
-    cache.set(rootDir, { at: Date.now(), map });
-    return map;
+    const files = await readDirRecursive(rootDir);
+    const built = { map: buildFileMap(files), files };
+    cache.set(rootDir, { at: Date.now(), ...built });
+    return built;
   } catch {
     // Either the dir is missing (no team onboarded yet) or the walk failed
     // midway. Deliberately not cached: an empty map parked for the whole TTL
     // would keep every link "unresolved", and callers treat that as "create a
     // new note".
-    return new Map();
+    return { map: new Map(), files: [] };
   }
 }
 
@@ -80,8 +95,8 @@ export async function resolveWikiLinkPath(
   rootDir: string,
   target: string,
 ): Promise<string | null> {
-  const map = await buildWikiFileMap(rootDir);
-  const rel = resolveWikiLink(map, target);
+  const { map, files } = await buildWikiFileMap(rootDir);
+  const rel = resolveWikiLink(map, target, files);
   return rel === null ? null : `${rootDir}/${rel}`;
 }
 
@@ -89,12 +104,21 @@ export async function createNoteFromLink(
   rootDir: string,
   pageName: string,
 ): Promise<string> {
-  const clean = pageName.trim();
+  const clean = wikiPageName(pageName);
   if (!clean) {
     throw new Error("Page name cannot be empty");
   }
   if (clean.includes("..") || clean.startsWith("/") || clean.includes("\\")) {
     throw new Error(`Invalid page name: ${pageName}`);
+  }
+  // `[[image.png]]` names a file; an `image.png.md` note is not it.
+  if (isAttachmentTarget(clean)) {
+    throw new Error(
+      i18n.t("wikiLink.attachmentMissing", {
+        name: clean,
+        defaultValue: 'Could not find "{{name}}" in the knowledge base',
+      }),
+    );
   }
   // Never materialize the root itself. When it is the `team-knowledge` symlink,
   // creating it as a real directory would shadow the link for good

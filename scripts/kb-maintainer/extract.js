@@ -14,13 +14,16 @@ const PDF_EXTS = new Set(["pdf"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 const AV_EXTS = new Set(["mp3", "mp4", "mov", "wav", "m4a"]);
 const PIPELINE_VERSION = "2";
+// Bumped when text decoding learned GBK and UTF-16, so text cached as mojibake
+// is read again. Other formats keep their cache: a vision result costs money.
+const TEXT_PIPELINE_VERSION = "3";
 
 function cacheIdentity(opts, ext) {
   const vision = typeof opts.visionExtract === "function" ? "ocr" : "text";
   return extractorCacheKey({
     sourceSha256: opts.sourceSha256,
     extractorName: `pipeline-${ext || "unknown"}`,
-    extractorVersion: PIPELINE_VERSION,
+    extractorVersion: TEXT_EXTS.has(ext) ? TEXT_PIPELINE_VERSION : PIPELINE_VERSION,
     visionModel: `${vision}:${opts.visionModel || ""}`,
     promptVersion: opts.promptVersion || "",
   });

@@ -11,6 +11,7 @@ import { allowFsScopeDirs } from '@/lib/fs-scope'
 import { appDisplayName } from '@/lib/config/build-config'
 import { TEAM_LINK_DIRS } from '@/lib/team/team-skill-paths'
 import {
+  basenameOf,
   isPathAtOrUnder,
   isPathUnder,
   isSamePath,
@@ -162,7 +163,8 @@ interface WorkspaceState {
   clipboardMode: 'copy' | 'cut' | null;
   setClipboard: (paths: string[], mode: 'copy' | 'cut') => void;
   clearClipboard: () => void;
-  pasteFiles: (targetDir: string) => Promise<boolean>;
+  /** `reservedNames` are taken in `targetDir` although nothing is on disk for them. */
+  pasteFiles: (targetDir: string, reservedNames?: ReadonlySet<string>) => Promise<boolean>;
 
   // Actions
   setWorkspace: (path: string) => Promise<void>;
@@ -191,7 +193,8 @@ interface WorkspaceState {
 
   // File actions
   selectFile: (path: string, line?: number, heading?: string) => Promise<void>;
-  selectFileRange: (path: string) => void; // Shift+Click range selection
+  /** Shift+Click. `visibleFiles` is the drawn order, for a tree this store does not draw. */
+  selectFileRange: (path: string, visibleFiles?: string[]) => void;
   toggleFileSelection: (path: string) => void; // Ctrl/Cmd+Click toggle selection
   reloadSelectedFile: () => Promise<void>;
   clearSelection: () => void;
@@ -425,7 +428,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setClipboard: (paths, mode) => set({ clipboardPaths: paths, clipboardMode: mode }),
   clearClipboard: () => set({ clipboardPaths: [], clipboardMode: null }),
 
-  pasteFiles: async (targetDir: string) => {
+  pasteFiles: async (targetDir: string, reservedNames?: ReadonlySet<string>) => {
     const { clipboardPaths, clipboardMode, refreshFileTree } = get();
     if (!isTauri()) return false;
 
@@ -447,7 +450,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       // plugin-fs cannot read them without a scope grant (SEC-2).
       await allowFsScopeDirs(source.paths);
 
-      const { copyItem, moveItem } = await import(
+      const { copyItemWithReason, moveItem } = await import(
         "@/components/workspace/file-tree-operations"
       );
 
@@ -457,8 +460,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         if (isPathAtOrUnder(targetDir, sourcePath)) continue;
         const success =
           source.mode === "copy"
-            ? await copyItem(sourcePath, targetDir)
-            : await moveItem(sourcePath, targetDir);
+            ? (await copyItemWithReason(sourcePath, targetDir, { reservedNames })).ok
+            : !reservedNames?.has(basenameOf(sourcePath)) &&
+              (await moveItem(sourcePath, targetDir));
         if (!success) allSuccess = false;
       }
 
@@ -824,8 +828,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (op.type === 'rename' || op.type === 'move') {
         // Reverse: move newPath back to originalPath
         if (op.newPath) {
-          const { rename } = await import("@tauri-apps/plugin-fs");
-          await rename(op.newPath, op.originalPath);
+          const { renameItem } = await import(
+            "@/components/workspace/file-tree-operations"
+          );
+          // Refused when something else has taken the old name since.
+          if (!(await renameItem(op.newPath, op.originalPath))) return false;
         }
       } else if (op.type === 'delete' && op.content !== undefined && !op.isDirectory) {
         // Restore deleted file with backed-up content
@@ -1108,11 +1115,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   // Shift+Click range selection
-  selectFileRange: (path: string) => {
+  selectFileRange: (path: string, drawnFiles?: string[]) => {
     const { fileTree, lastSelectedFile, flattenVisibleFileTree } = get();
 
     // Flatten visible file tree to get ordered list
-    const visibleFiles = flattenVisibleFileTree(fileTree);
+    const visibleFiles = drawnFiles ?? flattenVisibleFileTree(fileTree);
 
     // If no lastSelectedFile, treat as single selection
     if (!lastSelectedFile) {

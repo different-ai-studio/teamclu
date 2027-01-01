@@ -67,6 +67,7 @@ import { getBackend } from '@/lib/backend/provider'
 import {
   createNewFile,
   createNewFolder,
+  pathExists,
   revealInFinder,
 } from '@/components/workspace/file-tree-operations'
 import { SkillFileTree, SkillRootMenuItems } from '@/components/teamshare/SkillFileTree'
@@ -1125,7 +1126,11 @@ export function TeamShareListColumn({ section }: { section: TeamShareSection }) 
         ? await createNewFolder(knowledgeTabRoot, trimmed)
         : await createNewFile(knowledgeTabRoot, trimmed)
     if (!ok) {
-      toast.error(t('fileExplorer.createFailed', { name: trimmed, defaultValue: 'Could not create "{{name}}"' }))
+      toast.error(
+        (await pathExists(joinPathLike(knowledgeTabRoot, trimmed)))
+          ? t('fileExplorer.nameTaken', { name: trimmed, defaultValue: '"{{name}}" already exists in this folder' })
+          : t('fileExplorer.createFailed', { name: trimmed, defaultValue: 'Could not create "{{name}}"' }),
+      )
       return
     }
     // The knowledge tree is its own root in the store — re-list THAT. The

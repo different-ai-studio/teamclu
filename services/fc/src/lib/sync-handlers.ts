@@ -15,6 +15,7 @@ import {
   aclViewFor,
   auditIfRestricted,
   auditManifest,
+  hasLikeMetachars,
   isDenied,
   isWriteDenied,
   matchPrefix,
@@ -465,7 +466,12 @@ export async function handleSyncManifest(
   // cannot swallow `knowledge/hr-public/`. See sync-acl.ts `matchPrefix` — the
   // SQL and the in-process matcher have to agree, and the trailing slash is what
   // makes both of them right.
+  //
+  // A prefix holding a LIKE wildcard stays out of the SQL: `knowledge/a_b/%`
+  // would also hide `knowledge/axb/` from people allowed to see it, and their
+  // device deletes files that stop arriving. The filter below covers it.
   for (const prefix of denied) {
+    if (hasLikeMetachars(prefix)) continue;
     manifestQuery = manifestQuery.not('path', 'like', `${prefix}%`);
   }
 
@@ -479,7 +485,11 @@ export async function handleSyncManifest(
   }
 
   const hasMore = (rows as any[]).length > pageLimit;
-  const items = (hasMore ? (rows as any[]).slice(0, pageLimit) : (rows as any[])).map(r => ({
+  const page = hasMore ? (rows as any[]).slice(0, pageLimit) : (rows as any[]);
+  // Every denied prefix is checked here again, so nothing the SQL let through
+  // leaves. A page can come out short or empty; the client reads on until
+  // `nextCursor` is null.
+  const items = page.filter(r => !isDenied(r.path, aclView)).map(r => ({
     path:            r.path,
     version:         r.current_version,
     contentHash:     r.content_hash,
@@ -492,9 +502,10 @@ export async function handleSyncManifest(
 
   let nextCursor: string | null = null;
   if (hasMore) {
-    const last = items[items.length - 1];
-    const lastRow = (rows as any[]).find(r => r.change_seq === last.changeSeq && r.path === last.path);
-    nextCursor = Buffer.from(JSON.stringify({ seq: last.changeSeq, id: lastRow.id })).toString('base64');
+    // From the fetched page, not the filtered one, or a hidden tail would be
+    // read again forever. It carries no path.
+    const lastRow = page[page.length - 1];
+    nextCursor = Buffer.from(JSON.stringify({ seq: lastRow.change_seq, id: lastRow.id })).toString('base64');
   }
 
   return json(200, {

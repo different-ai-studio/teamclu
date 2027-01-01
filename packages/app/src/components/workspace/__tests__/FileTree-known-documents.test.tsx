@@ -75,19 +75,34 @@ vi.mock('@/stores/workspace', async () => {
 })
 
 vi.mock('../FileTreeNode', () => ({
-  FileTreeItem: ({ node, compactName, onSelectFile, onExpandDirectory, isNotDownloaded }: any) => (
+  FileTreeItem: ({ node, compactName, onSelectFile, onExpandDirectory, onRenameConfirm, onDownload, isNotDownloaded }: any) => (
     <div
       data-testid={`tree-item-${compactName || node.name}`}
       data-not-downloaded={isNotDownloaded ? 'yes' : 'no'}
       onClick={() => (node.type === 'file' ? onSelectFile(node.path) : onExpandDirectory(node.path))}
     >
       {compactName || node.name}
+      <button
+        data-testid={`download-${node.name}`}
+        onClick={(e) => { e.stopPropagation(); onDownload?.(node.path) }}
+      />
+      <button
+        data-testid={`rename-${node.name}`}
+        onClick={(e) => { e.stopPropagation(); onRenameConfirm(node.path, 'untitled.md') }}
+      />
     </div>
   ),
   InlineInput: () => null,
 }))
 
+vi.mock('../file-tree-operations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../file-tree-operations')>()),
+  renameItem: vi.fn(async () => true),
+}))
+
+import { toast } from 'sonner'
 import { FileTree } from '@/components/workspace/FileTree'
+import { renameItem } from '../file-tree-operations'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { useCurrentTeamStore } from '@/stores/current-team'
@@ -172,6 +187,33 @@ describe('FileTree with listed documents', () => {
     await waitFor(() => expect(h.fetchDocuments).toHaveBeenCalled())
     await waitFor(() => expect(h.listKnownDocuments).toHaveBeenCalledTimes(2))
     expect(h.selectFile).not.toHaveBeenCalled()
+  })
+
+  it('reports a folder download that only partly arrived', async () => {
+    const listed = [
+      { path: 'documents/SOP/a.md', version: 1, size: 6 },
+      { path: 'documents/SOP/b.md', version: 1, size: 6 },
+    ]
+    h.listKnownDocuments.mockResolvedValue(listed)
+    render(<FileTree nodes={onDiskTree()} rootPath={SYNC_ROOT} />)
+    const button = await screen.findByTestId('download-SOP')
+
+    h.fetchDocuments.mockResolvedValue(1)
+    h.listKnownDocuments.mockResolvedValue([listed[1]])
+    fireEvent.click(button)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+  })
+
+  it('does not rename onto a listed name', async () => {
+    render(<FileTree nodes={onDiskTree()} rootPath={SYNC_ROOT} />)
+    await screen.findByTestId('tree-item-untitled.md')
+
+    // The folder sits beside the listed untitled.md.
+    fireEvent.click(screen.getByTestId('rename-运营部'))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(renameItem).not.toHaveBeenCalled()
   })
 
   // A sync adds to the listing without writing anything to disk, so no file

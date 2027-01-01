@@ -71,6 +71,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # PDF text layer for 资料库 search (`documents_search/extract.rs`): Chinese PDFs
 # store glyph ids, which need the font's ToUnicode map to become text.
 lopdf = { version = "0.48", default-features = false }
+# Text files in 资料库 that are not UTF-8: Excel on Chinese Windows saves CSV as GBK.
+encoding_rs = "0.8"
 # Runtime, not just tests: the team-skills reconcile unpacks each archive into a
 # staging dir before swapping it over the installed pack.
 tempfile = "3"

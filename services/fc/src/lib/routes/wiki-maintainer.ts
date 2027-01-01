@@ -6,10 +6,23 @@ import {
   verifyCheckpointObject,
 } from "../wiki-maintainer-storage.js";
 
-async function removeCheckpointObjects(objectKeys: string[]) {
-  const storage = getTeamBlobStorage();
-  for (const objectKey of objectKeys) {
-    await storage.remove(objectKey);
+/**
+ * Drop old checkpoints and abandoned uploads. The request has done its work by
+ * then: failing it would make the desktop retry a checkpoint that was saved.
+ */
+async function cleanUpCheckpoints(teamId: string, listKeys: Array<() => Promise<string[]>>) {
+  const attempt = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
+    try {
+      return await work();
+    } catch (e: any) {
+      console.error(`[wiki-maintainer] checkpoint cleanup failed for team ${teamId}: ${e?.message ?? e}`);
+      return undefined;
+    }
+  };
+  for (const list of listKeys) {
+    for (const objectKey of (await attempt(list)) ?? []) {
+      await attempt(() => getTeamBlobStorage().remove(objectKey));
+    }
   }
 }
 
@@ -41,9 +54,9 @@ export function registerWikiMaintainer(router) {
       size: authorized.size,
     });
     await ctx.repository.recordWikiMaintainerUpload(ctx.params.teamId, upload.objectKey);
-    await removeCheckpointObjects(
-      await ctx.repository.sweepWikiMaintainerUploads(ctx.params.teamId),
-    );
+    await cleanUpCheckpoints(ctx.params.teamId, [
+      () => ctx.repository.sweepWikiMaintainerUploads(ctx.params.teamId),
+    ]);
     return { body: { ...authorized, ...upload } };
   });
 
@@ -63,9 +76,9 @@ export function registerWikiMaintainer(router) {
       ctx.params.teamId,
       { ...body, manifest },
     );
-    await removeCheckpointObjects([
-      ...(await ctx.repository.pruneWikiMaintainerCheckpoints(ctx.params.teamId)),
-      ...(await ctx.repository.sweepWikiMaintainerUploads(ctx.params.teamId)),
+    await cleanUpCheckpoints(ctx.params.teamId, [
+      () => ctx.repository.pruneWikiMaintainerCheckpoints(ctx.params.teamId),
+      () => ctx.repository.sweepWikiMaintainerUploads(ctx.params.teamId),
     ]);
     return { body: completed };
   });

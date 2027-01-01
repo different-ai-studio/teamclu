@@ -14,6 +14,12 @@ const CELL: &str = " | ";
 /// Empty cells written out so a value stays under its heading. A stray cell
 /// far to the right must not add thousands of them.
 const MAX_CELL_GAP: usize = 32;
+/// Most of one zip entry that is unpacked. A few megabytes can unpack to many
+/// gigabytes, and anyone on the team can upload such a file.
+pub(super) const MAX_PART_BYTES: u64 = 64 * 1024 * 1024;
+/// Text worth collecting: past the cap on what is stored, in bytes, whatever
+/// the characters.
+const ENOUGH_BYTES: usize = super::MAX_BODY_CHARS * 4 + 1;
 
 pub(super) fn docx_text(archive: &mut Archive) -> String {
     read_part(archive, "word/document.xml")
@@ -22,12 +28,29 @@ pub(super) fn docx_text(archive: &mut Archive) -> String {
 }
 
 pub(super) fn pptx_text(archive: &mut Archive) -> String {
-    numbered_parts(archive, "ppt/slides/slide")
-        .iter()
-        .filter_map(|name| read_part(archive, name))
-        .map(|xml| flow_text(&xml))
-        .collect::<Vec<_>>()
-        .join("\n")
+    parts_text(archive, "ppt/slides/slide", flow_text).join("\n")
+}
+
+/// Text of each `<prefix>N.xml`, until there is more than will be stored.
+fn parts_text(
+    archive: &mut Archive,
+    prefix: &str,
+    text_of: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for name in numbered_parts(archive, prefix) {
+        if bytes >= ENOUGH_BYTES {
+            break;
+        }
+        let Some(xml) = read_part(archive, &name) else {
+            continue;
+        };
+        let text = text_of(&xml);
+        bytes += text.len();
+        out.push(text);
+    }
+    out
 }
 
 pub(super) fn xlsx_text(archive: &mut Archive) -> String {
@@ -38,12 +61,10 @@ pub(super) fn xlsx_text(archive: &mut Archive) -> String {
         .map(|xml| date_styles(&xml))
         .unwrap_or_default();
     let from_1904 = read_part(archive, "xl/workbook.xml").is_some_and(|xml| uses_1904(&xml));
-    let sheets: Vec<String> = numbered_parts(archive, "xl/worksheets/sheet")
-        .iter()
-        .filter_map(|name| read_part(archive, name))
-        .map(|xml| sheet_text(&xml, &shared, &dates, from_1904))
-        .filter(|text| !text.is_empty())
-        .collect();
+    let mut sheets = parts_text(archive, "xl/worksheets/sheet", |xml| {
+        sheet_text(xml, &shared, &dates, from_1904)
+    });
+    sheets.retain(|text| !text.is_empty());
     if sheets.is_empty() {
         return shared.join("\n");
     }
@@ -51,9 +72,19 @@ pub(super) fn xlsx_text(archive: &mut Archive) -> String {
 }
 
 fn read_part(archive: &mut Archive, name: &str) -> Option<String> {
-    let mut xml = String::new();
-    archive.by_name(name).ok()?.read_to_string(&mut xml).ok()?;
-    Some(xml)
+    read_capped(archive, name, MAX_PART_BYTES)
+}
+
+fn read_capped(archive: &mut Archive, name: &str, cap: u64) -> Option<String> {
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .ok()?
+        .take(cap)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    // The cap can fall inside a character.
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// `<prefix>1.xml`, `<prefix>2.xml`, … `<prefix>10.xml` in that order.
@@ -519,6 +550,21 @@ fn date_text(serial: f64, from_1904: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_is_unpacked_only_up_to_the_cap() {
+        use std::io::Write;
+        let mut buf = Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        zip.start_file("a.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all("标准".repeat(100).as_bytes()).unwrap();
+        zip.finish().unwrap();
+        let bytes = buf.into_inner();
+        let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+        let got = read_capped(&mut archive, "a.xml", 7).unwrap();
+        assert!(got.starts_with("标准") && got.chars().count() == 3, "{got}");
+    }
 
     #[test]
     fn a_word_table_reads_as_rows_without_markup() {

@@ -10,10 +10,18 @@ function decodeText(bytes) {
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
     return { text: new TextDecoder("utf-16le").decode(buf.subarray(2)), encoding: "utf-16le" };
   }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return { text: new TextDecoder("utf-16be").decode(buf.subarray(2)), encoding: "utf-16be" };
+  }
   try {
     return { text: new TextDecoder("utf-8", { fatal: true }).decode(buf), encoding: "utf-8" };
   } catch {
-    // Excel on Chinese Windows saves CSV as GBK; GB18030 is its superset.
+    // A few bad bytes in a UTF-8 file must not turn the whole text into GBK.
+    const lossy = buf.toString("utf8");
+    const broken = (lossy.match(/\uFFFD/g) || []).length;
+    const intact = (lossy.match(/[^\x00-\x7F\uFFFD]/g) || []).length;
+    if (intact > broken * 5) return { text: lossy, encoding: "utf-8" };
+    // Notepad and Excel on Chinese Windows save as GBK; GB18030 is its superset.
     try {
       return { text: new TextDecoder("gb18030").decode(buf), encoding: "gb18030" };
     } catch {

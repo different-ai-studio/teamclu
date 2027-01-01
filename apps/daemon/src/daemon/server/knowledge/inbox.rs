@@ -249,11 +249,22 @@ pub(crate) fn inbox_discard(inbox: &Path, payload: &Value) -> String {
     }
 }
 
+/// `path`, with `.md` when it has no extension. The `2 计划` of `v1.2 计划` is
+/// not one: such a page was saved without `.md`, and no search opens it. Same
+/// rule as `withDefaultExtension` in the desktop, which also needs a letter here.
 fn with_md(path: &str) -> String {
     let trimmed = path.trim().trim_start_matches('/');
-    match Path::new(trimmed).extension() {
-        Some(_) => trimmed.to_string(),
-        None => format!("{trimmed}.md"),
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let has_extension = name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (1..=8).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            && ext.chars().any(|c| c.is_ascii_alphabetic())
+    });
+    if has_extension {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}.md")
     }
 }
 
@@ -660,6 +671,15 @@ mod tests {
             got["result"]["publishedPath"],
             "20-domains/payments/对账口径.md"
         );
+    }
+
+    #[test]
+    fn a_dot_in_a_page_name_is_not_an_extension() {
+        assert_eq!(with_md("20-domains/v1.2 计划"), "20-domains/v1.2 计划.md");
+        assert_eq!(with_md("发布说明v1.2"), "发布说明v1.2.md");
+        assert_eq!(with_md("a.b/对账"), "a.b/对账.md");
+        assert_eq!(with_md("a/对账.md"), "a/对账.md");
+        assert_eq!(with_md("documents/a/note.pdf"), "documents/a/note.pdf");
     }
 
     #[test]

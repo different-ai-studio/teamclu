@@ -27,6 +27,7 @@ import {
 } from '@/stores/team-conflicts'
 import { teamSyncKeyForPath } from '@/lib/team/team-skill-paths'
 import { encodeKnowledgeConflictTarget } from '@/lib/tabs/teamshare-target'
+import { basenameOf } from '@/lib/fs-path'
 import { formatDateTime } from '@/lib/ui/date-format'
 
 async function readText(path: string): Promise<string | null> {
@@ -102,7 +103,7 @@ export function KnowledgeConflictResolver({ path }: { path: string }) {
     }
   }, [selected, absPathFor, path])
 
-  const name = path.slice(path.lastIndexOf('/') + 1)
+  const name = basenameOf(path)
 
   const decide = React.useCallback(
     async (choice: ConflictChoice) => {

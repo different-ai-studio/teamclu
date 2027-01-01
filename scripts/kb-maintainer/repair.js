@@ -10,7 +10,7 @@ const {
   normalizeCompiledPage,
 } = require("./frontmatter");
 const { dropDeadWikiLinks, listPageFiles, rebuildIndex, isAllowedWikiPath } = require("./validator");
-const { git, changedRelPaths, headCommit } = require("./git-store");
+const { GIT_BYTE_ARGS, git, changedRelPaths, headCommit } = require("./git-store");
 
 function pageCites(wikiRoot, rel, sourcePath) {
   try {
@@ -40,7 +40,7 @@ function fileStat(abs) {
 
 function existedAt(wikiRoot, commit, rel) {
   try {
-    execFileSync("git", ["cat-file", "-e", `${commit}:${rel}`], {
+    execFileSync("git", [...GIT_BYTE_ARGS, "cat-file", "-e", `${commit}:${rel}`], {
       cwd: wikiRoot,
       stdio: "ignore",
     });

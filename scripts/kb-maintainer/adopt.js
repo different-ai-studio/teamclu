@@ -5,6 +5,7 @@ const path = require("node:path");
 const { parseFrontmatter } = require("./frontmatter");
 const { commitAll, ensureWikiRepo, headCommit } = require("./git-store");
 const { saveState } = require("./ingest");
+const { rememberVaultSources } = require("./publish");
 const { createCheckpoint } = require("./checkpoint");
 
 function listMarkdown(root) {
@@ -70,12 +71,16 @@ function adoptExistingWiki(opts) {
     fs.copyFileSync(file, dest);
   }
   const adoptedCommit = commitAll(wikiRoot, "wiki: adopt the published team vault");
-  saveState(path.join(opts.workRoot, "state", "state.json"), {
+  const state = {
     schemaVersion: 1,
     teamId: opts.teamId,
     sources: {},
     publishedCommit: adoptedCommit,
-  });
+  };
+  // Without these the next run sees every adopted page as orphaned and deletes
+  // the ones whose source it does not compile again.
+  rememberVaultSources(wikiRoot, state);
+  saveState(path.join(opts.workRoot, "state", "state.json"), state);
   const generation = opts.expectedGeneration + 1;
   const out = createCheckpoint({
     workRoot: opts.workRoot,

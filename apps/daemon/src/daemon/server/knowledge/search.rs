@@ -29,7 +29,9 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use super::source_ref::{body_start, encode_source_ref, heading_at, page_title, updated_at};
+use super::source_ref::{
+    body_start, encode_source_ref, heading_at, page_title, subheadings, updated_at, without_bom,
+};
 use super::text_match::{self, Text};
 use super::{collect_md_files, err, ok, str_field, MAX_SEARCH_RESULTS};
 
@@ -56,6 +58,8 @@ struct Hit {
     path: String,
     title: String,
     heading: Option<String>,
+    /// Which section of that name, from 1.
+    heading_nth: usize,
     snippet: String,
     snippet_plain: String,
     content_hash: String,
@@ -74,14 +78,6 @@ fn adjust(path: &str, score: &mut text_match::Score) {
     } else if path.starts_with("wiki/pages/") {
         score.points += 1.0;
     }
-}
-
-fn headings_of(content: &str) -> String {
-    content
-        .lines()
-        .filter(|l| l.starts_with("##"))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> String {
@@ -120,16 +116,17 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
     let mut pages = 0usize;
     let mut hits: Vec<(text_match::Score, Hit)> = Vec::new();
     for (rel, abs) in &files {
-        let Ok(content) = std::fs::read_to_string(abs) else {
+        let Ok(raw) = std::fs::read_to_string(abs) else {
             continue;
         };
+        let content = without_bom(&raw);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if !path_prefix.is_empty() && !rel_str.starts_with(path_prefix) {
             continue;
         }
         pages += 1;
         let title = {
-            let t = page_title(&content);
+            let t = page_title(content);
             if t.is_empty() {
                 rel_str.clone()
             } else {
@@ -137,22 +134,22 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
             }
         };
 
-        let body = Text::new(&content);
+        let body = Text::new(content);
         let Some(mut score) = text_match::score(
             &terms,
             &Text::new(&title),
-            &Text::new(&headings_of(&content)),
+            &Text::new(&subheadings(content)),
             &body,
             None,
         ) else {
             continue;
         };
         adjust(&rel_str, &mut score);
-        let skip = body_start(&content);
+        let skip = body_start(content);
         let found = text_match::locate(&terms, &body, skip);
-        let heading = found
-            .and_then(|(at, _)| heading_at(&content, at))
-            .or_else(|| Some(title.clone()));
+        let (heading, heading_nth) = found
+            .and_then(|(at, _)| heading_at(content, at))
+            .unwrap_or_else(|| (title.clone(), 1));
         // A title-only match shows the opening of the page instead of nothing.
         let (snippet, snippet_plain) = match found {
             Some(range) => (
@@ -167,11 +164,12 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
         let hit = Hit {
             path: rel_str,
             title,
-            heading,
+            heading: Some(heading),
+            heading_nth,
             snippet,
             snippet_plain,
-            content_hash: crate::sync::oss::crypto::sha256_hex(content.as_bytes()),
-            updated_at: updated_at(&content),
+            content_hash: crate::sync::oss::crypto::sha256_hex(raw.as_bytes()),
+            updated_at: updated_at(content),
         };
         hits.push((score, hit));
     }
@@ -186,7 +184,7 @@ pub(super) fn search(root: &Path, stale_index_dir: &Path, payload: &Value) -> St
     let results: Vec<Value> = hits
         .into_iter()
         .map(|(_, h)| {
-            let source_ref = encode_source_ref(&h.path, h.heading.as_deref());
+            let source_ref = encode_source_ref(&h.path, h.heading.as_deref(), h.heading_nth);
             json!({
                 "path": h.path,
                 "title": h.title,
