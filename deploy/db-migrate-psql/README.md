@@ -103,3 +103,83 @@ inspect the failed transaction and read back the ledger. Retry only the
 same verified image and plan after correcting the cause. Committed files
 are skipped. Never remove ledger rows to force a rerun. B1 entrypoints,
 account upgrade privileges and Studio grants require separate review.
+
+### Unified function migrations (local implementation)
+
+The build host needs Node.js, npm and the locked PG17 parser dependencies in
+`unified/package-lock.json`. The runtime still needs only the existing image.
+`unified/legacy.sha256` freezes the 367 files from 0e4d18c8e. Do not append
+new files to that list. Existing Prod adapters and their hashes are unchanged.
+All other files receive an image-local JSON plan bound to the full filename
+and original SHA-256. Review the SQL and generated steps together. Pin the
+same image and release subset for preflight and apply.
+
+For new files, use qualified, lowercase function names and explicit signatures.
+Use CREATE FUNCTION for new invoker functions. CREATE OR REPLACE FUNCTION
+requires an existing function with the same security mode. Keep GRANT and
+REVOKE to one function signature per statement. Example for a new helper:
+
+```sql
+CREATE FUNCTION amux.example_helper(i integer)
+RETURNS integer LANGUAGE sql AS $$ SELECT i + 1 $$;
+REVOKE EXECUTE ON FUNCTION amux.example_helper(integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION amux.example_helper(integer) TO teamclu_platform_function_owner;
+```
+
+In this specific EXECUTE grant/revoke the last role is logical. The runner
+maps it to the Dev or Prod protected owner. Raw psql outside the runner
+does not map that name. Explicitly test the intended caller on a disposable
+database. No general role substitution is performed.
+
+Only an existing protected amux SECURITY DEFINER function can trigger a
+privileged switch. The schema must belong to the ordinary migration owner.
+Check the direct PG17 grants and effective SET path before rollout.
+Dev keeps inherited access and requires SET from teamclu_dev_dms_admin.
+Prod keeps the bootstrap administrator's management-only grant separate
+from the login's self-granted SET path. The runner never edits memberships.
+The ordinary owner must neither inherit nor SET the protected role or admin. Other SQL
+runs as the migration owner. Dynamic SQL, new privileged functions, owner
+changes and native service objects are outside automatic routing. Preflight
+does not statically prove function-body dependencies, runtime RLS visibility,
+or distinguish a move between two otherwise eligible owners across Jobs.
+Review those against the target snapshot before release. Migration sources
+remain trusted code executed in an administrator session.
+
+Run locally from this directory as a non-root user with PG17 tools:
+
+```sh
+(cd unified && npm ci --ignore-scripts --no-audit --no-fund)
+node tests/unified-compile.cjs
+bash tests/unified.sh
+sh tests/bundle.sh
+sh tests/prod-compat.sh
+bash tests/prod-role.sh
+bash tests/integration.sh
+```
+
+The unified test stages an isolated copy with two new same-timestamp
+files. The private socket fixture exercises both host contracts, a historical
+Prod adapter, role checks, rollback, committed-prefix retry and reader checks.
+The synthetic reconciliation function checks identity and grants SELECT on
+the sample table. It does not reproduce the live reconciliation function.
+
+#### Dev rollout and recovery
+
+The Dev baseline after #2929 has 371 ledger rows. The image inventory and
+the environment ledger are separate sets. Resolve differences with the Dev
+release planner, never by running every file. The partner capability packs
+migration originally created a function with CREATE OR REPLACE. If starting
+before that migration, use the historical release procedure up to the Dev
+baseline first. The unified runner rejects a missing replacement target.
+The three #2929 administrator-owned routines require the original owner
+installation. Their enclosing DO block is not automatically routed.
+
+CI stages two synthetic migrations outside the release context and runs
+the cross-owner tests in an isolated PG17 container. A runner-only Dev
+push also selects Cloud API. An empty SQL delta skips database Jobs, so
+verify the real Job on the next approved nonempty batch. Recheck the
+predecessor ledger, image digest and plan before release. Check owner, ACL,
+reader access, temporary CREATE cleanup and the final filename ledger
+afterwards. If a batch fails, stop and inspect the committed prefix. Revert
+the runner change and rebuild for a compatible plan, or fix forward if
+pending files require the new routing. Never replay a past apply Job.
