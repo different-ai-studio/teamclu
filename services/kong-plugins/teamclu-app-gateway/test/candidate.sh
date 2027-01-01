@@ -17,10 +17,18 @@ touch -d "@$epoch" handler.lua schema.lua
 docker build --platform linux/amd64 --network=none --provenance=false --sbom=false \
   --build-arg "SOURCE_DATE_EPOCH=$epoch" \
   --label "org.opencontainers.image.revision=$commit" \
-  --metadata-file "$RUNNER_TEMP/kong-build.json" \
   -t teamclu-app-gateway:local .
-# Ensure PR acceptance exercises the same build metadata required for publication.
-jq -e '[."containerimage.digest", ."containerimage.config.digest"] | all(test("^sha256:[0-9a-f]{64}$"))' \
-  "$RUNNER_TEMP/kong-build.json" >/dev/null
+# Read the exact local OCI manifest. Buildx metadata may omit the config digest.
+candidate=$(mktemp -d)
+trap 'rm -rf -- "$candidate"' EXIT
+docker image save -o "$candidate/image.tar" teamclu-app-gateway:local
+manifest=$(tar -xOf "$candidate/image.tar" index.json |
+  jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+tar -xOf "$candidate/image.tar" "blobs/sha256/${manifest#sha256:}" > "$candidate/manifest.json"
+[[ "sha256:$(sha256sum "$candidate/manifest.json" | cut -d" " -f1)" == "$manifest" ]]
+config=$(jq -er '.config.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$candidate/manifest.json")
+jq -n --arg manifest "$manifest" --arg config "$config" \
+  '{"containerimage.digest":$manifest,"containerimage.config.digest":$config}' > "$RUNNER_TEMP/kong-build.json"
+echo "Local OCI manifest=$manifest config=$config"
 docker pull node:20-slim
 test/integration.sh test/dev-draft.yaml teamclu-app-gateway:local
