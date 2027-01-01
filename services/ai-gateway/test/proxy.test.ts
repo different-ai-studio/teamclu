@@ -115,6 +115,52 @@ test("reassembles events split across chunk boundaries", async () => {
 // property that matters. It used to hang off a flush(), which a hung-up client
 // never reaches.
 
+test("appends a trailer only after a clean end", async () => {
+  const out = await drain(teeSseUsage(
+    sse('{"choices":[{"delta":{"content":"hi"}}]}', "[DONE]"),
+    {
+      dropUsageOnlyFrame: false,
+      onUsage: () => {},
+      onEnd: () => {},
+      trailer: (generated) => `: teamclu-credits ${generated}\n\n`,
+    },
+  ));
+  assert.ok(out.includes("[DONE]"));
+  // Before `[DONE]`: the OpenAI SDK stops reading at that sentinel.
+  assert.match(out, /: teamclu-credits 2\n\ndata: \[DONE\]\n\n$/);
+});
+
+test("appends a trailer at close when the stream has no DONE sentinel", async () => {
+  const out = await drain(teeSseUsage(
+    new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n').body!,
+    {
+      dropUsageOnlyFrame: false,
+      onUsage: () => {},
+      onEnd: () => {},
+      trailer: (generated) => `: teamclu-credits ${generated}\n\n`,
+    },
+  ));
+  assert.equal(out.includes("[DONE]"), false);
+  assert.match(out, /: teamclu-credits 2\n\n$/);
+});
+
+test("does not append a trailer when the consumer hangs up", async () => {
+  const enc = new TextEncoder();
+  const upstream = new ReadableStream<Uint8Array>({
+    pull(c) { c.enqueue(enc.encode('data: {"choices":[{"delta":{"content":"abc"}}]}\n\n')); },
+  }, { highWaterMark: 0 });
+  const reader = teeSseUsage(upstream, {
+    dropUsageOnlyFrame: false,
+    onUsage: () => {},
+    onEnd: () => {},
+    trailer: () => ": teamclu-credits 1\n\n",
+  }).getReader();
+  const first = await reader.read();
+  await reader.cancel();
+  const text = new TextDecoder().decode(first.value);
+  assert.equal(text.includes("teamclu-credits"), false);
+});
+
 test("reports a clean end once, with what was generated", async () => {
   const ends: StreamEnd[] = [];
   await drain(teeSseUsage(

@@ -1621,6 +1621,8 @@
       "statusLabel": "no final reply",
       "description": "No additional written reply was produced."
     },
+    "replyCredits": "Used {{points}} points",
+    "replyCreditsShort": "{{points}} points",
     "turnFailed": {
       "failedTitle": "Turn failed",
       "statusLabel": "provider error",
