@@ -181,35 +181,35 @@ The optional Enterprise publication job copies the Cloud API image from ACR
 Personal by its immutable manifest digest. The Personal artifact remains the
 input to the existing release process. The Enterprise job verifies the manifest
 by tag and digest and reads the config blob back to verify its digest and
-`linux/amd64` platform. It returns an Enterprise VPC digest reference in the
-GitHub Actions summary and has no GitOps or cluster permissions.
+`linux/amd64` platform. It records the verified Enterprise digest in the GitHub
+Actions summary and has no GitOps or cluster permissions.
 
 Before enabling the job, complete the [Enterprise ACR infrastructure setup](https://github.com/different-ai-studio/teamclu-infra/blob/main/docs/prod-acr.md).
-Provision an approved stable IPv4 egress for the Ubuntu x86-64 runner and add
-its CIDR to the ACR public endpoint allowlist in `teamclu-infra`. Use an existing
-approved egress when available. Create the `hangzhou-prod-acr-publish` GitHub
-environment and restrict deployments to the protected `main` branch. In the
-production account, allow `cr:GetAuthorizationToken` in a separate statement
-with `Resource: "*"`, as required by the ACR API. Scope `cr:PullRepository` and
-`cr:PushRepository` to the exact Enterprise repository ARN for
+Enable the production Registry public endpoint in `teamclu-infra`. The job runs
+on GitHub-hosted `ubuntu-latest` and reaches the registry directly over HTTPS.
+Keep the Cloud API repository private and require registry authentication for
+push and pull. Create the `hangzhou-prod-acr-publish` GitHub environment and
+restrict deployments to the protected `main` branch. In the production account,
+allow `cr:GetAuthorizationToken` in a separate statement with `Resource: "*"`,
+as required by the ACR API. Scope `cr:PullRepository` and `cr:PushRepository` to
+the exact Enterprise repository ARN for
 `teamclu/teamclu-prod-cloud-api`. Keep endpoint administration and other
 repositories outside the publisher policy. See [ACR RAM authorization](https://help.aliyun.com/en/acr/user-guide/ram-authorization-information).
 
 | GitHub Actions variable | Value |
 | --- | --- |
-| `HANGZHOU_PROD_ACR_RUNNER` | Repository-level label for the runner with approved stable egress. |
 | `HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN` | OIDC provider ARN in the `hangzhou-prod-acr-publish` environment. |
 | `HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN` | Scoped publisher role ARN in the environment. |
 | `HANGZHOU_PROD_ACR_INSTANCE_ID` | Hangzhou production Enterprise ACR instance ID in the environment. |
 | `HANGZHOU_PROD_ACR_CLOUD_API_ENABLED` | Repository-level `true` enables copying successful `main` Cloud API publications. Leave unset until manual verification passes. |
 
 On protected `main`, run **Publish Cloud API to Hangzhou ACR Enterprise** with
-the currently approved `sha256:…` digest to verify OIDC, stable egress, and
-publication before enabling the automatic job. Repeating the same digest
-reverifies the existing immutable Enterprise tag. A different digest at that
-tag or an authentication failure stops the job. Review the Enterprise VPC
-reference and the manifest and config digests in the run summary. Production
-image references continue to follow the separate reviewed GitOps release.
+the currently approved `sha256:…` digest to verify OIDC, public HTTPS
+connectivity, and publication before enabling the automatic job. Repeating the
+same digest reverifies the existing immutable Enterprise tag. A different digest
+at that tag or an authentication failure stops the job. Review the Enterprise
+manifest and config digests in the run summary. Production image references
+continue to follow the separate reviewed GitOps release.
 
 ## Plan the database release
 

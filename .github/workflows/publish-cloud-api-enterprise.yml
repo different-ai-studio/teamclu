@@ -16,7 +16,7 @@ jobs:
   publish:
     name: Copy and verify production Cloud API
     if: github.repository == 'different-ai-studio/teamclu' && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: ${{ vars.HANGZHOU_PROD_ACR_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     environment: hangzhou-prod-acr-publish
     timeout-minutes: 45
     permissions:
@@ -62,13 +62,11 @@ jobs:
           PUBLISHER_ROLE: ${{ vars.HANGZHOU_PROD_ACR_PUBLISH_ROLE_ARN }}
           OIDC_PROVIDER: ${{ vars.HANGZHOU_PROD_ACR_OIDC_PROVIDER_ARN }}
           ACR_INSTANCE: ${{ vars.HANGZHOU_PROD_ACR_INSTANCE_ID }}
-          APPROVED_RUNNER: ${{ vars.HANGZHOU_PROD_ACR_RUNNER }}
         run: |
-          if [[ -z "$APPROVED_RUNNER" ||
-            ! "$PUBLISHER_ROLE" =~ ^acs:ram::[0-9]+:role/[a-zA-Z0-9_-]+$ ||
+          if [[ ! "$PUBLISHER_ROLE" =~ ^acs:ram::[0-9]+:role/[a-zA-Z0-9_-]+$ ||
             ! "$OIDC_PROVIDER" =~ ^acs:ram::[0-9]+:oidc-provider/[a-zA-Z0-9_-]+$ ||
             ! "$ACR_INSTANCE" =~ ^cri-[a-z0-9]+$ ]]; then
-            printf '%s\n' 'Configure the approved runner label, publisher role ARN, OIDC provider ARN, and Enterprise ACR instance ID.' >&2
+            printf '%s\n' 'Configure the publisher role ARN, OIDC provider ARN, and Enterprise ACR instance ID.' >&2
             exit 1
           fi
 
