@@ -10,6 +10,7 @@ import type { AppEnvironmentMode, EnvironmentManagementRepository } from "../rep
 import type { TeamCluForge } from "../teamclu-apps/forge.js";
 import { resolveBuildSource, listEnvironmentBranches } from "./build-source.js";
 import { environmentUnavailable } from "./resolve.js";
+import { bindDefaultBranch } from "./default-branch.js";
 
 // "pilot" is the existing client protocol for a selectable single environment.
 // Sticky activation must never restore implicit targeting.
@@ -99,6 +100,16 @@ export function makeEnvironmentManagementRepo({ getCurrentUser, serviceRoleClien
         }
         if (error || !data) environmentUnavailable();
         return data;
+      }
+      if (operation === "list") {
+        const page = await rpc(operation, input);
+        if (!await bindDefaultBranch(appId, page, { userId, service, forge })) return page;
+        // Read again as the caller, whose view may differ from the writer's.
+        try { return await rpc(operation, input); }
+        catch (error) {
+          if (error instanceof ApiError && error.statusCode < 500) throw error;
+          return page;
+        }
       }
       const registering = operation === "reserve";
       if (!registering && !(operation === "patch" && input.branch)) return rpc(operation, input);

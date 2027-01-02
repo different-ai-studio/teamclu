@@ -1,8 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { toast } from 'sonner'
 import { AppSessionsColumn, sortAppSessionsForDisplay } from '../AppSessionsColumn'
 import { useAppsStore } from '@/stores/apps-store'
+import { useTabsStore, selectActiveTab } from '@/stores/tabs'
+import { AppSessionError } from '@/lib/apps/app-session-error'
+import i18n from '@/lib/i18n'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
 import { useSessionListStore } from '@/stores/session-list-store'
@@ -143,6 +146,69 @@ describe('AppSessionsColumn', () => {
       useSessionSelectionStore.setState({ activeSessionId: id })
     })
     mocks.switchToSessionWorkspaceIfNeeded.mockResolvedValue(undefined)
+  })
+
+  describe('environments and failed creation', () => {
+    const pilot = { ...app, environmentMode: 'pilot', environmentCapabilities: { canManageEnvironments: true } } as AppRow
+    const lastToast = () => vi.mocked(toast.error).mock.lastCall as unknown as
+      [string, { description: string; action?: { label: string; onClick: () => void } }]
+    const create = async (target: AppRow) => {
+      render(<AppSessionsColumn app={target} />)
+      fireEvent.click(screen.getAllByRole('button', { name: '新建会话' })[0])
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1))
+      return lastToast()
+    }
+    beforeEach(() => {
+      useTabsStore.getState().closeAll()
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+    })
+    afterEach(() => { vi.mocked(console.error).mockRestore() })
+
+    it('opens environment management for an app without sessions', async () => {
+      listAppSessions.mockResolvedValue([])
+      render(<AppSessionsColumn app={pilot} />)
+      await screen.findByText('此应用还没有会话')
+      const entries = screen.getAllByRole('button', { name: '管理环境' })
+      expect(entries).toHaveLength(2)
+      for (const entry of entries) {
+        useTabsStore.getState().closeAll()
+        fireEvent.click(entry)
+        expect(selectActiveTab(useTabsStore.getState())?.target).toBe('app-settings:app-1')
+      }
+    })
+
+    it('offers no environment management for legacy apps', () => {
+      render(<AppSessionsColumn app={{ ...app, environmentMode: 'legacy' }} />)
+      expect(screen.queryByRole('button', { name: '管理环境' })).not.toBeInTheDocument()
+    })
+
+    it('guides to branch binding when the work environment has none', async () => {
+      mocks.createAppSessionShell.mockRejectedValueOnce(new AppSessionError('branchUnbound', 'x'))
+      const [title, options] = await create(pilot)
+      expect(title).toBe(i18n.t('apps.sessionFailure.title'))
+      expect(options.description).toBe(i18n.t('apps.sessionFailure.branchUnbound'))
+      options.action!.onClick()
+      expect(selectActiveTab(useTabsStore.getState())?.target).toBe('app-settings:app-1')
+    })
+
+    it('sends members who cannot bind a branch to an admin', async () => {
+      mocks.createAppSessionShell.mockRejectedValueOnce(new AppSessionError('branchUnbound', 'x'))
+      const [, options] = await create({ ...pilot, environmentCapabilities: { canManageEnvironments: false } })
+      expect(options.description).toBe(i18n.t('apps.sessionFailure.askAdmin'))
+      expect(options.action).toBeUndefined()
+    })
+
+    it.each([
+      [() => Promise.resolve(null), () => i18n.t('apps.sessionFailure.noActor')],
+      [() => Promise.reject({ status: 403, code: 'forbidden' }), () => i18n.t('apps.sessionFailure.forbidden')],
+      [() => Promise.reject({ status: 409, code: 'app_work_binding_conflict' }), () => i18n.t('apps.sessionFailure.environmentChanged')],
+      [() => Promise.reject(new Error('network timeout')), () => 'network timeout'],
+    ])('explains other failures (%#)', async (outcome, expected) => {
+      mocks.createAppSessionShell.mockImplementationOnce(outcome)
+      const [, options] = await create(pilot)
+      expect(options.description).toBe(expected())
+      expect(options.action).toBeUndefined()
+    })
   })
 
   it('names the app it is showing', async () => {

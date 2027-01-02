@@ -21,6 +21,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { isTauri } from '@/lib/utils'
 import { resolveAppType } from '@/lib/apps/app-types'
 import { isSelectable, resolveSelection } from './environment-selection'
+import { AppSessionError } from './app-session-error'
 import { registerWorkCheck, recordAppSessionSetup, runAppSessionSetupOnce } from '@/lib/apps/app-session-setup'
 import type { AppRow, AppSessionRow, AppSummary, WorkBinding } from '@/lib/backend/types'
 import { isAppSummary } from '@/lib/apps/app-summary'
@@ -41,7 +42,7 @@ function assertWorkTarget(binding: WorkBinding, appId: string, sessionId: string
   if (binding.appId !== appId || binding.sessionId !== sessionId ||
       binding.appEnvironmentId !== target.appEnvironmentId || binding.branch !== target.branch ||
       binding.bindingRevision !== target.bindingRevision) {
-    throw new Error('Work binding changed. Confirm a new session.')
+    throw new AppSessionError('environmentChanged', 'Work binding changed. Confirm a new session.')
   }
   return binding
 }
@@ -68,9 +69,13 @@ async function newWorkTarget(app: SessionApp, confirmed?: WorkTarget): Promise<W
   const page = await getBackend().apps.listAppEnvironments(app.id)
   const id = resolveSelection('work', explicit, page)
   const item = page.items.find(row => row.appEnvironmentId === id)
-  if (scope !== key() || entry !== useAppEnvironmentStore.getState().entries[scope] || !item?.branch ||
-      (expected && (item.bindingRevision !== expected.bindingRevision || item.branch !== expected.branch))) {
-    throw new Error('Confirm an available work environment')
+  const refuse = (reason: 'branchUnbound' | 'noEnvironment' | 'environmentChanged') =>
+    new AppSessionError(reason, 'Confirm an available work environment')
+  if (scope !== key() || entry !== useAppEnvironmentStore.getState().entries[scope]) throw refuse('environmentChanged')
+  if (!item) throw refuse('noEnvironment')
+  if (!item.branch) throw refuse('branchUnbound')
+  if (expected && (item.bindingRevision !== expected.bindingRevision || item.branch !== expected.branch)) {
+    throw refuse('environmentChanged')
   }
   return { appEnvironmentId: item.appEnvironmentId, branch: item.branch, bindingRevision: item.bindingRevision }
 }
@@ -582,11 +587,11 @@ export async function createAppSessionShell(
   app: SessionApp,
   opts: { title?: string; workTarget?: WorkTarget } = {},
 ): Promise<string | null> {
-  if (!app.environmentMode || app.environmentMode === 'unknown') throw new Error('Upgrade required')
-  if (app.environmentMode === 'legacy' && opts.workTarget) throw new Error('Upgrade required')
+  if (!app.environmentMode || app.environmentMode === 'unknown') throw new AppSessionError('upgradeRequired', 'Upgrade required')
+  if (app.environmentMode === 'legacy' && opts.workTarget) throw new AppSessionError('upgradeRequired', 'Upgrade required')
   const target = app.environmentMode !== 'legacy' ? await newWorkTarget(app, opts.workTarget) : null
   const ctx = await loadContext(app)
-  if (ctx.teamId !== app.teamId) throw new Error('Work team changed')
+  if (ctx.teamId !== app.teamId) throw new AppSessionError('teamChanged', 'Work team changed')
   if (!ctx.creatorActorId) {
     console.error('[app-session] cannot create a session: no current actor')
     return null
@@ -636,7 +641,7 @@ export async function startAppFirstSession(app: AppRow): Promise<string | null> 
   const mode = app.environmentMode ?? (await getBackend().apps.listApps(app.teamId))
     .find(row => row.id === app.id && row.teamId === app.teamId)?.environmentMode
   if (mode === 'multi' || mode === 'pilot') return createAppSessionShell({ ...app, environmentMode: mode })
-  if (mode !== 'legacy') throw new Error('Upgrade required')
+  if (mode !== 'legacy') throw new AppSessionError('upgradeRequired', 'Upgrade required')
   const ctx = await loadContext(app)
   if (!ctx.creatorActorId) {
     console.error('[app-session] cannot start the first session: no current actor')

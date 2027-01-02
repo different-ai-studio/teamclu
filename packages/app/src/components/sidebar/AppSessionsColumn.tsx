@@ -8,6 +8,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  Table2,
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -25,6 +26,9 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { getBackend } from '@/lib/backend'
 import { createAppSessionShell, openAppSession } from '@/lib/apps/app-session'
 import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } from '@/lib/apps/app-session-list-rows'
+import { AppSessionError } from '@/lib/apps/app-session-error'
+import { hasAppEnvironments, notifyAppSessionFailure } from '@/lib/apps/app-session-notice'
+import { openAppSettings } from '@/lib/tabs/app-tabs'
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
@@ -336,6 +340,8 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
   const archiveLabel = t('sidebar.archive', 'Archive')
   const restoreLabel = t('apps.restoreSession', 'Restore')
   const detailLabel = t('sidebar.viewDetail', 'View detail')
+  const manageLabel = t('apps.environments.manage', '管理环境')
+  const openEnvironments = () => openAppSettings(app, manageLabel)
   const { live: liveSessions, archived: archivedSessions } = partitionAppSessions(sessions)
   const pinnedSet = React.useMemo(() => new Set(pinnedSessionIds), [pinnedSessionIds])
   const pinnedSessions = liveSessions.filter((session) => pinnedSet.has(session.id))
@@ -467,9 +473,10 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
     creatingAppIdRef.current = targetApp.id
     userPickedRef.current = true
     setCreatingAppId(targetApp.id)
+    let sessionId: string | null = null
     try {
-      const sessionId = await createAppSessionShell(targetApp)
-      if (!sessionId) return
+      sessionId = await createAppSessionShell(targetApp)
+      if (!sessionId) throw new AppSessionError('noActor', 'No current actor')
       useAppsStore.getState().recordAppSession(targetApp.id, sessionId)
       const row: AppSessionRow = {
         id: sessionId,
@@ -487,6 +494,7 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
       }
     } catch (e) {
       console.error('[AppSessionsColumn] failed to create session', e)
+      if (!sessionId) notifyAppSessionFailure(targetApp, e)
     } finally {
       if (creatingAppIdRef.current === targetApp.id) {
         creatingAppIdRef.current = null
@@ -625,6 +633,18 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {/* Reachable without a session: creating one may need a branch bound here first. */}
+          {hasAppEnvironments(app) && (
+            <button
+              type="button"
+              onClick={openEnvironments}
+              title={manageLabel}
+              aria-label={manageLabel}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-selected/40 hover:text-foreground"
+            >
+              <Table2 className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleCreateSession()}
@@ -671,6 +691,16 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
               {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t('apps.newSession', '新建会话')}
             </button>
+            {hasAppEnvironments(app) && (
+              <button
+                type="button"
+                onClick={openEnvironments}
+                className="inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-selected/40 hover:text-foreground"
+              >
+                <Table2 aria-hidden="true" className="h-3.5 w-3.5" />
+                {manageLabel}
+              </button>
+            )}
           </div>
         ) : (
           <>
