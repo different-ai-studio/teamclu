@@ -28,7 +28,9 @@ begin
       end if;
       select oid, proowner, proacl, prosecdef, prokind into fn from pg_catalog.pg_proc
         where oid = pg_catalog.to_regprocedure(sig);
-      if op = 'create' then
+      if op = 'create'
+          or (op = 'replace' and fn.oid is null and not (sig = any(planned))
+              and not (step->>'definer')::boolean) then
         if fn.oid is not null or sig = any(planned) then
           raise exception '%: function already exists %',item->>'file',sig;
         end if;
