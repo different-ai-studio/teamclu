@@ -160,7 +160,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
     assert.ok(location, `expected redirect, HTTP ${response.status}`);
     return new URL(location, issuer);
   }
-  async function authorize(registeredId = clientId, callbackUri = redirectUri) {
+  async function authorize(registeredId = clientId, callbackUri = redirectUri, scanDelayMs = 0) {
     cookieJar.clear();
     const requestParams = new URLSearchParams(params);
     requestParams.set('client_id', registeredId);
@@ -173,7 +173,11 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
     assert.equal((await request(`/oauth/wecom?code=${wecomCode}a&state=${state}`)).status, 400);
     assert.equal((await request('/oauth/wecom?code=wecom-fixture-code&state=wrong')).status, 400);
     assert.equal((await request(callback, { headers: { cookie: '' } })).status, 400);
+    if (scanDelayMs) t.mock.timers.tick(scanDelayMs);
     const authenticated = await request(callback);
+    if (!authenticated.headers.has('location')) {
+      assert.fail(`WeCom callback failed (HTTP ${authenticated.status}): ${await authenticated.text()}`);
+    }
     assert.equal((await request(callback)).status, 400);
     const consent = await follow(authenticated);
     const granted = await follow(consent);
@@ -195,7 +199,8 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
     ...Object.fromEntries(params), resource: `${issuer}/other`,
   })}`);
   assert.equal(redirectUrl(wrongResource).searchParams.get('error'), 'invalid_target');
-  const tokenParams = await authorize();
+  t.mock.timers.enable({ apis: ['Date'] });
+  const tokenParams = await authorize(clientId, redirectUri, 10 * 60 * 1000);
   assert.equal(metadataFetches, 1);
   const form = (path: string, body: Record<string, string>) => request(path, {
     method: 'POST', body: new URLSearchParams(body),
@@ -228,6 +233,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
     ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/bot/mcp/oauth/callback'],
     ['https://cursor.com/oauth/mcp-client.json', 'http://localhost:8787/callback'],
     ['https://grok.com/oauth/mcp-client.json', 'https://grok.com/connectors-oauth-exchange-code/'],
+    ['https://antigravity.google/oauth/client-metadata.json', 'https://antigravity.google/oauth-callback'],
     ['teamclu-claude-code', 'http://localhost:8788/callback'],
     ['teamclu-claude-code', 'http://127.0.0.1:8788/callback'],
   ]) {
@@ -245,6 +251,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
   for (const [id, redirect] of [
     ['https://cursor.com/oauth/mcp-client.json', 'https://www.cursor.com/agents/mcp/oauth/unregistered'],
     ['https://grok.com/oauth/mcp-client.json', 'https://unknown.example.test/callback'],
+    ['https://antigravity.google/oauth/client-metadata.json', 'https://antigravity.google/other'],
     ['teamclu-claude-code', 'http://localhost:8788/other'],
     ['https://unknown.example.test/client.json', 'https://unknown.example.test/callback'],
   ]) {
@@ -298,7 +305,7 @@ test(`authorization code and PKCE flow with ${databaseUrl ? 'PostgreSQL' : 'in-m
   } else {
     await assert.rejects(createOAuth(oauthConfig, dependencies).verify(`Bearer ${expiring.access_token}`), /invalid_bearer/);
   }
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 29 * 24 * 60 * 60 * 1000 });
+  t.mock.timers.tick(29 * 24 * 60 * 60 * 1000);
   assert.equal((await list(expiring.access_token)).status, 200);
   t.mock.timers.tick((24 * 60 * 60 + 1) * 1000);
   assert.equal((await list(expiring.access_token)).status, 401);

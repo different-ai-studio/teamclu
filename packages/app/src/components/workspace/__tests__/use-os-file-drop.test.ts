@@ -69,7 +69,7 @@ function setup(overrides: Partial<Parameters<typeof useOsFileDrop>[0]> = {}) {
       dragSourcePathRef: { current: null },
       dragOverPathRef: { current: null },
       flatNodesRef: { current: [] },
-      pushUndoRef: { current: vi.fn() as never },
+      moveIntoRef: { current: vi.fn(async () => {}) },
       setDragSourcePath: vi.fn(),
       setDragOverPath: vi.fn(),
       ...overrides,
@@ -150,6 +150,18 @@ describe('useOsFileDrop external drops', () => {
       h.windows = false
       Object.defineProperty(window, 'devicePixelRatio', { value: scale, configurable: true })
     }
+  })
+
+  it('hands an internal row drag to the guarded move', async () => {
+    const moveInto = vi.fn(async () => {})
+    setup({
+      dragSourcePathRef: { current: '/work/docs/a.md' },
+      dragOverPathRef: { current: '/work/docs/sub' },
+      moveIntoRef: { current: moveInto },
+    })
+    await waitFor(() => expect(h.handlers.get('tauri://drag-drop')?.length).toBe(1))
+    await drop([])
+    expect(moveInto).toHaveBeenCalledWith('/work/docs/a.md', '/work/docs/sub')
   })
 
   it('grants the plugin-fs scope for dropped paths before copying them', async () => {

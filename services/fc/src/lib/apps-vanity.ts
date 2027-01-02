@@ -483,6 +483,7 @@ export async function proxyToApp(
   const headers = strip(request.headers);
   headers.delete("host");
   headers.delete(CRON_ENTRY_HEADER);
+  headers.delete("x-teamclu-apps-only");
   if (registryApp) for (const name of internalHeaders) headers.delete(name);
   headers.delete("x-teamclu-origin-key");
   headers.delete("x-teamclu-origin-authorization");

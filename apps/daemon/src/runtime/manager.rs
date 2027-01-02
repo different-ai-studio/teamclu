@@ -254,6 +254,15 @@ impl RuntimeManager {
         self.context_service = Some(service);
     }
 
+    /// A checked-out turn never reaches `forward_agent_event`, so its caller
+    /// has to take the session's credits itself. Dropping them here keeps a
+    /// gateway turn from leaving a sum for the next desktop reply.
+    pub fn discard_session_credits(&self, teamclu_session_id: &str) {
+        if let Some(service) = self.context_service.as_ref() {
+            let _ = service.turn_credits().take(teamclu_session_id);
+        }
+    }
+
     pub async fn wire_context_service_to_backend(&self) {
         let Some(service) = self.context_service.as_ref() else {
             return;
@@ -4044,5 +4053,17 @@ mod tests {
             detach_seen,
             "backend session must be detached on validation failure"
         );
+    }
+
+    #[test]
+    fn discard_session_credits_clears_a_checked_out_turn() {
+        use super::super::context_service::RuntimeContextService;
+
+        let service = Arc::new(RuntimeContextService::new());
+        service.turn_credits().add("session-1", 9);
+        let mut mgr = RuntimeManager::new(RuntimeManager::test_launch_configs(), None);
+        mgr.attach_context_service(Arc::clone(&service));
+        mgr.discard_session_credits("session-1");
+        assert_eq!(service.turn_credits().take("session-1"), None);
     }
 }

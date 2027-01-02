@@ -32,7 +32,16 @@ the PR description.
 ## After merge
 
 Open **Publish production images** in [TeamClu Actions](https://github.com/different-ai-studio/teamclu/actions/workflows/prod-images.yml)
-for the exact dev SHA. Check the image selections and record each relevant
+for the exact dev SHA. Protected Dev builds publish directly into private
+Enterprise ACR repositories named `teamclu-dev-<service>`. The publisher uses
+the `hangzhou-dev-acr-publish` GitHub environment and a short-lived OIDC
+credential. The main-only App FC patch uses the same Dev Cloud API repository.
+Image metadata uses the Enterprise VPC digest reference. Existing artifact
+names and the DB migration index format are unchanged. Workflow-only pushes
+do not select application or database images; use an explicit dispatch to
+validate publisher-only changes.
+
+Check the image selections and record each relevant
 `dev-release-*` artifact's source SHA and ACR digest from `image.json`.
 If the build or rollout was skipped, inspect the plan and job summaries for
 the reason and use the [release receipt rules](#when-the-candidate-has-no-new-rollout)
@@ -348,12 +357,25 @@ evidence cannot be selected. SQL recovery belongs to the Agent.
   the five latest distinct successful versions by first switch, all current
   and referenced versions, unresolved operations and confirmed never-served
   failures younger than 24 hours. Keep B2 Release and OSS retention separate.
-  Only authorized unreferenced synthetic versions may be removed. A batch
-  covers at most eight environments with at most one deletion per environment
-  per day. Track eligible count, oldest age, quota headroom and pending
-  deletes. Frequent releases can outpace cleanup. Require full list absence
-  and a definitive version 404. An uncertain deletion stays under observation
-  without another delete.
+  For a Dev rehearsal, record the database candidates and the paginated FC
+  version inventory for a disposable stable environment with at least six
+  successful numeric versions. Record the serving and rollback references,
+  and verify that the heartbeat with GC disabled issues zero version deletes.
+  The delete flag applies to the whole Cloud API deployment. Enable only
+  after the release owner approves the rehearsal and verifies the single
+  writer and the complete eligible set are in scope. Use an isolated Dev
+  deployment if other eligible environments share the worker.
+  A batch covers at most eight environments with at most one deletion per
+  environment per day. On the first enabled tick, verify that only the
+  approved version was removed and that the serving request, Alias, held
+  versions and five latest successful versions still resolve. Require full
+  list absence, a definitive version 404 and the database completion receipt.
+  Track eligible count, oldest age, quota headroom and pending deletes.
+  Set `APPS_FC_GC_ENABLED=false` and verify the running replicas before
+  ending the rehearsal or when inventory, ownership, the serving request or
+  readback is uncertain. Check the last claimed ticket after all enabled
+  workers drain. An uncertain deletion stays under observation without
+  another delete.
 - Drain active work before uninstall. Verify withdrawal, Cron shutdown,
   scaling, stable, registered versions, Trigger and Function cleanup.
   Check current OSS objects, application state and outstanding operations.

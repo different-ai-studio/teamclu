@@ -47,6 +47,9 @@ vi.mock('@/components/invite/JoinLinkConfirmDialog', () => ({
 vi.mock('@/components/auth/LoginLinkConfirmDialog', () => ({
   LoginLinkConfirmDialog: () => null,
 }))
+vi.mock('@/components/auth/PartnerConnectorBootstrapEffect', () => ({
+  PartnerConnectorBootstrapEffect: () => null,
+}))
 vi.mock('@/components/updater/UpdateDialog', () => ({
   UpdateDialogContainer: () => null,
 }))

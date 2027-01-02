@@ -431,7 +431,7 @@ test("ingest rebuilds index so a compiler-written summary mismatch still imports
   assert.doesNotMatch(index, /WRONG SUMMARY/);
 });
 
-test("ingest keeps a compile whose pages omit type, use block-style sources, or run past 8000 bytes", async () => {
+test("ingest keeps a compile whose pages omit type or use block-style sources", async () => {
   const fx = makeHarness();
   write(
     path.join(fx.documentsRoot, "handbook", "leave.md"),
@@ -465,7 +465,6 @@ sources:
 # 频道
 
 网关把消息送到会话。
-${"细节".repeat(5000)}
 `,
         );
         fs.writeFileSync(
@@ -493,10 +492,37 @@ updated: 2026-09-22
   assert.equal(result.ok, true, JSON.stringify(result.failures));
   const page = fs.readFileSync(path.join(fx.workRoot, "wiki", "pages", "channel-gateways.md"), "utf8");
   assert.match(page, /^---\ntype: policy\n/);
-  assert.ok(Buffer.byteLength(page) <= 8000);
   const index = fs.readFileSync(path.join(fx.workRoot, "wiki", "index.md"), "utf8");
   assert.match(index, /channel-gateways/);
   assert.match(index, /already-typed/);
+});
+
+test("ingest refuses a compile whose page is over 8000 bytes instead of truncating it", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  write(path.join(fx.documentsRoot, "handbook", "sick.md"), "# 请假\n\n病假需要医院证明。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  const before = wikiPage(fx, "请假.md");
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n请假需提前三天申请。\n");
+  const model = replyingModel((prompt, ctx) => {
+    const { parseFrontmatter } = require("./frontmatter");
+    const kept = parseFrontmatter(wikiPage(fx, "请假.md")).frontmatter.sources.filter(
+      (source) => source.path !== ctx.sourcePath,
+    );
+    return pageBlock(
+      "pages/请假.md",
+      ctx,
+      `# 请假\n\n请假需提前三天申请。\n\n病假需要医院证明。\n\n${"细节".repeat(5000)}\n`,
+      kept,
+    );
+  });
+  const result = await ingestBatch(batchOpts(fx, { runner: "pi", createSession: model.createSession }));
+  assert.equal(result.ok, false);
+  assert.match(result.failures[0].error, /page exceeds 8000 bytes/);
+  assert.equal(wikiPage(fx, "请假.md"), before);
+  assert.match(before, /病假需要医院证明/);
+  assert.match(before, /documents\/handbook\/sick\.md/);
 });
 
 test("ingestBatch rewrites short wiki links before the source gate", async () => {
@@ -788,4 +814,141 @@ test("ingestBatch compiles extracted PDF and DOCX text, and OCRs a scan when vis
   const raw = fs.readFileSync(path.join(fx.workRoot, "raw", "documents/handbook/leave.docx.md"), "utf8");
   assert.match(raw, /source_sha256:/);
   assert.match(raw, /员工请假需提前申请/);
+});
+
+/** Answers each prompt with the page blocks `reply` returns. */
+function replyingModel(reply) {
+  const prompts = [];
+  const createSession = async (ctx) => ({
+    messages: [],
+    async prompt(prompt) {
+      prompts.push(prompt);
+      this.messages.push({ role: "assistant", stopReason: "stop", content: reply(prompt, ctx, prompts.length) });
+    },
+  });
+  return { prompts, createSession };
+}
+
+function pageBlock(rel, ctx, body, otherSources = []) {
+  const { serializeFrontmatter } = require("./frontmatter");
+  const text = serializeFrontmatter(
+    {
+      type: "policy",
+      summary: "请假。",
+      managed_by: "llm-wiki",
+      schema_version: 1,
+      sources: [...otherSources, { path: ctx.sourcePath, sha256: ctx.sourceSha256, locators: ctx.locators }],
+      updated: "2026-09-20",
+    },
+    body,
+  );
+  return `<<<WIKI_FILE ${rel}>>>\n${text}<<<END_WIKI_FILE>>>`;
+}
+
+function wikiPage(fx, name) {
+  return fs.readFileSync(path.join(fx.workRoot, "wiki", "pages", name), "utf8");
+}
+
+test("a source that writes to another source's page is shown that page", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  write(path.join(fx.documentsRoot, "handbook", "sick.md"), "# 请假\n\n病假需要医院证明。\n");
+  const model = replyingModel((prompt, ctx) => {
+    const shown = /<current-page path="pages\/请假\.md">/.test(prompt) && /员工请假需提前申请/.test(prompt);
+    const { parseFrontmatter } = require("./frontmatter");
+    const kept = shown ? parseFrontmatter(wikiPage(fx, "请假.md")).frontmatter.sources : [];
+    return pageBlock("pages/请假.md", ctx, `# 请假\n\n${shown ? "员工请假需提前申请。" : ""}病假需要医院证明。\n`, kept);
+  });
+  const result = await ingestBatch(batchOpts(fx, { runner: "pi", createSession: model.createSession }));
+  assert.equal(result.ok, true, JSON.stringify(result.failures));
+  assert.equal(model.prompts.length, 1);
+  assert.match(wikiPage(fx, "请假.md"), /员工请假需提前申请/);
+  assert.match(wikiPage(fx, "请假.md"), /documents\/handbook\/leave\.md/);
+});
+
+test("a compile that drops another live source is retried with that page, then refused", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  const before = wikiPage(fx, "请假.md");
+  // Nothing in this file's name or headings points at the page it overwrites.
+  write(path.join(fx.documentsRoot, "handbook", "zz.md"), "# 其他\n\n病假需要医院证明。\n");
+  const model = replyingModel((prompt, ctx) => pageBlock("pages/请假.md", ctx, "# 请假\n\n病假需要医院证明。\n"));
+  const result = await ingestBatch(batchOpts(fx, { runner: "pi", createSession: model.createSession }));
+  assert.equal(model.prompts.length, 2);
+  assert.match(model.prompts[0], /<current-page path="pages\/请假\.md">/);
+  assert.match(model.prompts[1], /<current-page path="pages\/请假\.md">/);
+  assert.match(model.prompts[1], /pages\/请假\.md must keep the facts and citation of: documents\/handbook\/leave\.md/);
+  assert.match(result.failures[0].error, /dropped another source from pages\/请假\.md/);
+  assert.equal(wikiPage(fx, "请假.md"), before);
+  const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  assert.equal(state.sources["documents/handbook/zz.md"], undefined);
+  assert.equal(state.sources["documents/handbook/leave.md"].status, "imported");
+});
+
+test("a compile that keeps another source's citation but drops its body is refused", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  write(path.join(fx.documentsRoot, "handbook", "sick.md"), "# 请假\n\n病假需要医院证明。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  const before = wikiPage(fx, "请假.md");
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n请假需提前三天申请。\n");
+  const model = replyingModel((prompt, ctx) => {
+    const { parseFrontmatter } = require("./frontmatter");
+    const kept = parseFrontmatter(wikiPage(fx, "请假.md")).frontmatter.sources.filter(
+      (source) => source.path !== ctx.sourcePath,
+    );
+    return pageBlock("pages/请假.md", ctx, "# 请假\n\n请假需提前三天申请。\n", kept);
+  });
+  const result = await ingestBatch(batchOpts(fx, { runner: "pi", createSession: model.createSession }));
+  assert.equal(model.prompts.length, 2);
+  assert.match(result.failures[0].error, /dropped another source from pages\/请假\.md/);
+  assert.equal(wikiPage(fx, "请假.md"), before);
+  assert.match(before, /病假需要医院证明/);
+});
+
+test("a retract that also drops a live source only detaches the deleted one", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  write(path.join(fx.documentsRoot, "handbook", "leave-faq.md"), "# 请假\n\n病假需要医院证明。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  fs.rmSync(path.join(fx.documentsRoot, "handbook", "leave.md"));
+  const model = replyingModel(() =>
+    "<<<WIKI_FILE pages/请假.md>>>\n---\ntype: policy\nsummary: 空\nmanaged_by: llm-wiki\nschema_version: 1\nsources:\nupdated: 2026-09-20\n---\n# 空\n<<<END_WIKI_FILE>>>",
+  );
+  const result = await ingestBatch(batchOpts(fx, { runner: "pi", createSession: model.createSession }));
+  assert.equal(result.ok, true, JSON.stringify(result.failures));
+  const kept = wikiPage(fx, "请假.md");
+  assert.match(kept, /病假需要医院证明/);
+  assert.match(kept, /documents\/handbook\/leave-faq\.md/);
+  assert.equal(kept.includes("documents/handbook/leave.md"), false);
+});
+
+test("a deleted source that was waiting for recompile can still be retracted", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  const state = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  state.sources["documents/handbook/leave.md"].sourceSha256 = null;
+  fs.writeFileSync(fx.statePath, JSON.stringify(state));
+  fs.rmSync(path.join(fx.documentsRoot, "handbook", "leave.md"));
+  const result = await ingestBatch(batchOpts(fx));
+  assert.equal(result.ok, true, JSON.stringify(result.failures));
+  assert.equal(result.counts.retracted, 1);
+});
+
+test("pages left behind by a killed run are not committed with the next source", async () => {
+  const fx = makeHarness();
+  write(path.join(fx.documentsRoot, "handbook", "leave.md"), "# 请假\n\n员工请假需提前申请。\n");
+  assert.equal((await ingestBatch(batchOpts(fx))).ok, true);
+  const committed = wikiPage(fx, "请假.md");
+  write(path.join(fx.workRoot, "wiki", "pages", "half.md"), "# half\n");
+  write(path.join(fx.workRoot, "wiki", "pages", "请假.md"), "# half\n");
+  write(path.join(fx.documentsRoot, "handbook", "travel.md"), "# 出差\n\n出差需要审批。\n");
+  const result = await ingestBatch(batchOpts(fx));
+  assert.equal(result.ok, true, JSON.stringify(result.failures));
+  assert.equal(fs.existsSync(path.join(fx.workRoot, "wiki", "pages", "half.md")), false);
+  assert.equal(wikiPage(fx, "请假.md"), committed);
 });

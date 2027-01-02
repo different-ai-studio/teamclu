@@ -741,7 +741,8 @@ fn health(root: &Path) -> String {
         let Ok(raw) = std::fs::read_to_string(abs) else {
             continue;
         };
-        let (kind, _owner, verified, updated) = parse_frontmatter(&raw);
+        let raw = source_ref::without_bom(&raw);
+        let (kind, _owner, verified, updated) = parse_frontmatter(raw);
         // Asked once. `FRESH_KINDS.contains(&kind)` and `kind == "runbook"`
         // were two spellings of the same question, three lines apart, free to
         // drift into disagreeing.
@@ -759,7 +760,7 @@ fn health(root: &Path) -> String {
         if let Some(d) = date {
             if let Some(days) = days_between(d, &today).filter(|n| *n > window) {
                 let path = rel.to_string_lossy().replace('\\', "/");
-                let title = source_ref::page_title(&raw);
+                let title = source_ref::page_title(raw);
                 stale.push((
                     days,
                     json!({
@@ -818,6 +819,7 @@ fn parse_frontmatter(raw: &str) -> (String, Option<String>, Option<String>, Opti
     let mut owner = None;
     let mut verified = None;
     let mut updated = None;
+    let mut reviewed = None;
     let mut lines = raw.lines();
     if lines.next().map(|l| l.trim()) != Some("---") {
         // runbook detection falls back to path-free inference in health();
@@ -835,17 +837,19 @@ fn parse_frontmatter(raw: &str) -> (String, Option<String>, Option<String>, Opti
         }
         if let Some((k, v)) = line.split_once(':') {
             let k = k.trim();
-            let v = v.trim().trim_matches('"');
+            let v = v.trim().trim_matches(['"', '\'']);
             match k {
                 "type" => kind = v.to_string(),
                 "owner" => owner = Some(v.to_string()),
                 "last-verified" => verified = Some(v.to_string()),
                 "updated" => updated = Some(v.to_string()),
+                "reviewed" => reviewed = Some(v.to_string()),
                 _ => {}
             }
         }
     }
-    (kind, owner, verified, updated)
+    // A page published from the inbox carries `reviewed` and no `updated`.
+    (kind, owner, verified, updated.or(reviewed))
 }
 
 fn days_between(from: &str, to: &str) -> Option<i64> {
@@ -858,7 +862,13 @@ fn iso_to_days(s: &str) -> Option<i64> {
     let mut it = s.split('-');
     let y: i64 = it.next()?.parse().ok()?;
     let m: i64 = it.next()?.parse().ok()?;
-    let d: i64 = it.next()?.trim_end_matches('"').parse().ok()?;
+    // Obsidian writes `2026-09-01T10:30:00` for a date with a time.
+    let day: String = it
+        .next()?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let d: i64 = day.parse().ok()?;
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
         return None;
     }

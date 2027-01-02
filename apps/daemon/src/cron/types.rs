@@ -136,7 +136,8 @@ impl DeliveryChannel {
 pub const ANNOUNCE_DELIVERY_TO_REQUIRED: &str = "delivery.to is required for announce. \
 An empty value is not this chat. For the current conversation, set delivery.to to this \
 run's reply_token (from the prompt); it is stored as a stable chat id. \
-WeCom also accepts single:<userid> or group:<chatid>.";
+WeCom also accepts single:<userid> or group:<chatid>, with bot:<bot_id>/ in front \
+when several bots are running.";
 
 /// Delivery configuration for cron job results
 #[derive(Debug, Clone, Serialize, Deserialize)]

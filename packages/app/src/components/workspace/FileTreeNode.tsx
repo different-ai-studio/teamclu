@@ -36,8 +36,6 @@ import { revealInFileManagerLabel } from '@/lib/platform-labels';
 import { formatShortcut } from '@/lib/platform-shortcuts';
 import { isTeamLinkDirName } from '@/lib/team/team-skill-paths';
 import { useTabsStore } from '@/stores/tabs';
-import { useCurrentTeamStore } from '@/stores/current-team';
-import { useVersionHistoryStore } from '@/stores/version-history';
 import { encodeVersionHistoryTarget } from '@/lib/tabs/teamshare-target';
 import type { SyncBadge } from '@/lib/team/team-sync-badges';
 import { openKnowledgeConflict, openCloudVersion } from '@/lib/tabs/knowledge-tabs';
@@ -58,13 +56,10 @@ import {
  *
  * The path goes into the target rather than into shared store state: a tab is
  * addressed by its target string, so two files' histories can be open at once
- * and neither depends on what happens to be selected. The store preselect is
- * only so the view has data before its own effect runs.
+ * and neither depends on what happens to be selected. The view loads its own
+ * data, by sync key.
  */
 export function openVersionHistory(path: string, label: string) {
-  const teamId = useCurrentTeamStore.getState().team?.id;
-  useVersionHistoryStore.getState().selectFile(path);
-  if (teamId) void useVersionHistoryStore.getState().loadFileVersions(teamId, path);
   useTabsStore.getState().openTab({
     type: "native",
     target: encodeVersionHistoryTarget(path),

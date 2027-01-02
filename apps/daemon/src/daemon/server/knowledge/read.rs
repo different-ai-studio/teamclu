@@ -7,7 +7,9 @@
 
 use serde_json::{json, Value};
 
-use super::source_ref::{decode_source_ref, extract_section, page_title};
+use super::source_ref::{
+    decode_source_ref, encode_source_ref, extract_section, page_title, without_bom, SourceRef,
+};
 use super::{err, ok, read_offset, resolve_in_vault, str_field, text_match};
 
 const DEFAULT_MAX_CHARS: usize = 8000;
@@ -42,7 +44,19 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
     let mut used = 0usize;
 
     for raw in refs {
-        let (path, heading) = match decode_source_ref(&raw) {
+        // A path as it stands on disk comes first: `C#规范.md` is a file name,
+        // not the section 规范.md of a page called C.
+        let is_page = resolve_in_vault(root, &raw).is_ok_and(|p| p.is_file());
+        let decoded = if is_page {
+            Ok(SourceRef {
+                path: raw.clone(),
+                heading: None,
+                nth: 1,
+            })
+        } else {
+            decode_source_ref(&raw)
+        };
+        let SourceRef { path, heading, nth } = match decoded {
             Ok(v) => v,
             Err(_) => {
                 omitted.push(json!({ "sourceRef": raw, "reason": "invalid_ref" }));
@@ -56,11 +70,12 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
                 continue;
             }
         };
-        let Ok(content) = std::fs::read_to_string(&abs) else {
+        let Ok(file) = std::fs::read_to_string(&abs) else {
             omitted.push(json!({ "sourceRef": raw, "reason": "not_found" }));
             continue;
         };
-        let section = extract_section(&content, heading.as_deref());
+        let content = without_bom(&file);
+        let section = extract_section(content, heading.as_deref(), nth);
         let remaining = max_chars.saturating_sub(used);
         if remaining == 0 {
             omitted.push(json!({ "sourceRef": raw, "reason": "budget" }));
@@ -73,7 +88,7 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
         }
         used += part.text.chars().count();
         let title = {
-            let t = page_title(&content);
+            let t = page_title(content);
             if t.is_empty() {
                 path.clone()
             } else {
@@ -81,7 +96,7 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
             }
         };
         chunks.push(json!({
-            "sourceRef": super::source_ref::encode_source_ref(&path, heading.as_deref()),
+            "sourceRef": encode_source_ref(&path, heading.as_deref(), nth),
             "path": path,
             "title": title,
             "heading": heading,
@@ -89,7 +104,7 @@ pub(super) fn read(root: &std::path::Path, payload: &Value) -> String {
             "truncated": part.next_offset.is_some(),
             "nextOffset": part.next_offset,
             "totalChars": part.total_chars,
-            "contentHash": crate::sync::oss::crypto::sha256_hex(content.as_bytes()),
+            "contentHash": crate::sync::oss::crypto::sha256_hex(file.as_bytes()),
         }));
     }
 
@@ -163,6 +178,18 @@ mod tests {
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["result"]["chunks"].as_array().unwrap().len(), 1);
         assert_eq!(v["result"]["omitted"][0]["reason"], "not_found");
+    }
+
+    #[test]
+    fn a_path_with_a_hash_in_its_name_is_read_as_a_path() {
+        let tmp = vault();
+        std::fs::write(tmp.path().join("C#规范.md"), "# C#\n\n缩进四格\n").unwrap();
+        let v = run(tmp.path(), json!({ "sourceRefs": ["C#规范.md"] }));
+        let chunk = &v["result"]["chunks"][0];
+        assert_eq!(chunk["path"], "C#规范.md", "{v}");
+        assert_eq!(chunk["title"], "C#");
+        let again = run(tmp.path(), json!({ "sourceRefs": [chunk["sourceRef"]] }));
+        assert_eq!(again["result"]["chunks"][0]["content"], chunk["content"]);
     }
 
     #[test]

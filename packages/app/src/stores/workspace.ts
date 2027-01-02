@@ -11,6 +11,7 @@ import { allowFsScopeDirs } from '@/lib/fs-scope'
 import { appDisplayName } from '@/lib/config/build-config'
 import { TEAM_LINK_DIRS } from '@/lib/team/team-skill-paths'
 import {
+  basenameOf,
   isPathAtOrUnder,
   isPathUnder,
   isSamePath,
@@ -48,6 +49,13 @@ async function stopWatching(path: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Bumped by every switch of the shown folder, so one that was overtaken while
+ * it awaited can tell and stop. Sessions are clicked through faster than a
+ * large or remote folder answers.
+ */
+let folderSwitch = 0;
 
 // Expand ~ to home directory
 async function expandPath(path: string): Promise<string> {
@@ -155,7 +163,8 @@ interface WorkspaceState {
   clipboardMode: 'copy' | 'cut' | null;
   setClipboard: (paths: string[], mode: 'copy' | 'cut') => void;
   clearClipboard: () => void;
-  pasteFiles: (targetDir: string) => Promise<boolean>;
+  /** `reservedNames` are taken in `targetDir` although nothing is on disk for them. */
+  pasteFiles: (targetDir: string, reservedNames?: ReadonlySet<string>) => Promise<boolean>;
 
   // Actions
   setWorkspace: (path: string) => Promise<void>;
@@ -184,7 +193,8 @@ interface WorkspaceState {
 
   // File actions
   selectFile: (path: string, line?: number, heading?: string) => Promise<void>;
-  selectFileRange: (path: string) => void; // Shift+Click range selection
+  /** Shift+Click. `visibleFiles` is the drawn order, for a tree this store does not draw. */
+  selectFileRange: (path: string, visibleFiles?: string[]) => void;
   toggleFileSelection: (path: string) => void; // Ctrl/Cmd+Click toggle selection
   reloadSelectedFile: () => Promise<void>;
   clearSelection: () => void;
@@ -418,7 +428,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setClipboard: (paths, mode) => set({ clipboardPaths: paths, clipboardMode: mode }),
   clearClipboard: () => set({ clipboardPaths: [], clipboardMode: null }),
 
-  pasteFiles: async (targetDir: string) => {
+  pasteFiles: async (targetDir: string, reservedNames?: ReadonlySet<string>) => {
     const { clipboardPaths, clipboardMode, refreshFileTree } = get();
     if (!isTauri()) return false;
 
@@ -440,7 +450,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       // plugin-fs cannot read them without a scope grant (SEC-2).
       await allowFsScopeDirs(source.paths);
 
-      const { copyItem, moveItem } = await import(
+      const { copyItemWithReason, moveItem } = await import(
         "@/components/workspace/file-tree-operations"
       );
 
@@ -450,8 +460,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         if (isPathAtOrUnder(targetDir, sourcePath)) continue;
         const success =
           source.mode === "copy"
-            ? await copyItem(sourcePath, targetDir)
-            : await moveItem(sourcePath, targetDir);
+            ? (await copyItemWithReason(sourcePath, targetDir, { reservedNames })).ok
+            : !reservedNames?.has(basenameOf(sourcePath)) &&
+              (await moveItem(sourcePath, targetDir));
         if (!success) allSuccess = false;
       }
 
@@ -478,10 +489,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   // session's seat, resolved through the daemon, and the Rust file commands
   // refuse any root the daemon does not know.
   setWorkspace: async (path: string) => {
+    const thisSwitch = ++folderSwitch;
     const expandedPath = await expandPath(path);
     // The webview's fs scope no longer covers the whole disk (SEC-2 /
     // ADR-0009); widen it to this folder before the tree reads it.
     await allowFsScopeDirs([expandedPath]);
+    if (thisSwitch !== folderSwitch) return;
 
     // Same folder: refresh the tree, keep everything else.
     const currentPath = get().workspacePath;
@@ -490,10 +503,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return;
     }
 
-    if (currentPath) {
-      await stopWatching(currentPath);
-    }
-
+    // Shown first, then unwatched: an await in between would let another
+    // switch run against a folder whose watch is already gone.
     set({
       isLoadingWorkspace: true,
       workspacePath: expandedPath,
@@ -523,20 +534,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     try {
+      if (currentPath) await stopWatching(currentPath);
       await get().refreshFileTree();
+      if (get().workspacePath !== expandedPath) return;
       await startWatching(expandedPath);
+      // Left while the watch was being set up: whoever switched away unwatched
+      // this folder before there was anything to unwatch.
+      if (get().workspacePath !== expandedPath) await stopWatching(expandedPath);
     } catch (error) {
       console.error("Failed to load workspace:", error);
     } finally {
-      set({ isLoadingWorkspace: false });
+      // Another folder's switch owns the flag now, and clears it itself.
+      if (get().workspacePath === expandedPath) set({ isLoadingWorkspace: false });
     }
   },
 
   clearWorkspaceView: async () => {
+    // Also calls off a switch still on its way.
+    folderSwitch += 1;
     const currentPath = get().workspacePath;
     if (!currentPath) return;
-    await stopWatching(currentPath);
     set({
+      isLoadingWorkspace: false,
       workspacePath: null,
       workspaceName: null,
       fileTree: [],
@@ -554,6 +573,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       clipboardPaths: [],
       clipboardMode: null,
     });
+    await stopWatching(currentPath);
   },
 
   clearWorkspace: async () => {
@@ -808,8 +828,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (op.type === 'rename' || op.type === 'move') {
         // Reverse: move newPath back to originalPath
         if (op.newPath) {
-          const { rename } = await import("@tauri-apps/plugin-fs");
-          await rename(op.newPath, op.originalPath);
+          const { renameItem } = await import(
+            "@/components/workspace/file-tree-operations"
+          );
+          // Refused when something else has taken the old name since.
+          if (!(await renameItem(op.newPath, op.originalPath))) return false;
         }
       } else if (op.type === 'delete' && op.content !== undefined && !op.isDirectory) {
         // Restore deleted file with backed-up content
@@ -852,8 +875,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   // Refresh file tree from root, preserving expand states and selection
   refreshFileTree: async () => {
-    const { loadDirectory, expandedPaths } = get();
+    const { loadDirectory, expandedPaths, workspacePath } = get();
     const rootNodes = await loadDirectory(".");
+    if (get().workspacePath !== workspacePath) return; // workspace switched
 
     // Re-expand previously expanded directories
     const stillValid = new Set<string>();
@@ -874,6 +898,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     };
 
     const refreshedTree = await refreshExpanded(rootNodes);
+    if (get().workspacePath !== workspacePath) return;
     // This rebuilds the WORKSPACE tree only. Expansions inside an external root
     // are not represented in `rootNodes`, so dropping them here would collapse
     // the Knowledge tree every time a workspace file changed.
@@ -1090,11 +1115,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   // Shift+Click range selection
-  selectFileRange: (path: string) => {
+  selectFileRange: (path: string, drawnFiles?: string[]) => {
     const { fileTree, lastSelectedFile, flattenVisibleFileTree } = get();
 
     // Flatten visible file tree to get ordered list
-    const visibleFiles = flattenVisibleFileTree(fileTree);
+    const visibleFiles = drawnFiles ?? flattenVisibleFileTree(fileTree);
 
     // If no lastSelectedFile, treat as single selection
     if (!lastSelectedFile) {

@@ -385,3 +385,61 @@ test("publishWiki records sync_pending when bulk add is blocked", async () => {
   assert.equal(loadState(fx.statePath).syncStatus, "published_local_sync_pending");
   assert.equal(loadState(fx.statePath).publishedCommit, fx.toCommit);
 });
+
+test("publishWiki still accepts a checkpoint hashed in a language-dependent file order", async () => {
+  const crypto = require("node:crypto");
+  const { gitShow } = require("./git-store");
+  const { treeHashFromCommit } = require("./publish");
+  const legacyHash = (wikiRoot, commit, rels, locale) => {
+    const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
+    return sha(
+      [...rels]
+        .sort((a, b) => a.localeCompare(b, locale))
+        .map((rel) => `${rel}\0${sha(gitShow(wikiRoot, commit, rel))}`)
+        .join("\n"),
+    );
+  };
+  const rels = ["index.md", "pages/leave.md", "pages/Zeta.md", "pages/薪酬.md", "pages/报销.md"];
+  const setup = () => {
+    const fx = makeWiki();
+    for (const rel of rels.slice(2)) write(path.join(fx.wikiRoot, rel), `# ${rel}\n`);
+    return { ...fx, commit: commitAll(fx.wikiRoot, "more pages") };
+  };
+  const publish = (fx, expectedTargetTreeHash) =>
+    publishWiki({
+      wikiRoot: fx.wikiRoot,
+      knowledgeRoot: fx.knowledgeRoot,
+      statePath: fx.statePath,
+      workRoot: path.join(fx.root, "work"),
+      syncTeam: () => ({ ok: true }),
+      expectedTargetCommit: fx.commit,
+      expectedTargetTreeHash,
+      expectedBaseTreeHash: null,
+    });
+  for (const locale of ["en", "zh-CN"]) {
+    const fx = setup();
+    const legacy = legacyHash(fx.wikiRoot, fx.commit, rels, locale);
+    assert.notEqual(legacy, treeHashFromCommit(fx.wikiRoot, fx.commit));
+    assert.equal((await publish(fx, legacy)).ok, true);
+  }
+  const fx = setup();
+  await assert.rejects(() => publish(fx, "0".repeat(64)), /does not match the cloud checkpoint/);
+});
+
+test("publishWiki stops while sync keeps a losing copy of a wiki page", async () => {
+  const fx = makeWiki();
+  const publish = () =>
+    publishWiki({
+      wikiRoot: fx.wikiRoot,
+      knowledgeRoot: fx.knowledgeRoot,
+      statePath: fx.statePath,
+      workRoot: path.join(fx.root, "work"),
+      syncTeam: () => ({ ok: true }),
+    });
+  const copy = path.join(fx.knowledgeRoot, ".conflicts", "wiki", "pages", "leave.conflict.1.abcd1234.md");
+  write(copy, "# mine\n");
+  await assert.rejects(publish, /unresolved sync conflicts/);
+  // Resolving removes the file and can leave the folder.
+  fs.rmSync(copy);
+  assert.equal((await publish()).ok, true);
+});

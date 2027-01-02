@@ -408,6 +408,9 @@
     "packsUninstall": "卸载",
     "packsDelete": "从团队移除",
     "packsDeleteDone": "已从团队目录移除",
+    "packsPartnerManaged": "由 {{partner}} 托管",
+    "packsPartnerOrgRequired": "由 {{partner}} 托管 · 全员自动启用",
+    "packsBootstrapLoginFailed": "工具自动登录未完成，可在能力包页面点击重新连接。",
     "packsRemovedSkillsStay": "已从本机移除。已经装上的技能会留着。",
     "packsSkills": "技能",
     "packsNoSkills": "还没有钉住注册表里的技能。",
@@ -1619,6 +1622,8 @@
       "statusLabel": "no final reply",
       "description": "没有额外的文字回复。"
     },
+    "replyCredits": "消耗 {{points}} 积分",
+    "replyCreditsShort": "{{points}} 积分",
     "turnFailed": {
       "failedTitle": "本轮失败",
       "statusLabel": "provider error",
@@ -1817,6 +1822,9 @@
     "openInTerminal": "在终端中打开",
     "collapseAll": "全部折叠",
     "undoFailed": "无法撤销此操作",
+    "nameTaken": "这个文件夹里已经有「{{name}}」了",
+    "moveFailed": "无法移动「{{name}}」",
+    "deleteFailed": "无法删除：{{names}}",
     "confirmDeleteTitle": "删除 \"{{name}}\"？",
     "confirmBatchDeleteTitle": "删除 {{count}} 项？",
     "confirmDeleteFileDesc": "此操作将永久删除该文件。",
@@ -3624,7 +3632,7 @@
       "add": "添加 Workspace",
       "alreadyRegistered": "这个目录已经注册过了。",
       "availableTitle": "本机服务的工作区",
-      "availableDesc": "数据读取自 public.workspaces。默认 workspace 会更新 public.agents.default_workspace_id。",
+      "availableDesc": "本机智能体可以在这些目录里工作。没有指定目录的新会话会使用默认工作区。",
       "empty": "还没有配置本机服务的工作区。",
       "default": "默认",
       "defaultTitle": "默认 Workspace",
@@ -5164,7 +5172,16 @@
     "restoreThisVersion": "恢复此版本",
     "restoreTitle": "恢复此版本？",
     "restoreDescription": "文件将恢复到本地草稿，不会立即同步给团队。下次同步时，此变更将自动推送。",
-    "confirmRestore": "确认恢复"
+    "confirmRestore": "确认恢复",
+    "restored": "已恢复这个版本",
+    "restoreFailed": "恢复失败：{{msg}}",
+    "loadFailed": "版本历史加载失败，请关闭这个标签页后重新打开。",
+    "contentFailed": "这个版本加载失败，请重新选择它再试。",
+    "notText": "这个版本不是文本，无法在这里显示。",
+    "compareUnavailable": "当前文件不存在或不是文本，没有可对比的内容。"
+  },
+  "wikiLink": {
+    "attachmentMissing": "知识库里找不到「{{name}}」"
   },
   "telemetry": {
     "rating": {

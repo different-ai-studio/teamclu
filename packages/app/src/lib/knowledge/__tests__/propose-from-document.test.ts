@@ -30,6 +30,8 @@ vi.mock('@/lib/daemon/daemon-local-client', () => ({
   fetchDocuments: (...args: unknown[]) => fetchDocuments(...args),
 }))
 
+vi.mock('@tauri-apps/plugin-fs', () => ({ exists: vi.fn(async () => false) }))
+
 vi.mock('@/lib/knowledge/document-extract', () => ({
   extractDocumentText: (...args: unknown[]) => extractDocumentText(...args),
 }))
@@ -58,7 +60,6 @@ describe('proposeDocumentToKnowledge', () => {
     await proposeDocumentToKnowledge({
       absPath: '/vault/documents/finance/对账口径.md',
       documentPath: 'documents/finance/对账口径.md',
-      workspacePath: '/vault',
       readText,
     })
     const payload = proposeKnowledgeCandidate.mock.calls[0][0] as {
@@ -95,7 +96,6 @@ describe('proposeDocumentToKnowledge', () => {
     await proposeDocumentToKnowledge({
       absPath: '/vault/documents/hr/合同.pdf',
       documentPath: 'documents/hr/合同.pdf',
-      workspacePath: '/vault',
       teamId: 'team-1',
       readText,
     })
@@ -129,7 +129,6 @@ describe('proposeDocumentToKnowledge', () => {
     await proposeDocumentToKnowledge({
       absPath: '/vault/documents/hr/扫描合同.pdf',
       documentPath: 'documents/hr/扫描合同.pdf',
-      workspacePath: '/vault',
       teamId: 'team-1',
       readText,
     })
@@ -142,13 +141,28 @@ describe('proposeDocumentToKnowledge', () => {
     expect(payload.suggestions.some((item) => item.text.includes('未能识别扫描件'))).toBe(true)
   })
 
+  it('stops when the document did not arrive, instead of proposing an empty draft', async () => {
+    fetchDocuments.mockResolvedValue(0)
+    const { proposeDocumentToKnowledge } = await import('@/lib/knowledge/propose-from-document')
+    await expect(
+      proposeDocumentToKnowledge({
+        absPath: '/vault/documents/finance/对账口径.md',
+        documentPath: 'documents/finance/对账口径.md',
+        needsFetch: true,
+        teamId: 'team-1',
+        readText,
+      }),
+    ).rejects.toThrow()
+    expect(readText).not.toHaveBeenCalled()
+    expect(proposeKnowledgeCandidate).not.toHaveBeenCalled()
+  })
+
   it('fetches a listed-only document before reading', async () => {
     readText.mockResolvedValue('结论：以渠道单号为准。')
     const { proposeDocumentToKnowledge } = await import('@/lib/knowledge/propose-from-document')
     await proposeDocumentToKnowledge({
       absPath: '/vault/documents/finance/对账口径.md',
       documentPath: 'documents/finance/对账口径.md',
-      workspacePath: '/vault',
       needsFetch: true,
       teamId: 'team-1',
       readText,

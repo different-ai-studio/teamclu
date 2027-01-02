@@ -2,7 +2,8 @@
 
 export function documentsSearchAbsPath(documentsRoot: string, syncKey: string): string | null {
   const key = syncKey.replace(/\\/g, '/')
-  if (!key.startsWith('documents/') || key.includes('..')) return null
+  // By segment: `报告..pdf` is an ordinary name, `../` is not.
+  if (!key.startsWith('documents/') || key.split('/').includes('..')) return null
   const rel = key.slice('documents/'.length)
   if (!rel) return null
   const separator = documentsRoot.includes('\\') ? '\\' : '/'

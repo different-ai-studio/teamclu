@@ -39,6 +39,83 @@ tags:
   - name: Memories
     description: Team and personal operational memories, candidates, core prompt digests, and recall.
 paths:
+  /internal/app-gateway/authorize:
+    post:
+      operationId: authorizeAppGatewayRequest
+      summary: Decide one ordinary App request on the private Apps Kong listener
+      x-internal: true
+      servers:
+        - url: http://app-gateway-auth.internal.invalid:9001
+          description: Private HTTP listener restricted by NetworkPolicy. Placeholder, never publish on the API host.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [host, method, requestTarget, requestId]
+              properties:
+                host: {type: string, minLength: 1, maxLength: 253}
+                method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]}
+                requestTarget: {type: string, minLength: 1, maxLength: 8192}
+                requestId: {type: string, minLength: 1, maxLength: 128}
+                appSession: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+                embedToken: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+      responses:
+        '200':
+          description: One non-cacheable decision, never forward this JSON to the browser.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, appId, environmentId, originHost, originAuthorization, identity, renewalCookie]
+                    properties:
+                      decision: {type: string, const: allow}
+                      appId: {type: string, format: uuid}
+                      environmentId: {type: [string, 'null'], format: uuid}
+                      originHost: {type: string, format: hostname}
+                      originAuthorization: {type: string, pattern: '^Bearer .+'}
+                      renewalCookie: {type: [string, 'null']}
+                      identity:
+                        type: [object, 'null']
+                        additionalProperties: false
+                        required: [userId]
+                        properties:
+                          userId: {type: string}
+                          email: {type: string}
+                          orgId: {type: string}
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, status, location]
+                    properties:
+                      decision: {type: string, const: respond}
+                      status: {type: integer, const: 302}
+                      location: {type: string, format: uri}
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, status]
+                    properties:
+                      decision: {type: string, const: respond}
+                      status: {type: integer, enum: [400, 403, 404, 503]}
+        '400':
+          description: Malformed JSON or invalid UTF-8.
+        '404':
+          description: Unexpected request target on the private listener.
+        '405':
+          description: Only POST is accepted.
+        '413':
+          description: Metadata exceeds 32768 bytes.
+        '415':
+          description: Expected uncompressed application/json in UTF-8.
+        '503':
+          description: Authorization service unavailable. Never retry through a different proxy.
   /v1/diagnostics:
     post:
       operationId: uploadDiagnosticZip
@@ -4066,13 +4143,18 @@ paths:
   /v1/teams/{teamId}/ui-templates:
     get:
       operationId: listUiTemplates
-      summary: List team declarative dynamic UI templates (#2815)
+      summary: List team and projected partner declarative dynamic UI templates (#2815, #2933)
+      description: >
+        Returns team-owned declarative UI templates merged with read-only
+        templates projected from active partner capability packs bound to the
+        team's organization. A team-owned template with the same slug overrides
+        the projected partner template.
       tags: [DynamicUI]
       parameters:
         - $ref: "#/components/parameters/TeamId"
       responses:
         "200":
-          description: Team UI templates list.
+          description: Team UI templates list (including partner-projected templates carrying `managedByPartner`).
           content:
             application/json:
               schema:
@@ -4080,7 +4162,7 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { type: object }
+                    items: { $ref: "#/components/schemas/TeamUiTemplate" }
         "403": { $ref: "#/components/responses/Error" }
     put:
       operationId: upsertUiTemplate
@@ -4103,6 +4185,9 @@ paths:
     delete:
       operationId: deleteUiTemplate
       summary: Delete a team declarative dynamic UI template (#2815)
+      description: >
+        Deletes a team-owned UI template. Returns 403 when attempting to delete
+        a read-only partner-managed template with no team-owned override.
       tags: [DynamicUI]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -4112,6 +4197,7 @@ paths:
           schema: { type: string }
       responses:
         "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/views:
     get:
       operationId: listAppViews
@@ -10425,6 +10511,170 @@ paths:
               schema: { type: object }
         "400": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/skill-blobs/prepare:
+    post:
+      operationId: partnerPrepareSkillBlob
+      summary: Prepare a content-addressed blob upload for a partner skill (S2S)
+      description: |
+        Authenticated by `PARTNER_CATALOG_PUBLISH_SECRETS[provider]` via
+        `Authorization: Bearer <secret>`. Returns a presigned upload URL when
+        the object is not already stored.
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentHash, size]
+              properties:
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+                size: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Blob status and optional presigned PUT URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contentHash, size, objectPath, requiresUpload, presignedPut]
+                properties:
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  objectPath: { type: string }
+                  requiresUpload: { type: boolean }
+                  presignedPut: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/skills/{slug}/versions:
+    put:
+      operationId: partnerPublishSkillVersion
+      summary: Publish a new version of a partner-scoped skill (S2S)
+      description: |
+        Creates or updates a `visibility=partner` skill under `provider` and
+        publishes the next monotonic version. Partner skills never appear in the
+        public marketplace catalog. Enforces all 6 required publish fields.
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentHash, size, summary, category, whenToUse, whenNotToUse, changelog]
+              properties:
+                displayName: { type: string }
+                owner: { type: string }
+                publisher: { type: string }
+                summary: { type: string, maxLength: 200 }
+                category: { type: string }
+                whenToUse: { type: string }
+                whenNotToUse: { type: string }
+                requires: { type: [object, array, string, "null"] }
+                tags:
+                  type: array
+                  items: { type: string }
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+                size: { type: integer, minimum: 0 }
+                changelog: { type: string }
+      responses:
+        "200":
+          description: Published skill and version.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [skill, version]
+                properties:
+                  skill: { type: object }
+                  version: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/packs/{slug}:
+    get:
+      operationId: partnerGetPack
+      summary: Read a partner capability pack and its revision history (S2S)
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Partner capability pack with revision list.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerCapabilityPack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: partnerUpsertPack
+      summary: Create or update a partner capability pack and record a revision snapshot (S2S)
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PartnerCapabilityPackWrite" }
+      responses:
+        "200":
+          description: Published partner capability pack.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/packs/{slug}/rollback:
+    post:
+      operationId: partnerRollbackPack
+      summary: Roll back a partner capability pack to an earlier revision snapshot (S2S)
+      description: |
+        Restores skills, connectors, and pack metadata from an earlier revision
+        snapshot as a new monotonic revision number.
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 1 }
+                changelog: { type: string }
+      responses:
+        "200":
+          description: Rolled-back partner capability pack at the new monotonic revision.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/{provider}/handoff:
     post:
       operationId: ssoCreatePartnerHandoff
@@ -10434,11 +10684,12 @@ paths:
         (`SSO_HANDOFF_PARTNER_SECRETS`). Fails fast with 403 `org_not_connected`
         when the partner tenant is not yet bound and `role` is `member`; an
         `owner` or `admin` may mint a handoff that will JIT-provision the
-        TeamClu org on redeem.
+        TeamClu org on redeem. Optionally carries opaque `connectorBootstrap`
+        grants delivered once on redeem for automatic CLI sign-in.
       tags: [Auth]
       security: []
       parameters:
-        - { name: provider, in: path, required: true, schema: { type: string, enum: [betly] } }
+        - { name: provider, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -10454,6 +10705,10 @@ paths:
                 displayName: { type: string }
                 mobile: { type: string }
                 email: { type: string }
+                connectorBootstrap:
+                  type: array
+                  maxItems: 5
+                  items: { $ref: "#/components/schemas/ConnectorBootstrapItem" }
       responses:
         "200":
           description: One-time handoff login code and URLs
@@ -10509,9 +10764,10 @@ paths:
       operationId: ssoRedeemPartnerHandoff
       summary: Atomically consume a partner handoff code and return a TeamClu session
       description: |
-        One-time: burns the handoff code atomically, runs JIT org/identity
-        provisioning if needed, and returns the GoTrue session payload (same
-        shape as `POST /v1/auth/sso/exchange`).
+        One-time: burns the handoff code atomically (wiping any stored
+        `connectorBootstrap` from `sso_flows`), runs JIT org/identity
+        provisioning if needed, and returns the GoTrue session payload (plus
+        `connectorBootstrap` once if present).
       tags: [Auth]
       security: []
       requestBody:
@@ -17889,6 +18145,14 @@ components:
         loginArgs:
           type: array
           items: { type: string }
+        bootstrapLoginArgs:
+          type: array
+          items: { type: string }
+          description: Optional CLI args for automatic stdin grant sign-in (partner connectors).
+        runtimeEnv:
+          type: object
+          additionalProperties: { type: string }
+          description: Static non-sensitive environment variables injected when running this CLI.
         loginMode:
           type: string
           enum: [none, qrcode, browser, device_code, token]
@@ -17926,6 +18190,11 @@ components:
           type: array
           items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
         installed: { type: boolean }
+        managedByPartner: { type: [string, "null"] }
+        installPolicy:
+          type: string
+          enum: [opt_in, org_required]
+        revision: { type: [integer, "null"] }
         createdBy: { type: [string, "null"], format: uuid }
         updatedBy: { type: [string, "null"], format: uuid }
         createdAt: { type: [string, "null"], format: date-time }
@@ -17945,6 +18214,111 @@ components:
         connectors:
           type: array
           items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+    ConnectorBootstrapItem:
+      type: object
+      required: [connectorKey, grant]
+      properties:
+        connectorKey: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        grant: { type: string, minLength: 1, maxLength: 4096 }
+    PartnerCapabilityPackSkill:
+      type: object
+      required: [slug]
+      properties:
+        slug: { type: string }
+        pinnedVersion: { type: [integer, "null"], minimum: 1 }
+    PartnerCapabilityPackUiTemplate:
+      type: object
+      required: [slug, name, specTemplate]
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9/_-]{0,95}$"
+          description: Must be namespaced under `<provider>/` (e.g. `betly/store-daily-kpi`).
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, maxLength: 400 }
+        inputSchema: { type: object }
+        specTemplate:
+          type: object
+          required: [root, elements]
+          description: Declarative json-render Spec using only whitelisted TeamClu catalog components.
+        boundSkillOrApi: { type: [string, "null"], maxLength: 128 }
+    TeamUiTemplate:
+      type: object
+      properties:
+        id: { type: string }
+        teamId: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        inputSchema: { type: object }
+        specTemplate: { type: object }
+        boundSkillOrApi: { type: [string, "null"] }
+        version: { type: integer, minimum: 1 }
+        visibility: { type: string, enum: [team, org] }
+        managedByPartner: { type: [string, "null"] }
+        packSlug: { type: [string, "null"] }
+        updatedAt: { type: string, format: date-time }
+    PartnerCapabilityPackWrite:
+      type: object
+      required: [displayName]
+      properties:
+        displayName: { type: string, minLength: 1, maxLength: 80 }
+        summary: { type: string, maxLength: 400 }
+        installPolicy: { type: string, enum: [opt_in, org_required], default: org_required }
+        autoEnable: { type: boolean, default: true }
+        changelog: { type: string }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        uiTemplates:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
+        knowledgeMounts:
+          type: array
+          items: { type: object }
+        knowledgeSeeds:
+          type: array
+          items: { type: object }
+    PartnerCapabilityPack:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string }
+        slug: { type: string }
+        displayName: { type: string }
+        summary: { type: string }
+        installPolicy: { type: string, enum: [opt_in, org_required] }
+        autoEnable: { type: boolean }
+        revision: { type: integer, minimum: 1 }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        uiTemplates:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
+        knowledgeMounts:
+          type: array
+          items: { type: object }
+        knowledgeSeeds:
+          type: array
+          items: { type: object }
+        revisions:
+          type: array
+          items:
+            type: object
+            properties:
+              revision: { type: integer }
+              changelog: { type: string }
+              publishedAt: { type: string, format: date-time }
+        publishedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: [string, "null"], format: date-time }
+        updatedAt: { type: [string, "null"], format: date-time }
     TeamCapabilityPackInstall:
       type: object
       properties:
@@ -17971,6 +18345,11 @@ components:
         env: { type: [object, "null"], additionalProperties: { type: string } }
         description: { type: [string, "null"] }
         installed: { type: boolean }
+        managedByPartner: { type: [string, "null"] }
+        installPolicy:
+          type: string
+          enum: [opt_in, org_required]
+        revision: { type: [integer, "null"] }
         createdBy: { type: [string, "null"], format: uuid }
         updatedBy: { type: [string, "null"], format: uuid }
         createdAt: { type: [string, "null"], format: date-time }

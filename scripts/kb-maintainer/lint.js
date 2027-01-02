@@ -61,7 +61,11 @@ function lintBatch(opts) {
     if (Buffer.byteLength(fs.readFileSync(abs), "utf8") > maxChars) {
       errors.push(`${rel}: exceeds ${maxChars} chars`);
     }
-    for (const source of parsed.frontmatter.sources || []) {
+    if (!Array.isArray(parsed.frontmatter.sources) || parsed.frontmatter.sources.length === 0) {
+      errors.push(`${rel}: sources required`);
+      continue;
+    }
+    for (const source of parsed.frontmatter.sources) {
       const recorded = sources[source.path];
       if (!recorded || recorded.status !== "imported") {
         errors.push(`${rel}: source not in current set: ${source.path}`);

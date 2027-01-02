@@ -800,6 +800,15 @@ impl DaemonServer {
                                     );
                             }
                         }
+                        // Only team-gateway calls land in this ledger, so a
+                        // recorded sum belongs on this turn's reply. Custom
+                        // models never add to it.
+                        if let Some(credits) = self.runtime_context.turn_credits().take(agent_id) {
+                            metadata_json = crate::runtime::turn_credits::stamp_credits(
+                                &metadata_json,
+                                credits,
+                            );
+                        }
                     }
                     let mut cloud_ok = true;
                     let mut trace_targets = Vec::new();
@@ -917,6 +926,9 @@ impl DaemonServer {
             )
         {
             self.turn_traces.discard(agent_id);
+            // Persist already took the sum. Anything left belongs to a turn
+            // that never wrote a reply, and must not land on the next one.
+            let _ = self.runtime_context.turn_credits().take(agent_id);
         }
 
         if defer_idle_status_update {
@@ -1948,7 +1960,7 @@ impl DaemonServer {
         if mention_actor_ids.is_empty() || message.content.trim().is_empty() {
             return;
         }
-        let Some(mgr) = self.channel_mgr.as_ref() else {
+        let Some(mgr) = self.channel_mgr.clone() else {
             return;
         };
 
@@ -2004,15 +2016,19 @@ impl DaemonServer {
         // previous message came from the bot, so an unattributed line reads as
         // the agent suddenly speaking on its own.
         let body = outbound_body(sender_display, &message.content);
-        match mgr.dispatch_send(channel, &target, Some(&body), None).await {
-            Ok(()) => info!(
-                session_id,
-                channel,
-                mentioned = mentioned.len(),
-                "external mention: pushed to chat"
-            ),
-            Err(e) => warn!(session_id, channel, error = %e, "external mention: push failed"),
-        }
+        // In its own task: the channel's ack can take many seconds, and this
+        // runs on the loop every other message goes through.
+        let session_id = session_id.to_string();
+        let mentioned = mentioned.len();
+        tokio::spawn(async move {
+            match mgr.dispatch_send(channel, &target, Some(&body), None).await {
+                Ok(()) => info!(
+                    session_id,
+                    channel, mentioned, "external mention: pushed to chat"
+                ),
+                Err(e) => warn!(session_id, channel, error = %e, "external mention: push failed"),
+            }
+        });
     }
 
     /// Single sink for agent-originated envelopes. Fans out to

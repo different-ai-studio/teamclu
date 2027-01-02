@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { appsRepo, appsSupabase } from "../fixtures/apps-repository.js";
+import { ApiError } from "../../src/lib/http-utils.js";
 import { makeFcOps } from "../../src/lib/app-platform/aliyun/fc.js";
 
 const appId = randomUUID(), appEnvironmentId = randomUUID(), attemptId = randomUUID();
@@ -113,6 +114,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     git_remote_url: "https://github.com/example/demo.git", deploy_attempt_id: randomUUID() };
   const priorDeployment = randomUUID();
   let baseline: "initial" | "success" | "lost" | undefined;
+  let previouslyServing: string | null = null;
   let publisherId: string | undefined;
   const secrets: any[] = [];
   const db = appsSupabase({ sharedState: { apps: [app], app_secrets: secrets, app_secret_mode: [{ singleton: true, enabled: true }],
@@ -132,7 +134,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
   let op: any, secret: any, state = "", pinned = false, revoked = false, claimError = "";
   const stage = () => "env-deployments/" + appEnvironmentId + "/" + op.attemptId + "/code.zip";
   const sealed = () => "app-releases/" + appId + "/" + op.attemptId + "/" + "f".repeat(64) + "/code.zip";
-  let recover = false, mismatchedAudit = false;
+  let recover = false, mismatchedAudit = false, corruptZip = false;
   const original = () => ({kind: "zip" as const, locator: "oss://stage/" + sealed(), versionId: "v1", crc64: "123", size: 10, digest: buildProof.artifactDigest});
   const sibling = () => sealed().replace("f".repeat(64), "a".repeat(64));
   const recovered = () => ({...original(), locator: "oss://stage/" + sibling(), versionId: "v3"});
@@ -154,6 +156,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     },
     async seal(args) {
       assert.equal(args.key, stage());
+      if (corruptZip) throw new ApiError(422, "invalid_deploy_artifact", "Invalid archive");
       await args.beforeWrite();
       calls.push("copy");
       return original();
@@ -179,13 +182,13 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
       if (baseline !== "initial" || attached) bindings.push({ purpose: "trigger", external_id: "trigger", resource_locator: "trigger:trigger",
         evidence: { functionName: code }, account_id: "123", region, generation: "1", infra_profile: null, is_exclusive: true });
     }
-    if (live || baseline) for (const [purpose, external_id] of [["function_address", code], ["function", "fixture"]]) {
+    if (live || baseline || previouslyServing) for (const [purpose, external_id] of [["function_address", code], ["function", "fixture"]]) {
       bindings.push({ purpose, external_id, evidence: { functionName: code }, account_id: "123", region,
         resource_locator: purpose + ":" + external_id, generation: "1", infra_profile: null, is_exclusive: true });
     }
     const resources = { app: { id: appId, org_id: app.org_id, slug: app.slug, app_code: app.app_code, infra_profile: null,
       function_naming_mode: "environment_code", fc_function_name: code, fc_region: region, oss_bucket: null },
-      code, environmentId: appEnvironmentId, initial: baseline === "initial", generation: "1", bindings, currentDeploymentId: live ? op.attemptId : baseline ? priorDeployment : null };
+      code, environmentId: appEnvironmentId, initial: baseline === "initial", generation: "1", bindings, currentDeploymentId: live ? op.attemptId : baseline ? priorDeployment : previouslyServing };
     if (baseline && name === "read_fc_mode") return { data: "legacy" };
     if (baseline && name === "fc_baseline") {
       const { p_step: step, p_input: body } = args;
@@ -266,7 +269,7 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
         case "assert": return { data: true };
         case "upload": state = "uploading"; return { data: true };
         case "uploaded": state = "awaiting_build"; return { data: { ...app, ...projection } };
-        case "buildFailed": calls.push("buildFailed"); return { data: true };
+        case "buildFailed": calls.push("buildFailed"); state = "failed"; return { data: true };
         case "claim":
           calls.push("claim");
           if (claimError === "rejected") return { error: { code: "PT409" } };
@@ -441,6 +444,26 @@ test("scoped ZIP from preflight through live and GET uses only sealed evidence a
     const upload = await service.deployApp(appId, { ...draft, preflightToken: next.token, attemptId: next.attemptId });
     return { ...finish, deployToken: upload.deployToken, attemptId: upload.attemptId };
   }
+  await t.test("a bad ZIP ends only the new attempt and permits a corrected deploy of the same commit", async sub => {
+    calls.length = 0;
+    previouslyServing = priorDeployment;
+    sub.after(() => { previouslyServing = null; corruptZip = false; });
+    const bad = await nextAttempt();
+    corruptZip = true;
+    await assert.rejects(service.finalizeDeploy(appId, bad), { statusCode: 422, code: "invalid_deploy_artifact" });
+    assert.deepEqual(calls, ["sign", "buildFailed"]);
+    assert.equal(state, "failed");
+    const { data: existing } = await db.rpc("read_app_environment_resources", {});
+    assert.equal(existing.currentDeploymentId, priorDeployment);
+    corruptZip = false;
+    calls.length = 0;
+    const next = await service.preflightAppDeploy(appId, draft);
+    assert.notEqual(next.attemptId, bad.attemptId);
+    const upload = await service.deployApp(appId, { ...draft, preflightToken: next.token, attemptId: next.attemptId });
+    const good = { ...bad, deployToken: upload.deployToken, attemptId: upload.attemptId };
+    assert.deepEqual(await service.finalizeDeploy(appId, good), { id: appId, ...receipt, attemptId: good.attemptId });
+    assert.deepEqual(calls, ["sign", "copy", "seal", "claim", "fc", "succeeded"]);
+  });
   await t.test("mismatched recovery acknowledgement stops before claim and FC", async () => {
     calls.length = 0;
     recover = mismatchedAudit = true;

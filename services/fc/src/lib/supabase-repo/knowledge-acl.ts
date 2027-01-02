@@ -19,6 +19,7 @@ import { ApiError } from "../http-utils.js";
 import { parseEnforcement, type AclEnforcement } from "../document-library-access.js";
 import {
   MAX_ACL_RULES_PER_TEAM,
+  hasLikeMetachars,
   invalidateTeamAcl,
   validateAclPrefix,
 } from "../sync-acl.js";
@@ -107,14 +108,7 @@ export async function resurfaceAclPrefix(admin: any, teamId: string, pathPrefix:
   }
 }
 
-/**
- * `%` and `_` are LIKE wildcards, `\` is its escape character, and PostgREST
- * also turns `*` into `%`. A folder name holding any of them cannot go into a
- * `like` filter as-is: `documents/a_b/%` also matches `documents/axb/…`.
- */
-export function hasLikeMetachars(pathPrefix: string): boolean {
-  return /[%_*\\]/.test(pathPrefix);
-}
+export { hasLikeMetachars };
 
 const PAGE = 1000;
 const ID_BATCH = 200;
@@ -148,6 +142,20 @@ export async function filesUnderPrefix(
     }
     if (rows.length < PAGE) return matched;
   }
+}
+
+async function countFilesUnder(admin: any, teamId: string, pathPrefix: string): Promise<number> {
+  if (hasLikeMetachars(pathPrefix)) {
+    return (await filesUnderPrefix(admin, teamId, pathPrefix, { liveOnly: true })).length;
+  }
+  const { count, error } = await admin
+    .from("amuxc_files")
+    .select("id", { count: "exact", head: true })
+    .eq("team_id", teamId)
+    .eq("deleted", false)
+    .like("path", `${pathPrefix}%`);
+  if (error) throw error;
+  return typeof count === "number" ? count : 0;
 }
 
 export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
@@ -185,13 +193,7 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
     keepActorIds: string[],
     enforcement: AclEnforcement,
   ): Promise<AclImpact> {
-    const { count, error } = await admin
-      .from("amuxc_files")
-      .select("id", { count: "exact", head: true })
-      .eq("team_id", teamId)
-      .eq("deleted", false)
-      .like("path", `${pathPrefix}%`);
-    if (error) throw error;
+    const affectedFiles = await countFilesUnder(admin, teamId, pathPrefix);
 
     const { data: members, error: mErr } = await admin
       .from("actors")
@@ -202,7 +204,7 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
 
     const keep = new Set(keepActorIds);
     return {
-      affectedFiles: typeof count === "number" ? count : 0,
+      affectedFiles,
       affectedMembers: (members ?? []).filter((m: any) => !keep.has(m.id)).length,
       effect: enforcement === "writers" ? "lose_write" : "stop_sync",
     };
@@ -442,13 +444,14 @@ export function makeKnowledgeAclRepo(host: KnowledgeAclHost) {
         await resurfaceAclPrefix(admin, teamId, rule.path_prefix);
       }
 
-      await admin
+      const { error: ruleErr } = await admin
         .from("amuxc_path_acl")
         .update({
           updated_at: new Date().toISOString(),
           ...(nextEnforcement ? { enforcement: nextEnforcement } : {}),
         })
         .eq("id", aclId);
+      if (ruleErr) throw ruleErr;
 
       invalidateTeamAcl(teamId);
       const byAcl = await grantsFor(admin, [aclId]);

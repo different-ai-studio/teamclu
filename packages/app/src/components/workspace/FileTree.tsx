@@ -66,6 +66,7 @@ import { FileTreeItem, InlineInput } from "./FileTreeNode";
 import {
   createNewFile,
   createNewFolder,
+  pathExists,
   renameItem,
   deleteItem,
   revealInFinder,
@@ -295,6 +296,33 @@ export function FileTree({
     }
   }, [aclTeamId, syncRoot]);
 
+  /**
+   * Names in `dir` the team already has and this device has not downloaded.
+   * Nothing is on disk for them, so an exists check cannot see the collision;
+   * writing one would come back from the next sync as a conflict. Empty outside
+   * 资料库.
+   */
+  const listedNamesIn = useCallback((dir: string): ReadonlySet<string> => {
+    const key = teamSyncKeyForPath(dir, { syncRoot, workspacePath });
+    const known = knownDocsRef.current;
+    return new Set([
+      ...reservedDocumentBasenames(key, known.keys()),
+      ...reservedDocumentFolderNames(key, known.keys()),
+    ]);
+  }, [syncRoot, workspacePath]);
+  const toastListedName = useCallback((name: string) => {
+    toast.error(t('fileExplorer.importRemoteName', {
+      defaultValue: '"{{name}}" is already in this folder and has not been downloaded here, so it was left unchanged.',
+      name,
+    }));
+  }, [t]);
+  const toastNameTaken = useCallback((name: string) => {
+    toast.error(t('fileExplorer.nameTaken', {
+      defaultValue: '"{{name}}" already exists in this folder',
+      name,
+    }));
+  }, [t]);
+
   // A sync is what adds to the listing, and it writes nothing to disk for a new
   // document — so the file watcher that refreshes the rest of the tree never
   // fires for one. Re-read on every sync this window hears about, and on focus,
@@ -413,8 +441,6 @@ export function FileTree({
   const [dragSourcePath, setDragSourcePath] = useState<string | null>(null);
   const dragOverPathRef = useRef<string | null>(null);
   useEffect(() => { dragOverPathRef.current = dragOverPath; }, [dragOverPath]);
-  const pushUndoRef = useRef(pushUndo);
-  useEffect(() => { pushUndoRef.current = pushUndo; }, [pushUndo]);
 
   // Per-file sync status is keyed by SYNC KEY (see `badges` above), not by a
   // workspace-relative path — the same document is reachable through two
@@ -486,6 +512,11 @@ export function FileTree({
         setCreatingIn(null);
         return;
       }
+      if (listedNamesIn(dirPath).has(name)) {
+        toastListedName(name);
+        setCreatingIn(null);
+        return;
+      }
       const success =
         type === "file"
           ? await createNewFile(dirPath, name)
@@ -497,12 +528,14 @@ export function FileTree({
         if (type === "file") {
           selectFile(joinPathLike(dirPath, name));
         }
+      } else if (await pathExists(joinPathLike(dirPath, name))) {
+        toastNameTaken(name);
       } else {
         toast.error(t('fileExplorer.createFailed', { name, defaultValue: 'Could not create "{{name}}"' }));
       }
       setCreatingIn(null);
     },
-    [creatingIn, refreshFileTree, expandDirectory, selectFile, defaultFileExtension, t],
+    [creatingIn, refreshFileTree, expandDirectory, selectFile, defaultFileExtension, listedNamesIn, toastListedName, toastNameTaken, t],
   );
 
   const handleRename = useCallback((path: string) => {
@@ -521,9 +554,15 @@ export function FileTree({
       const newPath = joinPathLike(parentDir, newName);
 
       if (newPath !== oldPath) {
+        if (listedNamesIn(parentDir).has(newName)) {
+          toastListedName(newName);
+          setRenamingPath(null);
+          return;
+        }
         const success = await renameItem(oldPath, newPath);
         if (!success) {
-          toast.error(t('fileExplorer.renameFailed', 'Rename failed'));
+          if (await pathExists(newPath)) toastNameTaken(newName);
+          else toast.error(t('fileExplorer.renameFailed', 'Rename failed'));
         } else {
           pushUndo({
             type: 'rename',
@@ -538,7 +577,7 @@ export function FileTree({
       }
       setRenamingPath(null);
     },
-    [refreshFileTree, expandDirectory, pushUndo, t],
+    [refreshFileTree, expandDirectory, pushUndo, listedNamesIn, toastListedName, toastNameTaken, t],
   );
 
   const handleRenameCancel = useCallback(() => {
@@ -617,9 +656,9 @@ export function FileTree({
       clearSelection,
     } = useWorkspaceStore.getState();
     const inDocuments = Boolean(documentsTarget);
+    const failed: string[] = [];
 
     if (deleteConfirm.isBatch) {
-      let allSuccess = true;
       for (const filePath of currentSelectedFiles) {
         const findNode = (nodes: FileNode[], targetPath: string): FileNode | null => {
           for (const node of nodes) {
@@ -634,54 +673,58 @@ export function FileTree({
         const node = findNode(currentFileTree, filePath);
         const isDir = node?.type === "directory";
         // Backup content for undo (text files only)
-        if (!inDocuments && !isDir && workspacePath) {
-          const content = await readFileContent(workspacePath, filePath);
-          if (content !== undefined) {
-            pushUndo({
-              type: 'delete',
-              description: `Delete ${basenameOf(filePath)}`,
-              originalPath: filePath,
-              isDirectory: false,
-              content,
-            });
-          }
-        }
+        const content = !inDocuments && !isDir && workspacePath
+          ? await readFileContent(workspacePath, filePath)
+          : undefined;
         const success = inDocuments
           ? await deleteDocumentsEntry(filePath, isDir ?? false)
           : await deleteItem(filePath, isDir ?? false);
-        if (!success) allSuccess = false;
-      }
-      if (allSuccess) {
-        if (inDocuments) await useOssSyncStore.getState().syncNow();
-        await refreshFileTree();
-        if (inDocuments) await refreshKnown();
-        clearSelection();
-      }
-    } else {
-      // Backup for undo
-      if (!inDocuments && !deleteConfirm.isDirectory && workspacePath) {
-        const content = await readFileContent(workspacePath, deleteConfirm.path);
-        if (content !== undefined) {
+        if (!success) {
+          failed.push(basenameOf(filePath));
+        } else if (content !== undefined) {
           pushUndo({
             type: 'delete',
-            description: `Delete ${deleteConfirm.name}`,
-            originalPath: deleteConfirm.path,
+            description: `Delete ${basenameOf(filePath)}`,
+            originalPath: filePath,
             isDirectory: false,
             content,
           });
         }
       }
+      clearSelection();
+    } else {
+      // Backup for undo
+      const content = !inDocuments && !deleteConfirm.isDirectory && workspacePath
+        ? await readFileContent(workspacePath, deleteConfirm.path)
+        : undefined;
       const success = inDocuments
         ? await deleteDocumentsEntry(deleteConfirm.path, deleteConfirm.isDirectory)
         : await deleteItem(deleteConfirm.path, deleteConfirm.isDirectory, workspacePath ?? undefined);
-      if (success) {
-        if (inDocuments) await useOssSyncStore.getState().syncNow();
-        await refreshFileTree();
-        if (inDocuments) await refreshKnown();
+      if (!success) {
+        failed.push(deleteConfirm.name);
+      } else if (content !== undefined) {
+        pushUndo({
+          type: 'delete',
+          description: `Delete ${deleteConfirm.name}`,
+          originalPath: deleteConfirm.path,
+          isDirectory: false,
+          content,
+        });
       }
     }
+    if (failed.length > 0) {
+      toast.error(t('fileExplorer.deleteFailed', {
+        defaultValue: 'Could not delete {{names}}',
+        names: failed.join(', '),
+      }));
+    }
+    // Refreshed after a failure too: the rest of a batch, or part of a folder,
+    // is already gone from disk.
+    if (inDocuments) await useOssSyncStore.getState().syncNow();
+    await refreshFileTree();
+    if (inDocuments) await refreshKnown();
     setDeleteConfirm(null);
-  }, [deleteConfirm, refreshFileTree, pushUndo, workspacePath, documentsTarget, deleteDocumentsEntry, refreshKnown]);
+  }, [deleteConfirm, refreshFileTree, pushUndo, workspacePath, documentsTarget, deleteDocumentsEntry, refreshKnown, t]);
 
   const handleCopyPath = useCallback((path: string) => {
     copyToClipboard(path);
@@ -778,7 +821,7 @@ export function FileTree({
       : [...knownDocs.keys()].filter((k) => k.startsWith(`${key}/`));
     if (targets.length === 0) return false;
 
-    const { fetchDocuments } = await import('@/lib/daemon/daemon-local-client');
+    const { fetchDocuments, listKnownDocuments } = await import('@/lib/daemon/daemon-local-client');
 
     // One file needs no progress reporting; the row's own state is enough.
     if (targets.length === 1) {
@@ -832,10 +875,17 @@ export function FileTree({
       if (downloadCancelRef.current) break;
       const chunk = targets.slice(i, i + CHUNK);
       try {
-        await fetchDocuments(aclTeamId, chunk);
+        const fetched = await fetchDocuments(aclTeamId, chunk);
+        // Short of the full count, whatever is still only listed is what failed.
+        const stillListed = fetched < chunk.length
+          ? new Set((await listKnownDocuments(aclTeamId)).map((item) => item.path))
+          : new Set<string>();
+        const missed = chunk.filter((c) => stillListed.has(c));
+        failed += missed.length;
         setFailedDownloads((prev) => {
           const next = new Set(prev);
           for (const c of chunk) next.delete(c);
+          for (const c of missed) next.add(c);
           return next;
         });
       } catch {
@@ -906,17 +956,16 @@ export function FileTree({
   const handleSaveToKnowledge = useCallback(
     (path: string) => {
       const key = teamSyncKeyForPath(path, { syncRoot, workspacePath });
-      if (!key || !key.startsWith('documents/') || !workspacePath) return;
+      if (!key || !key.startsWith('documents/')) return;
       const toastId = `knowledge-extract-${key}`;
       toast.loading(t('knowledgeReview.extracting', '正在抽出资料正文…'), { id: toastId });
       void proposeDocumentToKnowledge(
         {
           absPath: path,
           documentPath: key,
-          workspacePath,
           needsFetch: knownDocs.has(key),
           teamId: aclTeamId ?? undefined,
-          readText: readFileContent,
+          readText: (absPath) => readFileContent(workspacePath ?? '', absPath),
         },
         (progress) => {
           if (progress.stage === 'ocr') {
@@ -1125,8 +1174,13 @@ export function FileTree({
     }
   }, [expandDirectory, refreshFileTree, t, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath]);
 
+  const pasteInto = useCallback((targetDir: string) => {
+    const reserved = listedNamesIn(targetDir);
+    return reserved.size > 0 ? pasteFiles(targetDir, reserved) : pasteFiles(targetDir);
+  }, [pasteFiles, listedNamesIn]);
+
   const handlePaste = useCallback(async (targetDir: string) => {
-    const success = await pasteFiles(targetDir);
+    const success = await pasteInto(targetDir);
     if (success) {
       await expandDirectory(targetDir);
       return;
@@ -1136,7 +1190,7 @@ export function FileTree({
     if (clipboardPaths.length > 0 || systemClipboardHasFiles) {
       toast.error(t('fileExplorer.pasteFailed', 'Paste failed'));
     }
-  }, [pasteFiles, expandDirectory, clipboardPaths, systemClipboardHasFiles, t]);
+  }, [pasteInto, expandDirectory, clipboardPaths, systemClipboardHasFiles, t]);
 
   // ── Duplicate handler ──
   const handleDuplicate = useCallback(async (path: string) => {
@@ -1149,6 +1203,56 @@ export function FileTree({
   }, [refreshFileTree, t]);
 
   // ── Drag and drop handlers ──
+  /**
+   * Whether a dragged row may land in `targetDir`; says why when it may not.
+   *
+   * A listed-only directory is not on disk, so its shell is created first. A
+   * name the team already has is refused — a move onto that path would collide
+   * with the file that has not been downloaded here.
+   */
+  const canDropInto = useCallback(async (sourcePath: string, targetDir: string): Promise<boolean> => {
+    if (!isDocumentsImportTarget(targetDir, { syncRoot, workspacePath })) return true;
+    const prepared = await prepareDocumentsDir(targetDir);
+    if (!prepared.ok) {
+      importDirFailed(prepared.reason);
+      return false;
+    }
+    const fileName = basenameOf(sourcePath);
+    if (listedNamesIn(targetDir).has(fileName)) {
+      toastListedName(fileName);
+      return false;
+    }
+    return true;
+  }, [prepareDocumentsDir, importDirFailed, listedNamesIn, toastListedName, syncRoot, workspacePath]);
+
+  /** Move a row into a directory. Shared by the HTML5 drop and the Tauri one. */
+  const moveInto = useCallback(async (sourcePath: string, targetDir: string) => {
+    if (isSamePath(dirnameOf(sourcePath), targetDir)) return;
+    if (!(await canDropInto(sourcePath, targetDir))) return;
+    const fileName = basenameOf(sourcePath);
+    const newPath = joinPathLike(targetDir, fileName);
+    if (await moveItem(sourcePath, targetDir)) {
+      pushUndo({
+        type: 'move',
+        description: `Move ${fileName} to ${basenameOf(targetDir)}`,
+        originalPath: sourcePath,
+        newPath,
+        isDirectory: false,
+      });
+      await refreshFileTree();
+      await expandDirectory(targetDir);
+    } else if (await pathExists(newPath)) {
+      toastNameTaken(fileName);
+    } else {
+      toast.error(t('fileExplorer.moveFailed', {
+        defaultValue: 'Could not move "{{name}}"',
+        name: fileName,
+      }));
+    }
+  }, [canDropInto, pushUndo, refreshFileTree, expandDirectory, toastNameTaken, t]);
+  const moveIntoRef = useRef(moveInto);
+  moveIntoRef.current = moveInto;
+
   // Track drag source in a ref so Tauri event listeners can access it
   const dragSourcePathRef = useRef<string | null>(null);
 
@@ -1209,51 +1313,20 @@ export function FileTree({
       // Don't drop into own subtree
       if (isPathUnder(targetDirPath, sourcePath)) return;
 
-      const fileName = basenameOf(sourcePath);
-
-      // A listed-only directory is not on disk. Create the shell first, and
-      // refuse a name the team already has — a move onto that path would push
-      // over the file that has not been downloaded here.
-      if (isDocumentsImportTarget(targetDirPath, { syncRoot, workspacePath })) {
-        const prepared = await prepareDocumentsDir(targetDirPath)
-        if (!prepared.ok) {
-          importDirFailed(prepared.reason)
-          return
-        }
-        if (prepared.reservedNames.has(fileName)) {
-          toast.error(t('fileExplorer.importRemoteName', {
-            defaultValue: '"{{name}}" is already in this folder and has not been downloaded here, so it was left unchanged.',
-            name: fileName,
-          }))
-          return
-        }
-      }
-
       // Option/Alt+drag = copy, otherwise move
       if (e.altKey) {
+        if (!(await canDropInto(sourcePath, targetDirPath))) return;
         const success = await copyItem(sourcePath, targetDirPath);
         if (success) {
           await refreshFileTree();
           await expandDirectory(targetDirPath);
         }
       } else {
-        const newPath = joinPathLike(targetDirPath, fileName);
-        const success = await moveItem(sourcePath, targetDirPath);
-        if (success) {
-          pushUndo({
-            type: 'move',
-            description: `Move ${fileName} to ${basenameOf(targetDirPath)}`,
-            originalPath: sourcePath,
-            newPath,
-            isDirectory: false,
-          });
-          await refreshFileTree();
-          await expandDirectory(targetDirPath);
-        }
+        await moveInto(sourcePath, targetDirPath);
       }
       setDragSourcePath(null);
     },
-    [refreshFileTree, expandDirectory, pushUndo, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath, t],
+    [refreshFileTree, expandDirectory, canDropInto, moveInto],
   );
 
   // Filter and flatten tree
@@ -1301,7 +1374,7 @@ export function FileTree({
     handleCut,
     clipboardPaths,
     systemClipboardHasFiles,
-    pasteFiles,
+    pasteFiles: pasteInto,
     treeContainerRef,
     setRenamingPath,
   });
@@ -1367,7 +1440,7 @@ export function FileTree({
     dragSourcePathRef,
     dragOverPathRef,
     flatNodesRef,
-    pushUndoRef,
+    moveIntoRef,
     setDragSourcePath,
     setDragOverPath,
     libraryKind: dropKind,
@@ -1580,7 +1653,13 @@ export function FileTree({
       node.type !== 'directory' &&
       teamSyncKeyForPath(node.path, { syncRoot, workspacePath }) !== null,
     onSelectFile: openTreeFile,
-    onSelectFileRange: selectFileRange,
+    // The rows as drawn: the store's own tree knows neither an external root
+    // nor the filter nor the files that are only listed.
+    onSelectFileRange: (path: string) =>
+      selectFileRange(
+        path,
+        flatNodes.filter((row) => row.node.type === 'file').map((row) => row.node.path),
+      ),
     onToggleFileSelection: toggleFileSelection,
     onExpandDirectory: handleExpandDirectory,
     onCollapseDirectory: handleCollapseDirectory,

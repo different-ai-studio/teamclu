@@ -255,8 +255,10 @@ fn encode_source_ref(path: &str) -> String {
     format!("doc:v1:{}", urlencoding::encode(path))
 }
 
+/// A Markdown file's heading, or the file name. In a CSV, a script or a YAML
+/// file a line that starts with `#` is a comment.
 fn title_of(path: &str, content: Option<&str>) -> String {
-    if let Some(content) = content.filter(|_| is_text_path(path)) {
+    if let Some(content) = content.filter(|_| has_extension(path, &["md"])) {
         for line in content.lines() {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix('#') {
@@ -278,19 +280,16 @@ fn abs_path(team_id: &str, sync_path: &str) -> PathBuf {
     sync_content_root(team_id).join(sync_path)
 }
 
-fn looks_binary(bytes: &[u8]) -> bool {
-    bytes.contains(&0) || std::str::from_utf8(bytes).is_err()
-}
-
-fn read_text_file(path: &Path) -> Result<String, &'static str> {
+fn read_text_file(path: &Path) -> Result<Content, &'static str> {
     let bytes = std::fs::read(path).map_err(|_| "not_found")?;
     if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err("too_large");
     }
-    if looks_binary(&bytes) {
-        return Err("binary");
-    }
-    String::from_utf8(bytes).map_err(|_| "binary")
+    Ok(Content {
+        text: documents_search::decode_text(&bytes).ok_or("binary")?,
+        hash: sha256_hex(&bytes),
+        incomplete: None,
+    })
 }
 
 /// What a file says, and the hash of the file it was read from.
@@ -336,11 +335,7 @@ fn read_content(sync_path: &str, abs: &Path) -> Result<Content, &'static str> {
     if is_office_path(sync_path) {
         return read_office_file(sync_path, abs);
     }
-    read_text_file(abs).map(|text| Content {
-        hash: sha256_hex(text.as_bytes()),
-        text,
-        incomplete: None,
-    })
+    read_text_file(abs)
 }
 
 fn path_matches_prefix(path: &str, prefix: &str) -> bool {
@@ -357,8 +352,8 @@ fn path_matches_prefix(path: &str, prefix: &str) -> bool {
 }
 
 /// Fetch unfetched files the search is allowed to open until the count or byte
-/// budget is spent. Files whose path matches the query go first, then smallest
-/// first.
+/// budget is spent. Files whose path matches the query go first whatever their
+/// format, then text files, then smallest first.
 async fn fetch_for_search(
     team_id: &str,
     catalog: &[CatalogEntry],
@@ -367,38 +362,42 @@ async fn fetch_for_search(
 ) -> Vec<Value> {
     let deadline = tokio::time::Instant::now() + FETCH_TIMEOUT;
     let mut skipped = Vec::new();
-    let mut count = 0usize;
-    let kinds: [(fn(&str) -> bool, u64); 2] = [
-        (is_text_path, MAX_FETCH_BYTES),
-        (is_office_path, MAX_FETCH_OFFICE_BYTES),
-    ];
-    for (is_kind, byte_budget) in kinds {
-        let mut candidates: Vec<(bool, &CatalogEntry)> = catalog
-            .iter()
-            .filter(|e| !e.materialized && is_kind(&e.path) && refusal(&e.path, e.size).is_none())
-            .map(|e| {
-                let path = Text::new(&e.path);
-                let named = terms
-                    .iter()
-                    .any(|t| t.hit(&[&path]) != text_match::Hit::None);
-                (!named, e)
-            })
-            .collect();
-        candidates.sort_by(|(a_other, a), (b_other, b)| {
-            (a_other, a.size, &a.path).cmp(&(b_other, b.size, &b.path))
-        });
+    let mut candidates: Vec<(bool, bool, &CatalogEntry)> = catalog
+        .iter()
+        .filter(|e| !e.materialized && refusal(&e.path, e.size).is_none())
+        .map(|e| {
+            let path = Text::new(&e.path);
+            let named = terms
+                .iter()
+                .any(|t| t.hit(&[&path]) != text_match::Hit::None);
+            (!named, is_office_path(&e.path), e)
+        })
+        .collect();
+    candidates.sort_by(|(a_other, a_office, a), (b_other, b_office, b)| {
+        (a_other, a_office, a.size, &a.path).cmp(&(b_other, b_office, b.size, &b.path))
+    });
 
-        let mut to_fetch = Vec::new();
-        let mut bytes = 0u64;
-        for (_, entry) in candidates {
-            if count >= MAX_FETCH_FILES || bytes.saturating_add(entry.size) > byte_budget {
-                skipped.push(json!({ "path": entry.path, "reason": "fetch_budget" }));
-                continue;
-            }
-            bytes = bytes.saturating_add(entry.size);
-            count += 1;
-            to_fetch.push(entry.path.clone());
+    // Chosen together: sixteen unrelated notes must not use up the budget of
+    // the one PDF the question names.
+    let mut count = 0usize;
+    let mut text_files = (Vec::new(), 0u64, MAX_FETCH_BYTES);
+    let mut office_files = (Vec::new(), 0u64, MAX_FETCH_OFFICE_BYTES);
+    for (_, office, entry) in candidates {
+        let (paths, bytes, budget) = if office {
+            &mut office_files
+        } else {
+            &mut text_files
+        };
+        if count >= MAX_FETCH_FILES || bytes.saturating_add(entry.size) > *budget {
+            skipped.push(json!({ "path": entry.path, "reason": "fetch_budget" }));
+            continue;
         }
+        *bytes = bytes.saturating_add(entry.size);
+        count += 1;
+        paths.push(entry.path.clone());
+    }
+
+    for to_fetch in [text_files.0, office_files.0] {
         if to_fetch.is_empty() {
             continue;
         }
@@ -497,7 +496,7 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
         Ok(c) => scoped(c),
         Err(e) => return e,
     };
-    let mut skipped = fetch_for_search(team_id, &before, &terms, fetcher).await;
+    let skipped = fetch_for_search(team_id, &before, &terms, fetcher).await;
 
     // Reload: a successful fetch moves paths from `known` into `files`.
     let catalog = match load_catalog(team_id) {
@@ -507,96 +506,136 @@ async fn search(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -
     let library_exists =
         sync_content_root(team_id).join("documents").exists() || !catalog.is_empty();
     let catalog = scoped(catalog);
-    let (mut office, index_finished) = office_contents(team_id, &catalog).await;
+    let (office, index_finished) = office_contents(team_id, &catalog).await;
+    let scan = Scan {
+        team_id: team_id.to_string(),
+        terms,
+        limit,
+        library_exists,
+        catalog,
+        office,
+        index_finished,
+        skipped,
+    };
+    // Reads every text file in the library, so not on the async executor.
+    tokio::task::spawn_blocking(move || scan.run())
+        .await
+        .unwrap_or_else(|e| err("search_failed", format!("documents search failed: {e}")))
+}
 
-    let no_headings = Text::new("");
-    let mut hits = Vec::new();
-    for entry in &catalog {
-        let abs = abs_path(team_id, &entry.path);
-        let on_disk = entry.materialized || abs.is_file();
-        let content = if let Some(reason) = refusal(&entry.path, entry.size) {
-            Err(Some(reason))
-        } else if !on_disk {
-            Err(None)
-        } else if is_office_path(&entry.path) {
-            match office.remove(&entry.path) {
-                Some(c) if !c.text.trim().is_empty() => Ok(c),
-                None if !index_finished => Err(Some("indexing")),
-                _ => Err(Some("no_text")),
+/// What is left of a search once the files are here: read, score, rank.
+struct Scan {
+    team_id: String,
+    terms: Vec<text_match::Term>,
+    limit: usize,
+    library_exists: bool,
+    catalog: Vec<CatalogEntry>,
+    office: HashMap<String, Content>,
+    index_finished: bool,
+    skipped: Vec<Value>,
+}
+
+impl Scan {
+    fn run(self) -> String {
+        let Self {
+            team_id,
+            terms,
+            limit,
+            library_exists,
+            catalog,
+            mut office,
+            index_finished,
+            mut skipped,
+        } = self;
+        let no_headings = Text::new("");
+        let mut hits = Vec::new();
+        for entry in &catalog {
+            let abs = abs_path(&team_id, &entry.path);
+            let on_disk = entry.materialized || abs.is_file();
+            let content = if let Some(reason) = refusal(&entry.path, entry.size) {
+                Err(Some(reason))
+            } else if !on_disk {
+                Err(None)
+            } else if is_office_path(&entry.path) {
+                match office.remove(&entry.path) {
+                    Some(c) if !c.text.trim().is_empty() => Ok(c),
+                    None if !index_finished => Err(Some("indexing")),
+                    _ => Err(Some("no_text")),
+                }
+            } else {
+                read_content(&entry.path, &abs).map_err(|r| (r != "not_found").then_some(r))
+            };
+            let (content, unread) = match content {
+                Ok(content) => (Some(content), None),
+                Err(reason) => (None, reason),
+            };
+            if let Some(reason) = unread {
+                skipped.push(json!({ "path": entry.path, "reason": reason }));
             }
-        } else {
-            read_content(&entry.path, &abs).map_err(|r| (r != "not_found").then_some(r))
-        };
-        let (content, unread) = match content {
-            Ok(content) => (Some(content), None),
-            Err(reason) => (None, reason),
-        };
-        if let Some(reason) = unread {
-            skipped.push(json!({ "path": entry.path, "reason": reason }));
-        }
-        let incomplete = content.as_ref().and_then(|c| c.incomplete.clone());
-        if let Some(detail) = &incomplete {
-            skipped.push(json!({ "path": entry.path, "reason": "partly_read", "detail": detail }));
+            let incomplete = content.as_ref().and_then(|c| c.incomplete.clone());
+            if let Some(detail) = &incomplete {
+                skipped.push(json!({ "path": entry.path, "reason": "partly_read", "detail": detail }));
+            }
+
+            let title = title_of(&entry.path, content.as_ref().map(|c| c.text.as_str()));
+            let body = Text::new(content.as_ref().map(|c| c.text.as_str()).unwrap_or(""));
+            let Some(score) = text_match::score(
+                &terms,
+                &Text::new(&title),
+                &no_headings,
+                &body,
+                Some(&Text::new(&entry.path)),
+            ) else {
+                continue;
+            };
+            let snippet = if content.is_some() {
+                text_match::locate(&terms, &body, 0)
+                    .map(|range| text_match::snippet(&body, range, SNIPPET_RADIUS, "", ""))
+                    .unwrap_or_else(|| title.clone())
+            } else if let Some(reason) = unread {
+                format!("{} (content cannot be read: {reason})", entry.path)
+            } else {
+                format!("{} (content not available yet)", entry.path)
+            };
+            hits.push((
+                score,
+                json!({
+                    "sourceRef": encode_source_ref(&entry.path),
+                    "path": entry.path,
+                    "title": title,
+                    "snippet": snippet,
+                    "citation": entry.path,
+                    "contentAvailable": content.is_some(),
+                    "contentHash": content.map(|c| c.hash),
+                    "incomplete": incomplete,
+                }),
+            ));
         }
 
-        let title = title_of(&entry.path, content.as_ref().map(|c| c.text.as_str()));
-        let body = Text::new(content.as_ref().map(|c| c.text.as_str()).unwrap_or(""));
-        let Some(score) = text_match::score(
-            &terms,
-            &Text::new(&title),
-            &no_headings,
-            &body,
-            Some(&Text::new(&entry.path)),
-        ) else {
-            continue;
-        };
-        let snippet = if content.is_some() {
-            text_match::locate(&terms, &body, 0)
-                .map(|range| text_match::snippet(&body, range, SNIPPET_RADIUS, "", ""))
-                .unwrap_or_else(|| title.clone())
-        } else if let Some(reason) = unread {
-            format!("{} (content cannot be read: {reason})", entry.path)
-        } else {
-            format!("{} (content not available yet)", entry.path)
-        };
-        hits.push((
-            score,
-            json!({
-                "sourceRef": encode_source_ref(&entry.path),
-                "path": entry.path,
-                "title": title,
-                "snippet": snippet,
-                "citation": entry.path,
-                "contentAvailable": content.is_some(),
-                "contentHash": content.map(|c| c.hash),
-                "incomplete": incomplete,
-            }),
-        ));
+        let partial = text_match::rank(&mut hits, catalog.len());
+        let total = hits.len();
+        hits.truncate(limit);
+        let results: Vec<Value> = hits.into_iter().map(|(_, v)| v).collect();
+        let complete = skipped.iter().all(|s| {
+            !matches!(
+                s.get("reason").and_then(Value::as_str),
+                Some("fetch_budget" | "fetch_failed" | "fetch_timeout" | "indexing")
+            )
+        });
+        let skipped_total = skipped.len();
+        skipped.truncate(MAX_SKIPPED_LISTED);
+
+        ok(json!({
+            "results": results,
+            "libraryExists": library_exists,
+            "engine": "substring",
+            "totalMatches": total,
+            "partial": partial,
+            "complete": complete,
+            "skipped": skipped,
+            "skippedTotal": skipped_total,
+        }))
     }
-
-    let partial = text_match::rank(&mut hits, catalog.len());
-    let total = hits.len();
-    hits.truncate(limit);
-    let results: Vec<Value> = hits.into_iter().map(|(_, v)| v).collect();
-    let complete = skipped.iter().all(|s| {
-        !matches!(
-            s.get("reason").and_then(Value::as_str),
-            Some("fetch_budget" | "fetch_failed" | "fetch_timeout" | "indexing")
-        )
-    });
-    let skipped_total = skipped.len();
-    skipped.truncate(MAX_SKIPPED_LISTED);
-
-    ok(json!({
-        "results": results,
-        "libraryExists": library_exists,
-        "engine": "substring",
-        "totalMatches": total,
-        "partial": partial,
-        "complete": complete,
-        "skipped": skipped,
-        "skippedTotal": skipped_total,
-    }))
 }
 
 fn collect_refs(payload: &Value) -> Vec<String> {
@@ -693,7 +732,14 @@ async fn read(team_id: &str, payload: &Value, fetcher: &dyn DocumentFetcher) -> 
             continue;
         }
         let abs = abs_path(team_id, &path);
-        let content = match read_content(&path, &abs) {
+        // Taking the text out of a large PDF is seconds of work.
+        let content = {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || read_content(&path, &abs))
+                .await
+                .unwrap_or(Err("unreadable"))
+        };
+        let content = match content {
             Ok(c) => c,
             Err(reason) => {
                 omitted.push(json!({ "sourceRef": raw, "path": path, "reason": reason }));
@@ -1032,6 +1078,57 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("三十日"));
+    }
+
+    #[tokio::test]
+    async fn a_file_the_question_names_is_fetched_before_unrelated_notes() {
+        let fx = Fixture::new();
+        let bytes = docx("住宿上限每晚五百元");
+        let mut state = empty_state();
+        let mut files = HashMap::new();
+        for i in 0..MAX_FETCH_FILES + 4 {
+            let path = format!("documents/notes/{i:02}.md");
+            state.known.insert(path.clone(), known_file(4));
+            files.insert(path, b"memo".to_vec());
+        }
+        let policy = "documents/finance/差旅制度.docx";
+        state
+            .known
+            .insert(policy.into(), known_file(bytes.len() as u64));
+        files.insert(policy.into(), bytes);
+        fx.write_state(&state);
+        let fetcher = FakeFetcher::new(files);
+
+        let search = run(json!({ "action": "search", "query": "差旅制度" }), &fetcher).await;
+        let hit = &search["result"]["results"][0];
+        assert_eq!(hit["path"], policy, "{search}");
+        assert_eq!(hit["contentAvailable"], true, "{search}");
+        assert_eq!(fetcher.fetches.lock().unwrap().len(), MAX_FETCH_FILES);
+    }
+
+    #[tokio::test]
+    async fn a_gbk_csv_is_searched_and_read() {
+        let fx = Fixture::new();
+        let (bytes, _, _) = encoding_rs::GBK.encode("# 名单\n张三,财务部");
+        fx.materialize("documents/hr/名单.csv", &bytes);
+        let mut state = empty_state();
+        state.files.insert(
+            "documents/hr/名单.csv".into(),
+            file_state(bytes.len() as u64),
+        );
+        fx.write_state(&state);
+
+        let search = run(json!({ "action": "search", "query": "张三" }), &NoFetch).await;
+        let hit = &search["result"]["results"][0];
+        assert_eq!(hit["title"], "名单.csv", "{search}");
+        assert_eq!(hit["contentHash"], sha256_hex(&bytes));
+        let read = run(
+            json!({ "action": "read", "sourceRefs": [hit["sourceRef"]] }),
+            &NoFetch,
+        )
+        .await;
+        let content = read["result"]["chunks"][0]["content"].as_str().unwrap();
+        assert!(content.contains("张三,财务部"), "{read}");
     }
 
     #[tokio::test]

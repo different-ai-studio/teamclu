@@ -1,3 +1,4 @@
+import { appManagementGate } from "./app-management-mode.js";
 import type { Context, Hono } from "hono";
 import {
   errorResponse,
@@ -8,6 +9,7 @@ import {
   ApiError,
 } from "./http-utils.js";
 import { sharedSecretMatches } from "./shared-secret.js";
+import { assertPartnerPublishAuthorized } from "./partner-auth.js";
 
 type Deps = {
   createRepository: (args: { accessToken: string }) => unknown | Promise<unknown>;
@@ -16,11 +18,12 @@ type Deps = {
   createSystemRepository?: () => unknown | Promise<unknown>;
 };
 type RouteOptions = {
-  auth?: "bearer" | "none" | "marketplace-admin" | "app-token" | "cron-tick";
+  auth?: "bearer" | "none" | "marketplace-admin" | "partner-publisher" | "app-token" | "cron-tick";
   rawBody?: boolean;
   /** Bound raw uploads even when Content-Length is absent or dishonest. */
   maxBodyBytes?: number;
   noStore?: boolean;
+  appMaintenance?: "issue" | "release";
 };
 type LegacyCtx = Record<string, unknown>;
 type LegacyHandler = (ctx: LegacyCtx) => Promise<any> | any;
@@ -155,10 +158,12 @@ function errorToResponse(err: unknown, requestId: string): Response {
 }
 
 export function createHonoRouterAdapter(app: Hono, deps: Deps) {
+  const blocked = appManagementGate();
   function register(method: Method, pattern: string, optionsOrHandler: RouteOptions | LegacyHandler, handlerMaybe?: LegacyHandler) {
     const [options, handler]: [RouteOptions, LegacyHandler] =
       typeof optionsOrHandler === "function" ? [{}, optionsOrHandler] : [optionsOrHandler, handlerMaybe as LegacyHandler];
     const auth = options.auth ?? "bearer";
+    const paused = blocked(method, pattern, auth, options.appMaintenance);
     const respond = (response: Response) => {
       if (options.noStore) response.headers.set("Cache-Control", "no-store");
       return response;
@@ -178,6 +183,18 @@ export function createHonoRouterAdapter(app: Hono, deps: Deps) {
           }
           if (!deps.createSystemRepository) {
             throw new ApiError(503, "unavailable", "marketplace admin repository not configured");
+          }
+          repository = await deps.createSystemRepository();
+        } else if (auth === "partner-publisher") {
+          const url = new URL(c.req.url);
+          const parts = url.pathname.split("/").filter(Boolean);
+          const params = rawParams(c.req.routePath, parts);
+          const provider = params.provider ? decodeURIComponent(params.provider) : "";
+          const authHeader = c.req.header("authorization") ?? "";
+          const bearer = /^Bearer\s+(.+)$/i.exec(authHeader)?.[1]?.trim() ?? null;
+          assertPartnerPublishAuthorized(provider, bearer);
+          if (!deps.createSystemRepository) {
+            throw new ApiError(503, "unavailable", "partner catalog repository not configured");
           }
           repository = await deps.createSystemRepository();
         } else if (auth === "cron-tick") {
@@ -241,6 +258,13 @@ export function createHonoRouterAdapter(app: Hono, deps: Deps) {
           repository = await deps.createRepository({ accessToken: token });
         } else {
           repository = deps.createAuthRepository();
+        }
+        if (paused) {
+          const response = errorToResponse(new ApiError(503, "app_management_paused",
+            "App management is temporarily paused. Retry later."), requestId);
+          response.headers.set("Retry-After", "60");
+          response.headers.set("Cache-Control", "no-store");
+          return respond(response);
         }
         const ctx = await buildCtxFromHono(c, repository, options);
         const result = await handler(ctx);

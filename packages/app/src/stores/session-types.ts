@@ -209,6 +209,9 @@ export interface Message {
     cache: { read: number; write: number };
   };
   cost?: number;
+  /** Gateway credits billed for this turn. Present only on team-tier replies
+   *  whose daemon recorded a total. UI converts with `creditsToPoints`. */
+  credits?: number;
   // Model information (stored per-message)
   modelID?: string;
   providerID?: string;

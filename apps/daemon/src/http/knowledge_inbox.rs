@@ -100,6 +100,34 @@ pub struct ProposeBody {
     pub source: Option<String>,
     pub summary: Option<String>,
     pub suggestions: Option<Value>,
+    /// The library file a `document` draft was distilled from.
+    pub document_path: Option<String>,
+}
+
+/// The `propose` payload for a request.
+fn propose_payload(body: ProposeBody) -> Value {
+    let mut payload = serde_json::Map::new();
+    let texts = [
+        ("title", body.title),
+        ("content", body.content.or(body.body)),
+        ("suggestedPath", body.suggested_path),
+        ("sessionId", body.session_id),
+        ("summary", body.summary),
+        ("documentPath", body.document_path),
+        (
+            "source",
+            Some(body.source.unwrap_or_else(|| "session-header".into())),
+        ),
+    ];
+    for (key, text) in texts {
+        if let Some(text) = text {
+            payload.insert(key.into(), Value::String(text));
+        }
+    }
+    if let Some(suggestions) = body.suggestions {
+        payload.insert("suggestions".into(), suggestions);
+    }
+    Value::Object(payload)
 }
 
 /// `POST /v1/knowledge/inbox`
@@ -109,33 +137,10 @@ pub async fn propose_inbox(
 ) -> Result<Json<Value>, HttpError> {
     require_scope(&principal, "workspace:write")?;
     let team_id = active_team_id()?;
-    let mut payload = serde_json::Map::new();
-    if let Some(title) = body.title {
-        payload.insert("title".into(), Value::String(title));
-    }
-    if let Some(content) = body.content.or(body.body) {
-        payload.insert("content".into(), Value::String(content));
-    }
-    if let Some(path) = body.suggested_path {
-        payload.insert("suggestedPath".into(), Value::String(path));
-    }
-    if let Some(session_id) = body.session_id {
-        payload.insert("sessionId".into(), Value::String(session_id));
-    }
-    if let Some(summary) = body.summary {
-        payload.insert("summary".into(), Value::String(summary));
-    }
-    if let Some(suggestions) = body.suggestions {
-        payload.insert("suggestions".into(), suggestions);
-    }
-    payload.insert(
-        "source".into(),
-        Value::String(body.source.unwrap_or_else(|| "session-header".into())),
-    );
     inbox_reply(inbox::propose(
         &team_id,
         &inbox::inbox_dir(&team_id),
-        &Value::Object(payload),
+        &propose_payload(body),
     ))
 }
 
@@ -199,7 +204,7 @@ pub async fn publish_inbox(
 
 #[cfg(test)]
 mod tests {
-    use super::map_inbox_error;
+    use super::{map_inbox_error, propose_payload};
     use crate::http::errors::ErrorCode;
 
     #[test]
@@ -208,6 +213,19 @@ mod tests {
         assert_eq!(err.code, ErrorCode::Conflict);
         let err = map_inbox_error("not_downloaded", "cloud only");
         assert_eq!(err.code, ErrorCode::Conflict);
+    }
+
+    /// What the desktop's `proposeKnowledgeCandidate` sends.
+    #[test]
+    fn a_proposal_keeps_the_document_it_came_from() {
+        let body = serde_json::json!({
+            "title": "合同",
+            "content": "要点",
+            "source": "document",
+            "documentPath": "documents/hr/合同.pdf",
+        });
+        let payload = propose_payload(serde_json::from_value(body.clone()).unwrap());
+        assert_eq!(payload, body);
     }
 
     #[test]

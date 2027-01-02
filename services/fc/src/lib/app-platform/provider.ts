@@ -166,6 +166,7 @@ export interface ReleaseArchiveDriver {
 export interface ObjectStoreDriver {
   /** Optional capability. Missing support must block scoped ZIP publication. */
   readonly releaseArchives?: ReleaseArchiveDriver;
+  verifyStagedZip?(key: string, signal?: AbortSignal): Promise<string>;
   /** A URL the developer's machine PUTs the build artifact to. */
   presignPut(key: string, expiresInSeconds: number): Promise<string>;
   /** Delete exact deployment archive keys in this profile’s artifact bucket. */
@@ -192,15 +193,23 @@ export type LogsDriver =
   | { ops?: undefined; destination?: undefined; unavailableReason: string };
 
 // Inventory is optional. No provider fallback may infer resource ownership.
-export type InventoryPin = { account: string; region: string; bucket: string; fileBuckets?: string[] };
+export type InventoryPin = {
+  account: string;
+  region: string;
+  bucket: string;
+  fileBuckets?: string[];
+  fcResourceGroupId?: string;
+  legacyBindings?: Record<string, string>;
+};
 export type InventoryCloudSource = Pick<Source,
   "appId" | "status" | "slug" | "appCode" | "codeDomain" | "environmentId" | "environmentCode" | "functionNamingMode" | "fcFunctionName" | "endpoint" |
-  "bucket" | "runtime" | "customDomain" | "verifiedAt">;
+  "bucket" | "runtime" | "customDomain" | "verifiedAt"> &
+  { tenantId?: string } & Partial<Pick<Source, "history" | "receipts" | "operations">>;
 export interface InventoryDriver {
   compute(source: InventoryCloudSource, receipt?: Receipt): Promise<{ resources: Resource[]; runtime: Snapshot["runtime"] }>;
   storage(source: InventoryCloudSource): Promise<Resource[]>;
   verifyBucket?(bucket: string, signal: AbortSignal): Promise<void>;
-  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean }[]>;
+  versions(bucket: string, prefix: string): Promise<{ prefix: string; deleted: boolean; object?: string; latest?: boolean; version?: string; size?: number }[]>;
 }
 
 export interface AppPlatform {

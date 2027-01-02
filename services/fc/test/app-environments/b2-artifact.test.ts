@@ -24,7 +24,11 @@ const sourcePin = {
 };
 const fence = { appId, environmentId, attemptId, token: "fixture", generation: "2", operationId: "op" };
 const artifactKey = "env-deployments/" + environmentId + "/" + attemptId + "/code.zip";
-const digest = (s: string) => "sha256:" + createHash("sha256").update(s).digest("hex");
+const zip = Buffer.from(
+  "UEsDBBQAAAAIAAAAIVDD37w/FgAAABQAAAAJAAAAc2VydmVyLmpzy81PKc1J1UutKMgvKilWsFUwMeICAFBLAQIUAxQAAAAIAAAAIVDD37w/FgAAABQAAAAJAAAAAAAAAAAAAACAAQAAAABzZXJ2ZXIuanNQSwUGAAAAAAEAAQA3AAAAPQAAAAAA",
+  "base64",
+);
+const digest = (s: string | Buffer) => "sha256:" + createHash("sha256").update(s).digest("hex");
 const declaration = {
   start: { args: [], port: 9000, layers: [], fcRuntime: "custom.debian10", command: ["./run", "app"] },
   build: { kind: "node" },
@@ -38,7 +42,7 @@ const buildProof = {
     '{"build":{"kind":"node"},"start":{"args":[],"command":["./run","app"],"fcRuntime":"custom.debian10","layers":[],"port":9000}}',
   ),
   migrationDigest: digest(JSON.stringify(migrations)),
-  artifactDigest: digest("bytes"),
+  artifactDigest: digest(zip),
 };
 const receipt = { attemptId, sourcePin, declaration, migrations, buildProof };
 
@@ -112,9 +116,9 @@ async function fixture() {
     writes: 0,
     reads: 0,
     versioning: "Enabled",
-    objects: new Map<string, Map<string, string>>(),
+    objects: new Map<string, Map<string, string | Buffer>>(),
     version: "stage-1",
-    staged: "bytes",
+    staged: zip as string | Buffer,
     afterRead: () => {},
     afterWrite: () => {},
     corrupt: false,
@@ -130,7 +134,7 @@ async function fixture() {
   client.config.requestHandler.handle = async (req) => {
     assert.equal(req.hostname, "artifacts.oss-cn-hangzhou.aliyuncs.com");
     const key = req.path.slice(1);
-    const reply = (data: string, statusCode = 200, headers = {}) => ({
+    const reply = (data: string | Buffer, statusCode = 200, headers = {}) => ({
       response: {
         statusCode,
         headers: { "content-length": String(Buffer.byteLength(data)), ...headers },
@@ -149,22 +153,23 @@ async function fixture() {
       const prefix = String(req.query.prefix);
       const ids = prefix === artifactKey ? state.versions : [...(state.objects.get(prefix)?.keys() ?? [])];
       return reply("<ListVersionsResult><IsTruncated>false</IsTruncated>" +
-        ids.map(id => `<Version><Key>${prefix}</Key><VersionId>${id}</VersionId><IsLatest>true</IsLatest><Size>5</Size></Version>`).join("") +
+        ids.map(id => `<Version><Key>${prefix}</Key><VersionId>${id}</VersionId><IsLatest>true</IsLatest><Size>${Buffer.byteLength(prefix === artifactKey ? state.staged : state.objects.get(prefix).get(id))}</Size></Version>`).join("") +
         "</ListVersionsResult>");
     }
     const versions = state.objects.get(key);
     if (req.method === "HEAD") {
       const latest = [...(versions?.keys() ?? [])].at(-1);
       if (!latest || state.deleted) return reply("", 404);
-      return reply("", 200, { [state.versionHeader]: latest, "content-length": "5" });
+      return reply("", 200, { [state.versionHeader]: latest, "content-length": String(Buffer.byteLength(versions.get(latest))) });
     }
     if (req.method === "PUT") {
       assert.match(key, new RegExp("^app-releases/" + appId + "/" + attemptId + "/[a-f0-9]{64}/code.zip$"));
       assert.equal(req.headers["if-none-match"], undefined);
       assert.equal(req.headers["x-oss-forbid-overwrite"], undefined);
       assert.equal(versions, undefined);
-      let bytes = "";
-      for await (const part of req.body) bytes += part.toString();
+      const chunks: Buffer[] = [];
+      for await (const part of req.body) chunks.push(Buffer.from(part));
+      const bytes = Buffer.concat(chunks);
       const id = "release+/=" + ++state.writes;
       state.objects.set(key, new Map([[id, bytes]]));
       state.afterWrite();
@@ -213,14 +218,33 @@ test("scoped PUT, immutable version read and independent sealed readback, retrie
   assert.equal(handle.attemptId, attemptId);
   const artifact = await verifyArtifact(fence, receipt);
   assert.equal(artifact.kind, "zip");
-  assert.equal(artifact.digest, digest("bytes"));
+  assert.equal(artifact.digest, digest(zip));
   assert.ok(artifact.locator.startsWith("oss://artifacts/app-releases/"));
   assert.equal(artifact.versionId, "release+/=1");
   assert.equal(artifact.crc64, state.crc64);
-  assert.equal(artifact.size, 5);
+  assert.equal(artifact.size, zip.length);
   assert.deepEqual(await verifyArtifact(fence, receipt), artifact);
   assert.equal(state.writes, 1);
   assert.ok(state.reads >= 3);
+});
+
+test("rejects malformed archives even when their upload digest matches, then seals a corrected build", async () => {
+  const previous = await sealedFixture();
+  const corrupt = Buffer.from(zip);
+  // Change the central directory CRC without truncating the deflated data.
+  corrupt[zip.readUInt32LE(zip.length - 6) + 16] ^= 1;
+  for (const bytes of [Buffer.alloc(0), Buffer.from("plain text"), zip.subarray(0, 62), corrupt]) {
+    const { state, verifyArtifact } = await fixture();
+    state.staged = bytes;
+    await assert.rejects(verifyArtifact(fence, {
+      ...receipt, buildProof: { ...buildProof, artifactDigest: digest(bytes) },
+    }), { code: "invalid_deploy_artifact", statusCode: 422 });
+    assert.equal(state.writes, 0);
+    assert.deepEqual(await previous.resolve(), previous.artifact);
+  }
+  const corrected = await fixture();
+  assert.equal((await corrected.verifyArtifact(fence, receipt)).digest, digest(zip));
+  assert.equal(corrected.state.writes, 1);
 });
 
 test("staging, legacy upload and teardown cannot write the release prefix", async () => {
@@ -239,7 +263,7 @@ test("staging, legacy upload and teardown cannot write the release prefix", asyn
 test("retries refuse ambiguous seal history even when bytes match", async () => {
   const { state, verifyArtifact } = await fixture();
   await verifyArtifact(fence, receipt);
-  state.objects.values().next().value.set("second", "bytes");
+  state.objects.values().next().value.set("second", zip);
   await assert.rejects(verifyArtifact(fence, receipt), { code: "artifact_unverified" });
   assert.equal(state.writes, 1);
 });
@@ -348,7 +372,7 @@ test("bucket must be private, owned and versioning Enabled before signing or sea
 
 test("reject ambiguous release versions, mismatched PUT, conflicting headers and invalid CRC", async () => {
   for (const change of [
-    (s) => (s.afterWrite = () => s.objects.values().next().value.set("another", "bytes")),
+    (s) => (s.afterWrite = () => s.objects.values().next().value.set("another", zip)),
     (s) => (s.afterWrite = () => s.versions.push("another")),
     (s) => (s.putVersion = "another"),
     (s) => (s.conflict = true),
@@ -389,7 +413,7 @@ test("resolve uses the pinned version, restores overwritten or deleted latest in
       assert.equal(state.objects.size, count);
     }
     assert.equal(fences, 2);
-    assert.equal(original.get(artifact.versionId), "bytes");
+    assert.deepEqual(original.get(artifact.versionId), zip);
     assert.equal(original.get("changed"), deleted ? undefined : "wrong");
   }
 });

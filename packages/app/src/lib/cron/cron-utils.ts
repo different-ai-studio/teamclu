@@ -85,11 +85,20 @@ const seatalkAppIdField = {
   required: false,
 }
 
-function splitSeatalkBotPrefix(to: string): { appId: string; rest: string } {
-  if (!to.startsWith('bot:')) return { appId: '', rest: to }
+const wecomBotIdField = {
+  key: 'botId',
+  label: 'Bot ID',
+  placeholder: 'Leave empty when only one bot is connected',
+  hint: 'Which bot sends the message. Needed once more than one WeCom bot is running; picking a conversation fills it in.',
+  required: false,
+}
+
+/** `bot:<id>/<rest>` names the bot that sends; a target without it does not. */
+function splitBotPrefix(to: string): { botId: string; rest: string } {
+  if (!to.startsWith('bot:')) return { botId: '', rest: to }
   const slash = to.indexOf('/')
-  if (slash <= 'bot:'.length) return { appId: '', rest: to }
-  return { appId: to.slice('bot:'.length, slash), rest: to.slice(slash + 1) }
+  if (slash <= 'bot:'.length) return { botId: '', rest: to }
+  return { botId: to.slice('bot:'.length, slash), rest: to.slice(slash + 1) }
 }
 
 export const DELIVERY_CHANNEL_REGISTRY: DeliveryChannelRegistryEntry[] = [
@@ -242,6 +251,7 @@ export const DELIVERY_CHANNEL_REGISTRY: DeliveryChannelRegistryEntry[] = [
     ],
     fields: {
       single: [
+        wecomBotIdField,
         {
           key: 'userId',
           label: 'User ID',
@@ -251,6 +261,7 @@ export const DELIVERY_CHANNEL_REGISTRY: DeliveryChannelRegistryEntry[] = [
         },
       ],
       group: [
+        wecomBotIdField,
         {
           key: 'chatId',
           label: 'Chat ID',
@@ -260,19 +271,29 @@ export const DELIVERY_CHANNEL_REGISTRY: DeliveryChannelRegistryEntry[] = [
         },
       ],
     },
-    buildTarget: (mode, values) =>
-      mode === 'group' ? `group:${values.chatId}` : `single:${values.userId}`,
+    buildTarget: (mode, values) => {
+      const body = mode === 'group' ? `group:${values.chatId}` : `single:${values.userId}`
+      const botId = (values.botId ?? '').trim()
+      return botId ? `bot:${botId}/${body}` : body
+    },
     parseTarget: (to): { mode: string; values: Record<string, string> } => {
-      if (to.startsWith('group:')) {
-        return { mode: 'group', values: { chatId: to.slice('group:'.length) } }
+      const { botId, rest } = splitBotPrefix(to)
+      const withBot = (values: Record<string, string>) => {
+        if (botId) values.botId = botId
+        return values
       }
-      const userId = to.startsWith('single:') ? to.slice('single:'.length) : to
-      return { mode: 'single', values: { userId } }
+      if (rest.startsWith('group:')) {
+        return { mode: 'group', values: withBot({ chatId: rest.slice('group:'.length) }) }
+      }
+      const userId = rest.startsWith('single:') ? rest.slice('single:'.length) : rest
+      return { mode: 'single', values: withBot({ userId }) }
     },
     getTargetDisplay: (to) => {
-      if (to.startsWith('group:')) return `Group ${to.slice(6)}`
-      if (to.startsWith('single:')) return `DM @${to.slice(7)}`
-      return `DM @${to}`
+      const { botId, rest } = splitBotPrefix(to)
+      const who = botId ? `${botId} · ` : ''
+      if (rest.startsWith('group:')) return `${who}Group ${rest.slice(6)}`
+      if (rest.startsWith('single:')) return `${who}DM @${rest.slice(7)}`
+      return `${who}DM @${rest}`
     },
   },
   {
@@ -312,7 +333,7 @@ export const DELIVERY_CHANNEL_REGISTRY: DeliveryChannelRegistryEntry[] = [
       return appId ? `bot:${appId}/${body}` : body
     },
     parseTarget: (to): { mode: string; values: Record<string, string> } => {
-      const { appId, rest } = splitSeatalkBotPrefix(to)
+      const { botId: appId, rest } = splitBotPrefix(to)
       const withApp = (values: Record<string, string>) => {
         if (appId) values.appId = appId
         return values
@@ -324,7 +345,7 @@ export const DELIVERY_CHANNEL_REGISTRY: DeliveryChannelRegistryEntry[] = [
       return { mode: 'single', values: withApp({ employeeCode }) }
     },
     getTargetDisplay: (to) => {
-      const { appId, rest } = splitSeatalkBotPrefix(to)
+      const { botId: appId, rest } = splitBotPrefix(to)
       const who = appId ? `${appId} · ` : ''
       if (rest.startsWith('group:')) return `${who}Group ${rest.slice(6)}`
       if (rest.startsWith('single:')) return `${who}DM @${rest.slice(7)}`

@@ -17,6 +17,7 @@ import {
   type AclView,
 } from "../sync-acl.js";
 import { validateSyncPath } from "../sync-path.js";
+import { chunkedIn } from "./shared.js";
 import {
   groupTrashItems,
   isDocumentsFolderPrefix,
@@ -304,14 +305,18 @@ export function makeDocumentTrashRepo(host: DocumentTrashHost) {
 
       const ids = files.map((file) => String(file.id));
       if (ids.length === 0) return { purged: 0 };
-      const { error } = await admin
-        .from("amuxc_document_trash")
-        .update({ purged_at: now().toISOString() })
-        .eq("team_id", teamId)
-        .in("id", ids)
-        .is("restored_at", null)
-        .is("purged_at", null);
-      if (error) throw error;
+      const purgedAt = now().toISOString();
+      await chunkedIn(ids, async (chunk) => {
+        const { error } = await admin
+          .from("amuxc_document_trash")
+          .update({ purged_at: purgedAt })
+          .eq("team_id", teamId)
+          .in("id", chunk)
+          .is("restored_at", null)
+          .is("purged_at", null);
+        if (error) throw error;
+        return [];
+      });
       return { purged: ids.length };
     },
   };

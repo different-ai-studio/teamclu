@@ -25,7 +25,7 @@ import {
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
 import { SectionHeader, SettingCard } from './shared'
-import { basenameOf } from '@/lib/fs-path'
+import { basenameOf, isSamePath } from '@/lib/fs-path'
 
 function workspaceNameFromPath(path: string | null): string {
   if (!path) return ''
@@ -158,8 +158,8 @@ export function DaemonWorkspacesSection() {
   // that the path does not already answer: the name is derived from it, and a
   // second workspace should not silently steal `default` from the first — so
   // the old form's text input, "Use current" and default checkbox are gone.
-  // The very first workspace still becomes default, because otherwise the
-  // agent has none.
+  // The only workspace still becomes default, because otherwise the agent has
+  // none. Archived ones do not count, even if one of them is the old default.
   const handleAddWorkspace = async () => {
     if (!team?.id || !agent?.id || saving) return
     let picked: string | null = null
@@ -177,7 +177,10 @@ export function DaemonWorkspacesSection() {
     }
     if (!picked) return
 
-    if (workspaces.some((w) => w.path === picked)) {
+    // Only a live row is in the way. Adding an archived folder again restores
+    // it, sessions included: the registration reuses that row.
+    const live = workspaces.filter((w) => !w.archived)
+    if (live.some((w) => w.path && isSamePath(w.path, picked))) {
       toast.info(t('settings.daemonWorkspaces.alreadyRegistered', 'That directory is already registered.'))
       return
     }
@@ -195,8 +198,7 @@ export function DaemonWorkspacesSection() {
         name,
         path: picked,
       })
-      const isFirst = workspaces.length === 0
-      if (isFirst) {
+      if (live.length === 0) {
         const registration = await registerDefaultOnDaemon(team.id, agent.id, created.id, picked)
         await load()
         if (!registration.daemonRegistered && registration.daemonError) {
@@ -321,7 +323,7 @@ export function DaemonWorkspacesSection() {
             <div className="min-w-0">
               <p className="text-[13px] font-medium">{t('settings.daemonWorkspaces.availableTitle', 'Local service workspaces')}</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                {t('settings.daemonWorkspaces.availableDesc', 'Rows are read from public.workspaces. Default workspace updates public.agents.default_workspace_id.')}
+                {t('settings.daemonWorkspaces.availableDesc', 'Folders the local agent can work in. New chats use the default workspace unless they name another.')}
               </p>
               {agent && (
                 <p className="mt-1 text-xs text-muted-foreground">

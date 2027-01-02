@@ -120,7 +120,7 @@ function extractText({ sourcePath, bytes, sourceSha256 }) {
   if (!extractor) {
     throw new Error(`unsupported text extension: ${ext || "(none)"}`);
   }
-  const text = ext === "csv" ? decodeText(bytes).text : Buffer.from(bytes).toString("utf8");
+  const { text } = decodeText(bytes);
   let converted;
   if (ext === "html" || ext === "htm") converted = extractMarkdownBody(stripHtml(text));
   else if (ext === "csv") converted = extractCsv(text);

@@ -185,6 +185,15 @@ export function matchPrefix(path: string, prefixes: string[]): string | null {
   return null;
 }
 
+/**
+ * `%` and `_` are LIKE wildcards, `\` is its escape character, and PostgREST
+ * also turns `*` into `%`. A folder name holding any of them cannot go into a
+ * `like` filter as-is: `documents/a_b/%` also matches `documents/axb/…`.
+ */
+export function hasLikeMetachars(pathPrefix: string): boolean {
+  return /[%_*\\]/.test(pathPrefix);
+}
+
 /** Whether `path` is closed to this caller. Thin wrapper for readability. */
 export function isDenied(path: string, view: AclView): boolean {
   return view.denied.length > 0 && matchPrefix(path, view.denied) !== null;

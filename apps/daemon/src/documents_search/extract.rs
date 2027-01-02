@@ -60,7 +60,7 @@ pub fn extract_bytes(path: &str, bytes: &[u8]) -> Extracted {
                 extract_office_zip(bytes, OfficeKind::Pptx)
             }
         }
-        _ if is_text_extension(&ext) || looks_like_text(bytes) => extract_utf8(bytes),
+        _ if is_text_extension(&ext) || looks_like_text(bytes) => extract_text(bytes),
         _ => Extracted::empty("filename"),
     }
 }
@@ -135,12 +135,40 @@ fn looks_like_text(bytes: &[u8]) -> bool {
     if sample.contains(&0) {
         return false;
     }
-    std::str::from_utf8(sample).is_ok()
+    match std::str::from_utf8(sample) {
+        Ok(_) => true,
+        // The cut at 512 can fall inside a character.
+        Err(e) => e.error_len().is_none() && bytes.len() > sample.len(),
+    }
 }
 
-fn extract_utf8(bytes: &[u8]) -> Extracted {
-    let text = String::from_utf8_lossy(bytes);
-    Extracted::new(&text, "utf8")
+/// The text of a text file, or `None` when it is not text.
+///
+/// UTF-8 first, and UTF-16 by its byte-order mark. What is left is read as
+/// GB18030, a superset of the GBK that Excel and Notepad on Chinese Windows
+/// save, and refused if it does not fit.
+pub fn decode_text(bytes: &[u8]) -> Option<String> {
+    if let Some((encoding, mark)) = encoding_rs::Encoding::for_bom(bytes) {
+        return encoding
+            .decode_without_bom_handling_and_without_replacement(&bytes[mark..])
+            .map(|text| text.into_owned());
+    }
+    if bytes.contains(&0) {
+        return None;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.to_string());
+    }
+    encoding_rs::GB18030
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .map(|text| text.into_owned())
+}
+
+fn extract_text(bytes: &[u8]) -> Extracted {
+    match decode_text(bytes) {
+        Some(text) => Extracted::new(&text, "utf8"),
+        None => Extracted::new(&String::from_utf8_lossy(bytes), "utf8"),
+    }
 }
 
 /// The text up to the cap, and whether that left any out.
@@ -290,7 +318,7 @@ fn pdf_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn inflate_pdf_stream(raw: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(raw);
+    let mut decoder = ZlibDecoder::new(raw).take(office::MAX_PART_BYTES);
     let mut out = Vec::new();
     decoder.read_to_end(&mut out).ok()?;
     if out.is_empty() {
@@ -378,6 +406,29 @@ mod tests {
         let got = extract_bytes("documents/手册/leave.md", "请假需要提前三天申请".as_bytes());
         assert_eq!(got.extractor, "utf8");
         assert!(got.body.contains("请假"));
+    }
+
+    #[test]
+    fn text_saved_by_chinese_windows_is_read() {
+        let (gbk, _, _) = encoding_rs::GBK.encode("姓名,部门\n张三,财务");
+        let got = extract_bytes("documents/hr/名单.csv", &gbk);
+        assert_eq!(got.body, "姓名,部门\n张三,财务");
+
+        let utf16: Vec<u8> = "\u{feff}差旅标准"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(decode_text(&utf16).as_deref(), Some("差旅标准"));
+        assert_eq!(decode_text("\u{feff}# 标题".as_bytes()).as_deref(), Some("# 标题"));
+        assert_eq!(decode_text(b"\x00\x01binary"), None);
+        assert_eq!(decode_text(&[0xff, 0xff, 0x20]), None);
+    }
+
+    /// The first 512 bytes end inside a three-byte character.
+    #[test]
+    fn text_without_a_known_extension_is_recognised_past_a_split_character() {
+        let got = extract_bytes("documents/会议纪要", "结论".repeat(200).as_bytes());
+        assert_eq!(got.extractor, "utf8");
     }
 
     #[test]

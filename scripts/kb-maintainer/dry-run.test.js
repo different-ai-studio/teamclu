@@ -357,3 +357,43 @@ test("dryRun does not retract an imported source that still exists outside the s
   });
   assert.deepEqual(result.plan.delete, []);
 });
+
+test("dryRun recompiles a text source whose decoder version changed", () => {
+  const fx = makeFixture();
+  const config = JSON.parse(fs.readFileSync(fx.configPath, "utf8"));
+  config.sources[0].allowExtensions = ["pdf", "md"];
+  writeJson(fx.configPath, config);
+  const leave = path.join(fx.documentsRoot, "handbook", "leave.md");
+  fs.writeFileSync(leave, "# 请假\n\n员工请假需提前申请。\n");
+  const { compileExtractorCacheKey } = require("./extract");
+  const { sha256File } = require("./dry-run");
+  const sourceSha256 = sha256File(leave);
+  writeJson(fx.statePath, {
+    schemaVersion: 1,
+    sources: {
+      "documents/handbook/leave.md": {
+        sourceSha256,
+        extractorCacheKey: "stale-decoder",
+        status: "imported",
+        affectedPages: ["pages/请假.md"],
+      },
+    },
+  });
+  const result = dryRun({
+    configPath: fx.configPath,
+    statePath: fx.statePath,
+    documentsRoot: fx.documentsRoot,
+    knowledgeRoot: fx.knowledgeRoot,
+    nodeId: "node-a",
+    known: [],
+    aclPrefixes: [],
+  });
+  assert.deepEqual(
+    result.plan.update.map((item) => item.path),
+    ["documents/handbook/leave.md"],
+  );
+  assert.equal(
+    result.plan.update[0].extractorCacheKey,
+    compileExtractorCacheKey({ sourcePath: "documents/handbook/leave.md", sourceSha256 }),
+  );
+});

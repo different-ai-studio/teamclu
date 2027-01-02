@@ -1,0 +1,254 @@
+name: Publish a Hangzhou Dev image to Enterprise ACR
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        type: string
+        required: true
+      context:
+        type: string
+        required: true
+      dockerfile:
+        type: string
+        required: true
+      dev_app_fc_patch_commit:
+        type: string
+      dev_attachment_patch_commit:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'different-ai-studio/teamclu' && github.ref_protected &&
+      ((github.ref == 'refs/heads/dev' && inputs.service != 'dev-cloud-api-app-fc') ||
+       (github.ref == 'refs/heads/main' && inputs.service == 'dev-cloud-api-app-fc' && github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    environment: hangzhou-dev-acr-publish
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: hangzhou-dev-acr-${{ inputs.service }}
+      queue: max
+    env:
+      SERVICE: ${{ inputs.service }}
+      IMAGE: teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com/teamclu/teamclu-dev-${{ inputs.service == 'dev-cloud-api-app-fc' && 'cloud-api' || inputs.service }}
+      PATCH_COMMIT: ${{ inputs.dev_app_fc_patch_commit }}
+      ATTACHMENT_PATCH_COMMIT: ${{ inputs.dev_attachment_patch_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ inputs.service == 'dev-cloud-api-app-fc' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Select the immutable Dev tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="dev-$GITHUB_SHA"
+          revision="$GITHUB_SHA"
+          case "$SERVICE" in
+            db-migrate) tag="$tag-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ;;
+            cloud-api|ai-gateway|ops-mcp|amuxd) ;;
+            dev-cloud-api-app-fc)
+              [[ "$PATCH_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+              tag="dev-app-fc-$PATCH_COMMIT"
+              if [[ -n "$ATTACHMENT_PATCH_COMMIT" ]]; then
+                [[ "$ATTACHMENT_PATCH_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+                tag="$tag-$ATTACHMENT_PATCH_COMMIT"
+              fi
+              revision="${ATTACHMENT_PATCH_COMMIT:-$PATCH_COMMIT}"
+              ;;
+            *) printf 'Unsupported Dev image: %s\n' "$SERVICE" >&2; exit 1 ;;
+          esac
+          printf 'name=%s\nreference=%s\nrevision=%s\n' "$tag" "$IMAGE:$tag" "$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Stage psql migration image
+        if: inputs.service == 'db-migrate'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh deploy/db-migrate-psql/stage-image.sh "$RUNNER_TEMP/psql-image"
+          (cd "$RUNNER_TEMP/psql-image/migrations" && sha256sum -c migrations.sha256)
+
+      - name: Stage the fixed Dev Cloud API source
+        if: inputs.service == 'dev-cloud-api-app-fc'
+        shell: bash
+        run: |
+          bash .github/scripts/stage-dev-app-fc-image.sh "$PATCH_COMMIT" "$RUNNER_TEMP/dev-app-fc" "$ATTACHMENT_PATCH_COMMIT"
+
+      - name: Check that the Enterprise publisher is configured
+        shell: bash
+        env:
+          PUBLISHER_ROLE: ${{ vars.HANGZHOU_DEV_ACR_PUBLISH_ROLE_ARN }}
+          OIDC_PROVIDER: ${{ vars.HANGZHOU_DEV_ACR_OIDC_PROVIDER_ARN }}
+          ACR_INSTANCE: ${{ vars.HANGZHOU_DEV_ACR_INSTANCE_ID }}
+        run: |
+          if [[ ! "$PUBLISHER_ROLE" =~ ^acs:ram::[0-9]+:role/[a-zA-Z0-9_-]+$ ||
+            ! "$OIDC_PROVIDER" =~ ^acs:ram::[0-9]+:oidc-provider/[a-zA-Z0-9_-]+$ ||
+            ! "$ACR_INSTANCE" =~ ^cri-[a-z0-9]+$ ]]; then
+            printf '%s\n' 'Configure the publisher role ARN, OIDC provider ARN, and Enterprise ACR instance ID.' >&2
+            exit 1
+          fi
+
+      - name: Install registry clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          mkdir -p "$RUNNER_TEMP/aliyun-acr-cli"
+          archive="$RUNNER_TEMP/aliyun-acr-cli/aliyun-cli-linux-3.5.1-amd64.tgz"
+          curl --fail --silent --show-error --location \
+            'https://github.com/aliyun/aliyun-cli/releases/download/v3.5.1/aliyun-cli-linux-3.5.1-amd64.tgz' \
+            --output "$archive"
+          printf '%s  %s\n' '3a9a45b9c7899228074135612d2b7ebbf32abb97826d825787cb454cd3011bdc' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP/aliyun-acr-cli" aliyun
+          printf '%s\n' "$RUNNER_TEMP/aliyun-acr-cli" >> "$GITHUB_PATH"
+
+      - name: Assume the Enterprise Dev image publisher role
+        id: alibaba_cloud
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6 # v1
+        with:
+          oidc-provider-arn: ${{ vars.HANGZHOU_DEV_ACR_OIDC_PROVIDER_ARN }}
+          role-to-assume: ${{ vars.HANGZHOU_DEV_ACR_PUBLISH_ROLE_ARN }}
+          role-session-name: dev-${{ inputs.service }}-${{ github.run_id }}-${{ github.run_attempt }}
+          role-session-expiration: 3600
+
+      - name: Set up the Dev image builder
+        uses: docker/setup-buildx-action@v4
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+
+      - name: Log in to Enterprise ACR with a temporary registry token
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+          ACR_INSTANCE: ${{ vars.HANGZHOU_DEV_ACR_INSTANCE_ID }}
+          ALIBABA_CLOUD_ACCESS_KEY_ID: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-id }}
+          ALIBABA_CLOUD_ACCESS_KEY_SECRET: ${{ steps.alibaba_cloud.outputs.aliyun-access-key-secret }}
+          ALIBABA_CLOUD_SECURITY_TOKEN: ${{ steps.alibaba_cloud.outputs.aliyun-security-token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$DOCKER_CONFIG"
+          work=$(mktemp -d "$RUNNER_TEMP/acr-auth.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          if ! aliyun cr GetAuthorizationToken --region cn-hangzhou \
+            --InstanceId "$ACR_INSTANCE" --ExpiresInHours 1 > "$work/token.json" 2>/dev/null; then
+            printf 'ACR token exchange failed for the publisher role.\n' >&2
+            exit 1
+          fi
+          username=$(jq -er 'select((.Code | ascii_downcase) == "success") | .TempUsername | select(length > 0)' "$work/token.json")
+          jq -erj '.AuthorizationToken | select(length > 0)' "$work/token.json" |
+            docker login --username "$username" --password-stdin teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+
+      - name: Check for an existing Dev Enterprise image at the immutable tag
+        id: existing
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+          REFERENCE: ${{ steps.tag.outputs.reference }}
+        run: |
+          set -euo pipefail
+          if skopeo inspect --authfile "$DOCKER_CONFIG/config.json" --raw "docker://$REFERENCE" \
+            > "$RUNNER_TEMP/existing-manifest.json" 2> "$RUNNER_TEMP/inspect-error"; then
+            printf 'digest=sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/existing-manifest.json" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          elif ! grep -Fiq 'manifest unknown' "$RUNNER_TEMP/inspect-error"; then
+            cat "$RUNNER_TEMP/inspect-error" >&2
+            exit 1
+          fi
+
+      - name: Build and push directly to the Dev Enterprise repository
+        if: steps.existing.outputs.digest == ''
+        id: build
+        uses: docker/build-push-action@v7
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+        with:
+          context: ${{ inputs.service == 'dev-cloud-api-app-fc' && format('{0}/dev-app-fc', runner.temp) || inputs.service == 'db-migrate' && format('{0}/psql-image', runner.temp) || inputs.context }}
+          file: ${{ inputs.service == 'dev-cloud-api-app-fc' && format('{0}/dev-app-fc/Dockerfile', runner.temp) || inputs.service == 'db-migrate' && format('{0}/psql-image/Dockerfile', runner.temp) || inputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.tag.outputs.reference }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/different-ai-studio/teamclu
+            org.opencontainers.image.revision=${{ steps.tag.outputs.revision }}
+          cache-from: type=gha,scope=teamclu-prod-${{ inputs.service == 'dev-cloud-api-app-fc' && 'cloud-api' || inputs.service }}
+          cache-to: type=gha,scope=teamclu-prod-${{ inputs.service == 'dev-cloud-api-app-fc' && 'cloud-api' || inputs.service }},mode=max
+
+      - name: Verify the Dev image and preserve release metadata
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+          DIGEST: ${{ steps.existing.outputs.digest || steps.build.outputs.digest }}
+          TAG: ${{ steps.tag.outputs.name }}
+          REVISION: ${{ steps.tag.outputs.revision }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/enterprise-release"
+          service="$SERVICE"
+          if [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then service=cloud-api; fi
+          bash .github/scripts/verify-dev-enterprise-image.sh "$service" "$TAG" "$DIGEST" "$REVISION" \
+            "$DOCKER_CONFIG/config.json" "$RUNNER_TEMP/enterprise-release/image.json"
+          if [[ "$SERVICE" == dev-cloud-api-app-fc ]]; then
+            jq --arg patch "$REVISION" --slurpfile base "$RUNNER_TEMP/dev-app-fc-release.json" \
+              '. + $base[0] + {source_commit: $patch, workflow_commit: .source_commit}' \
+              "$RUNNER_TEMP/enterprise-release/image.json" > "$RUNNER_TEMP/enterprise-release/patch-image.json"
+            mv "$RUNNER_TEMP/enterprise-release/patch-image.json" "$RUNNER_TEMP/enterprise-release/image.json"
+          fi
+
+      - name: Verify the migration index from the published image
+        if: inputs.service == 'db-migrate'
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+        run: |
+          set -euo pipefail
+          digest=$(jq -er .digest "$RUNNER_TEMP/enterprise-release/image.json")
+          ref="$IMAGE@$digest"
+          docker pull --platform linux/amd64 "$ref"
+          docker run --rm --platform linux/amd64 --network none --read-only --entrypoint /bin/sh "$ref" -ec '
+            test "$(id -u):$(id -g)" = 70:70
+            version=$(psql --version)
+            printf "%s\n" "$version"
+            case "$version" in
+              "psql (PostgreSQL) 17."*) ;;
+              *) printf "Expected psql major version 17: %s\n" "$version" >&2; exit 1 ;;
+            esac
+            cd migrations
+            sha256sum -c migrations.sha256 >/dev/null
+          '
+          container=$(docker create --platform linux/amd64 "$ref")
+          trap 'docker rm -v "$container" >/dev/null' EXIT
+          docker cp "$container:/opt/teamclu/db-migrate/migrations/migrations.sha256" "$RUNNER_TEMP/enterprise-release/migrations.sha256"
+          cmp "$RUNNER_TEMP/psql-image/migrations/migrations.sha256" "$RUNNER_TEMP/enterprise-release/migrations.sha256"
+
+      - name: Upload immutable Dev image metadata and SQL index
+        uses: actions/upload-artifact@v7
+        with:
+          name: >-
+            ${{ inputs.service == 'dev-cloud-api-app-fc'
+            && format('prod-release-teamclu-prod-cloud-api-{0}', github.sha)
+            || format('dev-release-teamclu-prod-{0}-{1}-attempt-{2}', inputs.service, github.sha, github.run_attempt) }}
+          path: ${{ runner.temp }}/enterprise-release/
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Remove temporary registry credentials
+        if: always()
+        shell: bash
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/dev-enterprise-docker
+        run: |
+          if [[ -f "$DOCKER_CONFIG/config.json" ]]; then
+            docker logout teamclu-prod-registry.cn-hangzhou.cr.aliyuncs.com
+          fi

@@ -87,6 +87,62 @@ if [ "$EXPECTED_DB_HOST" = "$prod_host" ]; then
     done
 fi
 
+# Only the image supplies executable plans. Nothing mounted can select an owner.
+unified_files=''
+privileged=teamclu_platform_function_owner
+if [ "$strict_owner" = 1 ]; then
+    if [ "$EXPECTED_DB_HOST" = "$dev_host" ]; then
+        privileged=teamclu_dev_platform_function_owner
+    fi
+    u="$here/unified"
+    [ -f "$u/outputs.sha256" ] && [ -f "$u/legacy.sha256" ] && [ -s "$u/steps.sql" ] ||
+        die 'missing unified plan inventory'
+    if [ -s "$u/outputs.sha256" ]; then
+        (cd "$u" && sha256sum -c outputs.sha256 >/dev/null) || die 'invalid unified plan'
+    fi
+    for filename in $filenames; do
+        digest=$(sha256sum "$filename")
+        if grep -Fqx "$digest" "$u/legacy.sha256"; then continue; fi
+        grep -Fqx "$(cd "$u" && sha256sum "$filename.json")" "$u/outputs.sha256" &&
+            grep -Fq "{\"file\":\"$filename\",\"hash\":\"${digest%% *}\"," "$u/$filename.json" ||
+            die "missing or mismatched unified plan: $filename"
+        unified_files="$unified_files $filename"
+    done
+fi
+
+# Construct a nested block, not a psql include. SQL in the JSON is always data.
+plan_block() {
+    writing=$1
+    shift
+    cat <<SQL
+declare
+  writing constant boolean := $writing;
+  privileged constant name := '$privileged';
+  recorded text[] := '{}';
+  plans jsonb := convert_from(decode('$( {
+    printf '['
+    separator=''
+    for file in "$@"; do
+        printf '%s' "$separator"
+        cat "$u/$file.json"
+        separator=,
+    done
+    printf ']'
+  } | base64)','base64'),'UTF8')::jsonb;
+SQL
+    if [ "$writing" = false ]; then
+        cat <<'SQL'
+begin
+  select coalesce(array_agg(filename),'{}') into recorded from _selfhost.schema_migrations;
+  set local role teamclu_migration_owner;
+SQL
+    else
+        echo 'begin'
+    fi
+    cat "$u/steps.sql"
+    echo 'end;'
+}
+
 driver=$(mktemp)
 trap 'rm -f "$driver"' EXIT
 {
@@ -180,6 +236,13 @@ DO $$ BEGIN
     THEN RAISE EXCEPTION 'production adapter prerequisite drift'; END IF;
 END $$;
 \endif
+SQL
+    if [ -n "$unified_files" ]; then
+        echo 'DO $plan$'
+        plan_block false $unified_files
+        echo '$plan$;'
+    fi
+    cat <<'SQL'
 ROLLBACK;
 \if :apply
 SQL
@@ -203,7 +266,12 @@ CHECK
         if [ "$prod_adapters" = 1 ] && [ -f "$here/prod/$filename" ]; then
             source_file="$here/prod/$filename"
         fi
-        encoded_sql=$(base64 <"$source_file")
+        case " $unified_files " in
+            *" $filename "*)
+                encoded_sql=$( { echo 'do $steps$'; plan_block true "$filename"; echo '$steps$;'; } | base64)
+                ;;
+            *) encoded_sql=$(base64 <"$source_file") ;;
+        esac
         # Server-side EXECUTE rejects embedded transaction control and psql
         # commands. Encode the file so its contents cannot break the wrapper.
         cat <<SQL

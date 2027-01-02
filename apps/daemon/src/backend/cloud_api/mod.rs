@@ -947,6 +947,22 @@ impl Backend for CloudApiBackend {
         }
     }
 
+    async fn team_capability_packs(
+        &self,
+        team_id: &str,
+    ) -> BackendResult<Vec<super::TeamCapabilityPackRow>> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            items: Vec<super::TeamCapabilityPackRow>,
+        }
+        let path = format!(
+            "/v1/teams/{}/capability-packs",
+            urlencoding::encode(team_id)
+        );
+        let resp: Resp = self.get(&path).await?;
+        Ok(resp.items)
+    }
+
     async fn team_skills(&self, team_id: &str) -> BackendResult<Vec<TeamSkillRow>> {
         // `items` is required. A missing field must not deserialize as `[]` —
         // empty desired set is HTTP 200 with an items array, including `[]`.
@@ -1466,9 +1482,7 @@ impl Backend for CloudApiBackend {
             archived_at: Option<serde_json::Value>,
         }
         let head: Head = match self
-            .get(&format!(
-                "/v1/sessions/{session_id}?teamId={team_id}"
-            ))
+            .get(&format!("/v1/sessions/{session_id}?teamId={team_id}"))
             .await
         {
             Ok(h) => h,
@@ -1477,11 +1491,7 @@ impl Backend for CloudApiBackend {
         if head.team_id != team_id {
             return Ok(false);
         }
-        if head
-            .archived_at
-            .as_ref()
-            .is_some_and(|v| !v.is_null())
-        {
+        if head.archived_at.as_ref().is_some_and(|v| !v.is_null()) {
             return Ok(false);
         }
         if head.source.as_deref() != Some("cron") {

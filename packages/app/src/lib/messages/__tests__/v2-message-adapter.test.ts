@@ -695,6 +695,22 @@ describe("adaptTeamcluMessages", () => {
     expect(result[0].toolCalls![0].status).toBe("failed");
   });
 
+  it("reads billed credits from the turn-final AGENT_REPLY metadata", () => {
+    const msgs = [
+      tmsg({
+        kind: MessageKind.AGENT_REPLY,
+        content: "done",
+        model: "team/pro",
+        metadataJson: JSON.stringify({ credits: 124000 }),
+        turnId: "t-credits",
+        t: 1,
+      }),
+    ];
+    const result = adaptTeamcluMessages(msgs)!;
+    expect(result).toHaveLength(1);
+    expect(result[0].credits).toBe(124000);
+  });
+
   it("modelID comes from the last AGENT_REPLY in the group", () => {
     const msgs = [
       tmsg({ kind: MessageKind.AGENT_REPLY, content: "a", model: "model-old", turnId: "t9", t: 1 }),

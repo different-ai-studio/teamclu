@@ -138,3 +138,26 @@ test("gcOrphanPages deletes a page citing a restricted source instead of detachi
   assert.equal(fs.existsSync(path.join(wikiRoot, "pages", "leave.md")), false);
   assert.equal(fs.existsSync(path.join(wikiRoot, "pages", "other.md")), true);
 });
+
+test("gcOrphanPages gives a page that lost its source list back to the source that wrote it", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kb-gc-nosrc-"));
+  const wikiRoot = path.join(root, "wiki");
+  fs.mkdirSync(path.join(wikiRoot, "pages"), { recursive: true });
+  const text = "---\ntype: policy\nsummary: x\nmanaged_by: llm-wiki\nschema_version: 1\nsources:\nupdated: 2026-09-20\n---\n# x\n";
+  fs.writeFileSync(path.join(wikiRoot, "pages", "owned.md"), text);
+  fs.writeFileSync(path.join(wikiRoot, "pages", "nobody.md"), text);
+  const result = gcOrphanPages({
+    wikiRoot,
+    state: {
+      sources: {
+        "documents/a.md": { status: "imported", sourceSha256: "aa".repeat(32), affectedPages: ["pages/owned.md"] },
+      },
+    },
+  });
+  assert.deepEqual(result, {
+    removed: ["pages/nobody.md"],
+    rewritten: ["pages/owned.md"],
+    recompile: ["documents/a.md"],
+  });
+  assert.match(fs.readFileSync(path.join(wikiRoot, "pages", "owned.md"), "utf8"), /path: documents\/a\.md/);
+});

@@ -42,12 +42,45 @@ export function buildFileMap(paths: string[]): WikiFileMap {
   return map
 }
 
+const ATTACHMENT_EXTENSION =
+  /\.(png|jpe?g|gif|webp|svg|bmp|pdf|docx?|xlsx?|pptx?|csv|zip|mp3|m4a|wav|mp4|mov|webm)$/i
+
+/** Whether a link names a file such as `image.png` rather than a page. */
+export function isAttachmentTarget(target: string): boolean {
+  return ATTACHMENT_EXTENSION.test(target.trim())
+}
+
+/** The page a link names: trimmed, without a `.md` someone typed out. */
+export function wikiPageName(target: string): string {
+  return target.trim().replace(/\.md$/i, '').trim()
+}
+
 /**
  * Resolve a wiki link target to a relative file path.
- * Case-insensitive lookup by filename.
+ *
+ * Case-insensitive. A bare page name goes through the map; a target with a
+ * folder (`topics/foo`) or an attachment is matched against the end of every
+ * path in `files`, shallowest first.
  */
-export function resolveWikiLink(map: WikiFileMap, target: string): string | null {
-  return map.get(target.toLowerCase()) ?? null
+export function resolveWikiLink(
+  map: WikiFileMap,
+  target: string,
+  files: Iterable<string> = map.values(),
+): string | null {
+  const attachment = isAttachmentTarget(target)
+  const name = (attachment ? target.trim() : wikiPageName(target)).toLowerCase()
+  if (!name) return null
+  if (!attachment && !name.includes('/')) return map.get(name) ?? null
+
+  const wanted = attachment ? name : `${name}.md`
+  let best: string | null = null
+  for (const file of files) {
+    const lower = file.toLowerCase()
+    if (lower !== wanted && !lower.endsWith(`/${wanted}`)) continue
+    if (best === null || file.split('/').length < best.split('/').length) best = file
+  }
+  // A note may itself be called `合同.pdf`.
+  return best ?? (attachment ? (map.get(name) ?? null) : null)
 }
 
 /**

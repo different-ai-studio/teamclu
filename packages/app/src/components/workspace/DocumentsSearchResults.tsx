@@ -4,11 +4,11 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
 import {
-  fetchDocuments,
   searchDocuments,
   type DocumentsSearchHit,
 } from '@/lib/daemon/daemon-local-client'
 import { documentsSearchAbsPath, highlightSnippet } from '@/lib/knowledge/documents-search'
+import { materializeDocument } from '@/lib/knowledge/materialize-document'
 import { cn } from '@/lib/utils'
 import { useWorkspaceStore } from '@/stores/workspace'
 
@@ -68,8 +68,9 @@ export function DocumentsSearchResults({
     if (!abs || !teamId) return
     setOpening(hit.path)
     try {
-      if (!hit.materialized) {
-        await fetchDocuments(teamId, [hit.path])
+      if (!hit.materialized && !(await materializeDocument(teamId, hit.path, abs))) {
+        toast.error(t('fileExplorer.downloadFailedToast', '下载失败，请检查网络'))
+        return
       }
       await selectFile(abs)
     } catch (err) {

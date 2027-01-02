@@ -10,7 +10,7 @@ const {
   normalizeCompiledPage,
 } = require("./frontmatter");
 const { dropDeadWikiLinks, listPageFiles, rebuildIndex, isAllowedWikiPath } = require("./validator");
-const { git, changedRelPaths, headCommit } = require("./git-store");
+const { GIT_BYTE_ARGS, git, changedRelPaths, headCommit } = require("./git-store");
 
 function pageCites(wikiRoot, rel, sourcePath) {
   try {
@@ -40,7 +40,7 @@ function fileStat(abs) {
 
 function existedAt(wikiRoot, commit, rel) {
   try {
-    execFileSync("git", ["cat-file", "-e", `${commit}:${rel}`], {
+    execFileSync("git", [...GIT_BYTE_ARGS, "cat-file", "-e", `${commit}:${rel}`], {
       cwd: wikiRoot,
       stdio: "ignore",
     });
@@ -83,9 +83,10 @@ function limitCompileDiff(wikiRoot, beforeCommit, sourcePath, maxPages) {
 }
 
 /**
- * Last pass before the wiki-wide check. Dead links, copied secrets, over-long
- * pages, and stale source hashes are compiler bookkeeping, not something a
- * person can edit in the maintenance screen.
+ * Last pass before the wiki-wide check. Dead links, copied secrets, and stale
+ * source hashes are compiler bookkeeping, not something a person can edit in
+ * the maintenance screen. An oversized page is left intact so lint can refuse
+ * it instead of dropping later paragraphs.
  */
 function repairWiki(wikiRoot, opts = {}) {
   const maxBytes = opts.maxBytes || 8000;
@@ -99,7 +100,12 @@ function repairWiki(wikiRoot, opts = {}) {
     try {
       parsed = parseFrontmatter(original);
     } catch {
-      fs.writeFileSync(abs, normalizeCompiledPage(original, { maxBytes }));
+      try {
+        fs.writeFileSync(abs, normalizeCompiledPage(original, { maxBytes }));
+      } catch {
+        // An oversized or still-unreadable page stays for lint. Truncating it
+        // would drop later paragraphs and keep their citations.
+      }
       continue;
     }
     const fm = parsed.frontmatter;
@@ -120,18 +126,12 @@ function repairWiki(wikiRoot, opts = {}) {
     const clean = summary === fm.summary && body === (parsed.body || "") && !shaChanged;
     if (clean && Buffer.byteLength(original) <= maxBytes) continue;
     if (clean) {
-      fs.writeFileSync(
-        abs,
-        normalizeCompiledPage(original, { maxBytes, pageType: fm.type }),
-      );
+      // Size alone is not repaired by cutting the page. Lint reports it.
       continue;
     }
     fm.summary = summary;
     const nextBody = body.endsWith("\n") ? body : `${body}\n`;
-    let next = serializeFrontmatter(fm, nextBody);
-    if (Buffer.byteLength(next) > maxBytes) {
-      next = normalizeCompiledPage(next, { maxBytes, pageType: fm.type });
-    }
+    const next = serializeFrontmatter(fm, nextBody);
     fs.writeFileSync(abs, next);
   }
   rebuildIndex(wikiRoot);

@@ -39,6 +39,7 @@ const updateDaemonWorkspace = vi.hoisted(() => vi.fn(async () => ({})))
 // will be invoked and the regression assertion below will fail.
 const rpcAddWorkspace = vi.hoisted(() => vi.fn(async () => ({ accepted: true })))
 
+const toastInfo = vi.hoisted(() => vi.fn())
 const dialogOpen = vi.fn()
 vi.mock('@/lib/workspace/safe-open-dialog', () => ({ safeOpenDialog: (...a: unknown[]) => dialogOpen(...a) }))
 
@@ -86,7 +87,7 @@ vi.mock('@/lib/utils', () => ({
 }))
 
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), info: toastInfo, warning: vi.fn(), error: vi.fn() },
 }))
 
 vi.mock('../shared', () => ({
@@ -130,11 +131,13 @@ describe('DaemonWorkspacesSection', () => {
     // mockClear alone leaves queued mockResolvedValueOnce values from a prior
     // test, so a cancelled-picker case could hand its `null` to the next one.
     dialogOpen.mockReset()
+    listDaemonWorkspaces.mockClear()
     createDaemonWorkspace.mockClear()
     rpcAddWorkspace.mockClear()
     setAgentDefaultWorkspace.mockClear()
     setWorkspace.mockClear()
     updateDaemonWorkspace.mockClear()
+    toastInfo.mockClear()
     listDaemonWorkspaces.mockResolvedValue([])
     workspaceState.workspacePath = null
   })
@@ -157,6 +160,54 @@ describe('DaemonWorkspacesSection', () => {
 
     // The regression under test: no daemon RPC round-trip for the same action.
     expect(rpcAddWorkspace).not.toHaveBeenCalled()
+  })
+
+  const workspaceRow = (id: string, path: string, archived: boolean) => ({
+    id,
+    teamId: 'team-1',
+    agentId: 'agent-1',
+    createdByMemberId: null,
+    name: path.split('/').pop()!,
+    path,
+    archived,
+    createdAt: '',
+    updatedAt: '',
+  })
+  const pickFolder = async (rows: ReturnType<typeof workspaceRow>[], picked: string) => {
+    listDaemonWorkspaces.mockResolvedValue(rows as never)
+    dialogOpen.mockResolvedValueOnce(picked)
+    render(<DaemonWorkspacesSection />)
+    await screen.findByText(rows[0].path)
+    fireEvent.click(screen.getByRole('button', { name: /Add Workspace/i }))
+  }
+
+  // The cloud stores `/`; the Windows picker answers `\\`.
+  it('says so when the folder is registered already, whichever way it is spelled', async () => {
+    await pickFolder([workspaceRow('ws-a', 'C:/Users/me/app', false)], 'C:\\Users\\me\\app')
+
+    await waitFor(() => expect(toastInfo).toHaveBeenCalledTimes(1))
+    expect(createDaemonWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('adding an archived folder registers it again, which restores it', async () => {
+    await pickFolder(
+      [workspaceRow('ws-a', '/Users/me/app', true), workspaceRow('ws-b', '/Users/me/other', false)],
+      '/Users/me/app',
+    )
+
+    await waitFor(() => expect(createDaemonWorkspace).toHaveBeenCalledTimes(1))
+    expect(toastInfo).not.toHaveBeenCalled()
+    // A live workspace remains, so the default is left alone.
+    await waitFor(() => expect(listDaemonWorkspaces.mock.calls.length).toBeGreaterThan(1))
+    expect(setAgentDefaultWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('makes the new folder the default when every other workspace is archived', async () => {
+    await pickFolder([workspaceRow('ws-a', '/Users/me/old', true)], '/Users/me/new')
+
+    await waitFor(() =>
+      expect(setAgentDefaultWorkspace).toHaveBeenCalledWith('agent-1', 'ws-new', { workspacePath: '/Users/me/new' }),
+    )
   })
 
   it('cancelling the directory picker registers nothing', async () => {

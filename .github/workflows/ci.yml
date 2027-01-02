@@ -200,6 +200,11 @@ jobs:
       - name: Run Clippy (channel gateway)
         run: cargo clippy -p teamclu-gateway --all-targets -- -D warnings
 
+      # Clippy compiles these tests but runs none of them, and no other job
+      # covers the crate.
+      - name: Run channel gateway tests
+        run: cargo test -p teamclu-gateway --locked
+
       # `--lib` below compiles and runs only the unit tests. The crate also has
       # integration tests under apps/desktop/tests/ that nothing in CI ever
       # compiled, so a signature change could break them silently until someone

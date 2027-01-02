@@ -343,9 +343,30 @@ describe('wiki-maintainer-client', () => {
           { path: 'documents/handbook/a.pdf', version: 1, size: 10 },
           { path: 'documents/handbook/present.md', version: 1, size: 11 },
           { path: 'documents/handbook/deleted.md', version: 1, size: 12 },
+          // Outside the selection, but still listed: left out, its pages would
+          // be withdrawn as if it had been deleted.
+          { path: 'documents/training/b.pdf', version: 1, size: 20 },
         ],
       }),
     })
+  })
+
+  it('does not download files the compiler cannot read', async () => {
+    listKnowledgeAcl.mockResolvedValue([])
+    listKnownDocuments.mockResolvedValue([
+      { path: 'documents/handbook/a.pdf', version: 1, size: 10 },
+      { path: 'documents/handbook/video.mp4', version: 1, size: 9_000_000 },
+    ])
+    invoke.mockImplementation(async (command: string) => {
+      if (command === 'kb_maintainer_list_local_documents') return []
+      if (command === 'kb_maintainer_imported_source_paths') return []
+      return { runId: 'run-1' }
+    })
+    fetchDocuments.mockResolvedValue(1)
+
+    await prepareWikiMaintenance('team-1', ['documents/handbook/'], 'glm-4.6')
+
+    expect(fetchDocuments).toHaveBeenCalledWith('team-1', ['documents/handbook/a.pdf'])
   })
 
   it('stops when all selected lazy documents cannot be materialized', async () => {

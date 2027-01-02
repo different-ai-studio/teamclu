@@ -1,10 +1,13 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { History } from 'lucide-react'
-import { useVersionHistoryStore } from '@/stores/version-history'
+import { toast } from 'sonner'
+import type { FileVersion } from '@/stores/version-history'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useWorkspaceStore } from '@/stores/workspace'
-import { globalTeamKnowledgeShareDir, teamSyncKeyForPath } from '@/lib/team/team-skill-paths'
+import { basenameOf } from '@/lib/fs-path'
+import { globalTeamSyncShareRoot, teamSyncKeyForPath } from '@/lib/team/team-skill-paths'
+import { useLocalFileText } from '@/components/version/use-local-file-text'
 import { VersionList } from '@/components/version/VersionList'
 import { VersionPreview } from '@/components/version/VersionPreview'
 
@@ -22,13 +25,15 @@ export function KnowledgeVersionHistory({ path }: { path: string }) {
 
   // The daemon addresses versions by sync key (`knowledge/<rel>`), never by an
   // absolute path — the tab carries the absolute one because that is what
-  // identifies the document on this machine.
-  const [syncRoot, setKnowledgeDir] = React.useState<string | null>(null)
+  // identifies the document on this machine. The root is the one both libraries
+  // share: against `knowledge/` itself the key would lose its first segment, and
+  // a 资料库 file would have none at all.
+  const [syncRoot, setSyncRoot] = React.useState<string | null>(null)
   React.useEffect(() => {
     let cancelled = false
-    globalTeamKnowledgeShareDir()
-      .then((dir) => { if (!cancelled) setKnowledgeDir(dir) })
-      .catch(() => { if (!cancelled) setKnowledgeDir(null) })
+    globalTeamSyncShareRoot()
+      .then((dir) => { if (!cancelled) setSyncRoot(dir) })
+      .catch(() => { if (!cancelled) setSyncRoot(null) })
     return () => { cancelled = true }
   }, [])
   const syncKey = React.useMemo(
@@ -36,48 +41,94 @@ export function KnowledgeVersionHistory({ path }: { path: string }) {
     [path, syncRoot, workspacePath],
   )
 
-  const fileVersions = useVersionHistoryStore((s) => s.fileVersions)
-  const selectedRef = useVersionHistoryStore((s) => s.selectedRef)
-  const loading = useVersionHistoryStore((s) => s.loading)
-  const selectFile = useVersionHistoryStore((s) => s.selectFile)
-  const selectVersion = useVersionHistoryStore((s) => s.selectVersion)
-  const loadFileVersions = useVersionHistoryStore((s) => s.loadFileVersions)
-  const fetchVersionContent = useVersionHistoryStore((s) => s.fetchVersionContent)
-  const restoreFileVersion = useVersionHistoryStore((s) => s.restoreFileVersion)
-
+  // Component-local, for the reason given in KnowledgeCloudVersion: the shared
+  // version-history store holds one list for the whole app, so a slow answer for
+  // another document landed here — and restoring from it wrote that document's
+  // text into this one, since blobs are addressed by content.
+  const [fileVersions, setFileVersions] = React.useState<FileVersion[]>([])
+  const [selectedRef, setSelectedRef] = React.useState<string | null>(null)
+  const [loading, setLoading] = React.useState(false)
+  const [listFailed, setListFailed] = React.useState(false)
   const [versionContent, setVersionContent] = React.useState<string | null>(null)
+  const [notice, setNotice] = React.useState<string | null>(null)
   const [restoring, setRestoring] = React.useState(false)
+  const [restoredCount, setRestoredCount] = React.useState(0)
+  const currentContent = useLocalFileText(path, restoredCount)
 
-  const name = path.slice(path.lastIndexOf('/') + 1)
-
-  React.useEffect(() => {
-    selectFile(path)
-    if (teamId && syncKey) void loadFileVersions(teamId, syncKey)
-  }, [path, syncKey, teamId, selectFile, loadFileVersions])
+  const name = basenameOf(path)
 
   React.useEffect(() => {
     let cancelled = false
-    if (teamId && syncKey && selectedRef) {
-      void fetchVersionContent(teamId, syncKey, selectedRef).then((content) => {
-        if (!cancelled) setVersionContent(content)
-      })
-    } else {
-      setVersionContent(null)
-    }
+    setFileVersions([])
+    setSelectedRef(null)
+    setListFailed(false)
+    setLoading(false)
+    if (!teamId || !syncKey) return
+    setLoading(true)
+    void (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        const res = await invoke<{ versions: FileVersion[] }>('team_file_versions', {
+          teamId,
+          path: syncKey,
+        })
+        if (!cancelled) setFileVersions(res.versions ?? [])
+      } catch (e) {
+        console.error('[KnowledgeVersionHistory] load failed:', e)
+        if (!cancelled) setListFailed(true)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
     return () => {
       cancelled = true
     }
-  }, [teamId, syncKey, selectedRef, fetchVersionContent])
+  }, [teamId, syncKey])
+
+  React.useEffect(() => {
+    let cancelled = false
+    // The previous version's text must not stay under the new selection.
+    setVersionContent(null)
+    setNotice(null)
+    if (!teamId || !syncKey || !selectedRef) return
+    void (async () => {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        const res = await invoke<{ content: string | null }>('team_file_content', {
+          teamId,
+          path: syncKey,
+          ref: selectedRef,
+        })
+        if (cancelled) return
+        setVersionContent(res.content ?? null)
+        if (res.content == null) {
+          setNotice(t('versionHistory.notText', 'This version is not text, so it cannot be shown here.'))
+        }
+      } catch {
+        if (!cancelled) {
+          setNotice(t('versionHistory.contentFailed', 'Could not load this version. Select it again to retry.'))
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [teamId, syncKey, selectedRef, t])
 
   const handleRestore = React.useCallback(async () => {
     if (!teamId || !syncKey || !selectedRef) return
     setRestoring(true)
     try {
-      await restoreFileVersion(teamId, syncKey, selectedRef)
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('team_restore_file_version', { teamId, path: syncKey, ref: selectedRef })
+      setRestoredCount((n) => n + 1)
+      toast.success(t('versionHistory.restored', 'This version was restored'))
+    } catch (e) {
+      toast.error(t('versionHistory.restoreFailed', 'Could not restore: {{msg}}', { msg: String(e) }))
     } finally {
       setRestoring(false)
     }
-  }, [teamId, syncKey, selectedRef, restoreFileVersion])
+  }, [teamId, syncKey, selectedRef, t])
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -98,16 +149,24 @@ export function KnowledgeVersionHistory({ path }: { path: string }) {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex w-[200px] shrink-0 flex-col overflow-hidden border-r border-border">
-          <VersionList
-            versions={fileVersions}
-            selectedRef={selectedRef}
-            onSelect={selectVersion}
-          />
+          {listFailed ? (
+            <p className="px-3 py-4 text-xs text-destructive">
+              {t('versionHistory.loadFailed', 'Could not load the version history. Close this tab and open it again to retry.')}
+            </p>
+          ) : (
+            <VersionList
+              versions={fileVersions}
+              selectedRef={selectedRef}
+              onSelect={setSelectedRef}
+            />
+          )}
         </div>
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <VersionPreview
             hasSelection={selectedRef !== null}
             content={versionContent}
+            currentContent={currentContent}
+            notice={notice}
             canRestore={selectedRef !== null}
             onRestore={handleRestore}
             restoring={restoring}
