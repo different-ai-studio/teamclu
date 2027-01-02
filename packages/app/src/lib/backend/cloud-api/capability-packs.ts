@@ -50,6 +50,24 @@ export interface CapabilityPackConnector {
   registryUrl: string | null;
 }
 
+export interface CapabilityPackKnowledgeMount {
+  mountKey: string;
+  title: string;
+  objectPath: string;
+  contentHash: string;
+  size: number;
+  mountPath?: string;
+}
+
+export interface CapabilityPackKnowledgeSeed {
+  seedKey: string;
+  title: string;
+  targetPrefix: string;
+  objectPath: string;
+  contentHash: string;
+  size: number;
+}
+
 export interface CapabilityPack {
   id: string;
   teamId: string;
@@ -58,6 +76,8 @@ export interface CapabilityPack {
   summary: string;
   skills: CapabilityPackSkill[];
   connectors: CapabilityPackConnector[];
+  knowledgeMounts?: CapabilityPackKnowledgeMount[];
+  knowledgeSeeds?: CapabilityPackKnowledgeSeed[];
   /** The calling member recorded an install. The CLI may still be missing locally. */
   installed: boolean;
   /** Non-null when projected from a registered SaaS partner catalog (read-only on team side). */

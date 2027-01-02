@@ -257,4 +257,21 @@ describe('FileEditor', () => {
     expect(screen.queryByTitle(/查看历史|View history|历史/i)).toBeNull()
     isTauriMock.mockReturnValue(false)
   })
+
+  it('renders partner read-only banner, copy action, and hides history for _partner/ docs', async () => {
+    isTauriMock.mockReturnValue(true)
+    render(
+      <FileEditor
+        content="# Betly 客流口径"
+        filename="metrics.md"
+        filePath="/sync/knowledge/_partner/betly/guide/metrics.md"
+        onClose={() => {}}
+      />,
+    )
+    expect(await screen.findByTestId('partner-readonly-banner')).toBeDefined()
+    expect(screen.getByTestId('file-editor-partner-readonly')).toBeDefined()
+    expect(screen.getByRole('button', { name: /Copy to Team Knowledge/i })).toBeDefined()
+    expect(screen.queryByTitle(/查看历史|View history|历史/i)).toBeNull()
+    isTauriMock.mockReturnValue(false)
+  })
 })

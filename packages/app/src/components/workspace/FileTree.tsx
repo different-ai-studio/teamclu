@@ -34,6 +34,15 @@ import { buildBadgeMap, badgeForDirectory } from "@/lib/team/team-sync-badges";
 import { teamSyncKeyForPath } from "@/lib/team/team-skill-paths";
 import { isUnderAclPrefix } from "@/lib/team/path-acl";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
+import {
+  copyPartnerKnowledgeToTeam,
+  isPartnerKnowledgeSyncKey,
+  isPartnerMountHeaderSyncKey,
+  parsePartnerKnowledgeSyncKey,
+  resolvePartnerMountMeta,
+  resolvePartnerTreeLabel,
+  usePartnerKnowledgeCatalog,
+} from "@/lib/knowledge/partner-mounts";
 import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike, normalizePathForCompare } from "@/lib/fs-path";
 import { fileNameError } from "@/lib/file-name";
 import { proposeDocumentToKnowledge } from "@/lib/knowledge/propose-from-document";
@@ -180,6 +189,7 @@ export function FileTree({
    * For everyone else this stays empty and no lock is ever drawn.
    */
   const aclTeamId = useCurrentTeamStore((s) => s.team?.id) ?? null;
+  const partnerCatalog = usePartnerKnowledgeCatalog(aclTeamId);
   const [restrictedPrefixes, setRestrictedPrefixes] = useState<Set<string>>(new Set());
   const [writerRulePrefixes, setWriterRulePrefixes] = useState<Set<string>>(new Set());
   const writeDeniedPrefixes = useTeamSyncStatusStore((s) => s.writeDeniedPrefixes ?? []);
@@ -222,9 +232,24 @@ export function FileTree({
    * what the node is never identifies the root. The name being drawn is the
    * joined path, and it is that name's first segment that has to be swapped.
    */
+  const isReadOnlyManagedPath = useCallback(
+    (path: string): boolean => {
+      const key = teamSyncKeyForPath(path, { syncRoot, workspacePath });
+      return isLlmWikiSyncKey(key) || isPartnerKnowledgeSyncKey(key);
+    },
+    [syncRoot, workspacePath],
+  );
+
   const localizedRootName = useCallback(
     (node: FileNode, compactName?: string): string | undefined => {
       if (node.type !== 'directory' || !syncRoot) return undefined;
+      const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+      const partnerLabel = resolvePartnerTreeLabel(key, compactName, partnerCatalog, {
+        knowledgeRoot: t('teamSync.knowledgeRoot', 'Knowledge'),
+        partnerRoot: t('teamShare.partnerKnowledgeRoot', 'Partner Docs'),
+      });
+      if (partnerLabel) return partnerLabel;
+
       const rootLabel = (name: string): string | undefined => {
         if (name === 'knowledge') return t('teamSync.knowledgeRoot', 'Knowledge');
         if (name === 'documents') return t('teamSync.documentsRoot', 'Documents');
@@ -234,17 +259,15 @@ export function FileTree({
         const [head, ...rest] = compactName.split('/');
         // Only when the chain actually starts at a root — a compacted chain
         // deeper in the tree keeps every segment as it is on disk.
-        const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
         if (key === compactName) {
           const label = rootLabel(head);
           if (label) return [label, ...rest].join('/');
         }
         return undefined;
       }
-      const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
       return key ? rootLabel(key) : undefined;
     },
-    [syncRoot, workspacePath, t],
+    [syncRoot, workspacePath, partnerCatalog, t],
   );
 
   const handleManagePermissions = useCallback((path: string) => {
@@ -484,18 +507,20 @@ export function FileTree({
   // Context menu action handlers
   const handleNewFile = useCallback(
     async (dirPath: string) => {
+      if (isReadOnlyManagedPath(dirPath)) return;
       await expandDirectory(dirPath);
       setCreatingIn({ dirPath, type: "file" });
     },
-    [expandDirectory],
+    [expandDirectory, isReadOnlyManagedPath],
   );
 
   const handleNewFolder = useCallback(
     async (dirPath: string) => {
+      if (isReadOnlyManagedPath(dirPath)) return;
       await expandDirectory(dirPath);
       setCreatingIn({ dirPath, type: "folder" });
     },
-    [expandDirectory],
+    [expandDirectory, isReadOnlyManagedPath],
   );
 
   const handleCreateConfirm = useCallback(
@@ -538,9 +563,13 @@ export function FileTree({
     [creatingIn, refreshFileTree, expandDirectory, selectFile, defaultFileExtension, listedNamesIn, toastListedName, toastNameTaken, t],
   );
 
-  const handleRename = useCallback((path: string) => {
-    setRenamingPath(path);
-  }, []);
+  const handleRename = useCallback(
+    (path: string) => {
+      if (isReadOnlyManagedPath(path)) return;
+      setRenamingPath(path);
+    },
+    [isReadOnlyManagedPath],
+  );
 
   const handleRenameConfirm = useCallback(
     async (oldPath: string, newName: string) => {
@@ -587,6 +616,7 @@ export function FileTree({
   // Delete: show confirmation dialog instead of window.confirm
   const handleDelete = useCallback(
     (path: string, isDirectory: boolean) => {
+      if (isReadOnlyManagedPath(path)) return;
       const {
         selectedFiles: currentSelectedFiles,
       } = useWorkspaceStore.getState();
@@ -595,6 +625,7 @@ export function FileTree({
         currentSelectedFiles.length > 1 &&
         currentSelectedFiles.includes(path)
       ) {
+        if (currentSelectedFiles.some((p) => isReadOnlyManagedPath(p))) return;
         setDeleteConfirm({
           path,
           name: "",
@@ -613,7 +644,7 @@ export function FileTree({
         });
       }
     },
-    [],
+    [isReadOnlyManagedPath],
   );
 
   const deleteDocumentsEntry = useCallback(
@@ -772,11 +803,15 @@ export function FileTree({
   // ── Clipboard handlers for context menu ──
   // Both modes publish to the OS pasteboard so the selection can be pasted in
   // Finder. Cut lands there as a plain copy — see system-clipboard-files.ts.
-  const handleCut = useCallback((paths: string[]) => {
-    setClipboard(paths, 'cut');
-    setSystemClipboardHasFiles(true);
-    void writeSystemClipboardFiles(paths);
-  }, [setClipboard]);
+  const handleCut = useCallback(
+    (paths: string[]) => {
+      if (paths.some((p) => isReadOnlyManagedPath(p))) return;
+      setClipboard(paths, 'cut');
+      setSystemClipboardHasFiles(true);
+      void writeSystemClipboardFiles(paths);
+    },
+    [setClipboard, isReadOnlyManagedPath],
+  );
 
   const handleCopy = useCallback((paths: string[]) => {
     setClipboard(paths, 'copy');
@@ -1174,12 +1209,56 @@ export function FileTree({
     }
   }, [expandDirectory, refreshFileTree, t, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath]);
 
-  const pasteInto = useCallback((targetDir: string) => {
-    const reserved = listedNamesIn(targetDir);
-    return reserved.size > 0 ? pasteFiles(targetDir, reserved) : pasteFiles(targetDir);
-  }, [pasteFiles, listedNamesIn]);
+  const handleCopyToTeamKnowledge = useCallback(
+    async (path: string, isDirectory: boolean) => {
+      if (!syncRoot) return;
+      const syncKey = teamSyncKeyForPath(path, { syncRoot, workspacePath });
+      const mountMeta = resolvePartnerMountMeta(syncKey, partnerCatalog);
+      const result = await copyPartnerKnowledgeToTeam({
+        sourcePath: path,
+        isDirectory,
+        syncRoot,
+        workspacePath,
+        mountMeta,
+      });
+      if (!result.ok) {
+        toast.error(
+          t('teamShare.copyToTeamKnowledgeFailed', {
+            defaultValue: 'Could not copy to team knowledge: {{reason}}',
+            reason: result.reason,
+          }),
+        );
+        return;
+      }
+      await refreshFileTree();
+      const knowledgeDir = joinPathLike(syncRoot, 'knowledge');
+      await expandDirectory(knowledgeDir);
+      if (isDirectory) {
+        await expandDirectory(result.destPath);
+      } else {
+        await selectFile(result.destPath);
+      }
+      toast.success(
+        t('teamShare.copyToTeamKnowledgeSuccess', {
+          defaultValue: 'Copied to team knowledge: {{name}}',
+          name: basenameOf(result.destPath),
+        }),
+      );
+    },
+    [syncRoot, workspacePath, partnerCatalog, refreshFileTree, expandDirectory, selectFile, t],
+  );
+
+  const pasteInto = useCallback(
+    (targetDir: string) => {
+      if (isReadOnlyManagedPath(targetDir)) return Promise.resolve(false);
+      const reserved = listedNamesIn(targetDir);
+      return reserved.size > 0 ? pasteFiles(targetDir, reserved) : pasteFiles(targetDir);
+    },
+    [pasteFiles, listedNamesIn, isReadOnlyManagedPath],
+  );
 
   const handlePaste = useCallback(async (targetDir: string) => {
+    if (isReadOnlyManagedPath(targetDir)) return;
     const success = await pasteInto(targetDir);
     if (success) {
       await expandDirectory(targetDir);
@@ -1190,17 +1269,18 @@ export function FileTree({
     if (clipboardPaths.length > 0 || systemClipboardHasFiles) {
       toast.error(t('fileExplorer.pasteFailed', 'Paste failed'));
     }
-  }, [pasteInto, expandDirectory, clipboardPaths, systemClipboardHasFiles, t]);
+  }, [pasteInto, expandDirectory, clipboardPaths, systemClipboardHasFiles, t, isReadOnlyManagedPath]);
 
   // ── Duplicate handler ──
   const handleDuplicate = useCallback(async (path: string) => {
+    if (isReadOnlyManagedPath(path)) return;
     const success = await duplicateItem(path);
     if (success) {
       await refreshFileTree();
     } else {
       toast.error(t('fileExplorer.duplicateFailed', 'Duplicate failed'));
     }
-  }, [refreshFileTree, t]);
+  }, [refreshFileTree, t, isReadOnlyManagedPath]);
 
   // ── Drag and drop handlers ──
   /**
@@ -1227,6 +1307,7 @@ export function FileTree({
 
   /** Move a row into a directory. Shared by the HTML5 drop and the Tauri one. */
   const moveInto = useCallback(async (sourcePath: string, targetDir: string) => {
+    if (isReadOnlyManagedPath(sourcePath) || isReadOnlyManagedPath(targetDir)) return;
     if (isSamePath(dirnameOf(sourcePath), targetDir)) return;
     if (!(await canDropInto(sourcePath, targetDir))) return;
     const fileName = basenameOf(sourcePath);
@@ -1249,7 +1330,7 @@ export function FileTree({
         name: fileName,
       }));
     }
-  }, [canDropInto, pushUndo, refreshFileTree, expandDirectory, toastNameTaken, t]);
+  }, [canDropInto, pushUndo, refreshFileTree, expandDirectory, toastNameTaken, t, isReadOnlyManagedPath]);
   const moveIntoRef = useRef(moveInto);
   moveIntoRef.current = moveInto;
 
@@ -1258,17 +1339,22 @@ export function FileTree({
 
   const handleDragStart = useCallback(
     (e: React.DragEvent, path: string) => {
+      if (isReadOnlyManagedPath(path)) {
+        e.preventDefault();
+        return;
+      }
       setDragSourcePath(path);
       dragSourcePathRef.current = path;
       e.dataTransfer.setData("text/plain", path);
       e.dataTransfer.setData(`application/x-${appShortName}-filepath`, path);
       e.dataTransfer.effectAllowed = "copyMove";
     },
-    [],
+    [isReadOnlyManagedPath],
   );
 
   const handleDragOver = useCallback(
     (e: React.DragEvent, path: string) => {
+      if (isReadOnlyManagedPath(path)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
       // Don't allow dropping on self or on a child of the dragged item
@@ -1277,7 +1363,7 @@ export function FileTree({
       }
       setDragOverPath(path);
     },
-    [dragSourcePath],
+    [dragSourcePath, isReadOnlyManagedPath],
   );
 
   const handleDragLeave = useCallback((_e: React.DragEvent) => {
@@ -1310,6 +1396,7 @@ export function FileTree({
       dragSourcePathRef.current = null;
       setDragSourcePath(null);
       if (!sourcePath || isSamePath(sourcePath, targetDirPath)) return;
+      if (isReadOnlyManagedPath(targetDirPath)) return;
       // Don't drop into own subtree
       if (isPathUnder(targetDirPath, sourcePath)) return;
 
@@ -1326,7 +1413,7 @@ export function FileTree({
       }
       setDragSourcePath(null);
     },
-    [refreshFileTree, expandDirectory, canDropInto, moveInto],
+    [refreshFileTree, expandDirectory, canDropInto, moveInto, isReadOnlyManagedPath],
   );
 
   // Filter and flatten tree
@@ -1376,7 +1463,10 @@ export function FileTree({
     systemClipboardHasFiles,
     pasteFiles: pasteInto,
     treeContainerRef,
-    setRenamingPath,
+    setRenamingPath: (path: string | null) => {
+      if (path && isReadOnlyManagedPath(path)) return;
+      setRenamingPath(path);
+    },
   });
 
   // Auto-scroll to reveal selected file (when file is selected from editor)
@@ -1634,7 +1724,7 @@ export function FileTree({
     syncStatus: (() => {
       if (!anyBadges) return null;
       const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
-      if (!syncKey) return null;
+      if (!syncKey || isPartnerKnowledgeSyncKey(syncKey)) return null;
       return node.type === 'directory'
         ? badgeForDirectory(syncKey, badges)
         : (badges[syncKey] ?? null);
@@ -1645,13 +1735,16 @@ export function FileTree({
     syncIgnored: (() => {
       if (ignoredRoots.size === 0) return false;
       const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
-      return syncKey !== null && isIgnoredSyncKey(syncKey, ignoredRoots);
+      if (!syncKey || isPartnerKnowledgeSyncKey(syncKey)) return false;
+      return isIgnoredSyncKey(syncKey, ignoredRoots);
     })(),
     // Whether the row has a cloud counterpart at all — which is what decides
     // if "show the cloud version" is a meaningful thing to offer on it.
-    isTeamKnowledge:
-      node.type !== 'directory' &&
-      teamSyncKeyForPath(node.path, { syncRoot, workspacePath }) !== null,
+    isTeamKnowledge: (() => {
+      if (node.type === 'directory') return false;
+      const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+      return syncKey !== null && !isPartnerKnowledgeSyncKey(syncKey);
+    })(),
     onSelectFile: openTreeFile,
     // The rows as drawn: the store's own tree knows neither an external root
     // nor the filter nor the files that are only listed.
@@ -1688,13 +1781,21 @@ export function FileTree({
     // for the root itself while returning a key for everything inside it,
     // which is precisely the distinction needed.
     ...(() => {
-      const wikiKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
-      const agentOwned = isLlmWikiSyncKey(wikiKey);
+      const managedKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+      const agentOwned = isLlmWikiSyncKey(managedKey);
+      const partnerParsed = parsePartnerKnowledgeSyncKey(managedKey);
+      const partnerOwned = partnerParsed !== null;
       return {
         agentOwned,
+        partnerOwned,
+        partnerManagedBadge:
+          node.type === 'directory' && isPartnerMountHeaderSyncKey(managedKey),
+        onCopyToTeamKnowledge:
+          partnerParsed?.kind === 'mount' ? handleCopyToTeamKnowledge : undefined,
         disallowCreate:
           (node.type === 'directory' && syncRoot != null && isSamePath(node.path, syncRoot)) ||
-          agentOwned,
+          agentOwned ||
+          partnerOwned,
       };
     })(),
     localizedName: localizedRootName(node, compactName),
