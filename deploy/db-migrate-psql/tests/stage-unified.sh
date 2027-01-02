@@ -22,6 +22,9 @@ create table amux.example(id int);
 create function amux.helper(i integer) returns integer language sql as $$select i+1;$$;
 revoke all on function amux.helper(int) from public;
 grant execute on function amux.helper(int) to teamclu_platform_function_owner;
+create or replace function amux.idempotent_helper(i integer) returns integer language sql as $$select i+10;$$;
+revoke all on function amux.idempotent_helper(int) from public;
+grant execute on function amux.idempotent_helper(int) to service_role;
 create or replace function amux.call_helper(i int) returns integer
   language plpgsql security definer set search_path=pg_catalog,pg_temp as $body$
   begin return amux.helper(i); end
