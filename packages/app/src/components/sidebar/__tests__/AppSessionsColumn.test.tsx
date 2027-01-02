@@ -6,6 +6,10 @@ import { useAppsStore } from '@/stores/apps-store'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { useSessionSelectionStore } from '@/stores/session-selection-store'
 import { useSessionListStore } from '@/stores/session-list-store'
+import { useRuntimeStateStore } from '@/stores/runtime-state-store'
+import { useActorPresenceStore } from '@/stores/actor-presence-store'
+import { create } from '@bufbuild/protobuf'
+import { AgentStatus, RuntimeInfoSchema } from '@/lib/proto/amux_pb'
 import type { AppRow, AppSessionRow } from '@/lib/backend/types'
 
 vi.mock('react-i18next', () => ({
@@ -489,5 +493,33 @@ describe('AppSessionsColumn', () => {
         consoleError.mockRestore()
       }
     })
+  })
+
+  it('shows live agent working badge and status summary on active app sessions', async () => {
+    useRuntimeStateStore.getState().clear()
+    useActorPresenceStore.getState().clear()
+    useActorPresenceStore.getState().upsert('agent-1', {
+      online: true,
+      displayName: 'AppAgent',
+      lastUpdated: Date.now(),
+    })
+    useRuntimeStateStore.getState().upsert(
+      'agent-1::s1',
+      'agent-1',
+      create(RuntimeInfoSchema, { runtimeId: 's1', status: AgentStatus.ACTIVE }),
+    )
+
+    try {
+      render(<AppSessionsColumn app={app} />)
+      await screen.findByText('First')
+
+      expect(screen.getByTestId('v2-session-activity-badge')).toBeInTheDocument()
+      expect(screen.getByTestId('app-session-row-activity-summary')).toHaveTextContent(
+        'Agent is working…',
+      )
+    } finally {
+      useRuntimeStateStore.getState().clear()
+      useActorPresenceStore.getState().clear()
+    }
   })
 })

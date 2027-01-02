@@ -8,7 +8,6 @@ import { ApprovalChangeList } from '@/components/approvals/ApprovalChangeList'
 import { formatMessageBubbleTime } from '@/lib/ui/date-format'
 import { approvalChangeRows } from '@/lib/approvals/change-rows'
 import type { ApprovalRequest } from '@/lib/backend/cloud-api/approvals'
-import { approvalOutcomeReason } from '@/lib/approvals/outcome'
 import { trackApprovalsListOpen } from '@/lib/approvals/announce'
 import { useCurrentTeamStore } from '@/stores/current-team'
 import { usePendingApprovalsStore } from '@/stores/pending-approvals-store'
@@ -75,20 +74,6 @@ export function ApprovalsColumn() {
 
   React.useEffect(() => trackApprovalsListOpen(), [])
 
-  // The request leaves the list either way, so say how carrying it out went.
-  const showOutcome = (done: ApprovalRequest) => {
-    const description = [done.actionName, approvalOutcomeReason(t, done)].filter(Boolean).join(' · ')
-    if (done.status === 'succeeded') {
-      toast.success(t('approvals.outcome.succeeded', '已批准并执行成功'), { description })
-    } else if (done.status === 'failed') {
-      toast.error(t('approvals.outcome.failed', '已批准，但执行失败'), { description })
-    } else if (done.status === 'stale') {
-      toast.warning(t('approvals.outcome.stale', '申请已作废，没有执行'), { description })
-    } else if (done.status === 'unknown') {
-      toast.warning(t('approvals.outcome.unknown', '结果未知，请到业务系统核对'), { description })
-    }
-  }
-
   const decide = async (id: string, kind: 'approve' | 'reject') => {
     if (!teamId) return
     const note = (notes[id] ?? '').trim()
@@ -99,8 +84,11 @@ export function ApprovalsColumn() {
     setBusyId(id)
     setError(null)
     try {
-      if (kind === 'approve') showOutcome(await getBackend().approvals.approve(teamId, id, note || undefined))
-      else await getBackend().approvals.reject(teamId, id, note)
+      if (kind === 'approve') {
+        const done = await getBackend().approvals.approve(teamId, id, note || undefined)
+        // Nothing has been sent yet: the agent's machine sends it next.
+        toast.success(t('approvals.outcome.approved', '已批准，等待执行'), { description: done.actionName })
+      } else await getBackend().approvals.reject(teamId, id, note)
       await load()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -143,7 +131,7 @@ export function ApprovalsColumn() {
                     {t('approvals.reject', '拒绝')}
                   </Button>
                   <Button size="sm" disabled={busyId === item.id} onClick={() => void decide(item.id, 'approve')}>
-                    {t('approvals.approve', '批准并执行')}
+                    {t('approvals.approve', '批准')}
                   </Button>
                 </div>
               </li>

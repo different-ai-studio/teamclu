@@ -9,9 +9,12 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from "react-native";
 
 import { routeToHref, useConnectedAgentsStore, useOnboarding, useTeamMqtt } from "../../../_layout";
+import { selectSplitSession } from "../../../../src/features/navigation/split-layout-store";
+import { splitLayoutMode } from "../../../../src/ui/layout-metrics";
 import { resolveSlashCommands } from "../../../../src/features/sessions/components/runtime-commands";
 import { BUILT_IN_SLASH_COMMANDS } from "../../../../src/features/sessions/components/slash-commands";
 import { runtimeInfoByAgentForSession, type ActorPresenceSnapshot } from "../../../../src/features/actors/actor-presence";
@@ -142,9 +145,16 @@ function commandErrorMessage(
   return err instanceof Error ? err.message : fallback;
 }
 
+export type SessionDetailPaneProps = {
+  sessionId?: string;
+  focusMessageId?: string;
+  /** True when embedded inside the wide-screen split layout's detail column. */
+  embedded?: boolean;
+};
+
 export default function SessionDetailRoute() {
-  const { t } = useTranslation();
   const router = useRouter();
+  const { width: windowWidth } = useWindowDimensions();
   const { sessionId: rawSessionId, focusMessageId: rawFocusMessageId } = useLocalSearchParams<{
     sessionId?: string | string[];
     focusMessageId?: string | string[];
@@ -152,8 +162,39 @@ export default function SessionDetailRoute() {
   // Set when a push opened this screen: the message to scroll to.
   const focusMessageId =
     (Array.isArray(rawFocusMessageId) ? rawFocusMessageId[0] : rawFocusMessageId) || undefined;
-
   const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
+  const { state } = useOnboarding();
+  const currentTeamId = state.currentTeam?.id ?? null;
+  const usesSplitLayout = splitLayoutMode(windowWidth) !== "compact";
+
+  // Wide screen (tablet / foldable / landscape phone): hand the session over to
+  // the split view's detail column instead of stacking a full-screen route over
+  // the list. Covers rotating while reading a chat as well as deep links,
+  // notifications, and newly created sessions.
+  useEffect(() => {
+    if (!usesSplitLayout || state.route !== "ready" || !currentTeamId || !sessionId) return;
+    selectSplitSession(currentTeamId, sessionId, focusMessageId);
+    if (router.canGoBack()) {
+      router.back();
+      return;
+    }
+    router.replace("/(app)/(tabs)/sessions");
+  }, [currentTeamId, focusMessageId, router, sessionId, state.route, usesSplitLayout]);
+
+  if (usesSplitLayout && state.route === "ready" && currentTeamId && sessionId) {
+    return <View style={styles.screen} />;
+  }
+
+  return <SessionDetailPane focusMessageId={focusMessageId} sessionId={sessionId} />;
+}
+
+export function SessionDetailPane({
+  sessionId,
+  focusMessageId,
+  embedded = false,
+}: SessionDetailPaneProps) {
+  const { t } = useTranslation();
+  const router = useRouter();
   const { state } = useOnboarding();
   const teamMqtt = useTeamMqtt();
   const currentTeam = state.currentTeam;
@@ -936,13 +977,13 @@ export default function SessionDetailRoute() {
     }
   };
 
-  if (redirectHref !== null) {
+  if (!embedded && redirectHref !== null) {
     return <Redirect href={redirectHref} />;
   }
 
   return (
     <View style={styles.screen}>
-      <Stack.Screen options={{ title: t("Session detail") }} />
+      {embedded ? null : <Stack.Screen options={{ title: t("Session detail") }} />}
       {detailState.status === "loading" ? (
         <View style={styles.cardContainer}>
           <AppCard elevated style={styles.card}>
@@ -960,11 +1001,13 @@ export default function SessionDetailRoute() {
           <AppCard elevated style={styles.card}>
             <Text style={styles.cardTitle}>{t("Couldn't open session")}</Text>
             <Text style={styles.body}>{detailState.errorMessage}</Text>
-            <PrimaryButton
-              fullWidth={false}
-              label={t("Back to sessions")}
-              onPress={handleBackToList}
-            />
+            {embedded ? null : (
+              <PrimaryButton
+                fullWidth={false}
+                label={t("Back to sessions")}
+                onPress={handleBackToList}
+              />
+            )}
           </AppCard>
         </View>
       ) : null}
@@ -976,11 +1019,13 @@ export default function SessionDetailRoute() {
             <Text style={styles.body}>
               {t("This session may have been deleted, or you don't currently have access to it.")}
             </Text>
-            <PrimaryButton
-              fullWidth={false}
-              label={t("Back to sessions")}
-              onPress={handleBackToList}
-            />
+            {embedded ? null : (
+              <PrimaryButton
+                fullWidth={false}
+                label={t("Back to sessions")}
+                onPress={handleBackToList}
+              />
+            )}
           </AppCard>
         </View>
       ) : null}
@@ -1087,7 +1132,7 @@ export default function SessionDetailRoute() {
             void handlePermissionResponse(requestId, message, false);
           }}
           resolvedPermissionsByRequestId={resolvedPermissions}
-          onBack={handleBackToList}
+          onBack={embedded ? undefined : handleBackToList}
           onChangeComposerText={(value) => {
             controller?.setComposerText(value);
             if (sessionId) {

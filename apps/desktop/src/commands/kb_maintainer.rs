@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::{Emitter, Manager};
 
+use crate::process_util::CommandNoWindow;
+
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "md", "txt", "html", "htm", "csv", "json", "yaml", "yml", "pdf", "doc", "docx", "pptx", "xlsx",
     "png", "jpg", "jpeg", "webp",
@@ -390,17 +392,18 @@ fn insert_known_source(entries: &mut BTreeSet<String>, known: &str) {
     {
         return;
     }
-    let file_name = parts.last().copied().unwrap_or("");
-    let is_file = allowed_extension(file_name);
-    let folder_end = if is_file {
-        parts.len() - 1
-    } else {
+    // Only a trailing slash makes the last segment a folder. A file the compiler
+    // cannot read (`video.mp4`) is neither a source nor a folder to select.
+    let folder_end = if normalized.ends_with('/') {
         parts.len()
+    } else {
+        parts.len() - 1
     };
     for end in 2..=folder_end {
         entries.insert(format!("{}/", parts[..end].join("/")));
     }
-    if is_file {
+    let file_name = parts.last().copied().unwrap_or("");
+    if folder_end < parts.len() && allowed_extension(file_name) {
         entries.insert(parts.join("/"));
     }
 }
@@ -937,6 +940,7 @@ fn process_is_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
         std::process::Command::new("tasklist")
+            .no_window()
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .map(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
@@ -1153,6 +1157,9 @@ async fn run_node(
     tokio::task::spawn_blocking(move || {
         sanitize_node_input(&input_path)?;
         let mut cmd = StdCommand::new(&node);
+        // Otherwise Windows opens a console for the whole compile, and closing
+        // it kills the compiler.
+        cmd.no_window();
         cmd.arg(&script)
             .arg(&command)
             .arg(&input_path)
@@ -1648,26 +1655,36 @@ fn stop_compiler(pid_path: &Path) {
     #[cfg(windows)]
     {
         let _ = StdCommand::new("taskkill")
+            .no_window()
             .args(["/PID", &pid.to_string(), "/F"])
             .status();
     }
+}
+
+/// Git in the Wiki work repository, with the machine's line-ending settings
+/// overridden. Git for Windows installs with `core.autocrlf=true`, so a reset
+/// would write every page back with CRLF and change the bytes that are hashed.
+fn wiki_git(wiki_root: &Path) -> StdCommand {
+    let mut cmd = StdCommand::new("git");
+    cmd.no_window();
+    cmd.args(["-c", "core.autocrlf=false", "-c", "core.eol=lf"])
+        .current_dir(wiki_root);
+    cmd
 }
 
 fn rollback_unfinished_wiki(wiki_root: &Path) -> Result<(), String> {
     if !wiki_root.join(".git").is_dir() {
         return Ok(());
     }
-    let reset = StdCommand::new("git")
+    let reset = wiki_git(wiki_root)
         .args(["reset", "--hard", "HEAD"])
-        .current_dir(wiki_root)
         .status()
         .map_err(|error| format!("Cannot roll back the unfinished Wiki source: {error}"))?;
     if !reset.success() {
         return Err("Cannot roll back the unfinished Wiki source.".to_string());
     }
-    let clean = StdCommand::new("git")
+    let clean = wiki_git(wiki_root)
         .args(["clean", "-fd"])
-        .current_dir(wiki_root)
         .status()
         .map_err(|error| format!("Cannot discard unfinished Wiki files: {error}"))?;
     if !clean.success() {
@@ -1768,7 +1785,6 @@ pub async fn kb_maintainer_adopt_wiki(
 #[serde(rename_all = "camelCase")]
 pub struct ExtractDocumentRequest {
     team_id: String,
-    workspace_path: String,
     path: String,
     source_path: String,
     ocr: Option<bool>,
@@ -1777,10 +1793,29 @@ pub struct ExtractDocumentRequest {
 
 fn documents_source_path(source_path: &str) -> Result<String, String> {
     let normalized = source_path.replace('\\', "/");
-    if !normalized.starts_with("documents/") || normalized.contains("..") {
+    // By segment: `报告..pdf` is an ordinary name.
+    if !normalized.starts_with("documents/") || normalized.split('/').any(|part| part == "..") {
         return Err("Document extraction only reads files inside team documents.".to_string());
     }
     Ok(normalized)
+}
+
+/// The real file behind `path`, which must be one of the team's documents.
+///
+/// Checked against the documents folder itself, not the open workspace: that
+/// folder lives under the amuxd home, outside every workspace, and a path
+/// through the workspace's `team-documents` link canonicalizes to it as well.
+fn resolve_document_file(documents_root: &Path, path: &str) -> Result<PathBuf, String> {
+    let missing = || "This document is not on this computer yet.".to_string();
+    let root = documents_root.canonicalize().map_err(|_| missing())?;
+    let target = Path::new(path).canonicalize().map_err(|_| missing())?;
+    if !target.starts_with(&root) {
+        return Err("Document extraction only reads files inside team documents.".to_string());
+    }
+    if !target.is_file() {
+        return Err(missing());
+    }
+    Ok(target)
 }
 
 async fn run_extract_cli(app: &tauri::AppHandle, input_path: &Path) -> Result<Value, String> {
@@ -1793,6 +1828,7 @@ async fn run_extract_cli(app: &tauri::AppHandle, input_path: &Path) -> Result<Va
     tokio::task::spawn_blocking(move || {
         sanitize_node_input(&input_path)?;
         let mut cmd = StdCommand::new(&node);
+        cmd.no_window();
         cmd.arg(&script)
             .arg(&input_path)
             .env(teamclu_runtime_env::AMUXD_HOME_ENV, &amuxd_home)
@@ -1874,22 +1910,8 @@ pub async fn kb_extract_document(
     request: ExtractDocumentRequest,
 ) -> Result<Value, String> {
     let source_path = documents_source_path(&request.source_path)?;
-    super::daemon_workspaces::ensure_known_root(&request.workspace_path).await?;
-    let workspace = PathBuf::from(&request.workspace_path)
-        .canonicalize()
-        .map_err(|e| format!("Workspace is unavailable: {e}"))?;
-    let target = PathBuf::from(&request.path)
-        .canonicalize()
-        .map_err(|_| "This document is not on this computer yet.".to_string())?;
-    if !target.starts_with(&workspace) {
-        return Err(format!(
-            "Path is outside workspace view: {}",
-            target.display()
-        ));
-    }
-    if !target.is_file() {
-        return Err("This document is not on this computer yet.".to_string());
-    }
+    let (documents_root, _) = team_paths(&request.team_id)?;
+    let target = resolve_document_file(&documents_root, &request.path)?;
     let root = work_root(&request.team_id)?;
     fs::create_dir_all(root.join("state/extract-cache"))
         .map_err(|e| format!("Cannot create extract cache: {e}"))?;
@@ -2069,6 +2091,76 @@ mod tests {
             "documents/handbook/2024/制度.pdf",
             "documents/handbook/2024/其它.pdf"
         ));
+    }
+
+    #[test]
+    fn a_listed_file_with_an_unsupported_extension_is_not_a_folder() {
+        let mut entries = BTreeSet::new();
+        insert_known_source(&mut entries, "documents/hr/video.mp4");
+        insert_known_source(&mut entries, "documents/hr/README");
+        insert_known_source(&mut entries, "documents/backup.zip");
+        let expected: BTreeSet<String> = ["documents/hr/".to_string()].into_iter().collect();
+        assert_eq!(entries, expected);
+    }
+
+    #[test]
+    fn document_extraction_is_bounded_by_the_documents_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let documents = dir.path().join("documents");
+        fs::create_dir_all(documents.join("hr")).unwrap();
+        let inside = documents.join("hr/leave.pdf");
+        fs::write(&inside, b"pdf").unwrap();
+        let outside = dir.path().join("secret.pdf");
+        fs::write(&outside, b"pdf").unwrap();
+
+        assert_eq!(
+            resolve_document_file(&documents, inside.to_str().unwrap()).unwrap(),
+            inside.canonicalize().unwrap()
+        );
+        assert!(resolve_document_file(&documents, outside.to_str().unwrap()).is_err());
+        let climbing = documents.join("..").join("secret.pdf");
+        assert!(resolve_document_file(&documents, climbing.to_str().unwrap()).is_err());
+        // A folder, and a file that has not been downloaded.
+        assert!(resolve_document_file(&documents, documents.to_str().unwrap()).is_err());
+        let absent = documents.join("hr/absent.pdf");
+        assert!(resolve_document_file(&documents, absent.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn document_source_path_rejects_parent_segments_only() {
+        assert_eq!(
+            documents_source_path("documents/hr/报告..pdf").unwrap(),
+            "documents/hr/报告..pdf"
+        );
+        assert!(documents_source_path("documents/../secret.pdf").is_err());
+        assert!(documents_source_path("knowledge/a.md").is_err());
+    }
+
+    #[test]
+    fn rollback_keeps_lf_when_git_is_set_to_convert_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let wiki = dir.path();
+        let git = |args: &[&str]| {
+            let status = wiki_git(wiki)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        fs::write(wiki.join("page.md"), b"one\ntwo\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "page"]);
+        git(&["config", "core.autocrlf", "true"]);
+        fs::write(wiki.join("page.md"), b"half written").unwrap();
+        fs::write(wiki.join("stray.md"), b"stray").unwrap();
+
+        rollback_unfinished_wiki(wiki).unwrap();
+
+        assert_eq!(fs::read(wiki.join("page.md")).unwrap(), b"one\ntwo\n");
+        assert!(!wiki.join("stray.md").exists());
     }
 
     #[test]

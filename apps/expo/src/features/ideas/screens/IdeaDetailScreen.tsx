@@ -14,11 +14,14 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { initialWindowMetrics, useSafeAreaInsets } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { useWindowTopInset } from "../../../ui/window-insets";
 
 import { Hairline } from "../../../ui/atoms/Hairline";
 import { SectionEyebrow } from "../../../ui/atoms/SectionEyebrow";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
+import { HeaderBackButton } from "../../../ui/HeaderBackButton";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import { ImageLightbox } from "../../sessions/components/ImageLightbox";
 import { IdeaFeedActions } from "../components/IdeaFeedActions";
@@ -44,7 +47,7 @@ export type IdeaDetailScreenProps = {
   isLoading: boolean;
   isRefreshing?: boolean;
   onArchive?: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   onRefresh?: () => void;
   onSaveContent?: (patch: { title: string; description: string }) => Promise<void>;
   onSelectSession?: (sessionId: string) => void;
@@ -146,6 +149,7 @@ export function IdeaDetailScreen({
   // The progress composer is pinned to the bottom of a screen with no tab bar,
   // so it owns the home-indicator / nav-bar strip (see SessionDetailScreen).
   const bottomInset = useSafeAreaInsets().bottom;
+  const windowTopInset = useWindowTopInset();
   const { t: tHook } = useTranslation();
   const [titleDraft, setTitleDraft] = useState("");
   const [descDraft, setDescDraft] = useState("");
@@ -168,15 +172,7 @@ export function IdeaDetailScreen({
           page whose subject is the idea. Status changes through the pill. */}
       <GlassHeader>
         <View style={styles.headerSide}>
-          <Pressable
-            accessibilityLabel={tHook("Close")}
-            accessibilityRole="button"
-            hitSlop={8}
-            onPress={onClose}
-            style={styles.headerSlot}
-          >
-            <Ionicons color={colors.onyx} name="close" size={26} />
-          </Pressable>
+          {onClose ? <HeaderBackButton onPress={onClose} /> : null}
         </View>
         <Text style={styles.headerTitle}>{tHook("Idea")}</Text>
         <View style={[styles.headerSide, styles.headerSideEnd]}>
@@ -436,7 +432,7 @@ export function IdeaDetailScreen({
           // the bottom inset, and the view is measured below the root's top
           // safe-area padding.
           keyboardVerticalOffset={Platform.select({
-            ios: (initialWindowMetrics?.insets.top ?? 0) - bottomInset,
+            ios: windowTopInset - bottomInset,
             default: 0,
           })}
         >

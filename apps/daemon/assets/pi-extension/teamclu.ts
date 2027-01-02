@@ -142,6 +142,13 @@ type ExtensionAPI = {
       ctx: ExtensionContext,
     ) => Promise<{ systemPrompt?: string } | undefined>,
   ): void;
+  on(
+    event: "before_provider_headers",
+    handler: (
+      event: { headers: Record<string, string | null> },
+      ctx: ExtensionContext,
+    ) => void,
+  ): void;
   registerTool(tool: {
     name: string;
     label: string;
@@ -611,6 +618,24 @@ function sessionContextUnavailableResult() {
 /** Tools whose `command` input is a shell command line. pi registers
  * `powershell` alongside `bash` on Windows (see `assets/pi-host/host.mjs`). */
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
+
+/**
+ * Pi's shell schema leaves `timeout` optional and applies no default, so a
+ * hung command never returns. `tool_call` is the supported place to change
+ * arguments: mutate `event.input` in place. Pi then kills that process tree
+ * and returns the timeout as a tool error, and the agent loop continues.
+ * Twenty-five minutes sits under the desktop 30-minute idle detach. A timeout
+ * the model already set is left alone.
+ */
+const DEFAULT_SHELL_TIMEOUT_SECS = 1500;
+
+function applyDefaultShellTimeout(
+  toolName: string,
+  input: { timeout?: unknown } | undefined,
+): void {
+  if (!input || !SHELL_TOOLS.has(toolName) || input.timeout != null) return;
+  input.timeout = DEFAULT_SHELL_TIMEOUT_SECS;
+}
 
 // ---------------------------------------------------------------------------
 // Team shared LLM provider
@@ -1511,8 +1536,11 @@ async function reconcileBridges(
  * any one session, cannot capture a `pi` and keep it. It reads the newest one
  * from here instead, which the entry point refreshes on every run.
  */
-const WATCH_STATE: { target: { pi: ExtensionAPI; ownTools: Set<string> } | null; started: boolean } =
-  ((globalThis as any).__teamcluMcpWatchState ??= { target: null, started: false });
+const WATCH_STATE: {
+  target: { pi: ExtensionAPI; ownTools: Set<string> } | null;
+  started: boolean;
+  close?: () => void;
+} = ((globalThis as any).__teamcluMcpWatchState ??= { target: null, started: false });
 
 /**
  * Watch the workspace MCP config and re-bridge on edit.
@@ -1535,7 +1563,7 @@ function ensureMcpConfigWatcher(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     // Not persistent: the watch alone must not keep a host process alive.
-    fs.watch(dir, { persistent: false }, (_event, filename) => {
+    const watcher = fs.watch(dir, { persistent: false }, (_event, filename) => {
       // A rename fires for the temp file too; only the real name matters.
       if (filename && filename !== base) return;
       if (timer) clearTimeout(timer);
@@ -1555,6 +1583,15 @@ function ensureMcpConfigWatcher(): void {
       }, 250);
     });
     WATCH_STATE.started = true;
+    WATCH_STATE.close = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      watcher.close();
+      WATCH_STATE.started = false;
+      WATCH_STATE.close = undefined;
+    };
   } catch (e) {
     // No watch ⇒ config changes need a pi restart, as before. Not fatal.
     console.error(`[teamclu] MCP config watch unavailable (${configPath}): ${e}`);
@@ -2253,6 +2290,18 @@ async function applySessionTitle(job: SessionTitleJob): Promise<void> {
 export default async function (pi: ExtensionAPI) {
   // Team shared LLM — register before startup finishes so its models appear.
   registerTeamProvider(pi);
+  // Lets the local AI proxy attribute this call to the TeamClu session. The
+  // daemon strips the header before forwarding, so the gateway never sees it.
+  pi.on("before_provider_headers", (event, ctx) => {
+    const provider =
+      ctx.model && typeof ctx.model === "object"
+        ? String((ctx.model as { provider?: unknown }).provider ?? "")
+        : "";
+    if (provider !== "team") return;
+    const backendSessionId = backendSessionIdFromContext(ctx);
+    if (!backendSessionId) return;
+    event.headers["x-teamclu-backend-session"] = backendSessionId;
+  });
 
   // Tools this extension registered itself (MCP bridge proxies). They are
   // daemon-provided, already trusted — skip the permission gate for them.
@@ -2320,6 +2369,10 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("tool_call", async (event, ctx) => {
     try {
+      // Before every return, including a later block. The start event has
+      // already been published with the model's own arguments; this mutation
+      // is what the shell process actually runs with.
+      applyDefaultShellTimeout(event.toolName, event.input);
       // Before the ownTools shortcut: the library tools are ours.
       const knowledgeBlock = knowledgeGate.refusal(
         backendSessionIdFromContext(ctx),

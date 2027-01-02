@@ -2,7 +2,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useTranslation } from "react-i18next";
 import { Modal, Pressable, StyleSheet } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { MODAL_SUPPORTED_ORIENTATIONS } from "../../../ui/layout-metrics";
 import { hai } from "../../../ui/theme";
 import { ZoomableImage } from "./ZoomableImage";
 
@@ -19,9 +21,16 @@ export type ImageLightboxProps = {
  */
 export function ImageLightbox({ onClose, url }: ImageLightboxProps) {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   if (!url) return null;
   return (
-    <Modal animationType="fade" onRequestClose={onClose} transparent visible>
+    <Modal
+      animationType="fade"
+      onRequestClose={onClose}
+      supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
+      transparent
+      visible
+    >
       {/* A modal renders outside the app's gesture root; it needs its own. */}
       <GestureHandlerRootView style={styles.backdrop}>
         <ZoomableImage onTap={onClose} uri={url} />
@@ -30,7 +39,13 @@ export function ImageLightbox({ onClose, url }: ImageLightboxProps) {
           accessibilityRole="button"
           hitSlop={12}
           onPress={onClose}
-          style={styles.closeButton}
+          style={[
+            styles.closeButton,
+            {
+              left: Math.max(16, insets.left + 12),
+              top: Math.max(16, insets.top + 12),
+            },
+          ]}
         >
           <Ionicons color={hai.paper} name="close" size={24} />
         </Pressable>
@@ -52,9 +67,7 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     height: 36,
     justifyContent: "center",
-    left: 16,
     position: "absolute",
-    top: 48,
     width: 36,
   },
 });

@@ -223,6 +223,12 @@ export interface WeComConfig {
   secret?: string
   encodingAesKey?: string
   ownerId?: string
+  /** Sender userids allowed to talk to the bots. Empty means everyone. */
+  allowFrom?: string[]
+  /** Group chat ids the bots answer in. Empty means any group. */
+  groupAllowFrom?: string[]
+  /** Extra people who may approve a tool action in a group chat. */
+  approvalFrom?: string[]
 }
 
 export interface WeComBotStatus {
@@ -235,6 +241,10 @@ export interface WeComBotStatus {
   servedByThisDevice?: boolean
   /** RFC 3339 timestamp of the last inbound WeCom frame, including ping acks. */
   lastFrameAt?: string | null
+  disconnectedSecs?: number | null
+  outboxPending?: number
+  outboxDroppedFull?: number
+  outboxDroppedRetries?: number
 }
 
 export type WeComGatewayStatus = 'disconnected' | 'connecting' | 'connected' | 'error'

@@ -29,6 +29,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { ToastHost, showToast } from "../src/ui/Toast";
 import { ActionSheetHost } from "../src/ui/ActionSheetHost";
+import { WindowTopInsetProvider } from "../src/ui/window-insets";
 import { MarkdownWarmup } from "../src/features/sessions/components/MarkdownWarmup";
 import { createConfiguredInviteApi, parseInviteToken } from "../src/features/onboarding/invite-api";
 import { formatJoinLink, parseJoinLink } from "../src/features/onboarding/join-link";
@@ -770,22 +771,22 @@ function RootLayout() {
       <KeyboardProvider>
       <StatusBar {...appStatusBarProps} />
       <OnboardingProvider>
-        {/* Top only. The bottom belongs to whatever is at the bottom of the
-            screen: the tab bar pads itself so it reaches the display edge,
-            `SheetModal` insets its own sheets, and no other route pins content
-            to the bottom. Reserving it here instead left every tabbed screen
-            with a strip of Mist under the Paper tab bar — near-identical
-            colours, so it read as one tall bar floating above the gesture
-            pill, with the icons stuck in its top half. */}
-        <SafeAreaView edges={["top"]} style={styles.safeArea}>
-          <View style={styles.layout}>
-            <Slot />
-            <ToastHost />
-            <ActionSheetHost />
-            <MarkdownWarmup />
-            <AndroidUpdatePrompt />
-          </View>
-        </SafeAreaView>
+        <WindowTopInsetProvider>
+          {/* Top, left, and right. The bottom belongs to whatever is at the
+              bottom of the screen: composers and sheets pad themselves so they
+              reach the display edge, `SheetModal` insets its own sheets, and no
+              other route pins content to the bottom. Left and right keep every
+              screen clear of camera cutouts and side gesture bars in landscape. */}
+          <SafeAreaView edges={["top", "left", "right"]} style={styles.safeArea}>
+            <View style={styles.layout}>
+              <Slot />
+              <ToastHost />
+              <ActionSheetHost />
+              <MarkdownWarmup />
+              <AndroidUpdatePrompt />
+            </View>
+          </SafeAreaView>
+        </WindowTopInsetProvider>
       </OnboardingProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>

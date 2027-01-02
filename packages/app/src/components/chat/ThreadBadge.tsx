@@ -21,6 +21,7 @@ export function ThreadBadge({
   hideThread = false,
   allowStartThread = true,
   copySlot = null,
+  metaSlot = null,
   actionsRevealed = false,
 }: {
   parentSessionId: string;
@@ -30,6 +31,8 @@ export function ThreadBadge({
   /** UI-only: hide "start thread" when anchor is outside the newest message window. */
   allowStartThread?: boolean;
   copySlot?: React.ReactNode;
+  /** Quiet metadata after the action icons, such as billed reply points. */
+  metaSlot?: React.ReactNode;
   actionsRevealed?: boolean;
 }) {
   const { t } = useTranslation();
@@ -136,12 +139,21 @@ export function ThreadBadge({
       </MessageActionIconButton>
     ) : null;
 
+  const hasActions = Boolean(copySlot || startThreadButton || feedbackEl);
   const actionRow =
-    copySlot || startThreadButton || feedbackEl ? (
+    hasActions || metaSlot ? (
       <div className={cn("flex items-center gap-0.5", actionOpacityClass)}>
         {copySlot}
         {startThreadButton}
         {feedbackEl}
+        {metaSlot ? (
+          <>
+            {hasActions ? (
+              <span className="mx-1 h-3 w-px shrink-0 bg-border" aria-hidden />
+            ) : null}
+            {metaSlot}
+          </>
+        ) : null}
       </div>
     ) : null;
 

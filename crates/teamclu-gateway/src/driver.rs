@@ -79,6 +79,12 @@ pub enum AttachmentSource {
 #[async_trait]
 pub trait FetchAttachment: Send + Sync {
     async fn fetch(&self) -> Result<Vec<u8>, DriverError>;
+
+    /// Start the download early and keep the bytes for the next `fetch`.
+    ///
+    /// For sources whose link expires before a queued message may reach the
+    /// front. Failures are not reported here: `fetch` tries again.
+    async fn prefetch(&self) {}
 }
 
 /// Quoted context can arrive inline or require a lookup by message ID. Defer
@@ -145,6 +151,11 @@ pub struct OutboundMessage {
     pub text: String,
     pub attachments: Vec<SessionAttachment>,
     pub question: Option<InteractiveQuestion>,
+    /// Only meaningful while the current turn runs ("yours is queued", a
+    /// question put to the chat). A driver with an open progress bubble may
+    /// show it there and let it go when the turn ends; anything else has to
+    /// stay in the chat.
+    pub transient: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,9 +232,11 @@ impl ChannelCaps {
 pub enum TurnEnd {
     /// The turn produced this text — show it as the answer.
     Answered,
-    /// The turn ended with nothing to show: cancelled, or stopped before it
-    /// wrote anything.
+    /// The user stopped the turn (`/stop`) before it wrote anything.
     NoAnswer,
+    /// The turn finished on its own with no text and no file. Distinct from
+    /// [`Self::NoAnswer`]: the user did not cancel it.
+    Empty,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

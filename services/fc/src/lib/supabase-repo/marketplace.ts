@@ -190,7 +190,11 @@ export function makeSupabaseMarketplaceMethods({
 
   return {
     async listMarketplaceSkills(opts: any = {}) {
-      let query = supabase.from("marketplace_skills").select("*").eq("status", "published");
+      let query = supabase
+        .from("marketplace_skills")
+        .select("*")
+        .eq("status", "published")
+        .eq("visibility", "public");
       if (opts.category) query = query.eq("category", opts.category);
       if (opts.q) {
         const q = `%${String(opts.q).trim()}%`;
@@ -245,7 +249,11 @@ export function makeSupabaseMarketplaceMethods({
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!data || (data.status !== "published" && data.status !== "delisted")) {
+      if (
+        !data ||
+        (data.visibility && data.visibility !== "public") ||
+        (data.status !== "published" && data.status !== "delisted")
+      ) {
         throw new ApiError(404, "not_found", `marketplace skill not found: ${slug}`);
       }
       const { data: versions, error: vErr } = await a
@@ -632,6 +640,7 @@ export function makeSupabaseMarketplaceMethods({
         .select("*")
         .eq("slug", marketplaceSlug)
         .eq("status", "published")
+        .eq("visibility", "public")
         .maybeSingle();
       if (error) throw error;
       if (!m?.latest_version) {

@@ -1,5 +1,5 @@
 import { Redirect, useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 
 import { routeToHref, useConnectedAgentsStore, useOnboarding } from "../../_layout";
 import { createActorsApi } from "../../../src/features/actors/actor-api";
@@ -23,7 +23,21 @@ const emptyAgentsState = () => EMPTY_AGENTS_STATE;
 // Module-scoped: one cache handle for the app, not one per render.
 const actorsCache = createActorsCache();
 
+export type ActorsListPaneProps = {
+  embedded?: boolean;
+  leftButton?: ReactNode;
+  onSelectActor?: (actorId: string) => void;
+};
+
 export default function ActorsIndexRoute() {
+  return <ActorsListPane />;
+}
+
+export function ActorsListPane({
+  embedded = false,
+  leftButton,
+  onSelectActor,
+}: ActorsListPaneProps) {
   const router = useRouter();
   const { state } = useOnboarding();
   const href = routeToHref(state.route);
@@ -69,17 +83,22 @@ export default function ActorsIndexRoute() {
     agentsStore?.getState ?? emptyAgentsState,
   );
 
-  if (state.route !== "ready") {
+  if (!embedded && state.route !== "ready") {
     return <Redirect href={href ?? "/"} />;
   }
 
   if (state.currentTeam === null) {
-    return <Redirect href="/" />;
+    return embedded ? null : <Redirect href="/" />;
   }
 
   return (
     <ActorsListScreen
-      onBack={() => (router.canGoBack() ? router.back() : router.replace("/(app)/sessions"))}
+      leftButton={leftButton}
+      onBack={
+        embedded
+          ? undefined
+          : () => (router.canGoBack() ? router.back() : router.replace("/(app)/sessions"))
+      }
       currentActorId={state.currentMemberActorId}
       onInvite={() => router.push("/(app)/invite")}
       onLoad={() => {
@@ -90,6 +109,10 @@ export default function ActorsIndexRoute() {
         void controller.refresh();
       }}
       onSelectActor={(actorId) => {
+        if (onSelectActor) {
+          onSelectActor(actorId);
+          return;
+        }
         router.push(`/(app)/actor-detail?actorId=${actorId}`);
       }}
       showAddYourAgentNotice={

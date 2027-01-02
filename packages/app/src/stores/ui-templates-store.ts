@@ -19,6 +19,8 @@ export interface UiTemplateRecord {
   boundSkillOrApi?: string | null
   version: number
   visibility: "team" | "org"
+  managedByPartner?: string | null
+  packSlug?: string | null
   updatedAt: string
 }
 
@@ -83,7 +85,9 @@ export const useUiTemplatesStore = create<UiTemplatesStore>((set, get) => ({
         map[item.slug] = item
       }
       set((s) => ({
-        bySlug: { ...s.bySlug, ...map },
+        // When switching teams, replace the map so partner-projected templates
+        // from one org never leak into another team's cache (#2933).
+        bySlug: s.loadedTeamId && s.loadedTeamId !== teamId ? map : { ...s.bySlug, ...map },
         loadedTeamId: teamId,
         loading: false,
       }))
@@ -141,6 +145,10 @@ export const useUiTemplatesStore = create<UiTemplatesStore>((set, get) => ({
   },
 
   deleteTemplate: async (teamId, slug) => {
+    const existing = get().bySlug[slug]
+    if (existing?.managedByPartner) {
+      throw new Error(`partner-managed UI template is read-only: ${slug}`)
+    }
     const backend = getBackend()
     if (backend.uiTemplates) {
       try {

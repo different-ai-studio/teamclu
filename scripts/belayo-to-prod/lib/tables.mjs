@@ -337,6 +337,12 @@ export const SKIPPED_AMUX_TABLES = new Set([
   "app_change_policies",
   "app_release_inputs",
   "promotion_permits",
+  "partners",
+  "partner_capability_packs",
+  "partner_capability_pack_skills",
+  "partner_capability_pack_connectors",
+  "partner_capability_pack_revisions",
+  "team_applied_knowledge_seeds",
 ]);
 
 /**

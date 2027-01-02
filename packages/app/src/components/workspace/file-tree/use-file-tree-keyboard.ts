@@ -54,7 +54,7 @@ export function useFileTreeKeyboard({
   handleCut: (paths: string[]) => void;
   clipboardPaths: WorkspaceState["clipboardPaths"];
   systemClipboardHasFiles: boolean;
-  pasteFiles: WorkspaceState["pasteFiles"];
+  pasteFiles: (targetDir: string) => Promise<boolean>;
   treeContainerRef: React.RefObject<HTMLDivElement | null>;
   setRenamingPath: (path: string | null) => void;
 }) {

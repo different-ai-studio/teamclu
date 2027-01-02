@@ -24,7 +24,13 @@
  * downloads and says so instead of showing ciphertext.
  */
 
+import { createHash } from "node:crypto";
 import { ApiError } from "../http-utils.js";
+import {
+  extractPartnerZipEntry,
+  getCachedPartnerZipEntries,
+  parsePartnerKnowledgeDocPath,
+} from "../partner-knowledge-zip.js";
 import {
   aclViewFor as defaultAclViewFor,
   isDenied,
@@ -33,7 +39,17 @@ import {
   type AclView,
 } from "../sync-acl.js";
 import { validateSyncPath } from "../sync-path.js";
-import { getTeamBlobStorage, type BlobStorage } from "../team-blob-storage.js";
+import {
+  blobStorageFor,
+  getTeamBlobStorage,
+  SKILLS_BUCKET,
+  type BlobStorage,
+} from "../team-blob-storage.js";
+import { partnerKnowledgeObjectPath } from "../validation/marketplace-paths.js";
+import {
+  resolveTeamPartnerPacks as defaultResolveTeamPartnerPacks,
+  type ProjectedPartnerPack,
+} from "./partner-packs.js";
 
 export const TEAM_DOCUMENT_ROOTS = ["documents", "knowledge"] as const;
 export type TeamDocumentRoot = (typeof TEAM_DOCUMENT_ROOTS)[number];
@@ -65,6 +81,13 @@ interface TeamDocumentsHost {
   aclViewFor?: (teamId: string, actorId: string) => Promise<AclView>;
   recordAccess?: typeof defaultRecordAccess;
   storage?: () => BlobStorage;
+  /** Tests only. Production resolves partner packs via `resolveTeamPartnerPacks`. */
+  resolvePartnerPacks?: (
+    admin: any,
+    teamId: string,
+  ) => Promise<{ packs: ProjectedPartnerPack[] }>;
+  /** Tests only. Production uses `blobStorageFor(SKILLS_BUCKET)` for partner zips. */
+  skillsStorage?: () => BlobStorage;
 }
 
 export function parseDocumentRoot(value: unknown): TeamDocumentRoot {
@@ -84,11 +107,130 @@ export function makeTeamDocumentsRepo(host: TeamDocumentsHost) {
   const aclViewFor = host.aclViewFor ?? ((teamId: string, actorId: string) => defaultAclViewFor(teamId, actorId));
   const recordAccess = host.recordAccess ?? defaultRecordAccess;
   const storage = host.storage ?? getTeamBlobStorage;
+  const resolvePartnerPacks = host.resolvePartnerPacks ?? defaultResolveTeamPartnerPacks;
+  const skillsStorage = host.skillsStorage ?? (() => blobStorageFor(SKILLS_BUCKET));
 
   async function requireActor(teamId: string): Promise<string> {
     const actor = await host.resolveCallerActorForTeam(teamId);
     if (!actor?.id) throw new ApiError(403, "forbidden", "not a member of this team");
     return actor.id;
+  }
+
+  async function projectPartnerKnowledgeItems(
+    admin: any,
+    teamId: string,
+    view: AclView,
+  ): Promise<TeamDocumentItem[]> {
+    let packs: ProjectedPartnerPack[] = [];
+    try {
+      const resolved = await resolvePartnerPacks(admin, teamId);
+      packs = resolved.packs ?? [];
+    } catch {
+      return [];
+    }
+    if (!packs.length) return [];
+
+    const skills = skillsStorage();
+    const out: TeamDocumentItem[] = [];
+    const seenMountIds = new Set<string>();
+
+    for (const pack of packs) {
+      const provider = pack.managedByPartner?.trim();
+      if (!provider) continue;
+      for (const mount of pack.knowledgeMounts ?? []) {
+        const mountKey = mount.mountKey?.trim();
+        const contentHash = mount.contentHash?.trim().toLowerCase();
+        if (!mountKey || !contentHash) continue;
+        const objectPath = partnerKnowledgeObjectPath(provider, contentHash);
+
+        const mountId = `${provider}/${mountKey}`;
+        if (seenMountIds.has(mountId)) continue;
+        seenMountIds.add(mountId);
+
+        let entries: { relPath: string; size: number }[] = [];
+        try {
+          entries = await getCachedPartnerZipEntries(
+            `${objectPath}:${contentHash}`,
+            () => skills.readBytes(objectPath),
+          );
+        } catch {
+          continue;
+        }
+        for (const entry of entries) {
+          const docPath = `knowledge/_partner/${provider}/${mountKey}/${entry.relPath}`;
+          if (isDenied(docPath, view)) continue;
+          out.push({
+            path: docPath,
+            size: entry.size,
+            version: Number(pack.revision ?? 1),
+            updatedAt: pack.updatedAt ?? null,
+            updatedBy: null,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  async function downloadPartnerKnowledgeDoc(
+    admin: any,
+    teamId: string,
+    path: string,
+    target: { provider: string; mountKey: string; relPath: string },
+  ) {
+    const { packs } = await resolvePartnerPacks(admin, teamId);
+    let matchedPack: ProjectedPartnerPack | null = null;
+    let matchedMount: ProjectedPartnerPack["knowledgeMounts"][number] | null = null;
+    for (const pack of packs ?? []) {
+      if (pack.managedByPartner?.trim() !== target.provider) continue;
+      const mount = (pack.knowledgeMounts ?? []).find(
+        (m) => m.mountKey?.trim() === target.mountKey,
+      );
+      if (mount) {
+        matchedPack = pack;
+        matchedMount = mount;
+        break;
+      }
+    }
+    if (!matchedPack || !matchedMount?.contentHash) {
+      throw new ApiError(404, "not_found", "document not found");
+    }
+
+    const skills = skillsStorage();
+    const contentHash = matchedMount.contentHash.trim().toLowerCase();
+    const objectPath = partnerKnowledgeObjectPath(target.provider, contentHash);
+    const entryHash = createHash("sha256").update(target.relPath).digest("hex");
+    const cacheKey = `partner-knowledge-files/${target.provider}/${contentHash}/${entryHash}`;
+
+    let size: number;
+    const cached = await skills.stat(cacheKey);
+    if (cached) {
+      size = cached.size;
+    } else {
+      const zipBytes = await skills.readBytes(objectPath);
+      if (!zipBytes) {
+        throw new ApiError(404, "not_found", "document content is not available yet");
+      }
+      const fileBytes = await extractPartnerZipEntry(zipBytes, target.relPath);
+      if (!fileBytes) {
+        throw new ApiError(404, "not_found", "document not found");
+      }
+      if (!skills.writeBytes) {
+        throw new ApiError(500, "storage_unavailable", "blob storage does not support writeBytes");
+      }
+      await skills.writeBytes(cacheKey, fileBytes);
+      size = fileBytes.length;
+    }
+
+    const downloadUrl = await skills.createDownloadUrl(cacheKey, TEAM_DOCUMENT_DOWNLOAD_TTL_SEC);
+    return {
+      path,
+      size,
+      version: Number(matchedPack.revision ?? 1),
+      updatedAt: matchedPack.updatedAt ?? null,
+      downloadUrl,
+      ttlSec: TEAM_DOCUMENT_DOWNLOAD_TTL_SEC,
+    };
   }
 
   return {
@@ -115,14 +257,33 @@ export function makeTeamDocumentsRepo(host: TeamDocumentsHost) {
       if (error) throw error;
 
       const rows = (data ?? []).filter((row: any) => !isDenied(String(row.path), view));
-      const truncated = rows.length > TEAM_DOCUMENTS_LIST_LIMIT;
-      const items: TeamDocumentItem[] = rows.slice(0, TEAM_DOCUMENTS_LIST_LIMIT).map((row: any) => ({
+      const baseItems: TeamDocumentItem[] = rows.map((row: any) => ({
         path: String(row.path),
         size: Number(row.size ?? 0),
         version: Number(row.current_version ?? 0),
         updatedAt: row.updated_at ?? null,
         updatedBy: row.updated_by ?? null,
       }));
+
+      let merged = baseItems;
+      if (root === "knowledge") {
+        const partnerItems = await projectPartnerKnowledgeItems(admin, teamId, view);
+        if (partnerItems.length > 0) {
+          const seenPaths = new Set(baseItems.map((i) => i.path));
+          const combined = [...baseItems];
+          for (const item of partnerItems) {
+            if (!seenPaths.has(item.path)) {
+              seenPaths.add(item.path);
+              combined.push(item);
+            }
+          }
+          combined.sort((a, b) => a.path.localeCompare(b.path));
+          merged = combined;
+        }
+      }
+
+      const truncated = merged.length > TEAM_DOCUMENTS_LIST_LIMIT;
+      const items = merged.slice(0, TEAM_DOCUMENTS_LIST_LIMIT);
       return { root, items, truncated };
     },
 
@@ -148,6 +309,10 @@ export function makeTeamDocumentsRepo(host: TeamDocumentsHost) {
       if (denied) throw new ApiError(404, "not_found", "document not found");
 
       const admin = await host.serviceRoleClient("read a team document");
+      const partnerTarget = parsePartnerKnowledgeDocPath(path);
+      if (partnerTarget) {
+        return downloadPartnerKnowledgeDoc(admin, teamId, path, partnerTarget);
+      }
       const { data: file, error: fileErr } = await admin
         .from("amuxc_files")
         .select("content_hash, size, current_version, updated_at")

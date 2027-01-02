@@ -19,21 +19,27 @@ import {
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
   type LayoutChangeEvent,
 } from "react-native";
 
 import { captureCameraMountError } from "../../../lib/telemetry/sentry";
-import { colors, spacing, typography } from "../../../ui/theme";
+import { isCompactLandscape, scannerFrameSize } from "../../../ui/layout-metrics";
+import { colors, radii, spacing, typography } from "../../../ui/theme";
 import {
   createDeviceLoginFlow,
+  displayDeviceLoginServer,
+  normalizeDeviceLoginServer,
   type DeviceLoginClient,
   type DeviceLoginEndedOutcome,
+  type DeviceLoginServerProbeFailure,
 } from "../device-login";
 import {
   requestDeviceLoginCameraPermission,
   resolveDeviceLoginCameraState,
   type ScannerFrameSize,
 } from "../device-login-camera";
+import type { ProbeOutcome } from "../../../lib/cloud-api/server-endpoint";
 
 /** Shown to the desktop when it asks the user to confirm ("iPhone", "Pixel 8"). */
 export function deviceLoginLabel(): string {
@@ -48,13 +54,20 @@ export function deviceLoginLabel(): string {
 type DeviceLoginScreenProps = {
   client: DeviceLoginClient;
   /**
-   * From a `…/device-login?code=…` link (deep link or the landing page's
-   * 打开 App button). Asks for confirmation before claiming — a link may have
-   * been planted by someone else.
+   * From a `…/device-login?code=…(&server=…)` link (deep link or the landing
+   * page's 打开 App button). Asks for confirmation before claiming — a link
+   * may have been planted by someone else.
    */
   initialCode?: string | null;
+  initialServer?: string | null;
   /** Whether this route currently holds navigation focus (gates CameraView). */
   isFocused?: boolean;
+  /** Current Cloud API base URL, used to detect whether a QR/link switches servers. */
+  currentServer?: () => string | null;
+  /** Persists the override and rebuilds the Cloud API / auth stack. */
+  adoptServer?: (server: string) => Promise<void>;
+  probeServer?: (server: string) => Promise<ProbeOutcome>;
+  createClient?: (baseUrl: string) => DeviceLoginClient;
   onBack: () => void;
   /** Adopts the approved session (onboarding controller `signInWithDeviceLogin`). */
   adopt: (refreshToken: string) => Promise<void>;
@@ -69,11 +82,19 @@ type DeviceLoginScreenProps = {
 export function DeviceLoginScreen({
   client,
   initialCode = null,
+  initialServer = null,
   isFocused = true,
+  currentServer,
+  adoptServer,
+  probeServer,
+  createClient,
   onBack,
   adopt,
 }: DeviceLoginScreenProps) {
   const { t } = useTranslation();
+  const { width, height } = useWindowDimensions();
+  const compactLandscape = isCompactLandscape(width, height);
+  const frameEdge = scannerFrameSize(width, height);
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   const [isAppActive, setIsAppActive] = useState(AppState.currentState === "active");
   const [isRequestingPermission, setIsRequestingPermission] = useState(false);
@@ -84,9 +105,33 @@ export function DeviceLoginScreen({
   const [cameraReady, setCameraReady] = useState(false);
   const [mountError, setMountError] = useState<string | null>(null);
   const [flow] = useState(() =>
-    createDeviceLoginFlow({ client, adopt, initialCode, deviceLabel: deviceLoginLabel() }),
+    createDeviceLoginFlow({
+      client,
+      adopt,
+      initialCode,
+      initialServer,
+      currentServer,
+      adoptServer,
+      probeServer,
+      createClient,
+      formatServerError: (outcome: DeviceLoginServerProbeFailure) =>
+        outcome.kind === "badStatus"
+          ? t(
+              "That server answered with HTTP {{status}} — it doesn't look like a TeamClu Cloud API.",
+              { status: outcome.status },
+            )
+          : t("Can't reach that server: {{reason}}", { reason: outcome.reason }),
+      deviceLabel: deviceLoginLabel(),
+    }),
   );
   const phase = useSyncExternalStore(flow.subscribe, flow.getPhase, flow.getPhase);
+
+  const linkTargetServer =
+    phase.kind === "confirmLink" &&
+    phase.server &&
+    phase.server !== normalizeDeviceLoginServer(currentServer?.())
+      ? displayDeviceLoginServer(phase.server)
+      : null;
 
   useEffect(() => () => flow.dispose(), [flow]);
 
@@ -218,14 +263,24 @@ export function DeviceLoginScreen({
         <Ionicons color={colors.onyx} name="chevron-back" size={26} />
       </Pressable>
 
-      <ScrollView bounces={false} contentContainerStyle={styles.content}>
-        <View style={styles.header}>
-          <Text style={styles.title}>{t("Scan to sign in")}</Text>
+      <ScrollView
+        bounces={false}
+        contentContainerStyle={[
+          styles.content,
+          compactLandscape && styles.contentLandscape,
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={[styles.header, compactLandscape && styles.headerLandscape]}>
+          <Text style={[styles.title, compactLandscape && styles.titleLandscape]}>
+            {t("Scan to sign in")}
+          </Text>
           <Text style={styles.subtitle}>
             {t("On your computer, click the QR code next to your name in the avatar menu, then scan it with your phone.")}
           </Text>
         </View>
 
+        <View style={compactLandscape ? styles.bodyLandscape : styles.bodyPortrait}>
         {phase.kind === "scanning" ? (
           cameraState.kind === "loadingPermission" ? (
             <View style={styles.card}>
@@ -288,7 +343,11 @@ export function DeviceLoginScreen({
             // dimensions so PreviewView never lays out its SurfaceView at 0×0.
             <View
               onLayout={handleScannerLayout}
-              style={[styles.scannerFrame, isAndroid ? styles.scannerFrameAndroid : styles.scannerFrameIos]}
+              style={[
+                styles.scannerFrame,
+                isAndroid ? styles.scannerFrameAndroid : styles.scannerFrameIos,
+                { height: frameEdge, width: frameEdge },
+              ]}
               testID="deviceLogin.scanner"
             >
               {cameraState.shouldMountCamera && frameSize ? (
@@ -328,6 +387,14 @@ export function DeviceLoginScreen({
             <Text style={styles.body}>
               {t("Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.")}
             </Text>
+            {linkTargetServer ? (
+              <View style={styles.serverBanner} testID="deviceLogin.confirmLink.server">
+                <Ionicons color={colors.cinnabar} name="globe-outline" size={16} />
+                <Text style={styles.serverBannerText}>
+                  {t("This will switch the server to {{server}}.", { server: linkTargetServer })}
+                </Text>
+              </View>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               onPress={flow.confirmLink}
@@ -396,6 +463,7 @@ export function DeviceLoginScreen({
             </Pressable>
           </View>
         ) : null}
+        </View>
       </ScrollView>
     </View>
   );
@@ -419,6 +487,15 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     textAlign: "center",
   },
+  bodyLandscape: {
+    alignItems: "center",
+    flex: 1,
+    gap: 12,
+    justifyContent: "center",
+  },
+  bodyPortrait: {
+    gap: 16,
+  },
   card: {
     alignItems: "center",
     backgroundColor: colors.paper,
@@ -427,6 +504,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     gap: 14,
     padding: 20,
+    width: "100%",
   },
   cardTitle: {
     color: colors.onyx,
@@ -436,10 +514,19 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   content: {
+    flexGrow: 1,
     gap: 24,
     paddingBottom: 36,
     paddingHorizontal: 24,
     paddingTop: 72,
+  },
+  contentLandscape: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: 24,
+    paddingBottom: 20,
+    paddingHorizontal: 24,
+    paddingTop: 48,
   },
   corner: {
     borderColor: colors.cinnabar,
@@ -481,6 +568,9 @@ const styles = StyleSheet.create({
   header: {
     gap: 10,
   },
+  headerLandscape: {
+    flex: 1,
+  },
   linkButton: {
     paddingVertical: 6,
   },
@@ -518,9 +608,6 @@ const styles = StyleSheet.create({
   },
   scannerFrame: {
     alignSelf: "center",
-    aspectRatio: 1,
-    maxWidth: 400,
-    width: "100%",
   },
   scannerFrameAndroid: {
     backgroundColor: "transparent",
@@ -544,6 +631,23 @@ const styles = StyleSheet.create({
     backgroundColor: colors.mist,
     flex: 1,
   },
+  serverBanner: {
+    alignItems: "center",
+    alignSelf: "stretch",
+    backgroundColor: colors.pebble,
+    borderRadius: radii.card,
+    flexDirection: "row",
+    gap: 8,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+  },
+  serverBannerText: {
+    color: colors.onyx,
+    flex: 1,
+    fontFamily: typography.sans.fontFamily,
+    fontSize: 13,
+    lineHeight: 18,
+  },
   subtitle: {
     color: colors.basalt,
     fontFamily: typography.sans.fontFamily,
@@ -557,5 +661,9 @@ const styles = StyleSheet.create({
     fontWeight: "400",
     letterSpacing: -0.5,
     lineHeight: 44,
+  },
+  titleLandscape: {
+    fontSize: 30,
+    lineHeight: 36,
   },
 });

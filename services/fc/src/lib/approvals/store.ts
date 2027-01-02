@@ -1,39 +1,33 @@
 /**
  * Skill approvals — Supabase store and repository methods.
  *
- * Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §5, §7
+ * Design: docs/specs/2026-12-31-approval-token-connections.md
  *
- * The four tables are service-role only. The caller's own client is used for
+ * The tables are service-role only. The caller's own client is used for
  * exactly two things: who they are, and current_team_role for a human admin.
- * An agent may configure only when the human who asked is an active owner or
- * admin; that check reads the trigger person's team_members.role, never the
- * agent's copied current_team_role.
  */
 
 import { createHash } from "node:crypto";
 import { ApiError } from "../http-utils.js";
-import { open, seal } from "../provisioning/app-secrets.js";
-import { testRead } from "./executor.js";
-import { readAllowedHosts, sendHttps, type Send } from "./outbound.js";
-import { makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow, type SessionApprovalEvent } from "./service.js";
-import { readActionCode, readActionWrite, readConnectionWrite, readReadTest, readRuleWrite, stableJson } from "./validation.js";
-
-export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
+import {
+  makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow,
+  type SessionApprovalEvent, type TokenCallRow, type TokenStore,
+} from "./service.js";
+import { newSigningKey, signApprovalToken } from "./signing-key.js";
+import { findVerifiedEmail } from "./verified-email.js";
+import { findPlatformUserId } from "./platform-user.js";
+import { identityModeOf, readConnectionWrite } from "./validation.js";
 
 type Host = {
   supabase: any;
   serviceRoleClient: (what: string) => Promise<any>;
   currentUserId: () => Promise<string | null>;
   fanoutMessage?: (row: Record<string, unknown>) => Promise<unknown>;
-  send?: Send;
 };
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-type AdminTrigger = { sessionId?: unknown; triggerMessageId?: unknown };
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "待审批",
+  approved: "已批准，待执行",
   rejected: "已拒绝",
   expired: "已过期",
   stale: "已作废",
@@ -46,6 +40,8 @@ const STATUS_LABEL: Record<string, string> = {
 export function skillApprovalContent(request: ApprovalRequestView): string {
   const label = STATUS_LABEL[request.status] ?? request.status;
   const base = `[审批] ${request.actionName || request.actionCode} · ${label}`;
+  // The agent's machine sends an approved request, with this command.
+  if (request.status === "approved") return `${base} · amuxd approval run ${request.id}`;
   return request.status === "unknown" ? `${base} · 请到业务系统核对` : base;
 }
 
@@ -79,24 +75,11 @@ function rows<T>(res: { data: T | null; error: any }): T {
   return res.data as T;
 }
 
-function mapConnection(r: any) {
+function mapConnection(r: any, approverRoleIds: string[] = []) {
   return {
-    id: r.id, name: r.name, baseUrl: r.base_url, authHeader: r.auth_header,
-    hasSecret: true, status: r.status, directCalls: r.direct_calls === true, updatedAt: r.updated_at ?? null,
-  };
-}
-
-function mapAction(r: any, grants: any[]) {
-  const mine = grants.filter((g) => g.action_id === r.id);
-  return {
-    id: r.id, code: r.code, name: r.name, connectionId: r.connection_id,
-    kind: r.kind ?? "change", ...(r.kind === "api" ? { match: r.write_request } : {}),
-    params: r.params_schema, readRequest: r.read_request, writeRequest: r.write_request,
-    version: r.version, status: r.status, updatedAt: r.updated_at ?? null,
-    roles: {
-      submit: mine.filter((g) => g.ability === "submit").map((g) => g.role_id),
-      approve: mine.filter((g) => g.ability === "approve").map((g) => g.role_id),
-    },
+    id: r.id, name: r.name, baseUrl: r.base_url, status: r.status, updatedAt: r.updated_at ?? null,
+    identityMode: identityModeOf(r),
+    signingKeyId: r.signing_key_id, signingPublicKey: r.signing_public_key, approverRoleIds,
   };
 }
 
@@ -126,64 +109,97 @@ function buildApprovals(host: Host) {
     return data === "owner" || data === "admin";
   }
 
-  async function triggerTeamRole(teamId: string, actorId: string): Promise<string | null> {
-    const c = await db();
-    const row = rows<any>(
-      await c.from("team_members").select("role").eq("team_id", teamId).eq("member_id", actorId).limit(1).maybeSingle(),
-    );
-    return typeof row?.role === "string" ? row.role : null;
-  }
-
   /**
-   * Human owner/admin: unchanged. Agent: resolve the person who asked, then
-   * require that person to be an active human owner or admin. Returns the
-   * authorizing human's actor id (created_by / updated_by / granted_by).
+   * Connections decide who may write to a business system, so only a
+   * person signed in as themselves sets them up. An agent is refused, whoever
+   * asked it.
    */
-  async function requireAdmin(teamId: string, trigger: AdminTrigger = {}): Promise<string> {
+  async function requireHumanAdmin(teamId: string): Promise<string> {
     const caller = await callerIdentity(teamId);
-    if (caller.actorType === "member" && caller.actorId) {
-      if (!(await isTeamAdmin(teamId))) throw new ApiError(403, "forbidden", "team owner or admin access required");
-      return caller.actorId;
-    }
-    if (caller.actorType !== "agent" || !caller.actorId) {
+    if (caller.actorType !== "member" || !caller.actorId) {
       throw new ApiError(403, "human_member_required", "only a human member of this team can do this");
     }
-    if (typeof trigger.sessionId !== "string" || !UUID_RE.test(trigger.sessionId)) {
-      throw new ApiError(400, "validation_failed", "sessionId is required for an agent");
-    }
-    if (typeof trigger.triggerMessageId !== "string" || !UUID_RE.test(trigger.triggerMessageId)) {
-      throw new ApiError(400, "validation_failed", "triggerMessageId is required for an agent");
-    }
-    const resolved = await store.resolveTrigger(teamId, caller.actorId, trigger.sessionId, trigger.triggerMessageId);
-    if ("reason" in resolved) {
-      throw new ApiError(403, "requester_unresolved", "cannot tell who asked for this", { details: { reason: resolved.reason } });
-    }
-    if (!(await store.isActiveMember(teamId, resolved.userId))) {
-      throw new ApiError(403, "forbidden", "the person who asked is not an active member of this team");
-    }
-    const role = await triggerTeamRole(teamId, resolved.actorId);
-    if (role !== "owner" && role !== "admin") {
-      throw new ApiError(403, "forbidden", "team owner or admin access required");
-    }
-    return resolved.actorId;
+    if (!(await isTeamAdmin(teamId))) throw new ApiError(403, "forbidden", "team owner or admin access required");
+    return caller.actorId;
   }
 
-  async function getActionRow(teamId: string, code: string) {
+  async function getConnectionRow(teamId: string, connectionId: string) {
     const c = await db();
-    return rows<any>(await c.from("approval_actions").select("*").eq("team_id", teamId).eq("code", code).maybeSingle());
+    const row = rows<any>(
+      await c.from("approval_connections").select("*").eq("team_id", teamId).eq("id", connectionId).maybeSingle(),
+    );
+    if (!row) throw new ApiError(404, "not_found", "connection not found");
+    return row;
   }
 
-  async function memberReason(teamId: string, userId: string, actionId: string, ability: "submit" | "approve") {
+  async function builtinActions(connectionIds: string[]) {
+    if (!connectionIds.length) return [];
+    const c = await db();
+    return rows<any[]>(
+      await c.from("approval_actions").select("id, connection_id").in("connection_id", connectionIds).eq("builtin", true),
+    ) ?? [];
+  }
+
+  /** Approver roles per connection: the `approve` roles of its built-in action. */
+  async function approversOf(connectionIds: string[]): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    const actions = await builtinActions(connectionIds);
+    if (!actions.length) return out;
+    const c = await db();
+    const grants = rows<any[]>(
+      await c.from("approval_action_roles").select("action_id, role_id, ability")
+        .in("action_id", actions.map((a) => a.id)).eq("ability", "approve"),
+    ) ?? [];
+    for (const a of actions) {
+      out.set(a.connection_id, grants.filter((g) => g.action_id === a.id).map((g) => g.role_id));
+    }
+    return out;
+  }
+
+  /** Requests waiting on an action were made for the old target or identity mode; a new version voids them. */
+  async function bumpActionVersions(connectionId: string, actorId: string) {
+    const c = await db();
+    const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
+    for (const a of actions) {
+      rows(await c.from("approval_actions").update({ version: a.version + 1, updated_by: actorId }).eq("id", a.id).select("id").maybeSingle());
+    }
+  }
+
+  async function replaceApprovers(actionId: string, approve: string[], actorId: string) {
+    const c = await db();
+    const res = await c.rpc("approval_replace_action_roles", {
+      p_action_id: actionId,
+      p_submit: [],
+      p_approve: approve,
+      p_granted_by: actorId,
+    });
+    if (res.error) {
+      const code = res.error.code;
+      if (code === "23514" || code === "23503" || code === "22P02") {
+        throw new ApiError(400, "validation_failed", "a role is not in this team's org");
+      }
+      throw res.error;
+    }
+  }
+
+  function readRoleIds(body: any, key: string): string[] {
+    const v = body?.[key];
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+      throw new ApiError(400, "validation_failed", `${key} must be an array of role ids`);
+    }
+    return [...new Set(v as string[])];
+  }
+
+  async function approverReason(teamId: string, userId: string, actionId: string) {
     const c = await db();
     return rows<string | null>(
-      await c.rpc("approval_member_reason", { p_team_id: teamId, p_user_id: userId, p_action_id: actionId, p_ability: ability }),
+      await c.rpc("approval_member_reason", { p_team_id: teamId, p_user_id: userId, p_action_id: actionId, p_ability: "approve" }),
     );
   }
 
   const store: ApprovalStore = {
     callerIdentity,
     isTeamAdmin,
-    getActionByCode: (teamId, code) => getActionRow(teamId, code),
     async getAction(actionId) {
       const c = await db();
       return rows<any>(await c.from("approval_actions").select("*").eq("id", actionId).maybeSingle());
@@ -196,12 +212,6 @@ function buildApprovals(host: Host) {
       const c = await db();
       return rows<any>(await c.from("approval_connections").select("*").eq("team_id", teamId).eq("name", name).maybeSingle());
     },
-    async listActiveActions(connectionId) {
-      const c = await db();
-      return rows<any[]>(
-        await c.from("approval_actions").select("*").eq("connection_id", connectionId).eq("status", "active"),
-      ) ?? [];
-    },
     async isActiveMember(teamId, userId) {
       const c = await db();
       const actor = rows<any>(
@@ -210,7 +220,7 @@ function buildApprovals(host: Host) {
       if (!actor?.id) return false;
       return rows<any>(await c.from("members").select("status").eq("id", actor.id).maybeSingle())?.status === "active";
     },
-    memberReason,
+    approverReason,
     async hasOtherApprover(teamId, actionId, excludeUserId) {
       const c = await db();
       return Boolean(
@@ -220,7 +230,7 @@ function buildApprovals(host: Host) {
     async resolveTrigger(teamId, agentActorId, sessionId, messageId) {
       const c = await db();
       const out = rows<any[]>(
-        await c.rpc("approval_resolve_trigger", {
+        await c.rpc("approval_resolve_current_turn", {
           p_team_id: teamId, p_agent_actor_id: agentActorId, p_session_id: sessionId, p_message_id: messageId,
         }),
       );
@@ -230,7 +240,8 @@ function buildApprovals(host: Host) {
     },
     async insertRequest(row) {
       const c = await db();
-      return rows<RequestRow>(await c.from("approval_requests").insert(row).select("*").single());
+      // Both columns are required and unused; the request itself is in api_request.
+      return rows<RequestRow>(await c.from("approval_requests").insert({ ...row, params: {}, before_values: {} }).select("*").single());
     },
     async getRequest(teamId, id) {
       const c = await db();
@@ -256,13 +267,10 @@ function buildApprovals(host: Host) {
             (opts.requesterUserId && r.requester_user_id === opts.requesterUserId),
         );
       }
-      if (opts.excludeRequesterUserId) {
-        list = list.filter((r) => r.requester_user_id !== opts.excludeRequesterUserId);
-      }
       if (opts.approverUserId) {
         const kept: RequestRow[] = [];
         for (const r of list) {
-          if ((await memberReason(teamId, opts.approverUserId, r.action_id, "approve")) === null) kept.push(r);
+          if ((await approverReason(teamId, opts.approverUserId, r.action_id)) === null) kept.push(r);
         }
         list = kept;
       }
@@ -270,11 +278,11 @@ function buildApprovals(host: Host) {
     },
     async settle(teamId) {
       const c = await db();
-      rows(await c.rpc("approval_settle", { p_team_id: teamId }));
+      rows(await c.rpc("approval_settle_requests", { p_team_id: teamId }));
     },
     async claim(id, userId, actorId, note) {
       const c = await db();
-      return rows<string>(await c.rpc("approval_claim_execution", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
+      return rows<string>(await c.rpc("approval_claim_request", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
     },
     async reject(id, userId, actorId, note) {
       const c = await db();
@@ -286,11 +294,56 @@ function buildApprovals(host: Host) {
     },
     async takeDueNotices(limit) {
       const c = await db();
-      return rows<RequestRow[]>(await c.rpc("approval_take_due_notices", { p_limit: limit })) ?? [];
+      return rows<RequestRow[]>(await c.rpc("approval_take_due_request_notices", { p_limit: limit })) ?? [];
     },
     async ackNotice(id) {
       const c = await db();
       rows(await c.rpc("approval_ack_notice", { p_request_id: id }));
+    },
+  };
+
+  const tokenStore: TokenStore = {
+    async verifiedEmail(userId) {
+      return findVerifiedEmail(await db(), userId);
+    },
+    async platformUserId(userId) {
+      return findPlatformUserId(await db(), userId);
+    },
+    async actorName(actorId) {
+      const c = await db();
+      const actor = rows<any>(await c.from("actors").select("display_name").eq("id", actorId).maybeSingle());
+      return typeof actor?.display_name === "string" ? actor.display_name : null;
+    },
+    async builtinAction(connectionId) {
+      const c = await db();
+      return rows<any>(
+        await c.from("approval_actions").select("*").eq("connection_id", connectionId).eq("builtin", true).maybeSingle(),
+      );
+    },
+    async insertCall(row) {
+      const c = await db();
+      return rows<TokenCallRow>(await c.from("approval_token_calls").insert(row).select("*").single());
+    },
+    async getCall(teamId, id) {
+      const c = await db();
+      return rows<TokenCallRow | null>(
+        await c.from("approval_token_calls").select("*").eq("team_id", teamId).eq("id", id).maybeSingle(),
+      );
+    },
+    async reportCall(id, outcome, httpStatus) {
+      const c = await db();
+      // The filter on `outcome` is what makes a second report change nothing.
+      return rows<TokenCallRow | null>(
+        await c.from("approval_token_calls")
+          .update({ outcome, http_status: httpStatus, reported_at: new Date().toISOString() })
+          .eq("id", id).is("outcome", null).select("*").maybeSingle(),
+      );
+    },
+    async takeForAgent(requestId, agentActorId) {
+      const c = await db();
+      return rows<string>(
+        await c.rpc("approval_take_for_agent", { p_request_id: requestId, p_agent_actor_id: agentActorId }),
+      );
     },
   };
 
@@ -324,173 +377,96 @@ function buildApprovals(host: Host) {
     return { delivered };
   }
 
-  const send: Send = host.send ?? ((req) => sendHttps(req, { allowedHosts: readAllowedHosts() }));
   const service = makeApprovalService({
     store,
-    send,
-    openSecret: (ct) => open(APPROVAL_CONNECTION_SECRET_KIND, ct),
     postSessionEvent,
+    tokens: {
+      store: tokenStore,
+      sign: (conn, claims) => signApprovalToken(conn.secret_ciphertext, conn.signing_key_id, claims),
+    },
   });
 
   const repo = {
-    async listApprovalConnections(teamId: string, trigger: AdminTrigger = {}) {
-      await requireAdmin(teamId, trigger);
+    async listApprovalConnections(teamId: string) {
+      await requireHumanAdmin(teamId);
       const c = await db();
-      return (rows<any[]>(await c.from("approval_connections").select("*").eq("team_id", teamId)) ?? []).map(mapConnection);
+      const list = rows<any[]>(await c.from("approval_connections").select("*").eq("team_id", teamId)) ?? [];
+      const approvers = await approversOf(list.map((r) => r.id));
+      return list.map((r) => mapConnection(r, approvers.get(r.id)));
     },
 
     async createApprovalConnection(teamId: string, body: unknown) {
-      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
-      const w = readConnectionWrite(body, { requireSecret: true });
+      const actorId = await requireHumanAdmin(teamId);
+      const w = readConnectionWrite(body);
+      const key = await newSigningKey();
       const c = await db();
+      // The database adds the connection's built-in action in the same insert.
       const row = rows<any>(
         await c.from("approval_connections").insert({
-          team_id: teamId, name: w.name, base_url: w.baseUrl, auth_header: w.authHeader,
-          secret_ciphertext: seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret!), status: w.status,
-          direct_calls: w.directCalls ?? false, created_by: actorId, updated_by: actorId,
+          team_id: teamId, name: w.name, base_url: w.baseUrl, mode: "token", status: w.status,
+          identity_mode: w.identityMode ?? "email",
+          secret_ciphertext: key.sealedPrivateKey, signing_key_id: key.keyId, signing_public_key: key.publicKeyPem,
+          created_by: actorId, updated_by: actorId,
         }).select("*").single(),
       );
       return mapConnection(row);
     },
 
     async updateApprovalConnection(teamId: string, connectionId: string, body: unknown) {
-      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
-      const w = readConnectionWrite(body, { requireSecret: false });
+      const actorId = await requireHumanAdmin(teamId);
       const c = await db();
-      const existing = rows<any>(
-        await c.from("approval_connections").select("*").eq("team_id", teamId).eq("id", connectionId).maybeSingle(),
-      );
-      if (!existing) throw new ApiError(404, "not_found", "connection not found");
-      const targetChanged = existing.base_url !== w.baseUrl || existing.auth_header !== w.authHeader;
-      if (targetChanged && !w.secret) {
-        throw new ApiError(400, "validation_failed", "secret is required when baseUrl or authHeader changes");
-      }
-      const patch: Record<string, unknown> = {
-        name: w.name, base_url: w.baseUrl, auth_header: w.authHeader, status: w.status,
-        updated_by: actorId, updated_at: new Date().toISOString(),
-      };
-      if (w.directCalls !== null) patch.direct_calls = w.directCalls;
-      if (w.secret) patch.secret_ciphertext = seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret);
+      const existing = await getConnectionRow(teamId, connectionId);
+      const w = readConnectionWrite(body);
       // Bump first: a failed bump leaves the old URL; a failed retarget after
       // the bump makes pending requests stale instead of executing the new URL.
-      if (targetChanged) {
-        const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
-        for (const a of actions) {
-          rows(await c.from("approval_actions").update({ version: a.version + 1, updated_by: actorId }).eq("id", a.id).select("id").maybeSingle());
-        }
-      }
-      const row = rows<any>(await c.from("approval_connections").update(patch).eq("id", connectionId).select("*").single());
-      return mapConnection(row);
-    },
-
-    async listApprovalActions(teamId: string) {
-      const caller = await callerIdentity(teamId);
-      if (!caller.actorId) throw new ApiError(403, "forbidden", "not a member of this team");
-      const c = await db();
-      const actions = rows<any[]>(await c.from("approval_actions").select("*").eq("team_id", teamId)) ?? [];
-      const grants = actions.length
-        ? rows<any[]>(await c.from("approval_action_roles").select("*").in("action_id", actions.map((a) => a.id))) ?? []
-        : [];
-      return actions.map((a) => mapAction(a, grants));
-    },
-
-    async testApprovalRead(teamId: string, body: unknown) {
-      await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
-      const t = readReadTest(body);
-      if (t.connection) {
-        const { baseUrl, authHeader, secret } = t.connection;
-        return testRead(send, { baseUrl, authHeader, secret: secret! }, t.readRequest, t.params);
-      }
-      const conn = await store.getConnection(t.connectionId!);
-      if (!conn || conn.team_id !== teamId) throw new ApiError(404, "not_found", "connection not found");
-      if (conn.status !== "active") {
-        throw new ApiError(409, "approval_connection_unavailable", "the business connection is not available");
-      }
-      return testRead(
-        send,
-        { baseUrl: conn.base_url, authHeader: conn.auth_header, secret: open(APPROVAL_CONNECTION_SECRET_KIND, conn.secret_ciphertext) },
-        t.readRequest,
-        t.params,
+      const newMode = w.identityMode !== undefined && w.identityMode !== identityModeOf(existing);
+      if (existing.base_url !== w.baseUrl || newMode) await bumpActionVersions(connectionId, actorId);
+      const row = rows<any>(
+        await c.from("approval_connections").update({
+          name: w.name, base_url: w.baseUrl, status: w.status, updated_by: actorId, updated_at: new Date().toISOString(),
+          ...(newMode ? { identity_mode: w.identityMode } : {}),
+        }).eq("id", connectionId).select("*").single(),
       );
+      return mapConnection(row, (await approversOf([connectionId])).get(connectionId));
     },
 
-    async putApprovalAction(teamId: string, rawCode: string, body: unknown) {
-      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
-      const code = readActionCode(rawCode);
-      const raw = (body ?? {}) as Record<string, unknown>;
-      const kind = raw.kind === "api" ? "api" : "change";
-      const w = kind === "api"
-        ? (({ match, ...rule }) => ({ ...rule, params: [], readRequest: {}, writeRequest: match }))(readRuleWrite(raw))
-        : readActionWrite(body);
+    /**
+     * A new pair replaces the old one at once: tokens signed from here on do
+     * not verify until the business system has the new public key.
+     */
+    async rotateApprovalConnectionKey(teamId: string, connectionId: string) {
+      const actorId = await requireHumanAdmin(teamId);
+      await getConnectionRow(teamId, connectionId);
+      const key = await newSigningKey();
       const c = await db();
-      const fields = {
-        name: w.name, params_schema: w.params, connection_id: w.connectionId, kind,
-        read_request: w.readRequest, write_request: w.writeRequest, status: w.status, updated_by: actorId,
-      };
-      const existing = await getActionRow(teamId, code);
-      if (existing && (existing.kind ?? "change") !== kind) {
-        throw new ApiError(400, "validation_failed", "an action cannot change its kind");
-      }
-      let row;
-      if (!existing) {
-        row = rows<any>(
-          await c.from("approval_actions").insert({ team_id: teamId, code, created_by: actorId, ...fields }).select("*").single(),
-        );
-      } else {
-        const executionChanged =
-          stableJson([existing.params_schema, existing.connection_id, existing.read_request, existing.write_request]) !==
-          stableJson([w.params, w.connectionId, w.readRequest, w.writeRequest]);
-        row = rows<any>(
-          await c.from("approval_actions").update({
-            ...fields,
-            version: executionChanged ? existing.version + 1 : existing.version,
-            updated_at: new Date().toISOString(),
-          }).eq("id", existing.id).select("*").single(),
-        );
-      }
-      return mapAction(row, []);
+      const row = rows<any>(
+        await c.from("approval_connections").update({
+          secret_ciphertext: key.sealedPrivateKey, signing_key_id: key.keyId, signing_public_key: key.publicKeyPem,
+          updated_by: actorId, updated_at: new Date().toISOString(),
+        }).eq("id", connectionId).select("*").single(),
+      );
+      return mapConnection(row, (await approversOf([connectionId])).get(connectionId));
     },
 
-    async putApprovalActionRoles(teamId: string, rawCode: string, body: any) {
-      const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
-      const action = await getActionRow(teamId, readActionCode(rawCode));
-      if (!action) throw new ApiError(404, "not_found", "approval action not found");
-      const read = (k: string): string[] => {
-        const v = body?.[k];
-        if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
-          throw new ApiError(400, "validation_failed", `${k} must be an array of role ids`);
-        }
-        return [...new Set(v as string[])];
-      };
-      const submit = read("submit");
-      const approve = read("approve");
-      const c = await db();
-      const grants = [
-        ...submit.map((role_id) => ({ action_id: action.id, role_id, ability: "submit", granted_by: actorId })),
-        ...approve.map((role_id) => ({ action_id: action.id, role_id, ability: "approve", granted_by: actorId })),
-      ];
-      const res = await c.rpc("approval_replace_action_roles", {
-        p_action_id: action.id,
-        p_submit: submit,
-        p_approve: approve,
-        p_granted_by: actorId,
-      });
-      if (res.error) {
-        const code = res.error.code;
-        if (code === "23514" || code === "23503" || code === "22P02") {
-          throw new ApiError(400, "validation_failed", "a role is not in this team's org");
-        }
-        throw res.error;
-      }
-      return mapAction(action, grants);
+    /** Who may approve a request the business system holds back. */
+    async putApprovalConnectionApprovers(teamId: string, connectionId: string, body: unknown) {
+      const actorId = await requireHumanAdmin(teamId);
+      const conn = await getConnectionRow(teamId, connectionId);
+      const roleIds = readRoleIds(body, "roleIds");
+      const action = (await builtinActions([connectionId]))[0];
+      if (!action) throw new ApiError(409, "approval_connection_unavailable", "this connection is missing its approval action");
+      await replaceApprovers(action.id, roleIds, actorId);
+      return mapConnection(conn, roleIds);
     },
 
-    submitApprovalRequest: (teamId: string, body: unknown) => service.submit(teamId, body),
-    submitApprovalCall: (teamId: string, body: unknown) => service.call(teamId, body),
     listApprovalRequests: (teamId: string, which: "mine" | "to_approve") => service.list(teamId, which),
     getApprovalRequest: (teamId: string, id: string) => service.get(teamId, id),
     approveApprovalRequest: (teamId: string, id: string, body: unknown) => service.approve(teamId, id, body),
     rejectApprovalRequest: (teamId: string, id: string, body: unknown) => service.reject(teamId, id, body),
+    issueApprovalToken: (teamId: string, body: unknown) => service.issueToken(teamId, body),
+    reportApprovalTokenResult: (teamId: string, callId: string, body: unknown) =>
+      service.reportTokenResult(teamId, callId, body),
+    takeApprovedRequestToken: (teamId: string, id: string) => service.takeApprovedToken(teamId, id),
   };
   return { service, repo };
 }

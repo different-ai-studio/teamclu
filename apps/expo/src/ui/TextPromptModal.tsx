@@ -5,13 +5,16 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Hairline } from "./atoms/Hairline";
+import { MODAL_SUPPORTED_ORIENTATIONS } from "./layout-metrics";
 import { colors, radii, spacing, typography } from "./theme";
 import Reanimated, { ZoomIn } from "react-native-reanimated";
 
@@ -45,6 +48,7 @@ export function TextPromptModal({
   title,
 }: TextPromptModalProps) {
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
   const [value, setValue] = useState(initialValue);
   const resolvedCancelLabel = cancelLabel ?? t("Cancel");
   const resolvedConfirmLabel = confirmLabel ?? t("Done");
@@ -63,6 +67,7 @@ export function TextPromptModal({
     <Modal
       animationType="fade"
       onRequestClose={onCancel}
+      supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
       transparent
       visible={isVisible}
     >
@@ -70,12 +75,26 @@ export function TextPromptModal({
         behavior={Platform.select({ ios: "padding", default: undefined })}
         style={styles.backdrop}
       >
-        <Pressable
-          accessibilityLabel={t("Dismiss")}
-          onPress={onCancel}
-          style={StyleSheet.absoluteFill}
-        />
-        <Reanimated.View entering={ZoomIn.duration(200)} style={styles.card}>
+        <ScrollView
+          bounces={false}
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingBottom: spacing.lg + insets.bottom,
+              paddingLeft: spacing.lg + insets.left,
+              paddingRight: spacing.lg + insets.right,
+              paddingTop: spacing.lg + insets.top,
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          style={styles.scroll}
+        >
+          <Pressable
+            accessibilityLabel={t("Dismiss")}
+            onPress={onCancel}
+            style={StyleSheet.absoluteFill}
+          />
+          <Reanimated.View entering={ZoomIn.duration(200)} style={styles.card}>
           <Text style={styles.title}>{title}</Text>
           {description ? <Text style={styles.description}>{description}</Text> : null}
           <TextInput
@@ -112,6 +131,7 @@ export function TextPromptModal({
             </Pressable>
           </View>
         </Reanimated.View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -119,11 +139,16 @@ export function TextPromptModal({
 
 const styles = StyleSheet.create({
   backdrop: {
-    alignItems: "center",
     backgroundColor: "rgba(34,32,29,0.35)",
     flex: 1,
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    alignItems: "center",
+    flexGrow: 1,
     justifyContent: "center",
-    padding: spacing.lg,
   },
   button: {
     alignItems: "center",

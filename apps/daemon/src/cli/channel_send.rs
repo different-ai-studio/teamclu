@@ -736,9 +736,9 @@ fn send_report_envelope(report: &SendReport) -> Value {
         "sent" => success(data),
         "queued" => {
             let message = if report.media_sent {
-                "The file was sent. The text was parked in amuxd's in-memory outbox because the WeCom long connection is down, and the text has not been delivered. It is sent after reconnect and dropped if amuxd restarts before then. Do not send the text again."
+                "The file was sent. The text was parked in amuxd's outbox because the WeCom long connection is down, and the text has not been delivered. It is sent after reconnect. Do not send the text again."
             } else {
-                "WeCom's long connection is down, so this text was parked in amuxd's in-memory outbox. It has not been delivered. It is sent after reconnect and dropped if amuxd restarts before then. Do not send it again."
+                "WeCom's long connection is down, so this text was parked in amuxd's outbox. It has not been delivered. It is sent after reconnect. Do not send it again."
             };
             let mut envelope = error_envelope(
                 "queued",

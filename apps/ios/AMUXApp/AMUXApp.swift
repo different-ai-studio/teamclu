@@ -118,9 +118,13 @@ struct AMUXApp: App {
 
         // 扫码登录 deep link (the system camera opens the desktop's QR).
         // Checked before the scheme list: branded builds use their own scheme.
-        if let code = DeviceLoginQRCode.code(from: url) {
+        if let payload = DeviceLoginQRCode.parse(url) {
+            var info: [AnyHashable: Any] = ["code": payload.code]
+            if let server = payload.server {
+                info["server"] = server
+            }
             NotificationCenter.default.post(
-                name: .amuxDeviceLoginCodeReceived, object: nil, userInfo: ["code": code]
+                name: .amuxDeviceLoginCodeReceived, object: nil, userInfo: info
             )
             return
         }

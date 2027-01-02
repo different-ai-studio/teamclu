@@ -15,6 +15,10 @@ use crate::runtime::turn_aggregator::{
 /// Pi may still be killing the process tree when the declared second elapses.
 pub const TOOL_TIMEOUT_GRACE: Duration = Duration::from_secs(15);
 const MAX_DECLARED_TOOL_TIMEOUT_SECS: u64 = 24 * 3600;
+/// Default budget for bash/powershell when the model omitted `timeout`.
+/// Matches the pi extension fill-in. Twenty-five minutes is under the desktop
+/// 30-minute idle detach so a hung command can return a tool result first.
+pub const DEFAULT_SHELL_TIMEOUT_SECS: u64 = 25 * 60;
 
 /// Silence is measured from the last ACP event, not from the prompt. An idle
 /// budget resets on every event and only fires after actual quiet.
@@ -25,6 +29,7 @@ pub fn idle_remaining_at(last_activity: Instant, idle: Duration, now: Instant) -
 /// How long this wait loop may sleep, combining channel idle with an optional
 /// in-flight tool deadline. A bash that declared `timeout: 60` must not sit on
 /// WeCom's 600s silence budget; a scrape that declared nothing keeps it.
+/// Undeclared bash/powershell use [`DEFAULT_SHELL_TIMEOUT_SECS`].
 pub fn wait_remaining_at(
     last_activity: Instant,
     channel_idle: Duration,
@@ -48,6 +53,38 @@ pub fn declared_tool_timeout_secs(
         .filter(|&secs| secs > 0 && secs <= MAX_DECLARED_TOOL_TIMEOUT_SECS)
 }
 
+fn is_shell_tool(tool_name: &str) -> bool {
+    matches!(tool_name, "bash" | "powershell")
+}
+
+fn timeout_field_present(raw_input_json: &str, params: &HashMap<String, String>) -> bool {
+    if params.contains_key("timeout") {
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(raw_input_json)
+        .ok()
+        .is_some_and(|v| v.get("timeout").is_some())
+}
+
+/// Declared timeout, or the 25-minute default for bash/powershell that omitted one.
+/// `tool_execution_start` is published before the extension mutates `event.input`,
+/// so the daemon has to apply the same default the shell process actually runs with.
+/// A present-but-invalid timeout is left alone: pi rejects it, and inventing 1500s
+/// would disagree with the process that actually ran.
+pub fn effective_tool_timeout_secs(
+    tool_name: &str,
+    raw_input_json: &str,
+    params: &HashMap<String, String>,
+) -> Option<u64> {
+    if let Some(secs) = declared_tool_timeout_secs(raw_input_json, params) {
+        return Some(secs);
+    }
+    if timeout_field_present(raw_input_json, params) {
+        return None;
+    }
+    is_shell_tool(tool_name).then_some(DEFAULT_SHELL_TIMEOUT_SECS)
+}
+
 fn parse_timeout_json(raw: &str) -> Option<u64> {
     let v: serde_json::Value = serde_json::from_str(raw).ok()?;
     parse_timeout_value(v.get("timeout")?)
@@ -69,7 +106,8 @@ fn parse_timeout_str(s: &str) -> Option<u64> {
     s.trim().parse().ok()
 }
 
-/// ToolUse with a declared timeout starts a deadline from `now`; ToolResult clears it.
+/// ToolUse starts a deadline from `now`; ToolResult clears it.
+/// Undeclared bash/powershell use [`DEFAULT_SHELL_TIMEOUT_SECS`].
 pub fn apply_tool_deadline_from_event(
     event: &amux::AcpEvent,
     deadline: &mut Option<Instant>,
@@ -77,7 +115,7 @@ pub fn apply_tool_deadline_from_event(
 ) {
     match &event.event {
         Some(amux::acp_event::Event::ToolUse(tu)) => {
-            *deadline = declared_tool_timeout_secs(&tu.raw_input_json, &tu.params)
+            *deadline = effective_tool_timeout_secs(&tu.tool_name, &tu.raw_input_json, &tu.params)
                 .map(|secs| now + Duration::from_secs(secs) + TOOL_TIMEOUT_GRACE);
         }
         Some(amux::acp_event::Event::ToolResult(_)) => {
@@ -91,11 +129,12 @@ pub fn apply_tool_deadline_from_event(
 pub fn apply_tool_deadline_unix(event: &amux::AcpEvent, deadline: &mut Option<i64>, now_unix: i64) {
     match &event.event {
         Some(amux::acp_event::Event::ToolUse(tu)) => {
-            *deadline = declared_tool_timeout_secs(&tu.raw_input_json, &tu.params).map(|secs| {
-                now_unix
-                    + i64::try_from(secs).unwrap_or(i64::MAX)
-                    + TOOL_TIMEOUT_GRACE.as_secs() as i64
-            });
+            *deadline = effective_tool_timeout_secs(&tu.tool_name, &tu.raw_input_json, &tu.params)
+                .map(|secs| {
+                    now_unix
+                        + i64::try_from(secs).unwrap_or(i64::MAX)
+                        + TOOL_TIMEOUT_GRACE.as_secs() as i64
+                });
         }
         Some(amux::acp_event::Event::ToolResult(_)) => {
             *deadline = None;
@@ -453,6 +492,57 @@ mod tests {
     }
 
     #[test]
+    fn undeclared_shell_tools_use_the_twenty_five_minute_default() {
+        let empty = std::collections::HashMap::new();
+        assert_eq!(
+            effective_tool_timeout_secs("bash", r#"{"command":"ls"}"#, &empty),
+            Some(DEFAULT_SHELL_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            effective_tool_timeout_secs("powershell", r#"{"command":"Get-Date"}"#, &empty),
+            Some(DEFAULT_SHELL_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            effective_tool_timeout_secs("bash", r#"{"command":"sleep 5","timeout":30}"#, &empty),
+            Some(30),
+            "a timeout the model already set is left alone"
+        );
+        assert_eq!(
+            effective_tool_timeout_secs("read", r#"{"path":"README.md"}"#, &empty),
+            None
+        );
+        assert_eq!(
+            effective_tool_timeout_secs("bash", r#"{"command":"sleep 5","timeout":0}"#, &empty),
+            None,
+            "timeout: 0 is present, so the 25-minute default must not apply"
+        );
+        assert_eq!(
+            effective_tool_timeout_secs("bash", r#"{"command":"render","timeout":90000}"#, &empty),
+            None,
+            "a declared timeout above the 24h daemon cap is not rewritten to 1500s"
+        );
+    }
+
+    #[test]
+    fn cron_idle_outlasts_the_default_shell_timeout() {
+        let idle = Duration::from_secs(1800);
+        let t0 = Instant::now();
+        let tool_deadline =
+            Some(t0 + Duration::from_secs(DEFAULT_SHELL_TIMEOUT_SECS) + TOOL_TIMEOUT_GRACE);
+        let at_default = t0 + Duration::from_secs(DEFAULT_SHELL_TIMEOUT_SECS) + TOOL_TIMEOUT_GRACE;
+        assert_eq!(
+            wait_remaining_at(t0, idle, tool_deadline, at_default),
+            Duration::ZERO,
+            "the 25-minute default plus grace must fire before cron's 30-minute idle"
+        );
+        let before_idle = t0 + Duration::from_secs(1514);
+        assert!(
+            wait_remaining_at(t0, idle, tool_deadline, before_idle) > Duration::ZERO,
+            "cron idle must not expire while the default shell timeout is still running"
+        );
+    }
+
+    #[test]
     fn wait_remaining_honors_tool_deadline_without_killing_undeclared_scrapes() {
         let idle = Duration::from_secs(600);
         let t0 = Instant::now();
@@ -501,6 +591,30 @@ mod tests {
         assert_eq!(
             deadline,
             Some(now + Duration::from_secs(60) + TOOL_TIMEOUT_GRACE)
+        );
+
+        let undeclared = crate::proto::amux::AcpEvent {
+            event: Some(crate::proto::amux::acp_event::Event::ToolUse(
+                crate::proto::amux::AcpToolUse {
+                    tool_id: "2".into(),
+                    tool_name: "bash".into(),
+                    description: String::new(),
+                    params: Default::default(),
+                    tool_kind: "execute".into(),
+                    raw_input_json: r#"{"command":"ls"}"#.into(),
+                    raw_output_json: String::new(),
+                    content: vec![],
+                    locations: vec![],
+                    status: "in_progress".into(),
+                },
+            )),
+            model: String::new(),
+        };
+        apply_tool_deadline_from_event(&undeclared, &mut deadline, now);
+        assert_eq!(
+            deadline,
+            Some(now + Duration::from_secs(DEFAULT_SHELL_TIMEOUT_SECS) + TOOL_TIMEOUT_GRACE),
+            "undeclared bash uses the 25-minute default"
         );
 
         let result = crate::proto::amux::AcpEvent {

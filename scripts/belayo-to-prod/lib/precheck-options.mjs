@@ -4,7 +4,7 @@
 import { parseArgs } from "node:util";
 
 export const PRECHECK_USAGE =
-  "Usage: node 01-precheck.mjs (--orgs-file <orgs.txt> | --discover-orgs [--write-orgs-file <out.txt>]) [--belayo-only] [--show-conflicts]";
+  "Usage: node 01-precheck.mjs (--orgs-file <orgs.txt> | --discover-orgs [--write-orgs-file <out.txt>]) [--belayo-only] [--show-conflicts] [--partner-skill-slugs <csv>] [--legacy-skill-hashes-file <json>] [--no-retire-legacy-skills]";
 
 export function resolvePrecheckConfig(argv, env = process.env) {
   const { values } = parseArgs({
@@ -15,6 +15,9 @@ export function resolvePrecheckConfig(argv, env = process.env) {
       "write-orgs-file": { type: "string" },
       "belayo-only": { type: "boolean", default: false },
       "show-conflicts": { type: "boolean", default: false },
+      "partner-skill-slugs": { type: "string" },
+      "legacy-skill-hashes-file": { type: "string" },
+      "no-retire-legacy-skills": { type: "boolean", default: false },
     },
     strict: true,
   });
@@ -24,6 +27,9 @@ export function resolvePrecheckConfig(argv, env = process.env) {
   const discoverOrgs = Boolean(values["discover-orgs"] || writeOrgsFile);
   const belayoOnly = Boolean(values["belayo-only"]);
   const showConflicts = Boolean(values["show-conflicts"]);
+  const partnerSkillSlugsRaw = values["partner-skill-slugs"]?.trim() || null;
+  const legacySkillHashesFile = values["legacy-skill-hashes-file"]?.trim() || null;
+  const noRetireLegacySkills = Boolean(values["no-retire-legacy-skills"]);
 
   if (orgsFile && discoverOrgs) {
     throw new Error("Cannot combine --orgs-file with --discover-orgs/--write-orgs-file.");
@@ -49,6 +55,9 @@ export function resolvePrecheckConfig(argv, env = process.env) {
     writeOrgsFile,
     belayoOnly,
     showConflicts,
+    partnerSkillSlugsRaw,
+    legacySkillHashesFile,
+    noRetireLegacySkills,
     belayoUrl,
     prodUrl: belayoOnly ? null : prodUrl,
     belayoAppSecretsKey: env.BELAYO_APP_SECRETS_KEY?.trim() || null,

@@ -7,8 +7,10 @@ function compareItems(a, b) {
 }
 
 function extractorChanged(current, previous) {
-  if (!current.extractorCacheKey || !previous?.extractorCacheKey) return false;
-  return current.extractorCacheKey !== previous.extractorCacheKey;
+  // A text source records the decoder version. A missing or older key means the
+  // Wiki may still hold mojibake from before that decoder, so compile again.
+  if (!current.extractorCacheKey) return false;
+  return previous?.extractorCacheKey !== current.extractorCacheKey;
 }
 
 function reconcile({ current, state, retain }) {

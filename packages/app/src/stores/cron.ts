@@ -148,12 +148,7 @@ export interface CronPayload {
   backend?: string
   /** @deprecated Compatibility only. Runtime ignores this and new saves omit it. */
   timeoutSeconds?: number
-  /** @deprecated Legacy tool-approval mode. New saves omit it; an older daemon
-   *  treats an absent value as full access. */
-  permissionMode?: CronPermissionMode
 }
-
-export type CronPermissionMode = 'full_access' | 'default'
 
 type DeliveryMode = 'announce' | 'none'
 export type DeliveryChannel = 'discord' | 'feishu' | 'email' | 'kook' | 'wechat' | 'wecom' | 'seatalk'

@@ -15,6 +15,12 @@ describe('documentsSearchAbsPath', () => {
     expect(documentsSearchAbsPath('/team/documents', 'documents/')).toBeNull()
   })
 
+  it('accepts two dots inside a name', () => {
+    expect(documentsSearchAbsPath('/team/documents', 'documents/hr/报告..pdf')).toBe(
+      '/team/documents/hr/报告..pdf',
+    )
+  })
+
   it('keeps Windows separators when the documents root uses them', () => {
     expect(documentsSearchAbsPath('C:\\team\\documents', 'documents/hr/leave.md')).toBe(
       'C:\\team\\documents\\hr\\leave.md',

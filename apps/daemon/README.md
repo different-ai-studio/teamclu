@@ -189,13 +189,22 @@ amuxd system-prompt set --file prompt.md
 
 ## Writing to a business system
 
-`amuxd approval call` sends one write request with a credential kept in the
-cloud. If the request matches one of the team's API rules it waits for a
-person; otherwise it is sent at once. Exit 8 means it may have been sent: check
-the business system, do not retry.
+`amuxd approval call` sends one write request on behalf of the person whose
+message started the turn. A team admin sets up the connection in settings.
+
+This machine sends the request, with a token the cloud signs for that one
+request (who asked, method, path, digest of the body; five minutes). The
+business system decides from that person's own permissions: carry out,
+refuse, or answer 403 with `X-TeamClu-Approval: required`, which makes it
+wait for a person. After an approval the conversation is told to run
+`amuxd approval run <request-id>`, which sends the stored request once with
+a token that also names the approver.
+
+Exit 8 means it may have been sent: check the business system, do not retry.
 
 ```bash
 amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"
+amuxd approval run <request-id>
 amuxd approval show <request-id>
 ```
 

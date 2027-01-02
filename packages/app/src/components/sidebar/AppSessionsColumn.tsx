@@ -28,6 +28,15 @@ import { appSessionIsArchived, readAppSessionRow, upsertAppSessionsIntoList } fr
 import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
+import {
+  adaptActivityTranslator,
+  formatSessionActivitySummary,
+  SessionActivityBadge,
+  sessionActivityRowTintClass,
+  sessionActivitySummaryClass,
+} from '@/components/sidebar/session-activity-ui'
+import { useSessionListActivityMap } from '@/hooks/use-session-list-activity-map'
+import type { SessionListActivity } from '@/lib/session/session-list-activity'
 import type { SessionApp } from '@/lib/apps/app-session'
 import type { AppSessionRow } from '@/lib/backend/types'
 
@@ -85,6 +94,7 @@ function SessionRow({
   session,
   active,
   pinned,
+  activity,
   renaming,
   busy,
   pinLabel,
@@ -102,6 +112,7 @@ function SessionRow({
   session: AppSessionRow
   active: boolean
   pinned: boolean
+  activity?: SessionListActivity
   renaming: boolean
   busy: boolean
   pinLabel: string
@@ -116,8 +127,12 @@ function SessionRow({
   onViewDetail: () => void
   onArchive: () => void
 }) {
+  const { t } = useTranslation()
   const when = session.lastMessageAt ?? session.createdAt
   const rel = when ? formatRelativeTime(new Date(when)) : ''
+  const activitySummary = activity
+    ? formatSessionActivitySummary(activity, adaptActivityTranslator(t))
+    : null
   const body = (
     <>
       <MessageSquare className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -132,21 +147,38 @@ function SessionRow({
         ) : (
           <span className="flex min-w-0 items-center gap-1">
             {pinned && <Pin className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-500" />}
-            <span className="truncate text-[13px] font-semibold text-foreground">{session.title}</span>
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{session.title}</span>
+            {activity ? <SessionActivityBadge activity={activity} decorative className="mr-0" /> : null}
           </span>
         )}
-        {rel && (
+        {!renaming && activitySummary ? (
+          <span className="min-w-0">
+            <span
+              className={cn(
+                'inline-block max-w-full truncate align-top text-[11.5px] font-medium',
+                sessionActivitySummaryClass(activity),
+              )}
+              data-testid="app-session-row-activity-summary"
+              title={activitySummary}
+            >
+              {activitySummary}
+            </span>
+          </span>
+        ) : rel ? (
           <span className="font-mono text-[11px] text-faint">{rel}</span>
-        )}
+        ) : null}
       </span>
     </>
   )
 
   return (
     <div
+      data-activity-state={activity?.state ?? 'idle'}
       className={cn(
-        'group flex w-full items-start border-l-2 border-transparent transition-colors hover:bg-selected/40',
+        'group flex w-full items-start border-l-2 border-transparent transition-colors',
+        !active && !activity && 'hover:bg-selected/40',
         active && 'border-coral bg-paper',
+        !active && sessionActivityRowTintClass(activity),
       )}
     >
       {renaming ? (
@@ -286,6 +318,7 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
   const TypeIcon = appTypeIcon(app.type)
 
   const activeSessionId = useSessionSelectionStore((s) => s.activeSessionId)
+  const sessionActivityMap = useSessionListActivityMap(activeSessionId)
   const teamId = useCurrentTeamStore((s) => s.team?.id ?? '')
   const pinnedSessionIds = useSessionListStore((s) => s.pinnedSessionIds)
   const initPinnedSessionIds = useSessionListStore((s) => s.initPinnedSessionIds)
@@ -541,6 +574,7 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
       session={session}
       active={session.id === activeSessionId}
       pinned={pinnedSet.has(session.id)}
+      activity={sessionActivityMap.get(session.id)}
       renaming={renamingSessionId === session.id}
       busy={busySessionId === session.id}
       pinLabel={pinnedSet.has(session.id) ? t('sidebar.unpin', 'Unpin') : t('sidebar.pinToTop', 'Pin to top')}
@@ -563,6 +597,7 @@ export function AppSessionsColumn({ app }: { app: SessionApp }) {
         sessionId={detailSessionId}
         teamId={teamId || null}
         hints={detailHints}
+        activity={detailSessionId ? sessionActivityMap.get(detailSessionId) : undefined}
         activeSessionId={activeSessionId}
         onOpenChange={(open) => {
           if (!open) {

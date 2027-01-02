@@ -10,6 +10,7 @@ import AMUXSharedUI
 struct OnboardingChoiceView: View {
     @Bindable var coordinator: AppOnboardingCoordinator
     var onServerChanged: () -> Void = {}
+    var onOpenDeviceLogin: (() -> Void)? = nil
 
     @State private var showLogin = false
     @State private var showDesktopGuide = false
@@ -103,7 +104,7 @@ struct OnboardingChoiceView: View {
             }
         }
         .navigationDestination(isPresented: $showLogin) {
-            LoginView(coordinator: coordinator)
+            LoginView(coordinator: coordinator, onOpenDeviceLogin: onOpenDeviceLogin)
         }
         .navigationDestination(isPresented: $showDesktopGuide) {
             DesktopGuideView(mode: .beforeSignIn) {

@@ -67,7 +67,9 @@ export async function openKnowledgeSource(
   if (!syncRoot) return 'missing'
   const isDocument = isDocumentSource(source)
   const root = joinPathLike(syncRoot, isDocument ? 'documents' : 'knowledge')
-  const relative = isDocument ? source.path.replace(/^documents\//, '') : source.path
+  const relative = isDocument
+    ? source.path.replace(/^documents\//, '')
+    : source.path.replace(/^knowledge\//, '')
   const path = joinPathLike(root, relative)
 
   await allowFsScopeDirs([root])

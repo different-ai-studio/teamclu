@@ -17,7 +17,7 @@ use tracing::warn;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Inner {
-    stdin: tokio::sync::Mutex<tokio::process::ChildStdin>,
+    stdin: tokio::sync::Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>,
     pending: parking_lot::Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>,
     next_id: AtomicU64,
 }
@@ -29,7 +29,7 @@ pub struct PiClient(Arc<Inner>);
 impl PiClient {
     pub fn new(stdin: tokio::process::ChildStdin) -> Self {
         Self(Arc::new(Inner {
-            stdin: tokio::sync::Mutex::new(stdin),
+            stdin: tokio::sync::Mutex::new(Box::new(stdin)),
             pending: parking_lot::Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }))
@@ -155,18 +155,15 @@ impl PiClient {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    /// A client wired to a throwaway child, for tests that need a `PiClient`
-    /// value but never exercise the wire (registry bookkeeping, rejection
-    /// paths). `cat` is used only because it holds an open stdin; anything
-    /// written to it is discarded, and it exits when the test process does.
+    /// A client backed by an in-memory sink, for tests that need a `PiClient`
+    /// value (and distinct [`Self::same_process`] identities) without spawning
+    /// a child process.
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
-        let mut child = tokio::process::Command::new("cat")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn cat for a test PiClient");
-        Self::new(child.stdin.take().expect("piped stdin"))
+        Self(Arc::new(Inner {
+            stdin: tokio::sync::Mutex::new(Box::new(tokio::io::sink())),
+            pending: parking_lot::Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        }))
     }
 }

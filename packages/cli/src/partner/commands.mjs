@@ -13,7 +13,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { partnerFetch } from "../_shared/api.mjs";
 import { resolveApiEnv } from "../_shared/env.mjs";
-import { loadYamlish, zipDir } from "../_shared/fs-pack.mjs";
+import { loadYamlish, zipDir, zipKnowledgeDir } from "../_shared/fs-pack.mjs";
 import { loadPackManifestFile, verifyNpmPackageVersion } from "./pack-manifest.mjs";
 
 const CATEGORIES = new Set([
@@ -173,7 +173,7 @@ export async function publishPartnerPack({
   if (!secret) throw new Error("TEAMCLU_PARTNER_PUBLISH_SECRET is required");
   if (!provider) throw new Error("--provider is required");
 
-  const manifest = loadPackManifestFile(resolve(manifestPath));
+  const manifest = loadPackManifestFile(resolve(manifestPath), { provider });
 
   if (!skipNpmCheck) {
     for (const c of manifest.connectors) {
@@ -184,6 +184,78 @@ export async function publishPartnerPack({
 
   const encProvider = encodeURIComponent(provider);
   const encSlug = encodeURIComponent(manifest.slug);
+
+  async function uploadKnowledgeBundle(label, sourceDir) {
+    const packed = zipKnowledgeDir(sourceDir);
+    log(
+      `Packaged ${label} (${packed.fileCount} files, ${packed.size} bytes, sha256=${packed.contentHash.slice(0, 12)}…)`,
+    );
+    const prepared = await partnerFetch(
+      base,
+      secret,
+      "POST",
+      `/v1/partners/${encProvider}/knowledge-blobs/prepare`,
+      { contentHash: packed.contentHash, size: packed.size },
+      fetchImpl,
+    );
+    if (prepared.requiresUpload && prepared.presignedPut) {
+      const put = await fetchImpl(prepared.presignedPut, {
+        method: "PUT",
+        headers: { "content-type": "application/zip" },
+        body: packed.zip,
+      });
+      if (!put.ok) throw new Error(`PUT knowledge blob failed: ${put.status}`);
+      log(`Uploaded ${label} blob`);
+    } else {
+      log(`${label} blob already present — skipped upload`);
+    }
+    return packed;
+  }
+
+  const resolvedMounts = [];
+  for (const m of manifest.knowledgeMounts) {
+    if (m.sourceDir) {
+      const packed = await uploadKnowledgeBundle(`knowledgeMount:${m.mountKey}`, m.sourceDir);
+      resolvedMounts.push({
+        mountKey: m.mountKey,
+        title: m.title,
+        contentHash: packed.contentHash,
+        size: packed.size,
+        fileCount: packed.fileCount,
+      });
+    } else {
+      resolvedMounts.push({
+        mountKey: m.mountKey,
+        title: m.title,
+        contentHash: m.contentHash,
+        size: m.size,
+        fileCount: m.fileCount,
+      });
+    }
+  }
+
+  const resolvedSeeds = [];
+  for (const s of manifest.knowledgeSeeds) {
+    if (s.sourceDir) {
+      const packed = await uploadKnowledgeBundle(`knowledgeSeed:${s.seedKey}`, s.sourceDir);
+      resolvedSeeds.push({
+        seedKey: s.seedKey,
+        title: s.title,
+        targetPrefix: s.targetPrefix,
+        contentHash: packed.contentHash,
+        size: packed.size,
+      });
+    } else {
+      resolvedSeeds.push({
+        seedKey: s.seedKey,
+        title: s.title,
+        targetPrefix: s.targetPrefix,
+        contentHash: s.contentHash,
+        size: s.size,
+      });
+    }
+  }
+
   const published = await partnerFetch(
     base,
     secret,
@@ -197,8 +269,9 @@ export async function publishPartnerPack({
       changelog: changelog ? String(changelog).trim() : "",
       skills: manifest.skills,
       connectors: manifest.connectors,
-      knowledgeMounts: manifest.knowledgeMounts,
-      knowledgeSeeds: manifest.knowledgeSeeds,
+      uiTemplates: manifest.uiTemplates,
+      knowledgeMounts: resolvedMounts,
+      knowledgeSeeds: resolvedSeeds,
     },
     fetchImpl,
   );
@@ -228,8 +301,9 @@ export async function getPartnerPackStatus({
     undefined,
     fetchImpl,
   );
+  const uiCount = Array.isArray(data.uiTemplates) ? data.uiTemplates.length : 0;
   log(
-    `${data.provider}/${data.slug} (${data.displayName}) — revision ${data.revision}, installPolicy=${data.installPolicy}, autoEnable=${data.autoEnable}`,
+    `${data.provider}/${data.slug} (${data.displayName}) — revision ${data.revision}, installPolicy=${data.installPolicy}, autoEnable=${data.autoEnable}, uiTemplates=${uiCount}`,
   );
   for (const rev of data.revisions ?? []) {
     log(`  rev ${rev.revision}  ${rev.publishedAt ?? ""}  ${rev.changelog ?? ""}`);

@@ -38,7 +38,7 @@
 | 技能审批 `skill_approval` | 另一条业务消息，不是工具批准 |
 | 团队角色、应用访问、知识库 ACL | 与工具执行无关 |
 | iOS `PushPermissionManager`、Expo `PermissionPrimerSheet` | 系统通知权限 |
-| `docs/specs/2026-12-24-permission-center-*` | 业务动作审批（如报价授予），不是这套工具闸门 |
+| `docs/specs/2026-12-31-approval-token-connections.md` 等业务审批文档 | 业务动作审批，不是这套工具闸门 |
 
 `vendor/` 里的 `permission` 是第三方库，不碰。
 

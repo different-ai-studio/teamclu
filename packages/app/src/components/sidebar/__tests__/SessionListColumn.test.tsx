@@ -1,14 +1,20 @@
 import * as React from 'react'
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { SessionListColumn } from '../SessionListColumn'
 import { useUIStore } from '@/stores/ui'
 import { useSessionListStore } from '@/stores/session-list-store'
 import { useSessionStore } from '@/stores/session-store'
+import { useSessionParticipantStore } from '@/stores/session-participant-store'
+import { useRuntimeStateStore } from '@/stores/runtime-state-store'
+import { useActorPresenceStore } from '@/stores/actor-presence-store'
+import { useV2StreamingStore } from '@/stores/v2-streaming-store'
 import { useCronStore } from '@/stores/cron'
 import { useAppsStore } from '@/stores/apps-store'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { create } from '@bufbuild/protobuf'
+import { AgentStatus, RuntimeInfoSchema } from '@/lib/proto/amux_pb'
 import { appShortName } from '@/lib/config/build-config'
 
 vi.mock('@/components/sidebar/session-search-dialog', () => ({
@@ -142,7 +148,20 @@ describe('SessionListColumn', () => {
       sessions: [],
       pinnedSessionIds: ['s1'],
       activeSessionId: null,
+      pendingQuestions: [],
+      pendingQuestionIdsBySession: {},
+      sessionStatuses: {},
     } as any)
+    useRuntimeStateStore.getState().clear()
+    useActorPresenceStore.getState().clear()
+    useV2StreamingStore.setState({
+      byKey: {},
+      archived: [],
+      revisionBySession: {},
+      persistedPlansBySession: {},
+      interruptedFlushPending: {},
+    })
+    useSessionParticipantStore.setState({ participantsBySession: {} })
     useCronStore.setState({
       cronSessionIds: new Set<string>(),
       showCronSessions: false,
@@ -163,6 +182,8 @@ describe('SessionListColumn', () => {
       regularNextCursor: null,
       cronHasMore: false,
       cronNextCursor: null,
+      attentionBySessionId: {},
+      sessionKindById: {},
     })
   })
 
@@ -593,6 +614,129 @@ describe('SessionListColumn', () => {
     expect(screen.getByRole('button', { name: /Search|搜索/ })).toBeInTheDocument()
     expect(screen.queryByTestId('v2-session-batch-bar')).not.toBeInTheDocument()
     expect(screen.queryByTestId('v2-session-row-checkbox')).not.toBeInTheDocument()
+  })
+
+  it('surfaces live agent activity, replaces preview with status summary, and filters running sessions', async () => {
+    useSessionListStore.setState({
+      listKind: 'regular',
+      rows: [
+        mkSessionRow({ id: 's1', title: 'Alpha', has_unread: false }),
+        mkSessionRow({ id: 's2', title: 'Beta', has_unread: false }),
+      ],
+      // Unvisited foreign kind tracked via sessionKindById (not present in `rows`).
+      sessionKindById: {
+        s1: 'regular',
+        s2: 'regular',
+        's-cron-bg': 'cron',
+      },
+    })
+    useSessionParticipantStore.setState({
+      participantsBySession: {
+        s1: [
+          { actorId: 'member-1', displayName: 'Me', isAgent: false },
+          { actorId: 'agent-1', displayName: 'Coder', isAgent: true },
+          { actorId: 'member-2', displayName: 'Teammate', isAgent: false },
+        ],
+      },
+    })
+    useActorPresenceStore.getState().upsert('agent-1', {
+      online: true,
+      displayName: 'Coder',
+      lastUpdated: Date.now(),
+    })
+    useRuntimeStateStore.getState().upsert(
+      'agent-1::s1',
+      'agent-1',
+      create(RuntimeInfoSchema, { runtimeId: 's1', status: AgentStatus.ACTIVE }),
+    )
+    useRuntimeStateStore.getState().upsert(
+      'agent-1::s-cron-bg',
+      'agent-1',
+      create(RuntimeInfoSchema, { runtimeId: 's-cron-bg', status: AgentStatus.ACTIVE }),
+    )
+    useV2StreamingStore.getState().pushToolUse('s1', 'agent-1', {
+      toolId: 'tc-1',
+      toolName: 'bash',
+      description: 'run tests',
+      params: {},
+    })
+
+    render(<SessionListColumn />)
+
+    // Active row shows pulsing badge, live tool summary, and working avatar highlight.
+    const alphaRow = screen.getAllByTestId('v2-session-row').find((el) => el.getAttribute('data-session-id') === 's1')!
+    expect(alphaRow).toHaveAttribute('data-activity-state', 'running')
+    expect(within(alphaRow).getByTestId('v2-session-activity-badge')).toHaveAttribute('data-phase', 'tool')
+    expect(within(alphaRow).getByTestId('v2-session-row-activity-summary')).toHaveTextContent(/Bash/)
+    expect(alphaRow.querySelector('[data-working="true"]')).toBeTruthy()
+
+    // Another kind (cron) has an active session → green corner dot on the kind switcher.
+    expect(screen.getByTestId('v2-session-kind-other-active')).toBeInTheDocument()
+
+    // Top running filter bar appears and filters list down to active sessions only.
+    const filterBtn = screen.getByTestId('v2-session-active-filter')
+    expect(filterBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText('Beta')).toBeInTheDocument()
+
+    fireEvent.click(filterBtn)
+    expect(filterBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Alpha')).toBeInTheDocument()
+    expect(screen.queryByText('Beta')).not.toBeInTheDocument()
+
+    // Clicking again restores all rows.
+    fireEvent.click(filterBtn)
+    expect(screen.getByText('Beta')).toBeInTheDocument()
+
+    // When active filter is on and the last running session finishes, filter auto-resets.
+    fireEvent.click(filterBtn)
+    expect(screen.queryByText('Beta')).not.toBeInTheDocument()
+    act(() => {
+      useV2StreamingStore.getState().clearActor('s1', 'agent-1')
+      useRuntimeStateStore.getState().upsert(
+        'agent-1::s1',
+        'agent-1',
+        create(RuntimeInfoSchema, { runtimeId: 's1', status: AgentStatus.IDLE }),
+      )
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('v2-session-active-filter')).not.toBeInTheDocument()
+      expect(screen.getByText('Beta')).toBeInTheDocument()
+    })
+  })
+
+  it('uses question variant in the filter bar and does not mark waiting agent avatars as working', () => {
+    useSessionListStore.setState({
+      listKind: 'regular',
+      rows: [
+        mkSessionRow({ id: 's1', title: 'Alpha', has_unread: false }),
+        mkSessionRow({ id: 's2', title: 'Beta', has_unread: false }),
+      ],
+      sessionKindById: { s1: 'regular', s2: 'regular' },
+    })
+    useSessionParticipantStore.setState({
+      participantsBySession: {
+        s1: [
+          { actorId: 'member-1', displayName: 'Me', isAgent: false },
+          { actorId: 'agent-1', displayName: 'Coder', isAgent: true },
+          { actorId: 'member-2', displayName: 'Teammate', isAgent: false },
+        ],
+      },
+    })
+    useRuntimeStateStore.getState().upsert(
+      'agent-1::s1',
+      'agent-1',
+      create(RuntimeInfoSchema, { runtimeId: 's1', status: AgentStatus.ACTIVE }),
+      1,
+    )
+
+    render(<SessionListColumn />)
+
+    const filterBtn = screen.getByTestId('v2-session-active-filter')
+    expect(filterBtn).toHaveAttribute('data-variant', 'question')
+
+    const alphaRow = screen.getAllByTestId('v2-session-row').find((el) => el.getAttribute('data-session-id') === 's1')!
+    expect(alphaRow).toHaveAttribute('data-activity-state', 'waiting')
+    expect(alphaRow.querySelector('[data-working="true"]')).toBeNull()
   })
 
   it('renders without SidebarProvider (uses safe sidebar defaults)', async () => {

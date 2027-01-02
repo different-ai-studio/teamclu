@@ -2,6 +2,7 @@ import { create as createZustand } from 'zustand'
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
 import {
   ActorPresenceSchema,
+  AgentStatus,
   RuntimeInfoSchema,
   type ActorPresence,
   type ModelInfo,
@@ -38,6 +39,11 @@ export type RuntimeStateEntry = {
    * make an old Idle look newer than a turn that opened after it.
    */
   statusChangedAt: number // ms epoch
+  /**
+   * Number of unanswered `question` tool calls reported in `ActorPresence.liveSessions`.
+   * Lets the session list show "awaiting answer" even for sessions never opened.
+   */
+  pendingQuestionCount?: number
 }
 
 export type ActorDefaultCatalogEntry = {
@@ -51,12 +57,18 @@ type RuntimeStateUpdate = {
   runtimeId: string
   daemonActorId: string
   info: RuntimeInfo
+  pendingQuestionCount?: number
 }
 
 interface RuntimeStateState {
   byRuntimeId: Record<string, RuntimeStateEntry>
   defaultCatalogByActorId: Record<string, ActorDefaultCatalogEntry>
-  upsert: (runtimeId: string, daemonActorId: string, info: RuntimeInfo) => void
+  upsert: (
+    runtimeId: string,
+    daemonActorId: string,
+    info: RuntimeInfo,
+    pendingQuestionCount?: number,
+  ) => void
   upsertBatch: (updates: RuntimeStateUpdate[]) => void
   syncActorPresenceBatch: (
     syncs: {
@@ -80,6 +92,14 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
     if (a[i] !== b[i]) return false
   }
   return true
+}
+
+function isTerminalRuntimeStatus(status: AgentStatus): boolean {
+  return (
+    status === AgentStatus.IDLE ||
+    status === AgentStatus.ERROR ||
+    status === AgentStatus.STOPPED
+  )
 }
 
 function runtimeInfoEqual(a: RuntimeInfo, b: RuntimeInfo): boolean {
@@ -108,15 +128,30 @@ function applyRuntimeStateUpdates(
       merged = { ...info, availableModels: prev.info.availableModels }
     }
 
+    const statusTransitionedToTerminal =
+      Boolean(prev) &&
+      prev!.info.status !== merged.status &&
+      isTerminalRuntimeStatus(merged.status)
+    const pendingQuestionCount =
+      update.pendingQuestionCount ??
+      (statusTransitionedToTerminal ? 0 : (prev?.pendingQuestionCount ?? 0))
+    const prevPendingQuestionCount = prev?.pendingQuestionCount ?? 0
     const prevMatches =
       Boolean(prev) &&
       prev.daemonActorId === daemonActorId &&
+      prevPendingQuestionCount === pendingQuestionCount &&
       runtimeInfoEqual(prev!.info, merged)
     const statusChangedAt =
       prev && prev.info.status === merged.status ? prev.statusChangedAt : receivedAt
     const entry: RuntimeStateEntry = prevMatches
       ? { ...prev!, lastUpdated: receivedAt }
-      : { info: merged, daemonActorId, lastUpdated: receivedAt, statusChangedAt }
+      : {
+          info: merged,
+          daemonActorId,
+          lastUpdated: receivedAt,
+          statusChangedAt,
+          pendingQuestionCount,
+        }
 
     const shouldSetRuntime = !prevMatches || entry !== prev
     if (!shouldSetRuntime) continue
@@ -238,9 +273,11 @@ function scheduleDetachedTurnRelease(keys: string[]): void {
 export const useRuntimeStateStore = createZustand<RuntimeStateState>((set, get) => ({
   byRuntimeId: {},
   defaultCatalogByActorId: {},
-  upsert: (runtimeId, daemonActorId, info) => {
+  upsert: (runtimeId, daemonActorId, info, pendingQuestionCount) => {
     const current = get().byRuntimeId
-    const next = applyRuntimeStateUpdates(current, [{ runtimeId, daemonActorId, info }])
+    const next = applyRuntimeStateUpdates(current, [
+      { runtimeId, daemonActorId, info, pendingQuestionCount },
+    ])
     if (next !== current) set({ byRuntimeId: next })
   },
   upsertBatch: (updates) => {
@@ -406,7 +443,12 @@ export function projectActorPresence(
     //
     // `info.runtimeId` stays the bare session id: that is the command address,
     // and commands are addressed by (actor, session) at the wire level too.
-    return { runtimeId: `${daemonActorId}::${live.sessionId}`, daemonActorId, info }
+    return {
+      runtimeId: `${daemonActorId}::${live.sessionId}`,
+      daemonActorId,
+      info,
+      pendingQuestionCount: live.pendingQuestions?.length ?? 0,
+    }
   })
 }
 

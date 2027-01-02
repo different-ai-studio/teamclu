@@ -2,7 +2,7 @@
  * Tell a shell command which conversation runs it.
  *
  * One pi host serves many sessions, so the host's own environment cannot name
- * the session. `amuxd approval request` needs it: with two conversations
+ * the session. `amuxd approval call` needs it: with two conversations
  * answering at once the daemon cannot tell which person asked.
  *
  * The name is an environment variable rather than a flag, so a skill script

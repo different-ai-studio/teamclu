@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AccessibilityInfo, Animated, Easing, StyleSheet, Text, View } from "react-native";
+import {
+  AccessibilityInfo,
+  Animated,
+  Easing,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import Svg, { Path } from "react-native-svg";
 
+import { splashMarkSize } from "../../../ui/layout-metrics";
 import { colors, iosType, spacing } from "../../../ui/theme";
 import {
   APERTURE,
@@ -45,6 +54,8 @@ export function ApertureSplashScreen({
   onLapFinished,
 }: ApertureSplashScreenProps) {
   const { t } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const markSize = splashMarkSize(size, windowHeight);
   const progress = useRef(new Animated.Value(0)).current;
   const [reduceMotion, setReduceMotion] = useState(false);
   const finishedRef = useRef(false);
@@ -88,7 +99,7 @@ export function ApertureSplashScreen({
     return () => clearTimeout(timer);
   }, [onLapFinished, progress, reduceMotion]);
 
-  const scale = size / APERTURE.viewBox;
+  const scale = markSize / APERTURE.viewBox;
   const dotDiameter = APERTURE.dotRadius * 2 * scale;
   const rotation = progress.interpolate({
     inputRange: [0, 1],
@@ -98,8 +109,8 @@ export function ApertureSplashScreen({
   return (
     <View style={styles.screen}>
       <View style={styles.stack}>
-        <View style={[styles.mark, { height: size, width: size }]}>
-          <Svg height={size} viewBox={`0 0 ${APERTURE.viewBox} ${APERTURE.viewBox}`} width={size}>
+        <View style={[styles.mark, { height: markSize, width: markSize }]}>
+          <Svg height={markSize} viewBox={`0 0 ${APERTURE.viewBox} ${APERTURE.viewBox}`} width={markSize}>
             <Path
               d={apertureArcPath()}
               fill="none"
@@ -120,8 +131,8 @@ export function ApertureSplashScreen({
                 {
                   borderRadius: dotDiameter / 2,
                   height: dotDiameter,
-                  left: size / 2 - dotDiameter / 2,
-                  top: size / 2 - APERTURE.ringRadius * scale - dotDiameter / 2,
+                  left: markSize / 2 - dotDiameter / 2,
+                  top: markSize / 2 - APERTURE.ringRadius * scale - dotDiameter / 2,
                   width: dotDiameter,
                 },
               ]}

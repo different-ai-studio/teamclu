@@ -1,7 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { MODAL_SUPPORTED_ORIENTATIONS } from "./layout-metrics";
 import { colors, hai, radii, spacing, typography } from "./theme";
 import Reanimated, { ZoomIn } from "react-native-reanimated";
 
@@ -35,32 +37,57 @@ export function PermissionPrimerSheet({
   title,
   visible,
 }: PermissionPrimerSheetProps) {
+  const insets = useSafeAreaInsets();
   return (
-    <Modal animationType="fade" onRequestClose={onCancel} transparent visible={visible}>
-      <Pressable onPress={onCancel} style={styles.backdrop}>
+    <Modal
+      animationType="fade"
+      onRequestClose={onCancel}
+      supportedOrientations={MODAL_SUPPORTED_ORIENTATIONS}
+      transparent
+      visible={visible}
+    >
+      <Pressable
+        onPress={onCancel}
+        style={[
+          styles.backdrop,
+          {
+            paddingBottom: spacing.lg + insets.bottom,
+            paddingLeft: spacing.xl + insets.left,
+            paddingRight: spacing.xl + insets.right,
+            paddingTop: spacing.lg + insets.top,
+          },
+        ]}
+      >
         <Reanimated.View entering={ZoomIn.duration(200)} style={styles.sheetAnchor}>
-        <Pressable onPress={(e) => e.stopPropagation()} style={styles.sheet}>
-          <View style={styles.iconTile}>
-            <Ionicons color={hai.paper} name={iconName} size={24} />
-          </View>
-          <Text style={styles.title}>{title}</Text>
-          <Text style={styles.body}>{body}</Text>
+          <Pressable onPress={(e) => e.stopPropagation()} style={styles.sheet}>
+            <ScrollView
+              bounces={false}
+              contentContainerStyle={styles.sheetContent}
+              showsVerticalScrollIndicator={false}
+              style={styles.sheetScroll}
+            >
+              <View style={styles.iconTile}>
+                <Ionicons color={hai.paper} name={iconName} size={24} />
+              </View>
+              <Text style={styles.title}>{title}</Text>
+              <Text style={styles.body}>{body}</Text>
 
-          <Pressable
-            accessibilityRole="button"
-            onPress={onContinue}
-            style={({ pressed }) => [styles.cta, pressed ? styles.ctaPressed : null]}
-          >
-            <Text style={styles.ctaText}>{ctaLabel}</Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={onContinue}
+                style={({ pressed }) => [styles.cta, pressed ? styles.ctaPressed : null]}
+              >
+                <Text style={styles.ctaText}>{ctaLabel}</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={onCancel}
+                style={({ pressed }) => [styles.cancel, pressed ? styles.cancelPressed : null]}
+              >
+                <Text style={styles.cancelText}>{cancelLabel}</Text>
+              </Pressable>
+            </ScrollView>
           </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={onCancel}
-            style={({ pressed }) => [styles.cancel, pressed ? styles.cancelPressed : null]}
-          >
-            <Text style={styles.cancelText}>{cancelLabel}</Text>
-          </Pressable>
-        </Pressable>
         </Reanimated.View>
       </Pressable>
     </Modal>
@@ -115,14 +142,23 @@ const styles = StyleSheet.create({
     width: 52,
   },
   sheetAnchor: {
+    maxHeight: "100%",
+    maxWidth: 380,
     width: "100%",
   },
   sheet: {
-    alignItems: "center",
     backgroundColor: colors.paper,
     borderRadius: 20,
+    maxHeight: "100%",
+    overflow: "hidden",
+    width: "100%",
+  },
+  sheetContent: {
+    alignItems: "center",
     gap: spacing.md,
     padding: spacing.xl,
+  },
+  sheetScroll: {
     width: "100%",
   },
   title: {

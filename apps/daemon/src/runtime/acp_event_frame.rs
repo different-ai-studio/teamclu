@@ -10,6 +10,16 @@ pub struct AcpEventFrame {
     /// Bound when the prompt worker dequeues a job (not at enqueue time), so
     /// concurrent queued prompts cannot overwrite an earlier turn's stamp.
     pub turn_reply_to_message_id: Option<String>,
+    /// More than one person's message is part of the in-flight turn. A turn
+    /// like that has no single requester, so it may not ask for a write.
+    pub turn_mixed_senders: bool,
+}
+
+/// What a backend knows about the turn a frame belongs to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnStamp {
+    pub reply_to_message_id: Option<String>,
+    pub mixed_senders: bool,
 }
 
 impl AcpEventFrame {
@@ -18,12 +28,18 @@ impl AcpEventFrame {
             acp_session_id: acp_session_id.into(),
             event,
             turn_reply_to_message_id: None,
+            turn_mixed_senders: false,
         }
     }
 
     pub fn with_reply_to(mut self, reply_to_message_id: Option<String>) -> Self {
         self.turn_reply_to_message_id = reply_to_message_id.filter(|id| !id.is_empty());
         self
+    }
+
+    pub fn with_turn(mut self, turn: TurnStamp) -> Self {
+        self.turn_mixed_senders = turn.mixed_senders;
+        self.with_reply_to(turn.reply_to_message_id)
     }
 }
 

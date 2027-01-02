@@ -21,18 +21,20 @@ vi.mock('@/lib/approvals/announce', () => ({
   trackApprovalsListOpen: () => () => {},
 }))
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }))
+const toast = vi.hoisted(() => ({ success: vi.fn() }))
 vi.mock('sonner', () => ({ toast }))
+
+const BODY = '{\n  "phone": "13900000000"\n}'
 
 const listRequests = vi.fn(async () => [
   {
     id: 'req-1',
     teamId: 'team-1',
-    actionCode: 'customer.update_phone',
-    actionName: '修改客户手机号',
+    actionCode: 'connection.token_c1',
+    actionName: 'crm',
     status: 'pending',
-    params: { customerId: 'C001', phone: '13900000000' },
-    beforeValues: { phone: '13800000000' },
+    params: { request: 'PATCH /customers/C001', body: BODY },
+    paramLabels: { request: '请求', body: '内容' },
     reason: '客户来电要求更换',
     requesterActorId: 'a-req',
     agentActorId: 'a-agent',
@@ -46,7 +48,7 @@ const listRequests = vi.fn(async () => [
     createdAt: '2026-12-25T00:00:00Z',
   },
 ])
-const approve = vi.fn(async (): Promise<Record<string, unknown>> => ({ id: 'req-1', status: 'succeeded' }))
+const approve = vi.fn(async (): Promise<Record<string, unknown>> => ({ id: 'req-1', status: 'approved' }))
 const reject = vi.fn(async () => ({ id: 'req-1', status: 'rejected' }))
 
 vi.mock('@/lib/backend', () => ({
@@ -63,14 +65,18 @@ beforeEach(() => {
   listRequests.mockClear()
   approve.mockClear()
   reject.mockClear()
+  toast.success.mockClear()
 })
 
 describe('ApprovalsColumn', () => {
-  it('lists pending requests with before and after values', async () => {
+  it('lists pending requests with the request line and the body as written', async () => {
     render(<ApprovalsColumn />)
-    expect(await screen.findByText('修改客户手机号')).toBeInTheDocument()
-    expect(screen.getByText(/13800000000/)).toBeInTheDocument()
-    expect(screen.getByText(/13900000000/)).toBeInTheDocument()
+    expect(await screen.findByText('crm')).toBeInTheDocument()
+    expect(screen.getByText('请求')).toBeInTheDocument()
+    expect(screen.getByText('PATCH /customers/C001')).toBeInTheDocument()
+    const body = screen.getByText(/13900000000/)
+    expect(body.textContent).toBe(BODY)
+    expect(body).toHaveClass('whitespace-pre-wrap')
   })
 
   it('shows who asked, through which agent, and when it lapses', async () => {
@@ -81,7 +87,7 @@ describe('ApprovalsColumn', () => {
     expect(times).toEqual(['2026-12-25T00:00:00.000Z', '2026-12-26T00:00:00.000Z'])
   })
 
-  it('leaves the agent out when a person submitted directly', async () => {
+  it('leaves the agent out when the request has none', async () => {
     const [item] = await listRequests()
     listRequests.mockResolvedValueOnce([{ ...item, agentActorId: null as unknown as string }])
     render(<ApprovalsColumn />)
@@ -120,40 +126,45 @@ describe('ApprovalsColumn', () => {
 
   it('approves a request', async () => {
     render(<ApprovalsColumn />)
-    await screen.findByText('修改客户手机号')
-    fireEvent.click(screen.getByText('批准并执行'))
+    await screen.findByText('crm')
+    fireEvent.click(screen.getByText('批准'))
     await waitFor(() => expect(approve).toHaveBeenCalledWith('team-1', 'req-1', undefined))
   })
 
   it('picks up a background refresh without losing a half-written note', async () => {
     render(<ApprovalsColumn />)
-    await screen.findByText('修改客户手机号')
+    await screen.findByText('crm')
     fireEvent.change(screen.getByLabelText('审批说明'), { target: { value: '写到一半' } })
     const [item] = await listRequests()
-    listRequests.mockResolvedValueOnce([{ ...item, id: 'req-2', actionName: '调整客户等级' }, item])
+    listRequests.mockResolvedValueOnce([{ ...item, id: 'req-2', actionName: 'erp' }, item])
     await act(() => usePendingApprovalsStore.getState().load('team-1'))
-    expect(screen.getByText('调整客户等级')).toBeInTheDocument()
+    expect(screen.getByText('erp')).toBeInTheDocument()
     expect(screen.getAllByLabelText('审批说明')[1]).toHaveValue('写到一半')
   })
 
   it('keeps the list when a background refresh fails', async () => {
     render(<ApprovalsColumn />)
-    await screen.findByText('修改客户手机号')
+    await screen.findByText('crm')
     listRequests.mockRejectedValueOnce(new Error('HTTP 503'))
     await act(() => usePendingApprovalsStore.getState().load('team-1'))
-    expect(screen.getByText('修改客户手机号')).toBeInTheDocument()
+    expect(screen.getByText('crm')).toBeInTheDocument()
     expect(screen.getByText('HTTP 503')).toBeInTheDocument()
   })
 
-  it('tells the approver when carrying it out failed, and why', async () => {
-    approve.mockResolvedValueOnce({
-      id: 'req-1', actionName: '修改客户手机号', status: 'failed', result: { reason: 'not_sent', httpStatus: null },
-    })
+  it('tells the approver a request now waits to be sent', async () => {
+    approve.mockResolvedValueOnce({ id: 'req-1', actionName: 'crm', status: 'approved', result: null })
     render(<ApprovalsColumn />)
-    await screen.findByText('修改客户手机号')
-    fireEvent.click(screen.getByText('批准并执行'))
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('已批准，但执行失败', {
-      description: '修改客户手机号 · 连不上业务系统，没有发出修改',
-    }))
+    await screen.findByText('crm')
+    fireEvent.click(screen.getByText('批准'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已批准，等待执行', { description: 'crm' }))
+  })
+
+  it('shows the error and no success when approving is refused', async () => {
+    approve.mockRejectedValueOnce(new Error('this request has expired'))
+    render(<ApprovalsColumn />)
+    await screen.findByText('crm')
+    fireEvent.click(screen.getByText('批准'))
+    expect(await screen.findByText('this request has expired')).toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
   })
 })

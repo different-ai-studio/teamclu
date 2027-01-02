@@ -76,6 +76,8 @@ jobs:
           apps/daemon/assets/pi-extension/cloud-token-redaction.test.mjs
           apps/daemon/assets/pi-extension/shell-session.test.mjs
           apps/daemon/assets/pi-extension/knowledge-gate.test.mjs
+          apps/daemon/assets/pi-extension/mcp-oauth.test.mjs
+          apps/daemon/assets/pi-extension/team-provider-input.test.mjs
 
       # The scripts above are scoped to @teamclu/app, so the Expo app was
       # outside every gate until now. See apps/expo/CI.md for what is and is
@@ -198,6 +200,11 @@ jobs:
       - name: Run Clippy (channel gateway)
         run: cargo clippy -p teamclu-gateway --all-targets -- -D warnings
 
+      # Clippy compiles these tests but runs none of them, and no other job
+      # covers the crate.
+      - name: Run channel gateway tests
+        run: cargo test -p teamclu-gateway --locked
+
       # `--lib` below compiles and runs only the unit tests. The crate also has
       # integration tests under apps/desktop/tests/ that nothing in CI ever
       # compiled, so a signature change could break them silently until someone
@@ -252,14 +259,26 @@ jobs:
 
       - name: Start Postgres (same image as the deployment)
         run: |
+          # Disable autovacuum in this disposable test DB (#2893): rolled-back
+          # pgTAP inserts still accrue dead tuples and trigger autovacuum around
+          # the 60s naptime mark. Tests invoking pg_temp.cutover() take
+          # `LOCK TABLE ... NOWAIT` on amux.apps / amux.app_secrets /
+          # amux.app_environment_bindings / amux.app_environments, and NOWAIT
+          # never cancels a background autovacuum worker, causing flaky 55P03
+          # failures. Matches deploy/self-host/supabase/docker-compose.yml CMD.
           docker run -d --name pgtap \
             -e POSTGRES_PASSWORD=postgres \
-            ghcr.io/supabase/postgres@sha256:21ab971149317ea9cd12a8126fe4ebb34def08c8972956b0958cba0924409dab
+            ghcr.io/supabase/postgres@sha256:21ab971149317ea9cd12a8126fe4ebb34def08c8972956b0958cba0924409dab \
+            postgres -c config_file=/etc/postgresql/postgresql.conf -c autovacuum=off
           for i in $(seq 1 120); do
             n=$(docker logs pgtap 2>&1 | grep -c "ready to accept connections" || true)
             if [ "$n" -ge 2 ] && docker exec -e PGPASSWORD=postgres pgtap \
                  psql -U supabase_admin -d postgres -tAc "select 1" >/dev/null 2>&1; then
-              echo "postgres ready after ${i}s"; exit 0
+              av=$(docker exec -e PGPASSWORD=postgres pgtap \
+                psql -U supabase_admin -d postgres -tAc "show autovacuum")
+              echo "postgres ready after ${i}s (autovacuum=${av})"
+              test "$av" = "off"
+              exit 0
             fi
             sleep 1
           done
@@ -379,6 +398,17 @@ jobs:
       # user's first run does (apps/daemon/src/node_install, pi_install).
       - name: Install the managed pi runtime (runtime under test)
         run: cargo run -p amuxd --locked -- install-pi
+
+      # Exercise host.mjs, teamclu.ts, and LegacyRpc against the real pinned pi
+      # runtime installed above (not only the fixture stub in tests/pi_host.rs).
+      - name: Run real-pi host and MCP bridge integration tests
+        env:
+          TEAMCLU_PI_REQUIRE_PINNED: "1"
+        run: |
+          NODE_BIN="$HOME/.amuxd/cache/node/$(jq -r '.node | ltrimstr("v")' apps/daemon/pi.lock.json)/bin/node"
+          "$NODE_BIN" --test \
+            apps/daemon/assets/pi-host/host-real-pi.test.mjs \
+            apps/daemon/assets/pi-extension/mcp-bridge-reconnect.test.mjs
 
       # `cargo test` below already compiles every test target before running
       # any, so on a green run this adds no work. It exists to make the compile

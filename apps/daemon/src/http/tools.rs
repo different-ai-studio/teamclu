@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::auth::{require_scope, Principal};
 use super::errors::HttpError;
 use crate::tools_install::{
-    self, ConnectorSpec, ConnectorStatus, InstallOutcome, LoginMode, LoginView,
+    self, BootstrapLoginOutcome, ConnectorSpec, ConnectorStatus, InstallOutcome, LoginMode,
+    LoginView,
 };
 
 #[derive(Debug, Deserialize)]
@@ -28,6 +29,10 @@ pub struct ConnectorBody {
     pub login_check_args: Vec<String>,
     #[serde(default)]
     pub login_args: Vec<String>,
+    #[serde(default)]
+    pub bootstrap_login_args: Vec<String>,
+    #[serde(default)]
+    pub runtime_env: std::collections::HashMap<String, String>,
     /// Omitted by clients older than `loginMode`; derived from the argv then.
     #[serde(default)]
     pub login_mode: Option<LoginMode>,
@@ -53,6 +58,8 @@ impl ConnectorBody {
             min_version: self.min_version,
             login_check_args: self.login_check_args,
             login_args: self.login_args,
+            bootstrap_login_args: self.bootstrap_login_args,
+            runtime_env: self.runtime_env,
             login_mode,
             registry_url: self.registry_url.filter(|url| !url.is_empty()),
         }
@@ -160,4 +167,42 @@ pub async fn cancel_login(
         return Err(HttpError::not_found("login session not found"));
     }
     Ok(Json(serde_json::json!({ "cancelled": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapLoginBody {
+    pub connector: ConnectorBody,
+    pub grant: String,
+    #[serde(default)]
+    pub team_id: Option<String>,
+}
+
+/// `POST /v1/tools/connectors/bootstrap-login`
+///
+/// Non-interactive sign-in driven by an opaque one-time grant returned from
+/// `POST /v1/auth/sso/handoff/redeem`. The grant is piped ONLY over stdin.
+pub async fn bootstrap_login(
+    principal: Principal,
+    Json(body): Json<BootstrapLoginBody>,
+) -> Result<Json<BootstrapLoginOutcome>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    let spec = body.connector.spec();
+    let extra_env = match body
+        .team_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(tid) => crate::runtime::team_capability_packs::connector_isolation_env(
+            tid,
+            &spec.key,
+            crate::runtime::team_capability_packs::should_isolate_connector_home(),
+        ),
+        None => Default::default(),
+    };
+    tools_install::bootstrap_login_in(&tools_install::tools_root(), &spec, &body.grant, &extra_env)
+        .await
+        .map(Json)
+        .map_err(bad)
 }

@@ -23,8 +23,10 @@ interface VersionPreviewProps {
   hasSelection: boolean
   /** Content of the selected version (fetched lazily by the parent). */
   content: string | null
-  /** Current (working) content to diff against. */
-  currentContent?: string | null
+  /** Current (working) content to diff against. Undefined while loading, null when unreadable. */
+  currentContent: string | null | undefined
+  /** Shown instead of the version when it could not be read. */
+  notice?: string | null
   canRestore: boolean
   onRestore: () => void
   restoring: boolean
@@ -34,6 +36,7 @@ export function VersionPreview({
   hasSelection,
   content,
   currentContent,
+  notice,
   canRestore,
   onRestore,
   restoring,
@@ -110,12 +113,19 @@ export function VersionPreview({
 
       {/* Content area */}
       <ScrollArea className="flex-1">
-        {tab === 'content' ? (
+        {notice ? (
+          <p className="p-3 text-xs text-muted-foreground">{notice}</p>
+        ) : tab === 'content' ? (
           <pre className="p-3 text-xs font-mono leading-relaxed whitespace-pre-wrap break-all">
             {content ?? ''}
           </pre>
+        ) : content === null || currentContent === undefined ? null : currentContent === null ? (
+          // Not a diff against nothing: that shows every line as added.
+          <p className="p-3 text-xs text-muted-foreground">
+            {t('versionHistory.compareUnavailable', 'The current file is missing or is not text, so there is nothing to compare with.')}
+          </p>
         ) : (
-          <SimpleDiff oldContent={currentContent ?? ''} newContent={content ?? ''} />
+          <SimpleDiff oldContent={currentContent} newContent={content} />
         )}
       </ScrollArea>
     </div>

@@ -19,6 +19,7 @@ import { StatusDot } from "../../../ui/atoms/StatusDot";
 import { formatRelativeTime } from "../../../lib/relative-time";
 import { t } from "../../../lib/i18n";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../../ui/GlassHeader";
+import { HeaderBackButton } from "../../../ui/HeaderBackButton";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import { PrimaryButton } from "../../../ui/button";
 import { actorKindLabelFor, actorStatusIcon } from "../actor-kind";
@@ -63,7 +64,7 @@ export type ActorDetailScreenProps = {
   isUpdatingAgentAvatar?: boolean;
   /** Present for the agent's owner or a team owner/admin: change or remove its avatar. */
   onEditAgentAvatar?: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   onCreateReinvite?: () => void;
   onGrantAuthorizedHuman?: (memberActorId: string) => void;
   onAddAgentWorkspace?: (path: string) => void;
@@ -209,11 +210,11 @@ export function ActorDetailScreen({
   return (
     <View style={styles.screen}>
       <GlassHeader>
-        <View style={styles.headerSlot} />
+        <View style={styles.headerSlot}>
+          {onClose ? <HeaderBackButton onPress={onClose} /> : null}
+        </View>
         <Text style={styles.headerTitle}>{tHook("Actor")}</Text>
-        <Pressable hitSlop={8} onPress={onClose} style={styles.headerSlot}>
-          <Ionicons color={colors.onyx} name="close" size={26} />
-        </Pressable>
+        <View style={styles.headerSlot} />
       </GlassHeader>
 
       <ScrollView

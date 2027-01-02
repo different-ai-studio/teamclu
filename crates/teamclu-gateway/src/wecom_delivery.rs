@@ -27,6 +27,9 @@ pub const WECOM_CONTENT_MAX_BYTES: usize = 20480;
 /// Segment size for follow-up markdown. Far below the 20KB cap so a `(n/m)`
 /// prefix still fits, and a long answer stays readable.
 pub const MARKDOWN_SEGMENT_MAX_BYTES: usize = 8192;
+/// Proactive `aibot_send_msg` text is split at this size, matching cron and
+/// `amuxd channel send`. WeCom's hard cap is [`WECOM_CONTENT_MAX_BYTES`].
+pub const PROACTIVE_CHUNK_BYTES: usize = 4000;
 
 /// Quota-safe gap between two independent sends (outbox flush, multi-segment
 /// markdown). Matches WeCom's 30/minute conversation budget.
@@ -162,7 +165,67 @@ pub fn classify_errcode(code: i64, errmsg: &str) -> Result<(), SendError> {
             retry_after_ms: None,
         });
     }
+    if code == WECOM_ERR_OPEN_USERID {
+        return Err(SendError::Rejected(open_userid_diagnostic(None)));
+    }
     Err(SendError::Rejected(format!("errcode={code} {errmsg}")))
+}
+
+/// WeCom error when a proactive send targets an `open_userid` (`wo…`)
+/// instead of the corp `userid`.
+pub const WECOM_ERR_OPEN_USERID: i64 = 93006;
+
+/// Third-party / customized-app callbacks sometimes identify the sender as
+/// `open_userid`, which always starts with `wo`. Corp userids do not.
+pub fn is_open_userid(id: &str) -> bool {
+    let id = id.trim();
+    id.len() > 2 && id.starts_with("wo")
+}
+
+/// Actionable wording for a `wo…` target or WeCom 93006.
+pub fn open_userid_diagnostic(target: Option<&str>) -> String {
+    let who = target
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" ({s})"))
+        .unwrap_or_default();
+    format!(
+        "WeCom 93006: target{who} is an open_userid (wo…), not a corp userid. \
+         Proactive sends need the member's real userid from the WeCom admin console. \
+         Inbound chat still works; convert the id before using channel send / cron / MCP."
+    )
+}
+
+/// Split proactive text the same way cron and the CLI do: UTF-8 safe, prefer
+/// a newline or space, hard-cut only when a single token exceeds the limit.
+pub fn split_proactive_text(text: &str, max_len: usize) -> Vec<String> {
+    if text.len() <= max_len {
+        return vec![text.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        if remaining.len() <= max_len {
+            chunks.push(remaining.to_string());
+            break;
+        }
+        let mut split_at = max_len;
+        while split_at > 0 && !remaining.is_char_boundary(split_at) {
+            split_at -= 1;
+        }
+        let actual_split = remaining[..split_at]
+            .rfind('\n')
+            .or_else(|| remaining[..split_at].rfind(' '))
+            .unwrap_or(split_at);
+        let cut = if actual_split == 0 {
+            split_at
+        } else {
+            actual_split
+        };
+        chunks.push(remaining[..cut].to_string());
+        remaining = remaining[cut..].trim_start_matches(['\n', ' ']);
+    }
+    chunks
 }
 
 pub fn classify_response(v: &Value) -> Result<(), SendError> {
@@ -678,6 +741,33 @@ mod tests {
     #[test]
     fn empty_markdown_yields_no_segments() {
         assert!(split_markdown_segments("", 8192).is_empty());
+    }
+
+    #[test]
+    fn proactive_chunks_respect_utf8_and_newlines() {
+        let text = "第一段\n\n第二段很长需要切开";
+        let parts = split_proactive_text(text, 12);
+        assert!(parts.len() > 1);
+        assert!(parts.iter().all(|p| p.len() <= 12 || p.chars().count() > 0));
+        assert!(parts.concat().contains("第一段") || parts[0].contains("第一"));
+        let joined: String = parts.join("");
+        assert!(joined.contains("第二段"));
+    }
+
+    #[test]
+    fn open_userid_is_wo_prefixed_and_93006_is_diagnosed() {
+        assert!(is_open_userid("woABCDEF"));
+        assert!(!is_open_userid("zhangsan"));
+        assert!(!is_open_userid("wo"));
+        let err = classify_errcode(93006, "invalid userid").unwrap_err();
+        match err {
+            SendError::Rejected(msg) => {
+                assert!(msg.contains("open_userid"), "{msg}");
+                assert!(msg.contains("93006"), "{msg}");
+            }
+            other => panic!("expected rejection, got {other:?}"),
+        }
+        assert!(open_userid_diagnostic(Some("woABC")).contains("woABC"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # `@teamclu/cli` — install & publish
 
-Ops CLI for TeamClu Cloud API (`marketplace` ready; `mcp` / `env` / `knowledge` reserved).
+Ops CLI for TeamClu Cloud API (`marketplace` & `partner` ready; `mcp` / `env` / `knowledge` reserved).
 
 Package source: `packages/cli/`.  
 npm name: [`@teamclu/cli`](https://www.npmjs.com/package/@teamclu/cli).
@@ -38,28 +38,35 @@ node packages/cli/bin/teamclu.js marketplace publish …
 | `MARKETPLACE_ADMIN_SECRET` or `TEAMCLU_ADMIN_SECRET` | Required (`x-webhook-secret`) |
 | `MARKETPLACE_API_BASE` or `TEAMCLU_API_BASE` | Optional; default `https://api.teamclu.cn` |
 
+### Partner env
+
+| Variable | Role |
+|----------|------|
+| `TEAMCLU_PARTNER_PUBLISH_SECRET` | Required (`Authorization: Bearer`, independent of `MARKETPLACE_ADMIN_SECRET`) |
+| `TEAMCLU_PARTNER_API_BASE` or `TEAMCLU_API_BASE` | Optional; default `https://api.teamclu.cn` |
+
 ## Publish to npm (GitHub Actions)
 
 Workflow: [`.github/workflows/publish-cli.yml`](../../.github/workflows/publish-cli.yml).
 
-### One-time: repo secret `NPM_TOKEN`
+### Auth: npm Trusted Publishing (OIDC)
 
-1. npm → Access Tokens → **Granular Access Token**
-2. Packages: **Read and write** (limit to `@teamclu` / `@teamclu/cli`)
-3. Enable **Bypass two-factor authentication** (required if the account only has a Security Key, not TOTP)
-4. GitHub repo → Settings → Secrets and variables → Actions → New secret  
-   Name: **`NPM_TOKEN`**  
-   Value: the token (`npm_…`)
+Publishing uses **npm Trusted Publishing** via GitHub Actions OIDC (`permissions.id-token: write`) with automatic cryptographic provenance (`--provenance`) — no long-lived `NPM_TOKEN` secret is needed.
 
-Do not put the token in git, chat, or `packages/cli`.
+One-time setup on npmjs.com (`https://www.npmjs.com/package/@teamclu/cli/access` → **Trusted Publisher** → **GitHub Actions**):
+
+- **Organization or user**: `different-ai-studio`
+- **Repository**: `teamclu`
+- **Workflow filename**: `publish-cli.yml`
+- **Allowed actions**: `Allow npm publish`, `Allow npm dist-tag`
 
 ### How to cut a release
 
 1. Bump `packages/cli/package.json` `"version"` (semver; npm forbids republishing the same version).
-2. Commit and merge to the branch you ship from (usually `main`).
+2. Commit and merge to the branch you ship from (`dev` or `main`).
 3. Either:
-   - **Actions → publish-cli → Run workflow**, or  
-   - Tag and push: `git tag cli-v0.1.1 && git push origin cli-v0.1.1`  
+   - **Actions → publish-cli → Run workflow** (or `gh workflow run publish-cli.yml --ref dev`), or  
+   - Tag and push: `git tag cli-v0.2.0 && git push origin cli-v0.2.0`  
      (tag must equal `cli-v` + `package.json` version)
 
 Dry-run (pack only): workflow_dispatch with **dry_run** checked.
@@ -78,5 +85,6 @@ Prefer a **token-only** `.npmrc` / `NODE_AUTH_TOKEN` over `npm login` when the a
 
 | Domain | Status |
 |--------|--------|
-| `marketplace publish` | ready |
+| `marketplace` | ready (`publish`) |
+| `partner` | ready (`skill publish`, `pack publish/status/rollback`) |
 | `mcp` / `env` / `knowledge` | reserved stubs |

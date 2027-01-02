@@ -820,7 +820,7 @@ async fn deliver_sends_the_text_then_the_image() {
                     bucket_path: "b/horse.png".into(),
                     local_path: Some(png.to_string_lossy().into_owned()),
                 }],
-                question: None,
+                ..Default::default()
             },
         )
         .await

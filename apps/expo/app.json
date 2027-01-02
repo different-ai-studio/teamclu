@@ -4,7 +4,7 @@
     "slug": "teamclu-expo",
     "scheme": "teamclu",
     "version": "0.1.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
     "locales": {
       "en": "./locales/en.json",

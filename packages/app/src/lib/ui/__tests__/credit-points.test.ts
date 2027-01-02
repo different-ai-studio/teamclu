@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CREDITS_PER_POINT, creditsToPoints, formatPoints, isLowBalance, DEFAULT_LOW_BALANCE_CREDITS } from '../credit-points'
+import { CREDITS_PER_POINT, creditsToPoints, formatPoints, formatReplyPoints, isLowBalance, DEFAULT_LOW_BALANCE_CREDITS } from '../credit-points'
 
 describe('credit-points display unit', () => {
   it('uses 100_000 credits per displayed point', () => {
@@ -14,6 +14,11 @@ describe('credit-points display unit', () => {
 
   it('formats a package of 100_000_000 credits as 1,000 points', () => {
     expect(formatPoints(100_000_000)).toBe((1_000).toLocaleString())
+  })
+
+  it('keeps two decimals for a single reply and floors tiny amounts', () => {
+    expect(formatReplyPoints(124_000)).toBe((1.24).toLocaleString(undefined, { maximumFractionDigits: 2 }))
+    expect(formatReplyPoints(500)).toBe('<0.01')
   })
 
   it('treats a wallet below 1000 points as low', () => {

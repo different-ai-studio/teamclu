@@ -36,7 +36,7 @@ use crate::runtime::acp_envelope::{runtime_envelopes_from_acp_event, RuntimeEnve
 #[cfg(test)]
 use crate::runtime::acp_event_frame::AcpEventFrame;
 use crate::runtime::supervisor::prepare_workspace;
-use crate::runtime::RuntimeManager;
+use crate::runtime::{ApprovalTrigger, RuntimeManager};
 
 use super::errors::{ErrorCode, HttpError};
 use super::events::SessionEvent;
@@ -172,11 +172,12 @@ pub trait RuntimeAdapter: Send + Sync {
         limit: usize,
     ) -> Result<ReplayPage, HttpError>;
 
-    /// In-flight turns that can own an `amuxd approval request`: the TeamClu
-    /// session id and the human message that started the turn. Empty when
-    /// nothing is running. The HTTP adapter looks this up so a skill never
-    /// names the session or the requester itself.
-    async fn active_approval_triggers(&self) -> Vec<(String, String)> {
+    /// In-flight turns that can own an `amuxd approval call`: the TeamClu
+    /// session id, the human message that started the turn, and whether a
+    /// second person's message has joined it. Empty when nothing is running.
+    /// The HTTP adapter looks this up so a skill never names the session or
+    /// the requester itself.
+    async fn active_approval_triggers(&self) -> Vec<ApprovalTrigger> {
         Vec::new()
     }
 }
@@ -225,7 +226,7 @@ pub struct StubRuntimeAdapter {
 struct StubInner {
     sessions: RwLock<HashMap<Uuid, StubSession>>,
     backlog_cap: usize,
-    approval_triggers: RwLock<Vec<(String, String)>>,
+    approval_triggers: RwLock<Vec<ApprovalTrigger>>,
 }
 
 struct StubSession {
@@ -247,9 +248,26 @@ impl StubRuntimeAdapter {
         })
     }
 
-    /// Test helper: pretend these session turns are in flight.
+    /// Test helper: pretend these session turns are in flight, as
+    /// `(session id, trigger message id)`, each with a single sender.
     pub fn set_approval_triggers(&self, triggers: Vec<(String, String)>) {
-        *self.inner.approval_triggers.write() = triggers;
+        *self.inner.approval_triggers.write() = triggers
+            .into_iter()
+            .map(|(session_id, message_id)| ApprovalTrigger {
+                session_id,
+                message_id,
+                mixed_senders: false,
+            })
+            .collect();
+    }
+
+    /// Test helper: a second person's message joined this session's turn.
+    pub fn mark_mixed_senders(&self, session_id: &str) {
+        for trigger in self.inner.approval_triggers.write().iter_mut() {
+            if trigger.session_id == session_id {
+                trigger.mixed_senders = true;
+            }
+        }
     }
 
     fn emit(&self, session_id: Uuid, kind: EventKind, data: serde_json::Value) -> Option<u64> {
@@ -555,7 +573,7 @@ impl RuntimeAdapter for StubRuntimeAdapter {
         })
     }
 
-    async fn active_approval_triggers(&self) -> Vec<(String, String)> {
+    async fn active_approval_triggers(&self) -> Vec<ApprovalTrigger> {
         self.inner.approval_triggers.read().clone()
     }
 }
@@ -1534,7 +1552,7 @@ impl RuntimeAdapter for RuntimeManagerAdapter {
         })
     }
 
-    async fn active_approval_triggers(&self) -> Vec<(String, String)> {
+    async fn active_approval_triggers(&self) -> Vec<ApprovalTrigger> {
         self.manager.lock().await.active_approval_triggers()
     }
 }

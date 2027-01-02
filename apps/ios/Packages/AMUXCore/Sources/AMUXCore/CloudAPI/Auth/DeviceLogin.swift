@@ -7,21 +7,61 @@ import Observation
 // docs/openapi/teamclu-api.v1.yaml.
 
 public extension Notification.Name {
-    /// A `…://device-login?code=…` deep link was opened; `userInfo["code"]`
-    /// carries the parsed code.
+    /// A `…://device-login?code=…(&server=…)` deep link was opened;
+    /// `userInfo["code"]` carries the parsed code and optional
+    /// `userInfo["server"]` carries the normalized server `URL`.
     static let amuxDeviceLoginCodeReceived = Notification.Name("amuxDeviceLoginCodeReceived")
 }
 
 // MARK: - QR payload
 
+public struct DeviceLoginPayload: Equatable, Sendable {
+    public let code: String
+    /// Canonical `http(s)` Cloud API base URL carried by the QR/link, or nil.
+    public let server: URL?
+
+    public init(code: String, server: URL? = nil) {
+        self.code = code
+        self.server = server
+    }
+}
+
 public enum DeviceLoginQRCode {
-    /// The one-time code in a device-login QR payload
-    /// (`teamclu://device-login?code=…`), or nil when the string is not one.
+    /// Normalizes a `server` URL carried by a device-login QR payload or deep
+    /// link. Requires an explicit `http://` or `https://` scheme and rejects
+    /// embedded credentials.
+    public static func normalizeServer(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("https://") || lower.hasPrefix("http://") else { return nil }
+        guard let components = URLComponents(string: trimmed),
+              components.user == nil,
+              components.password == nil
+        else { return nil }
+        return ServerEndpoint.normalize(trimmed)
+    }
+
+    /// Human-readable host (plus optional port/path) for confirmation prompts.
+    public static func displayHost(for url: URL) -> String {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = components.host, !host.isEmpty
+        else {
+            return url.absoluteString
+        }
+        let authority = components.port.map { "\(host):\($0)" } ?? host
+        let trimmedPath = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return trimmedPath.isEmpty ? authority : "\(authority)/\(trimmedPath)"
+    }
+
+    /// Parses a device-login QR payload or deep link into `{ code, server }`,
+    /// or nil when the string is not a valid device-login payload.
     ///
     /// Any scheme is accepted — branded builds print their own — as long as
     /// the host (or, for `scheme:device-login?…`, the path) is `device-login`
-    /// and a non-empty `code` query item is present.
-    public static func code(from payload: String) -> String? {
+    /// and a non-empty `code` query item is present. When `server` is omitted
+    /// on a web URL payload (`https://<origin>/device-login?code=…`), falls
+    /// back to that URL's origin.
+    public static func parse(_ payload: String) -> DeviceLoginPayload? {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme, !scheme.isEmpty else { return nil }
@@ -38,11 +78,42 @@ public enum DeviceLoginQRCode {
         guard let code = components.queryItems?.first(where: { $0.name == "code" })?.value?
             .trimmingCharacters(in: .whitespacesAndNewlines),
               !code.isEmpty else { return nil }
-        return code
+
+        let server: URL?
+        if let rawServer = components.queryItems?.first(where: { $0.name == "server" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawServer.isEmpty
+        {
+            guard let normalized = normalizeServer(rawServer) else { return nil }
+            server = normalized
+        } else if isWeb {
+            guard components.user == nil, components.password == nil, let rawHost = components.host else {
+                return nil
+            }
+            let authority = components.port.map { "\(rawHost):\($0)" } ?? rawHost
+            guard let origin = normalizeServer("\(scheme.lowercased())://\(authority)") else {
+                return nil
+            }
+            server = origin
+        } else {
+            server = nil
+        }
+
+        return DeviceLoginPayload(code: code, server: server)
+    }
+
+    public static func parse(_ url: URL) -> DeviceLoginPayload? {
+        parse(url.absoluteString)
+    }
+
+    /// The one-time code in a device-login QR payload
+    /// (`teamclu://device-login?code=…`), or nil when the string is not one.
+    public static func code(from payload: String) -> String? {
+        parse(payload)?.code
     }
 
     public static func code(from url: URL) -> String? {
-        code(from: url.absoluteString)
+        parse(url)?.code
     }
 }
 
@@ -146,11 +217,10 @@ public enum DeviceLoginFailure: Equatable, Sendable {
 public enum DeviceLoginPhase: Equatable, Sendable {
     /// Waiting for a scan.
     case idle
-    /// Opened from a link (not the in-app scanner): nothing is claimed until
-    /// the user confirms they started this themselves. Guards against login
-    /// CSRF — a link someone else sent would sign this phone into their
-    /// account.
-    case confirmingLink(code: String)
+    /// Opened from a link (not the in-app scanner): nothing is claimed or
+    /// switched until the user confirms they started this themselves. Guards
+    /// against login CSRF and silent server tampering.
+    case confirmingLink(code: String, server: URL?)
     case claiming
     /// Claimed; waiting for the desktop to confirm. `matchCode` is shown big
     /// and typed on the desktop.
@@ -161,7 +231,8 @@ public enum DeviceLoginPhase: Equatable, Sendable {
     case failed(DeviceLoginFailure)
 }
 
-/// Drives one device login: claim → poll redeem → adopt the refresh token.
+/// Drives one device login: (optional server probe & switch) → claim → poll
+/// redeem → adopt the refresh token.
 ///
 /// `adopt` installs the session. The app passes
 /// `AppOnboardingCoordinator.adoptDeviceLoginSession(refreshToken:)`, which
@@ -171,11 +242,17 @@ public enum DeviceLoginPhase: Equatable, Sendable {
 @MainActor
 public final class DeviceLoginFlow {
     public typealias Sleep = @Sendable (Duration) async throws -> Void
+    public typealias ServerProbe = @Sendable (URL) async -> ServerEndpoint.ProbeOutcome
+    public typealias APIFactory = @Sendable (URL) -> any DeviceLoginAPI
 
     public private(set) var phase: DeviceLoginPhase = .idle
 
-    private let api: any DeviceLoginAPI
+    private var api: any DeviceLoginAPI
     private let deviceLabel: String
+    private let currentBaseURL: @MainActor () -> URL?
+    private let makeAPI: APIFactory
+    private let probeServer: ServerProbe
+    private let adoptServer: (@MainActor (URL) async throws -> Void)?
     private let adopt: @MainActor (String) async throws -> Void
     private let pollInterval: Duration
     private let sleep: Sleep
@@ -189,6 +266,10 @@ public final class DeviceLoginFlow {
     public init(
         api: any DeviceLoginAPI,
         deviceLabel: String,
+        currentBaseURL: @escaping @MainActor () -> URL? = { nil },
+        makeAPI: @escaping APIFactory = { CloudAPIDeviceLoginAPI(baseURL: $0) },
+        probeServer: @escaping ServerProbe = { await ServerEndpoint.probe($0) },
+        adoptServer: (@MainActor (URL) async throws -> Void)? = nil,
         pollInterval: Duration = .milliseconds(1500),
         maxTransientErrors: Int = 3,
         sleep: @escaping Sleep = { try await Task.sleep(for: $0) },
@@ -197,6 +278,10 @@ public final class DeviceLoginFlow {
     ) {
         self.api = api
         self.deviceLabel = deviceLabel
+        self.currentBaseURL = currentBaseURL
+        self.makeAPI = makeAPI
+        self.probeServer = probeServer
+        self.adoptServer = adoptServer
         self.pollInterval = pollInterval
         self.maxTransientErrors = maxTransientErrors
         self.sleep = sleep
@@ -218,34 +303,35 @@ public final class DeviceLoginFlow {
     public func submit(scanned payload: String) -> Bool {
         guard !isBusy, phase != .signedIn else { return false }
         if case .confirmingLink = phase { return false }
-        guard let code = DeviceLoginQRCode.code(from: payload) else { return false }
-        start(code: code)
+        guard let parsed = DeviceLoginQRCode.parse(payload) else { return false }
+        start(code: parsed.code, server: parsed.server)
         return true
     }
 
     /// A code that arrived by link: ask before claiming (see `confirmingLink`).
-    public func startFromLink(code: String) {
+    public func startFromLink(code: String, server: URL? = nil) {
         task?.cancel()
         task = nil
         generation += 1
-        phase = .confirmingLink(code: code)
+        let normalizedServer = server.flatMap { DeviceLoginQRCode.normalizeServer($0.absoluteString) }
+        phase = .confirmingLink(code: code, server: normalizedServer)
     }
 
     /// The user confirmed the link step: claim now.
     public func confirmLink() {
-        guard case let .confirmingLink(code) = phase else { return }
-        start(code: code)
+        guard case let .confirmingLink(code, server) = phase else { return }
+        start(code: code, server: server)
     }
 
     /// Start a login for an already-parsed (scanned) code, replacing any run
     /// in flight.
-    public func start(code: String) {
+    public func start(code: String, server: URL? = nil) {
         task?.cancel()
         generation += 1
         let gen = generation
         phase = .claiming
         task = Task { [weak self] in
-            await self?.run(code: code, generation: gen)
+            await self?.run(code: code, server: server, generation: gen)
         }
     }
 
@@ -262,13 +348,45 @@ public final class DeviceLoginFlow {
     public func reset() { cancel() }
 
     /// Runs the whole flow inline. Tests await this directly.
-    public func run(code: String) async {
+    public func run(code: String, server: URL? = nil) async {
         generation += 1
         phase = .claiming
-        await run(code: code, generation: generation)
+        await run(code: code, server: server, generation: generation)
     }
 
-    private func run(code: String, generation gen: Int) async {
+    private func run(code: String, server: URL?, generation gen: Int) async {
+        if let server,
+           let adoptServer,
+           let target = DeviceLoginQRCode.normalizeServer(server.absoluteString)
+        {
+            let current = currentBaseURL().flatMap { DeviceLoginQRCode.normalizeServer($0.absoluteString) }
+            if target != current {
+                let outcome = await probeServer(target)
+                guard gen == generation, !Task.isCancelled else { return }
+                switch outcome {
+                case .reachable:
+                    break
+                case .badStatus(let status):
+                    phase = .failed(.failed(
+                        String(localized: "That server answered with HTTP \(status) — it doesn't look like a TeamClu Cloud API.")
+                    ))
+                    return
+                case .unreachable(let reason):
+                    phase = .failed(.failed(String(localized: "Can't reach that server: \(reason)")))
+                    return
+                }
+                do {
+                    try await adoptServer(target)
+                } catch {
+                    guard gen == generation, !Task.isCancelled else { return }
+                    phase = .failed(.failed(error.localizedDescription))
+                    return
+                }
+                guard gen == generation, !Task.isCancelled else { return }
+                self.api = makeAPI(target)
+            }
+        }
+
         let claim: DeviceLoginClaim
         do {
             claim = try await api.claim(code: code, deviceLabel: deviceLabel)

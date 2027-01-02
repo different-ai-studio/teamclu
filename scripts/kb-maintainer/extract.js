@@ -14,13 +14,17 @@ const PDF_EXTS = new Set(["pdf"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
 const AV_EXTS = new Set(["mp3", "mp4", "mov", "wav", "m4a"]);
 const PIPELINE_VERSION = "2";
+// Bumped when text decoding learned GBK and UTF-16, including UTF-16 without a
+// BOM, so text cached as mojibake is read again. Other formats keep their
+// cache: a vision result costs money.
+const TEXT_PIPELINE_VERSION = "4";
 
 function cacheIdentity(opts, ext) {
   const vision = typeof opts.visionExtract === "function" ? "ocr" : "text";
   return extractorCacheKey({
     sourceSha256: opts.sourceSha256,
     extractorName: `pipeline-${ext || "unknown"}`,
-    extractorVersion: PIPELINE_VERSION,
+    extractorVersion: TEXT_EXTS.has(ext) ? TEXT_PIPELINE_VERSION : PIPELINE_VERSION,
     visionModel: `${vision}:${opts.visionModel || ""}`,
     promptVersion: opts.promptVersion || "",
   });
@@ -60,4 +64,16 @@ async function extractSource(opts) {
   return result;
 }
 
-module.exports = { extractSource, PIPELINE_VERSION };
+/** Compile-state identity for text sources. Empty for other formats, whose
+ * extractor version is recorded only after extraction. */
+function compileExtractorCacheKey({ sourcePath, sourceSha256 }) {
+  const ext = extensionOf(sourcePath);
+  if (!TEXT_EXTS.has(ext) || !sourceSha256) return "";
+  return extractorCacheKey({
+    sourceSha256,
+    extractorName: `text-pipeline-${ext}`,
+    extractorVersion: TEXT_PIPELINE_VERSION,
+  });
+}
+
+module.exports = { extractSource, PIPELINE_VERSION, TEXT_PIPELINE_VERSION, compileExtractorCacheKey };

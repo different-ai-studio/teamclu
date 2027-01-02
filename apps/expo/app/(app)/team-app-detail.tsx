@@ -39,6 +39,7 @@ import { showActionSheet } from "../../src/ui/action-sheet";
 import { Hairline } from "../../src/ui/atoms/Hairline";
 import { SectionEyebrow } from "../../src/ui/atoms/SectionEyebrow";
 import { GlassHeader, GLASS_HEADER_HEIGHT } from "../../src/ui/GlassHeader";
+import { HeaderBackButton } from "../../src/ui/HeaderBackButton";
 import { colors, hai, radii, spacing, typography } from "../../src/ui/theme";
 
 function formatDateTime(iso: string, withTime: boolean): string {
@@ -48,16 +49,30 @@ function formatDateTime(iso: string, withTime: boolean): string {
   return withTime ? date.toLocaleString() : date.toLocaleDateString();
 }
 
+export type TeamAppDetailPaneProps = {
+  appId: string;
+  embedded?: boolean;
+  onSelectSession?: (sessionId: string) => void;
+};
+
 /**
  * One app, read-only. Port of iOS `TeamAppDetailView`: everything this client
  * could change about an app lives on a desktop, so the page answers "is it
  * up, and where" and then gets out of the way.
  */
 export default function TeamAppDetailRoute() {
-  const { t } = useTranslation();
-  const router = useRouter();
   const params = useLocalSearchParams<{ appId?: string }>();
   const appId = typeof params.appId === "string" ? params.appId : "";
+  return <TeamAppDetailPane appId={appId} />;
+}
+
+export function TeamAppDetailPane({
+  appId,
+  embedded = false,
+  onSelectSession,
+}: TeamAppDetailPaneProps) {
+  const { t } = useTranslation();
+  const router = useRouter();
 
   const [app, setApp] = useState<TeamApp | null>(() => (appId ? recallTeamApp(appId) : null));
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -111,9 +126,10 @@ export default function TeamAppDetailRoute() {
   };
 
   const openSession = (sessionId: string) => {
-    // The apps pages are stacked modals over the tabs; clear them so the
-    // session opens in the sessions stack rather than under a sheet.
-    if (router.canDismiss()) router.dismissAll();
+    if (onSelectSession) {
+      onSelectSession(sessionId);
+      return;
+    }
     router.push(`/(app)/sessions/${sessionId}`);
   };
 
@@ -145,19 +161,13 @@ export default function TeamAppDetailRoute() {
   return (
     <View style={styles.screen}>
       <GlassHeader>
-        <View style={styles.headerSlot} />
+        <View style={styles.headerSlot}>
+          {embedded ? null : <HeaderBackButton onPress={close} />}
+        </View>
         <Text numberOfLines={1} style={styles.headerTitle}>
           {app?.name || t("Team app")}
         </Text>
-        <Pressable
-          accessibilityLabel={t("Close")}
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={close}
-          style={styles.headerSlot}
-        >
-          <Ionicons color={colors.onyx} name="close" size={26} />
-        </Pressable>
+        <View style={styles.headerSlot} />
       </GlassHeader>
 
       {!app ? (

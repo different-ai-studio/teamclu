@@ -249,14 +249,22 @@ export function createApp(deps: Deps) {
     //
     // An estimate never charges past the hold; the upstream's count may, and
     // the ledger tolerates that overshoot by design.
-    const log = async (reported: UpstreamUsage | null, generated: number, statusCode: number) => {
+    const billedCredits = (reported: UpstreamUsage | null, generated: number) => {
       const u = reported ?? {
         inputTokens: estInput,
         cachedInputTokens: 0,
         outputTokens: estimateTokens(generated),
       };
       const priced = computeCredits(tier.pricing, u.inputTokens, u.outputTokens);
-      const credits = reported ? priced : Math.min(priced, hold);
+      return reported ? priced : Math.min(priced, hold);
+    };
+    const log = async (reported: UpstreamUsage | null, generated: number, statusCode: number) => {
+      const u = reported ?? {
+        inputTokens: estInput,
+        cachedInputTokens: 0,
+        outputTokens: estimateTokens(generated),
+      };
+      const credits = billedCredits(reported, generated);
       const usageLogId = await recordUsage(sql, {
         teamId: a.teamId,
         actorId: a.actor.id,
@@ -293,7 +301,11 @@ export function createApp(deps: Deps) {
 
     if (!wantsStream || !res.body) {
       const json = await res.json().catch(() => null);
-      void log(readUsage(json), generatedBytes(json), clientGone() ? CLIENT_CLOSED_REQUEST : res.status);
+      const reported = readUsage(json);
+      const generated = generatedBytes(json);
+      const credits = billedCredits(reported, generated);
+      void log(reported, generated, clientGone() ? CLIENT_CLOSED_REQUEST : res.status);
+      c.header("x-teamclu-credits", String(credits));
       return c.json(json as any, res.status as any);
     }
 
@@ -316,6 +328,9 @@ export function createApp(deps: Deps) {
           : UPSTREAM_CUT_SHORT;
         void log(seen, generated, statusCode);
       },
+      // Same number `log` will persist. Computed here so the daemon can read it
+      // off this response; the SSE comment is ignored by the model client.
+      trailer: (generated) => `: teamclu-credits ${billedCredits(seen, generated)}\n\n`,
     });
     return new Response(stream, {
       status: res.status,

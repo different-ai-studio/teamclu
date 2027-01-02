@@ -370,6 +370,21 @@ export const useChannelsStore = create<ChannelsState>((set, get) => ({
         (key) => JSON.stringify(current[key]) !== JSON.stringify(next[key]),
       )
       if (changed) set(next)
+      try {
+        const { invoke } = await import('@tauri-apps/api/core')
+        const statuses = await invoke<import('./channels-types').WeComBotStatus[]>(
+          'list_wecom_bots_status',
+        )
+        if (Array.isArray(statuses)) {
+          set({ wecomBotStatuses: statuses })
+          const { noteWecomDisconnectAlerts } = await import(
+            '@/lib/team/wecom-disconnect-alert'
+          )
+          await noteWecomDisconnectAlerts(statuses, statuses.length > 0)
+        }
+      } catch {
+        // Bot status is best-effort; the channel flag above is enough to keep going.
+      }
     } catch {
       // Ignore — keep-alive failures shouldn't surface UI errors on every tick.
     }

@@ -1,6 +1,7 @@
 import type { KnowledgeSuggestion, KnowledgeSuggestionKind } from '@/lib/knowledge/inbox-types'
 import { MessageKind } from '@/lib/proto/teamclu_pb'
 import { isLlmWikiSyncKey } from '@/lib/knowledge/wiki-vault'
+import { isPartnerKnowledgeSyncKey } from '@/lib/knowledge/partner-mounts'
 
 const MAX_TITLE_CHARS = 48
 const MAX_SUGGESTIONS = 8
@@ -265,11 +266,14 @@ export function parseDistillPayload(raw: string): SessionKnowledgeDraft | null {
     typeof row.summary === 'string' && row.summary.trim()
       ? clip(row.summary, MAX_SUMMARY_CHARS)
       : clip(suggestions[0].text, MAX_SUMMARY_CHARS)
-  // A path under wiki/ would be refused at publish: only the Wiki maintainer
-  // writes there.
+  // A path under wiki/ or _partner/ would be refused at publish: wiki is
+  // maintainer-owned and _partner is partner-managed read-only.
   const modelPath = typeof row.suggestedPath === 'string' ? row.suggestedPath.trim() : ''
+  const cleanModelPath = modelPath.replace(/^\.\//, '')
   const suggestedPath =
-    modelPath && !isLlmWikiSyncKey(modelPath.replace(/^\.\//, '')) ? modelPath : defaultDraftPath(title)
+    modelPath && !isLlmWikiSyncKey(cleanModelPath) && !isPartnerKnowledgeSyncKey(cleanModelPath)
+      ? modelPath
+      : defaultDraftPath(title)
   return {
     title,
     summary,

@@ -1,86 +1,39 @@
 /**
- * Skill approvals — Cloud API client.
+ * Approvals — Cloud API client.
  *
- * Design: docs/specs/2026-12-24-skill-approval-phase1-design.md §7–§8
+ * Design: docs/specs/2026-12-31-approval-token-connections.md
  */
 
 import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
 
-export interface ApprovalParamField {
-  name: string;
-  label: string;
-  type: "string" | "integer";
-  required?: boolean;
-  pattern?: string;
-  maxLength?: number;
-}
+/** How a connection's tokens name the requester and the approver. */
+export type ApprovalIdentityMode = "email" | "user_id";
 
-export interface ApprovalRequestTemplate {
-  method: "GET" | "POST" | "PUT" | "PATCH";
-  path: string;
-  body?: Record<string, string>;
-  fields?: Record<string, string>;
-}
-
+/**
+ * A business system agents write to. The cloud keeps no credential for it: it
+ * signs who asked, and the agent's machine sends the request.
+ */
 export interface ApprovalConnection {
   id: string;
   name: string;
   baseUrl: string;
-  authHeader: string;
-  hasSecret: boolean;
-  /** Agents may send write requests here; api rules decide which ones wait. */
-  directCalls?: boolean;
+  /** Absent from a Cloud API older than the choice, which always uses email. */
+  identityMode?: ApprovalIdentityMode;
   status: "active" | "inactive" | string;
   updatedAt: string | null;
+  signingKeyId: string;
+  /** PEM, handed to the business system. */
+  signingPublicKey: string;
+  /** Roles that approve what the business system holds back. */
+  approverRoleIds: string[];
 }
 
 export interface ApprovalConnectionWrite {
   name: string;
   baseUrl: string;
-  authHeader?: string;
-  secret?: string;
-  directCalls?: boolean;
   status?: "active" | "inactive";
-}
-
-export interface ApprovalMatch {
-  method: "POST" | "PUT" | "PATCH" | "DELETE" | "*";
-  path: string;
-}
-
-/** An api rule: write requests that match it wait for approval. */
-export interface ApprovalRuleWrite {
-  kind: "api";
-  name: string;
-  connectionId: string;
-  match: ApprovalMatch;
-  status?: "active" | "inactive";
-}
-
-export interface ApprovalAction {
-  id: string;
-  code: string;
-  /** `api` is a rule and carries `match`. Absent from an older Cloud API. */
-  kind?: "change" | "api";
-  match?: ApprovalMatch;
-  name: string;
-  connectionId: string;
-  params: ApprovalParamField[];
-  readRequest: ApprovalRequestTemplate;
-  writeRequest: ApprovalRequestTemplate;
-  version: number;
-  status: "active" | "inactive" | string;
-  updatedAt: string | null;
-  roles: { submit: string[]; approve: string[] };
-}
-
-export interface ApprovalActionWrite {
-  name: string;
-  connectionId: string;
-  params: ApprovalParamField[];
-  readRequest: ApprovalRequestTemplate;
-  writeRequest: ApprovalRequestTemplate;
-  status?: "active" | "inactive";
+  /** Omitted: email for a new connection, unchanged for an existing one. */
+  identityMode?: ApprovalIdentityMode;
 }
 
 export interface ApprovalRequest {
@@ -89,10 +42,10 @@ export interface ApprovalRequest {
   actionCode: string;
   actionName: string;
   status: string;
+  /** The request waiting to be sent: `request` (method and path) and, when there is one, `body`. */
   params: Record<string, string | number>;
-  /** Param name to label. Absent from a Cloud API older than this client. */
+  /** Param name to label. */
   paramLabels?: Record<string, string>;
-  beforeValues: Record<string, unknown>;
   reason: string;
   requesterActorId: string | null;
   agentActorId: string | null;
@@ -106,33 +59,17 @@ export interface ApprovalRequest {
   createdAt: string;
 }
 
-/** One read before saving: a saved connection, or one not stored yet. */
-export interface ApprovalReadTest {
-  connectionId?: string;
-  connection?: ApprovalConnectionWrite;
-  params: ApprovalParamField[];
-  readRequest: ApprovalRequestTemplate;
-  values: Record<string, string | number>;
-}
-
-export interface ApprovalReadTestResult {
-  values: Record<string, unknown>;
-  /** Where each field was found in the answer. */
-  fields: Record<string, string>;
-  missing: string[];
-}
-
 export interface ApprovalsBackend {
   listConnections(teamId: string): Promise<ApprovalConnection[]>;
   createConnection(teamId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
   updateConnection(teamId: string, connectionId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
-  listActions(teamId: string): Promise<ApprovalAction[]>;
-  testRead(teamId: string, input: ApprovalReadTest): Promise<ApprovalReadTestResult>;
-  putAction(teamId: string, code: string, input: ApprovalActionWrite | ApprovalRuleWrite): Promise<ApprovalAction>;
-  putActionRoles(teamId: string, code: string, roles: { submit: string[]; approve: string[] }): Promise<ApprovalAction>;
-  submit(teamId: string, input: { action: string; params: Record<string, string | number>; reason?: string }): Promise<{ decision: string; request: ApprovalRequest }>;
+  /** A new key pair. The old public key stops verifying at once. */
+  rotateConnectionKey(teamId: string, connectionId: string): Promise<ApprovalConnection>;
+  /** Replaces the roles that may approve. */
+  putConnectionApprovers(teamId: string, connectionId: string, roleIds: string[]): Promise<ApprovalConnection>;
   listRequests(teamId: string, view: "mine" | "to_approve"): Promise<ApprovalRequest[]>;
   getRequest(teamId: string, requestId: string): Promise<ApprovalRequest>;
+  /** Answers with status `approved`: the agent's machine sends the request afterwards. */
   approve(teamId: string, requestId: string, note?: string): Promise<ApprovalRequest>;
   reject(teamId: string, requestId: string, note: string): Promise<ApprovalRequest>;
 }
@@ -153,24 +90,17 @@ export function createApprovalsModule(client: CloudApiClient): ApprovalsBackend 
         input,
       );
     },
-    async listActions(teamId) {
-      const out = await client.get<{ items: ApprovalAction[] }>(`${team(teamId)}/approval-actions`);
-      return out.items ?? [];
-    },
-    async testRead(teamId, input) {
-      return client.post<ApprovalReadTestResult>(`${team(teamId)}/approval-actions/test-read`, input);
-    },
-    async putAction(teamId, code, input) {
-      return client.put<ApprovalAction>(`${team(teamId)}/approval-actions/${encodeURIComponent(code)}`, input);
-    },
-    async putActionRoles(teamId, code, roles) {
-      return client.put<ApprovalAction>(
-        `${team(teamId)}/approval-actions/${encodeURIComponent(code)}/roles`,
-        roles,
+    async rotateConnectionKey(teamId, connectionId) {
+      return client.post<ApprovalConnection>(
+        `${team(teamId)}/approval-connections/${encodeURIComponent(connectionId)}/rotate-key`,
+        {},
       );
     },
-    async submit(teamId, input) {
-      return client.post(`${team(teamId)}/approval-requests`, input);
+    async putConnectionApprovers(teamId, connectionId, roleIds) {
+      return client.put<ApprovalConnection>(
+        `${team(teamId)}/approval-connections/${encodeURIComponent(connectionId)}/approvers`,
+        { roleIds },
+      );
     },
     async listRequests(teamId, view) {
       const out = await client.get<{ items: ApprovalRequest[] }>(

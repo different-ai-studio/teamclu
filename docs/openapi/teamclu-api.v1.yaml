@@ -39,6 +39,83 @@ tags:
   - name: Memories
     description: Team and personal operational memories, candidates, core prompt digests, and recall.
 paths:
+  /internal/app-gateway/authorize:
+    post:
+      operationId: authorizeAppGatewayRequest
+      summary: Decide one ordinary App request on the private Apps Kong listener
+      x-internal: true
+      servers:
+        - url: http://app-gateway-auth.internal.invalid:9001
+          description: Private HTTP listener restricted by NetworkPolicy. Placeholder, never publish on the API host.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [host, method, requestTarget, requestId]
+              properties:
+                host: {type: string, minLength: 1, maxLength: 253}
+                method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS]}
+                requestTarget: {type: string, minLength: 1, maxLength: 8192}
+                requestId: {type: string, minLength: 1, maxLength: 128}
+                appSession: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+                embedToken: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+      responses:
+        '200':
+          description: One non-cacheable decision, never forward this JSON to the browser.
+          headers:
+            Cache-Control:
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, appId, environmentId, originHost, originAuthorization, identity, renewalCookie]
+                    properties:
+                      decision: {type: string, const: allow}
+                      appId: {type: string, format: uuid}
+                      environmentId: {type: [string, 'null'], format: uuid}
+                      originHost: {type: string, format: hostname}
+                      originAuthorization: {type: string, pattern: '^Bearer .+'}
+                      renewalCookie: {type: [string, 'null']}
+                      identity:
+                        type: [object, 'null']
+                        additionalProperties: false
+                        required: [userId]
+                        properties:
+                          userId: {type: string}
+                          email: {type: string}
+                          orgId: {type: string}
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, status, location]
+                    properties:
+                      decision: {type: string, const: respond}
+                      status: {type: integer, const: 302}
+                      location: {type: string, format: uri}
+                  - type: object
+                    additionalProperties: false
+                    required: [decision, status]
+                    properties:
+                      decision: {type: string, const: respond}
+                      status: {type: integer, enum: [400, 403, 404, 503]}
+        '400':
+          description: Malformed JSON or invalid UTF-8.
+        '404':
+          description: Unexpected request target on the private listener.
+        '405':
+          description: Only POST is accepted.
+        '413':
+          description: Metadata exceeds 32768 bytes.
+        '415':
+          description: Expected uncompressed application/json in UTF-8.
+        '503':
+          description: Authorization service unavailable. Never retry through a different proxy.
   /v1/diagnostics:
     post:
       operationId: uploadDiagnosticZip
@@ -4066,13 +4143,18 @@ paths:
   /v1/teams/{teamId}/ui-templates:
     get:
       operationId: listUiTemplates
-      summary: List team declarative dynamic UI templates (#2815)
+      summary: List team and projected partner declarative dynamic UI templates (#2815, #2933)
+      description: >
+        Returns team-owned declarative UI templates merged with read-only
+        templates projected from active partner capability packs bound to the
+        team's organization. A team-owned template with the same slug overrides
+        the projected partner template.
       tags: [DynamicUI]
       parameters:
         - $ref: "#/components/parameters/TeamId"
       responses:
         "200":
-          description: Team UI templates list.
+          description: Team UI templates list (including partner-projected templates carrying `managedByPartner`).
           content:
             application/json:
               schema:
@@ -4080,7 +4162,7 @@ paths:
                 properties:
                   items:
                     type: array
-                    items: { type: object }
+                    items: { $ref: "#/components/schemas/TeamUiTemplate" }
         "403": { $ref: "#/components/responses/Error" }
     put:
       operationId: upsertUiTemplate
@@ -4103,6 +4185,9 @@ paths:
     delete:
       operationId: deleteUiTemplate
       summary: Delete a team declarative dynamic UI template (#2815)
+      description: >
+        Deletes a team-owned UI template. Returns 403 when attempting to delete
+        a read-only partner-managed template with no team-owned override.
       tags: [DynamicUI]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -4112,6 +4197,7 @@ paths:
           schema: { type: string }
       responses:
         "204": { description: Deleted. }
+        "403": { $ref: "#/components/responses/Error" }
   /v1/apps/{appId}/views:
     get:
       operationId: listAppViews
@@ -5311,6 +5397,103 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/applied-knowledge-seeds:
+    get:
+      operationId: listAppliedKnowledgeSeeds
+      summary: List one-time partner knowledge seeds already applied to this team (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      responses:
+        "200":
+          description: Applied seed records for this team.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/AppliedKnowledgeSeed" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/knowledge-mounts/{mountKey}/download:
+    get:
+      operationId: downloadPartnerKnowledgeMount
+      summary: Get a short-lived signed download URL for a projected partner read-only knowledge mount (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+        - { name: mountKey, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Signed download URL and bundle metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, packSlug, mountKey, mountPath, contentHash, size, downloadUrl]
+                properties:
+                  provider: { type: string }
+                  packSlug: { type: string }
+                  mountKey: { type: string }
+                  mountPath: { type: string }
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  downloadUrl: { type: string }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/knowledge-seeds/{seedKey}/download:
+    get:
+      operationId: downloadPartnerKnowledgeSeed
+      summary: Get a short-lived signed download URL for a projected partner one-time knowledge seed (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+        - { name: seedKey, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Signed download URL and seed metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, packSlug, seedKey, targetPrefix, contentHash, size, downloadUrl]
+                properties:
+                  provider: { type: string }
+                  packSlug: { type: string }
+                  seedKey: { type: string }
+                  targetPrefix: { type: string }
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  downloadUrl: { type: string }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/capability-packs/{slug}/knowledge-seeds/{seedKey}/ack:
+    post:
+      operationId: ackAppliedKnowledgeSeed
+      summary: Record that a one-time partner knowledge seed has been unpacked for this team (#2940)
+      tags: [TeamCapabilityPacks]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - $ref: "#/components/parameters/TeamCapabilityPackSlug"
+        - { name: seedKey, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+      responses:
+        "200":
+          description: Idempotent ack record.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AppliedKnowledgeSeed" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/mcp-servers:
     get:
       operationId: listTeamMcpServers
@@ -5539,46 +5722,6 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/approval-requests:
-    post:
-      operationId: submitApprovalRequest
-      summary: Submit a change for approval
-      description: >
-        Docs: docs/specs/2026-12-24-skill-approval-phase1-design.md. An agent
-        caller must name the session and the human message that asked it; the
-        server decides whose request it is. Phase 1 always answers
-        require_approval or an error, never allow.
-      tags: [Approvals]
-      parameters:
-        - $ref: "#/components/parameters/TeamId"
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [action, params]
-              additionalProperties: false
-              properties:
-                action: { type: string, pattern: '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$' }
-                params: { type: object }
-                reason: { type: string, maxLength: 500 }
-                sessionId: { type: string, format: uuid }
-                triggerMessageId: { type: string, format: uuid }
-      responses:
-        "201":
-          description: Pending approval.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  decision: { type: string, enum: [require_approval] }
-                  request: { $ref: "#/components/schemas/ApprovalRequest" }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "502": { $ref: "#/components/responses/Error" }
     get:
       operationId: listApprovalRequests
       summary: List my requests, or requests waiting for me
@@ -5601,17 +5744,26 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/ApprovalRequest" }
         "403": { $ref: "#/components/responses/Error" }
-  /v1/teams/{teamId}/approval-calls:
+  /v1/teams/{teamId}/approval-tokens:
     post:
-      operationId: submitApprovalCall
-      summary: Send one write request to a business system, or hold it for approval
+      operationId: issueApprovalToken
+      summary: Sign a token for one write request to a business connection
       description: >
-        Docs: docs/specs/2026-12-26-approval-api-rules-design.md. The connection
-        must allow direct calls. A request that matches an active api rule waits
-        for approval; one that matches none is sent at once with the stored
-        credential. 422 means it was not carried out; 409 business_call_unknown
-        means it may have been, and must not be retried. An agent caller names
-        the session and the human message that asked it.
+        Docs: docs/specs/2026-12-31-approval-token-connections.md.
+        Agent callers only. The cloud never sends the request and never sees
+        its body: it signs who asked, the method, the path and the SHA-256 of
+        the body, and the agent's machine sends exactly that request with the
+        token in `X-TeamClu-Token`. The token is an ES256 JWT that lasts five
+        minutes; `kid` is the connection's signing key id, `aud` its name and
+        `jti` the call id. Claims: `requester` (the person whose message
+        started the turn), `identity_type` (`email` or `user_id`, the
+        connection's `identityMode`, saying what `requester` and `approver`
+        hold), `agent`, `method`, `path`,
+        `body_sha256`, and `approver` once a request was approved.
+        409 requester_email_missing: the
+        person who asked has no verified email, nothing is signed.
+        409 requester_identity_unavailable: on a `user_id` connection the
+        account is deleted or is the shared support account, nothing is signed.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5621,43 +5773,101 @@ paths:
           application/json:
             schema:
               type: object
-              required: [connection, method, path]
+              required: [connection, method, path, bodySha256, sessionId, triggerMessageId]
               properties:
                 connection: { type: string, description: Connection name }
                 method: { type: string, enum: [POST, PUT, PATCH, DELETE] }
                 path: { type: string, maxLength: 2000, description: "URL-encoded path under baseUrl; may carry a query" }
-                body: { type: [object, array, "null"], items: {}, description: At most 32768 characters as JSON }
+                bodySha256: { type: string, pattern: "^[0-9a-f]{64}$", description: "Of the exact bytes that will be sent; of the empty string when there is no body" }
                 reason: { type: string, maxLength: 500 }
                 sessionId: { type: string, format: uuid }
                 triggerMessageId: { type: string, format: uuid }
       responses:
-        "200":
-          description: No rule matched; sent, and the business system accepted it.
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  decision: { type: string, enum: [allow] }
-                  result:
-                    type: object
-                    properties:
-                      httpStatus: { type: integer }
-                      body: { type: string }
         "201":
-          description: A rule matched; pending approval.
+          description: The token and where to send the request.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  decision: { type: string, enum: [require_approval] }
-                  request: { $ref: "#/components/schemas/ApprovalRequest" }
+              schema: { $ref: "#/components/schemas/ApprovalTokenGrant" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "422": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-tokens/{callId}/result:
+    post:
+      operationId: reportApprovalTokenResult
+      summary: Say what happened to a request sent with a token
+      description: >
+        Only the agent the token was signed for, and once per call. With
+        `approval_required` (the business system answered 403 with
+        `X-TeamClu-Approval: required`) the body is sent here for the first
+        time, must match the digest the token was signed for, and becomes a
+        pending approval request for the connection's approvers. For a call
+        that ran an approved request, the outcome ends that request.
+        409 no_eligible_approver: nobody can approve requests of this
+        connection. 409 approval_token_already_reported.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome]
+              properties:
+                outcome: { type: string, enum: [succeeded, failed, unknown, approval_required] }
+                httpStatus: { type: [integer, "null"], description: What the business system answered, when it answered }
+                bodyText: { type: string, maxLength: 32768, description: "With approval_required: the body exactly as it was sent" }
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recorded: { type: boolean }
+                  decision: { type: string, enum: [require_approval], description: Present when an approval request was made }
+                  request: { $ref: "#/components/schemas/ApprovalRequest" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-requests/{requestId}/token:
+    post:
+      operationId: takeApprovedRequestToken
+      summary: Take an approved request to send it
+      description: >
+        Only the agent that submitted the request, and only once: the request
+        moves from approved to executing. Answers the request as it was stored
+        and a token that also names the approver. No session or message is
+        named; who asked and who approved are on the request.
+        409 approval_not_approved, approval_expired, approval_stale,
+        requester_email_missing, approver_email_missing,
+        requester_identity_unavailable, approver_identity_unavailable.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "201":
+          description: The token and the stored request.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApprovalTokenGrant"
+                  - type: object
+                    properties:
+                      request:
+                        type: object
+                        properties:
+                          method: { type: string }
+                          path: { type: string }
+                          bodyText: { type: string, description: The body exactly as it was first sent }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/approval-requests/{requestId}:
     get:
       operationId: getApprovalRequest
@@ -5676,8 +5886,10 @@ paths:
   /v1/teams/{teamId}/approval-requests/{requestId}/approve:
     post:
       operationId: approveApprovalRequest
-      summary: Approve and execute
-      description: Human members only. Executes in the cloud before answering.
+      summary: Approve
+      description: >
+        Human members only. The request becomes `approved`, and the agent
+        that submitted it is told to send it.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5691,7 +5903,7 @@ paths:
                 note: { type: string, maxLength: 500 }
       responses:
         "200":
-          description: Final state (succeeded, failed, unknown or stale).
+          description: Approved, waiting for the agent to send it.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ApprovalRequest" }
@@ -5726,18 +5938,14 @@ paths:
   /v1/teams/{teamId}/approval-connections:
     get:
       operationId: listApprovalConnections
-      summary: Business connections (credentials are never returned)
+      summary: Business connections
       description: >
-        Team owner or admin. A human member signs in as themselves. An agent
-        names the session and the human message that asked it (`sessionId`,
-        `triggerMessageId`); the cloud resolves that person and allows the
-        call only when they are an active human owner or admin of this team.
-        The agent's own copied role is never enough. Secrets are never returned.
+        Human owner or admin signed in as themselves. An agent is refused
+        with `human_member_required`, whoever asked it. Private keys are
+        never returned.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
-        - $ref: "#/components/parameters/ApprovalAdminSessionId"
-        - $ref: "#/components/parameters/ApprovalAdminTriggerMessageId"
       responses:
         "200":
           description: Connections.
@@ -5749,15 +5957,14 @@ paths:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/ApprovalConnection" }
-        "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
     post:
       operationId: createApprovalConnection
       summary: Create a connection
       description: >
-        Team owner or admin. Desktop human login is unchanged. An agent
-        includes `sessionId` and `triggerMessageId` for the admin who asked;
-        see GET on this path.
+        Human owner or admin only. A connection stores no credential of the
+        business system. The cloud makes a key pair, keeps the private half
+        and returns the public half for the business system.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5779,9 +5986,9 @@ paths:
       operationId: updateApprovalConnection
       summary: Update a connection
       description: >
-        Changing baseUrl or authHeader requires a new secret. Team owner or
-        admin. Desktop human login is unchanged. An agent includes `sessionId`
-        and `triggerMessageId` for the admin who asked.
+        Human owner or admin only. Changing `baseUrl` or `identityMode`
+        voids the requests still waiting on this connection. Leaving
+        `identityMode` out keeps the current one.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5800,138 +6007,58 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-  /v1/teams/{teamId}/approval-actions:
-    get:
-      operationId: listApprovalActions
-      summary: Approval actions of the team
+  /v1/teams/{teamId}/approval-connections/{connectionId}/rotate-key:
+    post:
+      operationId: rotateApprovalConnectionKey
+      summary: Replace a connection's signing key
+      description: >
+        Human owner or admin only. Makes a new key pair and returns the new
+        public key. The old key stops being used at once, so requests fail
+        at the business system until it has the new public key.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
+        - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: Actions with their role grants.
+          description: The connection with its new key.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  items:
-                    type: array
-                    items: { $ref: "#/components/schemas/ApprovalAction" }
+              schema: { $ref: "#/components/schemas/ApprovalConnection" }
         "403": { $ref: "#/components/responses/Error" }
-  /v1/teams/{teamId}/approval-actions/test-read:
-    post:
-      operationId: testApprovalRead
-      summary: Read the current value once, before saving an action
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-connections/{connectionId}/approvers:
+    put:
+      operationId: putApprovalConnectionApprovers
+      summary: Set who approves requests a connection's business system holds back
       description: >
-        Team owner or admin. Desktop human login is unchanged. An agent
-        includes `sessionId` and `triggerMessageId` for the admin who asked;
-        the cloud allows the call only when that person is an active human
-        owner or admin. Sends the read request to the business system and never
-        writes. Name a saved connection, or pass one that is not saved yet; its
-        secret is used for this call and not stored. Only the values of params
-        used in the read path are needed. A field that is not at its path but
-        has exactly one match by name in the answer is reported at the path
-        where it was found.
+        Human owner or admin only. Replaces the whole list. Roles must belong
+        to the org of this team.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
+        - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [params, readRequest, values]
+              required: [roleIds]
               properties:
-                connectionId: { type: string, format: uuid }
-                connection: { $ref: "#/components/schemas/ApprovalConnectionWrite" }
-                params: { type: array, items: { $ref: "#/components/schemas/ApprovalParamField" } }
-                readRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
-                values: { type: object }
-                sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
-                triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
+                roleIds:
+                  type: array
+                  items: { type: string, format: uuid }
       responses:
         "200":
-          description: The declared fields only, never the whole answer.
+          description: The connection with its approver roles.
           content:
             application/json:
-              schema:
-                type: object
-                required: [values, fields, missing]
-                properties:
-                  values: { type: object }
-                  fields: { type: object, additionalProperties: { type: string } }
-                  missing: { type: array, items: { type: string } }
+              schema: { $ref: "#/components/schemas/ApprovalConnection" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "502": { $ref: "#/components/responses/Error" }
-  /v1/teams/{teamId}/approval-actions/{code}:
-    put:
-      operationId: putApprovalAction
-      summary: Create or replace an action
-      description: >
-        Team owner or admin. Desktop human login is unchanged. An agent
-        includes `sessionId` and `triggerMessageId` for the admin who asked.
-        Body is a field-level action or a `kind: api` rule.
-      tags: [Approvals]
-      parameters:
-        - $ref: "#/components/parameters/TeamId"
-        - { name: code, in: path, required: true, schema: { type: string } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              allOf:
-                - oneOf:
-                    - $ref: "#/components/schemas/ApprovalActionWrite"
-                    - $ref: "#/components/schemas/ApprovalRuleWrite"
-                - $ref: "#/components/schemas/ApprovalAdminTrigger"
-      responses:
-        "200":
-          description: Stored.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ApprovalAction" }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-  /v1/teams/{teamId}/approval-actions/{code}/roles:
-    put:
-      operationId: putApprovalActionRoles
-      summary: Replace who may submit and who may approve
-      description: >
-        Team owner or admin. Desktop human login is unchanged. An agent
-        includes `sessionId` and `triggerMessageId` for the admin who asked.
-        This assigns existing org roles to the action; it does not create
-        roles or change who holds them.
-      tags: [Approvals]
-      parameters:
-        - $ref: "#/components/parameters/TeamId"
-        - { name: code, in: path, required: true, schema: { type: string } }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [submit, approve]
-              properties:
-                submit: { type: array, items: { type: string, format: uuid } }
-                approve: { type: array, items: { type: string, format: uuid } }
-                sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
-                triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
-      responses:
-        "200":
-          description: Stored.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ApprovalAction" }
-        "400": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/wecom/bot-leases:
     get:
       operationId: listWecomBotLeases
@@ -10238,6 +10365,210 @@ paths:
               schema: { type: object }
         "400": { $ref: "#/components/responses/Error" }
         "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/skill-blobs/prepare:
+    post:
+      operationId: partnerPrepareSkillBlob
+      summary: Prepare a content-addressed blob upload for a partner skill (S2S)
+      description: |
+        Authenticated by `PARTNER_CATALOG_PUBLISH_SECRETS[provider]` via
+        `Authorization: Bearer <secret>`. Returns a presigned upload URL when
+        the object is not already stored.
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentHash, size]
+              properties:
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+                size: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Blob status and optional presigned PUT URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contentHash, size, objectPath, requiresUpload, presignedPut]
+                properties:
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  objectPath: { type: string }
+                  requiresUpload: { type: boolean }
+                  presignedPut: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/knowledge-blobs/prepare:
+    post:
+      operationId: partnerPrepareKnowledgeBlob
+      summary: Prepare a content-addressed blob upload for a partner knowledge mount or seed bundle (S2S, #2940)
+      description: |
+        Authenticated by `PARTNER_CATALOG_PUBLISH_SECRETS[provider]` via
+        `Authorization: Bearer <secret>`. Returns a presigned upload URL when
+        the zip bundle is not already stored (max 20 MiB).
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentHash, size]
+              properties:
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+                size: { type: integer, minimum: 1, maximum: 20971520 }
+      responses:
+        "200":
+          description: Blob status and optional presigned PUT URL.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contentHash, size, objectPath, requiresUpload, presignedPut]
+                properties:
+                  contentHash: { type: string }
+                  size: { type: integer }
+                  objectPath: { type: string }
+                  requiresUpload: { type: boolean }
+                  presignedPut: { type: [string, "null"] }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/skills/{slug}/versions:
+    put:
+      operationId: partnerPublishSkillVersion
+      summary: Publish a new version of a partner-scoped skill (S2S)
+      description: |
+        Creates or updates a `visibility=partner` skill under `provider` and
+        publishes the next monotonic version. Partner skills never appear in the
+        public marketplace catalog. Enforces all 6 required publish fields.
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contentHash, size, summary, category, whenToUse, whenNotToUse, changelog]
+              properties:
+                displayName: { type: string }
+                owner: { type: string }
+                publisher: { type: string }
+                summary: { type: string, maxLength: 200 }
+                category: { type: string }
+                whenToUse: { type: string }
+                whenNotToUse: { type: string }
+                requires: { type: [object, array, string, "null"] }
+                tags:
+                  type: array
+                  items: { type: string }
+                contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+                size: { type: integer, minimum: 0 }
+                changelog: { type: string }
+      responses:
+        "200":
+          description: Published skill and version.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [skill, version]
+                properties:
+                  skill: { type: object }
+                  version: { type: object }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/packs/{slug}:
+    get:
+      operationId: partnerGetPack
+      summary: Read a partner capability pack and its revision history (S2S)
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Partner capability pack with revision list.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerCapabilityPack" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: partnerUpsertPack
+      summary: Create or update a partner capability pack and record a revision snapshot (S2S)
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PartnerCapabilityPackWrite" }
+      responses:
+        "200":
+          description: Published partner capability pack.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/partners/{provider}/packs/{slug}/rollback:
+    post:
+      operationId: partnerRollbackPack
+      summary: Roll back a partner capability pack to an earlier revision snapshot (S2S)
+      description: |
+        Restores skills, connectors, and pack metadata from an earlier revision
+        snapshot as a new monotonic revision number.
+      tags: [PartnerCatalog]
+      security: []
+      parameters:
+        - { name: provider, in: path, required: true, schema: { type: string } }
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 1 }
+                changelog: { type: string }
+      responses:
+        "200":
+          description: Rolled-back partner capability pack at the new monotonic revision.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerCapabilityPack" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/auth/sso/{provider}/handoff:
     post:
       operationId: ssoCreatePartnerHandoff
@@ -10247,11 +10578,12 @@ paths:
         (`SSO_HANDOFF_PARTNER_SECRETS`). Fails fast with 403 `org_not_connected`
         when the partner tenant is not yet bound and `role` is `member`; an
         `owner` or `admin` may mint a handoff that will JIT-provision the
-        TeamClu org on redeem.
+        TeamClu org on redeem. Optionally carries opaque `connectorBootstrap`
+        grants delivered once on redeem for automatic CLI sign-in.
       tags: [Auth]
       security: []
       parameters:
-        - { name: provider, in: path, required: true, schema: { type: string, enum: [betly] } }
+        - { name: provider, in: path, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -10267,6 +10599,10 @@ paths:
                 displayName: { type: string }
                 mobile: { type: string }
                 email: { type: string }
+                connectorBootstrap:
+                  type: array
+                  maxItems: 5
+                  items: { $ref: "#/components/schemas/ConnectorBootstrapItem" }
       responses:
         "200":
           description: One-time handoff login code and URLs
@@ -10322,9 +10658,10 @@ paths:
       operationId: ssoRedeemPartnerHandoff
       summary: Atomically consume a partner handoff code and return a TeamClu session
       description: |
-        One-time: burns the handoff code atomically, runs JIT org/identity
-        provisioning if needed, and returns the GoTrue session payload (same
-        shape as `POST /v1/auth/sso/exchange`).
+        One-time: burns the handoff code atomically (wiping any stored
+        `connectorBootstrap` from `sso_flows`), runs JIT org/identity
+        provisioning if needed, and returns the GoTrue session payload (plus
+        `connectorBootstrap` once if present).
       tags: [Auth]
       security: []
       requestBody:
@@ -16268,18 +16605,6 @@ components:
       required: true
       schema:
         type: string
-    ApprovalAdminSessionId:
-      name: sessionId
-      in: query
-      required: false
-      schema: { type: string, format: uuid }
-      description: Required when the caller is an agent. The conversation the admin asked in.
-    ApprovalAdminTriggerMessageId:
-      name: triggerMessageId
-      in: query
-      required: false
-      schema: { type: string, format: uuid }
-      description: Required when the caller is an agent. The human message that started the turn.
     TeamSkillSlug:
       name: slug
       in: path
@@ -17702,6 +18027,14 @@ components:
         loginArgs:
           type: array
           items: { type: string }
+        bootstrapLoginArgs:
+          type: array
+          items: { type: string }
+          description: Optional CLI args for automatic stdin grant sign-in (partner connectors).
+        runtimeEnv:
+          type: object
+          additionalProperties: { type: string }
+          description: Static non-sensitive environment variables injected when running this CLI.
         loginMode:
           type: string
           enum: [none, qrcode, browser, device_code, token]
@@ -17739,6 +18072,11 @@ components:
           type: array
           items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
         installed: { type: boolean }
+        managedByPartner: { type: [string, "null"] }
+        installPolicy:
+          type: string
+          enum: [opt_in, org_required]
+        revision: { type: [integer, "null"] }
         createdBy: { type: [string, "null"], format: uuid }
         updatedBy: { type: [string, "null"], format: uuid }
         createdAt: { type: [string, "null"], format: date-time }
@@ -17758,6 +18096,144 @@ components:
         connectors:
           type: array
           items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+    ConnectorBootstrapItem:
+      type: object
+      required: [connectorKey, grant]
+      properties:
+        connectorKey: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        grant: { type: string, minLength: 1, maxLength: 4096 }
+    PartnerCapabilityPackSkill:
+      type: object
+      required: [slug]
+      properties:
+        slug: { type: string }
+        pinnedVersion: { type: [integer, "null"], minimum: 1 }
+    PartnerCapabilityPackUiTemplate:
+      type: object
+      required: [slug, name, specTemplate]
+      properties:
+        slug:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9/_-]{0,95}$"
+          description: Must be namespaced under `<provider>/` (e.g. `betly/store-daily-kpi`).
+        name: { type: string, minLength: 1, maxLength: 80 }
+        description: { type: string, maxLength: 400 }
+        inputSchema: { type: object }
+        specTemplate:
+          type: object
+          required: [root, elements]
+          description: Declarative json-render Spec using only whitelisted TeamClu catalog components.
+        boundSkillOrApi: { type: [string, "null"], maxLength: 128 }
+    TeamUiTemplate:
+      type: object
+      properties:
+        id: { type: string }
+        teamId: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        inputSchema: { type: object }
+        specTemplate: { type: object }
+        boundSkillOrApi: { type: [string, "null"] }
+        version: { type: integer, minimum: 1 }
+        visibility: { type: string, enum: [team, org] }
+        managedByPartner: { type: [string, "null"] }
+        packSlug: { type: [string, "null"] }
+        updatedAt: { type: string, format: date-time }
+    PartnerKnowledgeMount:
+      type: object
+      required: [mountKey, title, contentHash, size]
+      properties:
+        mountKey: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        title: { type: string, minLength: 1, maxLength: 80 }
+        contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+        size: { type: integer, minimum: 1, maximum: 20971520 }
+        fileCount: { type: integer, minimum: 0, maximum: 500 }
+        mountPath:
+          type: string
+          readOnly: true
+          description: Derived fixed read-only path `knowledge/_partner/<provider>/<mountKey>`.
+    PartnerKnowledgeSeed:
+      type: object
+      required: [seedKey, title, targetPrefix, contentHash, size]
+      properties:
+        seedKey: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+        title: { type: string, minLength: 1, maxLength: 80 }
+        targetPrefix:
+          type: string
+          description: Destination folder under `knowledge/` (never `knowledge/_partner/`).
+        contentHash: { type: string, pattern: "^[a-f0-9]{64}$" }
+        size: { type: integer, minimum: 1, maximum: 20971520 }
+    AppliedKnowledgeSeed:
+      type: object
+      properties:
+        teamId: { type: string, format: uuid }
+        provider: { type: string }
+        packSlug: { type: string }
+        seedKey: { type: string }
+        contentHash: { type: string }
+        appliedAt: { type: string, format: date-time }
+    PartnerCapabilityPackWrite:
+      type: object
+      required: [displayName]
+      properties:
+        displayName: { type: string, minLength: 1, maxLength: 80 }
+        summary: { type: string, maxLength: 400 }
+        installPolicy: { type: string, enum: [opt_in, org_required], default: org_required }
+        autoEnable: { type: boolean, default: true }
+        changelog: { type: string }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        uiTemplates:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
+        knowledgeMounts:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerKnowledgeMount" }
+        knowledgeSeeds:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerKnowledgeSeed" }
+    PartnerCapabilityPack:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string }
+        slug: { type: string }
+        displayName: { type: string }
+        summary: { type: string }
+        installPolicy: { type: string, enum: [opt_in, org_required] }
+        autoEnable: { type: boolean }
+        revision: { type: integer, minimum: 1 }
+        skills:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackSkill" }
+        connectors:
+          type: array
+          items: { $ref: "#/components/schemas/TeamCapabilityPackConnector" }
+        uiTemplates:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerCapabilityPackUiTemplate" }
+        knowledgeMounts:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerKnowledgeMount" }
+        knowledgeSeeds:
+          type: array
+          items: { $ref: "#/components/schemas/PartnerKnowledgeSeed" }
+        revisions:
+          type: array
+          items:
+            type: object
+            properties:
+              revision: { type: integer }
+              changelog: { type: string }
+              publishedAt: { type: string, format: date-time }
+        publishedAt: { type: [string, "null"], format: date-time }
+        createdAt: { type: [string, "null"], format: date-time }
+        updatedAt: { type: [string, "null"], format: date-time }
     TeamCapabilityPackInstall:
       type: object
       properties:
@@ -17784,6 +18260,11 @@ components:
         env: { type: [object, "null"], additionalProperties: { type: string } }
         description: { type: [string, "null"] }
         installed: { type: boolean }
+        managedByPartner: { type: [string, "null"] }
+        installPolicy:
+          type: string
+          enum: [opt_in, org_required]
+        revision: { type: [integer, "null"] }
         createdBy: { type: [string, "null"], format: uuid }
         updatedBy: { type: [string, "null"], format: uuid }
         createdAt: { type: [string, "null"], format: date-time }
@@ -21007,14 +21488,17 @@ components:
         id: { type: string, format: uuid }
         teamId: { type: string, format: uuid }
         actionCode: { type: string }
-        actionName: { type: string }
-        status: { type: string, enum: [pending, rejected, expired, stale, executing, succeeded, failed, unknown] }
-        params: { type: object }
+        actionName: { type: string, description: The connection's name }
+        status:
+          type: string
+          enum: [pending, approved, rejected, expired, stale, executing, succeeded, failed, unknown]
+          description: >
+            `approved`: approved, waiting for the agent's machine to send it. It expires like a pending request.
+        params: { type: object, description: "`request` (method and path) and, when there is one, `body`" }
         paramLabels:
           type: object
           description: Param name to the label people read.
           additionalProperties: { type: string }
-        beforeValues: { type: object }
         reason: { type: string }
         requesterActorId: { type: [string, "null"], format: uuid }
         agentActorId: { type: [string, "null"], format: uuid }
@@ -21026,93 +21510,45 @@ components:
         result: { type: [object, "null"] }
         expiresAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
+    ApprovalTokenGrant:
+      type: object
+      properties:
+        callId: { type: string, format: uuid, description: "Also the token's jti; sent to the business system as Idempotency-Key" }
+        token: { type: string, description: ES256 JWT for the X-TeamClu-Token header }
+        baseUrl: { type: string, description: The request goes to baseUrl + path and nowhere else }
+        expiresAt: { type: string, format: date-time }
     ApprovalConnection:
       type: object
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         baseUrl: { type: string }
-        authHeader: { type: string }
-        hasSecret: { type: boolean }
-        directCalls: { type: boolean }
+        identityMode: { $ref: "#/components/schemas/ApprovalIdentityMode" }
+        signingKeyId: { type: string, description: "The `kid` in the header of every token this connection signs." }
+        signingPublicKey: { type: string, description: "PEM (SPKI), ES256. Given to the business system to verify tokens." }
+        approverRoleIds:
+          type: array
+          items: { type: string, format: uuid }
+          description: Roles that may approve a request the business system holds back.
         status: { type: string, enum: [active, inactive] }
         updatedAt: { type: [string, "null"], format: date-time }
-    ApprovalAdminTrigger:
-      type: object
-      properties:
-        sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
-        triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
     ApprovalConnectionWrite:
       type: object
       required: [name, baseUrl]
       properties:
         name: { type: string, maxLength: 80 }
         baseUrl: { type: string, description: "https only, no credentials, query or fragment" }
-        authHeader: { type: string, default: Authorization }
-        secret: { type: string, maxLength: 4096, writeOnly: true }
-        directCalls: { type: boolean, description: "Allow write requests through approval-calls. Off when created; unchanged when omitted on update." }
         status: { type: string, enum: [active, inactive] }
-        sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
-        triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }
-    ApprovalParamField:
-      type: object
-      required: [name, label, type]
-      properties:
-        name: { type: string }
-        label: { type: string }
-        type: { type: string, enum: [string, integer] }
-        required: { type: boolean, default: true }
-        pattern: { type: string }
-        maxLength: { type: integer }
-    ApprovalRequestTemplate:
-      type: object
-      required: [method, path]
-      properties:
-        method: { type: string, enum: [GET, POST, PUT, PATCH] }
-        path: { type: string, description: "Absolute path; {param} placeholders are URL-encoded" }
-        body: { type: object, additionalProperties: { type: string } }
-        fields: { type: object, additionalProperties: { type: string } }
-    ApprovalActionWrite:
-      type: object
-      required: [name, connectionId, params, readRequest, writeRequest]
-      properties:
-        name: { type: string, maxLength: 80 }
-        connectionId: { type: string, format: uuid }
-        params: { type: array, items: { $ref: "#/components/schemas/ApprovalParamField" } }
-        readRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
-        writeRequest: { $ref: "#/components/schemas/ApprovalRequestTemplate" }
-        status: { type: string, enum: [active, inactive] }
-    ApprovalRuleWrite:
-      type: object
-      required: [kind, name, connectionId, match]
-      properties:
-        kind: { type: string, enum: [api] }
-        name: { type: string, maxLength: 80 }
-        connectionId: { type: string, format: uuid }
-        match: { $ref: "#/components/schemas/ApprovalMatch" }
-        status: { type: string, enum: [active, inactive] }
-    ApprovalMatch:
-      type: object
-      required: [method, path]
-      properties:
-        method: { type: string, enum: [POST, PUT, PATCH, DELETE, "*"] }
-        path: { type: string, description: "* is one segment; a last * covers everything below" }
-    ApprovalAction:
-      allOf:
-        - $ref: "#/components/schemas/ApprovalActionWrite"
-        - type: object
-          properties:
-            id: { type: string, format: uuid }
-            code: { type: string }
-            kind: { type: string, enum: [change, api] }
-            match: { $ref: "#/components/schemas/ApprovalMatch" }
-            version: { type: integer }
-            updatedAt: { type: [string, "null"], format: date-time }
-            roles:
-              type: object
-              properties:
-                submit: { type: array, items: { type: string, format: uuid } }
-                approve: { type: array, items: { type: string, format: uuid } }
+        identityMode:
+          $ref: "#/components/schemas/ApprovalIdentityMode"
+          description: Omitted, a new connection uses `email` and an existing one keeps its mode.
+    ApprovalIdentityMode:
+      type: string
+      enum: [email, user_id]
+      description: >
+        How tokens name the requester and the approver. `email`: the verified
+        email. `user_id`: the platform user id, the value an app of the same
+        org receives in `X-Teamclu-User-Id`.
     MemoryItem:
       type: object
       required: [id, teamId, scope, category, content, status, pinned, validFrom, createdAt, updatedAt]

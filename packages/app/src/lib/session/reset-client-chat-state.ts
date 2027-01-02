@@ -33,6 +33,7 @@ export function resetClientChatState(): void {
     cronNextCursor: null,
     highlightedSessionIds: [],
     attentionBySessionId: {},
+    sessionKindById: {},
     // The list is team-scoped; clearing the scope alongside the rows is what
     // makes the next loadFirstPage re-fetch instead of treating the emptied
     // list as an already-loaded page for the team being left.

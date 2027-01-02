@@ -74,6 +74,8 @@ type SessionsListScreenProps = {
   /** "Agent working" / "waiting for you" per session (iOS #1567). */
   activityBySessionId?: ReadonlyMap<string, SessionLiveActivity>;
   onShortcuts?: () => void;
+  /** Hide the leading menu button when a persistent sidebar already shows navigation. */
+  showMenuButton?: boolean;
   selectedSessionId?: string | null;
   state: SessionsListState;
   /**
@@ -263,20 +265,28 @@ function renderSessionListRow(
   );
 }
 
-function HeaderBar({ onShortcuts }: { onShortcuts: () => void }) {
+function HeaderBar({
+  onShortcuts,
+  showMenuButton = true,
+}: {
+  onShortcuts: () => void;
+  showMenuButton?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <PageHeader
       left={
-        <Pressable
-          accessibilityLabel={t("Shortcuts")}
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={onShortcuts}
-          style={styles.toolbarButton}
-        >
-          <Ionicons name="grid-outline" size={22} color={colors.onyx} />
-        </Pressable>
+        showMenuButton ? (
+          <Pressable
+            accessibilityLabel={t("Shortcuts")}
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={onShortcuts}
+            style={styles.toolbarButton}
+          >
+            <Ionicons name="grid-outline" size={22} color={colors.onyx} />
+          </Pressable>
+        ) : undefined
       }
       title={t("Sessions")}
     />
@@ -297,6 +307,7 @@ export function SessionsListScreen({
   onRefresh,
   onSelectSession,
   onShortcuts,
+  showMenuButton = true,
   onTogglePin,
   onRenameSession,
   onToggleMute,
@@ -698,7 +709,9 @@ export function SessionsListScreen({
     return () => clearTimeout(timer);
   }, [isWaitingForRows]);
 
-  const headerBar = <HeaderBar onShortcuts={handleShortcuts} />;
+  const headerBar = (
+    <HeaderBar onShortcuts={handleShortcuts} showMenuButton={showMenuButton} />
+  );
 
   if (isWaitingForRows) {
     return (

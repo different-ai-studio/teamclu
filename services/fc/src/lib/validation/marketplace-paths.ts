@@ -14,6 +14,17 @@ export function marketplaceObjectPath(contentHash: string): string {
 }
 
 /**
+ * Content-addressed object-storage path for partner knowledge bundles
+ * (`knowledgeMounts` / `knowledgeSeeds`, #2940). Lives outside `teams/` so
+ * team blob collectors never touch partner-managed knowledge bundles.
+ */
+export function partnerKnowledgeObjectPath(provider: string, contentHash: string): string {
+  const p = provider.trim().toLowerCase();
+  const hash = contentHash.toLowerCase();
+  return `partner-knowledge/${p}/blobs/sha256/${hash.slice(0, 2)}/${hash.slice(2, 4)}/${hash}`;
+}
+
+/**
  * Whether blob GC is allowed to consider this object.
  *
  * Design §4.2: marketplace packages share the skills namespace with team

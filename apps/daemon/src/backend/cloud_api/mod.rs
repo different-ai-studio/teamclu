@@ -947,6 +947,93 @@ impl Backend for CloudApiBackend {
         }
     }
 
+    async fn team_capability_packs(
+        &self,
+        team_id: &str,
+    ) -> BackendResult<Vec<super::TeamCapabilityPackRow>> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            items: Vec<super::TeamCapabilityPackRow>,
+        }
+        let path = format!(
+            "/v1/teams/{}/capability-packs",
+            urlencoding::encode(team_id)
+        );
+        let resp: Resp = self.get(&path).await?;
+        Ok(resp.items)
+    }
+
+    async fn partner_knowledge_mount_download(
+        &self,
+        team_id: &str,
+        pack_slug: &str,
+        mount_key: &str,
+    ) -> BackendResult<super::PartnerKnowledgeDownload> {
+        let path = format!(
+            "/v1/teams/{}/capability-packs/{}/knowledge-mounts/{}/download",
+            urlencoding::encode(team_id),
+            urlencoding::encode(pack_slug),
+            urlencoding::encode(mount_key),
+        );
+        self.get(&path).await
+    }
+
+    async fn partner_knowledge_seed_download(
+        &self,
+        team_id: &str,
+        pack_slug: &str,
+        seed_key: &str,
+    ) -> BackendResult<super::PartnerKnowledgeDownload> {
+        let path = format!(
+            "/v1/teams/{}/capability-packs/{}/knowledge-seeds/{}/download",
+            urlencoding::encode(team_id),
+            urlencoding::encode(pack_slug),
+            urlencoding::encode(seed_key),
+        );
+        self.get(&path).await
+    }
+
+    async fn applied_knowledge_seeds(
+        &self,
+        team_id: &str,
+    ) -> BackendResult<Vec<super::AppliedKnowledgeSeedRow>> {
+        #[derive(serde::Deserialize)]
+        struct Resp {
+            #[serde(default)]
+            items: Vec<super::AppliedKnowledgeSeedRow>,
+        }
+        let path = format!(
+            "/v1/teams/{}/capability-packs/applied-knowledge-seeds",
+            urlencoding::encode(team_id)
+        );
+        match self.get::<Resp>(&path).await {
+            Ok(r) => Ok(r.items),
+            Err(BackendError::NotFound(_)) => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn ack_applied_knowledge_seed(
+        &self,
+        team_id: &str,
+        pack_slug: &str,
+        seed_key: &str,
+        content_hash: &str,
+    ) -> BackendResult<super::AppliedKnowledgeSeedRow> {
+        let path = format!(
+            "/v1/teams/{}/capability-packs/{}/knowledge-seeds/{}/ack",
+            urlencoding::encode(team_id),
+            urlencoding::encode(pack_slug),
+            urlencoding::encode(seed_key),
+        );
+        self.post(
+            &path,
+            &serde_json::json!({ "contentHash": content_hash }),
+            None,
+        )
+        .await
+    }
+
     async fn team_skills(&self, team_id: &str) -> BackendResult<Vec<TeamSkillRow>> {
         // `items` is required. A missing field must not deserialize as `[]` —
         // empty desired set is HTTP 200 with an items array, including `[]`.
@@ -1466,9 +1553,7 @@ impl Backend for CloudApiBackend {
             archived_at: Option<serde_json::Value>,
         }
         let head: Head = match self
-            .get(&format!(
-                "/v1/sessions/{session_id}?teamId={team_id}"
-            ))
+            .get(&format!("/v1/sessions/{session_id}?teamId={team_id}"))
             .await
         {
             Ok(h) => h,
@@ -1477,11 +1562,7 @@ impl Backend for CloudApiBackend {
         if head.team_id != team_id {
             return Ok(false);
         }
-        if head
-            .archived_at
-            .as_ref()
-            .is_some_and(|v| !v.is_null())
-        {
+        if head.archived_at.as_ref().is_some_and(|v| !v.is_null()) {
             return Ok(false);
         }
         if head.source.as_deref() != Some("cron") {

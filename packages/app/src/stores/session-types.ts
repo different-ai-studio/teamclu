@@ -51,15 +51,6 @@ export interface SessionErrorEvent {
   error?: SessionErrorEventDetail;
 }
 
-export interface ToolCallPermission {
-  id: string;
-  permission: string;
-  patterns: string[];
-  metadata?: Record<string, unknown>;
-  always?: string[];
-  decision: "pending" | "approved" | "denied" | "allowlisted";
-}
-
 export interface ToolCall {
   id: string;
   name: string;
@@ -78,7 +69,6 @@ export interface ToolCall {
   locations?: Array<{ path: string; line?: number }>;
   rawInput?: unknown;
   rawOutput?: unknown;
-  permission?: ToolCallPermission;
   // For question tool
   questions?: Question[];
   // For task tool (subagent) metadata
@@ -154,7 +144,6 @@ export interface SkillApprovalView {
   status: string;
   params: Record<string, string | number>;
   paramLabels?: Record<string, string>;
-  beforeValues: Record<string, unknown>;
   reason: string;
   decidedByActorId?: string;
   decisionNote?: string;
@@ -209,6 +198,9 @@ export interface Message {
     cache: { read: number; write: number };
   };
   cost?: number;
+  /** Gateway credits billed for this turn. Present only on team-tier replies
+   *  whose daemon recorded a total. UI converts with `creditsToPoints`. */
+  credits?: number;
   // Model information (stored per-message)
   modelID?: string;
   providerID?: string;

@@ -156,6 +156,11 @@ function turnTraceRpcError(error: { code?: string; message?: string }): unknown 
 
 import { makeSupabaseMarketplaceMethods } from "./supabase-repo/marketplace.js";
 import { makeCapabilityPacksRepo } from "./supabase-repo/capability-packs.js";
+import {
+  makePartnerPacksRepo,
+  mapProjectedPartnerSkillRow,
+  resolveTeamPartnerPacks,
+} from "./supabase-repo/partner-packs.js";
 import { makeApprovalsRepo } from "./approvals/store.js";
 import { makeDocumentLibrariesRepo } from "./supabase-repo/document-libraries.js";
 import { makeTeamDocumentsRepo } from "./supabase-repo/team-documents.js";
@@ -294,6 +299,26 @@ async function workspaceIdByAgentActor(
       const workspaceId =
         typeof row?.default_workspace_id === "string" ? row.default_workspace_id.trim() : "";
       if (id && workspaceId) defaults.set(id, workspaceId);
+    }
+  }
+  // Archiving a workspace leaves `default_workspace_id` pointing at it, so that
+  // restoring it restores the default. Until then the agent has none: the seat
+  // stays empty and the daemon picks the folder, as for an agent never given a
+  // default. Seating it anyway put new chats in a workspace the user retired.
+  const defaultIds = [...new Set(defaults.values())];
+  if (defaultIds.length > 0) {
+    const archived = await chunkedIn(defaultIds, async (chunk: string[]) => {
+      const { data, error } = await supabase
+        .from("workspaces")
+        .select("id")
+        .in("id", chunk)
+        .eq("archived", true);
+      if (error) throw error;
+      return data ?? [];
+    });
+    const archivedIds = new Set(archived.map((row) => row.id));
+    for (const [actorId, workspaceId] of defaults) {
+      if (archivedIds.has(workspaceId)) defaults.delete(actorId);
     }
   }
   const out = new Map<string, string>();
@@ -470,11 +495,17 @@ async function participantWorkspacesFromBindings(
   return out;
 }
 
+/**
+ * `baseName`, or the first `baseName (n)` no other row of the agent holds.
+ * Archived rows count: `workspaces_team_id_agent_id_name_key` covers them too.
+ * `excludeId` is the row being renamed, whose own name is free to it.
+ */
 async function findUniqueWorkspaceName(
   supabase,
   teamId: string,
   agentId: string | null | undefined,
   baseName: string,
+  excludeId: string | null = null,
 ): Promise<string> {
   let candidate = baseName;
   let suffix = 2;
@@ -485,12 +516,29 @@ async function findUniqueWorkspaceName(
       .eq("team_id", teamId)
       .eq("name", candidate);
     query = agentId ? query.eq("agent_id", agentId) : query.is("agent_id", null);
+    if (excludeId) query = query.neq("id", excludeId);
     const { data, error } = await query.limit(1);
     if (error) throw error;
     if (!data?.length) return candidate;
     candidate = `${baseName} (${suffix})`;
     suffix += 1;
   }
+}
+
+/**
+ * The row to reuse among those registered for one folder: the live one if there
+ * is one, else the most recently archived. A folder can have archived rows next
+ * to its live row (20260914010000 archived the duplicates it found), and
+ * reviving one of those collides with the live row on `workspaces_team_path_unique`.
+ */
+function pickWorkspaceRowForPath(rows: any[]): { id: string; archived: boolean } | null {
+  const live = rows.find((row) => row.archived !== true);
+  if (live) return live;
+  return rows.reduce(
+    (latest, row) =>
+      latest && String(latest.updated_at ?? "") >= String(row.updated_at ?? "") ? latest : row,
+    null,
+  );
 }
 
 /**
@@ -2512,35 +2560,37 @@ export function createSupabaseBusinessRepository(options) {
       // resolution used to reject every daemon `POST /v1/workspaces`.
       const { createdByMemberId, agentId } = await this.resolveWorkspaceUpsertAuth(input);
 
-      // Dedup key: explicit `id` always wins. Otherwise reuse by (team, path)
-      // or by (team, agent, name) — the table's unique constraint is
-      // (team_id, agent_id, name), and onConflict:"id" alone mints a fresh
-      // UUID that collides with that constraint when re-adding an existing /
-      // archived workspace.
+      // Dedup key: explicit `id` always wins, then the folder, (team, path).
+      // A name never identifies a folder: two projects called `app` are two
+      // workspaces, and taking over the archived one moved its sessions onto
+      // the other's files. The name only has to stay clear of the table's
+      // unique (team_id, agent_id, name), archived rows included.
       let targetId = input.id ?? null;
       const normalizedPath = normalizeWorkspacePath(input.path ?? input.slug ?? null);
       let resolvedName = input.name;
+      let matchedByPath = false;
 
       if (!targetId && normalizedPath) {
         const { data: byKey, error: keyErr } = await supabase
           .from("workspaces")
-          .select("id")
+          .select("id, archived, updated_at")
           .eq("team_id", input.teamId)
-          .eq("path_key", normalizedPath)
-          .limit(1);
+          .eq("path_key", normalizedPath);
         if (keyErr) throw keyErr;
-        if (byKey?.[0]?.id) targetId = byKey[0].id;
-      }
-
-      if (!targetId && normalizedPath) {
-        const { data: byPath, error: pathErr } = await supabase
-          .from("workspaces")
-          .select("id")
-          .eq("team_id", input.teamId)
-          .in("path", [normalizedPath, `${normalizedPath}/`])
-          .limit(1);
-        if (pathErr) throw pathErr;
-        if (byPath?.[0]?.id) targetId = byPath[0].id;
+        let match = pickWorkspaceRowForPath(byKey ?? []);
+        if (!match || match.archived) {
+          const { data: byPath, error: pathErr } = await supabase
+            .from("workspaces")
+            .select("id, archived, updated_at")
+            .eq("team_id", input.teamId)
+            .in("path", [normalizedPath, `${normalizedPath}/`]);
+          if (pathErr) throw pathErr;
+          match = pickWorkspaceRowForPath([...(byKey ?? []), ...(byPath ?? [])]);
+        }
+        if (match) {
+          targetId = match.id;
+          matchedByPath = true;
+        }
       }
 
       if (!targetId) {
@@ -2559,7 +2609,8 @@ export function createSupabaseBusinessRepository(options) {
           const existingPath = normalizeWorkspacePath(existingByName.path);
           if (normalizedPath && existingPath === normalizedPath) {
             targetId = existingByName.id;
-          } else if (existingByName.archived) {
+          } else if (existingByName.archived && !normalizedPath && !existingPath) {
+            // Neither side has a folder, so the name is all there is to go by.
             targetId = existingByName.id;
           } else {
             resolvedName = await findUniqueWorkspaceName(
@@ -2579,7 +2630,7 @@ export function createSupabaseBusinessRepository(options) {
       if (targetId) {
         const { data: existing, error: existingErr } = await supabase
           .from("workspaces")
-          .select("agent_id, created_by_member_id, archived, updated_at")
+          .select("name, agent_id, created_by_member_id, archived, updated_at")
           .eq("id", targetId)
           .maybeSingle();
         if (existingErr) throw existingErr;
@@ -2596,6 +2647,19 @@ export function createSupabaseBusinessRepository(options) {
         }
         if (existing?.archived === true && typeof existing.updated_at === "string") {
           archivedAtBeforeRevive = existing.updated_at;
+        }
+        // Clients name a workspace after its folder, so registering `/b/app`
+        // again asks for `app` though its row is `app (2)` because `/a/app` has
+        // that name. Keep the row's own name then, instead of failing on it.
+        if (matchedByPath && existing && existing.name !== resolvedName) {
+          const free = await findUniqueWorkspaceName(
+            supabase,
+            input.teamId,
+            agentIdForRow,
+            resolvedName,
+            targetId,
+          );
+          if (free !== resolvedName) resolvedName = existing.name || free;
         }
       }
 
@@ -5250,12 +5314,37 @@ export function createSupabaseBusinessRepository(options) {
         if (error) throw error;
         rows = data ?? [];
       }
-      if (!rows.length) return [];
+      const installs =
+        rows.length && subjectActorId
+          ? await teamSkillInstallRows(supabase, subjectActorId, rows.map((r: any) => r.id))
+          : new Map();
+      const mappedTeamSkills = rows.map((r: any) => mapTeamSkillRow(r, installs.get(r.id)));
 
-      const installs = subjectActorId
-        ? await teamSkillInstallRows(supabase, subjectActorId, rows.map((r: any) => r.id))
-        : new Map();
-      return rows.map((r: any) => mapTeamSkillRow(r, installs.get(r.id)));
+      // Project partner-managed capability-pack skills onto every team of
+      // orgs bound to that partner (§4.3 / §7.3). A non-deprecated local skill
+      // with the same slug stays visible so customized copies are not hidden.
+      let projectedSkills: Record<string, unknown>[] = [];
+      if (subjectActorId) {
+        const admin = await serviceRoleClient("project partner team skills");
+        const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+        if (skillsBySlug.size > 0) {
+          const activeLocalSlugs = new Set(
+            rows
+              .filter((r: any) => r.status !== "deprecated")
+              .map((r: any) => String(r.slug)),
+          );
+          for (const proj of skillsBySlug.values()) {
+            if (activeLocalSlugs.has(proj.skillRow.slug)) continue;
+            if (opts.status && opts.status !== "published") continue;
+            if (opts.category && proj.skillRow.category !== opts.category) continue;
+            projectedSkills.push(mapProjectedPartnerSkillRow(teamId, proj));
+          }
+        }
+      }
+      if (!projectedSkills.length) return mappedTeamSkills;
+      return [...mappedTeamSkills, ...projectedSkills].sort((a: any, b: any) =>
+        String(a.slug).localeCompare(String(b.slug)),
+      );
     },
 
     async getTeamSkill(teamId, slug, opts: any = {}) {
@@ -5270,7 +5359,40 @@ export function createSupabaseBusinessRepository(options) {
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!data) throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      if (!data || data.status === "deprecated") {
+        if (subjectActorId) {
+          const admin = await serviceRoleClient("project partner team skill");
+          const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+          const proj = skillsBySlug.get(slug);
+          if (proj) {
+            const { data: mVersions, error: mvErr } = await admin
+              .from("marketplace_skill_versions")
+              .select("*")
+              .eq("skill_id", proj.skillRow.id)
+              .not("published_at", "is", null)
+              .order("version", { ascending: false });
+            if (mvErr) throw mvErr;
+            return {
+              ...mapProjectedPartnerSkillRow(teamId, proj),
+              versions: (mVersions ?? []).map((v: any) => ({
+                version: v.version,
+                contentHash: v.content_hash,
+                size: v.size ?? 0,
+                changelog: v.changelog,
+                summary: v.summary,
+                whenToUse: v.when_to_use ?? "",
+                whenNotToUse: v.when_not_to_use ?? "",
+                requires: v.requires ?? null,
+                createdBy: v.created_by ?? null,
+                createdAt: v.created_at ? new Date(v.created_at).toISOString() : null,
+              })),
+            };
+          }
+        }
+        if (!data) {
+          throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        }
+      }
 
       const { data: versions, error: vErr } = await supabase
         .from("team_skill_versions")
@@ -5589,12 +5711,39 @@ export function createSupabaseBusinessRepository(options) {
     async getTeamSkillVersion(teamId, slug, version) {
       const { data: skill, error } = await supabase
         .from("team_skills")
-        .select("id, slug")
+        .select("id, slug, status")
         .eq("team_id", teamId)
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!skill) throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      if (!skill || skill.status === "deprecated") {
+        const caller = await this.resolveCallerActorForTeam(teamId);
+        if (caller?.id) {
+          const admin = await serviceRoleClient("project partner skill version");
+          const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+          const proj = skillsBySlug.get(slug);
+          if (proj) {
+            const { data: mVer, error: mvErr } = await admin
+              .from("marketplace_skill_versions")
+              .select("*")
+              .eq("skill_id", proj.skillRow.id)
+              .eq("version", version)
+              .not("published_at", "is", null)
+              .maybeSingle();
+            if (mvErr) throw mvErr;
+            if (!mVer) throw new ApiError(404, "not_found", `version ${version} not found`);
+            return {
+              ...mapTeamSkillVersionRow(mVer),
+              slug: proj.skillRow.slug,
+              skillId: proj.skillRow.id,
+              teamId,
+            };
+          }
+        }
+        if (!skill) {
+          throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        }
+      }
 
       const { data, error: vErr } = await supabase
         .from("team_skill_versions")
@@ -5610,12 +5759,45 @@ export function createSupabaseBusinessRepository(options) {
     async getTeamSkillDownload(teamId, slug, version) {
       const { data: skill, error } = await supabase
         .from("team_skills")
-        .select("id, slug")
+        .select("id, slug, status")
         .eq("team_id", teamId)
         .eq("slug", slug)
         .maybeSingle();
       if (error) throw error;
-      if (!skill) throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+      if (!skill || skill.status === "deprecated") {
+        const caller = await this.resolveCallerActorForTeam(teamId);
+        if (caller?.id) {
+          const admin = await serviceRoleClient("download projected partner skill");
+          const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+          const proj = skillsBySlug.get(slug);
+          if (proj) {
+            const { data: mVer, error: mvErr } = await admin
+              .from("marketplace_skill_versions")
+              .select("*")
+              .eq("skill_id", proj.skillRow.id)
+              .eq("version", version)
+              .not("published_at", "is", null)
+              .maybeSingle();
+            if (mvErr) throw mvErr;
+            if (!mVer) throw new ApiError(404, "not_found", `version ${version} not found`);
+            if (!mVer.object_path) {
+              throw new ApiError(
+                409,
+                "blob_missing",
+                `partner skill package path missing for ${slug}@${version}`,
+              );
+            }
+            return {
+              contentHash: mVer.content_hash,
+              size: mVer.size ?? 0,
+              ossKey: mVer.object_path,
+            };
+          }
+        }
+        if (!skill) {
+          throw new ApiError(404, "not_found", `skill not found: ${slug}`);
+        }
+      }
 
       const { data: ver, error: vErr } = await supabase
         .from("team_skill_versions")
@@ -5878,16 +6060,50 @@ export function createSupabaseBusinessRepository(options) {
         .eq("team_id", teamId)
         .eq("actor_id", actorId);
       if (error) throw error;
-      return (data ?? [])
-        .map((r: any) => ({
-          ...mapTeamSkillInstallRow(r),
-          slug: r.team_skills?.slug ?? null,
-          latestVersion: r.team_skills?.latest_version ?? 0,
-          status: r.team_skills?.status ?? null,
-          hasUpdate: (r.installed_version ?? 0) < (r.team_skills?.latest_version ?? 0),
-        }))
-        .sort((a: any, b: any) => String(a.slug).localeCompare(String(b.slug)));
+      const items = (data ?? []).map((r: any) => ({
+        ...mapTeamSkillInstallRow(r),
+        slug: r.team_skills?.slug ?? null,
+        latestVersion: r.team_skills?.latest_version ?? 0,
+        status: r.team_skills?.status ?? null,
+        hasUpdate: (r.installed_version ?? 0) < (r.team_skills?.latest_version ?? 0),
+      }));
+
+      // Include org_required partner skills so amuxd's TeamSkillReconciler
+      // installs and updates them automatically for both local and shared agents.
+      const admin = await serviceRoleClient("project partner skill installs");
+      const { skillsBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+      if (skillsBySlug.size > 0) {
+        const activeExistingSlugs = new Set(
+          items
+            .filter((it: any) => it.status !== "deprecated")
+            .map((it: any) => String(it.slug)),
+        );
+        for (const proj of skillsBySlug.values()) {
+          if (proj.installPolicy !== "org_required") continue;
+          if (activeExistingSlugs.has(proj.skillRow.slug)) continue;
+          items.push({
+            id: `partner:${proj.provider}:${proj.skillRow.id}`,
+            teamId,
+            actorId,
+            skillId: proj.skillRow.id,
+            installedVersion: proj.effectiveVersion,
+            scope: "global",
+            workspaceId: null,
+            installedAt: proj.skillRow.updated_at ?? null,
+            slug: proj.skillRow.slug,
+            latestVersion: proj.effectiveVersion,
+            status: "published",
+            hasUpdate: false,
+          });
+        }
+      }
+
+      return items.sort((a: any, b: any) => String(a.slug).localeCompare(String(b.slug)));
     },
+
+    ...makePartnerPacksRepo({
+      serviceRoleClient,
+    }),
 
     ...makeSupabaseMarketplaceMethods({
       supabase,
@@ -5936,13 +6152,15 @@ export function createSupabaseBusinessRepository(options) {
       resolveCallerActorForTeam: callerActorForTeam,
     }),
 
-    // ─── Team declarative dynamic UI templates (#2815) ──────────────────────
+    // ─── Team declarative dynamic UI templates (#2815, #2933) ───────────────
     ...createUiTemplatesRepo({
       client: supabase,
       getUserId: async () => {
         const { data } = await getCurrentUser();
         return data?.user?.id ?? null;
       },
+      serviceRoleClient,
+      resolveCallerActorForTeam: callerActorForTeam,
     }),
 
     // ─── Self-built app declared chat views (#2816) ─────────────────────────
@@ -5972,11 +6190,12 @@ export function createSupabaseBusinessRepository(options) {
     // the binary is placed by the local daemon, not by this row.
     ...makeCapabilityPacksRepo({
       supabase,
+      serviceRoleClient,
       resolveCallerActorForTeam: callerActorForTeam,
     }),
 
     // ─── Skill approvals ─────────────────────────────────────────────────────
-    // docs/specs/2026-12-24-skill-approval-phase1-design.md
+    // docs/specs/2026-12-31-approval-token-connections.md
     ...makeApprovalsRepo({
       supabase,
       serviceRoleClient,

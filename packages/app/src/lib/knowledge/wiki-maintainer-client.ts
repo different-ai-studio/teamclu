@@ -580,9 +580,11 @@ export async function prepareWikiMaintenance(
   // Live owner/admin ACL list. Any failure stops before local files are touched.
   const acl = await getBackend().knowledgeAcl.listKnowledgeAcl(teamId)
   const restricted = restrictedDocumentPrefixes(acl)
-  const known = await listKnownDocuments(teamId)
-  const selectedKnown = known.filter(
-    (item) => isUnderSelected(item.path, folders) && !isRestrictedDocument(item.path, restricted),
+  // The compiler gets the whole listing, not just the selection: a source it
+  // compiled earlier that is neither on disk nor listed here counts as deleted,
+  // and its pages are withdrawn.
+  const known = (await listKnownDocuments(teamId)).filter(
+    (item) => !isRestrictedDocument(item.path, restricted),
   )
   const [localPaths, importedPaths] = await Promise.all([
     invoke<string[]>('kb_maintainer_list_local_documents', {
@@ -594,10 +596,17 @@ export async function prepareWikiMaintenance(
   const local = new Set(localPaths)
   const imported = new Set(importedPaths)
   // Only lazy-fetch never-downloaded files. Paths already imported but missing
-  // on disk were deleted by the user and must retract, not resurrect.
-  const missing = selectedKnown
+  // on disk were deleted by the user and must retract, not resurrect. A file the
+  // compiler cannot read is not worth a download, nor a failed one a stop.
+  const missing = known
     .map((item) => item.path)
-    .filter((path) => !local.has(path) && !imported.has(path))
+    .filter(
+      (path) =>
+        isUnderSelected(path, folders) &&
+        normalizeWikiSource(path) === path &&
+        !local.has(path) &&
+        !imported.has(path),
+    )
   if (missing.length > 0) {
     const fetched = await fetchDocuments(teamId, missing)
     if (fetched !== missing.length) {
@@ -657,12 +666,18 @@ export async function prepareWikiMaintenance(
           })
         } catch (error) {
           checkpointFailure = error
-          await invoke('kb_maintainer_ack_checkpoint', {
-            teamId,
-            generation: checkpoint.manifest.generation,
-            accepted: false,
-            manifest: null,
-          })
+          try {
+            await invoke('kb_maintainer_ack_checkpoint', {
+              teamId,
+              generation: checkpoint.manifest.generation,
+              accepted: false,
+              manifest: null,
+            })
+          } catch (ackError) {
+            // Must not reject the queue: that would hide `checkpointFailure`
+            // and skip `unlisten` below.
+            console.error('[WikiMaintainer] checkpoint ack failed:', ackError)
+          }
         }
       })
     },
@@ -678,7 +693,7 @@ export async function prepareWikiMaintenance(
         expectedGeneration: status.generation,
         configVersion,
         aclPrefixes: acl.map((rule) => rule.pathPrefix),
-        known: selectedKnown,
+        known,
         visionChoice: visionChoice ?? 'ask',
         largeSourceChoices: largeSourceChoices ?? null,
       },

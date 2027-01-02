@@ -21,6 +21,7 @@ vi.mock('@/lib/daemon/daemon-local-client', () => ({
   searchDocuments: h.searchDocuments,
   fetchDocuments: h.fetchDocuments,
 }))
+vi.mock('@tauri-apps/plugin-fs', () => ({ exists: vi.fn(async () => false) }))
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: (sel: (s: { selectFile: typeof h.selectFile }) => unknown) =>
     sel({ selectFile: h.selectFile }),
@@ -124,6 +125,32 @@ describe('DocumentsSearchResults', () => {
     await waitFor(() => {
       expect(screen.getByTestId('documents-search-error')).toBeTruthy()
     })
+  })
+
+  // The daemon answers 200 with a count of zero when the pull itself failed.
+  it('does not open a lazy hit that did not arrive', async () => {
+    h.searchDocuments.mockResolvedValue({
+      results: [
+        {
+          path: 'documents/hr/合同.pdf',
+          name: '合同.pdf',
+          folder: 'documents/hr',
+          snippet: '',
+          matchKind: 'filename',
+          materialized: false,
+          score: 80,
+        },
+      ],
+      indexed: 1,
+      query: '合同',
+    })
+    h.fetchDocuments.mockResolvedValue(0)
+    render(
+      <DocumentsSearchResults teamId="team-1" documentsRoot="/sync/documents" query="合同" />,
+    )
+    fireEvent.click(await screen.findByTestId('documents-search-hit'))
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
+    expect(h.selectFile).not.toHaveBeenCalled()
   })
 
   it('does not open a lazy hit when download fails', async () => {

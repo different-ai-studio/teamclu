@@ -272,8 +272,9 @@ impl DeliveryManager {
     // ==================== WeCom ====================
 
     /// Send via WeCom through amuxd's running gateway (not the desktop process).
-    /// Target format: "single:{userid}" or "group:{chatid}" or raw "{userid}"
-    /// If target is empty, falls back to ownerId auto-recorded by the amuxd WeCom gateway.
+    /// Target format: "single:{userid}" or "group:{chatid}" or raw "{userid}",
+    /// with "bot:{bot_id}/" in front to say which bot sends it.
+    /// If target is empty, falls back to an ownerId left in an older config.
     async fn send_wecom(&self, target: &str, message: &str) -> Result<(), String> {
         let dispatch_target = if target.is_empty() {
             format!("user:{}", self.resolve_wecom_owner_id()?)
@@ -350,13 +351,24 @@ impl DeliveryManager {
             }
         }
 
-        Err("No WeCom target specified and ownerId is not set. \
-             Send a DM to the bot first so ownerId is auto-recorded."
+        Err("No WeCom conversation is set for this job. \
+             Edit the job and choose one under Delivery."
             .to_string())
     }
 }
 
 fn wecom_cron_target_to_dispatch(target: &str) -> Result<String, String> {
+    if let Some(rest) = target.strip_prefix("bot:") {
+        return match rest.split_once('/') {
+            Some((bot, chat)) if !bot.trim().is_empty() => Ok(format!(
+                "bot:{bot}/{}",
+                wecom_cron_target_to_dispatch(chat)?
+            )),
+            _ => Err(
+                "WeCom target must be bot:<bot_id>/single:<id> or bot:<bot_id>/group:<id>".into(),
+            ),
+        };
+    }
     if let Some(id) = target.strip_prefix("single:") {
         return Ok(format!("user:{id}"));
     }
@@ -481,6 +493,16 @@ mod tests {
             "chat:chat-1"
         );
         assert_eq!(wecom_cron_target_to_dispatch("bob").unwrap(), "user:bob");
+        assert_eq!(
+            wecom_cron_target_to_dispatch("bot:b1/single:alice").unwrap(),
+            "bot:b1/user:alice"
+        );
+        assert_eq!(
+            wecom_cron_target_to_dispatch("bot:b1/group:chat-1").unwrap(),
+            "bot:b1/chat:chat-1"
+        );
+        assert!(wecom_cron_target_to_dispatch("bot:b1").is_err());
+        assert!(wecom_cron_target_to_dispatch("bot:/single:alice").is_err());
     }
 
     #[test]

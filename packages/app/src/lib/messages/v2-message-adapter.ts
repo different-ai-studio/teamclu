@@ -76,10 +76,6 @@ export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undef
     a.params && typeof a.params === "object" && !Array.isArray(a.params)
       ? (a.params as Record<string, string | number>)
       : {};
-  const beforeValues =
-    a.beforeValues && typeof a.beforeValues === "object" && !Array.isArray(a.beforeValues)
-      ? (a.beforeValues as Record<string, unknown>)
-      : {};
   const paramLabels =
     a.paramLabels && typeof a.paramLabels === "object" && !Array.isArray(a.paramLabels)
       ? (a.paramLabels as Record<string, string>)
@@ -97,7 +93,6 @@ export function parseSkillApproval(m: TeamcluMessage): SkillApprovalView | undef
     status,
     params,
     ...(paramLabels ? { paramLabels } : {}),
-    beforeValues,
     reason: typeof a.reason === "string" ? a.reason : "",
     ...(decidedByActorId ? { decidedByActorId } : {}),
     ...(decisionNote ? { decisionNote } : {}),
@@ -196,6 +191,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
                 : undefined,
     nativeSkillViolations,
     turnFailureReason: failed ? turnFailureReasonFromReplies([m]) : undefined,
+    credits: m.kind === MessageKind.AGENT_REPLY ? creditsFromReplies([m]) : undefined,
     parts: displayContent
       ? [
           {
@@ -267,11 +263,13 @@ function withTurnReplyExtras(
   }
   const memoryCitations = Array.from(citationsById.values());
   const memoryProposedCandidateIds = Array.from(candidateIds);
+  const credits = creditsFromReplies(uniqueReplies);
   if (
     !replyAttachments?.length &&
     knowledgeSources.length === 0 &&
     memoryCitations.length === 0 &&
-    memoryProposedCandidateIds.length === 0
+    memoryProposedCandidateIds.length === 0 &&
+    credits === undefined
   ) {
     return msg;
   }
@@ -281,7 +279,17 @@ function withTurnReplyExtras(
     ...(knowledgeSources.length > 0 ? { knowledgeSources } : {}),
     ...(memoryCitations.length ? { memoryCitations } : {}),
     ...(memoryProposedCandidateIds.length ? { memoryProposedCandidateIds } : {}),
+    ...(credits !== undefined ? { credits } : {}),
   };
+}
+
+function creditsFromReplies(replies: TeamcluMessage[]): number | undefined {
+  for (let i = replies.length - 1; i >= 0; i--) {
+    const raw = parseMetadata(replies[i]).credits;
+    const credits = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+    if (Number.isFinite(credits) && credits > 0) return credits;
+  }
+  return undefined;
 }
 
 function parseMetadata(m: TeamcluMessage): Record<string, unknown> {

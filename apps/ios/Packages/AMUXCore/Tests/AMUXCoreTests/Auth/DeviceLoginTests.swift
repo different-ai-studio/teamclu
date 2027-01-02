@@ -41,6 +41,42 @@ final class DeviceLoginQRCodeTests: XCTestCase {
         XCTAssertEqual(DeviceLoginQRCode.code(from: "https://api.teamclu.cn/device-login?code=\(code)"), code)
         XCTAssertEqual(DeviceLoginQRCode.code(from: "http://localhost:9000/device-login/?code=\(code)"), code)
     }
+
+    func testParsesServerFromQueryAndWebOrigin() {
+        XCTAssertEqual(
+            DeviceLoginQRCode.parse("teamclu://device-login?code=\(code)&server=https%3A%2F%2Fteamclu.mx5.cn%2F"),
+            DeviceLoginPayload(code: code, server: URL(string: "https://teamclu.mx5.cn"))
+        )
+        XCTAssertEqual(
+            DeviceLoginQRCode.parse("https://proxy.example/device-login?code=\(code)&server=https%3A%2F%2Fteamclu.mx5.cn"),
+            DeviceLoginPayload(code: code, server: URL(string: "https://teamclu.mx5.cn"))
+        )
+        XCTAssertEqual(
+            DeviceLoginQRCode.parse("https://teamclu.mx5.cn/device-login?code=\(code)"),
+            DeviceLoginPayload(code: code, server: URL(string: "https://teamclu.mx5.cn"))
+        )
+        XCTAssertEqual(
+            DeviceLoginQRCode.parse("http://localhost:9000/device-login?code=\(code)"),
+            DeviceLoginPayload(code: code, server: URL(string: "http://localhost:9000"))
+        )
+        XCTAssertEqual(
+            DeviceLoginQRCode.parse("teamclu://device-login?code=\(code)"),
+            DeviceLoginPayload(code: code, server: nil)
+        )
+        XCTAssertEqual(
+            DeviceLoginQRCode.parse("teamclu://device-login?code=\(code)&server="),
+            DeviceLoginPayload(code: code, server: nil)
+        )
+    }
+
+    func testRejectsInvalidServerParameter() {
+        XCTAssertNil(DeviceLoginQRCode.parse("teamclu://device-login?code=\(code)&server=javascript%3Aalert(1)"))
+        XCTAssertNil(DeviceLoginQRCode.parse("teamclu://device-login?code=\(code)&server=ftp%3A%2F%2Fexample.com"))
+        XCTAssertNil(DeviceLoginQRCode.parse("teamclu://device-login?code=\(code)&server=https%3A%2F%2Fuser%3Apass%40teamclu.mx5.cn"))
+        XCTAssertNil(DeviceLoginQRCode.normalizeServer("teamclu.mx5.cn"))
+        XCTAssertEqual(DeviceLoginQRCode.displayHost(for: URL(string: "https://teamclu.mx5.cn")!), "teamclu.mx5.cn")
+        XCTAssertEqual(DeviceLoginQRCode.displayHost(for: URL(string: "https://teamclu.mx5.cn:8443/api")!), "teamclu.mx5.cn:8443/api")
+    }
 }
 
 // MARK: - HTTP client
@@ -305,7 +341,7 @@ final class DeviceLoginFlowTests: XCTestCase {
         let recorder = AdoptRecorder()
         let flow = makeFlow(api, recorder: recorder)
         flow.startFromLink(code: "link-code")
-        XCTAssertEqual(flow.phase, .confirmingLink(code: "link-code"))
+        XCTAssertEqual(flow.phase, .confirmingLink(code: "link-code", server: nil))
         XCTAssertFalse(flow.isBusy)
         XCTAssertFalse(flow.submit(scanned: "teamclu://device-login?code=other"), "no scan while the link waits")
         for _ in 0..<50 { await Task.yield() }
@@ -339,5 +375,135 @@ final class DeviceLoginFlowTests: XCTestCase {
         XCTAssertEqual(DeviceLoginAccount(displayName: "Ada", orgName: nil).label, "Ada")
         XCTAssertEqual(DeviceLoginAccount(displayName: " ", orgName: "Acme").label, "Acme")
         XCTAssertNil(DeviceLoginAccount(displayName: nil, orgName: nil).label)
+    }
+
+    func testScanSwitchesServerAfterProbeAndClaimsTargetServer() async {
+        let defaultAPI = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [
+            .success(.init(status: .consumed, refreshToken: "rt-default")),
+        ])
+        let targetAPI = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [
+            .success(.init(status: .consumed, refreshToken: "rt-private")),
+        ])
+        let probed = LockedBox<URL>()
+        var adoptedServers: [URL] = []
+        var activeServer = URL(string: "https://api.teamclu.cn")!
+        let recorder = AdoptRecorder()
+
+        let flow = DeviceLoginFlow(
+            api: defaultAPI,
+            deviceLabel: "iPhone",
+            currentBaseURL: { activeServer },
+            makeAPI: { _ in targetAPI },
+            probeServer: { url in
+                probed.set(url)
+                return .reachable
+            },
+            adoptServer: { url in
+                adoptedServers.append(url)
+                activeServer = url
+            },
+            sleep: { _ in },
+            adopt: { recorder.tokens.append($0) }
+        )
+
+        XCTAssertTrue(flow.submit(scanned: "https://teamclu.mx5.cn/device-login?code=code-private"))
+        for _ in 0..<200 where flow.phase != .signedIn { await Task.yield() }
+        XCTAssertEqual(flow.phase, .signedIn)
+        XCTAssertEqual(probed.get(), URL(string: "https://teamclu.mx5.cn"))
+        XCTAssertEqual(adoptedServers, [URL(string: "https://teamclu.mx5.cn")!])
+        let defaultCodes = await defaultAPI.claimedCodes
+        let targetCodes = await targetAPI.claimedCodes
+        XCTAssertEqual(defaultCodes, [])
+        XCTAssertEqual(targetCodes, ["code-private"])
+        XCTAssertEqual(recorder.tokens, ["rt-private"])
+    }
+
+    func testLinkWithServerWaitsForConfirmationBeforeProbingOrSwitching() async {
+        let defaultAPI = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [])
+        let targetAPI = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [
+            .success(.init(status: .consumed, refreshToken: "rt-link-private")),
+        ])
+        let probed = LockedBox<URL>()
+        var adoptedServers: [URL] = []
+        let recorder = AdoptRecorder()
+
+        let flow = DeviceLoginFlow(
+            api: defaultAPI,
+            deviceLabel: "iPhone",
+            currentBaseURL: { URL(string: "https://api.teamclu.cn") },
+            makeAPI: { _ in targetAPI },
+            probeServer: { url in
+                probed.set(url)
+                return .reachable
+            },
+            adoptServer: { adoptedServers.append($0) },
+            sleep: { _ in },
+            adopt: { recorder.tokens.append($0) }
+        )
+
+        let targetURL = URL(string: "https://teamclu.mx5.cn/")!
+        flow.startFromLink(code: "link-code", server: targetURL)
+        XCTAssertEqual(flow.phase, .confirmingLink(code: "link-code", server: URL(string: "https://teamclu.mx5.cn")))
+        XCTAssertNil(probed.get())
+        XCTAssertEqual(adoptedServers, [])
+
+        flow.confirmLink()
+        for _ in 0..<200 where flow.phase != .signedIn { await Task.yield() }
+        XCTAssertEqual(flow.phase, .signedIn)
+        XCTAssertEqual(probed.get(), URL(string: "https://teamclu.mx5.cn"))
+        XCTAssertEqual(adoptedServers, [URL(string: "https://teamclu.mx5.cn")!])
+        XCTAssertEqual(recorder.tokens, ["rt-link-private"])
+    }
+
+    func testSameServerSkipsProbeAndSwitch() async {
+        let api = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [
+            .success(.init(status: .consumed, refreshToken: "rt-same")),
+        ])
+        let probed = LockedBox<URL>()
+        var adoptedServers: [URL] = []
+        let recorder = AdoptRecorder()
+
+        let flow = DeviceLoginFlow(
+            api: api,
+            deviceLabel: "iPhone",
+            currentBaseURL: { URL(string: "https://api.teamclu.cn/") },
+            probeServer: { url in
+                probed.set(url)
+                return .reachable
+            },
+            adoptServer: { adoptedServers.append($0) },
+            sleep: { _ in },
+            adopt: { recorder.tokens.append($0) }
+        )
+
+        await flow.run(code: "same-code", server: URL(string: "https://api.teamclu.cn"))
+        XCTAssertEqual(flow.phase, .signedIn)
+        XCTAssertNil(probed.get())
+        XCTAssertEqual(adoptedServers, [])
+        XCTAssertEqual(recorder.tokens, ["rt-same"])
+    }
+
+    func testProbeFailureDoesNotSwitchServer() async {
+        let api = StubDeviceLoginAPI(claim: .success(validClaim), redeems: [])
+        var adoptedServers: [URL] = []
+        let flow = DeviceLoginFlow(
+            api: api,
+            deviceLabel: "iPhone",
+            currentBaseURL: { URL(string: "https://api.teamclu.cn") },
+            probeServer: { _ in .badStatus(404) },
+            adoptServer: { adoptedServers.append($0) },
+            sleep: { _ in },
+            adopt: { _ in }
+        )
+
+        await flow.run(code: "bad-server-code", server: URL(string: "https://not-teamclu.example"))
+        XCTAssertEqual(adoptedServers, [])
+        let claimed = await api.claimedCodes
+        XCTAssertEqual(claimed, [])
+        if case .failed(.failed(let message)) = flow.phase {
+            XCTAssertTrue(message.contains("404"))
+        } else {
+            XCTFail("expected failed server probe, got \(flow.phase)")
+        }
     }
 }

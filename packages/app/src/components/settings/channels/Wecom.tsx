@@ -874,6 +874,23 @@ export function WeComChannel() {
                           <span className="font-mono">{status.lastFrameAt}</span>
                         </p>
                       ) : null}
+                      {typeof status?.disconnectedSecs === 'number' ? (
+                        <p className="text-[11px] text-faint">
+                          {t('settings.channels.wecom.disconnectedSecs', {
+                            defaultValue: 'Disconnected for {{secs}}s',
+                            secs: status.disconnectedSecs,
+                          })}
+                        </p>
+                      ) : null}
+                      {(status?.outboxDroppedFull || status?.outboxDroppedRetries) ? (
+                        <p className="text-[11px] text-red-600">
+                          {t('settings.channels.wecom.outboxDropped', {
+                            defaultValue: 'Outbox dropped {{full}} full / {{retries}} retries',
+                            full: status.outboxDroppedFull ?? 0,
+                            retries: status.outboxDroppedRetries ?? 0,
+                          })}
+                        </p>
+                      ) : null}
                     </div>
                   )
                 )}
@@ -1031,6 +1048,51 @@ export function WeComChannel() {
             <Bot className="h-4 w-4" />
             {t('settings.channels.wecom.addBot', 'Add bot')}
           </Button>
+
+          <div className="space-y-2 rounded-lg border border-border-soft bg-background/50 p-3">
+            <label className="text-xs text-muted-foreground">
+              {t('settings.channels.wecom.allowFrom', 'Allowed sender userids (one per line, empty = everyone)')}
+            </label>
+            <textarea
+              value={(localConfig.allowFrom ?? []).join('\n')}
+              onChange={(e) => {
+                updateLocalConfig({
+                  allowFrom: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean),
+                })
+                setWecomHasChanges(true)
+              }}
+              rows={3}
+              className="w-full rounded-[7px] border border-border bg-paper px-3 py-2 text-[13px] transition-colors focus:border-foreground/30 focus:outline-none"
+            />
+            <label className="text-xs text-muted-foreground">
+              {t('settings.channels.wecom.groupAllowFrom', 'Allowed group chat ids (one per line, empty = any group)')}
+            </label>
+            <textarea
+              value={(localConfig.groupAllowFrom ?? []).join('\n')}
+              onChange={(e) => {
+                updateLocalConfig({
+                  groupAllowFrom: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean),
+                })
+                setWecomHasChanges(true)
+              }}
+              rows={2}
+              className="w-full rounded-[7px] border border-border bg-paper px-3 py-2 text-[13px] transition-colors focus:border-foreground/30 focus:outline-none"
+            />
+            <label className="text-xs text-muted-foreground">
+              {t('settings.channels.wecom.approvalFrom', 'Group tool approvers (one userid per line; the requester can always approve)')}
+            </label>
+            <textarea
+              value={(localConfig.approvalFrom ?? []).join('\n')}
+              onChange={(e) => {
+                updateLocalConfig({
+                  approvalFrom: e.target.value.split('\n').map((s) => s.trim()).filter(Boolean),
+                })
+                setWecomHasChanges(true)
+              }}
+              rows={2}
+              className="w-full rounded-[7px] border border-border bg-paper px-3 py-2 text-[13px] transition-colors focus:border-foreground/30 focus:outline-none"
+            />
+          </div>
 
           <p className="text-xs text-muted-foreground flex items-center gap-1">
             <Shield className="h-3 w-3" />

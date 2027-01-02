@@ -28,7 +28,8 @@ To reproduce CI exactly (same image, empty database, all migrations):
 
 ```sh
 docker run -d --name pgtap -e POSTGRES_PASSWORD=postgres \
-  public.ecr.aws/supabase/postgres:17.6.1.106
+  public.ecr.aws/supabase/postgres:17.6.1.106 \
+  postgres -c config_file=/etc/postgresql/postgresql.conf -c autovacuum=off
 docker cp "$PWD/../../.." pgtap:/work
 docker exec -e PGUSER=supabase_admin -e PGPASSWORD=postgres -e PGDATABASE=postgres pgtap \
   psql -v ON_ERROR_STOP=1 -f /work/services/supabase/tests/ci-bootstrap.sql
@@ -62,6 +63,17 @@ docker exec -e PGUSER=supabase_admin -e PGPASSWORD=postgres -e PGDATABASE=postgr
    still says `ok`. `run.sh` now fails on `# Looks like you planned …`.
 
 ## Traps
+
+### Autovacuum vs `LOCK TABLE ... NOWAIT` (#2893)
+
+Rolled-back `INSERT`s in each pgTAP file still increment `n_dead_tup`. Around
+the 60-second `autovacuum_naptime` mark, Postgres's background autovacuum
+worker takes `SHARE UPDATE EXCLUSIVE` on high-churn tables (`amux.apps`,
+`amux.app_secrets`, `amux.app_environment_bindings`, `amux.app_environments`).
+Tests that call `pg_temp.cutover()` use `LOCK TABLE ... NOWAIT`, which fails
+immediately (`55P03`) instead of entering the lock wait queue and cancelling
+autovacuum. Disposable pgTAP containers therefore start Postgres with
+`-c autovacuum=off` so `NOWAIT` stays intact without background lock races.
 
 ### pgTAP's two-argument overloads
 

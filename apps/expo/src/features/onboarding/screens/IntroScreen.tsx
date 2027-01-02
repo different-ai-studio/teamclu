@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Pressable,
@@ -12,6 +12,7 @@ import {
 } from "react-native";
 
 import { PrimaryButton } from "../../../ui/button";
+import { isCompactLandscape } from "../../../ui/layout-metrics";
 import { colors, iosType, spacing, typography } from "../../../ui/theme";
 import {
   SharedSessionIllustration,
@@ -53,10 +54,19 @@ const CARDS = [
  */
 export function IntroScreen({ onFinish }: { onFinish: () => void }) {
   const { t } = useTranslation();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
+  const compactLandscape = isCompactLandscape(width, height);
   const [page, setPage] = useState(0);
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const pager = useRef<ScrollView>(null);
   const isLastPage = page === CARDS.length - 1;
+
+  // Keep the active slide aligned when rotating changes the page width.
+  useEffect(() => {
+    if (width <= 0 || pageRef.current <= 0) return;
+    pager.current?.scrollTo({ animated: false, x: pageRef.current * width });
+  }, [width]);
 
   const onScrollEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (width <= 0) return;
@@ -76,14 +86,14 @@ export function IntroScreen({ onFinish }: { onFinish: () => void }) {
 
   return (
     <View style={styles.screen}>
-      <View style={styles.header}>
+      <View style={[styles.header, compactLandscape && styles.headerLandscape]}>
         <Text style={styles.brand}>{APP_NAME}</Text>
         {isLastPage ? null : (
           <Pressable
             accessibilityRole="button"
             hitSlop={12}
             onPress={onFinish}
-            style={styles.skip}
+            style={[styles.skip, compactLandscape && styles.skipLandscape]}
             testID="welcome.skipButton"
           >
             <Text style={styles.skipLabel}>{t("Skip")}</Text>
@@ -101,24 +111,54 @@ export function IntroScreen({ onFinish }: { onFinish: () => void }) {
         testID="welcome.introPager"
       >
         {CARDS.map(({ id, eyebrow, title, body, Illustration }) => (
-          <View key={id} style={[styles.card, { width }]}>
-            <View
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              style={styles.illustration}
-            >
-              <Illustration />
-            </View>
-            <Text style={styles.eyebrow}>
-              {`${String(id + 1).padStart(2, "0")}·${t(eyebrow)}`}
-            </Text>
-            <Text style={styles.title}>{t(title)}</Text>
-            <Text style={styles.body}>{t(body)}</Text>
+          <View key={id} style={[styles.card, compactLandscape && styles.cardLandscape, { width }]}>
+            {compactLandscape ? (
+              <>
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={styles.illustrationLandscape}
+                >
+                  <Illustration />
+                </View>
+                <ScrollView
+                  bounces={false}
+                  contentContainerStyle={styles.copyColumnContent}
+                  showsVerticalScrollIndicator={false}
+                  style={styles.copyColumn}
+                >
+                  <Text style={styles.eyebrow}>
+                    {`${String(id + 1).padStart(2, "0")}·${t(eyebrow)}`}
+                  </Text>
+                  <Text style={[styles.title, styles.titleLandscape]}>{t(title)}</Text>
+                  <Text style={styles.body}>{t(body)}</Text>
+                </ScrollView>
+              </>
+            ) : (
+              <ScrollView
+                bounces={false}
+                contentContainerStyle={styles.cardScrollContent}
+                showsVerticalScrollIndicator={false}
+              >
+                <View
+                  accessibilityElementsHidden
+                  importantForAccessibility="no-hide-descendants"
+                  style={styles.illustration}
+                >
+                  <Illustration />
+                </View>
+                <Text style={styles.eyebrow}>
+                  {`${String(id + 1).padStart(2, "0")}·${t(eyebrow)}`}
+                </Text>
+                <Text style={styles.title}>{t(title)}</Text>
+                <Text style={styles.body}>{t(body)}</Text>
+              </ScrollView>
+            )}
           </View>
         ))}
       </ScrollView>
 
-      <View accessibilityElementsHidden style={styles.dots}>
+      <View accessibilityElementsHidden style={[styles.dots, compactLandscape && styles.dotsLandscape]}>
         {CARDS.map((card) => (
           <View
             key={card.id}
@@ -127,7 +167,7 @@ export function IntroScreen({ onFinish }: { onFinish: () => void }) {
         ))}
       </View>
 
-      <View style={styles.actions}>
+      <View style={[styles.actions, compactLandscape && styles.actionsLandscape]}>
         <PrimaryButton
           label={t(isLastPage ? "Get Started" : "Continue")}
           onPress={advance}
@@ -143,6 +183,12 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.xxxl + spacing.lg,
     paddingHorizontal: spacing.xxl,
   },
+  actionsLandscape: {
+    alignSelf: "center",
+    maxWidth: 400,
+    paddingBottom: spacing.md,
+    width: "100%",
+  },
   body: {
     color: colors.basalt,
     ...iosType.body,
@@ -154,8 +200,27 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
   card: {
+    flex: 1,
     paddingHorizontal: 28,
     paddingTop: 28,
+  },
+  cardLandscape: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: spacing.xl,
+    paddingTop: spacing.sm,
+  },
+  cardScrollContent: {
+    paddingBottom: spacing.md,
+  },
+  copyColumn: {
+    flex: 1,
+    maxHeight: "100%",
+  },
+  copyColumnContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+    paddingVertical: spacing.xs,
   },
   dot: {
     backgroundColor: colors.slate,
@@ -174,6 +239,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingBottom: spacing.xxl,
   },
+  dotsLandscape: {
+    paddingBottom: spacing.sm,
+    paddingTop: spacing.xs,
+  },
   eyebrow: {
     color: colors.slate,
     fontFamily: typography.mono.fontFamily,
@@ -185,9 +254,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingTop: spacing.xxl,
   },
+  headerLandscape: {
+    paddingTop: spacing.sm,
+  },
   illustration: {
     height: 260,
     marginBottom: 36,
+  },
+  illustrationLandscape: {
+    flex: 1,
+    height: "100%",
+    maxHeight: 210,
   },
   pager: {
     flex: 1,
@@ -201,6 +278,9 @@ const styles = StyleSheet.create({
     right: spacing.xxl,
     top: spacing.xxl,
   },
+  skipLandscape: {
+    top: spacing.sm,
+  },
   skipLabel: {
     color: colors.slate,
     ...iosType.subheadline,
@@ -211,5 +291,10 @@ const styles = StyleSheet.create({
     fontSize: 30,
     lineHeight: 36,
     marginBottom: 12,
+  },
+  titleLandscape: {
+    fontSize: 24,
+    lineHeight: 30,
+    marginBottom: 8,
   },
 });

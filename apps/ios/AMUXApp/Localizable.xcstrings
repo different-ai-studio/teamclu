@@ -6849,6 +6849,16 @@
         }
       }
     },
+    "This will switch the server to %@.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "继续后会将服务器切换至 %@。"
+          }
+        }
+      }
+    },
     "Enter this number on your computer to confirm the sign-in.": {
       "localizations": {
         "zh-Hans": {

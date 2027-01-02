@@ -30,6 +30,9 @@ interface VersionHistoryState {
   reset: () => void
 }
 
+/** Sequence for loadFileVersions, so a slow list cannot land under a newer file. */
+let loadVersionsSeq = 0
+
 export const useVersionHistoryStore = create<VersionHistoryState>((set) => ({
   versionedFiles: [],
   fileVersions: [],
@@ -50,6 +53,7 @@ export const useVersionHistoryStore = create<VersionHistoryState>((set) => ({
   },
 
   loadFileVersions: async (teamId, filePath) => {
+    const seq = ++loadVersionsSeq
     set({ loading: true, error: null })
     try {
       const { invoke } = await import('@tauri-apps/api/core')
@@ -57,8 +61,10 @@ export const useVersionHistoryStore = create<VersionHistoryState>((set) => ({
         teamId,
         path: filePath,
       })
+      if (seq !== loadVersionsSeq) return
       set({ fileVersions: res.versions ?? [], loading: false })
     } catch (e) {
+      if (seq !== loadVersionsSeq) return
       set({ error: String(e), loading: false })
     }
   },

@@ -74,6 +74,9 @@ fn decrypt_wecom_media(encrypted: &[u8], aeskey_b64: &str) -> Result<Vec<u8>, St
     }
 }
 
+/// WeCom delivers files up to 100 MB; the encrypted body is slightly larger.
+const INBOUND_MEDIA_MAX_BYTES: usize = 101 * 1024 * 1024;
+
 /// Fetch an encrypted WeCom media URL, decrypt with the per-message aeskey,
 /// and detect the MIME type. Returns `(plaintext_bytes, mime)`.
 async fn download_and_decrypt_wecom_media(
@@ -86,15 +89,36 @@ async fn download_and_decrypt_wecom_media(
         .get(url)
         .send()
         .await
-        .map_err(|e| format!("media GET: {e} ({e:?})"))?;
+        // The URL is a credential for the file; keep it out of errors, which
+        // end up in logs and in the chat.
+        .map_err(|e| format!("media GET: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("media GET failed: HTTP {}", resp.status()));
     }
-    let encrypted = resp
-        .bytes()
+    let too_big = || {
+        format!(
+            "media is larger than {} MB",
+            INBOUND_MEDIA_MAX_BYTES / 1024 / 1024
+        )
+    };
+    if resp
+        .content_length()
+        .is_some_and(|n| n > INBOUND_MEDIA_MAX_BYTES as u64)
+    {
+        return Err(too_big());
+    }
+    let mut resp = resp;
+    let mut encrypted = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| format!("media body: {e}"))?
-        .to_vec();
+        .map_err(|e| format!("media body: {}", e.without_url()))?
+    {
+        if encrypted.len() + chunk.len() > INBOUND_MEDIA_MAX_BYTES {
+            return Err(too_big());
+        }
+        encrypted.extend_from_slice(&chunk);
+    }
     let plaintext = if aeskey_b64.is_empty() {
         encrypted
     } else {
@@ -522,6 +546,12 @@ pub(crate) struct WeComLinkTimings {
     heartbeat_timeout: Duration,
     inbound_idle_timeout: Duration,
     max_missed_acks: u32,
+    /// First wait after a dropped link; doubles while links stay short.
+    reconnect_wait: Duration,
+    /// How long to wait for WeCom to acknowledge a message.
+    send_ack_timeout: Duration,
+    /// First wait before retrying unacknowledged sends on a live link.
+    outbox_retry: Duration,
 }
 
 impl Default for WeComLinkTimings {
@@ -531,6 +561,9 @@ impl Default for WeComLinkTimings {
             heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECS),
             inbound_idle_timeout: Duration::from_secs(INBOUND_IDLE_TIMEOUT_SECS),
             max_missed_acks: MAX_MISSED_HEARTBEAT_ACKS,
+            reconnect_wait: Duration::from_secs(2),
+            send_ack_timeout: wecom_delivery::PROACTIVE_ACK_TIMEOUT,
+            outbox_retry: Duration::from_secs(3),
         }
     }
 }
@@ -569,7 +602,15 @@ struct StreamPacer {
     ws_sink: WsSink,
     gateway: WeComGateway,
     min_gap: Duration,
-    last_frame_at: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    frames: Arc<tokio::sync::Mutex<PacedFrames>>,
+}
+
+#[derive(Default)]
+struct PacedFrames {
+    last_at: Option<Instant>,
+    /// The terminal frame went out. A progress rewrite that was waiting for
+    /// the lock at that moment must not land on top of the answer.
+    finished: bool,
 }
 
 impl StreamPacer {
@@ -586,7 +627,7 @@ impl StreamPacer {
             ws_sink: ws_sink.clone(),
             gateway,
             min_gap,
-            last_frame_at: Arc::new(tokio::sync::Mutex::new(None)),
+            frames: Default::default(),
         }
     }
 
@@ -607,9 +648,13 @@ impl StreamPacer {
         finish: bool,
         must_send: bool,
     ) -> Result<(), SendError> {
-        let mut last = self.last_frame_at.lock().await;
+        let mut frames = self.frames.lock().await;
+        if !finish && frames.finished {
+            return Ok(());
+        }
+        frames.finished |= finish;
         if !must_send {
-            let since = (*last).map(|prev| prev.elapsed());
+            let since = frames.last_at.map(|prev| prev.elapsed());
             if !progress_rewrite_due(since, self.min_gap) {
                 return Ok(());
             }
@@ -630,7 +675,7 @@ impl StreamPacer {
                 timeout,
             )
             .await;
-        *last = Some(Instant::now());
+        frames.last_at = Some(Instant::now());
         result
     }
 }
@@ -660,9 +705,12 @@ pub struct WeComGateway {
     /// been through a real WeCom round trip.
     inbound_sink: Arc<RwLock<Option<Arc<dyn driver::InboundSink>>>>,
     /// Proactive sends that failed while the socket was down. Flushed after
-    /// the next successful subscribe. Process crash is not covered — the
-    /// session already has the reply.
+    /// the next successful subscribe. When a persist path is set, the queue
+    /// survives a daemon restart.
     outbox: WeComOutbox,
+    /// When the link last left Connected. Used to report how long a bot has
+    /// been down, past a transient reconnect.
+    disconnected_since: Arc<RwLock<Option<Instant>>>,
     /// The core-pipeline driver that owns in-flight stream pacers. MCP
     /// `send_to_user` has no `reply_context`, so it cannot `deliver()`; it
     /// upgrades this weak ref to piggyback onto an open stream instead of
@@ -706,6 +754,8 @@ pub(crate) struct WeComMsgCallback {
     image: Option<serde_json::Value>,
     #[serde(default)]
     file: Option<serde_json::Value>,
+    #[serde(default)]
+    video: Option<serde_json::Value>,
     /// An attachment sent together with a caption arrives as one `mixed`
     /// message; the parts live in `mixed.msg_item[]`, each with its own
     /// `msgtype` and body.
@@ -760,6 +810,14 @@ fn file_media(file: &serde_json::Value) -> Option<PendingMedia> {
     })
 }
 
+/// A `video` body has the shape of a `file` one, usually without a name.
+fn video_media(video: &serde_json::Value) -> Option<PendingMedia> {
+    file_media(video).map(|m| PendingMedia {
+        filename_hint: m.filename_hint.or_else(|| Some("video.mp4".to_string())),
+        ..m
+    })
+}
+
 /// Split a callback into its text and its media references.
 ///
 /// An image or file sent *with* a caption arrives as a single `mixed` message
@@ -785,20 +843,18 @@ fn extract_message_parts(msg: &WeComMsgCallback) -> Option<(String, Vec<PendingM
                 .and_then(|v| json_str(v, "content"))
                 .unwrap_or_default();
         }
-        "image" => {
-            println!("[WeCom] Image message body: {:?}", msg.image);
-            match msg.image.as_ref().and_then(image_media) {
-                Some(m) => media.push(m),
-                None => println!("[WeCom] Image message has no URL field"),
-            }
-        }
-        "file" => {
-            println!("[WeCom] File message body: {:?}", msg.file);
-            match msg.file.as_ref().and_then(file_media) {
-                Some(m) => media.push(m),
-                None => println!("[WeCom] File message has no URL field"),
-            }
-        }
+        "image" => match msg.image.as_ref().and_then(image_media) {
+            Some(m) => media.push(m),
+            None => println!("[WeCom] Image message has no URL field"),
+        },
+        "file" => match msg.file.as_ref().and_then(file_media) {
+            Some(m) => media.push(m),
+            None => println!("[WeCom] File message has no URL field"),
+        },
+        "video" => match msg.video.as_ref().and_then(video_media) {
+            Some(m) => media.push(m),
+            None => println!("[WeCom] Video message has no URL field"),
+        },
         "mixed" => {
             let items = msg
                 .mixed
@@ -828,6 +884,10 @@ fn extract_message_parts(msg: &WeComMsgCallback) -> Option<(String, Vec<PendingM
                             "file" => match item.get("file").and_then(file_media) {
                                 Some(m) => media.push(m),
                                 None => println!("[WeCom] Mixed file item has no URL field"),
+                            },
+                            "video" => match item.get("video").and_then(video_media) {
+                                Some(m) => media.push(m),
+                                None => println!("[WeCom] Mixed video item has no URL field"),
                             },
                             other => println!("[WeCom] Ignoring mixed item of type: {}", other),
                         }
@@ -881,7 +941,24 @@ struct CardMetadata {
 enum WsExitReason {
     Shutdown,
     Disconnected,
+    /// Another connection subscribed with the same bot, and WeCom closed ours.
+    Kicked,
 }
+
+/// Connect, TLS, websocket upgrade and subscribe, together.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const RECONNECT_WAIT_MAX: Duration = Duration::from_secs(60);
+/// A link that lasted this long was healthy, so the next wait starts over.
+/// Shorter ones keep doubling: WeCom limits how often a bot may subscribe.
+const STABLE_LINK: Duration = Duration::from_secs(60);
+/// After being kicked. Longer than the daemon's 45s lease check, so when
+/// another device took this bot over on purpose the check stops us before we
+/// would kick it back.
+const KICKED_WAIT_MIN: Duration = Duration::from_secs(60);
+const KICKED_WAIT_MAX: Duration = Duration::from_secs(300);
+const OUTBOX_RETRY_MAX: Duration = Duration::from_secs(60);
+/// A write that cannot leave the socket for this long never will.
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 // ─── Prototype: WeCom → InboundMessage ───────────────────────────────────────
 //
@@ -904,26 +981,87 @@ enum WsExitReason {
 /// without waiting on a download. That property exists today only as an
 /// ordering accident inside `handle_message_callback`; the type is what keeps
 /// it once the ordering moves into the core.
+///
+/// The link is only good for five minutes and a message can wait ten in the
+/// session queue, so the download starts at receipt (`prefetch`) and the bytes
+/// wait here instead.
 struct WeComAttachmentFetch {
     url: String,
     aeskey: Option<String>,
     filename_hint: Option<String>,
+    early: tokio::sync::Mutex<EarlyMedia>,
+}
+
+#[derive(Default)]
+enum EarlyMedia {
+    #[default]
+    NotFetched,
+    Ready(Vec<u8>),
+    /// Handed out. A late `prefetch` must not download the file again.
+    Taken,
+}
+
+/// Waits before the second and third try at a download.
+const MEDIA_RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
+impl WeComAttachmentFetch {
+    fn new(media: PendingMedia) -> Self {
+        Self {
+            url: media.url,
+            aeskey: media.aeskey,
+            filename_hint: media.filename_hint,
+            early: Default::default(),
+        }
+    }
+
+    async fn download(&self) -> Result<Vec<u8>, String> {
+        let mut waits = MEDIA_RETRY_WAITS.iter();
+        loop {
+            // The mime the download resolves is dropped here on purpose: it is
+            // sniffed again from the bytes on the core side, so a driver cannot
+            // be the only thing that knows a file's type.
+            let error = match download_and_decrypt_wecom_media(
+                &self.url,
+                self.aeskey.as_deref().unwrap_or(""),
+                self.filename_hint.as_deref(),
+            )
+            .await
+            {
+                Ok((bytes, _mime)) => return Ok(bytes),
+                Err(e) => e,
+            };
+            let Some(wait) = waits.next() else {
+                return Err(error);
+            };
+            eprintln!("[WeCom] attachment download failed ({error}); retrying");
+            tokio::time::sleep(*wait).await;
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl driver::FetchAttachment for WeComAttachmentFetch {
     async fn fetch(&self) -> Result<Vec<u8>, driver::DriverError> {
-        // The mime the download resolves is dropped here on purpose: it is
-        // sniffed again from the bytes on the core side, so a driver cannot be
-        // the only thing that knows a file's type.
-        download_and_decrypt_wecom_media(
-            &self.url,
-            self.aeskey.as_deref().unwrap_or(""),
-            self.filename_hint.as_deref(),
-        )
-        .await
-        .map(|(bytes, _mime)| bytes)
-        .map_err(driver::DriverError::Transport)
+        // Held across the download, so a `prefetch` in progress is waited for
+        // rather than repeated.
+        let mut early = self.early.lock().await;
+        if let EarlyMedia::Ready(bytes) = std::mem::replace(&mut *early, EarlyMedia::Taken) {
+            return Ok(bytes);
+        }
+        self.download()
+            .await
+            .map_err(driver::DriverError::Transport)
+    }
+
+    async fn prefetch(&self) {
+        let mut early = self.early.lock().await;
+        if !matches!(*early, EarlyMedia::NotFetched) {
+            return;
+        }
+        match self.download().await {
+            Ok(bytes) => *early = EarlyMedia::Ready(bytes),
+            Err(e) => eprintln!("[WeCom] early attachment download failed: {e}"),
+        }
     }
 }
 
@@ -995,11 +1133,7 @@ pub(crate) fn normalize_callback(
             // WeCom does not declare a mime type; it is sniffed after decrypt.
             mime: String::new(),
             size_hint: None,
-            source: driver::AttachmentSource::Deferred(Arc::new(WeComAttachmentFetch {
-                url: m.url,
-                aeskey: m.aeskey,
-                filename_hint: m.filename_hint,
-            })),
+            source: driver::AttachmentSource::Deferred(Arc::new(WeComAttachmentFetch::new(m))),
         })
         .collect();
 
@@ -1057,20 +1191,40 @@ pub struct WeComDriver {
 /// stream with a "still running" frame and push the answer afterwards via
 /// `aibot_send_msg` on a new req_id.
 struct InFlightReply {
-    pacer: StreamPacer,
+    /// `None` when the bubble could not be opened. The turn still runs, and
+    /// its answer goes out as a message of its own.
+    pacer: Option<StreamPacer>,
     chatid: String,
     chat_type: u32,
     opened_at: Instant,
     deadline: Instant,
     stream_closed: bool,
-    /// Queue notice to keep rewriting into the bubble while the stream is the
-    /// only rewrite WeCom will reliably accept (proactive send during an open
-    /// stream is often dropped).
+    /// Status line for this turn only, dropped when it ends.
     pending_notice: Option<String>,
+    /// What the agent told this chat while its own turn ran. Kept above the
+    /// answer in the finished bubble, in the order it was said.
+    notes: Vec<String>,
+    /// Messages for this chat from elsewhere (a cron report, a command's
+    /// answer). WeCom may drop an `aibot_send_msg` while the bubble is open,
+    /// so they go out as messages of their own once it closes.
+    held: Vec<String>,
+    /// The newest of the three above, shown in the bubble meanwhile.
+    latest: Option<String>,
     /// Steps the agent started, oldest first, as the bubble shows them.
     steps: Vec<String>,
     /// What the turn is waiting on from the chat (an approval card).
     waiting: Option<String>,
+}
+
+/// Why text is being put on an open bubble, which decides what becomes of it
+/// when the bubble closes.
+enum BubbleText {
+    /// Dropped: it was about the running turn.
+    Status,
+    /// Kept above the answer.
+    Note,
+    /// Sent as its own message.
+    Push,
 }
 
 impl WeComDriver {
@@ -1183,7 +1337,6 @@ impl driver::ChannelDriver for WeComDriver {
         reply_context: Option<&str>,
         msg: &driver::OutboundMessage,
     ) -> Result<driver::DeliveryId, driver::DriverError> {
-        let sink = self.sink().await?;
         let (target_chat, target_type) = Self::chat_target(to);
 
         // The answer to a card press rewrites that card — into one with no
@@ -1222,21 +1375,20 @@ impl driver::ChannelDriver for WeComDriver {
             }
         }
 
+        let (chatid, chat_type) = (target_chat, target_type);
+
         // Attachments first: the caption reads as a label for them, and WeCom
-        // renders each file as its own bubble regardless of order.
+        // renders each file as its own bubble regardless of order. One file
+        // WeCom refuses must not take the others with it.
+        let mut failed = Vec::new();
         for att in &msg.attachments {
-            let (chatid, chat_type) = Self::chat_target(to);
-            let path = att.local_path.as_deref().unwrap_or_default();
-            let bytes = std::fs::read(path)
-                .map_err(|e| driver::DriverError::Transport(format!("read {path}: {e}")))?;
-            self.send_media(
-                chatid,
-                chat_type,
-                &bytes,
-                &att.filename,
-                media_type_for(&att.mime),
-            )
-            .await?;
+            if let Err(e) = self.send_attachment(chatid, chat_type, att).await {
+                eprintln!("[WeCom] file {} not delivered: {e}", att.filename);
+                failed.push(att.filename.clone());
+            }
+        }
+        if !failed.is_empty() {
+            return Err(driver::DriverError::Transport(failed.join(", ")));
         }
 
         // Files with no text of their own: the caption already went out with
@@ -1247,39 +1399,30 @@ impl driver::ChannelDriver for WeComDriver {
             return Ok(driver::DeliveryId(format!("files:{}", to.id)));
         }
 
-        let Some(req_id) = reply_context else {
-            // Nothing to answer: this is proactive, which WeCom does through a
-            // different command entirely. If a stream bubble is still open on
-            // this chat, piggyback the text there — aibot_send_msg during an
-            // open stream is often dropped.
-            let (chatid, chat_type) = Self::chat_target(to);
-            if self
-                .piggyback_notice(chatid, &msg.text)
-                .await
-                .unwrap_or(false)
-            {
+        // A complete message: a notice, a command answer, an error. Sent as
+        // markdown so a list or a code block renders as one. With no socket it
+        // waits in the outbox — the reconnect is seconds away and nothing else
+        // will tell the sender.
+        if !msg.text.trim().is_empty() {
+            let kind = if msg.transient {
+                BubbleText::Status
+            } else {
+                BubbleText::Push
+            };
+            if self.put_on_bubble(chatid, &msg.text, kind).await {
                 return Ok(driver::DeliveryId(format!("notice-on-stream:{chatid}")));
             }
-            let _ = self
-                .gateway
-                .send_chat_message(chatid, chat_type, &msg.text)
+            self.gateway
+                .send_or_queue(chatid, chat_type, &msg.text)
                 .await
                 .map_err(driver::DriverError::Transport)?;
+            return Ok(driver::DeliveryId(format!("message:{chatid}")));
+        }
+
+        let Some(req_id) = reply_context else {
+            // Nothing to say and nothing to answer.
             return Ok(driver::DeliveryId(format!("proactive:{chatid}")));
         };
-
-        let (chatid, chat_type) = Self::chat_target(to);
-
-        // A finished one-shot reply (a command answer, an error). Sent as
-        // markdown so a reply containing a list or a code block renders as one.
-        if !msg.text.trim().is_empty() {
-            let _ = self
-                .gateway
-                .send_chat_message(chatid, chat_type, &msg.text)
-                .await
-                .map_err(driver::DriverError::Transport)?;
-            return Ok(driver::DeliveryId(format!("markdown:{chatid}")));
-        }
 
         let cfg = self.gateway.config.read().await.clone();
         let min_gap = if cfg.progress_frame_gap_secs == 0 {
@@ -1295,20 +1438,8 @@ impl driver::ChannelDriver for WeComDriver {
         };
 
         let stream_id = uuid::Uuid::new_v4().to_string();
-        let pacer = StreamPacer::new(req_id, &stream_id, &sink, self.gateway.clone(), min_gap);
-        pacer
-            .send(
-                &wecom_delivery::progress_think_frame(&wecom_delivery::Progress {
-                    steps: &[],
-                    elapsed: Duration::ZERO,
-                    notice: None,
-                    waiting: None,
-                }),
-                false,
-            )
-            .await
-            .map_err(|e| driver::DriverError::Transport(e.to_string()))?;
-
+        let pacer = self.open_bubble(req_id, &stream_id, min_gap).await;
+        let opened = pacer.is_some();
         self.pacers.lock().await.insert(
             stream_id.clone(),
             InFlightReply {
@@ -1317,13 +1448,18 @@ impl driver::ChannelDriver for WeComDriver {
                 chat_type,
                 opened_at,
                 deadline,
-                stream_closed: false,
+                stream_closed: !opened,
                 pending_notice: None,
+                notes: Vec::new(),
+                held: Vec::new(),
+                latest: None,
                 steps: Vec::new(),
                 waiting: None,
             },
         );
-        spawn_progress_ticker(self.pacers.clone(), stream_id.clone());
+        if opened {
+            spawn_progress_ticker(self.pacers.clone(), stream_id.clone());
+        }
         Ok(driver::DeliveryId(stream_id))
     }
 
@@ -1359,74 +1495,18 @@ impl driver::ChannelDriver for WeComDriver {
                 id.0
             )));
         };
-        let snapshot = {
-            let pacers = self.pacers.lock().await;
-            match pacers.get(&id.0) {
-                Some(r) => InFlightSnapshot::of(r),
-                None => {
-                    return Err(driver::DriverError::Transport(format!(
-                        "no streaming reply {} to update — it was already finished",
-                        id.0
-                    )))
-                }
-            }
+        // Taken out first: from here on nothing may rewrite the bubble, and a
+        // push arriving now goes out by itself.
+        let Some(reply) = self.pacers.lock().await.remove(&id.0) else {
+            return Err(driver::DriverError::Transport(format!(
+                "no streaming reply {} to update — it was already finished",
+                id.0
+            )));
         };
-        let phase = if snapshot.stream_closed {
-            StreamPhase::ClosedForFollowup
-        } else {
-            StreamPhase::Open
-        };
-
-        match decide_finish(phase) {
-            FinishDecision::Swallow => {
-                self.pacers.lock().await.remove(&id.0);
-                Ok(())
-            }
-            FinishDecision::FollowupMarkdown => {
-                self.pacers.lock().await.remove(&id.0);
-                if matches!(end, driver::TurnEnd::NoAnswer) {
-                    let _ = self
-                        .gateway
-                        .send_chat_message(&snapshot.chatid, snapshot.chat_type, PROGRESS_CANCELLED)
-                        .await;
-                    return Ok(());
-                }
-                if text.trim().is_empty() {
-                    return Ok(());
-                }
-                self.send_answer_followup(
-                    &snapshot.chatid,
-                    snapshot.chat_type,
-                    &wecom_delivery::escape_think_tags(text),
-                )
-                .await
-            }
-            FinishDecision::FinishInStream => {
-                // WeCom has no delete/recall API, so this bubble is permanent
-                // once opened. For a short turn the finish=true content *is*
-                // what the user keeps. A turn that ended with nothing to show
-                // closes on "cancelled".
-                let closing =
-                    stream_finish_content(end, text, &snapshot.steps, snapshot.opened_at.elapsed());
-                if let Err(e) = snapshot.pacer.send(&closing, true).await {
-                    if text.trim().is_empty() {
-                        self.pacers.lock().await.remove(&id.0);
-                        return Err(driver::DriverError::Transport(e.to_string()));
-                    }
-                    eprintln!("[WeCom] stream finish failed ({e}); falling back to markdown send");
-                    self.pacers.lock().await.remove(&id.0);
-                    return self
-                        .send_answer_followup(
-                            &snapshot.chatid,
-                            snapshot.chat_type,
-                            &wecom_delivery::escape_think_tags(text),
-                        )
-                        .await;
-                }
-                self.pacers.lock().await.remove(&id.0);
-                Ok(())
-            }
-        }
+        let result = self.finish_reply(&reply, text, end).await;
+        self.gateway
+            .spawn_sends(reply.chatid, reply.chat_type, reply.held);
+        result
     }
 
     async fn add_step(
@@ -1457,30 +1537,12 @@ impl driver::ChannelDriver for WeComDriver {
 
 type Pacers = Arc<tokio::sync::Mutex<std::collections::HashMap<String, InFlightReply>>>;
 
-struct InFlightSnapshot {
-    pacer: StreamPacer,
-    chatid: String,
-    chat_type: u32,
-    opened_at: Instant,
-    deadline: Instant,
-    stream_closed: bool,
-    pending_notice: Option<String>,
-    steps: Vec<String>,
-    waiting: Option<String>,
-}
-
-impl InFlightSnapshot {
-    fn of(r: &InFlightReply) -> Self {
-        Self {
-            pacer: r.pacer.clone(),
-            chatid: r.chatid.clone(),
-            chat_type: r.chat_type,
-            opened_at: r.opened_at,
-            deadline: r.deadline,
-            stream_closed: r.stream_closed,
-            pending_notice: r.pending_notice.clone(),
-            steps: r.steps.clone(),
-            waiting: r.waiting.clone(),
+impl InFlightReply {
+    fn phase(&self) -> StreamPhase {
+        if self.stream_closed {
+            StreamPhase::ClosedForFollowup
+        } else {
+            StreamPhase::Open
         }
     }
 }
@@ -1509,32 +1571,28 @@ fn spawn_progress_ticker(pacers: Pacers, id: String) {
 /// window — the closing frame that hands the answer to a follow-up message.
 /// Returns false once there is nothing left to refresh.
 async fn refresh_progress(pacers: &Pacers, id: &str, must_send: bool) -> bool {
-    let snapshot = {
-        let pacers = pacers.lock().await;
-        match pacers.get(id) {
-            Some(r) => InFlightSnapshot::of(r),
-            None => return false,
-        }
+    let mut guard = pacers.lock().await;
+    let Some(r) = guard.get_mut(id) else {
+        return false;
     };
-    let phase = if snapshot.stream_closed {
-        StreamPhase::ClosedForFollowup
-    } else {
-        StreamPhase::Open
+    let Some(pacer) = r.pacer.clone() else {
+        return false;
     };
-    let elapsed = snapshot.opened_at.elapsed();
-    match decide_progress(phase, Instant::now() >= snapshot.deadline) {
+    let elapsed = r.opened_at.elapsed();
+    match decide_progress(r.phase(), Instant::now() >= r.deadline) {
         ProgressDecision::Swallow => false,
         ProgressDecision::SendProgress => {
             let frame = wecom_delivery::progress_think_frame(&wecom_delivery::Progress {
-                steps: &snapshot.steps,
+                steps: &r.steps,
                 elapsed,
-                notice: snapshot.pending_notice.as_deref(),
-                waiting: snapshot.waiting.as_deref(),
+                notice: r.latest.as_deref(),
+                waiting: r.waiting.as_deref(),
             });
+            drop(guard);
             let sent = if must_send {
-                snapshot.pacer.send_now(&frame).await
+                pacer.send_now(&frame).await
             } else {
-                snapshot.pacer.send(&frame, false).await
+                pacer.send(&frame, false).await
             };
             if let Err(e) = sent {
                 // A missed progress ack must not abort the turn.
@@ -1543,44 +1601,186 @@ async fn refresh_progress(pacers: &Pacers, id: &str, must_send: bool) -> bool {
             true
         }
         ProgressDecision::CloseEarly => {
+            // Marked closed before the frame goes out, so a push arriving
+            // meanwhile is sent by itself instead of landing on this bubble.
+            r.stream_closed = true;
+            let notes = std::mem::take(&mut r.notes);
+            let mut held = std::mem::take(&mut r.held);
             let closing = wecom_delivery::think_closed_with(
-                &snapshot.steps,
+                &r.steps,
                 &format!("⏳ 已用时 {}", wecom_delivery::format_elapsed(elapsed)),
-                &still_running_close_with_notice(elapsed, snapshot.pending_notice.as_deref()),
+                &body_with_notes(
+                    &notes,
+                    &still_running_close_with_notice(elapsed, r.pending_notice.as_deref()),
+                ),
             );
-            if let Err(e) = snapshot.pacer.send(&closing, true).await {
+            let (chatid, chat_type) = (r.chatid.clone(), r.chat_type);
+            drop(guard);
+            let fits = closing.len() <= wecom_delivery::WECOM_CONTENT_MAX_BYTES;
+            let sent = if fits {
+                pacer.send(&closing, true).await
+            } else {
+                let short = wecom_delivery::still_running_close_text(elapsed);
+                pacer.send(&short, true).await
+            };
+            if let Err(e) = &sent {
                 eprintln!("[WeCom] early stream close failed: {e}");
             }
-            if let Some(r) = pacers.lock().await.get_mut(id) {
-                r.stream_closed = true;
+            if !fits || sent.is_err() {
+                held.splice(0..0, notes);
             }
+            pacer.gateway.spawn_sends(chatid, chat_type, held);
             false
         }
     }
 }
 
+/// What the agent said during the turn, then `body`.
+fn body_with_notes(notes: &[String], body: &str) -> String {
+    let mut parts: Vec<&str> = notes.iter().map(String::as_str).collect();
+    parts.push(body);
+    parts.join("\n\n")
+}
+
 impl WeComDriver {
-    /// If this chat still has an open stream, rewrite the queue notice into
-    /// the progress bubble and remember it for later frames. Returns whether
-    /// the notice was piggybacked (so the caller must not also send markdown).
-    pub(crate) async fn piggyback_notice(
+    /// The opening frame of a progress bubble, or `None` when there can be no
+    /// bubble: no socket, or WeCom refused this callback. An unclear answer
+    /// (a lost ack, a rate limit) still counts as open — the bubble may be on
+    /// screen, and a finish frame that fails falls back to a message.
+    async fn open_bubble(
+        &self,
+        req_id: &str,
+        stream_id: &str,
+        min_gap: Duration,
+    ) -> Option<StreamPacer> {
+        let sink = self.sink().await.ok()?;
+        let pacer = StreamPacer::new(req_id, stream_id, &sink, self.gateway.clone(), min_gap);
+        let frame = wecom_delivery::progress_think_frame(&wecom_delivery::Progress {
+            steps: &[],
+            elapsed: Duration::ZERO,
+            notice: None,
+            waiting: None,
+        });
+        match pacer.send(&frame, false).await {
+            Ok(()) => Some(pacer),
+            Err(e @ (SendError::Rejected(_) | SendError::Transport(_))) => {
+                eprintln!("[WeCom] no progress bubble ({e}); the answer will be its own message");
+                None
+            }
+            Err(e) => {
+                eprintln!("[WeCom] progress bubble opened without an ack: {e}");
+                Some(pacer)
+            }
+        }
+    }
+
+    /// The end of a streaming reply: into its bubble while that is open,
+    /// otherwise as messages of its own.
+    async fn finish_reply(
+        &self,
+        reply: &InFlightReply,
+        text: &str,
+        end: driver::TurnEnd,
+    ) -> Result<(), driver::DriverError> {
+        let bubble = match decide_finish(reply.phase()) {
+            FinishDecision::Swallow => return Ok(()),
+            FinishDecision::FollowupMarkdown => None,
+            FinishDecision::FinishInStream => reply.pacer.as_ref(),
+        };
+        let answer = wecom_delivery::escape_think_tags(text.trim());
+
+        let Some(pacer) = bubble else {
+            let body = match end {
+                driver::TurnEnd::NoAnswer => PROGRESS_CANCELLED.to_string(),
+                driver::TurnEnd::Empty => empty_reply_text(),
+                driver::TurnEnd::Answered => answer,
+            };
+            if !body.trim().is_empty() {
+                self.send_answer_followup(&reply.chatid, reply.chat_type, &body)
+                    .await;
+            }
+            return Ok(());
+        };
+
+        // WeCom has no delete/recall API, so this bubble is permanent once
+        // opened. For a short turn the finish=true content *is* what the user
+        // keeps. A turn that ended with nothing to show closes on "cancelled".
+        let (closing, rest) = stream_finish_parts(
+            end,
+            text,
+            &reply.steps,
+            &reply.notes,
+            reply.opened_at.elapsed(),
+        );
+        match pacer.send(&closing, true).await {
+            Ok(()) => {
+                if !rest.is_empty() {
+                    tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
+                    self.send_answer_segments(&reply.chatid, reply.chat_type, &rest)
+                        .await;
+                }
+                Ok(())
+            }
+            Err(e) if answer.is_empty() && reply.notes.is_empty() => {
+                Err(driver::DriverError::Transport(e.to_string()))
+            }
+            Err(e) => {
+                eprintln!("[WeCom] stream finish failed ({e}); falling back to markdown send");
+                self.send_answer_followup(
+                    &reply.chatid,
+                    reply.chat_type,
+                    &body_with_notes(&reply.notes, &answer),
+                )
+                .await;
+                Ok(())
+            }
+        }
+    }
+
+    async fn send_attachment(
         &self,
         chatid: &str,
-        text: &str,
-    ) -> Result<bool, driver::DriverError> {
+        chat_type: u32,
+        att: &driver::SessionAttachment,
+    ) -> Result<(), driver::DriverError> {
+        let path = att.local_path.as_deref().unwrap_or_default();
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|e| driver::DriverError::Transport(format!("read {path}: {e}")))?;
+        let filename = name_with_extension(&att.filename, &att.mime);
+        let media_type = outbound_media_type(&filename, bytes.len());
+        self.send_media(chatid, chat_type, &bytes, &filename, media_type)
+            .await
+    }
+
+    /// Put text on this chat's open bubble. False when there is none, and the
+    /// caller sends it as a message.
+    async fn put_on_bubble(&self, chatid: &str, text: &str, kind: BubbleText) -> bool {
         let id = {
             let mut pacers = self.pacers.lock().await;
             let Some((id, inflight)) = pacers
                 .iter_mut()
                 .find(|(_, r)| r.chatid == chatid && !r.stream_closed)
             else {
-                return Ok(false);
+                return false;
             };
-            inflight.pending_notice = Some(wecom_delivery::escape_think_tags(text));
+            let shown = wecom_delivery::escape_think_tags(text);
+            // A frame over WeCom's limit is refused, and the timer with it.
+            inflight.latest = wecom_delivery::split_markdown_segments(
+                &shown,
+                wecom_delivery::MARKDOWN_SEGMENT_MAX_BYTES,
+            )
+            .into_iter()
+            .next();
+            match kind {
+                BubbleText::Status => inflight.pending_notice = Some(shown),
+                BubbleText::Note => inflight.notes.push(shown),
+                BubbleText::Push => inflight.held.push(text.to_string()),
+            }
             id.clone()
         };
         refresh_progress(&self.pacers, &id, true).await;
-        Ok(true)
+        true
     }
 
     /// Show (or clear) what this chat's open bubble is waiting on.
@@ -1599,33 +1799,28 @@ impl WeComDriver {
         refresh_progress(&self.pacers, &id, true).await;
     }
 
-    async fn send_answer_followup(
-        &self,
-        chatid: &str,
-        chat_type: u32,
-        text: &str,
-    ) -> Result<(), driver::DriverError> {
-        match self
+    async fn send_answer_followup(&self, chatid: &str, chat_type: u32, text: &str) {
+        let segments = wecom_delivery::split_markdown_segments(
+            text,
+            wecom_delivery::MARKDOWN_SEGMENT_MAX_BYTES,
+        );
+        self.send_answer_segments(chatid, chat_type, &segments)
+            .await
+    }
+
+    /// Never an error: the session already has the reply, so a chat that
+    /// cannot be reached must not fail the turn.
+    async fn send_answer_segments(&self, chatid: &str, chat_type: u32, segments: &[String]) {
+        let Err(e) = self.gateway.send_spaced(chatid, chat_type, segments).await else {
+            return;
+        };
+        eprintln!("[WeCom] follow-up markdown failed ({e}); sending fallback");
+        if let Err(e) = self
             .gateway
-            .send_markdown_segments(chatid, chat_type, text)
+            .send_or_queue(chatid, chat_type, wecom_delivery::FALLBACK_SEE_SESSION)
             .await
         {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                eprintln!("[WeCom] follow-up markdown failed ({e}); sending fallback");
-                match self
-                    .gateway
-                    .send_chat_message(chatid, chat_type, wecom_delivery::FALLBACK_SEE_SESSION)
-                    .await
-                {
-                    Ok(_) => Ok(()),
-                    Err(fb) => {
-                        eprintln!("[WeCom] fallback notice also failed: {fb}");
-                        // Session already has the reply; do not fail the turn.
-                        Ok(())
-                    }
-                }
-            }
+            eprintln!("[WeCom] fallback notice also failed: {e}");
         }
     }
 }
@@ -1634,8 +1829,10 @@ impl WeComDriver {
 const PROGRESS_DONE: &str = "✅ 已完成";
 /// …or once it was stopped, which is a different thing from finishing.
 const PROGRESS_CANCELLED: &str = "⏹️ 已取消";
-/// WeCom `stream.content` / markdown cap, in UTF-8 bytes.
-const WECOM_CONTENT_MAX_BYTES: usize = wecom_delivery::WECOM_CONTENT_MAX_BYTES;
+
+fn empty_reply_text() -> String {
+    i18n::t(i18n::MsgKey::ReplyFinishedNoText, i18n::locale())
+}
 
 /// `button_interaction` takes at most six buttons.
 const MAX_CARD_BUTTONS: usize = 6;
@@ -1746,21 +1943,25 @@ fn waiting_line(question: &driver::InteractiveQuestion) -> String {
     ))
 }
 
-/// The `finish=true` stream body. This is the bubble WeCom keeps: the closed
-/// progress block (the steps, and how long it took in place of the timer),
-/// then the answer.
-fn stream_finish_content(
+/// The `finish=true` stream body, and whatever did not fit in it. The body is
+/// the bubble WeCom keeps: the closed progress block (the steps, and how long
+/// it took in place of the timer), what the agent said along the way, then the
+/// answer. An answer over WeCom's limit starts there and goes on in messages.
+fn stream_finish_parts(
     end: driver::TurnEnd,
     text: &str,
     steps: &[String],
+    notes: &[String],
     elapsed: Duration,
-) -> String {
-    let took = wecom_delivery::format_elapsed(elapsed);
-    let content = match end {
-        driver::TurnEnd::NoAnswer => wecom_delivery::think_closed_with(
-            steps,
-            &format!("⏹️ 已停止 · {took}"),
-            PROGRESS_CANCELLED,
+) -> (String, Vec<String>) {
+    let (closing_line, body) = match end {
+        driver::TurnEnd::NoAnswer => (
+            format!("⏹️ 已停止 · {}", wecom_delivery::format_elapsed(elapsed)),
+            PROGRESS_CANCELLED.to_string(),
+        ),
+        driver::TurnEnd::Empty => (
+            wecom_delivery::elapsed_closing_line(elapsed),
+            empty_reply_text(),
         ),
         driver::TurnEnd::Answered => {
             let body = text.trim();
@@ -1769,38 +1970,55 @@ fn stream_finish_content(
             } else {
                 wecom_delivery::escape_think_tags(body)
             };
-            wecom_delivery::think_closed_with(
-                steps,
-                &wecom_delivery::elapsed_closing_line(elapsed),
-                &body,
-            )
+            (wecom_delivery::elapsed_closing_line(elapsed), body)
         }
     };
-    truncate_wecom_content(&content)
+    let body = body_with_notes(notes, &body);
+    let whole = wecom_delivery::think_closed_with(steps, &closing_line, &body);
+    if whole.len() <= wecom_delivery::WECOM_CONTENT_MAX_BYTES {
+        return (whole, Vec::new());
+    }
+    let mut segments =
+        wecom_delivery::split_markdown_segments(&body, wecom_delivery::MARKDOWN_SEGMENT_MAX_BYTES);
+    let first = segments.remove(0);
+    (
+        wecom_delivery::think_closed_with(steps, &closing_line, &first),
+        segments,
+    )
 }
 
-fn truncate_wecom_content(text: &str) -> String {
-    if text.len() <= WECOM_CONTENT_MAX_BYTES {
-        return text.to_string();
+const MB: usize = 1024 * 1024;
+/// The largest file WeCom takes, whatever it is sent as.
+const OUTBOUND_FILE_MAX_BYTES: usize = 20 * MB;
+
+/// WeCom's media API takes its own type word, not a mime, and each word takes
+/// only a few formats up to its own size
+/// (<https://developer.work.weixin.qq.com/document/path/101463>). Anything
+/// else goes out as a plain file, which takes any format.
+fn outbound_media_type(filename: &str, size: usize) -> &'static str {
+    match ext_from_filename(filename).as_deref() {
+        Some("jpg" | "jpeg" | "png" | "gif") if size <= 10 * MB => "image",
+        Some("amr") if size <= 2 * MB => "voice",
+        Some("mp4") if size <= 10 * MB => "video",
+        _ => "file",
     }
-    let mut end = WECOM_CONTENT_MAX_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
+}
+
+/// `filename` within WeCom's 256-byte limit, extension kept.
+fn clip_filename(filename: &str) -> String {
+    const MAX: usize = 256;
+    if filename.len() <= MAX {
+        return filename.to_string();
+    }
+    let ext = ext_from_filename(filename)
+        .filter(|e| e.len() < 16)
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let mut end = MAX - ext.len();
+    while !filename.is_char_boundary(end) {
         end -= 1;
     }
-    text[..end].to_string()
-}
-
-/// WeCom's media API takes its own type word, not a mime.
-fn media_type_for(mime: &str) -> &'static str {
-    if mime.starts_with("image/") {
-        "image"
-    } else if mime.starts_with("video/") {
-        "video"
-    } else if mime.starts_with("audio/") {
-        "voice"
-    } else {
-        "file"
-    }
+    format!("{}{ext}", &filename[..end])
 }
 
 /// `"@蕉你一手 /help"` → `"/help"`.
@@ -1819,6 +2037,10 @@ fn media_type_for(mime: &str) -> &'static str {
 /// Order matters: the configured name is exact, so it wins. Failing that, a
 /// slash token is a strong signal — a message that mentions the bot and then
 /// says `/stop` means the command, and the words in between are the name.
+/// Failing both, the name ends at the first whitespace. With no whitespace
+/// either, `@小助手查库存` and a bare `@小助手` look the same, so the text is
+/// passed on whole: answering a bare mention costs little, dropping a question
+/// costs the question.
 fn strip_group_mention_prefix(
     text: &str,
     kind: driver::ConversationKind,
@@ -1844,9 +2066,9 @@ fn strip_group_mention_prefix(
         return rest[slash..].trim().to_string();
     }
 
-    match rest.find(' ') {
+    match rest.find(char::is_whitespace) {
         Some(space) => rest[space..].trim().to_string(),
-        None => String::new(),
+        None => trimmed.to_string(),
     }
 }
 
@@ -1866,6 +2088,24 @@ fn slash_token_start(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Keep a sender id out of the log. The first two characters stay so two
+/// people can still be told apart in a trace; the rest is not written.
+pub(crate) fn redact_userid(userid: &str) -> String {
+    let userid = userid.trim();
+    if userid.is_empty() {
+        return "-".into();
+    }
+    let prefix: String = userid.chars().take(2).collect();
+    format!("{prefix}…")
+}
+
+fn listed(allow: &[String], id: &str) -> bool {
+    allow.iter().any(|entry| {
+        let entry = entry.trim();
+        entry == "*" || entry == id
+    })
 }
 
 /// Whether a proactive WeCom send reached the long connection.
@@ -1933,6 +2173,7 @@ impl WeComGateway {
             inbound_sink: Arc::new(RwLock::new(None)),
             pending_responses: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
             outbox: WeComOutbox::new(),
+            disconnected_since: Arc::new(RwLock::new(None)),
             live_driver: Arc::new(RwLock::new(Weak::new())),
             ws_endpoint: Arc::new(RwLock::new(WECOM_WS_ENDPOINT.to_string())),
             link_timings: Arc::new(RwLock::new(WeComLinkTimings::default())),
@@ -1974,6 +2215,16 @@ impl WeComGateway {
         *self.config.write().await = config;
     }
 
+    /// Persist the outbox under this path so a daemon restart does not drop
+    /// queued proactive sends.
+    pub fn set_outbox_path(&self, path: std::path::PathBuf) {
+        self.outbox.set_persist_path(path);
+    }
+
+    pub fn outbox_stats(&self) -> crate::wecom_outbox::OutboxStats {
+        self.outbox.stats()
+    }
+
     /// The configured bot id for this gateway. Used by the channel manager to
     /// route bot-pinned sends and report per-bot status across a multi-bot fleet.
     pub async fn bot_id(&self) -> String {
@@ -1998,13 +2249,35 @@ impl WeComGateway {
     }
 
     pub async fn get_status(&self) -> WeComGatewayStatusResponse {
-        self.status.read().await.clone()
+        let mut status = self.status.read().await.clone();
+        let stats = self.outbox.stats();
+        status.outbox_pending = stats.pending as u64;
+        status.outbox_dropped_full = stats.dropped_full;
+        status.outbox_dropped_retries = stats.dropped_retries;
+        if status.status != WeComGatewayStatus::Connected {
+            if let Some(since) = *self.disconnected_since.read().await {
+                status.disconnected_secs = Some(since.elapsed().as_secs());
+            }
+        }
+        status
     }
 
     async fn set_status(&self, status: WeComGatewayStatus, error: Option<String>) {
-        let mut s = self.status.write().await;
-        s.status = status;
-        s.error_message = error;
+        {
+            let mut s = self.status.write().await;
+            s.status = status.clone();
+            s.error_message = error;
+        }
+        let mut since = self.disconnected_since.write().await;
+        match status {
+            WeComGatewayStatus::Connected => *since = None,
+            WeComGatewayStatus::Disconnected | WeComGatewayStatus::Error => {
+                if since.is_none() {
+                    *since = Some(Instant::now());
+                }
+            }
+            WeComGatewayStatus::Connecting => {}
+        }
     }
 
     pub async fn start(&self) -> Result<(), String> {
@@ -2062,40 +2335,58 @@ impl WeComGateway {
         secret: String,
         mut shutdown_rx: oneshot::Receiver<()>,
     ) {
-        let mut backoff_secs = 2u64;
+        let reconnect_wait = self.link_timings.read().await.reconnect_wait;
+        let mut backoff = reconnect_wait;
+        let mut kicked_backoff = KICKED_WAIT_MIN;
 
         loop {
-            match self
+            let began = Instant::now();
+            let ended = self
                 .connect_and_run(&bot_id, &secret, &mut shutdown_rx)
-                .await
-            {
+                .await;
+            if began.elapsed() >= STABLE_LINK {
+                backoff = reconnect_wait;
+            }
+            if began.elapsed() >= KICKED_WAIT_MAX {
+                kicked_backoff = KICKED_WAIT_MIN;
+            }
+            let wait = match ended {
                 Ok(WsExitReason::Shutdown) => {
                     println!("[WeCom] Gateway shut down gracefully");
                     break;
                 }
+                Ok(WsExitReason::Kicked) => {
+                    let wait = kicked_backoff;
+                    kicked_backoff = (kicked_backoff * 2).min(KICKED_WAIT_MAX);
+                    let message = format!(
+                        "Another program connected with this bot, so WeCom closed this connection. Trying again in {}s.",
+                        wait.as_secs()
+                    );
+                    eprintln!("[WeCom] {message}");
+                    self.set_status(WeComGatewayStatus::Error, Some(message))
+                        .await;
+                    wait
+                }
                 Ok(WsExitReason::Disconnected) => {
-                    backoff_secs = 2; // Reset after successful session
-                    eprintln!("[WeCom] Disconnected, reconnecting in {}s", backoff_secs);
+                    let wait = backoff;
+                    backoff = (backoff * 2).min(RECONNECT_WAIT_MAX);
+                    eprintln!("[WeCom] Disconnected, reconnecting in {}s", wait.as_secs());
                     self.set_status(WeComGatewayStatus::Connecting, None).await;
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)) => {}
-                        _ = &mut shutdown_rx => {
-                            println!("[WeCom] Shutdown during reconnect backoff");
-                            break;
-                        }
-                    }
+                    wait
                 }
                 Err(e) => {
                     eprintln!("[WeCom] Gateway error: {}", e);
                     self.set_status(WeComGatewayStatus::Error, Some(e)).await;
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)) => {}
-                        _ = &mut shutdown_rx => {
-                            println!("[WeCom] Shutdown during error backoff");
-                            break;
-                        }
-                    }
-                    backoff_secs = (backoff_secs * 2).min(60);
+                    let wait = backoff;
+                    backoff = (backoff * 2).min(RECONNECT_WAIT_MAX);
+                    wait
+                }
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = &mut shutdown_rx => {
+                    println!("[WeCom] Shutdown while waiting to reconnect");
+                    break;
                 }
             }
         }
@@ -2113,41 +2404,41 @@ impl WeComGateway {
         shutdown_rx: &mut oneshot::Receiver<()>,
     ) -> Result<WsExitReason, String> {
         use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::connect_async;
+        use tokio_tungstenite::{connect_async, tungstenite::Message};
 
         let endpoint = self.ws_endpoint.read().await.clone();
         let timings = *self.link_timings.read().await;
         println!("[WeCom] Connecting to {}", endpoint);
 
-        let (ws_stream, _) = connect_async(&endpoint)
-            .await
-            .map_err(|e| format!("WebSocket connect failed: {}", e))?;
-
-        let (mut ws_sink, mut ws_stream) = ws_stream.split();
-
-        // Send aibot_subscribe
-        let subscribe_msg = serde_json::json!({
-            "cmd": "aibot_subscribe",
-            "headers": { "req_id": uuid::Uuid::new_v4().to_string() },
-            "body": { "bot_id": bot_id, "secret": secret }
-        });
-        ws_sink
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                subscribe_msg.to_string().into(),
-            ))
-            .await
-            .map_err(|e| format!("Failed to send subscribe: {}", e))?;
-
-        // Wait for subscribe response (5s timeout)
-        let subscribe_response =
-            tokio::time::timeout(std::time::Duration::from_secs(5), ws_stream.next())
+        let subscribe = async {
+            let (ws_stream, _) = connect_async(&endpoint)
                 .await
-                .map_err(|_| "Subscribe response timeout".to_string())?
-                .ok_or("WebSocket closed before subscribe response")?
-                .map_err(|e| format!("Subscribe response error: {}", e))?;
+                .map_err(|e| format!("WebSocket connect failed: {}", e))?;
+            let (mut ws_sink, mut ws_stream) = ws_stream.split();
 
-        if let tokio_tungstenite::tungstenite::Message::Text(text) = subscribe_response {
-            let resp: serde_json::Value = serde_json::from_str(&text)
+            let subscribe_msg = serde_json::json!({
+                "cmd": "aibot_subscribe",
+                "headers": { "req_id": uuid::Uuid::new_v4().to_string() },
+                "body": { "bot_id": bot_id, "secret": secret }
+            });
+            ws_sink
+                .send(Message::Text(subscribe_msg.to_string().into()))
+                .await
+                .map_err(|e| format!("Failed to send subscribe: {}", e))?;
+
+            // Only the answer to the subscribe says we are connected; a ping
+            // may come first, and a close is a refusal.
+            let answer = loop {
+                match ws_stream.next().await {
+                    Some(Ok(Message::Text(text))) => break text,
+                    Some(Ok(Message::Close(_))) | None => {
+                        return Err("WebSocket closed before subscribe response".to_string())
+                    }
+                    Some(Ok(_)) => continue,
+                    Some(Err(e)) => return Err(format!("Subscribe response error: {}", e)),
+                }
+            };
+            let resp: serde_json::Value = serde_json::from_str(&answer)
                 .map_err(|e| format!("Invalid subscribe response: {}", e))?;
             // WeCom API uses "errcode"/"errmsg" fields (not "code"/"msg")
             let code = resp.get("errcode").and_then(|c| c.as_i64()).unwrap_or(-1);
@@ -2158,8 +2449,17 @@ impl WeComGateway {
                     .unwrap_or("Unknown error");
                 return Err(format!("Subscribe failed (code {}): {}", code, msg));
             }
-            println!("[WeCom] Subscribed successfully");
-        }
+            Ok((ws_sink, ws_stream))
+        };
+        // Bounded, and interruptible: a stop that waits out a stalled connect
+        // would leave this loop to subscribe later and kick its replacement.
+        let (ws_sink, mut ws_stream) = tokio::select! {
+            linked = tokio::time::timeout(CONNECT_TIMEOUT, subscribe) => {
+                linked.map_err(|_| "Connecting to WeCom timed out".to_string())??
+            }
+            _ = &mut *shutdown_rx => return Ok(WsExitReason::Shutdown),
+        };
+        println!("[WeCom] Subscribed successfully");
 
         self.set_status(WeComGatewayStatus::Connected, None).await;
         {
@@ -2175,6 +2475,7 @@ impl WeComGateway {
         let flusher = self.clone();
         tokio::spawn(async move {
             flusher.flush_outbox().await;
+            flusher.schedule_outbox_retry();
         });
         let ws_sink_hb = Arc::clone(&ws_sink);
         let (hb_shutdown_tx, mut hb_shutdown_rx) = mpsc::channel::<()>(1);
@@ -2285,6 +2586,9 @@ impl WeComGateway {
                         Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
                             last_inbound = Instant::now();
                             self.note_inbound_frame().await;
+                            if is_disconnected_event(&text) {
+                                break WsExitReason::Kicked;
+                            }
                             let ws_sink_clone = Arc::clone(&ws_sink);
                             // Spawn message handling as a separate task so we don't block the WS loop
                             // (same pattern as Feishu gateway)
@@ -2359,10 +2663,6 @@ impl WeComGateway {
 
         match msg.cmd.as_str() {
             "aibot_msg_callback" => {
-                println!(
-                    "[WeCom] Received msg callback: {}",
-                    text.chars().take(2000).collect::<String>()
-                );
                 if let Some(body) = msg.body {
                     let callback: WeComMsgCallback = match serde_json::from_value(body) {
                         Ok(c) => c,
@@ -2384,16 +2684,13 @@ impl WeComGateway {
                 }
             }
             "aibot_event_callback" => {
-                println!(
-                    "[WeCom] Received event callback: {}",
-                    text.chars().take(500).collect::<String>()
-                );
                 if let Some(body) = msg.body {
                     let eventtype = body
                         .get("event")
                         .and_then(|e| e.get("eventtype"))
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
+                    println!("[WeCom] Received event callback: {eventtype}");
                     let req_id = msg
                         .headers
                         .as_ref()
@@ -2410,9 +2707,6 @@ impl WeComGateway {
                                 self.handle_template_card_event(&body, &req_id, &ws_sink)
                                     .await;
                             }
-                        }
-                        "disconnected_event" => {
-                            println!("[WeCom] Disconnected by server (new connection established)");
                         }
                         "feedback_event" => {
                             let feedback = body
@@ -2481,7 +2775,10 @@ impl WeComGateway {
         let userid = msg.from.as_ref().map(|f| f.userid.as_str()).unwrap_or("");
         println!(
             "[WeCom] Callback: msgid={}, msgtype={}, chattype={}, userid={}",
-            msg.msgid, msg.msgtype, msg.chattype, userid
+            msg.msgid,
+            msg.msgtype,
+            msg.chattype,
+            redact_userid(userid)
         );
         // The core pipeline, when the daemon has wired it. Dedup lives inside
         // it (one store for every channel), so this branch sits ABOVE the
@@ -2489,14 +2786,53 @@ impl WeComGateway {
         // the core's own claim always lose.
         let core_sink = self.inbound_sink.read().await.clone();
         if let Some(sink) = core_sink {
-            let (bot_id, bot_name) = {
+            let (bot_id, bot_name, enabled) = {
                 let cfg = self.config.read().await;
-                (cfg.bot_id.clone(), cfg.bot_name.clone())
+                (cfg.bot_id.clone(), cfg.bot_name.clone(), cfg.enabled)
             };
             match normalize_callback(&msg, &bot_id, &req_id, bot_name.as_deref()) {
-                Some(inbound) => sink.accept(inbound).await,
-                None => println!("[WeCom] Unsupported message type: {}", msg.msgtype),
+                Some(inbound) => {
+                    if enabled && !self.sender_allowed(&inbound).await {
+                        println!(
+                            "[WeCom] inbound refused by allow_from (chattype={}, userid={})",
+                            msg.chattype,
+                            redact_userid(userid)
+                        );
+                        return;
+                    }
+                    if enabled {
+                        for att in &inbound.attachments {
+                            if let driver::AttachmentSource::Deferred(fetch) = &att.source {
+                                let fetch = fetch.clone();
+                                tokio::spawn(async move { fetch.prefetch().await });
+                            }
+                        }
+                    }
+                    sink.accept(inbound).await
+                }
+                None => {
+                    println!("[WeCom] Unsupported message type: {}", msg.msgtype);
+                    if enabled {
+                        self.say_unsupported(&msg).await;
+                    }
+                }
             }
+        }
+    }
+
+    /// Silence reads as a bot that is down, so say what it cannot read.
+    async fn say_unsupported(&self, msg: &WeComMsgCallback) {
+        let (chatid, chat_type) = if msg.chattype == "group" {
+            (msg.chatid.as_str(), 2)
+        } else {
+            (msg.from.as_ref().map_or("", |f| f.userid.as_str()), 1)
+        };
+        if chatid.is_empty() {
+            return;
+        }
+        let text = i18n::t(i18n::MsgKey::UnsupportedMessageType, i18n::locale());
+        if let Err(e) = self.send_or_queue(chatid, chat_type, &text).await {
+            eprintln!("[WeCom] could not say the message is unsupported: {e}");
         }
     }
 
@@ -2677,50 +3013,166 @@ impl WeComGateway {
             .await
     }
 
+    async fn sender_allowed(&self, msg: &driver::InboundMessage) -> bool {
+        let cfg = self.config.read().await;
+        if !cfg.allow_from.is_empty() && !listed(&cfg.allow_from, &msg.sender.external_id) {
+            return false;
+        }
+        if msg.conversation.kind == driver::ConversationKind::Group
+            && !cfg.group_allow_from.is_empty()
+            && !listed(&cfg.group_allow_from, &msg.conversation.id)
+        {
+            return false;
+        }
+        true
+    }
+
     /// Send a proactive message to a WeCom conversation via aibot_send_msg.
     /// Requires the gateway to be connected and the target user to have
     /// previously messaged the bot in that conversation.
     ///
-    /// Transport / timeout / conflict failures are queued and flushed after
-    /// the next subscribe so a disconnect during a long turn does not drop
-    /// the answer. That queue is not a delivery: [`ProactiveDelivery::Queued`]
-    /// means the text is waiting in memory, and [`ProactiveDelivery::Sent`]
-    /// means WeCom acked it (or it rode an open stream). A rejection is `Err`.
+    /// While the chat's reply bubble is open the text is shown there and held
+    /// until the bubble closes, because WeCom may drop a message sent
+    /// meanwhile. [`ProactiveDelivery::Queued`] covers that and the outbox;
+    /// [`ProactiveDelivery::Sent`] means WeCom acked it. A rejection is `Err`.
     pub async fn send_chat_message(
         &self,
         chatid: &str,
         chat_type: u32,
         text: &str,
     ) -> Result<ProactiveDelivery, String> {
+        if chat_type == 1 && wecom_delivery::is_open_userid(chatid) {
+            return Err(wecom_delivery::open_userid_diagnostic(Some(chatid)));
+        }
         if !text.trim().is_empty() {
             let driver = self.live_driver.read().await.upgrade();
             if let Some(driver) = driver {
-                match driver.piggyback_notice(chatid, text).await {
-                    Ok(true) => return Ok(ProactiveDelivery::Sent),
-                    Ok(false) => {}
-                    Err(e) => {
-                        eprintln!("[WeCom] mid-turn piggyback failed: {e}");
-                    }
+                if driver.put_on_bubble(chatid, text, BubbleText::Push).await {
+                    return Ok(ProactiveDelivery::Queued);
                 }
             }
         }
+        let chunks = if text.len() > wecom_delivery::PROACTIVE_CHUNK_BYTES {
+            wecom_delivery::split_proactive_text(text, wecom_delivery::PROACTIVE_CHUNK_BYTES)
+        } else {
+            vec![text.to_string()]
+        };
+        let mut delivery = ProactiveDelivery::Sent;
+        for (i, chunk) in chunks.iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
+            }
+            match self.send_or_queue(chatid, chat_type, chunk).await? {
+                ProactiveDelivery::Queued => delivery = ProactiveDelivery::Queued,
+                ProactiveDelivery::Sent => {}
+            }
+        }
+        Ok(delivery)
+    }
+
+    /// Something the agent says to the chat whose turn it is running: shown in
+    /// the reply bubble now and kept above the answer. False when no bubble is
+    /// open there.
+    pub async fn note_on_open_reply(&self, chatid: &str, text: &str) -> bool {
+        let driver = self.live_driver.read().await.upgrade();
+        match driver {
+            Some(driver) => driver.put_on_bubble(chatid, text, BubbleText::Note).await,
+            None => false,
+        }
+    }
+
+    /// Send now. A send WeCom did not answer goes to the outbox, which is
+    /// flushed after a reconnect and retried while the link is up.
+    async fn send_or_queue(
+        &self,
+        chatid: &str,
+        chat_type: u32,
+        text: &str,
+    ) -> Result<ProactiveDelivery, String> {
         match self
             .send_chat_message_attempt(chatid, chat_type, text)
             .await
         {
             Ok(()) => Ok(ProactiveDelivery::Sent),
             Err(e) if is_outbox_failure(&e) => {
-                self.outbox.enqueue(PendingSend {
-                    chatid: chatid.to_string(),
+                if let Some(dropped) = self.outbox.enqueue(PendingSend::text(
+                    chatid.to_string(),
                     chat_type,
-                    text: text.to_string(),
-                    retry_count: 0,
-                });
-                eprintln!("[WeCom] queued proactive send to {chatid} after {e}");
+                    text.to_string(),
+                )) {
+                    eprintln!(
+                        "[WeCom] outbox full; dropped a pending send (dropped_full={})",
+                        self.outbox.stats().dropped_full
+                    );
+                    let _ = dropped;
+                }
+                eprintln!("[WeCom] queued proactive send (chat_type={chat_type}) after {e}");
+                self.schedule_outbox_retry();
                 Ok(ProactiveDelivery::Queued)
             }
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Several messages to one chat, in order, spaced for WeCom's quota.
+    async fn send_spaced(
+        &self,
+        chatid: &str,
+        chat_type: u32,
+        texts: &[String],
+    ) -> Result<(), String> {
+        for (i, text) in texts.iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
+            }
+            self.send_or_queue(chatid, chat_type, text).await?;
+        }
+        Ok(())
+    }
+
+    /// Send what a closed bubble was holding, without making the turn wait.
+    /// Each is independent, so one refusal does not stop the rest.
+    fn spawn_sends(&self, chatid: String, chat_type: u32, texts: Vec<String>) {
+        if texts.is_empty() {
+            return;
+        }
+        let gateway = self.clone();
+        tokio::spawn(async move {
+            for text in texts {
+                tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
+                if let Err(e) = gateway.send_or_queue(&chatid, chat_type, &text).await {
+                    eprintln!("[WeCom] held message to {chatid} refused: {e}");
+                }
+            }
+        });
+    }
+
+    /// Retry the outbox on a timer until it is empty. With the socket down it
+    /// stops, since the next subscribe flushes; a timeout on a link that stays
+    /// up has nothing else to trigger it.
+    fn schedule_outbox_retry(&self) {
+        if self.outbox.is_empty() || !self.outbox.begin_retry() {
+            return;
+        }
+        let gateway = self.clone();
+        tokio::spawn(async move {
+            let mut wait = gateway.link_timings.read().await.outbox_retry;
+            loop {
+                tokio::time::sleep(wait).await;
+                if gateway.shared_ws_sink.read().await.is_none() {
+                    gateway.outbox.end_retry();
+                    return;
+                }
+                gateway.flush_outbox().await;
+                if gateway.outbox.is_empty() {
+                    break;
+                }
+                wait = (wait * 2).min(OUTBOX_RETRY_MAX);
+            }
+            gateway.outbox.end_retry();
+            // Something may have been queued between the check and the release.
+            gateway.schedule_outbox_retry();
+        });
     }
 
     async fn send_chat_message_attempt(
@@ -2747,18 +3199,23 @@ impl WeComGateway {
             }
         });
 
-        self.send_json_acked_retry(
-            msg,
-            &req_id,
-            &ws_sink,
-            wecom_delivery::PROACTIVE_ACK_TIMEOUT,
-        )
-        .await?;
+        let ack_timeout = self.link_timings.read().await.send_ack_timeout;
+        match self
+            .send_json_acked_retry(msg, &req_id, &ws_sink, ack_timeout)
+            .await
+        {
+            Ok(()) => {}
+            Err(SendError::Rejected(reason))
+                if reason.contains("93006") || wecom_delivery::is_open_userid(chatid) =>
+            {
+                return Err(SendError::Rejected(wecom_delivery::open_userid_diagnostic(
+                    Some(chatid),
+                )));
+            }
+            Err(e) => return Err(e),
+        }
 
-        println!(
-            "[WeCom] Proactive message sent to chatid={}, chat_type={}",
-            chatid, chat_type
-        );
+        println!("[WeCom] Proactive message sent (chat_type={chat_type})");
         Ok(())
     }
 
@@ -2866,7 +3323,7 @@ impl WeComGateway {
             userid.clone()
         };
         let bot_id = self.config.read().await.bot_id.clone();
-        sink.accept(driver::InboundMessage {
+        let inbound = driver::InboundMessage {
             conversation: driver::Conversation {
                 channel: "wecom",
                 bot_id: (!bot_id.is_empty()).then_some(bot_id),
@@ -2886,32 +3343,16 @@ impl WeComGateway {
             context_prefix: None,
             after_persisted: None,
             reply_context: Some(card_reply_context(req_id, task_id)),
-        })
-        .await;
+        };
+        if !self.sender_allowed(&inbound).await {
+            println!(
+                "[WeCom] card press refused by allow_from (userid={})",
+                redact_userid(&inbound.sender.external_id)
+            );
+            return true;
+        }
+        sink.accept(inbound).await;
         true
-    }
-
-    /// Split a long answer and send each piece with quota-safe spacing.
-    async fn send_markdown_segments(
-        &self,
-        chatid: &str,
-        chat_type: u32,
-        text: &str,
-    ) -> Result<(), String> {
-        let segments = wecom_delivery::split_markdown_segments(
-            text,
-            wecom_delivery::MARKDOWN_SEGMENT_MAX_BYTES,
-        );
-        if segments.is_empty() {
-            return Ok(());
-        }
-        for (i, seg) in segments.iter().enumerate() {
-            if i > 0 {
-                tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
-            }
-            let _ = self.send_chat_message(chatid, chat_type, seg).await?;
-        }
-        Ok(())
     }
 
     async fn flush_outbox(&self) {
@@ -2925,24 +3366,49 @@ impl WeComGateway {
             if i > 0 {
                 tokio::time::sleep(wecom_delivery::QUOTA_SAFE_GAP).await;
             }
-            match self
-                .send_chat_message_attempt(&item.chatid, item.chat_type, &item.text)
-                .await
-            {
+            let send_result = self.flush_one_pending(&item).await;
+            match send_result {
                 Ok(()) => {}
                 Err(e) => {
                     if should_requeue(item.retry_count, max_retries, &e) {
                         item.retry_count += 1;
                         self.outbox.enqueue(item);
                     } else {
+                        self.outbox.note_retry_drop();
                         eprintln!(
-                            "[WeCom] dropping pending send to {} after {}: {e}",
-                            item.chatid, max_retries
+                            "[WeCom] dropping pending send after {max_retries} retries (dropped_retries={}): {e}",
+                            self.outbox.stats().dropped_retries
                         );
                     }
                 }
             }
         }
+    }
+
+    async fn flush_one_pending(&self, item: &PendingSend) -> Result<(), SendError> {
+        if let (Some(filename), Some(encoded)) = (&item.media_filename, &item.media_base64) {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|e| SendError::Rejected(format!("queued file unreadable: {e}")))?;
+            let ws_sink =
+                self.shared_ws_sink.read().await.clone().ok_or_else(|| {
+                    SendError::Transport("WeCom gateway is not connected.".into())
+                })?;
+            let media_type = outbound_media_type(filename, bytes.len());
+            let media_id = self
+                .upload_media(&bytes, filename, media_type, &ws_sink)
+                .await
+                .map_err(SendError::Transport)?;
+            self.send_media_to_chat(&item.chatid, item.chat_type, &media_id, media_type)
+                .await
+                .map_err(SendError::Transport)?;
+        }
+        if item.text.trim().is_empty() {
+            return Ok(());
+        }
+        self.send_chat_message_attempt(&item.chatid, item.chat_type, &item.text)
+            .await
     }
 
     /// Send a WS command and wait for the response (matched by req_id).
@@ -2972,14 +3438,22 @@ impl WeComGateway {
             .await
             .insert(req_id.to_string(), tx);
 
-        if let Err(e) = ws_sink
-            .lock()
-            .await
-            .send(tokio_tungstenite::tungstenite::Message::Text(
-                msg.to_string().into(),
-            ))
-            .await
-        {
+        let written = tokio::time::timeout(WS_WRITE_TIMEOUT, async {
+            ws_sink
+                .lock()
+                .await
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    msg.to_string().into(),
+                ))
+                .await
+        })
+        .await;
+        let write_error = match written {
+            Ok(Ok(())) => None,
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => Some("write timed out".to_string()),
+        };
+        if let Some(e) = write_error {
             self.pending_responses.lock().await.remove(req_id);
             return Err(SendError::Transport(format!(
                 "Failed to send WS request: {e}"
@@ -3062,8 +3536,19 @@ impl WeComGateway {
         media_type: &str,
         ws_sink: &WsSink,
     ) -> Result<String, String> {
-        let md5_hash = format!("{:x}", md5::compute(data));
         let total_size = data.len();
+        if total_size == 0 {
+            return Err(format!("{filename} is empty"));
+        }
+        if total_size > OUTBOUND_FILE_MAX_BYTES {
+            return Err(format!(
+                "{filename} is {:.1} MB; WeCom takes files up to {} MB",
+                total_size as f64 / MB as f64,
+                OUTBOUND_FILE_MAX_BYTES / MB
+            ));
+        }
+        let filename = clip_filename(filename);
+        let md5_hash = format!("{:x}", md5::compute(data));
         const CHUNK_SIZE: usize = 512 * 1024; // Max 512KB per chunk
         let total_chunks = total_size.div_ceil(CHUNK_SIZE);
 
@@ -3081,6 +3566,7 @@ impl WeComGateway {
             }
         });
         let init_resp = self.ws_request(init_msg, &init_req_id, ws_sink).await?;
+        wecom_delivery::classify_response(&init_resp).map_err(|e| format!("upload init: {e}"))?;
         let upload_id = init_resp
             .get("body")
             .and_then(|b| b.get("upload_id"))
@@ -3115,14 +3601,8 @@ impl WeComGateway {
                 }
             });
             let chunk_resp = self.ws_request(chunk_msg, &chunk_req_id, ws_sink).await?;
-            let errcode = chunk_resp
-                .get("body")
-                .and_then(|b| b.get("errcode"))
-                .and_then(|c| c.as_i64())
-                .unwrap_or(0);
-            if errcode != 0 {
-                return Err(format!("Upload chunk {} failed: {:?}", i, chunk_resp));
-            }
+            wecom_delivery::classify_response(&chunk_resp)
+                .map_err(|e| format!("upload chunk {i}: {e}"))?;
         }
 
         // Step 3: Finish
@@ -3135,6 +3615,8 @@ impl WeComGateway {
             }
         });
         let finish_resp = self.ws_request(finish_msg, &finish_req_id, ws_sink).await?;
+        wecom_delivery::classify_response(&finish_resp)
+            .map_err(|e| format!("upload finish: {e}"))?;
         let media_id = finish_resp
             .get("body")
             .and_then(|b| b.get("media_id"))
@@ -3194,24 +3676,7 @@ impl WeComGateway {
         text: &str,
         media: Option<(Vec<u8>, String)>,
     ) -> Result<ProactiveDelivery, String> {
-        if let Some((bytes, filename)) = media {
-            let ws_sink = self
-                .shared_ws_sink
-                .read()
-                .await
-                .clone()
-                .ok_or_else(|| "WeCom gateway is not connected.".to_string())?;
-            let media_type = detect_media_type(&filename);
-            let media_id = self
-                .upload_media(&bytes, &filename, media_type, &ws_sink)
-                .await?;
-            self.send_media_to_chat(user_id, 1, &media_id, media_type)
-                .await?;
-        }
-        if !text.is_empty() {
-            return self.send_chat_message(user_id, 1, text).await;
-        }
-        Ok(ProactiveDelivery::Sent)
+        self.send_with_optional_media(user_id, 1, text, media).await
     }
 
     /// Proactive send wrapper for the `amuxd mcp-server` MCP `send` tool.
@@ -3223,27 +3688,62 @@ impl WeComGateway {
         text: &str,
         media: Option<(Vec<u8>, String)>,
     ) -> Result<ProactiveDelivery, String> {
+        self.send_with_optional_media(chat_id, 2, text, media).await
+    }
+
+    async fn send_with_optional_media(
+        &self,
+        chatid: &str,
+        chat_type: u32,
+        text: &str,
+        media: Option<(Vec<u8>, String)>,
+    ) -> Result<ProactiveDelivery, String> {
+        if chat_type == 1 && wecom_delivery::is_open_userid(chatid) {
+            return Err(wecom_delivery::open_userid_diagnostic(Some(chatid)));
+        }
         if let Some((bytes, filename)) = media {
-            let ws_sink = self
-                .shared_ws_sink
-                .read()
-                .await
-                .clone()
-                .ok_or_else(|| "WeCom gateway is not connected.".to_string())?;
-            let media_type = detect_media_type(&filename);
+            if self.shared_ws_sink.read().await.is_none() {
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                if let Some(dropped) = self.outbox.enqueue(PendingSend {
+                    chatid: chatid.to_string(),
+                    chat_type,
+                    text: text.to_string(),
+                    retry_count: 0,
+                    media_filename: Some(filename),
+                    media_base64: Some(encoded),
+                }) {
+                    eprintln!(
+                        "[WeCom] outbox full; dropped a pending file send (dropped_full={})",
+                        self.outbox.stats().dropped_full
+                    );
+                    let _ = dropped;
+                }
+                eprintln!(
+                    "[WeCom] queued file send (chat_type={chat_type}); socket is down, will retry after reconnect"
+                );
+                self.schedule_outbox_retry();
+                return Ok(ProactiveDelivery::Queued);
+            }
+            let ws_sink = self.shared_ws_sink.read().await.clone().ok_or_else(|| {
+                "WeCom gateway is not connected. File send is retryable after reconnect."
+                    .to_string()
+            })?;
+            let media_type = outbound_media_type(&filename, bytes.len());
             let media_id = self
                 .upload_media(&bytes, &filename, media_type, &ws_sink)
                 .await?;
-            self.send_media_to_chat(chat_id, 2, &media_id, media_type)
+            self.send_media_to_chat(chatid, chat_type, &media_id, media_type)
                 .await?;
         }
         if !text.is_empty() {
-            return self.send_chat_message(chat_id, 2, text).await;
+            return self.send_chat_message(chatid, chat_type, text).await;
         }
         Ok(ProactiveDelivery::Sent)
     }
 
     /// Send a media message proactively to a chat (image/voice/video/file).
+    /// `Ok` means WeCom accepted it.
     pub async fn send_media_to_chat(
         &self,
         chatid: &str,
@@ -3251,8 +3751,6 @@ impl WeComGateway {
         media_id: &str,
         media_type: &str,
     ) -> Result<(), String> {
-        use futures_util::SinkExt;
-
         let ws_sink = self
             .shared_ws_sink
             .read()
@@ -3260,9 +3758,10 @@ impl WeComGateway {
             .clone()
             .ok_or_else(|| "WeCom gateway is not connected.".to_string())?;
 
+        let req_id = uuid::Uuid::new_v4().to_string();
         let msg = serde_json::json!({
             "cmd": "aibot_send_msg",
-            "headers": { "req_id": uuid::Uuid::new_v4().to_string() },
+            "headers": { "req_id": &req_id },
             "body": {
                 "chatid": chatid,
                 "chat_type": chat_type,
@@ -3270,31 +3769,31 @@ impl WeComGateway {
                 media_type: { "media_id": media_id },
             }
         });
-
-        let text = msg.to_string();
-        let mut guard = ws_sink.lock().await;
-        guard
-            .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
-            .await
-            .map_err(|e| format!("Failed to send {}: {}", media_type, e))
+        self.send_json_acked_retry(
+            msg,
+            &req_id,
+            &ws_sink,
+            wecom_delivery::PROACTIVE_ACK_TIMEOUT,
+        )
+        .await
+        .map_err(|e| format!("Failed to send {media_type}: {e}"))
     }
 }
 
-/// Map a filename to a WeCom `msgtype` string (`image` / `voice` / `video` /
-/// `file`). Used by the proactive-send wrappers (and the MCP `send` tool)
-/// to pick the right upload protocol from a bare file path.
-fn detect_media_type(filename: &str) -> &'static str {
-    let ext = filename
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" => "image",
-        "mp3" | "amr" | "wav" | "ogg" | "m4a" | "aac" => "voice",
-        "mp4" | "mov" | "avi" | "mkv" | "wmv" => "video",
-        _ => "file",
-    }
+/// WeCom's word that another connection took this bot over. It precedes the
+/// close, and reconnecting at once would only take the bot back.
+fn is_disconnected_event(frame: &str) -> bool {
+    // Cheap test first: this runs on every frame.
+    frame.contains("disconnected_event")
+        && serde_json::from_str::<WeComWsMessage>(frame).is_ok_and(|msg| {
+            msg.cmd == "aibot_event_callback"
+                && msg
+                    .body
+                    .as_ref()
+                    .and_then(|b| b.pointer("/event/eventtype"))
+                    .and_then(|t| t.as_str())
+                    == Some("disconnected_event")
+        })
 }
 
 #[cfg(test)]
@@ -3604,7 +4103,7 @@ mod message_parts_tests {
 
     #[test]
     fn genuinely_unknown_msgtype_is_rejected() {
-        let msg = callback(json!({ "msgtype": "video", "video": { "url": "https://x/1" }}));
+        let msg = callback(json!({ "msgtype": "location", "location": { "latitude": 1 }}));
         assert!(extract_message_parts(&msg).is_none());
     }
 
@@ -3677,9 +4176,9 @@ mod message_parts_tests {
 
     #[test]
     fn a_quote_we_cannot_read_contributes_nothing() {
-        // Video is not handled for sent messages either.
-        let video = json!({ "msgtype": "video", "video": { "url": "https://x/v" }});
-        assert_eq!(extract_quote_parts(&video), (None, Vec::new()));
+        // A location is not handled for sent messages either.
+        let location = json!({ "msgtype": "location", "location": { "latitude": 1 }});
+        assert_eq!(extract_quote_parts(&location), (None, Vec::new()));
         // A malformed quote costs the quote, not the message.
         assert_eq!(
             extract_quote_parts(&json!("not an object")),
@@ -3702,6 +4201,13 @@ mod stream_frame_tests {
 mod progress_line_tests {
     use super::*;
 
+    /// The finished bubble of an answer that fits in it.
+    fn finish(end: driver::TurnEnd, text: &str, steps: &[String], took: Duration) -> String {
+        let (closing, rest) = stream_finish_parts(end, text, steps, &[], took);
+        assert!(rest.is_empty());
+        closing
+    }
+
     #[test]
     fn a_stopped_turn_and_a_finished_one_close_differently() {
         // WeCom cannot delete this bubble, so whatever it says is what the
@@ -3719,7 +4225,7 @@ mod progress_line_tests {
         // of miss as template_card after a stream). Official docs put the
         // answer in the finish frame.
         let reply = "广州今日多云，建议带伞。";
-        let closing = stream_finish_content(driver::TurnEnd::Answered, reply, &[], Duration::ZERO);
+        let closing = finish(driver::TurnEnd::Answered, reply, &[], Duration::ZERO);
         assert!(
             closing.contains(reply),
             "finish frame must carry the answer: {closing}"
@@ -3732,7 +4238,7 @@ mod progress_line_tests {
 
     #[test]
     fn an_empty_answered_turn_still_closes_on_done() {
-        let closing = stream_finish_content(driver::TurnEnd::Answered, "  \n", &[], Duration::ZERO);
+        let closing = finish(driver::TurnEnd::Answered, "  \n", &[], Duration::ZERO);
         assert!(
             closing.ends_with(&format!("</think>\n\n{PROGRESS_DONE}")),
             "{closing}"
@@ -3741,7 +4247,7 @@ mod progress_line_tests {
 
     #[test]
     fn a_cancelled_turn_closes_on_cancelled_even_if_text_lingers() {
-        let closing = stream_finish_content(
+        let closing = finish(
             driver::TurnEnd::NoAnswer,
             "half an answer",
             &[],
@@ -3752,9 +4258,22 @@ mod progress_line_tests {
     }
 
     #[test]
+    fn an_empty_finished_turn_does_not_look_like_a_stop() {
+        let closing = finish(driver::TurnEnd::Empty, "", &[], Duration::ZERO);
+        assert!(
+            !closing.contains("已停止") && !closing.contains(PROGRESS_CANCELLED),
+            "{closing}"
+        );
+        assert!(
+            closing.contains("未生成文本回复") || closing.contains("without a text reply"),
+            "{closing}"
+        );
+    }
+
+    #[test]
     fn the_kept_bubble_closes_the_progress_block_above_the_answer() {
         let steps = vec!["bash: date".to_string()];
-        let closing = stream_finish_content(
+        let closing = finish(
             driver::TurnEnd::Answered,
             "答案里提到 <think> 标签",
             &steps,
@@ -3766,14 +4285,40 @@ mod progress_line_tests {
     }
 
     #[test]
-    fn an_oversized_reply_is_cut_on_a_char_boundary() {
-        // WeCom rejects stream.content over 20480 bytes. Slicing mid-char
-        // would panic; cutting at a boundary keeps the send valid.
-        let reply = "中".repeat(WECOM_CONTENT_MAX_BYTES);
-        let closing = stream_finish_content(driver::TurnEnd::Answered, &reply, &[], Duration::ZERO);
-        assert!(closing.len() <= WECOM_CONTENT_MAX_BYTES);
-        assert!(closing.is_char_boundary(closing.len()));
-        assert!(!closing.is_empty());
+    fn an_oversized_reply_continues_in_messages_with_nothing_lost() {
+        // WeCom rejects stream.content over 20480 bytes.
+        let steps = vec!["s".repeat(100); 30];
+        let reply = "中".repeat(wecom_delivery::WECOM_CONTENT_MAX_BYTES);
+        let (closing, rest) = stream_finish_parts(
+            driver::TurnEnd::Answered,
+            &reply,
+            &steps,
+            &[],
+            Duration::ZERO,
+        );
+        assert!(!rest.is_empty());
+        let mut kept = closing.matches('中').count();
+        assert!(closing.len() <= wecom_delivery::WECOM_CONTENT_MAX_BYTES);
+        for part in &rest {
+            assert!(part.len() <= wecom_delivery::WECOM_CONTENT_MAX_BYTES);
+            kept += part.matches('中').count();
+        }
+        assert_eq!(kept, wecom_delivery::WECOM_CONTENT_MAX_BYTES);
+    }
+
+    #[test]
+    fn what_the_agent_said_meanwhile_stays_above_the_answer() {
+        let (closing, _) = stream_finish_parts(
+            driver::TurnEnd::Answered,
+            "答案",
+            &[],
+            &["先查一下".to_string()],
+            Duration::ZERO,
+        );
+        assert!(
+            closing.ends_with("</think>\n\n先查一下\n\n答案"),
+            "{closing}"
+        );
     }
 }
 
@@ -3948,16 +4493,73 @@ mod normalize_tests {
 
     #[test]
     fn a_bare_mention_normalizes_to_empty_rather_than_to_the_bot_name() {
-        let msg = callback(json!({
+        let msg = group_message("@bot");
+        let inbound = normalize_callback(&msg, "bot-a", "req-1", Some("bot")).unwrap();
+        assert_eq!(inbound.text, "");
+    }
+
+    fn group_message(content: &str) -> WeComMsgCallback {
+        callback(json!({
             "msgid": "m-3",
             "chatid": "chat-9",
             "chattype": "group",
             "msgtype": "text",
             "from": { "userid": "u-7" },
-            "text": { "content": "@bot" },
+            "text": { "content": content },
+        }))
+    }
+
+    #[test]
+    fn a_question_typed_right_after_the_mention_is_not_lost() {
+        let text = |content: &str, name: Option<&str>| {
+            normalize_callback(&group_message(content), "bot-a", "req-1", name)
+                .unwrap()
+                .text
+        };
+        assert_eq!(text("@小助手查一下库存", Some("小助手")), "查一下库存");
+        // Without a name there is no telling where it ends, so nothing is cut.
+        assert_eq!(text("@小助手查一下库存", None), "@小助手查一下库存");
+        assert_eq!(text("@小助手\n查一下库存", None), "查一下库存");
+        assert_eq!(text("@小助手\u{2005}查一下库存", None), "查一下库存");
+    }
+
+    #[test]
+    fn a_video_arrives_as_an_attachment() {
+        let msg = callback(json!({
+            "msgid": "m-v",
+            "chattype": "single",
+            "msgtype": "video",
+            "from": { "userid": "u-7" },
+            "video": { "url": "https://x/v", "aeskey": "k" },
         }));
         let inbound = normalize_callback(&msg, "bot-a", "req-1", None).unwrap();
-        assert_eq!(inbound.text, "");
+        assert_eq!(inbound.attachments.len(), 1);
+        assert_eq!(inbound.attachments[0].filename, "video.mp4");
+    }
+
+    #[test]
+    fn only_formats_wecom_takes_go_out_as_media() {
+        for (name, size, want) in [
+            ("a.PNG", 10, "image"),
+            ("a.webp", 10, "file"),
+            ("a.png", 11 * MB, "file"),
+            ("a.amr", 10, "voice"),
+            ("a.mp3", 10, "file"),
+            ("a.mp4", 10, "video"),
+            ("a.mov", 10, "file"),
+            ("a.pdf", 10, "file"),
+            ("noext", 10, "file"),
+        ] {
+            assert_eq!(outbound_media_type(name, size), want, "{name} {size}");
+        }
+    }
+
+    #[test]
+    fn a_long_filename_keeps_its_extension() {
+        let clipped = clip_filename(&format!("{}.xlsx", "报".repeat(200)));
+        assert!(clipped.len() <= 256);
+        assert!(clipped.ends_with("报.xlsx"));
+        assert_eq!(clip_filename("报表.xlsx"), "报表.xlsx");
     }
 
     #[test]
@@ -4078,9 +4680,10 @@ mod normalize_tests {
 
 #[cfg(test)]
 mod proactive_delivery_tests {
-    use super::{proactive_delivery_after, ProactiveDelivery, WeComGateway};
+    use super::{proactive_delivery_after, redact_userid, ProactiveDelivery, WeComGateway};
     use crate::agent::{AgentError, AgentHandle, AmuxSessionId, TurnOutcome};
     use crate::channel_store::{AttachmentRecord, ChannelStore, EnsureSessionOutcome, StoreError};
+    use crate::driver;
     use crate::wecom_delivery::SendError;
     use async_trait::async_trait;
     use std::sync::Arc;
@@ -4313,14 +4916,91 @@ mod proactive_delivery_tests {
     }
 
     #[tokio::test]
-    async fn a_file_is_not_queued_when_the_socket_is_down() {
+    async fn a_file_is_queued_when_the_socket_is_down() {
         let gw = gateway();
-        let err = gw
+        let outcome = gw
             .send_to_user_with_optional_media("alice", "hi", Some((b"hi".to_vec(), "a.txt".into())))
             .await
+            .unwrap();
+        assert_eq!(outcome, ProactiveDelivery::Queued);
+        let pending = gw.outbox.drain();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].media_filename.as_deref(), Some("a.txt"));
+        assert!(pending[0].media_base64.is_some());
+        assert_eq!(pending[0].text, "hi");
+    }
+
+    #[tokio::test]
+    async fn a_wo_prefixed_userid_is_rejected_before_send() {
+        let gw = gateway();
+        let err = gw
+            .send_chat_message("woABCDEF", 1, "hello")
+            .await
             .unwrap_err();
-        assert!(err.contains("not connected"), "{err}");
+        assert!(err.contains("open_userid"), "{err}");
+        assert!(err.contains("93006"), "{err}");
         assert!(gw.outbox.drain().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_long_proactive_text_is_chunked_into_the_outbox() {
+        let gw = gateway();
+        let text = "字".repeat(2000); // 6000 bytes
+        let outcome = gw.send_chat_message("alice", 1, &text).await.unwrap();
+        assert_eq!(outcome, ProactiveDelivery::Queued);
+        let pending = gw.outbox.drain();
+        assert!(pending.len() > 1, "{}", pending.len());
+        assert!(pending.iter().all(|p| p.text.len() <= 4000));
+    }
+
+    #[test]
+    fn userid_is_redacted_in_logs() {
+        assert_eq!(redact_userid("zhangsan"), "zh…");
+        assert_eq!(redact_userid(""), "-");
+    }
+
+    #[tokio::test]
+    async fn allow_from_blocks_unlisted_senders_and_groups() {
+        let gw = gateway();
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "bot-a".into(),
+            allow_from: vec!["alice".into()],
+            group_allow_from: vec!["g-ok".into()],
+            ..super::WeComConfig::default()
+        })
+        .await;
+        let dm = driver::InboundMessage {
+            conversation: driver::Conversation {
+                channel: "wecom",
+                bot_id: Some("bot-a".into()),
+                kind: driver::ConversationKind::Direct,
+                id: "bob".into(),
+            },
+            sender: driver::ExternalSender {
+                external_id: "bob".into(),
+                display_name: String::new(),
+                email: None,
+            },
+            external_message_id: "m".into(),
+            text: "hi".into(),
+            attachments: Vec::new(),
+            addressed_to_bot: true,
+            quoted_text: None,
+            context_prefix: None,
+            after_persisted: None,
+            reply_context: None,
+        };
+        assert!(!gw.sender_allowed(&dm).await);
+        let mut allowed = dm;
+        allowed.sender.external_id = "alice".into();
+        allowed.conversation.id = "alice".into();
+        assert!(gw.sender_allowed(&allowed).await);
+        allowed.conversation.kind = driver::ConversationKind::Group;
+        allowed.conversation.id = "g-no".into();
+        assert!(!gw.sender_allowed(&allowed).await);
+        allowed.conversation.id = "g-ok".into();
+        assert!(gw.sender_allowed(&allowed).await);
     }
 }
 
@@ -4500,6 +5180,9 @@ mod wecom_link_tests {
             heartbeat_timeout: Duration::from_millis(30),
             inbound_idle_timeout: Duration::from_millis(250),
             max_missed_acks: 2,
+            reconnect_wait: Duration::from_millis(100),
+            send_ack_timeout: Duration::from_millis(200),
+            outbox_retry: Duration::from_millis(100),
         }
     }
 
@@ -4511,6 +5194,8 @@ mod wecom_link_tests {
         AckPings,
         /// Subscribe succeeds, then the TCP socket is dropped.
         DropAfterSubscribe,
+        /// Subscribe succeeds, then another connection takes the bot over.
+        Kick,
     }
 
     async fn spawn_mock_wecom(peer: MockPeer) -> (String, Arc<AtomicUsize>) {
@@ -4552,6 +5237,14 @@ mod wecom_link_tests {
                     match peer {
                         MockPeer::DropAfterSubscribe => {
                             drop(ws);
+                        }
+                        MockPeer::Kick => {
+                            let event = serde_json::json!({
+                                "cmd": "aibot_event_callback",
+                                "headers": { "req_id": "e" },
+                                "body": { "event": { "eventtype": "disconnected_event" } },
+                            });
+                            let _ = ws.send(Message::Text(event.to_string().into())).await;
                         }
                         MockPeer::Silent => while ws.next().await.is_some() {},
                         MockPeer::AckPings => {
@@ -4638,7 +5331,7 @@ mod wecom_link_tests {
     async fn silent_peer_reconnects_within_the_idle_budget() {
         let (_gw, connections, shutdown_tx, handle) = run_against(MockPeer::Silent).await;
         wait_for_connections(&connections, 1, Duration::from_secs(2)).await;
-        // Two missed 40ms/30ms heartbeats plus a 2s reconnect backoff. Bound
+        // Two missed 40ms/30ms heartbeats plus a short reconnect wait. Bound
         // well under the production 1–2 min target.
         wait_for_connections(&connections, 2, Duration::from_secs(6)).await;
         stop_runner(shutdown_tx, handle).await;
@@ -4669,5 +5362,311 @@ mod wecom_link_tests {
             "connected gateway should expose lastFrameAt, got {status:?}"
         );
         stop_runner(shutdown_tx, handle).await;
+    }
+
+    // ---- delivery against a mock WeCom ----
+
+    use super::WeComGatewayStatus;
+    use crate::driver::{self, ChannelDriver};
+
+    type FrameLog = Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+
+    #[derive(Clone, Copy, Default)]
+    struct Answers {
+        /// Leave this many `aibot_send_msg` frames without an answer.
+        mute_sends: usize,
+        /// Refuse image messages, and every stream frame.
+        refuse_images: bool,
+        refuse_streams: bool,
+    }
+
+    /// Records every frame but pings, and acks them as `answers` says.
+    async fn spawn_recorder(answers: Answers) -> (String, FrameLog) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let log: FrameLog = Default::default();
+        let out = log.clone();
+        let muted = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let log = log.clone();
+                let muted = muted.clone();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    while let Some(Ok(msg)) = ws.next().await {
+                        let Message::Text(text) = msg else { continue };
+                        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        if frame["cmd"] != "ping" {
+                            log.lock().unwrap().push(frame.clone());
+                        }
+                        let is_send = frame["cmd"] == "aibot_send_msg";
+                        if is_send && muted.load(Ordering::SeqCst) < answers.mute_sends {
+                            muted.fetch_add(1, Ordering::SeqCst);
+                            continue;
+                        }
+                        let refused = (answers.refuse_images
+                            && is_send
+                            && frame["body"]["msgtype"] == "image")
+                            || (answers.refuse_streams && frame["cmd"] == "aibot_respond_msg");
+                        let ack = serde_json::json!({
+                            "headers": { "req_id": frame["headers"]["req_id"] },
+                            "errcode": if refused { 40004 } else { 0 },
+                            "errmsg": if refused { "invalid" } else { "ok" },
+                        });
+                        if ws
+                            .send(Message::Text(ack.to_string().into()))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("ws://{addr}"), out)
+    }
+
+    async fn connected(answers: Answers) -> (WeComGateway, FrameLog, oneshot::Sender<()>) {
+        let (endpoint, log) = spawn_recorder(answers).await;
+        let gw = gateway();
+        gw.set_config(super::WeComConfig {
+            enabled: true,
+            bot_id: "b".into(),
+            secret: "s".into(),
+            ..super::WeComConfig::default()
+        })
+        .await;
+        let timings = WeComLinkTimings {
+            send_ack_timeout: Duration::from_millis(200),
+            outbox_retry: Duration::from_millis(100),
+            ..WeComLinkTimings::default()
+        };
+        gw.configure_test_link(endpoint, timings).await;
+        let (tx, rx) = oneshot::channel();
+        let runner = gw.clone();
+        tokio::spawn(async move { runner.run_loop_for_test("b".into(), "s".into(), rx).await });
+        wait_for("the link", || async {
+            gw.shared_ws_sink.read().await.is_some()
+        })
+        .await;
+        (gw, log, tx)
+    }
+
+    async fn wait_for<F, Fut>(what: &str, mut check: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        for _ in 0..1000 {
+            if check().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    async fn live_driver(gw: &WeComGateway) -> Arc<super::WeComDriver> {
+        let driver = Arc::new(gw.as_driver());
+        gw.bind_live_driver(Arc::downgrade(&driver)).await;
+        driver
+    }
+
+    fn dm() -> driver::Conversation {
+        driver::Conversation {
+            channel: "wecom",
+            bot_id: Some("b".into()),
+            kind: driver::ConversationKind::Direct,
+            id: "alice".into(),
+        }
+    }
+
+    fn text(text: &str) -> driver::OutboundMessage {
+        driver::OutboundMessage {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    /// What the chat is left showing, in order: the last frame of each bubble
+    /// where the bubble opened, and every separate message.
+    fn kept(log: &FrameLog) -> Vec<String> {
+        let mut bubbles = std::collections::HashMap::new();
+        let mut out: Vec<String> = Vec::new();
+        for frame in log.lock().unwrap().iter() {
+            if frame["cmd"] == "aibot_respond_msg" {
+                let stream = &frame["body"]["stream"];
+                let content = stream["content"].as_str().unwrap_or("").to_string();
+                let at = *bubbles.entry(stream["id"].to_string()).or_insert_with(|| {
+                    out.push(String::new());
+                    out.len() - 1
+                });
+                out[at] = content;
+            } else if frame["body"]["msgtype"] == "markdown" {
+                let content = frame["body"]["markdown"]["content"].as_str();
+                out.push(content.unwrap_or("").to_string());
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn a_push_during_a_turn_outlives_the_turn() {
+        let (gw, log, _tx) = connected(Answers::default()).await;
+        let d = live_driver(&gw).await;
+        let id = d.deliver(&dm(), Some("req-1"), &text("")).await.unwrap();
+        for part in ["REPORT-1", "REPORT-2"] {
+            let outcome = gw
+                .send_to_user_with_optional_media("alice", part, None)
+                .await
+                .unwrap();
+            assert_eq!(outcome, super::ProactiveDelivery::Queued);
+        }
+        assert!(gw.note_on_open_reply("alice", "NOTE").await);
+        let queued = driver::OutboundMessage {
+            transient: true,
+            ..text("YOURS-IS-QUEUED")
+        };
+        d.deliver(&dm(), None, &queued).await.unwrap();
+        assert!(kept(&log)[0].contains("YOURS-IS-QUEUED"), "shown meanwhile");
+
+        d.update(&id, "THE-ANSWER", Some(driver::TurnEnd::Answered))
+            .await
+            .unwrap();
+        wait_for("both reports", || async { kept(&log).len() == 3 }).await;
+        let kept = kept(&log);
+        assert!(kept[0].ends_with("NOTE\n\nTHE-ANSWER"), "{kept:?}");
+        assert_eq!(kept[1..], ["REPORT-1", "REPORT-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_push_is_held_no_longer_than_the_bubble() {
+        let (gw, log, _tx) = connected(Answers::default()).await;
+        gw.config.write().await.stream_max_secs = 1;
+        let d = live_driver(&gw).await;
+        let id = d.deliver(&dm(), Some("req-1"), &text("")).await.unwrap();
+        gw.send_chat_message("alice", 1, "REPORT").await.unwrap();
+        wait_for("the report", || async { kept(&log).len() == 2 }).await;
+        assert!(kept(&log)[0].contains("任务仍在执行"));
+        d.update(&id, "THE-ANSWER", Some(driver::TurnEnd::Answered))
+            .await
+            .unwrap();
+        assert_eq!(kept(&log)[1..], ["REPORT", "THE-ANSWER"]);
+    }
+
+    #[tokio::test]
+    async fn a_turn_without_a_bubble_still_answers() {
+        let (gw, log, _tx) = connected(Answers {
+            refuse_streams: true,
+            ..Default::default()
+        })
+        .await;
+        let d = live_driver(&gw).await;
+        let id = d.deliver(&dm(), Some("req-1"), &text("")).await.unwrap();
+        d.update(&id, "THE-ANSWER", Some(driver::TurnEnd::Answered))
+            .await
+            .unwrap();
+        assert_eq!(kept(&log).last().unwrap(), "THE-ANSWER");
+    }
+
+    #[tokio::test]
+    async fn with_no_socket_notices_and_answers_wait_in_the_outbox() {
+        let gw = gateway();
+        let d = gw.as_driver();
+        d.deliver(&dm(), Some("req-1"), &text("NOTICE"))
+            .await
+            .unwrap();
+        let id = d.deliver(&dm(), Some("req-1"), &text("")).await.unwrap();
+        d.update(&id, "THE-ANSWER", Some(driver::TurnEnd::Answered))
+            .await
+            .unwrap();
+        let waiting: Vec<String> = gw.outbox.drain().into_iter().map(|p| p.text).collect();
+        assert_eq!(waiting, ["NOTICE", "THE-ANSWER"]);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_send_is_retried_while_the_link_stays_up() {
+        let (gw, log, _tx) = connected(Answers {
+            mute_sends: 2,
+            ..Default::default()
+        })
+        .await;
+        let outcome = gw.send_chat_message("alice", 1, "LATE").await.unwrap();
+        assert_eq!(outcome, super::ProactiveDelivery::Queued);
+        wait_for("an empty outbox", || async { gw.outbox.is_empty() }).await;
+        wait_for("the third copy", || async { kept(&log).len() == 3 }).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_file_is_reported() {
+        let (gw, _log, _tx) = connected(Answers {
+            refuse_images: true,
+            ..Default::default()
+        })
+        .await;
+        let error = gw
+            .send_media_to_chat("alice", 1, "MEDIA", "image")
+            .await
+            .unwrap_err();
+        assert!(error.contains("40004"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn stopping_does_not_wait_out_a_stalled_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let gw = gateway();
+        gw.configure_test_link(format!("ws://{addr}"), fast_timings())
+            .await;
+        let (tx, rx) = oneshot::channel();
+        let runner = gw.clone();
+        let handle =
+            tokio::spawn(async move { runner.run_loop_for_test("b".into(), "s".into(), rx).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = tx.send(());
+        tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("the loop outlived its stop")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn links_that_keep_dropping_are_retried_less_and_less() {
+        let (_gw, connections, tx, handle) = run_against(MockPeer::DropAfterSubscribe).await;
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        // Waits of 100, 200, 400 and 800ms; a fixed 100ms would be over ten.
+        let seen = connections.load(Ordering::SeqCst);
+        assert!((3..=5).contains(&seen), "{seen} connections");
+        stop_runner(tx, handle).await;
+    }
+
+    #[tokio::test]
+    async fn a_kicked_bot_does_not_kick_back() {
+        let (gw, connections, tx, handle) = run_against(MockPeer::Kick).await;
+        wait_for("the kick", || async {
+            gw.get_status().await.status == WeComGatewayStatus::Error
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        let reason = gw.get_status().await.error_message.unwrap();
+        assert!(reason.contains("Another program"), "{reason}");
+        stop_runner(tx, handle).await;
+    }
+
+    #[test]
+    fn a_message_quoting_the_event_name_is_not_a_kick() {
+        let frame = serde_json::json!({
+            "cmd": "aibot_msg_callback",
+            "body": { "msgtype": "text", "text": { "content": "disconnected_event" } },
+        });
+        assert!(!super::is_disconnected_event(&frame.to_string()));
     }
 }

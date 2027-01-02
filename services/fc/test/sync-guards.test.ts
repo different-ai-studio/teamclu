@@ -25,6 +25,12 @@ test('sync-guards: refuses OS litter by exact name', () => {
   assert.equal(isRejectedSyncPath('knowledge/Thumbs.db'), true);
 });
 
+test('sync-guards: refuses partner read-only knowledge mounts (#2940)', () => {
+  assert.equal(isRejectedSyncPath('knowledge/_partner'), true);
+  assert.equal(isRejectedSyncPath('knowledge/_partner/betly/guide/index.md'), true);
+  assert.equal(isRejectedSyncPath('knowledge/_partner_notes/a.md'), false);
+});
+
 test('sync-guards: leaves documents alone', () => {
   assert.equal(isRejectedSyncPath('knowledge/onboarding.md'), false);
   assert.equal(isRejectedSyncPath('knowledge/项目/会议纪要.md'), false);

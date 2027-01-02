@@ -25,21 +25,20 @@ export function approvalOutcomeReason(
       return t('approvals.outcome.timedOut', '执行超时，修改可能已经生效')
     case 'not_sent':
       return t('approvals.outcome.notSent', '连不上业务系统，没有发出修改')
-    case 'target_blocked':
-      return t('approvals.outcome.blocked', '业务系统的地址不允许访问，没有发出修改')
-    case 'read_failed':
-      return t('approvals.outcome.readFailed', '执行前读取当前数据失败，没有发出修改')
-    case 'data_changed':
-      return t('approvals.outcome.dataChanged', '等待审批期间数据已被改动，没有发出修改')
     case 'action_changed':
-      return t('approvals.outcome.actionChanged', '等待审批期间动作或连接的配置有变化，没有发出修改')
-    case 'direct_calls_disabled':
-      return t('approvals.outcome.directOff', '业务连接已关闭直接调用，没有发出修改')
+      return t('approvals.outcome.actionChanged', '业务连接已停用或配置有变化，没有发出修改')
     case 'requester_not_team_member':
-    case 'requester_role_missing':
-      return t('approvals.outcome.requesterLost', '发起人已不能发起这个动作')
-    case 'requester_action_unavailable':
-      return t('approvals.outcome.actionOff', '审批动作已停用')
+      return t('approvals.outcome.requesterLost', '发起人已不在团队，没有发出修改')
+    case 'approval_required_again':
+      return t('approvals.outcome.heldAgain', '批准后业务系统仍要求审批，没有修改') + http
+    case 'requester_email_missing':
+      return t('approvals.outcome.requesterNoEmail', '发起人没有已验证的邮箱，没有发出修改')
+    case 'approver_email_missing':
+      return t('approvals.outcome.approverNoEmail', '审批人没有已验证的邮箱，没有发出修改')
+    case 'requester_identity_unavailable':
+      return t('approvals.outcome.requesterNoIdentity', '发起人的账号不能用于业务系统，没有发出修改')
+    case 'approver_identity_unavailable':
+      return t('approvals.outcome.approverNoIdentity', '审批人的账号不能用于业务系统，没有发出修改')
     case 'internal_error':
       return t('approvals.outcome.internal', '云端处理时出错')
     default:

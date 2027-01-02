@@ -671,11 +671,9 @@ async fn a_channel_that_cannot_edit_gets_exactly_one_delivery() {
 }
 
 #[tokio::test]
-async fn a_turn_that_produced_nothing_closes_as_cancelled_and_writes_no_message() {
-    // `/stop` ends the turn with no text. Closing the bubble on "answered"
-    // told the user the thing they had just cancelled finished anyway, and
-    // writing the empty reply made the store reject it ("content is
-    // required") — an error log for a turn that did exactly as asked.
+async fn a_turn_that_produced_nothing_closes_as_empty_and_writes_no_message() {
+    // A turn that finished with no text is not a cancellation. Closing on
+    // "已停止" told the user they had stopped a turn they never stopped.
     let f = fixture("", vec![], FakeCommands::default());
     let d = driver(IM);
 
@@ -684,12 +682,93 @@ async fn a_turn_that_produced_nothing_closes_as_cancelled_and_writes_no_message(
     let ends = d.ends.lock().unwrap();
     assert_eq!(
         ends.last().copied().flatten(),
-        Some(TurnEnd::NoAnswer),
-        "a cancelled turn must not close as answered"
+        Some(TurnEnd::Empty),
+        "an empty finished turn must not close as cancelled"
     );
     assert!(
         f.writer.replies.lock().unwrap().is_empty(),
         "nothing was said, so nothing belongs in the session"
+    );
+}
+
+struct AbortingTurns;
+
+#[async_trait]
+impl TurnRunner for AbortingTurns {
+    async fn run(
+        &self,
+        _acp: &str,
+        _sender_display: &str,
+        _prompt: &str,
+        _attachment_urls: &[String],
+        _on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+    ) -> Result<String, CoreError> {
+        Err(CoreError::Turn("agent turn failed: MessageAborted".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_user_abort_closes_as_cancelled() {
+    let writer = Arc::new(FakeWriter::default());
+    let core = Core {
+        dedup: Arc::new(FakeDedup::default()),
+        router: Arc::new(FakeRouter::default()),
+        identity: Arc::new(FakeIdentity::default()),
+        writer: writer.clone(),
+        turns: Arc::new(AbortingTurns),
+        commands: Arc::new(FakeCommands::default()),
+        approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
+    };
+    let d = driver(IM);
+    core.handle(&d, inbound("停一下")).await.unwrap();
+    let ends = d.ends.lock().unwrap();
+    assert_eq!(ends.last().copied().flatten(), Some(TurnEnd::NoAnswer));
+}
+
+struct CreditFailTurns;
+
+#[async_trait]
+impl TurnRunner for CreditFailTurns {
+    async fn run(
+        &self,
+        _acp: &str,
+        _sender_display: &str,
+        _prompt: &str,
+        _attachment_urls: &[String],
+        _on_delta: Option<tokio::sync::mpsc::Sender<teamclu_gateway::TurnUpdate>>,
+    ) -> Result<String, CoreError> {
+        Err(CoreError::Turn(
+            r#"agent turn failed: 402: {"code":"insufficient_credits","message":"the team's credit balance is exhausted"}"#
+                .into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_402_failure_keeps_the_credit_reason() {
+    let core = Core {
+        dedup: Arc::new(FakeDedup::default()),
+        router: Arc::new(FakeRouter::default()),
+        identity: Arc::new(FakeIdentity::default()),
+        writer: Arc::new(FakeWriter::default()),
+        turns: Arc::new(CreditFailTurns),
+        commands: Arc::new(FakeCommands::default()),
+        approvals: None,
+        turn_start_deadline: TURN_START_DEADLINE,
+    };
+    let d = driver(IM);
+    let err = core.handle(&d, inbound("继续")).await.unwrap_err();
+    assert!(err.to_string().contains("402") || err.to_string().contains("insufficient"));
+    let last = d.updates.lock().unwrap().last().cloned();
+    let notice = last.map(|u| u.0).unwrap_or_default();
+    assert!(
+        !notice.contains("已停止") && !notice.to_lowercase().contains("no_final_reply"),
+        "{notice}"
+    );
+    assert_eq!(
+        d.ends.lock().unwrap().last().copied().flatten(),
+        Some(TurnEnd::Answered)
     );
 }
 
@@ -1263,6 +1342,54 @@ async fn a_streamed_reply_is_written_even_when_the_file_delivery_fails() {
         writer.replies.lock().unwrap().as_slice(),
         ["created /tmp/hello.txt"]
     );
+    // The reply names a file the chat never got, so the chat is told.
+    let delivered = d.delivered.lock().unwrap();
+    assert!(delivered.last().unwrap().0.contains("not running"));
+}
+
+/// A link that has expired by the time it is fetched.
+struct DeadLink;
+
+#[async_trait]
+impl teamclu_gateway::driver::FetchAttachment for DeadLink {
+    async fn fetch(&self) -> Result<Vec<u8>, DriverError> {
+        Err(DriverError::Transport("410 Gone".into()))
+    }
+}
+
+fn dead(filename: &str) -> InboundAttachment {
+    InboundAttachment {
+        source: AttachmentSource::Deferred(Arc::new(DeadLink)),
+        ..pdf(filename)
+    }
+}
+
+#[tokio::test]
+async fn a_question_is_answered_without_the_attachment_that_failed() {
+    let f = plain("done");
+    let mut msg = inbound("compare these");
+    msg.attachments.push(dead("a.pdf"));
+    msg.attachments.push(pdf("b.pdf"));
+
+    f.core.handle(&driver(MAIL), msg).await.unwrap();
+
+    let inputs = f.turn_inputs.lock().unwrap();
+    assert_eq!(inputs[0].1, ["bucket/b.pdf"]);
+    assert!(inputs[0].0.contains("could not be retrieved: a.pdf]"));
+}
+
+#[tokio::test]
+async fn a_lone_attachment_that_failed_is_asked_for_again() {
+    let f = plain("done");
+    let mut msg = inbound("");
+    msg.attachments.push(dead("a.pdf"));
+
+    let error = f.core.handle(&driver(MAIL), msg).await.unwrap_err();
+
+    assert!(f.turn_inputs.lock().unwrap().is_empty());
+    let notice = gateway_turn_failure_notice(&error);
+    assert!(notice.contains("a.pdf"), "{notice}");
+    assert!(!notice.contains("410"), "{notice}");
 }
 
 #[tokio::test]
@@ -1680,6 +1807,34 @@ async fn deny_in_chinese_is_a_denial() {
         seen.lock().unwrap()[0].1,
         ChatAction::Permission { granted: false, .. }
     ));
+}
+
+#[tokio::test]
+async fn a_group_passer_by_cannot_settle_someone_elses_approval() {
+    let (desk, seen) = desk_answering(Settled::Resolved);
+    let (core, _) = asking_core(desk.clone());
+    let acp = "acp-for-wecom://bot-a/group/g-1";
+    desk.note_requester(acp, "alice", true);
+    desk.raise(acp, ask("r1"));
+    let d = driver(IM);
+
+    let mut msg = inbound("/allow");
+    msg.conversation.kind = ConversationKind::Group;
+    msg.conversation.id = "g-1".into();
+    msg.sender.external_id = "bob".into();
+    core.handle(&d, msg).await.unwrap();
+
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(
+        d.delivered.lock().unwrap()[0].0.contains("发起")
+            || d.delivered.lock().unwrap()[0]
+                .0
+                .to_lowercase()
+                .contains("approver")
+            || d.delivered.lock().unwrap()[0].0.contains("asked"),
+        "{:?}",
+        d.delivered.lock().unwrap()
+    );
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 
+import { questionOptionsMaxHeight } from "../../../ui/layout-metrics";
 import { colors, hai, radii, spacing, typography } from "../../../ui/theme";
 import {
   areAnswersComplete,
@@ -34,6 +35,8 @@ export function AcpQuestionCard({
   pending,
 }: AcpQuestionCardProps) {
   const { t } = useTranslation();
+  const { height: windowHeight } = useWindowDimensions();
+  const optionsMaxHeight = questionOptionsMaxHeight(windowHeight);
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const [custom, setCustom] = useState<Record<string, string>>({});
@@ -120,7 +123,7 @@ export function AcpQuestionCard({
       <Text style={styles.question}>{prompt.question}</Text>
 
       {prompt.options.length > 0 ? (
-        <ScrollView style={styles.options}>
+        <ScrollView style={[styles.options, { maxHeight: optionsMaxHeight }]}>
           {prompt.options.map((option, index) => {
             const isSelected = (selected[prompt.id] ?? []).includes(option.label);
             return (

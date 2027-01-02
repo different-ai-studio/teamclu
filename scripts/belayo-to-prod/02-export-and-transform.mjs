@@ -9,7 +9,10 @@
 //   node scripts/belayo-to-prod/02-export-and-transform.mjs \
 //     --orgs-file /path/to/orgs.txt \
 //     --out-dir /tmp/belayo-bundle-batch1 \
-//     [--infra-profile belayo]
+//     [--infra-profile belayo] \
+//     [--partner-skill-slugs dynamic-query,feedback-summary,...] \
+//     [--legacy-skill-hashes-file /path/to/hashes.json] \
+//     [--no-retire-legacy-skills]
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -18,11 +21,20 @@ import { parseArgs } from "node:util";
 import { MIGRATION_TABLES, fqName, scopeCteSql } from "./lib/tables.mjs";
 import {
   fetchTableColumns,
+  listSchemaBaseTables,
   psqlQueryJson,
   readOrgIdsFile,
   sqlQuoteIdent,
   uuidArrayLiteral,
 } from "./lib/psql.mjs";
+import {
+  belayoOfficialSkillHashesSql,
+  formatLegacySkillsSummaryLines,
+  loadLegacySkillHashesFile,
+  mergeOfficialHashes,
+  parsePartnerSkillSlugs,
+  planAndTransformLegacySkills,
+} from "./lib/legacy-skills.mjs";
 import {
   buildPreseededSsoRows,
   decodeAes256Key,
@@ -35,13 +47,25 @@ const { values } = parseArgs({
     "orgs-file": { type: "string" },
     "out-dir": { type: "string" },
     "infra-profile": { type: "string", default: "belayo" },
+    "partner-skill-slugs": { type: "string" },
+    "legacy-skill-hashes-file": { type: "string" },
+    "no-retire-legacy-skills": { type: "boolean", default: false },
   },
 });
 
 if (!values["orgs-file"] || !values["out-dir"]) {
-  console.error("Usage: node 02-export-and-transform.mjs --orgs-file <orgs.txt> --out-dir <dir> [--infra-profile belayo]");
+  console.error(
+    "Usage: node 02-export-and-transform.mjs --orgs-file <orgs.txt> --out-dir <dir> [--infra-profile belayo] [--partner-skill-slugs <csv>] [--legacy-skill-hashes-file <json>] [--no-retire-legacy-skills]",
+  );
   process.exit(2);
 }
+
+const legacySkillSlugs = parsePartnerSkillSlugs(values["partner-skill-slugs"], {
+  disabled: Boolean(values["no-retire-legacy-skills"]),
+});
+const extraLegacyHashes = values["legacy-skill-hashes-file"]
+  ? loadLegacySkillHashesFile(values["legacy-skill-hashes-file"])
+  : null;
 
 const belayoUrl = process.env.BELAYO_DATABASE_URL?.trim();
 if (!belayoUrl) {
@@ -141,6 +165,59 @@ for (const entry of MIGRATION_TABLES) {
   console.log(`  [${entry.group}] ${name.padEnd(38)} ${String(rows.length).padStart(6)} rows`);
 }
 
+// Retire unmodified official legacy Betly skills so Hangzhou Prod's projected
+// Partner Capability Pack skills take over cleanly without duplicate active
+// slugs; preserve customer-customized copies and report them for review.
+let legacySkillsReport = null;
+if (legacySkillSlugs.length > 0 && exportedByName.has("amux.team_skills")) {
+  const belayoAmuxTables = new Set(listSchemaBaseTables(belayoUrl, "amux"));
+  const marketHashSql =
+    belayoAmuxTables.has("marketplace_skills") &&
+    belayoAmuxTables.has("marketplace_skill_versions")
+      ? belayoOfficialSkillHashesSql(legacySkillSlugs)
+      : null;
+  const marketHashRows = marketHashSql ? psqlQueryJson(belayoUrl, marketHashSql) : [];
+  const officialHashesBySlug = mergeOfficialHashes(marketHashRows, extraLegacyHashes);
+
+  const transformed = planAndTransformLegacySkills({
+    teamSkills: exportedByName.get("amux.team_skills") ?? [],
+    teamSkillVersions: exportedByName.get("amux.team_skill_versions") ?? [],
+    teamSkillInstalls: exportedByName.get("amux.team_skill_installs") ?? [],
+    targetSlugs: legacySkillSlugs,
+    officialHashesBySlug,
+  });
+  legacySkillsReport = transformed.report;
+
+  if (
+    transformed.report.retired.length > 0 ||
+    transformed.report.alreadyDeprecated.length > 0
+  ) {
+    exportedByName.set("amux.team_skills", transformed.teamSkills);
+    const skillsMeta = manifestTables.find(
+      (m) => m.schema === "amux" && m.table === "team_skills",
+    );
+    if (skillsMeta) {
+      const updatedRec = writeTableBundle(skillsMeta.file, transformed.teamSkills);
+      Object.assign(skillsMeta, updatedRec);
+    }
+  }
+  if (transformed.report.removedInstallCount > 0 && exportedByName.has("amux.team_skill_installs")) {
+    exportedByName.set("amux.team_skill_installs", transformed.teamSkillInstalls);
+    const installsMeta = manifestTables.find(
+      (m) => m.schema === "amux" && m.table === "team_skill_installs",
+    );
+    if (installsMeta) {
+      const updatedRec = writeTableBundle(installsMeta.file, transformed.teamSkillInstalls);
+      Object.assign(installsMeta, updatedRec);
+    }
+  }
+
+  console.log();
+  for (const line of formatLegacySkillsSummaryLines(transformed.report)) {
+    console.log(`  ${line}`);
+  }
+}
+
 // Synthesize G1: pre-seeded Partner Login Handoff bindings & identities
 const { bindings, identities } = buildPreseededSsoRows({
   orgs: exportedByName.get("public.orgs") ?? [],
@@ -219,6 +296,7 @@ const manifest = {
   orgIds,
   infraProfile,
   reencryptedSecrets: Boolean(srcKey && dstKey && !srcKey.equals(dstKey)),
+  legacySkills: legacySkillsReport,
   tables: manifestTables,
 };
 fs.writeFileSync(

@@ -182,7 +182,8 @@ pub struct DaemonServer {
     /// Channel manager (Discord/WeCom/Feishu/Kook/WeChat/Email gateways).
     /// `None` until `start_channels()` runs; held as `Option` so `shutdown(self)`
     /// can be `.take()`n on graceful exit.
-    channel_mgr: Option<ChannelManager>,
+    /// Shared with the tasks that carry out sends.
+    channel_mgr: Option<Arc<ChannelManager>>,
     /// Maps cron's logical `session_key` (e.g. `"cron/<job_id>/<run_id>"`) to
     /// the acp_session_id of a live agent spawned for that key. With the
     /// current "per-run new session" cron semantics, every prompt-await call
@@ -226,6 +227,8 @@ pub struct DaemonServer {
     live_tee: tokio::sync::broadcast::Sender<crate::teamclu::live::LiveTeeEvent>,
     rpc_client: Arc<AsyncMutex<crate::teamclu::rpc::RpcClient>>,
     team_skill_reconciler: Arc<crate::runtime::team_skills::TeamSkillReconciler>,
+    team_capability_pack_reconciler:
+        Arc<crate::runtime::team_capability_packs::TeamCapabilityPackReconciler>,
     runtime_context: Arc<crate::runtime::RuntimeContextService>,
     /// HTTP listener handle; shut down before local runtimes so loopback
     /// `/internal/runtime-context/*` does not outlive the process or serve
@@ -771,6 +774,11 @@ impl DaemonServer {
         let team_skill_reconciler = Arc::new(
             crate::runtime::team_skills::TeamSkillReconciler::new(backend.clone()),
         );
+        let team_capability_pack_reconciler = Arc::new(
+            crate::runtime::team_capability_packs::TeamCapabilityPackReconciler::new(
+                backend.clone(),
+            ),
+        );
         Ok(Self {
             config,
             config_path: config_path.to_path_buf(),
@@ -815,6 +823,7 @@ impl DaemonServer {
             live_tee,
             rpc_client,
             team_skill_reconciler,
+            team_capability_pack_reconciler,
             runtime_context,
             http_handle: None,
             agent_management_results: Arc::new(AsyncMutex::new(HashMap::new())),
@@ -1633,6 +1642,7 @@ impl DaemonServer {
         {
             use crate::runtime::team_skills::apply_team_skill_outcome;
             let reconciler = team_skill_reconciler.clone();
+            let pack_reconciler = self.team_capability_pack_reconciler.clone();
             let backend = Some(self.backend.clone());
             let refresh = self.refresh_coordinator.clone();
             let refresh_watch_registry = self.refresh_watch_registry.clone();
@@ -1641,6 +1651,7 @@ impl DaemonServer {
                 // made a change converges immediately rather than after a full
                 // interval.
                 let outcome = reconciler.reconcile_now(&team_id).await;
+                let _ = pack_reconciler.reconcile_now(&team_id).await;
                 apply_team_skill_outcome(
                     &team_id,
                     outcome,
@@ -1660,6 +1671,7 @@ impl DaemonServer {
                     // every tick lands a few seconds short of the TTL and skips,
                     // silently halving the cadence to 20 minutes.
                     let outcome = reconciler.reconcile_now(&team_id).await;
+                    let _ = pack_reconciler.reconcile_now(&team_id).await;
                     apply_team_skill_outcome(
                         &team_id,
                         outcome,
@@ -2127,18 +2139,24 @@ impl DaemonServer {
                                 self.save_gateway_locale(&locale);
                             }
                             Some(SockCommand::McpSend { payload, reply_tx }) => {
-                                let resp = match self.handle_mcp_send(&payload).await {
-                                    Ok(v) => serde_json::json!({ "ok": true, "result": v }),
-                                    Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-                                };
-                                let _ = reply_tx.send(resp.to_string());
+                                let mgr = self.channel_mgr.clone();
+                                tokio::spawn(async move {
+                                    let resp = match Self::handle_mcp_send(mgr, &payload).await {
+                                        Ok(v) => serde_json::json!({ "ok": true, "result": v }),
+                                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                                    };
+                                    let _ = reply_tx.send(resp.to_string());
+                                });
                             }
                             Some(SockCommand::ChannelSend { payload, reply_tx }) => {
-                                let resp = match self.handle_channel_send(&payload).await {
-                                    Ok(v) => serde_json::json!({ "ok": true, "result": v }),
-                                    Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
-                                };
-                                let _ = reply_tx.send(resp.to_string());
+                                let mgr = self.channel_mgr.clone();
+                                tokio::spawn(async move {
+                                    let resp = match Self::handle_channel_send(mgr, &payload).await {
+                                        Ok(v) => serde_json::json!({ "ok": true, "result": v }),
+                                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                                    };
+                                    let _ = reply_tx.send(resp.to_string());
+                                });
                             }
                             Some(SockCommand::SkillsManage { payload, reply_tx }) => {
                                 self.handle_skills_manage(payload, reply_tx).await;
@@ -3728,7 +3746,12 @@ pub(crate) mod tests {
                     "agent-actor".to_string(),
                 ))),
                 team_skill_reconciler: Arc::new(
-                    crate::runtime::team_skills::TeamSkillReconciler::new(backend),
+                    crate::runtime::team_skills::TeamSkillReconciler::new(backend.clone()),
+                ),
+                team_capability_pack_reconciler: Arc::new(
+                    crate::runtime::team_capability_packs::TeamCapabilityPackReconciler::new(
+                        backend,
+                    ),
                 ),
                 runtime_context: Arc::new(crate::runtime::RuntimeContextService::new()),
                 http_handle: None,
@@ -5601,6 +5624,60 @@ pub(crate) mod tests {
         assert_eq!(snap.upserted_workspaces[0].team_id, "team-test");
         assert_eq!(snap.upserted_workspaces[0].agent_id, "agent-actor");
         assert_eq!(workspace.unwrap().workspace_id, "remote-ws-1");
+    }
+
+    /// Archiving a workspace leaves the agent's default pointing at it. The
+    /// next folder added takes over then, but never from a live default.
+    #[tokio::test]
+    pub(crate) async fn apply_add_workspace_replaces_only_an_archived_default() {
+        for archived in [true, false] {
+            let mock = Arc::new(crate::backend::mock::MockBackend::with_identity(
+                "team-test",
+                "agent-actor",
+            ));
+            let mut ts = test_server_with_cloud_api(mock.clone());
+            let workspace_dir = ts._tmp.path().to_path_buf();
+            let display_name = workspace_dir
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            seed_startup_workspace_sync(&mock, &display_name, "remote-ws-1");
+            mock.state().workspaces_by_id.insert(
+                "ws-default".to_string(),
+                crate::backend::WorkspaceRow {
+                    id: "ws-default".to_string(),
+                    team_id: "team-test".to_string(),
+                    path: Some("/somewhere/else".to_string()),
+                    archived,
+                    agent_id: Some("agent-actor".to_string()),
+                },
+            );
+            mock.state().agent_defaults.insert(
+                "agent-actor".to_string(),
+                crate::backend::AgentDefaults {
+                    default_workspace_id: Some("ws-default".to_string()),
+                    ..Default::default()
+                },
+            );
+
+            let add = amux::AddWorkspace {
+                path: workspace_dir.to_string_lossy().to_string(),
+            };
+            let (accepted, error, _) = ts.server.apply_add_workspace(&add).await;
+
+            assert!(accepted, "add workspace failed: {error}");
+            let expected: Vec<String> = if archived {
+                vec!["remote-ws-1".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                mock.state().default_workspace_ids,
+                expected,
+                "default archived: {archived}"
+            );
+        }
     }
 
     #[tokio::test]

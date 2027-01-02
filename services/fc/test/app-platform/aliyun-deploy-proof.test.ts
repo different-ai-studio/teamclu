@@ -129,6 +129,19 @@ test("missing, invalid or failed OSS checksum read cannot send a function write"
   }
 });
 
+test("legacy ZIP writes use the checksum of the bytes verified before migrations", async () => {
+  const request = { ...args, verifyDeployment: false, verifiedStagingChecksum: checksum };
+  const changed = fixture();
+  changed.fixture.ossChecksum = "1";
+  await assert.rejects(changed.ensureFunction(functionName, request), { code: "ArchiveChecksumUnavailable" });
+  assert.deepEqual(changed.fixture.calls, ["head-zip"]);
+
+  const valid = fixture();
+  await valid.ensureFunction(functionName, request);
+  assert.deepEqual(valid.fixture.calls, ["head-zip", "create"]);
+  assert.equal(valid.fixture.written.code.checksum, checksum);
+});
+
 test("Alibaba S3-compatible HEAD middleware extracts only the raw OSS CRC64 response header", async () => {
   const headers: Record<string, string> = {
     "x-oss-hash-crc64ecma": checksum, "x-amz-meta-x-oss-hash-crc64ecma": "0",

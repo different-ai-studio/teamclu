@@ -61,7 +61,6 @@ Approved locations:
 - Primary send button (chat input)
 - Small "AI" pill border, when used in a row of mixed actors
 - AI-avatar ring + tiny indicator dot (lobster mark on agent rows)
-- Permission popover border / pill (prototype shape; the live `PermissionApprovalPanel` is not this popover)
 
 If you find yourself reaching for coral for anything else (success state,
 focus ring, link, hover), use ink/muted/border instead.
@@ -189,9 +188,9 @@ bottom).
 There are three kinds of message rows below. Two more surfaces also render
 in a live session: the agent's reasoning, as a collapsed `ThinkingBlock`
 inside the agent reply (`chat/ThinkingBlock.tsx`, used by `ChatMessage` and
-`StreamingAgentBubble`), and permission requests, as
-`PermissionApprovalPanel` docked above the composer (`chat/ComposerStack.tsx`).
-Neither follows the prototype's `BThinking` / `BPermissionPopover` shapes.
+`StreamingAgentBubble`), and the agent's questions, as
+`QuestionInputDock` docked above the composer (`chat/ComposerStack.tsx`).
+Reasoning does not follow the prototype's `BThinking` shape.
 
 ### User message
 
@@ -343,7 +342,7 @@ domain, that is usually a sign it is doing two things.
     admin/        platform-operator / admin console calls
     agent/        agent identity, model choice, runtime reachability and state
     apps/         the Apps feature (deploy, data browser, app sessions)
-    approvals/    skill approvals — cURL import, before/after rows
+    approvals/    skill approvals — request rows, outcomes, notices
     attachments/  upload, download, image handling
     auth/         sign-in, token storage, OAuth
     backend/      the Cloud API client (see §7)
@@ -372,7 +371,7 @@ domain, that is usually a sign it is doing two things.
     sync/         Cloud API ⇄ local-cache row sync
     tabs/         tab models
     team/         teams, invites, permissions, skill paths
-    teamclu/      agent runtime protocol (ACP permissions, runtime commands)
+    teamclu/      agent runtime protocol (runtime commands, questions)
     telemetry/    Sentry, scoring, usage, startup timing
     ui/           presentation helpers with no domain of their own
     updater/      cross-window busy signal for the auto-restart update mode

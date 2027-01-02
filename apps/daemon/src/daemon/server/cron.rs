@@ -591,13 +591,15 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
                                 .unwrap_or_default();
                             (model, seq, reply_to)
                         };
+                        let metadata_json =
+                            self.stamp_session_credits(&remote_session_id, &reply.metadata_json);
                         let persisted = tc
                             .emit_agent_message(
                                 &remote_session_id,
                                 &actor_id,
                                 crate::proto::teamclu::MessageKind::AgentReply,
                                 &session_content,
-                                &reply.metadata_json,
+                                &metadata_json,
                                 &model,
                                 &reply.turn_id,
                                 &reply_to,
@@ -665,7 +667,17 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             }
         };
 
+        // Persist already took the sum when it wrote a reply. Anything left
+        // belongs to a turn that stored nothing, and must not land on the next one.
+        let _ = self.runtime_context.turn_credits().take(&remote_session_id);
         let _ = reply_tx.send(result.to_string());
+    }
+
+    fn stamp_session_credits(&self, session_id: &str, metadata_json: &str) -> String {
+        match self.runtime_context.turn_credits().take(session_id) {
+            Some(credits) => crate::runtime::turn_credits::stamp_credits(metadata_json, credits),
+            None => metadata_json.to_string(),
+        }
     }
 
     /// Publish one event of a checked-out turn (cron or gateway) to
@@ -917,6 +929,7 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
     /// row was created. A run with no session is left alone. The English body is
     /// the one the session page hides behind the localized failed strip.
     async fn persist_cron_failed_reply(&self, session_id: &str, acp_sid: &str) {
+        let metadata = self.stamp_session_credits(session_id, r#"{"turn_status":"failed"}"#);
         let Some(tc) = self.teamclu.as_ref() else {
             warn!(
                 session_id,
@@ -941,14 +954,13 @@ Pass it as `reply_token` to the `send_channel_message` tool, together with an ex
             (model, seq, reply_to)
         };
         let content = crate::runtime::turn_aggregator::FAILED_AGENT_REPLY_CONTENT;
-        let metadata = r#"{"turn_status":"failed"}"#;
         let persisted = tc
             .emit_agent_message(
                 session_id,
                 &self.actor_id,
                 crate::proto::teamclu::MessageKind::AgentReply,
                 content,
-                metadata,
+                &metadata,
                 &model,
                 "",
                 &reply_to,
@@ -1455,9 +1467,19 @@ impl crate::cron::CronExecutor for SockCronExecutor {
             "target": target,
             "message": message,
         });
-        self.call(|reply_tx| super::SockCommand::ChannelSend { payload, reply_tx })
-            .await
-            .map(|_| ())
+        let reply = self
+            .call(|reply_tx| super::SockCommand::ChannelSend { payload, reply_tx })
+            .await?;
+        match result_str(&reply, "delivery").as_deref() {
+            Some("queued") => Err(
+                "queued: WeCom parked the message because the long connection is down; it has not been delivered"
+                    .into(),
+            ),
+            Some("sent") | None => Ok(()),
+            Some(other) => Err(format!(
+                "channel send finished with delivery {other}; not treated as delivered"
+            )),
+        }
     }
 
     async fn resolve_reply_token(
@@ -1539,7 +1561,8 @@ mod tests {
             }
         });
         assert_eq!(
-            executor.prepare_session("cron/j/r", None, Default::default())
+            executor
+                .prepare_session("cron/j/r", None, Default::default())
                 .await
                 .unwrap(),
             "s-1"
@@ -2083,6 +2106,109 @@ mod tests {
         assert!(!snap.messages_inserted[0]
             .metadata_json
             .contains("turn_status"));
+    }
+
+    #[tokio::test]
+    async fn finalize_successful_turn_stamps_and_clears_session_credits() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use crate::proto::teamclu::MessageKind;
+        use crate::runtime::turn_aggregator::EmittedMessage;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let test_server = test_server_with_cloud_api(backend);
+        test_server
+            .server
+            .runtime_context
+            .turn_credits()
+            .add("session-1", 42);
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+        test_server
+            .server
+            .finalize_cron_turn(super::CronTurnDone {
+                turn_result: Ok(super::CronTurnOutcome {
+                    reply: EmittedMessage {
+                        kind: MessageKind::AgentReply,
+                        content: "Done.".to_string(),
+                        metadata_json: String::new(),
+                        turn_id: "turn-1".to_string(),
+                        cloud_persist: true,
+                        attachments: Vec::new(),
+                        attachment_urls: Vec::new(),
+                    },
+                    timed_out: false,
+                    trace: None,
+                }),
+                acp_sid: String::new(),
+                remote_session_id: "session-1".to_string(),
+                reply_tx,
+            })
+            .await;
+
+        let _ = reply_rx.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let snap = mock.state();
+        assert_eq!(snap.messages_inserted.len(), 1);
+        assert!(snap.messages_inserted[0]
+            .metadata_json
+            .contains("\"credits\":42"));
+        assert_eq!(
+            test_server
+                .server
+                .runtime_context
+                .turn_credits()
+                .take("session-1"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn finalize_failed_turn_stamps_and_clears_session_credits() {
+        use crate::backend::mock::MockBackend;
+        use crate::backend::Backend;
+        use std::sync::Arc;
+
+        let mock = MockBackend::with_identity("team-test", "agent-actor");
+        let backend: Arc<dyn Backend> = Arc::new(mock.clone());
+        let test_server = test_server_with_cloud_api(backend);
+        test_server
+            .server
+            .runtime_context
+            .turn_credits()
+            .add("session-1", 18);
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+
+        test_server
+            .server
+            .finalize_cron_turn(super::CronTurnDone {
+                turn_result: Err(anyhow::anyhow!("agent turn failed")),
+                acp_sid: String::new(),
+                remote_session_id: "session-1".to_string(),
+                reply_tx,
+            })
+            .await;
+
+        let _ = reply_rx.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let snap = mock.state();
+        assert_eq!(snap.messages_inserted.len(), 1);
+        assert!(snap.messages_inserted[0]
+            .metadata_json
+            .contains("\"turn_status\":\"failed\""));
+        assert!(snap.messages_inserted[0]
+            .metadata_json
+            .contains("\"credits\":18"));
+        assert_eq!(
+            test_server
+                .server
+                .runtime_context
+                .turn_credits()
+                .take("session-1"),
+            None
+        );
     }
 
     #[tokio::test]

@@ -97,6 +97,11 @@ pub fn assemble_spawn_runtime_env(
             teamclu_runtime_env::team_provider_env_payload(provider, ai_proxy_base),
         );
     }
+    if let Some(tid) = team_id {
+        for (key, value) in super::team_capability_packs::load_team_connector_runtime_env(tid) {
+            extra_env.entry(key).or_insert(value);
+        }
+    }
 
     Ok(SpawnRuntimeEnv {
         extra_env,

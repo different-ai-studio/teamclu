@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -14,7 +14,7 @@ import {
 
 import { useOnboarding } from "../_layout";
 import { createConfiguredShortcutsApi } from "../../src/features/shortcuts/api-provider";
-import { openShortcutTarget } from "../../src/features/shortcuts/shortcut-target";
+import { isWebUrl, openShortcutTarget } from "../../src/features/shortcuts/shortcut-target";
 import type { Shortcut } from "../../src/features/shortcuts/shortcut-types";
 import {
   ShortcutTreeSections,
@@ -29,12 +29,28 @@ import { colors, spacing, typography } from "../../src/ui/theme";
 // Module-scoped: one cache handle for the app, not one per render.
 const shortcutsCache = createShortcutRowsCache();
 
+export type ShortcutsBrowsePaneProps = {
+  embedded?: boolean;
+  leftButton?: ReactNode;
+  onOpenLink?: (link: { url: string; title: string }) => void;
+  onSelectSession?: (sessionId: string) => void;
+};
+
 /**
  * 快捷方式, reached from the nav drawer's 更多 group: the Personal / Team tree
  * that used to be the drawer's whole body. Edit hands off to the existing
  * `/(app)/shortcuts` editor; coming back reloads.
  */
 export default function ShortcutsBrowseRoute() {
+  return <ShortcutsBrowsePane />;
+}
+
+export function ShortcutsBrowsePane({
+  embedded = false,
+  leftButton,
+  onOpenLink,
+  onSelectSession,
+}: ShortcutsBrowsePaneProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const { state } = useOnboarding();
@@ -89,7 +105,7 @@ export default function ShortcutsBrowseRoute() {
     <View style={styles.screen}>
       <GlassHeader>
         <View style={styles.headerSlot}>
-          <HeaderBackButton onPress={() => router.back()} />
+          {leftButton ?? (embedded ? null : <HeaderBackButton onPress={() => router.back()} />)}
         </View>
         <Text style={styles.headerTitle}>{t("Shortcuts", { context: "nav" })}</Text>
         <Pressable
@@ -129,6 +145,20 @@ export default function ShortcutsBrowseRoute() {
         ) : (
           <ShortcutTreeSections
             onOpen={(shortcut) => {
+              if (embedded && shortcut.target) {
+                if (shortcut.nodeType === "session" && onSelectSession) {
+                  onSelectSession(shortcut.target);
+                  return;
+                }
+                if (
+                  (shortcut.nodeType === "url" || shortcut.nodeType === "external") &&
+                  isWebUrl(shortcut.target) &&
+                  onOpenLink
+                ) {
+                  onOpenLink({ url: shortcut.target, title: shortcut.label });
+                  return;
+                }
+              }
               void openShortcutTarget(shortcut, { push: router.push });
             }}
             shortcuts={shortcuts}

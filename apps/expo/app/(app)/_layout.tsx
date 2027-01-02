@@ -50,8 +50,8 @@ export default function AppLayout() {
         <Stack.Screen
           name="actor-detail"
           options={{
-            presentation: "modal",
-            animation: "slide_from_bottom",
+            presentation: "card",
+            animation: "slide_from_right",
             contentStyle: { backgroundColor: colors.mist },
           }}
         />
@@ -149,8 +149,8 @@ export default function AppLayout() {
         <Stack.Screen
           name="idea-detail"
           options={{
-            presentation: "modal",
-            animation: "slide_from_bottom",
+            presentation: "card",
+            animation: "slide_from_right",
             contentStyle: { backgroundColor: colors.mist },
           }}
         />
@@ -241,8 +241,8 @@ export default function AppLayout() {
         <Stack.Screen
           name="team-apps"
           options={{
-            presentation: "modal",
-            animation: "slide_from_bottom",
+            presentation: "card",
+            animation: "slide_from_right",
             contentStyle: { backgroundColor: colors.mist },
           }}
         />
@@ -257,8 +257,8 @@ export default function AppLayout() {
         <Stack.Screen
           name="team-app-detail"
           options={{
-            presentation: "modal",
-            animation: "slide_from_bottom",
+            presentation: "card",
+            animation: "slide_from_right",
             contentStyle: { backgroundColor: colors.mist },
           }}
         />

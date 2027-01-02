@@ -19,6 +19,7 @@ type Row = Record<string, any>;
 function fakeAdmin(state: {
   trash: Row[];
   files: Row[];
+  inSizes?: number[];
   rpc?: (name: string, args: any) => Promise<{ data: any; error: any }>;
 }) {
   const matches = (row: Row, filters: Array<(row: Row) => boolean>) => filters.every((fn) => fn(row));
@@ -51,6 +52,7 @@ function fakeAdmin(state: {
           return b;
         },
         in: (col: string, vals: unknown[]) => {
+          state.inSizes?.push(vals.length);
           filters.push((row) => vals.includes(row[col]));
           return b;
         },
@@ -112,7 +114,7 @@ function repo(opts: {
   actor?: string | null;
   rpc?: (name: string, args: any) => Promise<{ data: any; error: any }>;
 }) {
-  const state = { trash: opts.trash ?? [], files: opts.files ?? [], rpc: opts.rpc };
+  const state = { trash: opts.trash ?? [], files: opts.files ?? [], inSizes: [] as number[], rpc: opts.rpc };
   return {
     state,
     api: makeDocumentTrashRepo({
@@ -203,6 +205,14 @@ describe("document trash repository", () => {
     const emptied = await api.purgeTeamDocumentTrash(TEAM, { empty: true });
     assert.equal(emptied.purged, 0);
     assert.equal(state.trash.find((row) => row.id === "t2")?.purged_at, null);
+  });
+
+  test("emptying a large bin splits the id filter", async () => {
+    const trash = Array.from({ length: 250 }, (_, n) => trashRow(`documents/hr/${n}.pdf`));
+    const { api, state } = repo({ trash });
+    assert.equal((await api.purgeTeamDocumentTrash(TEAM, { empty: true })).purged, 250);
+    assert.ok(trash.every((row) => row.purged_at));
+    assert.deepEqual(state.inSizes, [100, 100, 50]);
   });
 
   test("trashing a live known-only path calls complete_delete", async () => {

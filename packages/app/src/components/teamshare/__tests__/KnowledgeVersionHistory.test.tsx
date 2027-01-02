@@ -1,57 +1,35 @@
 /**
  * Version history is addressed by sync key (`knowledge/<rel>`), never by the
- * absolute path the tab carries. Asking the daemon for the absolute path
- * returns nothing, which looks like "this file has no history".
+ * absolute path the tab carries. Asking the daemon for anything else returns
+ * nothing, which looks like "this file has no history". The key is worked out
+ * by the real function here: a mocked one hid a wrong root.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
 
-const selectFile = vi.fn()
-const selectVersion = vi.fn()
-const loadFileVersions = vi.fn()
-const fetchVersionContent = vi.fn()
-const restoreFileVersion = vi.fn()
-const globalTeamKnowledgeShareDir = vi.fn()
-const teamSyncKeyForPath = vi.fn()
+const { invoke, toastError } = vi.hoisted(() => ({ invoke: vi.fn(), toastError: vi.fn() }))
+const SYNC_ROOT = '/home/u/.amuxd/teams/t1/shared/team-sync'
 
-let fileVersions: Array<{ ref: string; author: string | null; timestamp: string; deleted: boolean; message: string | null }> = []
-let selectedRef: string | null = null
-let loading = false
-
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
-    i18n: { language: 'zh-CN' },
-  }),
-}))
+vi.mock('react-i18next', () => {
+  const t = (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key)
+  return { useTranslation: () => ({ t, i18n: { language: 'zh-CN' } }) }
+})
+vi.mock('sonner', () => ({ toast: { error: toastError, success: vi.fn() } }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke }))
+vi.mock('@/components/version/use-local-file-text', () => ({ useLocalFileText: () => 'now' }))
 
 vi.mock('@/stores/current-team', () => ({
   useCurrentTeamStore: (sel: (s: { team: { id: string } }) => unknown) => sel({ team: { id: 'team-1' } }),
 }))
-
 vi.mock('@/stores/workspace', () => ({
   useWorkspaceStore: (sel: (s: { workspacePath: string }) => unknown) =>
     sel({ workspacePath: '/work' }),
 }))
-
-vi.mock('@/lib/team/team-skill-paths', () => ({
-  globalTeamKnowledgeShareDir: () => globalTeamKnowledgeShareDir(),
-  teamSyncKeyForPath: (...args: unknown[]) => teamSyncKeyForPath(...args),
-}))
-
-vi.mock('@/stores/version-history', () => ({
-  useVersionHistoryStore: (sel: (s: Record<string, unknown>) => unknown) =>
-    sel({
-      fileVersions,
-      selectedRef,
-      loading,
-      selectFile,
-      selectVersion,
-      loadFileVersions,
-      fetchVersionContent,
-      restoreFileVersion,
-    }),
+vi.mock('@/lib/team/team-skill-paths', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/team/team-skill-paths')>()),
+  globalTeamSyncShareRoot: async () => SYNC_ROOT,
+  globalTeamKnowledgeShareDir: async () => `${SYNC_ROOT}/knowledge`,
 }))
 
 vi.mock('@/components/version/VersionList', () => ({
@@ -75,15 +53,20 @@ vi.mock('@/components/version/VersionList', () => ({
 vi.mock('@/components/version/VersionPreview', () => ({
   VersionPreview: ({
     content,
+    currentContent,
+    notice,
     onRestore,
     hasSelection,
   }: {
     content: string | null
+    currentContent?: string | null
+    notice?: string | null
     onRestore: () => void
     hasSelection: boolean
   }) => (
     <div>
-      <div data-testid="preview">{hasSelection ? content : 'none'}</div>
+      <div data-testid="preview">{hasSelection ? (notice ?? content) : 'none'}</div>
+      <div data-testid="current">{currentContent}</div>
       {hasSelection ? (
         <button type="button" onClick={onRestore}>
           restore
@@ -95,79 +78,88 @@ vi.mock('@/components/version/VersionPreview', () => ({
 
 import { KnowledgeVersionHistory } from '../KnowledgeVersionHistory'
 
-const ABS = '/home/u/.amuxd/teams/t1/shared/team-sync/knowledge/guides/setup.md'
+const NOTE = `${SYNC_ROOT}/knowledge/guides/setup.md`
+const KEY = 'knowledge/guides/setup.md'
+
+function answer(over: Record<string, (args: { path: string; ref?: string }) => unknown> = {}) {
+  invoke.mockImplementation(async (cmd: string, args: { path: string; ref?: string }) => {
+    if (over[cmd]) return over[cmd](args)
+    if (cmd === 'team_file_versions') return { versions: [{ ref: 'v2' }, { ref: 'v1' }] }
+    if (cmd === 'team_file_content') return { content: `text of ${args.ref}` }
+    return undefined
+  })
+}
 
 beforeEach(() => {
-  selectFile.mockReset()
-  selectVersion.mockReset()
-  loadFileVersions.mockReset()
-  fetchVersionContent.mockReset()
-  restoreFileVersion.mockReset()
-  globalTeamKnowledgeShareDir.mockReset()
-  teamSyncKeyForPath.mockReset()
-  fileVersions = [
-    {
-      ref: 'v2',
-      author: 'alice',
-      timestamp: '2026-12-22T00:00:00Z',
-      deleted: false,
-      message: null,
-    },
-  ]
-  selectedRef = null
-  loading = false
-  globalTeamKnowledgeShareDir.mockResolvedValue(
-    '/home/u/.amuxd/teams/t1/shared/team-sync/knowledge',
-  )
-  teamSyncKeyForPath.mockReturnValue('knowledge/guides/setup.md')
-  loadFileVersions.mockResolvedValue(undefined)
-  fetchVersionContent.mockResolvedValue('# 旧版\n')
-  restoreFileVersion.mockResolvedValue(undefined)
+  invoke.mockReset()
+  toastError.mockReset()
+  answer()
 })
 
 describe('KnowledgeVersionHistory', () => {
-  it('loads history by sync key once the knowledge root is known', async () => {
-    render(<KnowledgeVersionHistory path={ABS} />)
-    expect(screen.getByText('setup.md')).toBeTruthy()
+  it.each([
+    [NOTE, KEY],
+    [`${SYNC_ROOT}/documents/hr/a.md`, 'documents/hr/a.md'],
+    ['C:\\work\\main.ts', null],
+  ])('asks for %s by its sync key', async (path, key) => {
+    render(<KnowledgeVersionHistory path={path} />)
+    if (key) {
+      expect(await screen.findByText('v2')).toBeTruthy()
+      expect(invoke).toHaveBeenCalledWith('team_file_versions', { teamId: 'team-1', path: key })
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(invoke).not.toHaveBeenCalled()
+    }
+  })
+
+  it('shows the selected version, and restores it by sync key', async () => {
+    render(<KnowledgeVersionHistory path={NOTE} />)
+    fireEvent.click(await screen.findByText('v2'))
+    await waitFor(() => expect(screen.getByTestId('preview')).toHaveTextContent('text of v2'))
+    expect(screen.getByTestId('current')).toHaveTextContent('now')
+
+    fireEvent.click(screen.getByRole('button', { name: 'restore' }))
     await waitFor(() =>
-      expect(loadFileVersions).toHaveBeenCalledWith('team-1', 'knowledge/guides/setup.md'),
-    )
-    expect(selectFile).toHaveBeenCalledWith(ABS)
-    expect(teamSyncKeyForPath).toHaveBeenCalledWith(
-      ABS,
-      expect.objectContaining({
-        syncRoot: '/home/u/.amuxd/teams/t1/shared/team-sync/knowledge',
-        workspacePath: '/work',
+      expect(invoke).toHaveBeenCalledWith('team_restore_file_version', {
+        teamId: 'team-1',
+        path: KEY,
+        ref: 'v2',
       }),
     )
   })
 
-  it('does not ask the daemon for versions when the path is not a sync key', async () => {
-    teamSyncKeyForPath.mockReturnValue(null)
-    render(<KnowledgeVersionHistory path="/work/src/main.ts" />)
-    await waitFor(() => expect(globalTeamKnowledgeShareDir).toHaveBeenCalled())
-    expect(loadFileVersions).not.toHaveBeenCalled()
+  it('drops a slow list that belongs to the document shown before', async () => {
+    let answerFirst: (value: unknown) => void = () => {}
+    answer({
+      team_file_versions: ({ path }) =>
+        path === KEY
+          ? new Promise((resolve) => { answerFirst = resolve })
+          : { versions: [{ ref: 'other' }] },
+    })
+    const view = render(<KnowledgeVersionHistory path={NOTE} />)
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1))
+    view.rerender(<KnowledgeVersionHistory path={`${SYNC_ROOT}/knowledge/b.md`} />)
+    expect(await screen.findByText('other')).toBeTruthy()
+    answerFirst({ versions: [{ ref: 'stale' }] })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(screen.queryByText('stale')).toBeNull()
+    expect(screen.getByText('other')).toBeTruthy()
   })
 
-  it('fetches the selected version and restores it by sync key', async () => {
-    selectedRef = 'v2'
-    render(<KnowledgeVersionHistory path={ABS} />)
-    await waitFor(() =>
-      expect(fetchVersionContent).toHaveBeenCalledWith(
-        'team-1',
-        'knowledge/guides/setup.md',
-        'v2',
-      ),
-    )
-    expect(await screen.findByTestId('preview')).toHaveTextContent('# 旧版')
+  it('says when the list, a version or a restore fails', async () => {
+    const fail = () => { throw new Error('offline') }
+    answer({ team_file_versions: fail })
+    const view = render(<KnowledgeVersionHistory path={NOTE} />)
+    expect(await screen.findByText(/Could not load the version history/)).toBeTruthy()
+    view.unmount()
 
-    fireEvent.click(screen.getByRole('button', { name: 'restore' }))
+    answer({ team_file_content: fail, team_restore_file_version: fail })
+    render(<KnowledgeVersionHistory path={NOTE} />)
+    fireEvent.click(await screen.findByText('v2'))
     await waitFor(() =>
-      expect(restoreFileVersion).toHaveBeenCalledWith(
-        'team-1',
-        'knowledge/guides/setup.md',
-        'v2',
-      ),
+      expect(screen.getByTestId('preview')).toHaveTextContent('Could not load this version'),
     )
+    fireEvent.click(screen.getByRole('button', { name: 'restore' }))
+    await waitFor(() => expect(toastError).toHaveBeenCalled())
   })
 })

@@ -28,11 +28,37 @@ function parseItem(raw: unknown): TeamResourceDetailItem | null {
   return null;
 }
 
+export type TeamResourceDetailPaneProps = {
+  item: TeamResourceDetailItem;
+  actorId: string | null;
+  embedded?: boolean;
+};
+
 export default function TeamResourceDetailRoute() {
   const router = useRouter();
-  const { state } = useOnboarding();
   const params = useLocalSearchParams<{ item?: string; actorId?: string }>();
   const item = useMemo(() => parseItem(params.item), [params.item]);
+
+  useEffect(() => {
+    if (!item) router.back();
+  }, [item, router]);
+  if (!item) return null;
+
+  return (
+    <TeamResourceDetailPane
+      actorId={typeof params.actorId === "string" && params.actorId ? params.actorId : null}
+      item={item}
+    />
+  );
+}
+
+export function TeamResourceDetailPane({
+  item,
+  actorId,
+  embedded = false,
+}: TeamResourceDetailPaneProps) {
+  const router = useRouter();
+  const { state } = useOnboarding();
   const teamId = state.currentTeam?.id ?? "";
   const api = useMemo(
     () => createTeamResourcesApi({ getAccessToken: cloudAccessToken(cloudAuth) }),
@@ -41,7 +67,7 @@ export default function TeamResourceDetailRoute() {
   const [actors, setActors] = useState<Actor[]>([]);
 
   useEffect(() => {
-    if (!teamId || item?.kind !== "skills") return;
+    if (!teamId || item.kind !== "skills") return;
     let cancelled = false;
     createActorsApi({ getAccessToken: cloudAccessToken(cloudAuth) })
       .listActors(teamId)
@@ -52,21 +78,16 @@ export default function TeamResourceDetailRoute() {
     return () => {
       cancelled = true;
     };
-  }, [item?.kind, teamId]);
-
-  useEffect(() => {
-    if (!item) router.back();
-  }, [item, router]);
-  if (!item) return null;
+  }, [item.kind, teamId]);
 
   return (
     <TeamResourceDetailScreen
       // The agent the Skills page was showing; the caller when opened without one.
-      actorId={params.actorId || state.currentMemberActorId || null}
+      actorId={actorId || state.currentMemberActorId || null}
       actorName={(id) => actors.find((actor) => actor.actorId === id)?.displayName ?? null}
       api={api}
       item={item}
-      onClose={() => router.back()}
+      onClose={embedded ? undefined : () => router.back()}
       teamId={teamId}
     />
   );

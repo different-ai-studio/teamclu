@@ -1,5 +1,6 @@
 import { ApiError } from "../http-utils.js";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { resolveTeamPartnerPacks } from "./partner-packs.js";
 
 export interface UiTemplateRow {
   id: string;
@@ -12,6 +13,8 @@ export interface UiTemplateRow {
   boundSkillOrApi: string | null;
   version: number;
   visibility: "team" | "org";
+  managedByPartner?: string | null;
+  packSlug?: string | null;
   updatedAt: string;
 }
 
@@ -44,8 +47,10 @@ function mapRow(r: any): UiTemplateRow {
 export function createUiTemplatesRepo(deps: {
   client: SupabaseClient;
   getUserId: () => Promise<string | null>;
+  serviceRoleClient?: (what: string) => Promise<any>;
+  resolveCallerActorForTeam?: (teamId: string) => Promise<{ id: string } | null>;
 }) {
-  const { client, getUserId } = deps;
+  const { client, getUserId, serviceRoleClient, resolveCallerActorForTeam } = deps;
 
   return {
     async listUiTemplates(teamId: string): Promise<UiTemplateRow[]> {
@@ -56,7 +61,42 @@ export function createUiTemplatesRepo(deps: {
         .eq("team_id", teamId)
         .order("updated_at", { ascending: false });
       if (error) throw new ApiError(500, "db_error", `list ui templates failed: ${error.message}`);
-      return (data ?? []).map(mapRow);
+      const localRows = (data ?? []).map(mapRow);
+
+      // Project read-only partner-managed UI templates onto every team of
+      // partner-bound orgs (§4.8 / #2933). Local team-owned templates with the
+      // same slug take precedence so team customizations are preserved.
+      if (!serviceRoleClient) return localRows;
+      if (resolveCallerActorForTeam) {
+        const caller = await resolveCallerActorForTeam(teamId);
+        if (!caller?.id) return localRows;
+      }
+      const admin = await serviceRoleClient("project partner ui templates");
+      const { uiTemplatesBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+      if (uiTemplatesBySlug.size === 0) return localRows;
+
+      const localSlugs = new Set(localRows.map((r) => r.slug));
+      const projected: UiTemplateRow[] = [];
+      for (const tpl of uiTemplatesBySlug.values()) {
+        if (localSlugs.has(tpl.slug)) continue;
+        projected.push({
+          id: tpl.id,
+          teamId,
+          slug: tpl.slug,
+          name: tpl.name,
+          description: tpl.description,
+          inputSchema: tpl.inputSchema,
+          specTemplate: tpl.specTemplate,
+          boundSkillOrApi: tpl.boundSkillOrApi,
+          version: tpl.version,
+          visibility: tpl.visibility,
+          managedByPartner: tpl.managedByPartner,
+          packSlug: tpl.packSlug,
+          updatedAt: tpl.updatedAt,
+        });
+      }
+      projected.sort((a, b) => a.slug.localeCompare(b.slug));
+      return [...localRows, ...projected];
     },
 
     async upsertUiTemplate(teamId: string, input: UpsertUiTemplateInput): Promise<UiTemplateRow> {
@@ -97,6 +137,28 @@ export function createUiTemplatesRepo(deps: {
     },
 
     async deleteUiTemplate(teamId: string, slug: string): Promise<void> {
+      const { data: localRow, error: selErr } = await client
+        .schema("amux")
+        .from("ui_templates")
+        .select("id")
+        .eq("team_id", teamId)
+        .eq("slug", slug)
+        .maybeSingle();
+      if (selErr) throw new ApiError(500, "db_error", `lookup ui template failed: ${selErr.message}`);
+
+      if (!localRow && serviceRoleClient) {
+        const admin = await serviceRoleClient("check partner ui template before delete");
+        const { uiTemplatesBySlug } = await resolveTeamPartnerPacks(admin, teamId);
+        if (uiTemplatesBySlug.has(slug)) {
+          throw new ApiError(
+            403,
+            "forbidden",
+            `partner-managed UI template is read-only and cannot be deleted: ${slug}`,
+          );
+        }
+        return;
+      }
+
       const { error } = await client
         .schema("amux")
         .from("ui_templates")

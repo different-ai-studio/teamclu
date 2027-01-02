@@ -673,6 +673,7 @@
   "No recent sessions yet.": "暂无最近会话。",
   "No results": "没有结果",
   "No Scheduled Sessions": "暂无定时任务会话",
+  "No Session Selected": "未选择会话",
   "No Sessions": "暂无会话",
   "No sessions linked yet.": "还没有关联的会话。",
   "No sessions yet": "暂无会话",
@@ -750,6 +751,7 @@
   "Photos": "照片",
   "Pick a longer period, or create an idea.": "选择更长的周期，或创建一个想法。",
   "Pick a name for the shared workspace. You can refine the rest of the setup once you land in the app shell.": "给共享工作空间起个名字。进入应用后还可以再调整其他设置。",
+  "Pick a session from the list, or start a new one.": "从列表中选择一个会话，或发起新会话。",
   "Pin": "置顶",
   "Pin a URL, session, or team page to your shortcuts drawer to see it here.": "把网址、会话或团队页面固定到快捷入口，就会显示在这里。",
   "Ping me when someone @mentions me in any session.": "有人在任意会话中 @ 我时提醒我。",
@@ -1167,6 +1169,7 @@
   "Enter this number on your computer to confirm the sign-in": "在电脑上输入这个数字以确认登录",
   "Sign in with a link?": "用链接登录？",
   "Only continue if you opened the \"Sign in on your phone\" QR code on your own computer.": "只有当你自己在电脑上打开了「在手机上登录」二维码时才继续。",
+  "This will switch the server to {{server}}.": "继续后会将服务器切换至 {{server}}。",
   "DAEMON": "本机服务",
   "Not reported": "未上报",
   "Newest version": "最新版本",
@@ -1251,5 +1254,10 @@
   "Value": "值",
   "Versions": "版本",
   "When not to use": "何时不用",
-  "When to use": "何时使用"
+  "When to use": "何时使用",
+  "No Contact Selected": "未选择联系人",
+  "Pick someone from the list.": "从列表中选择一位联系人查看详情。",
+  "No Idea Selected": "未选择想法",
+  "Pick an idea from the list.": "从列表中选择一个想法查看详情。",
+  "Pick an item from the list.": "从列表中选择一项查看详情。"
 }
