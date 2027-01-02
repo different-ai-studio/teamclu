@@ -123,6 +123,7 @@ const mockCopyItemFn = vi.fn().mockResolvedValue(true);
 vi.mock('../file-tree-operations', () => ({
   createNewFile: vi.fn().mockResolvedValue(true),
   createNewFolder: vi.fn().mockResolvedValue(true),
+  pathExists: vi.fn().mockResolvedValue(false),
   renameItem: vi.fn().mockResolvedValue(true),
   deleteItem: vi.fn().mockResolvedValue(true),
   revealInFinder: vi.fn(),
@@ -191,9 +192,9 @@ vi.mock('@/stores/tabs', () => ({
 }));
 
 import { FileTree } from '@/components/workspace/FileTree';
-import { renameItem } from '../file-tree-operations';
+import { deleteItem, pathExists, renameItem } from '../file-tree-operations';
 import { toast } from 'sonner';
-import { waitFor } from '@testing-library/react';
+import { waitFor, within } from '@testing-library/react';
 
 describe('FileTree interactions', () => {
   beforeEach(() => {
@@ -305,6 +306,20 @@ describe('FileTree interactions', () => {
       // Delete confirmation dialog should appear
       expect(screen.getByTestId('alert-dialog')).toBeDefined();
     });
+  });
+
+  it('says which file could not be deleted, and re-lists the tree', async () => {
+    vi.mocked(deleteItem).mockResolvedValueOnce(false);
+    mockFocusedPath = '/workspace/README.md';
+    const { container } = render(<FileTree />);
+    fireEvent.keyDown(container.querySelector('[tabindex]')!, { key: 'Delete' });
+    fireEvent.click(within(screen.getByTestId('alert-dialog')).getByText('Delete'));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(expect.objectContaining({ names: 'README.md' })),
+    );
+    await waitFor(() => expect(mockRefreshFileTree).toHaveBeenCalled());
+    expect(mockPushUndo).not.toHaveBeenCalled();
   });
 
   // ── Clipboard keyboard shortcuts ───────────────────────────────────
@@ -471,7 +486,12 @@ describe('FileTree interactions', () => {
       const fileItem = items.find(el => el.textContent?.includes('README'));
       if (fileItem) {
         fireEvent.click(fileItem, { shiftKey: true });
-        expect(mockSelectFileRange).toHaveBeenCalledWith('/workspace/README.md');
+        expect(mockSelectFileRange).toHaveBeenCalledWith('/workspace/README.md', [
+          '/workspace/src/index.ts',
+          '/workspace/src/utils.ts',
+          '/workspace/README.md',
+          '/workspace/package.json',
+        ]);
       }
     });
 
@@ -530,6 +550,15 @@ describe('FileTree interactions', () => {
       await renameTo('notes.md');
       await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Rename failed'));
       expect(mockPushUndo).not.toHaveBeenCalled();
+    });
+
+    it('says when the new name is already taken', async () => {
+      vi.mocked(renameItem).mockResolvedValueOnce(false);
+      vi.mocked(pathExists).mockResolvedValueOnce(true);
+      await renameTo('notes.md');
+      await waitFor(() =>
+        expect(toast.error).toHaveBeenCalledWith(expect.objectContaining({ name: 'notes.md' })),
+      );
     });
   });
 });

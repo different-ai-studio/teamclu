@@ -153,7 +153,7 @@ export async function readCompute(
   client: Pick<
     ReturnType<typeof getFcClient>,
     "getFunction" | "getTrigger" | "getCustomDomain"
-  > & Partial<Pick<ReturnType<typeof getFcClient>, "getAlias">> = getFcClient(p.profile),
+  > & Partial<Pick<ReturnType<typeof getFcClient>, "getAlias" | "listFunctions">> = getFcClient(p.profile),
   logs: () => Pick<ReturnType<typeof getSlsClient>, "getProject" | "getLogStore"> = () =>
     getSlsClient(p.profile),
 ) {
@@ -171,8 +171,18 @@ export async function readCompute(
     verify(alias?.aliasName === "stable" && alias.versionId === stable &&
       !Object.keys(alias.additionalVersionWeight ?? {}).length && privateFcTriggerUrl(s.endpoint, region));
   }
-  const fn = await client.getFunction(name, new GetFunctionRequest({ qualifier: stable })).catch((err) => {
+  const fn = await client.getFunction(name, new GetFunctionRequest({ qualifier: stable })).catch(async (err) => {
     if (err?.code === "FunctionNotFound") return null;
+    // A group-scoped audit identity can be denied GetFunction for an unused
+    // name. Never infer absence from the denial itself or contradict a deployment.
+    const group = p.fcResourceGroupId;
+    if (
+      err?.statusCode === 403 && err.code === "AccessDenied" &&
+      typeof group === "string" && /^rg-[a-zA-Z0-9]+$/.test(group) &&
+      !receipt && !s.endpoint && (s.status == null || s.status === "not_deployed") &&
+      client.listFunctions &&
+      !(await functionExistsInGroup(group, name, request => client.listFunctions(request)))
+    ) return null;
     throw err;
   });
   if (stable) verify(fn);
@@ -187,7 +197,10 @@ export async function readCompute(
   verify(s.fcFunctionName === name);
   const app = f.environmentVariables?.TEAMCLU_APP_ID;
   verify(!app || app === s.appId);
-  verify(app === s.appId || receipt?.functionId === f.functionId);
+  // An independently captured legacy observation is never a deployment receipt.
+  const binding = p.legacyBindings?.[digest(s.appId)];
+  const observed = binding !== undefined;
+  verify(observed || app === s.appId || receipt?.functionId === f.functionId);
   if (receipt?.markerHash)
     verify(digest(f.environmentVariables?.TEAMCLU_DEPLOY_MARKER ?? "") === receipt.markerHash);
   const container = !!f.customContainerConfig;
@@ -231,6 +244,7 @@ export async function readCompute(
       (url) => url && url.replace(/\/$/, "") === s.endpoint.replace(/\/$/, ""),
     )
   ) {
+    verify(!observed);
     verify(host === appManagedOriginHost(target, profile.env));
     const domain = (await client.getCustomDomain(host)).body;
     const routes = domain?.routeConfig?.routes;
@@ -242,6 +256,24 @@ export async function readCompute(
     );
   }
   resources.push({ account, region, kind: "endpoint", id: host });
+  if (observed) {
+    const last = s.history?.filter(h => h.kind === "deploy").at(-1);
+    const env = f.environmentVariables ?? {};
+    const origin = privateFcTriggerUrl(s.endpoint, region);
+    verify(typeof binding === "string" && /^[a-f0-9]{64}$/.test(binding) &&
+      !receipt && Array.isArray(s.receipts) && !s.receipts.length &&
+      !Object.hasOwn(env, "TEAMCLU_APP_ID") && !Object.hasOwn(env, "TEAMCLU_APP_ENVIRONMENT_ID") &&
+      !s.environmentId && !s.environmentCode && s.status === "live" &&
+      s.functionNamingMode === "app_code" && name === s.appCode &&
+      uuid.test(s.appId) && uuid.test(s.tenantId) && last && uuid.test(last.id) &&
+      last.status === "succeeded" && !s.history.some(h => h.in_flight || h.status === "running" || h.status === "pending") &&
+      Array.isArray(s.operations) && !s.operations.length &&
+      origin && origin === privateFcTriggerUrl(trigger.httpTrigger?.urlIntranet, region) &&
+      typeof version === "string" &&
+      binding === digest(JSON.stringify([account, region, s.tenantId, s.appId, name, last.id,
+        f.functionId, trigger.triggerId, s.endpoint, container ? "image-sha256" : "fc-zip-checksum",
+        version, digest(env.TEAMCLU_DEPLOY_MARKER ?? "")])));
+  }
   if (receipt) {
     verify(
       receipt.functionId === f.functionId &&

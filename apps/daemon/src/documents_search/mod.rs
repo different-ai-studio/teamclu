@@ -23,11 +23,12 @@ use crate::config::layout::team_state_dir;
 use crate::sync::oss::crypto::sha256_hex;
 use crate::sync::oss::state::{ForbiddenPaths, LocalSyncState};
 
-pub use extract::{extract_bytes, Extracted, MAX_BODY_CHARS, MAX_EXTRACT_BYTES};
+#[allow(unused_imports)] // `decode_text`: as for `IndexedText`.
+pub use extract::{decode_text, extract_bytes, Extracted, MAX_BODY_CHARS, MAX_EXTRACT_BYTES};
 pub use query::{search_index, SearchHit, SearchResponse};
 
 /// Bump when extraction changes: files are only re-extracted when they change.
-const INDEX_VERSION: u32 = 3;
+const INDEX_VERSION: u32 = 4;
 const INDEX_FILE: &str = "documents-index-v1.json";
 /// `extractor` of a file the index lists and has not read yet.
 const PENDING: &str = "pending";
@@ -216,20 +217,25 @@ pub(crate) fn reconcile_team(team_id: &str) -> Result<IndexFile, String> {
     let index_path = index_path(team_id);
     let state = LocalSyncState::load_at(team_id).ok();
     let known = known_documents(state.as_ref());
-    let mut index = reconcile_at(&documents_root, &index_path, &known)?;
     // Leftover copies of a restricted file can remain on disk after a revoke.
     // The agent catalog already drops those paths; desktop search must too,
     // or a snippet would leak content this member is no longer allowed to read.
-    if let Some(state) = state.as_ref() {
-        if drop_forbidden(&mut index.entries, state) {
-            save_index(&index_path, &index)?;
-        }
-    }
-    Ok(index)
+    let forbidden = ForbiddenPaths::from_entries(
+        state
+            .iter()
+            .flat_map(|state| &state.forbidden)
+            .map(|(path, entry)| (path.clone(), entry.clone())),
+    );
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    reconcile_where(&documents_root, &index_path, &known, &|key: &str| {
+        !forbidden.blocks(key, now)
+    })
 }
 
-/// Whether anything was dropped.
-fn drop_forbidden(entries: &mut HashMap<String, IndexEntry>, state: &LocalSyncState) -> bool {
+fn drop_forbidden(entries: &mut HashMap<String, IndexEntry>, state: &LocalSyncState) {
     let forbidden = ForbiddenPaths::from_entries(
         state
             .forbidden
@@ -240,9 +246,7 @@ fn drop_forbidden(entries: &mut HashMap<String, IndexEntry>, state: &LocalSyncSt
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let before = entries.len();
     entries.retain(|path, _| !forbidden.blocks(path, now));
-    entries.len() != before
 }
 
 pub fn index_path(team_id: &str) -> PathBuf {
@@ -271,17 +275,31 @@ fn known_documents(state: Option<&LocalSyncState>) -> HashMap<String, u64> {
         .collect()
 }
 
-/// Reconcile an index against a documents root and lazy known paths.
-///
-/// `known` maps sync keys (`documents/hr/a.pdf`) to listed sizes. Paths that
-/// are neither on disk nor in `known` are dropped — that is how a revoked or
-/// deleted file leaves search.
-pub(crate) fn reconcile_at(
+#[cfg(test)]
+fn reconcile_at(
     documents_root: &Path,
     index_path: &Path,
     known: &HashMap<String, u64>,
 ) -> Result<IndexFile, String> {
+    reconcile_where(documents_root, index_path, known, &|_| true)
+}
+
+/// Reconcile an index against a documents root and lazy known paths.
+///
+/// `known` maps sync keys (`documents/hr/a.pdf`) to listed sizes. Paths that
+/// are neither on disk nor in `known` are dropped — that is how a revoked or
+/// deleted file leaves search. A file on disk that `allowed` refuses is not
+/// opened, and its text never reaches the index file.
+fn reconcile_where(
+    documents_root: &Path,
+    index_path: &Path,
+    known: &HashMap<String, u64>,
+    allowed: &dyn Fn(&str) -> bool,
+) -> Result<IndexFile, String> {
     let mut index = load_index(index_path);
+    // The index holds the text of the whole library. Most searches find nothing
+    // new, and must not write all of it out again.
+    let mut changed = !index_path.is_file();
     let mut seen: HashSet<String> = HashSet::new();
     let mut unread: Vec<(String, PathBuf, u64, u64)> = Vec::new();
 
@@ -301,7 +319,7 @@ pub(crate) fn reconcile_at(
                 continue;
             }
             let key = format!("documents/{rel}");
-            if !is_documents_key(&key) {
+            if !is_documents_key(&key) || !allowed(&key) {
                 continue;
             }
             seen.insert(key.clone());
@@ -343,9 +361,12 @@ pub(crate) fn reconcile_at(
             continue;
         }
         index.entries.insert(key.clone(), lazy_entry(key, *size));
+        changed = true;
     }
 
+    let before = index.entries.len();
     index.entries.retain(|path, _| seen.contains(path));
+    changed |= index.entries.len() != before || !unread.is_empty();
 
     // Small files first: most of the library is searchable sooner.
     unread.sort_by(|a, b| (a.3, &a.0).cmp(&(b.3, &b.0)));
@@ -364,7 +385,9 @@ pub(crate) fn reconcile_at(
         });
         index.entries.insert(key, entry);
     }
-    save_index(index_path, &index)?;
+    if changed {
+        save_index(index_path, &index)?;
+    }
     Ok(index)
 }
 
@@ -434,7 +457,7 @@ fn save_index(path: &Path, index: &IndexFile) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(index).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec(index).map_err(|e| e.to_string())?;
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(())
@@ -730,6 +753,26 @@ mod tests {
         let hits = search_index(&moved.entries, "moved", 10);
         assert_eq!(hits.results.len(), 1);
         assert_eq!(hits.results[0].path, "documents/archive/note.md");
+    }
+
+    #[test]
+    fn a_search_that_finds_nothing_new_leaves_the_index_file_alone() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("documents");
+        write(&docs.join("a.md"), "alpha");
+        let index_path = dir.path().join("index.json");
+        let known = HashMap::from([("documents/b.pdf".to_string(), 9)]);
+        let first = reconcile_at(&docs, &index_path, &known).unwrap();
+        // Same content in other bytes: a rewrite would undo it.
+        let spaced = serde_json::to_vec_pretty(&first).unwrap();
+        fs::write(&index_path, &spaced).unwrap();
+
+        reconcile_at(&docs, &index_path, &known).unwrap();
+        assert_eq!(fs::read(&index_path).unwrap(), spaced);
+
+        reconcile_at(&docs, &index_path, &HashMap::new()).unwrap();
+        assert_ne!(fs::read(&index_path).unwrap(), spaced);
+        assert!(!load_index(&index_path).entries.contains_key("documents/b.pdf"));
     }
 
     #[test]

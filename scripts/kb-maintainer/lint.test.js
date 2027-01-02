@@ -104,3 +104,12 @@ test("lintBatch warnings do not block publish", () => {
   assert.ok(report.warnings.some((item) => /shared heading/.test(item)));
   assert.ok(report.warnings.some((item) => /stale page/.test(item)));
 });
+
+test("lintBatch blocks a page that lost its sources", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "kb-lint-nosrc-"));
+  const wikiRoot = path.join(root, "wiki");
+  write(path.join(wikiRoot, "pages", "请假.md"), page({ title: "请假", summary: "请假。", sources: [], body: "正文。" }));
+  write(path.join(wikiRoot, "index.md"), "# LLM Wiki\n\n## 制度\n- [[pages/请假|请假]] — 请假。\n");
+  const report = lintBatch({ wikiRoot, state: { sources: {} }, config: {} });
+  assert.ok(report.errors.includes("pages/请假.md: sources required"));
+});

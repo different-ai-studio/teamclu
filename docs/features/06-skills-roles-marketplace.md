@@ -338,11 +338,11 @@ Tauri 桌面端优先走 daemon：`GET /v1/workspaces/{workspaceId}/roles-skills
 
 ## 10. 技能权限
 
+> 现状：`permission.skill` 规则和工具执行前的批准都已移除（见 `docs/specs/2026-12-28-remove-tool-permission-approval.md`）。本节和本篇其他提到它的地方是历史记录。
+
 skill 执行工具需要权限。`permission.skill` 是 daemon 侧的规则文件，安装 skill 时会写入（`clawhub.rs` 的管线）。
 
 一个与卸载相关的细节：**卸载 skill 时必须清掉对应的 `permission.skill` 条目**，否则会留下一个指向不存在 skill 的权限规则。`docs/architecture/clawhub-uninstall-clears-skill-permission.md` 记录了这一点。
-
-权限的 UI 呈现统一走 `permission-presentation.ts`（第 2、3 篇）。
 
 ---
 
@@ -674,7 +674,7 @@ A：团队成员全员。registry 是团队资产，不是发布者私产。
 A：完全分开。个人市场（ClawHub / skills.sh）装到个人盘，不受团队控制；团队市场是注册表的第二入口。
 
 **Q：skill 能拿到什么权限？**
-A：由 `permission.skill` 控制，执行工具时仍需走权限审批（第 2、3 篇）。
+A：skill 没有单独的工具权限，执行工具前也不再询问（第 2、3 篇）。需要管控的业务写操作走 `amuxd approval`。
 
 **Q：卸载 skill 会清权限吗？**
 A：会。这是已修过的一个真实问题。

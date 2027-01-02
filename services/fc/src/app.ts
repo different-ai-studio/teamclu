@@ -13,7 +13,7 @@ import * as admin from "./lib/admin-handlers.js";
 import { denialHeader, originDenial } from "./lib/app-api/origin-health.js";
 import { isInternalPath } from "./lib/app-api/internal-path.js";
 import { httpsRedirect, isServable, namespaceReservation, proxyToApp, type LookupVanityApp } from "./lib/apps-vanity.js";
-import { appsFcRouteDomain, parseAppPublicHost } from "./lib/apps-public-host.js";
+import { appOrigins, appsFcRouteDomain, parseAppPublicHost } from "./lib/apps-public-host.js";
 import { handleLoginRequest, isLoginHost, type LookupLoginApp, type LoginServiceDeps } from "./lib/apps-login-service.js";
 import { privateFcTriggerUrl, usesPrivateFcOrigin, classifyOriginEndpoint, readAppsOriginAuthConfig, type OriginAuthConfig } from "./lib/apps-origin-auth.js";
 import { verifyAppPrivateOrigin } from "./lib/provisioning/app-runtime-info.js";
@@ -32,6 +32,7 @@ import { renderLoginHandoffPage } from "./lib/login-handoff-page.js";
 import { DEFAULT_DESKTOP_DOWNLOAD_URL } from "./lib/routes/config.js";
 import { requestOrigin } from "./lib/team-llm-defaults.js";
 import { renderDeviceLoginPage } from "./lib/device-login-page.js";
+import { normalizeDeviceLoginServer } from "./lib/device-login.js";
 
 export type AppDeps = {
   /** Trusted deployment override for tests; undefined reads process.env, null disables. */
@@ -130,6 +131,15 @@ function vanityRequestHost(c: { req: { header: (n: string) => string | undefined
 
 export function createApp(deps: AppDeps): Hono {
   const app = new Hono();
+  // This route belongs exclusively to the private HTTP listener.
+  app.all("/internal/app-gateway/authorize", c => c.notFound());
+
+  // This untrusted marker can only narrow routing. It grants no permissions.
+  const appsOnly = "x-teamclu-apps-only";
+  app.use("*", async (c, next) => {
+    if (c.req.header(appsOnly) === "1" && /^\/internal(?:\/|$)/i.test(c.req.path)) return c.notFound();
+    return next();
+  });
 
   // --- Deployed apps on their own hostnames -------------------------------
   //
@@ -152,7 +162,7 @@ export function createApp(deps: AppDeps): Hono {
         resolveTenantIdentity: deps.resolveTenantIdentity,
         secureCookies: forwardedProto(c) === "https",
       });
-      return res ?? next();
+      return res ?? (c.req.header(appsOnly) === "1" ? c.notFound() : next());
     });
   }
 
@@ -206,6 +216,7 @@ export function createApp(deps: AppDeps): Hono {
         // API's own — and a lookup failure there must not take the API down
         // with it, which is what would happen on a deployment with no Supabase
         // configured now that this runs for every request.
+        if (c.req.header(appsOnly) === "1") return c.text("app unavailable", 503);
         if (parseAppPublicHost(host)) throw err;
         return next();
       }
@@ -214,6 +225,9 @@ export function createApp(deps: AppDeps): Hono {
         // that name. Anything else is simply not an app host, and belongs to
         // the API below.
         return parseAppPublicHost(host) ? c.text("no such app", 404) : next();
+      }
+      if (c.req.header(appsOnly) === "1" && !appOrigins(target).includes("https://" + host)) {
+        return c.notFound();
       }
       // An app that exists but has never deployed is a real app with nothing
       // to serve yet — say so, rather than proxying to null.
@@ -306,6 +320,9 @@ export function createApp(deps: AppDeps): Hono {
       return res;
     });
   }
+
+  // Includes lookup misses and processes without Apps handlers installed.
+  app.use("*", async (c, next) => c.req.header(appsOnly) === "1" ? c.notFound() : next());
 
   // CORS: Hono owns it entirely via middleware. Caddy (self-host) and Traefik
   // (belayo) are transparent proxies that do NOT add CORS headers (see
@@ -426,7 +443,13 @@ export function createApp(deps: AppDeps): Hono {
   // Device-login QR landing page (#2322): what WeChat / the system camera open
   // when they scan the desktop's sign-in QR code. Never claims the code.
   app.get("/device-login", (c) => {
-    const page = renderDeviceLoginPage({ code: c.req.query("code") ?? null, userAgent: c.req.header("user-agent") });
+    const queryServer = normalizeDeviceLoginServer(c.req.query("server"));
+    const origin = requestOrigin((name) => c.req.header(name));
+    const page = renderDeviceLoginPage({
+      code: c.req.query("code") ?? null,
+      server: queryServer ?? origin,
+      userAgent: c.req.header("user-agent"),
+    });
     return c.html(page.html, page.status as 200 | 404, { "Cache-Control": "no-store" });
   });
 

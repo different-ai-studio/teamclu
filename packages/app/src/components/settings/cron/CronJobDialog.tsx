@@ -96,9 +96,12 @@ type WeComChat = {
  */
 function WeComChatPicker({
   selected,
+  selectedBot,
   onPick,
 }: {
   selected?: string
+  /** Unset for a job saved before targets named a bot. */
+  selectedBot?: string
   onPick: (chat: WeComChat) => void
 }) {
   const { t } = useTranslation()
@@ -162,7 +165,9 @@ function WeComChatPicker({
             onClick={() => onPick(chat)}
             className={cn(
               'flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors',
-              selected === chat.chatId ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
+              selected === chat.chatId && (!selectedBot || selectedBot === chat.botId)
+                ? 'bg-accent text-accent-foreground'
+                : 'hover:bg-accent/50',
             )}
           >
             <span className="truncate">
@@ -916,13 +921,14 @@ export function CronJobDialog({
                                 ? form.deliveryTargetValues.chatId
                                 : form.deliveryTargetValues.userId
                             }
+                            selectedBot={form.deliveryTargetValues.botId}
                             onPick={(chat) =>
                               update({
                                 deliveryTargetMode: chat.chatType === 'group' ? 'group' : 'single',
                                 deliveryTargetValues:
                                   chat.chatType === 'group'
-                                    ? { chatId: chat.chatId }
-                                    : { userId: chat.chatId },
+                                    ? { botId: chat.botId, chatId: chat.chatId }
+                                    : { botId: chat.botId, userId: chat.chatId },
                               })
                             }
                           />

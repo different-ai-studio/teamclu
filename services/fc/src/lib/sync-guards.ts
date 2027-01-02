@@ -54,6 +54,12 @@ const REJECTED_FILE_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
  * what that failure looks like). This is a WRITE guard only.
  */
 export function isRejectedSyncPath(path: string): boolean {
+  // Partner read-only knowledge mounts (`knowledge/_partner/<provider>/<mountKey>/`)
+  // are materialized locally by `amuxd` and must NEVER be uploaded into a team's
+  // synced OSS/amuxc_files store (#2940).
+  if (path === 'knowledge/_partner' || path.startsWith('knowledge/_partner/')) {
+    return true;
+  }
   const segments = path.split('/');
   // Every segment except the last is a directory on the way down.
   for (let i = 0; i < segments.length - 1; i++) {

@@ -109,6 +109,7 @@ vi.mock('../FileTreeNode', () => ({
 vi.mock('../file-tree-operations', () => ({
   createNewFile: vi.fn(),
   createNewFolder: vi.fn(),
+  pathExists: vi.fn(async () => false),
   renameItem: vi.fn(),
   deleteItem: vi.fn(),
   revealInFinder: vi.fn(),

@@ -92,7 +92,21 @@ impl WorkspaceResolver {
         if let Some(hit) = self.cache.read().await.entries.get(workspace_id).cloned() {
             return Ok(hit);
         }
+        self.fetch(workspace_id).await
+    }
 
+    /// Like [`Self::resolve`], but asks the cloud first. Nothing tells the
+    /// daemon when a row is archived elsewhere, so a cached entry can say
+    /// "live" long after. The cached entry still answers when the read fails.
+    async fn resolve_fresh(&self, workspace_id: &str) -> Result<ResolvedWorkspace, ResolveError> {
+        match self.fetch(workspace_id).await {
+            Err(ResolveError::Backend(_)) => self.resolve(workspace_id).await,
+            result => result,
+        }
+    }
+
+    /// Read one row from the cloud and cache it.
+    async fn fetch(&self, workspace_id: &str) -> Result<ResolvedWorkspace, ResolveError> {
         let rows = self
             .backend
             .get_workspaces_by_ids(&[workspace_id.to_string()])
@@ -227,7 +241,8 @@ impl WorkspaceResolver {
     }
 
     /// Resolve an agent's configured default workspace, falling back to the
-    /// first usable workspace registered for the supplied team.
+    /// first usable workspace registered for the supplied team. An archived
+    /// default counts as none: archiving leaves `default_workspace_id` as is.
     pub async fn resolve_default_workspace(
         &self,
         team_id: Option<&str>,
@@ -235,7 +250,14 @@ impl WorkspaceResolver {
     ) -> Option<WorkspaceIdentity> {
         if let Ok(defaults) = self.backend.get_agent_defaults(actor_id).await {
             if let Some(id) = defaults.default_workspace_id.as_deref() {
-                match self.resolve(id).await {
+                match self.resolve_fresh(id).await {
+                    Ok(resolved) if resolved.archived => {
+                        tracing::info!(
+                            workspace_id = %id,
+                            "agent default workspace is archived; \
+                             falling back to team's first on-disk workspace"
+                        );
+                    }
                     Ok(resolved) => {
                         if let Some(identity) = workspace_identity(id, &resolved) {
                             return Some(identity);
@@ -870,6 +892,34 @@ mod tests {
             .await
             .expect("the fallback finds this agent's live row");
         assert_eq!(identity.workspace_id, "ws-here");
+    }
+
+    #[tokio::test]
+    async fn archived_default_workspace_is_not_used() {
+        let retired = tempfile::tempdir().unwrap();
+        let current = tempfile::tempdir().unwrap();
+        let mock = Arc::new(MockBackend::with_identity("team-x", "agent-here"));
+        let retired_path = retired.path().to_string_lossy();
+        seed_row(&mock, "ws-default", &retired_path, false, Some("agent-here"));
+        mock.state().agent_defaults.insert(
+            "agent-here".to_string(),
+            crate::backend::AgentDefaults {
+                default_workspace_id: Some("ws-default".to_string()),
+                ..Default::default()
+            },
+        );
+        let resolver = WorkspaceResolver::new(mock.clone() as Arc<dyn Backend>);
+        let resolve = || resolver.resolve_default_workspace(Some("team-x"), "agent-here");
+
+        assert_eq!(resolve().await.unwrap().workspace_id, "ws-default");
+
+        // Archived elsewhere: the resolver has the live row cached by now.
+        seed_row(&mock, "ws-default", &retired_path, true, Some("agent-here"));
+        assert!(resolve().await.is_none(), "no other workspace to fall back to");
+
+        let current_path = current.path().to_string_lossy();
+        seed_row(&mock, "ws-current", &current_path, false, Some("agent-here"));
+        assert_eq!(resolve().await.unwrap().workspace_id, "ws-current");
     }
 
     #[tokio::test]

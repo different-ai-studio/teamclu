@@ -79,7 +79,9 @@ pub const MIN_CRON_WALL_TIMEOUT_SECS: u64 = 60;
 
 /// How long a cron turn may go without ACP progress before timing out. The
 /// daemon resets this on every event (tool start/end, streaming delta, etc.).
-pub const DEFAULT_CRON_IDLE_TIMEOUT_SECS: u64 = 300;
+/// Thirty minutes sits above the 25-minute default shell timeout so a silent
+/// bash can still return a tool result before the idle budget fires.
+pub const DEFAULT_CRON_IDLE_TIMEOUT_SECS: u64 = 1800;
 
 /// Extra seconds the scheduler waits beyond the job wall clock for the turn to
 /// come back, so a slow persist/finalize does not look like a hang.
@@ -134,7 +136,8 @@ impl DeliveryChannel {
 pub const ANNOUNCE_DELIVERY_TO_REQUIRED: &str = "delivery.to is required for announce. \
 An empty value is not this chat. For the current conversation, set delivery.to to this \
 run's reply_token (from the prompt); it is stored as a stable chat id. \
-WeCom also accepts single:<userid> or group:<chatid>.";
+WeCom also accepts single:<userid> or group:<chatid>, with bot:<bot_id>/ in front \
+when several bots are running.";
 
 /// Delivery configuration for cron job results
 #[derive(Debug, Clone, Serialize, Deserialize)]

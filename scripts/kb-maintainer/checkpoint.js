@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { git, headCommit } = require("./git-store");
+const { GIT_BYTE_ARGS, git, headCommit } = require("./git-store");
 const { zipStore, unzip } = require("./zip");
 
 const CHECKPOINT_SCHEMA_VERSION = 1;
@@ -34,7 +34,7 @@ function createGitBundle(wikiRoot) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kb-checkpoint-bundle-"));
   const bundlePath = path.join(dir, "wiki.bundle");
   try {
-    execFileSync("git", ["bundle", "create", bundlePath, "HEAD"], {
+    execFileSync("git", [...GIT_BYTE_ARGS, "bundle", "create", bundlePath, "HEAD"], {
       cwd: wikiRoot,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -44,12 +44,22 @@ function createGitBundle(wikiRoot) {
   }
 }
 
+/** Source and page paths are data: `documents/x/home/leave.md` names no local
+ * directory. A slash after a space or punctuation starts a new, absolute path,
+ * so the match stops there and the rest is still checked. */
+function withoutWikiPaths(text) {
+  return text.replace(
+    /(?<![\w/\\.-])(?:documents|pages)\/(?:[^"\\\n/]|(?<![\s:：=(（\[,，;；'])\/)*/g,
+    "",
+  );
+}
+
 function assertCheckpointTextSafe(label, bytes) {
   const text = bytes.toString("utf8");
   if (
     text.includes("BEGIN PRIVATE KEY") ||
     text.includes("BEGIN OPENSSH PRIVATE KEY") ||
-    /sk-[A-Za-z0-9]{12,}/.test(text) ||
+    /(?<![A-Za-z0-9])sk-[A-Za-z0-9]{12,}/.test(text) ||
     /AKIA[0-9A-Z]{16}/.test(text)
   ) {
     throw new Error(`checkpoint ${label} contains a credential`);
@@ -64,7 +74,8 @@ function assertCheckpointTextSafe(label, bytes) {
   // without that path being checkpoint configuration, so only the JSON entries
   // are rejected for local absolute paths.
   if (label === "wiki.bundle") return;
-  if (text.includes("/Users/") || text.includes("/home/") || /[A-Za-z]:\\Users/.test(text)) {
+  const local = withoutWikiPaths(text);
+  if (local.includes("/Users/") || local.includes("/home/") || /[A-Za-z]:\\Users/.test(text)) {
     throw new Error(`checkpoint ${label} contains a local absolute path`);
   }
 }
@@ -169,15 +180,17 @@ function cloneBundle(bundleBytes, destination, expectedHead) {
   const bundlePath = path.join(temp, "wiki.bundle");
   try {
     fs.writeFileSync(bundlePath, bundleBytes);
-    execFileSync("git", ["clone", "--quiet", bundlePath, destination], {
+    // clone -c also records the setting in the new repository.
+    const lf = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
+    execFileSync("git", ["clone", "--quiet", ...lf, bundlePath, destination], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     try {
-      execFileSync("git", ["cat-file", "-e", `${expectedHead}^{commit}`], {
+      execFileSync("git", [...GIT_BYTE_ARGS, "cat-file", "-e", `${expectedHead}^{commit}`], {
         cwd: destination,
         stdio: "ignore",
       });
-      execFileSync("git", ["reset", "--hard", expectedHead], {
+      execFileSync("git", [...GIT_BYTE_ARGS, "reset", "--hard", expectedHead], {
         cwd: destination,
         stdio: "ignore",
       });

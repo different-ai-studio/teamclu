@@ -30,16 +30,22 @@ struct ContentView: View {
     /// sheet). The `.task(id:)` modifiers key on it, so bootstrap re-runs
     /// against the rebuilt store and the token-refresh listener re-attaches.
     @State private var backendEpoch = 0
+    /// Set by `switchServerForDeviceLogin` when the newly built coordinator is
+    /// already settled at `.needsAuth` and must not re-enter `.loading`
+    /// (which would flash the splash and race with `adoptDeviceLoginSession`).
+    @State private var skipNextEpochBootstrap = false
     /// Presents the server sheet from the `.failed` route — the rescue hatch
     /// when the configured server is mistyped or gone.
     @State private var showServerSettings = false
     /// Pending partner login handoff link received via deep link / Universal Link (SEC-3).
     @State private var pendingLoginHandoff: PendingLoginHandoffIntent?
-    /// A `…://device-login?code=…` deep link held until onboarding knows
-    /// whether anyone is signed in (cold launch lands on `.loading`).
-    @State private var pendingDeviceLoginCode: String?
-    /// Drives the 扫码登录 sheet opened by that deep link.
-    @State private var deviceLoginLink: DeviceLoginLink?
+    /// A `…://device-login?code=…(&server=…)` deep link held until onboarding
+    /// knows whether anyone is signed in (cold launch lands on `.loading`).
+    @State private var pendingDeviceLogin: DeviceLoginPayload?
+    /// Drives the 扫码登录 sheet — from either a deep link or LoginView's
+    /// scanner button, anchored here so switching servers mid-scan never
+    /// unmounts the sheet.
+    @State private var deviceLoginPresentation: DeviceLoginPresentation?
     /// Shown when a device-login link arrives while already signed in: we
     /// never switch accounts silently.
     @State private var showDeviceLoginSignedInNotice = false
@@ -101,6 +107,16 @@ struct ContentView: View {
     /// so without a signOut the rebuilt store would replay server A's
     /// refresh token against server B. A same-URL re-save keeps the
     /// session: that's a retry, not a move.
+    private func registerPushClientForCurrentServer() {
+        guard let config = CloudAPIConfigurationStore.configuration() else { return }
+        let sessionStorage = KeychainSessionStorage()
+        let pushClient = CloudAPIClient(configuration: config, accessToken: CloudAccessToken.provider())
+        PushBootstrap.shared.registerWithCloudAPI(
+            client: pushClient,
+            isAuthenticated: { (try? sessionStorage.load()) != nil }
+        )
+    }
+
     private func rebuildCloudBackend() {
         let newBaseURL = CloudAPIConfigurationStore.configuration()?.baseURL
         if newBaseURL != activeCloudBaseURL {
@@ -116,22 +132,48 @@ struct ContentView: View {
             }
         }
         activeCloudBaseURL = newBaseURL
+        registerPushClientForCurrentServer()
         onboarding = Self.makeOnboardingCoordinator()
+        backendEpoch += 1
+    }
+
+    /// Switches the persisted Cloud API endpoint during 扫码登录 without
+    /// dismissing the sheet or flashing the splash screen: awaits old MQTT +
+    /// keychain teardown first (so signOut cannot race with the upcoming
+    /// session adopt), rebuilds the coordinator already in `.needsAuth`, and
+    /// bumps `backendEpoch` to re-attach token/revocation listeners.
+    private func switchServerForDeviceLogin(to url: URL) async {
+        guard CloudAPIConfigurationStore.adoptServer(url) else { return }
+        let newBaseURL = CloudAPIConfigurationStore.configuration()?.baseURL
+        if newBaseURL != activeCloudBaseURL {
+            let oldStore = onboarding.store
+            connectTask?.cancel()
+            isConnecting = false
+            await mqtt.disconnect()
+            mqtt.resetSubscriptions()
+            try? await oldStore.signOut()
+        }
+        activeCloudBaseURL = newBaseURL
+        registerPushClientForCurrentServer()
+        let next = Self.makeOnboardingCoordinator()
+        next.route = .needsAuth
+        skipNextEpochBootstrap = true
+        onboarding = next
         backendEpoch += 1
     }
 
     /// Open the 扫码登录 sheet for a deep-linked code once we know the user
     /// is signed out; when someone is already signed in, say so and drop it.
     private func routePendingDeviceLogin() {
-        guard let code = pendingDeviceLoginCode else { return }
+        guard let payload = pendingDeviceLogin else { return }
         switch onboarding.route {
         case .loading, .failed:
             return // decide once bootstrap settles
         case .needsAuth:
-            pendingDeviceLoginCode = nil
-            deviceLoginLink = DeviceLoginLink(code: code)
+            pendingDeviceLogin = nil
+            deviceLoginPresentation = .link(code: payload.code, server: payload.server)
         default:
-            pendingDeviceLoginCode = nil
+            pendingDeviceLogin = nil
             showDeviceLoginSignedInNotice = true
         }
     }
@@ -217,7 +259,11 @@ struct ContentView: View {
                 // while it fades out.
                 Color(.systemBackground).ignoresSafeArea()
             case .needsAuth:
-                WelcomeView(coordinator: onboarding, onServerChanged: { rebuildCloudBackend() })
+                WelcomeView(
+                    coordinator: onboarding,
+                    onServerChanged: { rebuildCloudBackend() },
+                    onOpenDeviceLogin: { deviceLoginPresentation = .scan }
+                )
             case .createTeam:
                 CreateTeamView(coordinator: onboarding)
             case .selectTeam:
@@ -267,11 +313,20 @@ struct ContentView: View {
             let cloudAPIURL = note.userInfo?["cloudAPIURL"] as? URL
             pendingLoginHandoff = PendingLoginHandoffIntent(code: code, cloudAPIURL: cloudAPIURL)
         }
-        .sheet(item: $deviceLoginLink) { link in
+        .sheet(item: $deviceLoginPresentation) { presentation in
             if let base = CloudAPIConfigurationStore.configuration()?.baseURL {
-                DeviceLoginSheet(baseURL: base, initialCode: link.code) { refreshToken in
-                    try await onboarding.adoptDeviceLoginSession(refreshToken: refreshToken)
-                }
+                DeviceLoginSheet(
+                    baseURL: base,
+                    initialCode: presentation.code,
+                    initialServer: presentation.server,
+                    currentBaseURL: { CloudAPIConfigurationStore.configuration()?.baseURL },
+                    onSwitchServer: { serverURL in
+                        await switchServerForDeviceLogin(to: serverURL)
+                    },
+                    adopt: { refreshToken in
+                        try await onboarding.adoptDeviceLoginSession(refreshToken: refreshToken)
+                    }
+                )
             }
         }
         .alert("Already signed in", isPresented: $showDeviceLoginSignedInNotice) {
@@ -281,10 +336,15 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .amuxDeviceLoginCodeReceived)) { note in
             guard let code = note.userInfo?["code"] as? String else { return }
-            pendingDeviceLoginCode = code
+            let server = note.userInfo?["server"] as? URL
+            pendingDeviceLogin = DeviceLoginPayload(code: code, server: server)
             routePendingDeviceLogin()
         }
         .task(id: backendEpoch) {
+            if skipNextEpochBootstrap {
+                skipNextEpochBootstrap = false
+                return
+            }
             // Seed the Cloud API SessionStore from any pre-existing Supabase
             // session exactly once, BEFORE the first bootstrap, so existing
             // users stay signed in across the cutover. No-op (nil) on the
@@ -762,8 +822,25 @@ private struct LoginHandoffConfirmSheet: View {
     }
 }
 
-/// Sheet item for a deep-linked device-login code.
-private struct DeviceLoginLink: Identifiable {
-    let code: String
-    var id: String { code }
+/// Sheet item for the 扫码登录 sheet (in-app scanner or deep-linked code).
+private enum DeviceLoginPresentation: Identifiable {
+    case scan
+    case link(code: String, server: URL?)
+
+    var id: String {
+        switch self {
+        case .scan: return "scan"
+        case .link(let code, let server): return "link:\(code):\(server?.absoluteString ?? "")"
+        }
+    }
+
+    var code: String? {
+        if case let .link(code, _) = self { return code }
+        return nil
+    }
+
+    var server: URL? {
+        if case let .link(_, server) = self { return server }
+        return nil
+    }
 }

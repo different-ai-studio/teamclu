@@ -225,6 +225,7 @@ export function makeDeployDeps(profile?: InfraProfile) {
           readOriginAuth: () => readAppsOriginAuthConfig(env),
           appsAdminUrl,
           appsAppUrl,
+          verifyStagedZip: platform.objectStore.verifyStagedZip,
           env,
           fcOps: {
             ensureFunction: (name, args) => secureFcOps().ensureFunction(name, args),

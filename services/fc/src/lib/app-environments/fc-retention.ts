@@ -1,13 +1,12 @@
 import { lifecycleRpc } from "../app-lifecycle.js";
 import { resolveAppPlatform } from "../app-platform/index.js";
-import type { FcInventory, FcVersions } from "../app-platform/aliyun/versions.js";
+import type { FcGcCandidate, FcGcInventory, FcVersions } from "../app-platform/aliyun/versions.js";
 import { usesPrivateFcOrigin } from "../apps-origin-auth.js";
 import type { FcTarget, VersionRef } from "./fc-state.js";
 import { uuid } from "./inventory.js";
 
-type Candidate = { versionId: string; publisher: string; pending: boolean };
-type Plan = FcInventory & { generation: string; revision: string; profile: string | null; candidates: Candidate[] };
-type Ticket = Candidate & { operationId: string; target: FcTarget };
+type Plan = FcGcInventory & { generation: string; revision: string; profile: string | null };
+type Ticket = FcGcCandidate & { operationId: string; target: FcTarget };
 const after: Record<"list" | "schedule", string | null> = { list: null, schedule: null };
 const previews = new Map<string, number>();
 const day = 86_400_000;
@@ -110,7 +109,7 @@ export function fcRetention(db: any, env = process.env, resolve: (profile: strin
             } else {
               if (!present) throw Error("fc_gc_missing");
               check();
-              try { await ops.remove(ref, claim); }
+              try { await ops.remove({ ...plan, versionId }, claim); }
               catch (error) {
                 // A lost write response still permits the same read-only
                 // confirmation as a successful response. Never redispatch.

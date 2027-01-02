@@ -18,6 +18,7 @@ import {
   sqlQuoteIdent,
   uuidArrayLiteral,
 } from "./lib/psql.mjs";
+import { formatLegacySkillsSummaryLines } from "./lib/legacy-skills.mjs";
 
 const CHUNK_SIZE = 250;
 
@@ -131,6 +132,32 @@ const expectedTeams = loadedTables.find((t) => t.schema === "amux" && t.table ==
 const expectedApps = loadedTables.find((t) => t.schema === "amux" && t.table === "apps")?.rows ?? 0;
 const expectedBindings = loadedTables.find((t) => t.schema === "amux" && t.table === "sso_org_bindings")?.rows ?? 0;
 const expectedIdentities = loadedTables.find((t) => t.schema === "amux" && t.table === "sso_identities")?.rows ?? 0;
+const retiredSkillIds = (manifest.legacySkills?.retired ?? []).map((r) => r.skillId).filter(Boolean);
+const retiredSkillArr = retiredSkillIds.length > 0 ? uuidArrayLiteral(retiredSkillIds) : null;
+
+const legacySkillsVerifySql = retiredSkillArr
+  ? `
+  DECLARE
+    v_unretired int;
+    v_stale_installs int;
+  BEGIN
+    SELECT count(*) INTO v_unretired
+      FROM amux.team_skills
+     WHERE id = ANY(${retiredSkillArr}::uuid[])
+       AND (status <> 'deprecated' OR coalesce(upstream_subscribed, false) = true);
+    IF v_unretired > 0 THEN
+      RAISE EXCEPTION '% retired legacy partner skills are still active or marketplace-subscribed', v_unretired;
+    END IF;
+
+    SELECT count(*) INTO v_stale_installs
+      FROM amux.team_skill_installs
+     WHERE skill_id = ANY(${retiredSkillArr}::uuid[]);
+    IF v_stale_installs > 0 THEN
+      RAISE EXCEPTION '% stale team_skill_installs rows still reference retired legacy partner skills', v_stale_installs;
+    END IF;
+  END;
+`
+  : "";
 
 sqlParts.push(`
 DO $$
@@ -187,6 +214,7 @@ BEGIN
   IF v_orphan_roles > 0 THEN
     RAISE EXCEPTION '% migrated amux.org_roles_users rows reference missing public.roles', v_orphan_roles;
   END IF;
+${legacySkillsVerifySql}
 END $$;
 `);
 
@@ -230,6 +258,11 @@ psqlExec(prodUrl, sqlParts.join("\n"));
 console.log(
   `[3/3] ✓ Verification passed (${expectedOrgs} orgs, ${expectedTeams} teams, ${expectedApps} apps, ${expectedIdentities} pre-bound SSO identities).`,
 );
+if (manifest.legacySkills) {
+  for (const line of formatLegacySkillsSummaryLines(manifest.legacySkills)) {
+    console.log(`      ${line}`);
+  }
+}
 console.log(
   applyMode
     ? "\n✓ COMMITTED to Prod."

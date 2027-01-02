@@ -2,7 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
 import { createSupabaseAuthRepository } from "../src/lib/supabase-repo.js";
-import { DEVICE_LOGIN_QR_PREFIX, deviceLoginQr, sha256Hex } from "../src/lib/device-login.js";
+import {
+  DEVICE_LOGIN_QR_PREFIX,
+  deviceLoginAppUrl,
+  deviceLoginQr,
+  normalizeDeviceLoginServer,
+  sha256Hex,
+} from "../src/lib/device-login.js";
 import { renderDeviceLoginPage } from "../src/lib/device-login-page.js";
 import { createApp } from "../src/app.js";
 
@@ -123,6 +129,7 @@ test("start stores only the hash of the code it puts in the QR payload", async (
   const out = await repo.startDeviceLogin({ accessToken: "jwt", origin: "https://api.teamclu.cn" });
   const url = new URL(out.qr);
   assert.equal(`${url.origin}${url.pathname}`, "https://api.teamclu.cn/device-login");
+  assert.equal(url.searchParams.get("server"), "https://api.teamclu.cn");
   const code = url.searchParams.get("code") ?? "";
   assert.match(code, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(seen[0].fn, "device_login_start");
@@ -173,12 +180,35 @@ test("redeem maps status and refresh token", async () => {
 
 test("without a public origin the QR payload falls back to the app scheme", () => {
   assert.equal(deviceLoginQr(SECRET, null), `${DEVICE_LOGIN_QR_PREFIX}${SECRET}`);
+  assert.equal(
+    deviceLoginQr(SECRET, "https://teamclu.mx5.cn/"),
+    `https://teamclu.mx5.cn/device-login?code=${SECRET}&server=https%3A%2F%2Fteamclu.mx5.cn`,
+  );
+  assert.equal(
+    deviceLoginAppUrl(SECRET, "https://teamclu.mx5.cn/"),
+    `${DEVICE_LOGIN_QR_PREFIX}${SECRET}&server=https%3A%2F%2Fteamclu.mx5.cn`,
+  );
+  assert.equal(deviceLoginAppUrl(SECRET, "javascript:alert(1)"), `${DEVICE_LOGIN_QR_PREFIX}${SECRET}`);
+  assert.equal(normalizeDeviceLoginServer("https://user:pass@teamclu.mx5.cn"), null);
+  assert.equal(normalizeDeviceLoginServer("https://teamclu.mx5.cn/api/?x=1#y"), "https://teamclu.mx5.cn/api");
 });
 
 test("landing page: browsers get an open-app link, WeChat gets instructions only", () => {
   const safari = renderDeviceLoginPage({ code: SECRET, userAgent: "Mozilla/5.0 (iPhone) Safari/604.1" });
   assert.equal(safari.status, 200);
   assert.ok(safari.html.includes(`href="${DEVICE_LOGIN_QR_PREFIX}${SECRET}"`));
+
+  const safariWithServer = renderDeviceLoginPage({
+    code: SECRET,
+    server: "https://teamclu.mx5.cn/",
+    userAgent: "Mozilla/5.0 (iPhone) Safari/604.1",
+  });
+  assert.equal(safariWithServer.status, 200);
+  assert.ok(
+    safariWithServer.html.includes(
+      `href="${DEVICE_LOGIN_QR_PREFIX}${SECRET}&amp;server=https%3A%2F%2Fteamclu.mx5.cn"`,
+    ),
+  );
 
   const wechat = renderDeviceLoginPage({ code: SECRET, userAgent: "Mozilla/5.0 (iPhone) MicroMessenger/8.0.50" });
   assert.equal(wechat.status, 200);
@@ -206,6 +236,38 @@ test("GET /device-login serves the landing page without touching any repository"
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("cache-control"), "no-store");
   assert.ok((await res.text()).includes(`${DEVICE_LOGIN_QR_PREFIX}${SECRET}`));
+
+  const fromOrigin = await app.request(`/device-login?code=${SECRET}`, {
+    headers: { "user-agent": "Safari", host: "teamclu.mx5.cn", "x-forwarded-proto": "https" },
+  });
+  assert.equal(fromOrigin.status, 200);
+  assert.ok(
+    (await fromOrigin.text()).includes(
+      `href="${DEVICE_LOGIN_QR_PREFIX}${SECRET}&amp;server=https%3A%2F%2Fteamclu.mx5.cn"`,
+    ),
+  );
+
+  const fromQuery = await app.request(
+    `/device-login?code=${SECRET}&server=${encodeURIComponent("https://api.dev.teamclu.cn")}`,
+    { headers: { "user-agent": "Safari", host: "teamclu.mx5.cn", "x-forwarded-proto": "https" } },
+  );
+  assert.equal(fromQuery.status, 200);
+  assert.ok(
+    (await fromQuery.text()).includes(
+      `href="${DEVICE_LOGIN_QR_PREFIX}${SECRET}&amp;server=https%3A%2F%2Fapi.dev.teamclu.cn"`,
+    ),
+  );
+
+  const invalidQueryFallsBackToOrigin = await app.request(
+    `/device-login?code=${SECRET}&server=${encodeURIComponent("javascript:alert(1)")}`,
+    { headers: { "user-agent": "Safari", host: "teamclu.mx5.cn", "x-forwarded-proto": "https" } },
+  );
+  assert.equal(invalidQueryFallsBackToOrigin.status, 200);
+  const invalidHtml = await invalidQueryFallsBackToOrigin.text();
+  assert.ok(
+    invalidHtml.includes(`href="${DEVICE_LOGIN_QR_PREFIX}${SECRET}&amp;server=https%3A%2F%2Fteamclu.mx5.cn"`),
+  );
+  assert.ok(!invalidHtml.includes("javascript"));
 });
 
 test("a wrong number comes back as denied with mismatch", async () => {

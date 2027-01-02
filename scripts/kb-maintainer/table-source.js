@@ -2,6 +2,67 @@
 
 const { unzip } = require("./zip");
 
+function utf16TextLooksValid(text) {
+  if (!text) return false;
+  if (text.includes("\uFFFD")) return false;
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text)) return false;
+  let printable = 0;
+  let total = 0;
+  for (const ch of text) {
+    total += 1;
+    const code = ch.codePointAt(0);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f)) {
+      printable += 1;
+    }
+  }
+  return total > 0 && printable / total >= 0.85;
+}
+
+function utf16NulEndian(buf) {
+  if (buf.length < 4 || buf.length % 2 !== 0) return "";
+  let evenNul = 0;
+  let oddNul = 0;
+  for (let index = 0; index < buf.length; index += 1) {
+    if (buf[index] !== 0) continue;
+    if (index % 2 === 0) evenNul += 1;
+    else oddNul += 1;
+  }
+  const pairs = buf.length / 2;
+  // ASCII UTF-16 is valid UTF-8 with NULs, so this has to run before UTF-8.
+  if (oddNul / pairs >= 0.3 && evenNul / pairs < 0.05) return "utf-16le";
+  if (evenNul / pairs >= 0.3 && oddNul / pairs < 0.05) return "utf-16be";
+  return "";
+}
+
+function cjkCount(text) {
+  return (String(text).match(/[\u4e00-\u9fff]/g) || []).length;
+}
+
+/** UTF-16 without a BOM, only when UTF-8 already failed and GBK looks worse. */
+function utf16WithoutBom(buf) {
+  const nulEndian = utf16NulEndian(buf);
+  if (nulEndian) {
+    const text = new TextDecoder(nulEndian).decode(buf);
+    if (utf16TextLooksValid(text)) return { text, encoding: nulEndian };
+  }
+  if (buf.length < 4 || buf.length % 2 !== 0) return null;
+  let gbk = "";
+  try {
+    gbk = new TextDecoder("gb18030").decode(buf);
+  } catch {
+    gbk = "";
+  }
+  const gbkCjk = cjkCount(gbk);
+  const gbkBad = (gbk.match(/\uFFFD|\u0000/g) || []).length;
+  for (const encoding of ["utf-16le", "utf-16be"]) {
+    const text = new TextDecoder(encoding).decode(buf);
+    if (!utf16TextLooksValid(text)) continue;
+    const cjk = cjkCount(text);
+    if (cjk >= 2 && (gbkBad > 0 || cjk > gbkCjk)) return { text, encoding };
+  }
+  return null;
+}
+
 function decodeText(bytes) {
   const buf = Buffer.from(bytes);
   if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
@@ -10,10 +71,25 @@ function decodeText(bytes) {
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
     return { text: new TextDecoder("utf-16le").decode(buf.subarray(2)), encoding: "utf-16le" };
   }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    return { text: new TextDecoder("utf-16be").decode(buf.subarray(2)), encoding: "utf-16be" };
+  }
+  const nulUtf16 = utf16NulEndian(buf);
+  if (nulUtf16) {
+    const text = new TextDecoder(nulUtf16).decode(buf);
+    if (utf16TextLooksValid(text)) return { text, encoding: nulUtf16 };
+  }
   try {
     return { text: new TextDecoder("utf-8", { fatal: true }).decode(buf), encoding: "utf-8" };
   } catch {
-    // Excel on Chinese Windows saves CSV as GBK; GB18030 is its superset.
+    // A few bad bytes in a UTF-8 file must not turn the whole text into GBK.
+    const lossy = buf.toString("utf8");
+    const broken = (lossy.match(/\uFFFD/g) || []).length;
+    const intact = (lossy.match(/[^\x00-\x7F\uFFFD]/g) || []).length;
+    if (intact > broken * 5) return { text: lossy, encoding: "utf-8" };
+    const utf16 = utf16WithoutBom(buf);
+    if (utf16) return utf16;
+    // Notepad and Excel on Chinese Windows save as GBK; GB18030 is its superset.
     try {
       return { text: new TextDecoder("gb18030").decode(buf), encoding: "gb18030" };
     } catch {

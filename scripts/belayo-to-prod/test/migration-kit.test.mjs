@@ -17,6 +17,15 @@ import {
 } from "../lib/reencrypt.mjs";
 import { MIGRATION_TABLES, SKIPPED_AMUX_TABLES, discoverActiveOrgsSql, isSkippedAmuxTable } from "../lib/tables.mjs";
 import { formatDiscoveredOrgsFile, resolvePrecheckConfig } from "../lib/precheck-options.mjs";
+import {
+  DEFAULT_BETLY_LEGACY_SKILL_SLUGS,
+  belayoOfficialSkillHashesSql,
+  formatLegacySkillsSummaryLines,
+  loadLegacySkillHashesFile,
+  mergeOfficialHashes,
+  parsePartnerSkillSlugs,
+  planAndTransformLegacySkills,
+} from "../lib/legacy-skills.mjs";
 import { readOrgIdsFile } from "../lib/psql.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -235,6 +244,220 @@ test("formatDiscoveredOrgsFile round-trips cleanly through readOrgIdsFile", () =
     ]);
     assert.ok(discoverActiveOrgsSql({ hasApps: true }).includes("amux.apps"));
     assert.ok(!discoverActiveOrgsSql({ hasApps: false }).includes("amux.apps"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("planAndTransformLegacySkills retires unmodified official Betly skills and preserves customized copies", () => {
+  const officialDynamicV1 = "a".repeat(64);
+  const officialTicketV1 = "b".repeat(64);
+  const customTicketV3 = "c".repeat(64);
+  const customCoachV2 = "d".repeat(64);
+  const unrelatedHash = "e".repeat(64);
+  const nowIso = "2027-01-01T12:00:00.000Z";
+
+  const teamSkills = [
+    // 1. Subscribed marketplace legacy skill -> retire
+    {
+      id: "skill-dq-mkt",
+      team_id: "team-1",
+      slug: "dynamic-query",
+      status: "published",
+      origin: "marketplace",
+      upstream_slug: "dynamic-query",
+      upstream_subscribed: true,
+      upstream_detached_at: null,
+      superseded_by: null,
+      latest_version: 2,
+      updated_at: "2026-12-01T00:00:00.000Z",
+    },
+    // 2. Local copy whose latest content_hash matches an official historical Belayo release -> retire
+    {
+      id: "skill-dq-local-official",
+      team_id: "team-2",
+      slug: "dynamic-query",
+      status: "published",
+      origin: "local",
+      upstream_slug: null,
+      upstream_subscribed: false,
+      upstream_detached_at: null,
+      superseded_by: null,
+      latest_version: 1,
+      updated_at: "2026-12-01T00:00:00.000Z",
+    },
+    // 3. Detached & customer-edited marketplace copy (unknown hash) -> preserve & warn
+    {
+      id: "skill-ticket-custom",
+      team_id: "team-1",
+      slug: "create-ticket",
+      status: "published",
+      origin: "marketplace",
+      upstream_slug: "create-ticket",
+      upstream_subscribed: false,
+      upstream_detached_at: "2026-12-10T00:00:00.000Z",
+      superseded_by: null,
+      latest_version: 3,
+      updated_at: "2026-12-10T00:00:00.000Z",
+    },
+    // 4. Customer-authored local skill matching target slug (unknown hash) -> preserve & warn
+    {
+      id: "skill-coach-custom",
+      team_id: "team-3",
+      slug: "coach-commission",
+      status: "published",
+      origin: "local",
+      upstream_slug: null,
+      upstream_subscribed: false,
+      upstream_detached_at: null,
+      superseded_by: null,
+      latest_version: 2,
+      updated_at: "2026-12-12T00:00:00.000Z",
+    },
+    // 5. Already deprecated legacy skill -> leave deprecated, ensure upstream_subscribed=false
+    {
+      id: "skill-fb-deprecated",
+      team_id: "team-4",
+      slug: "feedback-summary",
+      status: "deprecated",
+      origin: "marketplace",
+      upstream_slug: "feedback-summary",
+      upstream_subscribed: true,
+      upstream_detached_at: null,
+      superseded_by: "feedback-summary",
+      latest_version: 1,
+      updated_at: "2026-11-01T00:00:00.000Z",
+    },
+    // 6. Unrelated customer skill -> untouched
+    {
+      id: "skill-banana-report",
+      team_id: "team-1",
+      slug: "banana-morning-report",
+      status: "published",
+      origin: "local",
+      upstream_slug: null,
+      upstream_subscribed: false,
+      upstream_detached_at: null,
+      superseded_by: null,
+      latest_version: 2,
+      updated_at: "2026-12-20T00:00:00.000Z",
+    },
+  ];
+
+  const teamSkillVersions = [
+    { skill_id: "skill-dq-mkt", version: 2, content_hash: officialDynamicV1 },
+    { skill_id: "skill-dq-local-official", version: 1, content_hash: officialDynamicV1 },
+    { skill_id: "skill-ticket-custom", version: 1, content_hash: officialTicketV1 },
+    { skill_id: "skill-ticket-custom", version: 3, content_hash: customTicketV3 },
+    { skill_id: "skill-coach-custom", version: 2, content_hash: customCoachV2 },
+    { skill_id: "skill-banana-report", version: 2, content_hash: unrelatedHash },
+  ];
+
+  const teamSkillInstalls = [
+    { id: "inst-1", skill_id: "skill-dq-mkt", actor_id: "actor-1" },
+    { id: "inst-2", skill_id: "skill-dq-local-official", actor_id: "actor-2" },
+    { id: "inst-3", skill_id: "skill-ticket-custom", actor_id: "actor-1" },
+    { id: "inst-4", skill_id: "skill-banana-report", actor_id: "actor-1" },
+  ];
+
+  const officialHashesBySlug = mergeOfficialHashes([
+    { slug: "dynamic-query", content_hash: officialDynamicV1 },
+    { slug: "create-ticket", content_hash: officialTicketV1 },
+  ]);
+
+  const result = planAndTransformLegacySkills({
+    teamSkills,
+    teamSkillVersions,
+    teamSkillInstalls,
+    targetSlugs: DEFAULT_BETLY_LEGACY_SKILL_SLUGS,
+    officialHashesBySlug,
+    nowIso,
+  });
+
+  const byId = new Map(result.teamSkills.map((s) => [s.id, s]));
+
+  // Retired skills
+  assert.equal(byId.get("skill-dq-mkt").status, "deprecated");
+  assert.equal(byId.get("skill-dq-mkt").superseded_by, "dynamic-query");
+  assert.equal(byId.get("skill-dq-mkt").upstream_subscribed, false);
+  assert.equal(byId.get("skill-dq-mkt").upstream_detached_at, nowIso);
+
+  assert.equal(byId.get("skill-dq-local-official").status, "deprecated");
+  assert.equal(byId.get("skill-dq-local-official").superseded_by, "dynamic-query");
+
+  // Preserved customized skills
+  assert.equal(byId.get("skill-ticket-custom").status, "published");
+  assert.equal(byId.get("skill-coach-custom").status, "published");
+
+  // Already deprecated skill has upstream_subscribed cleared
+  assert.equal(byId.get("skill-fb-deprecated").status, "deprecated");
+  assert.equal(byId.get("skill-fb-deprecated").upstream_subscribed, false);
+
+  // Unrelated skill untouched
+  assert.equal(byId.get("skill-banana-report").status, "published");
+
+  // Stale installs for retired skills dropped; customized & unrelated installs kept
+  assert.deepEqual(
+    result.teamSkillInstalls.map((i) => i.id),
+    ["inst-3", "inst-4"],
+  );
+  assert.equal(result.report.removedInstallCount, 2);
+
+  // Report details
+  assert.deepEqual(
+    result.report.retired.map((r) => [r.skillId, r.reason]),
+    [
+      ["skill-dq-mkt", "marketplace_subscribed"],
+      ["skill-dq-local-official", "official_content_hash"],
+    ],
+  );
+  assert.deepEqual(
+    result.report.preservedCustomized.map((r) => r.skillId),
+    ["skill-ticket-custom", "skill-coach-custom"],
+  );
+  assert.deepEqual(
+    result.report.alreadyDeprecated.map((r) => r.skillId),
+    ["skill-fb-deprecated"],
+  );
+
+  const summaryLines = formatLegacySkillsSummaryLines(result.report);
+  assert.equal(summaryLines.length, 3);
+  assert.ok(summaryLines[0].includes("retired=2"));
+  assert.ok(summaryLines[0].includes("preserved_customized=2"));
+  assert.ok(summaryLines[1].includes("create-ticket"));
+  assert.ok(summaryLines[2].includes("coach-commission"));
+});
+
+test("legacy skill CLI helpers validate slugs, load hashes JSON, and build SQL", () => {
+  assert.deepEqual(parsePartnerSkillSlugs(undefined), [...DEFAULT_BETLY_LEGACY_SKILL_SLUGS]);
+  assert.deepEqual(parsePartnerSkillSlugs(undefined, { disabled: true }), []);
+  assert.deepEqual(parsePartnerSkillSlugs("Dynamic-Query, create-ticket , dynamic-query"), [
+    "dynamic-query",
+    "create-ticket",
+  ]);
+  assert.throws(() => parsePartnerSkillSlugs("bad slug!"), /Invalid legacy skill slug/);
+
+  const sql = belayoOfficialSkillHashesSql(["dynamic-query", "create-ticket"]);
+  assert.ok(sql.includes("amux.marketplace_skill_versions"));
+  assert.ok(sql.includes("'dynamic-query'"));
+  assert.equal(belayoOfficialSkillHashesSql([]), null);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "legacy-hashes-test-"));
+  try {
+    const hashA = "1".repeat(64);
+    const hashB = "2".repeat(64);
+    const file = path.join(tmpDir, "hashes.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ "Dynamic-Query": [hashA.toUpperCase()], "coach-commission": hashB }),
+      "utf8",
+    );
+    const loaded = loadLegacySkillHashesFile(file);
+    assert.ok(loaded.get("dynamic-query").has(hashA));
+    assert.ok(loaded.get("coach-commission").has(hashB));
+
+    const merged = mergeOfficialHashes([{ slug: "dynamic-query", content_hash: hashB }], loaded);
+    assert.equal(merged.get("dynamic-query").size, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

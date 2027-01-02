@@ -25,6 +25,8 @@ export function isInteractiveLoginMode(mode: CapabilityPackLoginMode): boolean {
   return mode === "qrcode" || mode === "browser" || mode === "device_code";
 }
 
+export type CapabilityPackInstallPolicy = "opt_in" | "org_required";
+
 /**
  * A CLI the member's daemon installs with its managed Node.
  * `lockedVersion` is exact. The daemon does not upgrade it on its own.
@@ -39,9 +41,31 @@ export interface CapabilityPackConnector {
   minVersion: string;
   loginCheckArgs: string[];
   loginArgs: string[];
+  /** Optional CLI argv for automatic non-interactive stdin grant login. */
+  bootstrapLoginArgs?: string[];
+  /** Static non-sensitive env vars injected when running this CLI. */
+  runtimeEnv?: Record<string, string>;
   loginMode: CapabilityPackLoginMode;
   source: "npm";
   registryUrl: string | null;
+}
+
+export interface CapabilityPackKnowledgeMount {
+  mountKey: string;
+  title: string;
+  objectPath: string;
+  contentHash: string;
+  size: number;
+  mountPath?: string;
+}
+
+export interface CapabilityPackKnowledgeSeed {
+  seedKey: string;
+  title: string;
+  targetPrefix: string;
+  objectPath: string;
+  contentHash: string;
+  size: number;
 }
 
 export interface CapabilityPack {
@@ -52,12 +76,30 @@ export interface CapabilityPack {
   summary: string;
   skills: CapabilityPackSkill[];
   connectors: CapabilityPackConnector[];
+  knowledgeMounts?: CapabilityPackKnowledgeMount[];
+  knowledgeSeeds?: CapabilityPackKnowledgeSeed[];
   /** The calling member recorded an install. The CLI may still be missing locally. */
   installed: boolean;
+  /** Non-null when projected from a registered SaaS partner catalog (read-only on team side). */
+  managedByPartner?: string | null;
+  installPolicy?: CapabilityPackInstallPolicy;
+  revision?: number | null;
   createdBy: string | null;
   updatedBy: string | null;
   createdAt: string | null;
   updatedAt: string | null;
+}
+
+export function isPartnerManagedPack(
+  pack: Pick<CapabilityPack, "managedByPartner"> | null | undefined,
+): boolean {
+  return Boolean(pack?.managedByPartner && pack.managedByPartner.trim().length > 0);
+}
+
+export function isOrgRequiredPack(
+  pack: Pick<CapabilityPack, "managedByPartner" | "installPolicy"> | null | undefined,
+): boolean {
+  return isPartnerManagedPack(pack) && pack?.installPolicy === "org_required";
 }
 
 export interface CapabilityPackWrite {

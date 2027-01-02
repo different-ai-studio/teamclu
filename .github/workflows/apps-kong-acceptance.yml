@@ -1,0 +1,31 @@
+name: Apps Kong isolated acceptance
+on:
+  pull_request:
+    branches: [dev, main]
+    paths:
+      - services/kong-plugins/teamclu-app-gateway/**
+      - .github/workflows/apps-kong-acceptance.yml
+      - .github/workflows/apps-kong-publish.yml
+      - .github/scripts/publish-dev-apps-kong.sh
+      - .github/scripts/test-dev-apps-kong.sh
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: services/kong-plugins/teamclu-app-gateway
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the publication contract without credentials
+        working-directory: .
+        run: bash .github/scripts/test-dev-apps-kong.sh
+      - name: Build and test the Apps Kong candidate
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lua5.4
+          bash test/candidate.sh

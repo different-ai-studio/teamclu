@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { retainedCheckpointGenerations } from "../wiki-maintainer-storage.js";
+import { IN_FILTER_CHUNK_SIZE } from "./shared.js";
 
 interface WikiMaintainerHost {
   supabase: any;
@@ -124,6 +125,42 @@ function mapRpcError(error: any): never {
     throw new ApiError(409, "checkpoint_conflict", message || "wiki maintainer state changed");
   }
   throw error;
+}
+
+// An object key takes about 165 characters in the URL, a uuid 39. The gateway
+// rejects a request line over 8 KB.
+const OBJECT_KEY_CHUNK_SIZE = 20;
+
+/**
+ * Delete rows that own a storage object and return the keys to remove. When a
+ * later chunk fails, the keys already unlinked are still returned: no row
+ * points at those objects any more, so a retry would never find them.
+ */
+async function deleteObjectRows(
+  db: any,
+  table: string,
+  column: "id" | "object_key",
+  rows: any[],
+  chunkSize: number,
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (let from = 0; from < rows.length; from += chunkSize) {
+    const chunk = rows.slice(from, from + chunkSize);
+    const { error } = await db
+      .from(table)
+      .delete()
+      .in(
+        column,
+        chunk.map((row) => row[column]),
+      );
+    if (error) {
+      if (removed.length === 0) throw error;
+      console.error(`[wiki-maintainer] ${table} cleanup stopped early: ${error.message ?? error}`);
+      break;
+    }
+    removed.push(...chunk.map((row) => String(row.object_key)));
+  }
+  return removed;
 }
 
 export function makeWikiMaintainerRepo(host: WikiMaintainerHost) {
@@ -296,15 +333,7 @@ export function makeWikiMaintainerRepo(host: WikiMaintainerHost) {
       );
       const dropped = rows.filter((row: any) => !keep.has(Number(row.generation)));
       if (dropped.length === 0) return [];
-      const { error: deleteError } = await db
-        .from("wiki_maintainer_checkpoints")
-        .delete()
-        .in(
-          "id",
-          dropped.map((row: any) => row.id),
-        );
-      if (deleteError) throw deleteError;
-      return dropped.map((row: any) => String(row.object_key));
+      return deleteObjectRows(db, "wiki_maintainer_checkpoints", "id", dropped, IN_FILTER_CHUNK_SIZE);
     },
 
     async sweepWikiMaintainerUploads(teamId: string): Promise<string[]> {
@@ -324,10 +353,7 @@ export function makeWikiMaintainerRepo(host: WikiMaintainerHost) {
       const referenced = new Set((checkpoints ?? []).map((row: any) => row.object_key));
       const expired = (uploads ?? []).filter((row: any) => !referenced.has(row.object_key));
       if (expired.length === 0) return [];
-      const keys = expired.map((row: any) => String(row.object_key));
-      const { error } = await db.from("wiki_maintainer_uploads").delete().in("object_key", keys);
-      if (error) throw error;
-      return keys;
+      return deleteObjectRows(db, "wiki_maintainer_uploads", "object_key", expired, OBJECT_KEY_CHUNK_SIZE);
     },
 
     async beginWikiMaintainerPublish(teamId: string, body: any = {}) {

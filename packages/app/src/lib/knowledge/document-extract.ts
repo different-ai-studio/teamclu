@@ -18,7 +18,6 @@ export type DocumentExtractResult = {
 
 export type ExtractDocumentInput = {
   teamId: string
-  workspacePath: string
   absPath: string
   documentPath: string
   ocr?: boolean
@@ -46,7 +45,6 @@ export async function extractDocumentText(
   return invoke<DocumentExtractResult>('kb_extract_document', {
     request: {
       teamId: input.teamId,
-      workspacePath: input.workspacePath,
       path: input.absPath,
       sourcePath: input.documentPath,
       ocr: input.ocr ?? true,

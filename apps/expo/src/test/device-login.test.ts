@@ -13,7 +13,10 @@ import {
   createDeviceLoginClient,
   createDeviceLoginFlow,
   deviceLoginRouteForLink,
+  displayDeviceLoginServer,
+  normalizeDeviceLoginServer,
   parseDeviceLoginCode,
+  parseDeviceLoginPayload,
   runDeviceLogin,
   type DeviceLoginClaim,
   type DeviceLoginClient,
@@ -64,7 +67,67 @@ describe("parseDeviceLoginCode", () => {
     expect(deviceLoginRouteForLink(`com.teamclu://device-login?code=${CODE}`)).toBe(
       `/device-login?code=${CODE}`,
     );
+    expect(
+      deviceLoginRouteForLink(
+        `teamclu://device-login?code=${CODE}&server=${encodeURIComponent("https://teamclu.mx5.cn/")}`,
+      ),
+    ).toBe(`/device-login?code=${CODE}&server=${encodeURIComponent("https://teamclu.mx5.cn")}`);
+    expect(deviceLoginRouteForLink(`https://teamclu.mx5.cn/device-login?code=${CODE}`)).toBe(
+      `/device-login?code=${CODE}&server=${encodeURIComponent("https://teamclu.mx5.cn")}`,
+    );
     expect(deviceLoginRouteForLink("teamclu://session/abc")).toBeNull();
+  });
+});
+
+describe("parseDeviceLoginPayload", () => {
+  it("extracts explicit server parameter and normalizes it", () => {
+    expect(
+      parseDeviceLoginPayload(
+        `teamclu://device-login?code=${CODE}&server=${encodeURIComponent("https://teamclu.mx5.cn/")}`,
+      ),
+    ).toEqual({ code: CODE, server: "https://teamclu.mx5.cn" });
+    expect(
+      parseDeviceLoginPayload(
+        `https://proxy.example/device-login?code=${CODE}&server=${encodeURIComponent("https://teamclu.mx5.cn")}`,
+      ),
+    ).toEqual({ code: CODE, server: "https://teamclu.mx5.cn" });
+  });
+
+  it("falls back to web URL origin when server param is omitted", () => {
+    expect(parseDeviceLoginPayload(`https://teamclu.mx5.cn/device-login?code=${CODE}`)).toEqual({
+      code: CODE,
+      server: "https://teamclu.mx5.cn",
+    });
+    expect(parseDeviceLoginPayload(`http://localhost:9000/device-login?code=${CODE}`)).toEqual({
+      code: CODE,
+      server: "http://localhost:9000",
+    });
+  });
+
+  it("returns server: null for legacy app-scheme links without server", () => {
+    expect(parseDeviceLoginPayload(`teamclu://device-login?code=${CODE}`)).toEqual({
+      code: CODE,
+      server: null,
+    });
+    expect(parseDeviceLoginPayload(`teamclu://device-login?code=${CODE}&server=`)).toEqual({
+      code: CODE,
+      server: null,
+    });
+  });
+
+  it("rejects non-http(s) or credentialed server values", () => {
+    expect(
+      parseDeviceLoginPayload(`teamclu://device-login?code=${CODE}&server=${encodeURIComponent("javascript:alert(1)")}`),
+    ).toBeNull();
+    expect(
+      parseDeviceLoginPayload(`teamclu://device-login?code=${CODE}&server=${encodeURIComponent("ftp://example.com")}`),
+    ).toBeNull();
+    expect(
+      parseDeviceLoginPayload(`teamclu://device-login?code=${CODE}&server=${encodeURIComponent("https://user:pass@teamclu.mx5.cn")}`),
+    ).toBeNull();
+    expect(normalizeDeviceLoginServer("teamclu.mx5.cn")).toBeNull();
+    expect(displayDeviceLoginServer("https://teamclu.mx5.cn")).toBe("teamclu.mx5.cn");
+    expect(displayDeviceLoginServer("https://teamclu.mx5.cn:8443/api")).toBe("teamclu.mx5.cn:8443/api");
   });
 });
 
@@ -295,7 +358,7 @@ describe("createDeviceLoginFlow", () => {
       sleep: noSleep,
     });
 
-    expect(flow.getPhase()).toEqual({ kind: "confirmLink", code: CODE });
+    expect(flow.getPhase()).toEqual({ kind: "confirmLink", code: CODE, server: null });
     // A QR the camera happens to see does not bypass the question either.
     flow.scanned(`teamclu://device-login?code=${"Y".repeat(43)}`);
     await flush();
@@ -307,6 +370,146 @@ describe("createDeviceLoginFlow", () => {
     expect(client.claim).toHaveBeenCalledTimes(1);
     expect(client.claim).toHaveBeenCalledWith(CODE, "iPhone");
     expect(adopt).toHaveBeenCalledWith("rt");
+  });
+
+  it("holds a linked server in confirmLink and only probes/switches after confirmation", async () => {
+    const defaultClient = stubClient([{ status: "consumed", refreshToken: "rt-default" }]);
+    const targetClient = stubClient([{ status: "consumed", refreshToken: "rt-private" }]);
+    const probeServer = vi.fn(async () => ({ kind: "reachable" as const }));
+    const adoptServer = vi.fn(async () => {});
+    const createClient = vi.fn(() => targetClient);
+    const adopt = vi.fn(async () => {});
+
+    const flow = createDeviceLoginFlow({
+      client: defaultClient,
+      adopt,
+      deviceLabel: "iPhone",
+      initialCode: CODE,
+      initialServer: "https://teamclu.mx5.cn/",
+      currentServer: () => "https://api.teamclu.cn",
+      probeServer,
+      adoptServer,
+      createClient,
+      sleep: noSleep,
+    });
+
+    expect(flow.getPhase()).toEqual({
+      kind: "confirmLink",
+      code: CODE,
+      server: "https://teamclu.mx5.cn",
+    });
+    expect(probeServer).not.toHaveBeenCalled();
+    expect(adoptServer).not.toHaveBeenCalled();
+
+    flow.confirmLink();
+    await flush();
+    expect(probeServer).toHaveBeenCalledWith("https://teamclu.mx5.cn");
+    expect(adoptServer).toHaveBeenCalledWith("https://teamclu.mx5.cn");
+    expect(createClient).toHaveBeenCalledWith("https://teamclu.mx5.cn");
+    expect(defaultClient.claim).not.toHaveBeenCalled();
+    expect(targetClient.claim).toHaveBeenCalledWith(CODE, "iPhone");
+    expect(adopt).toHaveBeenCalledWith("rt-private");
+  });
+
+  it("auto-switches server when scanning a QR from another deployment", async () => {
+    let activeServer = "https://api.teamclu.cn";
+    const defaultClient = stubClient([{ status: "consumed", refreshToken: "rt-default" }]);
+    const targetClient = stubClient([{ status: "consumed", refreshToken: "rt-private" }]);
+    const probeServer = vi.fn(async () => ({ kind: "reachable" as const }));
+    const adoptServer = vi.fn(async (next: string) => {
+      activeServer = next;
+    });
+    const createClient = vi.fn(() => targetClient);
+    const adopt = vi.fn(async () => {});
+
+    const flow = createDeviceLoginFlow({
+      client: defaultClient,
+      adopt,
+      deviceLabel: "iPhone",
+      currentServer: () => activeServer,
+      probeServer,
+      adoptServer,
+      createClient,
+      sleep: noSleep,
+    });
+
+    flow.scanned(`https://teamclu.mx5.cn/device-login?code=${CODE}`);
+    await flush();
+    expect(probeServer).toHaveBeenCalledWith("https://teamclu.mx5.cn");
+    expect(adoptServer).toHaveBeenCalledWith("https://teamclu.mx5.cn");
+    expect(activeServer).toBe("https://teamclu.mx5.cn");
+    expect(targetClient.claim).toHaveBeenCalledWith(CODE, "iPhone");
+    expect(adopt).toHaveBeenCalledWith("rt-private");
+  });
+
+  it("skips server switch when QR targets the current server", async () => {
+    const client = stubClient([{ status: "consumed", refreshToken: "rt" }]);
+    const probeServer = vi.fn(async () => ({ kind: "reachable" as const }));
+    const adoptServer = vi.fn(async () => {});
+    const flow = createDeviceLoginFlow({
+      client,
+      adopt: async () => {},
+      deviceLabel: "iPhone",
+      currentServer: () => "https://api.teamclu.cn/",
+      probeServer,
+      adoptServer,
+      sleep: noSleep,
+    });
+
+    flow.scanned(`https://api.teamclu.cn/device-login?code=${CODE}`);
+    await flush();
+    expect(probeServer).not.toHaveBeenCalled();
+    expect(adoptServer).not.toHaveBeenCalled();
+    expect(client.claim).toHaveBeenCalledWith(CODE, "iPhone");
+  });
+
+  it("fails without switching server when /v1/config/public probe fails", async () => {
+    const client = stubClient([]);
+    const adoptServer = vi.fn(async () => {});
+    const flow = createDeviceLoginFlow({
+      client,
+      adopt: async () => {},
+      deviceLabel: "iPhone",
+      currentServer: () => "https://api.teamclu.cn",
+      probeServer: async () => ({ kind: "badStatus", status: 404 }),
+      adoptServer,
+      sleep: noSleep,
+    });
+
+    flow.scanned(`https://not-teamclu.example/device-login?code=${CODE}`);
+    await flush();
+    expect(adoptServer).not.toHaveBeenCalled();
+    expect(client.claim).not.toHaveBeenCalled();
+    expect(flow.getPhase()).toEqual({
+      kind: "ended",
+      outcome: {
+        kind: "failed",
+        message: "That server answered with HTTP 404 — it doesn't look like a TeamClu Cloud API.",
+      },
+    });
+  });
+
+  it("does not switch server if disposed while probing", async () => {
+    let resolveProbe!: (outcome: { kind: "reachable" }) => void;
+    const probePromise = new Promise<{ kind: "reachable" }>((resolve) => {
+      resolveProbe = resolve;
+    });
+    const adoptServer = vi.fn(async () => {});
+    const flow = createDeviceLoginFlow({
+      client: stubClient([]),
+      adopt: async () => {},
+      deviceLabel: "iPhone",
+      currentServer: () => "https://api.teamclu.cn",
+      probeServer: () => probePromise,
+      adoptServer,
+      sleep: noSleep,
+    });
+
+    flow.scanned(`https://teamclu.mx5.cn/device-login?code=${CODE}`);
+    flow.dispose();
+    resolveProbe({ kind: "reachable" });
+    await flush();
+    expect(adoptServer).not.toHaveBeenCalled();
   });
 
   it("never claims a deep-linked code the user backs out of", async () => {

@@ -215,6 +215,14 @@ type TeeOpts = {
    * cut short for free.
    */
   onEnd: (end: StreamEnd) => void;
+  /**
+   * Optional SSE comment (or other already-framed bytes) emitted only on a
+   * clean end. Placed immediately before `data: [DONE]` when that sentinel is
+   * present: the OpenAI SDK stops reading at `[DONE]` and would never see a
+   * comment after it. A stream with no sentinel gets the comment at close.
+   * A throw here must not fail the model stream.
+   */
+  trailer?: (generatedBytes: number) => string | undefined;
 };
 
 /**
@@ -237,10 +245,31 @@ export function teeSseUsage(
   const reader = upstream.getReader();
 
   let ended = false;
+  let trailerEmitted = false;
   const end = (outcome: StreamEnd["outcome"]) => {
     if (ended) return;
     ended = true;
     opts.onEnd({ outcome, generatedBytes: tally.generatedBytes });
+  };
+  const emitTrailer = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    if (trailerEmitted || !opts.trailer) return;
+    trailerEmitted = true;
+    try {
+      const extra = opts.trailer(tally.generatedBytes);
+      if (extra) controller.enqueue(encoder.encode(extra));
+    } catch (err) {
+      console.error("[credits] trailer failed", err);
+    }
+  };
+  const emitEvent = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    rawEvent: string,
+  ) => {
+    const out = handleEvent(rawEvent, opts, tally);
+    // Clients using the OpenAI SDK stop at `[DONE]` and abort the body, so the
+    // credits comment has to arrive before that sentinel.
+    if (isDoneEvent(rawEvent)) emitTrailer(controller);
+    if (out) controller.enqueue(encoder.encode(out));
   };
 
   return new ReadableStream<Uint8Array>({
@@ -257,13 +286,14 @@ export function teeSseUsage(
           while ((idx = buf.indexOf("\n\n")) !== -1) {
             const rawEvent = buf.slice(0, idx + 2);
             buf = buf.slice(idx + 2);
-            controller.enqueue(encoder.encode(handleEvent(rawEvent, opts, tally)));
+            emitEvent(controller, rawEvent);
           }
         }
         // Cancelled mid-read: the controller is already closed, and cancel()
         // has reported the end.
         if (ended) return;
-        if (buf) controller.enqueue(encoder.encode(handleEvent(buf, opts, tally)));
+        if (buf) emitEvent(controller, buf);
+        emitTrailer(controller);
         controller.close();
         end("complete");
       } catch (err) {
@@ -283,6 +313,11 @@ export function teeSseUsage(
       return reader.cancel(reason);
     },
   });
+}
+
+function isDoneEvent(rawEvent: string): boolean {
+  const line = rawEvent.split("\n").find((l) => l.startsWith("data:"));
+  return line?.slice(5).trim() === "[DONE]";
 }
 
 function handleEvent(

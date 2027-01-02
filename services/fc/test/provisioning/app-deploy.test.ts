@@ -1,3 +1,4 @@
+import { ApiError } from "../../src/lib/http-utils.js";
 import { installOriginEnv, ORIGIN_CONFIG } from "../fixtures/apps-origin-auth/config.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -855,46 +856,58 @@ test("a failure to set the minimum instance count does not fail a deploy that is
   } finally { console.warn = warn; }
 });
 
-test("finalizeDeploy runs migrations before rotating the password or touching the function", async () => {
+test("finalizeDeploy verifies the ZIP before migrations, password rotation and FC writes", async () => {
   const calls: string[] = [];
   const migrations = [{ name: "0001_tasks.sql", sql: "create table t (id int);" }];
-  await finalizeDeploy(
-    {
-      appsAdminUrl: "postgres://host:5432/postgres",
-      env: {
-        APPS_SQL_WORKBENCH_LOGGING_VERIFIED: "1",
-        APPS_SQL_WORKBENCH_CONTROL_URL: "postgres://host/control",
-        APPS_SQL_WORKBENCH_COORDINATION_KEY: "test-coordination-key",
-        APPS_SQL_WORKBENCH_READER_KEY: "12".repeat(32),
-      },
-      runMigrations: async (adminUrl, params) => {
-        calls.push("runMigrations");
-        assert.equal(adminUrl, "postgres://host:5432/postgres");
-        assert.deepEqual(params.migrations, migrations);
-        assert.equal(params.gitCommitSha, "a".repeat(40));
-        assert.equal(params.orgId, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
-        assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
-        return { applied: ["0001_tasks.sql"] };
-      },
-      provisionDb: async (_adminUrl, params) => {
-        calls.push("provisionDb");
-        assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
-        return { schema: "app_demo", role: "app_role", database: "tc_org_x", connectionString: "postgres://app_role:pw@host:5432/tc_org_x" };
-      },
-      fcOps: {
-        ensureFunction: async () => { calls.push("ensureFunction"); },
-        ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
-        ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
-      },
+  let corrupt = true;
+  const deps: Parameters<typeof finalizeDeploy>[0] = {
+    verifyStagedZip: async () => {
+      calls.push("verifyStagedZip");
+      if (corrupt) throw new ApiError(422, "invalid_deploy_artifact", "Invalid archive");
+      return "123";
     },
-    {
-      appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-      appType: "data_app", fcFunctionName: "tc-app-1", ossObjectName: "k",
-      declaration: { build: { kind: "python" as const, output: "." }, start: { fcRuntime: "custom.debian12", command: ["python3"], args: ["app.py"], port: 8088 } },
-      migrations, gitCommitSha: "a".repeat(40),
+    appsAdminUrl: "postgres://host:5432/postgres",
+    env: {
+      APPS_SQL_WORKBENCH_LOGGING_VERIFIED: "1",
+      APPS_SQL_WORKBENCH_CONTROL_URL: "postgres://host/control",
+      APPS_SQL_WORKBENCH_COORDINATION_KEY: "test-coordination-key",
+      APPS_SQL_WORKBENCH_READER_KEY: "12".repeat(32),
     },
-  );
-  assert.deepEqual(calls, ["runMigrations", "provisionDb", "ensureFunction"]);
+    runMigrations: async (adminUrl, params) => {
+      calls.push("runMigrations");
+      assert.equal(adminUrl, "postgres://host:5432/postgres");
+      assert.deepEqual(params.migrations, migrations);
+      assert.equal(params.gitCommitSha, "a".repeat(40));
+      assert.equal(params.orgId, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+      assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
+      return { applied: ["0001_tasks.sql"] };
+    },
+    provisionDb: async (_adminUrl, params) => {
+      calls.push("provisionDb");
+      assert.match(params.workbenchReaderPassword ?? "", /^[A-Za-z0-9_-]{43}$/);
+      return { schema: "app_demo", role: "app_role", database: "tc_org_x", connectionString: "postgres://app_role:pw@host:5432/tc_org_x" };
+    },
+    fcOps: {
+      ensureFunction: async (_name, args) => {
+        assert.equal(args.verifiedStagingChecksum, "123");
+        calls.push("ensureFunction");
+      },
+      ensureHttpTrigger: async () => ({ internetUrlDisabled: true as const }),
+      ensureCustomDomain: async (_fn, domain) => `http://${domain}`,
+    },
+  };
+  const input: Parameters<typeof finalizeDeploy>[1] = {
+    appId: "3f1c9a2e-0000-4000-8000-000000000abc", slug: "demo", orgId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    appType: "data_app", fcFunctionName: "tc-app-1", ossObjectName: "k",
+    declaration: { build: { kind: "python" as const, output: "." }, start: { fcRuntime: "custom.debian12", command: ["python3"], args: ["app.py"], port: 8088 } },
+    migrations, gitCommitSha: "a".repeat(40),
+  };
+  await assert.rejects(finalizeDeploy(deps, input), { code: "invalid_deploy_artifact" });
+  assert.deepEqual(calls, ["verifyStagedZip"]);
+  corrupt = false;
+  calls.length = 0;
+  await finalizeDeploy(deps, input);
+  assert.deepEqual(calls, ["verifyStagedZip", "runMigrations", "provisionDb", "ensureFunction"]);
 });
 
 test("a failed migration stops finalize before the live function's password or code changes", async () => {

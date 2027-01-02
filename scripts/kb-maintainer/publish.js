@@ -5,7 +5,7 @@ const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { git, gitShow, headCommit, commitAll } = require("./git-store");
+const { GIT_BYTE_ARGS, git, gitShow, headCommit, commitAll } = require("./git-store");
 const { parseFrontmatter } = require("./frontmatter");
 const { normalizeDocumentsPath } = require("./paths");
 const { isAllowedWikiPath, rebuildIndex } = require("./validator");
@@ -60,21 +60,38 @@ function fileAtCommit(wikiRoot, commit, rel) {
   return gitShow(wikiRoot, commit, rel);
 }
 
-function hashEntries(entries) {
+// Code-unit order, so every machine computes the same hash.
+function byCodeUnit(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function hashEntries(entries, compare = byCodeUnit) {
   const lines = [...entries]
-    .sort((a, b) => a.rel.localeCompare(b.rel))
+    .sort((a, b) => compare(a.rel, b.rel))
     .map((entry) => `${entry.rel}\0${entry.hash}`)
     .join("\n");
   return sha256Bytes(lines);
 }
 
+function treeEntriesAtCommit(wikiRoot, commit) {
+  return listWikiFilesAtCommit(wikiRoot, commit).map((rel) => ({
+    rel,
+    hash: sha256Bytes(fileAtCommit(wikiRoot, commit, rel)),
+  }));
+}
+
 function treeHashFromCommit(wikiRoot, commit) {
-  const files = listWikiFilesAtCommit(wikiRoot, commit);
-  return hashEntries(
-    files.map((rel) => ({
-      rel,
-      hash: sha256Bytes(fileAtCommit(wikiRoot, commit, rel)),
-    })),
+  return hashEntries(treeEntriesAtCommit(wikiRoot, commit));
+}
+
+/** Checkpoints saved by older versions hashed the files in the order of the
+ * creating computer's language. Those still waiting to publish stay valid. */
+function commitMatchesTreeHash(wikiRoot, commit, treeHash, expected) {
+  if ((treeHash ?? null) === (expected ?? null)) return true;
+  if (!commit || !treeHash || !expected) return false;
+  const entries = treeEntriesAtCommit(wikiRoot, commit);
+  return [undefined, "en", "zh-CN"].some(
+    (locale) => hashEntries(entries, (a, b) => a.localeCompare(b, locale)) === expected,
   );
 }
 
@@ -229,7 +246,7 @@ function writeTreeFromDirectory(wikiRoot, dir, rels) {
     `kb-vault-${process.pid}-${crypto.randomBytes(4).toString("hex")}`,
   );
   const run = (args) =>
-    execFileSync("git", ["-C", wikiRoot, "-c", "core.quotepath=false", ...args], {
+    execFileSync("git", ["-C", wikiRoot, ...GIT_BYTE_ARGS, ...args], {
       env: { ...process.env, GIT_INDEX_FILE: indexFile },
       encoding: "utf8",
     }).trim();
@@ -259,9 +276,10 @@ function rememberVaultSources(wikiRoot, state) {
     const sources = parsed.frontmatter?.sources;
     if (!Array.isArray(sources)) continue;
     for (const source of sources) {
-      if (!source || typeof source.path !== "string" || !source.sha256) continue;
+      if (!source || typeof source.path !== "string" || !source.path) continue;
       const prior = cited.get(source.path) || {
-        sourceSha256: source.sha256,
+        // No recorded hash means compile again, not unknown.
+        sourceSha256: source.sha256 || null,
         affectedPages: [],
       };
       if (!prior.affectedPages.includes(rel)) prior.affectedPages.push(rel);
@@ -334,9 +352,21 @@ function absorbPublishedVault(opts) {
   return { baseline, next };
 }
 
+function containsFile(dir) {
+  if (!fs.existsSync(dir)) return false;
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .some((entry) => !entry.isDirectory() || containsFile(path.join(dir, entry.name)));
+}
+
 function assertNoConflicts(knowledgeRoot) {
-  const sidecar = path.join(knowledgeRoot, "wiki", ".conflicts");
-  if (fs.existsSync(sidecar)) {
+  // Sync keeps the losing copy of knowledge/wiki/x.md under
+  // knowledge/.conflicts/wiki/. A resolved conflict can leave empty folders.
+  const sidecars = [
+    path.join(knowledgeRoot, ".conflicts", "wiki"),
+    path.join(knowledgeRoot, "wiki", ".conflicts"),
+  ];
+  if (sidecars.some(containsFile)) {
     throw new Error("knowledge/wiki has unresolved sync conflicts");
   }
 }
@@ -473,8 +503,8 @@ async function publishWiki(opts) {
   if (
     opts.expectedTargetCommit &&
     (plan.toCommit !== opts.expectedTargetCommit ||
-      plan.targetTreeHash !== opts.expectedTargetTreeHash ||
-      (plan.baseTreeHash ?? null) !== (opts.expectedBaseTreeHash ?? null))
+      !commitMatchesTreeHash(wikiRoot, plan.toCommit, plan.targetTreeHash, opts.expectedTargetTreeHash) ||
+      !commitMatchesTreeHash(wikiRoot, plan.fromCommit, plan.baseTreeHash, opts.expectedBaseTreeHash))
   ) {
     const keptCompiledPages =
       absorbed &&
@@ -516,6 +546,7 @@ module.exports = {
   SYNC_OPTIONS,
   buildPublishPlan,
   publishWiki,
+  rememberVaultSources,
   treeHashFromDir,
   treeHashFromCommit,
 };

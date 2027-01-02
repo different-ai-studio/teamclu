@@ -40,9 +40,10 @@ impl RuntimeManager {
     }
 
     /// Desktop turns are driven by `poll_events`, which has no wait loop.
-    /// A bash that declared `timeout: 60` and then went silent would otherwise
-    /// sit Active until the 30-minute idle sweep. Skip checked-out receivers —
-    /// gateway/cron already enforce the same deadline on their wait loop.
+    /// A bash that declared `timeout: 60`, or omitted timeout and received the
+    /// 25-minute default, would otherwise sit Active until the 30-minute idle
+    /// sweep. Skip checked-out receivers — gateway/cron already enforce the
+    /// same deadline on their wait loop.
     pub async fn release_stuck_tool_turns(&mut self) -> Vec<String> {
         let now = chrono::Utc::now().timestamp();
         let stuck: Vec<String> = self

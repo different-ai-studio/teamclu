@@ -1,0 +1,112 @@
+{
+  "apps-internal-kong": {
+    "digest": "sha256:43b56bbbb8a82a9e8eb83e11099732607465a04410eb6537116de555d54ca5eb",
+    "repository": "teamclu-apps-internal-kong",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-apps-internal-kong"
+  },
+  "argocd": {
+    "digest": "sha256:967306562700bc6f4bab7c247caf69892d77624b019ca510e86b4b00fc9c5584",
+    "repository": "teamclu-argocd-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-argocd-mirror"
+  },
+  "argocd-redis": {
+    "digest": "sha256:c64af41b8fc06a2d9b8fde812dd781aa157bed6fcf8ae1656ad4e79f3f9fc9b1",
+    "repository": "teamclu-argocd-redis-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-argocd-redis-mirror"
+  },
+  "crossplane-poc-alibaba-family": {
+    "digest": "sha256:d1ba7b26cd4cbf17061223dd68f74ce77225ef63645d8cb595df1aa1a2816338",
+    "repository": "teamclu-crossplane-poc-alibaba-family-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-crossplane-poc-alibaba-family-mirror"
+  },
+  "crossplane-poc-alibaba-fcv3": {
+    "digest": "sha256:9259298ebf05ac01bd293368f986968359d6b4ed56fd52fbbc5f8753bf78f515",
+    "repository": "teamclu-crossplane-poc-alibaba-fcv3-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-crossplane-poc-alibaba-fcv3-mirror"
+  },
+  "crossplane-poc-core": {
+    "digest": "sha256:0d8e499b44569c62769220e6fd8affc8411d58f6ea388b63ad3d921704acdcbb",
+    "repository": "teamclu-crossplane-poc-core-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-crossplane-poc-core-mirror"
+  },
+  "emqx": {
+    "digest": "sha256:2edc077eb5ba1c6df60730d0796568bf6ebc7bda1704e7d1fb837f81ff25b45a",
+    "repository": "teamclu-emqx-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-emqx-mirror"
+  },
+  "emqx-rollback": {
+    "digest": "sha256:226650c1b1e0a486ccc652a7c6764bd9e976a4c4b83414c25cbd2df1ff794dd3",
+    "repository": "teamclu-emqx-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-emqx-mirror"
+  },
+  "git-auth-proxy-nginx": {
+    "digest": "sha256:0616b208d25086f7a903e993626c56193787307fec4423bf7d3ce77194d2b1c5",
+    "repository": "teamclu-git-auth-proxy-nginx-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-git-auth-proxy-nginx-mirror"
+  },
+  "gitea": {
+    "digest": "sha256:8eb9c08f8a29370b597563737e58525fcd593486381068c653f003ab14990375",
+    "repository": "teamclu-gitea-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-gitea-mirror"
+  },
+  "gitea-rollback": {
+    "digest": "sha256:b64126cf5c3f4e5f0f231b510bb13715f6cb8e508188b44de90bdb9a04f3055d",
+    "repository": "teamclu-gitea-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-gitea-mirror"
+  },
+  "imgproxy": {
+    "digest": "sha256:e1a8f4b99dd65b374b5705550505ace929b9dac98694614bbab3510f9e5107dd",
+    "repository": "teamclu-imgproxy-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-imgproxy-mirror"
+  },
+  "kong-kic": {
+    "digest": "sha256:eecd424a2b93e7ce0bb05fd1f4b5de051cb83cc424cdd0b261ced317b9edf003",
+    "repository": "teamclu-kong-kic-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-kong-kic-mirror"
+  },
+  "mihomo": {
+    "digest": "sha256:faa8b18e340f1bf6313384011bed104b0d18426ebcf10105ef2841de60697b9e",
+    "repository": "teamclu-mihomo-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-mihomo-mirror"
+  },
+  "registry": {
+    "digest": "sha256:52b489ad8e6f40d1a676702e3ce398ec796ce38f08fbb786e1f324baa12d84b8",
+    "repository": "teamclu-registry-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-registry-mirror"
+  },
+  "services-kong": {
+    "digest": "sha256:98a3d6e6556299938c20edb918fe427f9aceb77e391296f89a33ca4897c5d426",
+    "repository": "teamclu-services-kong-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-services-kong-mirror"
+  },
+  "supabase-auth": {
+    "digest": "sha256:61f1099e790c4f364b70d6fb92cc07e5f90275abf2cf690ff045c63f1d96ee4b",
+    "repository": "teamclu-supabase-auth-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-supabase-auth-mirror"
+  },
+  "supabase-internal-kong": {
+    "digest": "sha256:e21b0b793879ab96720ed4188f9441260273f4bf775bcbff8d435e019ffb759a",
+    "repository": "teamclu-supabase-internal-kong-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-supabase-internal-kong-mirror"
+  },
+  "supabase-postgres-meta": {
+    "digest": "sha256:97c0d82ff90b54c04992ca1a5f2253acd89775fd288f67bdeac7db54ab6d5343",
+    "repository": "teamclu-supabase-postgres-meta-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-supabase-postgres-meta-mirror"
+  },
+  "supabase-rest": {
+    "digest": "sha256:78c0a947ae556093def31de0b76c37d36ca09394d603a6e61785f4c0008aeb12",
+    "repository": "teamclu-supabase-rest-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-supabase-rest-mirror"
+  },
+  "supabase-storage": {
+    "digest": "sha256:9f3a67881e23b5bda075af9fab11098252b60d3b706df5ae2c23238111bbec78",
+    "repository": "teamclu-supabase-storage-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-supabase-storage-mirror"
+  },
+  "supabase-studio": {
+    "digest": "sha256:fab2334c555f0f428662b5e70c3b1fc7fb4b8e2bb1bd6b48041b94428ee4fe0a",
+    "repository": "teamclu-supabase-studio-mirror",
+    "source": "registry.cn-hangzhou.aliyuncs.com/teamclu/teamclu-supabase-studio-mirror"
+  }
+}

@@ -46,6 +46,12 @@ pub struct ConnectorSpec {
     pub min_version: String,
     pub login_check_args: Vec<String>,
     pub login_args: Vec<String>,
+    /// Optional CLI arguments for automatic non-interactive sign-in via stdin
+    /// grant (e.g. `["login", "--from-grant-stdin"]`).
+    pub bootstrap_login_args: Vec<String>,
+    /// Static non-sensitive environment variables injected when invoking this
+    /// connector (e.g. `{"BETLY_NO_UPDATE_CHECK": "1"}`).
+    pub runtime_env: HashMap<String, String>,
     pub login_mode: LoginMode,
     pub registry_url: Option<String>,
 }
@@ -151,6 +157,71 @@ pub fn with_managed_tool_bin(path: std::ffi::OsString) -> std::ffi::OsString {
     std::env::join_paths(parts).unwrap_or(path)
 }
 
+const MAX_RUNTIME_ENV_KEYS: usize = 20;
+const MAX_RUNTIME_ENV_VALUE_LEN: usize = 512;
+const MAX_BOOTSTRAP_GRANT_BYTES: usize = 4096;
+const BOOTSTRAP_LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
+const RETAINED_PREVIOUS_VERSIONS: usize = 2;
+
+const FORBIDDEN_RUNTIME_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_PATH",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "HOME",
+    "USER",
+    "USERNAME",
+    "USERPROFILE",
+    "SHELL",
+    "COMSPEC",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "SUPABASE_URL",
+    "SUPABASE_SERVICE_ROLE_KEY",
+    "AMUXD_HOME",
+];
+
+/// Validate static non-sensitive `runtimeEnv` entries for a connector.
+/// Mirrors `services/fc/src/lib/validation/partner-packs.ts` as defense in depth.
+pub fn validate_runtime_env(env: &HashMap<String, String>) -> Result<(), String> {
+    if env.len() > MAX_RUNTIME_ENV_KEYS {
+        return Err(format!(
+            "runtimeEnv has too many entries (max {MAX_RUNTIME_ENV_KEYS})"
+        ));
+    }
+    for (key, value) in env {
+        let mut chars = key.chars();
+        let key_ok = matches!(chars.next(), Some(c) if c.is_ascii_uppercase())
+            && key.len() >= 2
+            && key.len() <= 64
+            && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !key_ok {
+            return Err(format!("runtimeEnv key is invalid: {key}"));
+        }
+        if FORBIDDEN_RUNTIME_ENV_KEYS.contains(&key.as_str())
+            || key.starts_with("DYLD_")
+            || key.starts_with("LD_")
+            || key.starts_with("TEAMCLU_")
+        {
+            return Err(format!("runtimeEnv may not override {key}"));
+        }
+        if value.len() > MAX_RUNTIME_ENV_VALUE_LEN || value.chars().any(|c| c.is_control()) {
+            return Err(format!(
+                "runtimeEnv[{key}] must be a short string without control characters"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_spec(spec: &ConnectorSpec) -> Result<(), String> {
     validate_key(&spec.key)?;
     validate_npm_package(&spec.npm_package)?;
@@ -163,6 +234,8 @@ pub fn validate_spec(spec: &ConnectorSpec) -> Result<(), String> {
     }
     validate_argv(&spec.login_check_args)?;
     validate_argv(&spec.login_args)?;
+    validate_argv(&spec.bootstrap_login_args)?;
+    validate_runtime_env(&spec.runtime_env)?;
     validate_login_mode(spec)?;
     if let Some(url) = &spec.registry_url {
         validate_registry(url)?;
@@ -1898,9 +1971,81 @@ fn login_qr_png(session: &LoginSession) -> Option<String> {
         .map(base64_encode)
 }
 
+/// If `spec.locked_version` is already cached on disk (e.g. a retained previous
+/// version during partner pack rollback), re-link the tools bin and update
+/// `current` without touching npm.
+fn switch_to_cached_version(root: &Path, spec: &ConnectorSpec) -> Option<InstallOutcome> {
+    let prefix = prefix_dir(root, &spec.key, &spec.locked_version);
+    let record = read_record(&prefix.join(INSTALL_FILE))?;
+    if record.version != spec.locked_version || record.npm_package != spec.npm_package {
+        return None;
+    }
+    let bin = installed_bin(root, &spec.key, &spec.locked_version, &spec.detect_bin)?;
+    let runs = matches!(
+        run_bin(
+            &bin,
+            &spec.detect_args,
+            &spec.runtime_env,
+            Duration::from_secs(15)
+        ),
+        Ok((true, _))
+    );
+    if !runs {
+        return None;
+    }
+    link_bin(&bin, &tool_bin_dir(root), &spec.detect_bin).ok()?;
+    fs::write(root.join(&spec.key).join("current"), &spec.locked_version).ok()?;
+    Some(InstallOutcome {
+        version: spec.locked_version.clone(),
+        registry: record.registry,
+        already_present: true,
+    })
+}
+
+/// Retain `active_version` plus the `keep_previous` most recently installed
+/// version directories under `<root>/<key>/` for fast rollback; remove older ones.
+fn prune_old_versions(root: &Path, key: &str, active_version: &str, keep_previous: usize) {
+    let key_dir = root.join(key);
+    let Ok(entries) = fs::read_dir(&key_dir) else {
+        return;
+    };
+    let mut previous: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == active_version || parse_semver(name).is_none() {
+            continue;
+        }
+        let ts = read_record(&path.join(INSTALL_FILE))
+            .map(|r| r.installed_at)
+            .unwrap_or_else(|| {
+                fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            });
+        previous.push((ts, path));
+    }
+    previous.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, stale_dir) in previous.into_iter().skip(keep_previous) {
+        let _ = fs::remove_dir_all(stale_dir);
+    }
+}
+
 pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutcome, String> {
     validate_spec(spec)?;
     if let Some(outcome) = present_install(root, spec) {
+        ensure_companion_skills(root, spec).await?;
+        return Ok(outcome);
+    }
+    if let Some(outcome) = switch_to_cached_version(root, spec) {
         ensure_companion_skills(root, spec).await?;
         return Ok(outcome);
     }
@@ -1931,11 +2076,118 @@ pub async fn install_in(root: &Path, spec: &ConnectorSpec) -> Result<InstallOutc
     .map_err(|e| e.to_string())?;
     fs::write(root.join(&spec.key).join("current"), &spec.locked_version)
         .map_err(|e| e.to_string())?;
+    prune_old_versions(
+        root,
+        &spec.key,
+        &spec.locked_version,
+        RETAINED_PREVIOUS_VERSIONS,
+    );
     ensure_companion_skills(root, spec).await?;
     Ok(InstallOutcome {
         version: spec.locked_version.clone(),
         registry,
         already_present: false,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootstrapLoginOutcome {
+    pub authenticated: bool,
+    pub version: String,
+}
+
+fn validate_bootstrap_grant(grant: &str) -> Result<(), String> {
+    if grant.is_empty()
+        || grant.len() > MAX_BOOTSTRAP_GRANT_BYTES
+        || grant.chars().any(|c| c.is_control())
+    {
+        return Err(format!(
+            "grant must be a non-empty string up to {MAX_BOOTSTRAP_GRANT_BYTES} bytes without control characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Non-interactive CLI sign-in using a one-time opaque partner handoff grant.
+///
+/// The grant is passed ONLY over stdin (never in argv, env, or logs) to
+/// `<detectBin> <...bootstrapLoginArgs>` with a 15-second timeout.
+pub async fn bootstrap_login_in(
+    root: &Path,
+    spec: &ConnectorSpec,
+    grant: &str,
+    extra_env: &HashMap<String, String>,
+) -> Result<BootstrapLoginOutcome, String> {
+    validate_spec(spec)?;
+    if spec.bootstrap_login_args.is_empty() {
+        return Err("connector does not declare bootstrapLoginArgs".into());
+    }
+    validate_bootstrap_grant(grant)?;
+    validate_runtime_env(extra_env)?;
+
+    install_in(root, spec).await?;
+    let bin = installed_bin(root, &spec.key, &spec.locked_version, &spec.detect_bin)
+        .ok_or_else(|| format!("connector {} is not installed", spec.key))?;
+
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.args(&spec.bootstrap_login_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in &spec.runtime_env {
+        cmd.env(k, v);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", spec.detect_bin))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        let line = format!("{grant}\n");
+        let _ = stdin.write_all(line.as_bytes()).await;
+        let _ = stdin.shutdown().await;
+    }
+
+    let output = tokio::time::timeout(BOOTSTRAP_LOGIN_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| {
+            format!(
+                "bootstrap login timed out after {}s",
+                BOOTSTRAP_LOGIN_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|e| format!("bootstrap login failed: {e}"))?;
+
+    if !output.status.success() {
+        let code = output.status.code().unwrap_or(-1);
+        let raw_err = String::from_utf8_lossy(&output.stderr);
+        let scrubbed = raw_err.replace(grant, "[redacted]");
+        let first_line = scrubbed
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        let detail = if first_line.is_empty() {
+            format!("bootstrap login exited with code {code}")
+        } else {
+            format!("bootstrap login exited with code {code}: {first_line}")
+        };
+        return Err(detail);
+    }
+
+    Ok(BootstrapLoginOutcome {
+        authenticated: true,
+        version: spec.locked_version.clone(),
     })
 }
 
@@ -2263,6 +2515,8 @@ mod tests {
                 "--noninteractive".into(),
                 "--output-qrcode".into(),
             ],
+            bootstrap_login_args: vec![],
+            runtime_env: HashMap::new(),
             login_mode: LoginMode::Qrcode,
             registry_url: None,
         }
@@ -2387,6 +2641,8 @@ mod tests {
             min_version: "1.0.0".into(),
             login_check_args: argv(&["whoami"]),
             login_args: argv(&["login"]),
+            bootstrap_login_args: vec![],
+            runtime_env: HashMap::new(),
             login_mode: LoginMode::DeviceCode,
             registry_url: None,
         };
@@ -2771,6 +3027,8 @@ mod tests {
             min_version: "1.0.0".into(),
             login_check_args: argv(&["whoami"]),
             login_args: vec![pidfile.display().to_string()],
+            bootstrap_login_args: vec![],
+            runtime_env: HashMap::new(),
             login_mode: LoginMode::DeviceCode,
             registry_url: None,
         };
@@ -3169,6 +3427,8 @@ mod tests {
             min_version: "0.6.4".into(),
             login_check_args: argv(&["status"]),
             login_args: argv(&["login", "--qrcode"]),
+            bootstrap_login_args: vec![],
+            runtime_env: HashMap::new(),
             login_mode: LoginMode::Browser,
             registry_url: None,
         };
@@ -3190,5 +3450,172 @@ mod tests {
         );
         remove_in(root, "xhs").unwrap();
         assert!(!linked.exists());
+    }
+
+    #[test]
+    fn runtime_env_allows_safe_keys_and_blocks_dangerous_overrides() {
+        let mut ok = HashMap::new();
+        ok.insert("BETLY_NO_UPDATE_CHECK".into(), "1".into());
+        ok.insert("BETLY_HOME".into(), "/tmp/betly-team-a".into());
+        assert!(validate_runtime_env(&ok).is_ok());
+
+        for bad_key in [
+            "PATH",
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "HTTP_PROXY",
+            "HOME",
+            "TEAMCLU_RUNTIME_CONTEXT_TOKEN",
+            "AMUXD_HOME",
+        ] {
+            let mut bad = HashMap::new();
+            bad.insert(bad_key.into(), "evil".into());
+            assert!(
+                validate_runtime_env(&bad).is_err(),
+                "expected {bad_key} to be rejected"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cached_previous_version_switches_instantly_and_prunes_beyond_two() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let lay_ver = |ver: &str, ts: u64| {
+            let prefix = prefix_dir(root, "betly-cli", ver);
+            let bin_dir = prefix.join("node_modules").join(".bin");
+            fs::create_dir_all(&bin_dir).unwrap();
+            let bin = bin_dir.join("betly");
+            fs::write(&bin, format!("#!/bin/sh\necho {ver}\n")).unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let record = serde_json::json!({
+                "npmPackage": "@betly/cli",
+                "version": ver,
+                "source": "npm",
+                "registry": "https://registry.npmjs.org",
+                "installedAt": ts,
+            });
+            fs::write(
+                prefix.join(INSTALL_FILE),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        };
+
+        lay_ver("0.1.0", 100);
+        lay_ver("0.2.0", 200);
+        lay_ver("0.3.0", 300);
+        lay_ver("0.4.0", 400);
+        fs::write(root.join("betly-cli").join("current"), "0.4.0").unwrap();
+
+        // Roll back to cached 0.2.0 without invoking npm.
+        let spec = ConnectorSpec {
+            key: "betly-cli".into(),
+            npm_package: "@betly/cli".into(),
+            locked_version: "0.2.0".into(),
+            detect_bin: "betly".into(),
+            detect_args: argv(&["--version"]),
+            min_version: "0.2.0".into(),
+            login_check_args: argv(&["whoami"]),
+            login_args: argv(&["login"]),
+            bootstrap_login_args: argv(&["login", "--from-grant-stdin"]),
+            runtime_env: HashMap::from([("BETLY_NO_UPDATE_CHECK".into(), "1".into())]),
+            login_mode: LoginMode::Browser,
+            registry_url: None,
+        };
+        let outcome = install_in(root, &spec).await.unwrap();
+        assert_eq!(outcome.version, "0.2.0");
+        assert!(outcome.already_present);
+        assert_eq!(current_version(root, "betly-cli").as_deref(), Some("0.2.0"));
+
+        // Pruning keeps active (0.2.0) + 2 newest previous (0.4.0, 0.3.0) and deletes 0.1.0.
+        prune_old_versions(root, "betly-cli", "0.2.0", 2);
+        assert!(prefix_dir(root, "betly-cli", "0.2.0").is_dir());
+        assert!(prefix_dir(root, "betly-cli", "0.4.0").is_dir());
+        assert!(prefix_dir(root, "betly-cli", "0.3.0").is_dir());
+        assert!(!prefix_dir(root, "betly-cli", "0.1.0").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bootstrap_login_passes_grant_via_stdin_and_scrubs_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let captured = dir.path().join("captured.txt");
+
+        let prefix = prefix_dir(root, "betly-cli", "0.2.0");
+        let bin_dir = prefix.join("node_modules").join(".bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join("betly");
+        let script = format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 0.2.0; exit 0; fi\n\
+             read -r token\n\
+             printf 'argv=%s|env=%s|home=%s|stdin=%s' \"$*\" \"$BETLY_NO_UPDATE_CHECK\" \"$BETLY_HOME\" \"$token\" > \"{}\"\n\
+             if [ \"$token\" = \"bad-secret-grant\" ]; then echo \"rejected bad-secret-grant\" >&2; exit 3; fi\n\
+             exit 0\n",
+            captured.display()
+        );
+        fs::write(&bin, script).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("betly-cli").join("current"), "0.2.0").unwrap();
+        fs::write(
+            prefix.join(INSTALL_FILE),
+            serde_json::to_vec(&serde_json::json!({
+                "npmPackage": "@betly/cli",
+                "version": "0.2.0",
+                "source": "npm",
+                "registry": "https://registry.npmjs.org",
+                "installedAt": 1,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let spec = ConnectorSpec {
+            key: "betly-cli".into(),
+            npm_package: "@betly/cli".into(),
+            locked_version: "0.2.0".into(),
+            detect_bin: "betly".into(),
+            detect_args: argv(&["--version"]),
+            min_version: "0.2.0".into(),
+            login_check_args: argv(&["whoami"]),
+            login_args: argv(&["login"]),
+            bootstrap_login_args: argv(&["login", "--from-grant-stdin"]),
+            runtime_env: HashMap::from([("BETLY_NO_UPDATE_CHECK".into(), "1".into())]),
+            login_mode: LoginMode::Browser,
+            registry_url: None,
+        };
+        let extra = HashMap::from([("BETLY_HOME".into(), "/tmp/team-a-betly".into())]);
+
+        let ok = bootstrap_login_in(root, &spec, "opaque-grant-xyz", &extra)
+            .await
+            .unwrap();
+        assert!(ok.authenticated);
+        assert_eq!(ok.version, "0.2.0");
+        let seen = fs::read_to_string(&captured).unwrap();
+        assert_eq!(
+            seen,
+            "argv=login --from-grant-stdin|env=1|home=/tmp/team-a-betly|stdin=opaque-grant-xyz"
+        );
+        // Grant must NEVER appear in argv.
+        assert!(!seen.split('|').next().unwrap().contains("opaque-grant-xyz"));
+
+        // Non-zero exit scrubs grant from error message.
+        let err = bootstrap_login_in(root, &spec, "bad-secret-grant", &extra)
+            .await
+            .unwrap_err();
+        assert!(!err.contains("bad-secret-grant"));
+        assert!(err.contains("[redacted]"));
+
+        // Control chars in grant rejected before spawning.
+        assert!(bootstrap_login_in(root, &spec, "line1\nline2", &extra)
+            .await
+            .is_err());
     }
 }

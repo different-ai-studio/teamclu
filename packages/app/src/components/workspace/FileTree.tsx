@@ -34,6 +34,15 @@ import { buildBadgeMap, badgeForDirectory } from "@/lib/team/team-sync-badges";
 import { teamSyncKeyForPath } from "@/lib/team/team-skill-paths";
 import { isUnderAclPrefix } from "@/lib/team/path-acl";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
+import {
+  copyPartnerKnowledgeToTeam,
+  isPartnerKnowledgeSyncKey,
+  isPartnerMountHeaderSyncKey,
+  parsePartnerKnowledgeSyncKey,
+  resolvePartnerMountMeta,
+  resolvePartnerTreeLabel,
+  usePartnerKnowledgeCatalog,
+} from "@/lib/knowledge/partner-mounts";
 import { basenameOf, dirnameOf, isPathAtOrUnder, isPathUnder, isSamePath, joinPathLike, normalizePathForCompare } from "@/lib/fs-path";
 import { fileNameError } from "@/lib/file-name";
 import { proposeDocumentToKnowledge } from "@/lib/knowledge/propose-from-document";
@@ -66,6 +75,7 @@ import { FileTreeItem, InlineInput } from "./FileTreeNode";
 import {
   createNewFile,
   createNewFolder,
+  pathExists,
   renameItem,
   deleteItem,
   revealInFinder,
@@ -179,6 +189,7 @@ export function FileTree({
    * For everyone else this stays empty and no lock is ever drawn.
    */
   const aclTeamId = useCurrentTeamStore((s) => s.team?.id) ?? null;
+  const partnerCatalog = usePartnerKnowledgeCatalog(aclTeamId);
   const [restrictedPrefixes, setRestrictedPrefixes] = useState<Set<string>>(new Set());
   const [writerRulePrefixes, setWriterRulePrefixes] = useState<Set<string>>(new Set());
   const writeDeniedPrefixes = useTeamSyncStatusStore((s) => s.writeDeniedPrefixes ?? []);
@@ -221,9 +232,24 @@ export function FileTree({
    * what the node is never identifies the root. The name being drawn is the
    * joined path, and it is that name's first segment that has to be swapped.
    */
+  const isReadOnlyManagedPath = useCallback(
+    (path: string): boolean => {
+      const key = teamSyncKeyForPath(path, { syncRoot, workspacePath });
+      return isLlmWikiSyncKey(key) || isPartnerKnowledgeSyncKey(key);
+    },
+    [syncRoot, workspacePath],
+  );
+
   const localizedRootName = useCallback(
     (node: FileNode, compactName?: string): string | undefined => {
       if (node.type !== 'directory' || !syncRoot) return undefined;
+      const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+      const partnerLabel = resolvePartnerTreeLabel(key, compactName, partnerCatalog, {
+        knowledgeRoot: t('teamSync.knowledgeRoot', 'Knowledge'),
+        partnerRoot: t('teamShare.partnerKnowledgeRoot', 'Partner Docs'),
+      });
+      if (partnerLabel) return partnerLabel;
+
       const rootLabel = (name: string): string | undefined => {
         if (name === 'knowledge') return t('teamSync.knowledgeRoot', 'Knowledge');
         if (name === 'documents') return t('teamSync.documentsRoot', 'Documents');
@@ -233,17 +259,15 @@ export function FileTree({
         const [head, ...rest] = compactName.split('/');
         // Only when the chain actually starts at a root — a compacted chain
         // deeper in the tree keeps every segment as it is on disk.
-        const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
         if (key === compactName) {
           const label = rootLabel(head);
           if (label) return [label, ...rest].join('/');
         }
         return undefined;
       }
-      const key = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
       return key ? rootLabel(key) : undefined;
     },
-    [syncRoot, workspacePath, t],
+    [syncRoot, workspacePath, partnerCatalog, t],
   );
 
   const handleManagePermissions = useCallback((path: string) => {
@@ -294,6 +318,33 @@ export function FileTree({
       setKnownDocs(new Map());
     }
   }, [aclTeamId, syncRoot]);
+
+  /**
+   * Names in `dir` the team already has and this device has not downloaded.
+   * Nothing is on disk for them, so an exists check cannot see the collision;
+   * writing one would come back from the next sync as a conflict. Empty outside
+   * 资料库.
+   */
+  const listedNamesIn = useCallback((dir: string): ReadonlySet<string> => {
+    const key = teamSyncKeyForPath(dir, { syncRoot, workspacePath });
+    const known = knownDocsRef.current;
+    return new Set([
+      ...reservedDocumentBasenames(key, known.keys()),
+      ...reservedDocumentFolderNames(key, known.keys()),
+    ]);
+  }, [syncRoot, workspacePath]);
+  const toastListedName = useCallback((name: string) => {
+    toast.error(t('fileExplorer.importRemoteName', {
+      defaultValue: '"{{name}}" is already in this folder and has not been downloaded here, so it was left unchanged.',
+      name,
+    }));
+  }, [t]);
+  const toastNameTaken = useCallback((name: string) => {
+    toast.error(t('fileExplorer.nameTaken', {
+      defaultValue: '"{{name}}" already exists in this folder',
+      name,
+    }));
+  }, [t]);
 
   // A sync is what adds to the listing, and it writes nothing to disk for a new
   // document — so the file watcher that refreshes the rest of the tree never
@@ -413,8 +464,6 @@ export function FileTree({
   const [dragSourcePath, setDragSourcePath] = useState<string | null>(null);
   const dragOverPathRef = useRef<string | null>(null);
   useEffect(() => { dragOverPathRef.current = dragOverPath; }, [dragOverPath]);
-  const pushUndoRef = useRef(pushUndo);
-  useEffect(() => { pushUndoRef.current = pushUndo; }, [pushUndo]);
 
   // Per-file sync status is keyed by SYNC KEY (see `badges` above), not by a
   // workspace-relative path — the same document is reachable through two
@@ -458,18 +507,20 @@ export function FileTree({
   // Context menu action handlers
   const handleNewFile = useCallback(
     async (dirPath: string) => {
+      if (isReadOnlyManagedPath(dirPath)) return;
       await expandDirectory(dirPath);
       setCreatingIn({ dirPath, type: "file" });
     },
-    [expandDirectory],
+    [expandDirectory, isReadOnlyManagedPath],
   );
 
   const handleNewFolder = useCallback(
     async (dirPath: string) => {
+      if (isReadOnlyManagedPath(dirPath)) return;
       await expandDirectory(dirPath);
       setCreatingIn({ dirPath, type: "folder" });
     },
-    [expandDirectory],
+    [expandDirectory, isReadOnlyManagedPath],
   );
 
   const handleCreateConfirm = useCallback(
@@ -486,6 +537,11 @@ export function FileTree({
         setCreatingIn(null);
         return;
       }
+      if (listedNamesIn(dirPath).has(name)) {
+        toastListedName(name);
+        setCreatingIn(null);
+        return;
+      }
       const success =
         type === "file"
           ? await createNewFile(dirPath, name)
@@ -497,17 +553,23 @@ export function FileTree({
         if (type === "file") {
           selectFile(joinPathLike(dirPath, name));
         }
+      } else if (await pathExists(joinPathLike(dirPath, name))) {
+        toastNameTaken(name);
       } else {
         toast.error(t('fileExplorer.createFailed', { name, defaultValue: 'Could not create "{{name}}"' }));
       }
       setCreatingIn(null);
     },
-    [creatingIn, refreshFileTree, expandDirectory, selectFile, defaultFileExtension, t],
+    [creatingIn, refreshFileTree, expandDirectory, selectFile, defaultFileExtension, listedNamesIn, toastListedName, toastNameTaken, t],
   );
 
-  const handleRename = useCallback((path: string) => {
-    setRenamingPath(path);
-  }, []);
+  const handleRename = useCallback(
+    (path: string) => {
+      if (isReadOnlyManagedPath(path)) return;
+      setRenamingPath(path);
+    },
+    [isReadOnlyManagedPath],
+  );
 
   const handleRenameConfirm = useCallback(
     async (oldPath: string, newName: string) => {
@@ -521,9 +583,15 @@ export function FileTree({
       const newPath = joinPathLike(parentDir, newName);
 
       if (newPath !== oldPath) {
+        if (listedNamesIn(parentDir).has(newName)) {
+          toastListedName(newName);
+          setRenamingPath(null);
+          return;
+        }
         const success = await renameItem(oldPath, newPath);
         if (!success) {
-          toast.error(t('fileExplorer.renameFailed', 'Rename failed'));
+          if (await pathExists(newPath)) toastNameTaken(newName);
+          else toast.error(t('fileExplorer.renameFailed', 'Rename failed'));
         } else {
           pushUndo({
             type: 'rename',
@@ -538,7 +606,7 @@ export function FileTree({
       }
       setRenamingPath(null);
     },
-    [refreshFileTree, expandDirectory, pushUndo, t],
+    [refreshFileTree, expandDirectory, pushUndo, listedNamesIn, toastListedName, toastNameTaken, t],
   );
 
   const handleRenameCancel = useCallback(() => {
@@ -548,6 +616,7 @@ export function FileTree({
   // Delete: show confirmation dialog instead of window.confirm
   const handleDelete = useCallback(
     (path: string, isDirectory: boolean) => {
+      if (isReadOnlyManagedPath(path)) return;
       const {
         selectedFiles: currentSelectedFiles,
       } = useWorkspaceStore.getState();
@@ -556,6 +625,7 @@ export function FileTree({
         currentSelectedFiles.length > 1 &&
         currentSelectedFiles.includes(path)
       ) {
+        if (currentSelectedFiles.some((p) => isReadOnlyManagedPath(p))) return;
         setDeleteConfirm({
           path,
           name: "",
@@ -574,7 +644,7 @@ export function FileTree({
         });
       }
     },
-    [],
+    [isReadOnlyManagedPath],
   );
 
   const deleteDocumentsEntry = useCallback(
@@ -617,9 +687,9 @@ export function FileTree({
       clearSelection,
     } = useWorkspaceStore.getState();
     const inDocuments = Boolean(documentsTarget);
+    const failed: string[] = [];
 
     if (deleteConfirm.isBatch) {
-      let allSuccess = true;
       for (const filePath of currentSelectedFiles) {
         const findNode = (nodes: FileNode[], targetPath: string): FileNode | null => {
           for (const node of nodes) {
@@ -634,54 +704,58 @@ export function FileTree({
         const node = findNode(currentFileTree, filePath);
         const isDir = node?.type === "directory";
         // Backup content for undo (text files only)
-        if (!inDocuments && !isDir && workspacePath) {
-          const content = await readFileContent(workspacePath, filePath);
-          if (content !== undefined) {
-            pushUndo({
-              type: 'delete',
-              description: `Delete ${basenameOf(filePath)}`,
-              originalPath: filePath,
-              isDirectory: false,
-              content,
-            });
-          }
-        }
+        const content = !inDocuments && !isDir && workspacePath
+          ? await readFileContent(workspacePath, filePath)
+          : undefined;
         const success = inDocuments
           ? await deleteDocumentsEntry(filePath, isDir ?? false)
           : await deleteItem(filePath, isDir ?? false);
-        if (!success) allSuccess = false;
-      }
-      if (allSuccess) {
-        if (inDocuments) await useOssSyncStore.getState().syncNow();
-        await refreshFileTree();
-        if (inDocuments) await refreshKnown();
-        clearSelection();
-      }
-    } else {
-      // Backup for undo
-      if (!inDocuments && !deleteConfirm.isDirectory && workspacePath) {
-        const content = await readFileContent(workspacePath, deleteConfirm.path);
-        if (content !== undefined) {
+        if (!success) {
+          failed.push(basenameOf(filePath));
+        } else if (content !== undefined) {
           pushUndo({
             type: 'delete',
-            description: `Delete ${deleteConfirm.name}`,
-            originalPath: deleteConfirm.path,
+            description: `Delete ${basenameOf(filePath)}`,
+            originalPath: filePath,
             isDirectory: false,
             content,
           });
         }
       }
+      clearSelection();
+    } else {
+      // Backup for undo
+      const content = !inDocuments && !deleteConfirm.isDirectory && workspacePath
+        ? await readFileContent(workspacePath, deleteConfirm.path)
+        : undefined;
       const success = inDocuments
         ? await deleteDocumentsEntry(deleteConfirm.path, deleteConfirm.isDirectory)
         : await deleteItem(deleteConfirm.path, deleteConfirm.isDirectory, workspacePath ?? undefined);
-      if (success) {
-        if (inDocuments) await useOssSyncStore.getState().syncNow();
-        await refreshFileTree();
-        if (inDocuments) await refreshKnown();
+      if (!success) {
+        failed.push(deleteConfirm.name);
+      } else if (content !== undefined) {
+        pushUndo({
+          type: 'delete',
+          description: `Delete ${deleteConfirm.name}`,
+          originalPath: deleteConfirm.path,
+          isDirectory: false,
+          content,
+        });
       }
     }
+    if (failed.length > 0) {
+      toast.error(t('fileExplorer.deleteFailed', {
+        defaultValue: 'Could not delete {{names}}',
+        names: failed.join(', '),
+      }));
+    }
+    // Refreshed after a failure too: the rest of a batch, or part of a folder,
+    // is already gone from disk.
+    if (inDocuments) await useOssSyncStore.getState().syncNow();
+    await refreshFileTree();
+    if (inDocuments) await refreshKnown();
     setDeleteConfirm(null);
-  }, [deleteConfirm, refreshFileTree, pushUndo, workspacePath, documentsTarget, deleteDocumentsEntry, refreshKnown]);
+  }, [deleteConfirm, refreshFileTree, pushUndo, workspacePath, documentsTarget, deleteDocumentsEntry, refreshKnown, t]);
 
   const handleCopyPath = useCallback((path: string) => {
     copyToClipboard(path);
@@ -729,11 +803,15 @@ export function FileTree({
   // ── Clipboard handlers for context menu ──
   // Both modes publish to the OS pasteboard so the selection can be pasted in
   // Finder. Cut lands there as a plain copy — see system-clipboard-files.ts.
-  const handleCut = useCallback((paths: string[]) => {
-    setClipboard(paths, 'cut');
-    setSystemClipboardHasFiles(true);
-    void writeSystemClipboardFiles(paths);
-  }, [setClipboard]);
+  const handleCut = useCallback(
+    (paths: string[]) => {
+      if (paths.some((p) => isReadOnlyManagedPath(p))) return;
+      setClipboard(paths, 'cut');
+      setSystemClipboardHasFiles(true);
+      void writeSystemClipboardFiles(paths);
+    },
+    [setClipboard, isReadOnlyManagedPath],
+  );
 
   const handleCopy = useCallback((paths: string[]) => {
     setClipboard(paths, 'copy');
@@ -778,7 +856,7 @@ export function FileTree({
       : [...knownDocs.keys()].filter((k) => k.startsWith(`${key}/`));
     if (targets.length === 0) return false;
 
-    const { fetchDocuments } = await import('@/lib/daemon/daemon-local-client');
+    const { fetchDocuments, listKnownDocuments } = await import('@/lib/daemon/daemon-local-client');
 
     // One file needs no progress reporting; the row's own state is enough.
     if (targets.length === 1) {
@@ -832,10 +910,17 @@ export function FileTree({
       if (downloadCancelRef.current) break;
       const chunk = targets.slice(i, i + CHUNK);
       try {
-        await fetchDocuments(aclTeamId, chunk);
+        const fetched = await fetchDocuments(aclTeamId, chunk);
+        // Short of the full count, whatever is still only listed is what failed.
+        const stillListed = fetched < chunk.length
+          ? new Set((await listKnownDocuments(aclTeamId)).map((item) => item.path))
+          : new Set<string>();
+        const missed = chunk.filter((c) => stillListed.has(c));
+        failed += missed.length;
         setFailedDownloads((prev) => {
           const next = new Set(prev);
           for (const c of chunk) next.delete(c);
+          for (const c of missed) next.add(c);
           return next;
         });
       } catch {
@@ -906,17 +991,16 @@ export function FileTree({
   const handleSaveToKnowledge = useCallback(
     (path: string) => {
       const key = teamSyncKeyForPath(path, { syncRoot, workspacePath });
-      if (!key || !key.startsWith('documents/') || !workspacePath) return;
+      if (!key || !key.startsWith('documents/')) return;
       const toastId = `knowledge-extract-${key}`;
       toast.loading(t('knowledgeReview.extracting', '正在抽出资料正文…'), { id: toastId });
       void proposeDocumentToKnowledge(
         {
           absPath: path,
           documentPath: key,
-          workspacePath,
           needsFetch: knownDocs.has(key),
           teamId: aclTeamId ?? undefined,
-          readText: readFileContent,
+          readText: (absPath) => readFileContent(workspacePath ?? '', absPath),
         },
         (progress) => {
           if (progress.stage === 'ocr') {
@@ -1125,8 +1209,57 @@ export function FileTree({
     }
   }, [expandDirectory, refreshFileTree, t, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath]);
 
+  const handleCopyToTeamKnowledge = useCallback(
+    async (path: string, isDirectory: boolean) => {
+      if (!syncRoot) return;
+      const syncKey = teamSyncKeyForPath(path, { syncRoot, workspacePath });
+      const mountMeta = resolvePartnerMountMeta(syncKey, partnerCatalog);
+      const result = await copyPartnerKnowledgeToTeam({
+        sourcePath: path,
+        isDirectory,
+        syncRoot,
+        workspacePath,
+        mountMeta,
+      });
+      if (!result.ok) {
+        toast.error(
+          t('teamShare.copyToTeamKnowledgeFailed', {
+            defaultValue: 'Could not copy to team knowledge: {{reason}}',
+            reason: result.reason,
+          }),
+        );
+        return;
+      }
+      await refreshFileTree();
+      const knowledgeDir = joinPathLike(syncRoot, 'knowledge');
+      await expandDirectory(knowledgeDir);
+      if (isDirectory) {
+        await expandDirectory(result.destPath);
+      } else {
+        await selectFile(result.destPath);
+      }
+      toast.success(
+        t('teamShare.copyToTeamKnowledgeSuccess', {
+          defaultValue: 'Copied to team knowledge: {{name}}',
+          name: basenameOf(result.destPath),
+        }),
+      );
+    },
+    [syncRoot, workspacePath, partnerCatalog, refreshFileTree, expandDirectory, selectFile, t],
+  );
+
+  const pasteInto = useCallback(
+    (targetDir: string) => {
+      if (isReadOnlyManagedPath(targetDir)) return Promise.resolve(false);
+      const reserved = listedNamesIn(targetDir);
+      return reserved.size > 0 ? pasteFiles(targetDir, reserved) : pasteFiles(targetDir);
+    },
+    [pasteFiles, listedNamesIn, isReadOnlyManagedPath],
+  );
+
   const handlePaste = useCallback(async (targetDir: string) => {
-    const success = await pasteFiles(targetDir);
+    if (isReadOnlyManagedPath(targetDir)) return;
+    const success = await pasteInto(targetDir);
     if (success) {
       await expandDirectory(targetDir);
       return;
@@ -1136,35 +1269,92 @@ export function FileTree({
     if (clipboardPaths.length > 0 || systemClipboardHasFiles) {
       toast.error(t('fileExplorer.pasteFailed', 'Paste failed'));
     }
-  }, [pasteFiles, expandDirectory, clipboardPaths, systemClipboardHasFiles, t]);
+  }, [pasteInto, expandDirectory, clipboardPaths, systemClipboardHasFiles, t, isReadOnlyManagedPath]);
 
   // ── Duplicate handler ──
   const handleDuplicate = useCallback(async (path: string) => {
+    if (isReadOnlyManagedPath(path)) return;
     const success = await duplicateItem(path);
     if (success) {
       await refreshFileTree();
     } else {
       toast.error(t('fileExplorer.duplicateFailed', 'Duplicate failed'));
     }
-  }, [refreshFileTree, t]);
+  }, [refreshFileTree, t, isReadOnlyManagedPath]);
 
   // ── Drag and drop handlers ──
+  /**
+   * Whether a dragged row may land in `targetDir`; says why when it may not.
+   *
+   * A listed-only directory is not on disk, so its shell is created first. A
+   * name the team already has is refused — a move onto that path would collide
+   * with the file that has not been downloaded here.
+   */
+  const canDropInto = useCallback(async (sourcePath: string, targetDir: string): Promise<boolean> => {
+    if (!isDocumentsImportTarget(targetDir, { syncRoot, workspacePath })) return true;
+    const prepared = await prepareDocumentsDir(targetDir);
+    if (!prepared.ok) {
+      importDirFailed(prepared.reason);
+      return false;
+    }
+    const fileName = basenameOf(sourcePath);
+    if (listedNamesIn(targetDir).has(fileName)) {
+      toastListedName(fileName);
+      return false;
+    }
+    return true;
+  }, [prepareDocumentsDir, importDirFailed, listedNamesIn, toastListedName, syncRoot, workspacePath]);
+
+  /** Move a row into a directory. Shared by the HTML5 drop and the Tauri one. */
+  const moveInto = useCallback(async (sourcePath: string, targetDir: string) => {
+    if (isReadOnlyManagedPath(sourcePath) || isReadOnlyManagedPath(targetDir)) return;
+    if (isSamePath(dirnameOf(sourcePath), targetDir)) return;
+    if (!(await canDropInto(sourcePath, targetDir))) return;
+    const fileName = basenameOf(sourcePath);
+    const newPath = joinPathLike(targetDir, fileName);
+    if (await moveItem(sourcePath, targetDir)) {
+      pushUndo({
+        type: 'move',
+        description: `Move ${fileName} to ${basenameOf(targetDir)}`,
+        originalPath: sourcePath,
+        newPath,
+        isDirectory: false,
+      });
+      await refreshFileTree();
+      await expandDirectory(targetDir);
+    } else if (await pathExists(newPath)) {
+      toastNameTaken(fileName);
+    } else {
+      toast.error(t('fileExplorer.moveFailed', {
+        defaultValue: 'Could not move "{{name}}"',
+        name: fileName,
+      }));
+    }
+  }, [canDropInto, pushUndo, refreshFileTree, expandDirectory, toastNameTaken, t, isReadOnlyManagedPath]);
+  const moveIntoRef = useRef(moveInto);
+  moveIntoRef.current = moveInto;
+
   // Track drag source in a ref so Tauri event listeners can access it
   const dragSourcePathRef = useRef<string | null>(null);
 
   const handleDragStart = useCallback(
     (e: React.DragEvent, path: string) => {
+      if (isReadOnlyManagedPath(path)) {
+        e.preventDefault();
+        return;
+      }
       setDragSourcePath(path);
       dragSourcePathRef.current = path;
       e.dataTransfer.setData("text/plain", path);
       e.dataTransfer.setData(`application/x-${appShortName}-filepath`, path);
       e.dataTransfer.effectAllowed = "copyMove";
     },
-    [],
+    [isReadOnlyManagedPath],
   );
 
   const handleDragOver = useCallback(
     (e: React.DragEvent, path: string) => {
+      if (isReadOnlyManagedPath(path)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
       // Don't allow dropping on self or on a child of the dragged item
@@ -1173,7 +1363,7 @@ export function FileTree({
       }
       setDragOverPath(path);
     },
-    [dragSourcePath],
+    [dragSourcePath, isReadOnlyManagedPath],
   );
 
   const handleDragLeave = useCallback((_e: React.DragEvent) => {
@@ -1206,54 +1396,24 @@ export function FileTree({
       dragSourcePathRef.current = null;
       setDragSourcePath(null);
       if (!sourcePath || isSamePath(sourcePath, targetDirPath)) return;
+      if (isReadOnlyManagedPath(targetDirPath)) return;
       // Don't drop into own subtree
       if (isPathUnder(targetDirPath, sourcePath)) return;
 
-      const fileName = basenameOf(sourcePath);
-
-      // A listed-only directory is not on disk. Create the shell first, and
-      // refuse a name the team already has — a move onto that path would push
-      // over the file that has not been downloaded here.
-      if (isDocumentsImportTarget(targetDirPath, { syncRoot, workspacePath })) {
-        const prepared = await prepareDocumentsDir(targetDirPath)
-        if (!prepared.ok) {
-          importDirFailed(prepared.reason)
-          return
-        }
-        if (prepared.reservedNames.has(fileName)) {
-          toast.error(t('fileExplorer.importRemoteName', {
-            defaultValue: '"{{name}}" is already in this folder and has not been downloaded here, so it was left unchanged.',
-            name: fileName,
-          }))
-          return
-        }
-      }
-
       // Option/Alt+drag = copy, otherwise move
       if (e.altKey) {
+        if (!(await canDropInto(sourcePath, targetDirPath))) return;
         const success = await copyItem(sourcePath, targetDirPath);
         if (success) {
           await refreshFileTree();
           await expandDirectory(targetDirPath);
         }
       } else {
-        const newPath = joinPathLike(targetDirPath, fileName);
-        const success = await moveItem(sourcePath, targetDirPath);
-        if (success) {
-          pushUndo({
-            type: 'move',
-            description: `Move ${fileName} to ${basenameOf(targetDirPath)}`,
-            originalPath: sourcePath,
-            newPath,
-            isDirectory: false,
-          });
-          await refreshFileTree();
-          await expandDirectory(targetDirPath);
-        }
+        await moveInto(sourcePath, targetDirPath);
       }
       setDragSourcePath(null);
     },
-    [refreshFileTree, expandDirectory, pushUndo, prepareDocumentsDir, importDirFailed, syncRoot, workspacePath, t],
+    [refreshFileTree, expandDirectory, canDropInto, moveInto, isReadOnlyManagedPath],
   );
 
   // Filter and flatten tree
@@ -1301,9 +1461,12 @@ export function FileTree({
     handleCut,
     clipboardPaths,
     systemClipboardHasFiles,
-    pasteFiles,
+    pasteFiles: pasteInto,
     treeContainerRef,
-    setRenamingPath,
+    setRenamingPath: (path: string | null) => {
+      if (path && isReadOnlyManagedPath(path)) return;
+      setRenamingPath(path);
+    },
   });
 
   // Auto-scroll to reveal selected file (when file is selected from editor)
@@ -1367,7 +1530,7 @@ export function FileTree({
     dragSourcePathRef,
     dragOverPathRef,
     flatNodesRef,
-    pushUndoRef,
+    moveIntoRef,
     setDragSourcePath,
     setDragOverPath,
     libraryKind: dropKind,
@@ -1561,7 +1724,7 @@ export function FileTree({
     syncStatus: (() => {
       if (!anyBadges) return null;
       const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
-      if (!syncKey) return null;
+      if (!syncKey || isPartnerKnowledgeSyncKey(syncKey)) return null;
       return node.type === 'directory'
         ? badgeForDirectory(syncKey, badges)
         : (badges[syncKey] ?? null);
@@ -1572,15 +1735,24 @@ export function FileTree({
     syncIgnored: (() => {
       if (ignoredRoots.size === 0) return false;
       const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
-      return syncKey !== null && isIgnoredSyncKey(syncKey, ignoredRoots);
+      if (!syncKey || isPartnerKnowledgeSyncKey(syncKey)) return false;
+      return isIgnoredSyncKey(syncKey, ignoredRoots);
     })(),
     // Whether the row has a cloud counterpart at all — which is what decides
     // if "show the cloud version" is a meaningful thing to offer on it.
-    isTeamKnowledge:
-      node.type !== 'directory' &&
-      teamSyncKeyForPath(node.path, { syncRoot, workspacePath }) !== null,
+    isTeamKnowledge: (() => {
+      if (node.type === 'directory') return false;
+      const syncKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+      return syncKey !== null && !isPartnerKnowledgeSyncKey(syncKey);
+    })(),
     onSelectFile: openTreeFile,
-    onSelectFileRange: selectFileRange,
+    // The rows as drawn: the store's own tree knows neither an external root
+    // nor the filter nor the files that are only listed.
+    onSelectFileRange: (path: string) =>
+      selectFileRange(
+        path,
+        flatNodes.filter((row) => row.node.type === 'file').map((row) => row.node.path),
+      ),
     onToggleFileSelection: toggleFileSelection,
     onExpandDirectory: handleExpandDirectory,
     onCollapseDirectory: handleCollapseDirectory,
@@ -1609,13 +1781,21 @@ export function FileTree({
     // for the root itself while returning a key for everything inside it,
     // which is precisely the distinction needed.
     ...(() => {
-      const wikiKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
-      const agentOwned = isLlmWikiSyncKey(wikiKey);
+      const managedKey = teamSyncKeyForPath(node.path, { syncRoot, workspacePath });
+      const agentOwned = isLlmWikiSyncKey(managedKey);
+      const partnerParsed = parsePartnerKnowledgeSyncKey(managedKey);
+      const partnerOwned = partnerParsed !== null;
       return {
         agentOwned,
+        partnerOwned,
+        partnerManagedBadge:
+          node.type === 'directory' && isPartnerMountHeaderSyncKey(managedKey),
+        onCopyToTeamKnowledge:
+          partnerParsed?.kind === 'mount' ? handleCopyToTeamKnowledge : undefined,
         disallowCreate:
           (node.type === 'directory' && syncRoot != null && isSamePath(node.path, syncRoot)) ||
-          agentOwned,
+          agentOwned ||
+          partnerOwned,
       };
     })(),
     localizedName: localizedRootName(node, compactName),

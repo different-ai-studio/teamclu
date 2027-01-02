@@ -22,6 +22,19 @@ test("decodeText reads UTF-8 with and without BOM, and falls back to GB18030 for
   // "车辆,成本" saved by Excel on Chinese Windows (GBK).
   const gbk = Buffer.from([0xb3, 0xb5, 0xc1, 0xbe, 0x2c, 0xb3, 0xc9, 0xb1, 0xbe]);
   assert.deepEqual(decodeText(gbk), { text: "车辆,成本", encoding: "gb18030" });
+  const gbkEven = Buffer.from([0xc7, 0xeb, 0xbc, 0xd9, 0xd6, 0xc6, 0xb6, 0xc8]);
+  assert.deepEqual(decodeText(gbkEven), { text: "请假制度", encoding: "gb18030" });
+});
+
+test("decodeText reads UTF-16 without a byte-order mark and does not treat GBK as UTF-16", () => {
+  const leAscii = Buffer.from("Hello, wiki\n", "utf16le");
+  assert.deepEqual(decodeText(leAscii), { text: "Hello, wiki\n", encoding: "utf-16le" });
+  const beAscii = Buffer.from(leAscii).swap16();
+  assert.deepEqual(decodeText(beAscii), { text: "Hello, wiki\n", encoding: "utf-16be" });
+  const leZh = Buffer.from("请假制度\n员工请假需提前申请。", "utf16le");
+  assert.deepEqual(decodeText(leZh), { text: "请假制度\n员工请假需提前申请。", encoding: "utf-16le" });
+  const beZh = Buffer.from(leZh).swap16();
+  assert.deepEqual(decodeText(beZh), { text: "请假制度\n员工请假需提前申请。", encoding: "utf-16be" });
 });
 
 test("markdownRow escapes pipes and flattens line breaks so a cell cannot break the table", () => {

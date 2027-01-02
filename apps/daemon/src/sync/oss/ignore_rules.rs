@@ -52,6 +52,9 @@ pub const LOCAL_IGNORE_FILE: &str = ".syncignore.local";
 /// turn up. The size and count guards are what actually bound the damage; this
 /// list just keeps the common cases quiet.
 pub const BUILTIN_RULES: &[&str] = &[
+    // Partner-managed read-only knowledge mounts (`knowledge/_partner/<provider>/<mountKey>/`).
+    // Materialized locally by `TeamCapabilityPackReconciler` and never synced into team OSS (#2941).
+    "/_partner/",
     // Version control and OS litter
     ".git/",
     ".svn/",
@@ -183,6 +186,15 @@ impl IgnoreRules {
         // would lose the ability to edit its own rules.
         if rel == TEAM_IGNORE_FILE {
             return false;
+        }
+        // Partner-managed read-only mounts (`knowledge/_partner/...`) are always
+        // ignored regardless of any negation rule in `.amuxignore` (#2941).
+        if rel
+            .split('/')
+            .next()
+            .is_some_and(|seg| seg.eq_ignore_ascii_case("_partner"))
+        {
+            return true;
         }
         self.matcher.matched(rel, is_dir).is_ignore()
     }
@@ -367,5 +379,18 @@ mod tests {
     fn empty_rules_ignore_nothing() {
         let r = IgnoreRules::empty();
         assert!(!r.is_ignored("knowledge/node_modules", true));
+    }
+
+    #[test]
+    fn partner_read_only_mounts_are_always_ignored_even_with_negation() {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = dir.path().join("knowledge");
+        std::fs::create_dir_all(&kb).unwrap();
+        std::fs::write(kb.join(TEAM_IGNORE_FILE), "!_partner/\n!_partner/**\n").unwrap();
+        let r = IgnoreRules::load(dir.path());
+        assert!(r.is_ignored("knowledge/_partner", true));
+        assert!(r.is_ignored("knowledge/_partner/betly/guide/index.md", false));
+        assert!(r.is_ignored_with_ancestors("knowledge/_partner/betly/guide/index.md"));
+        assert!(!r.is_ignored("knowledge/_partner_notes/a.md", false));
     }
 }

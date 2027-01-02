@@ -31,6 +31,11 @@ const PHONE = {
   updatedAt: null,
   roles: { submit: ['r1'], approve: ['r2'] },
 }
+const PUBLIC_KEY = '-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----'
+const TOKEN = {
+  id: 'c9', name: 'crm', baseUrl: 'https://crm.example.com', mode: 'token', authHeader: '', hasSecret: false,
+  directCalls: false, signingKeyId: 'k_1', signingPublicKey: PUBLIC_KEY, approverRoleIds: ['r2'], status: 'active', updatedAt: null,
+}
 const CONNECTION = {
   id: 'c1', name: '客户系统', baseUrl: 'https://crm.example.com', authHeader: 'Authorization',
   hasSecret: true, status: 'active', updatedAt: null,
@@ -42,6 +47,8 @@ const approvals = {
   listActions: vi.fn(async () => [PHONE]),
   createConnection: track('createConnection', { ...CONNECTION, id: 'c2' }),
   updateConnection: track('updateConnection', { ...CONNECTION, id: 'c2' }),
+  rotateConnectionKey: track('rotateConnectionKey', {}),
+  putConnectionApprovers: track('putConnectionApprovers', {}),
   putAction: track('putAction', PHONE),
   putActionRoles: track('putActionRoles', PHONE),
   testRead: vi.fn(),
@@ -294,5 +301,133 @@ describe('ApprovalActionsSection', () => {
     fireEvent.click(conn.getByRole('button', { name: '修改' }))
     fireEvent.click(button('保存连接'))
     await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c1', expect.objectContaining({ status: 'inactive' })))
+  })
+
+  describe('token connections', () => {
+    const KEY_FIELD = '公钥（ES256，PEM）'
+    const tokenMode = () => fireEvent.click(screen.getByRole('radio', { name: /^签发身份凭证/ }))
+
+    it('makes one without a credential, saves its approvers and shows the public key', async () => {
+      approvals.createConnection.mockResolvedValueOnce({ ...TOKEN, approverRoleIds: [] })
+      approvals.putConnectionApprovers.mockResolvedValueOnce(TOKEN)
+      render(<ApprovalActionsSection />)
+      fireEvent.click(await screen.findByRole('button', { name: '新建业务连接' }))
+      expect(screen.getByRole('radio', { name: /^云端代发/ })).toBeChecked()
+      tokenMode()
+      expect(screen.queryByLabelText('写凭据')).toBeNull()
+      expect(screen.queryByLabelText('凭据请求头')).toBeNull()
+      expect(screen.queryByText('允许直接调用')).toBeNull()
+      fireEvent.change(screen.getByLabelText('连接名称'), { target: { value: 'crm' } })
+      fireEvent.change(screen.getByLabelText('HTTPS 地址'), { target: { value: 'https://crm.example.com' } })
+      pick('谁能审批', '销售主管')
+      fireEvent.click(button('保存连接'))
+
+      expect(await screen.findByLabelText(KEY_FIELD)).toHaveValue(PUBLIC_KEY)
+      expect(screen.getByLabelText('密钥编号')).toHaveValue('k_1')
+      expect(approvals.createConnection).toHaveBeenCalledWith('t1', { mode: 'token', name: 'crm', baseUrl: 'https://crm.example.com' })
+      expect(approvals.putConnectionApprovers).toHaveBeenCalledWith('t1', 'c9', ['r2'])
+      expect(approvals.createConnection.mock.invocationCallOrder[0])
+        .toBeLessThan(approvals.putConnectionApprovers.mock.invocationCallOrder[0])
+    })
+
+    it('continues the same connection when saving its approvers fails', async () => {
+      approvals.createConnection.mockResolvedValueOnce({ ...TOKEN, approverRoleIds: [] })
+      approvals.putConnectionApprovers.mockRejectedValueOnce(new Error('roles failed'))
+      approvals.updateConnection.mockResolvedValueOnce({ ...TOKEN, approverRoleIds: [] })
+      approvals.putConnectionApprovers.mockResolvedValueOnce(TOKEN)
+      render(<ApprovalActionsSection />)
+      fireEvent.click(await screen.findByRole('button', { name: '新建业务连接' }))
+      tokenMode()
+      fireEvent.change(screen.getByLabelText('连接名称'), { target: { value: 'crm' } })
+      fireEvent.change(screen.getByLabelText('HTTPS 地址'), { target: { value: 'https://crm.example.com' } })
+      pick('谁能审批', '销售主管')
+      fireEvent.click(button('保存连接'))
+      expect(await screen.findByText('roles failed')).toBeInTheDocument()
+      await waitFor(() => expect(button('保存连接')).toBeEnabled())
+
+      fireEvent.click(button('保存连接'))
+      await screen.findByLabelText(KEY_FIELD)
+      expect(approvals.createConnection).toHaveBeenCalledTimes(1)
+      expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c9', { name: 'crm', baseUrl: 'https://crm.example.com', status: 'active' })
+      expect(approvals.putConnectionApprovers).toHaveBeenCalledTimes(2)
+    })
+
+    it('lists one with its approvers and keeps it out of rules and actions', async () => {
+      approvals.listConnections.mockResolvedValueOnce([CONNECTION, TOKEN])
+      await openNew(`curl -X PATCH 'https://crm.example.com/customers/C1' -H 'Token: x' -d '{"phone":"1"}'`)
+      const offered = within(screen.getByLabelText('业务连接')).getAllByRole('option').map((o) => (o as HTMLOptionElement).value)
+      expect(offered).toContain('c1')
+      expect(offered).not.toContain('c9')
+    })
+
+    it('shows the mode, the approvers and a way to the public key in the list', async () => {
+      approvals.listConnections.mockResolvedValueOnce([CONNECTION, TOKEN])
+      render(<ApprovalActionsSection />)
+      const token = await row('approval-conn-c9')
+      expect(token.getByText('签发身份凭证 · 谁能审批: 销售主管')).toBeInTheDocument()
+      expect(token.queryByText('Authorization')).toBeNull()
+      expect((await row('approval-conn-c1')).queryByRole('button', { name: '公钥' })).toBeNull()
+      fireEvent.click(token.getByRole('button', { name: '公钥' }))
+      expect(await screen.findByLabelText(KEY_FIELD)).toHaveValue(PUBLIC_KEY)
+    })
+
+    it('edits one without offering another mode, and leaves unchanged approvers alone', async () => {
+      approvals.listConnections.mockResolvedValueOnce([TOKEN])
+      approvals.updateConnection.mockResolvedValueOnce({ ...TOKEN, name: 'crm-prod' })
+      render(<ApprovalActionsSection />)
+      fireEvent.click((await row('approval-conn-c9')).getByRole('button', { name: '修改' }))
+      expect(screen.queryByRole('radio')).toBeNull()
+      expect(screen.queryByLabelText('写凭据')).toBeNull()
+      expect(within(screen.getByRole('group', { name: '谁能审批' })).getByRole('checkbox', { name: '销售主管' })).toBeChecked()
+      fireEvent.change(screen.getByLabelText('连接名称'), { target: { value: 'crm-prod' } })
+      fireEvent.click(button('保存连接'))
+      await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c9', {
+        name: 'crm-prod', baseUrl: 'https://crm.example.com', status: 'active',
+      }))
+      await waitFor(() => expect(screen.queryByRole('button', { name: '保存连接' })).toBeNull())
+      expect(approvals.putConnectionApprovers).not.toHaveBeenCalled()
+      expect(screen.queryByLabelText(KEY_FIELD)).toBeNull()
+    })
+
+    it('disables one without sending credential fields', async () => {
+      approvals.listConnections.mockResolvedValueOnce([TOKEN]).mockResolvedValueOnce([TOKEN])
+      render(<ApprovalActionsSection />)
+      fireEvent.click((await row('approval-conn-c9')).getByRole('button', { name: '停用' }))
+      const dialog = within(await screen.findByRole('alertdialog'))
+      expect(dialog.getByText(/公钥和审批人保持不变/)).toBeInTheDocument()
+      fireEvent.click(dialog.getByRole('button', { name: '停用' }))
+      await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c9', {
+        name: 'crm', baseUrl: 'https://crm.example.com', status: 'inactive',
+      }))
+    })
+
+    it('copies the public key, and replaces the key only after confirming', async () => {
+      const writeText = vi.fn(async () => undefined)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+      approvals.listConnections.mockResolvedValueOnce([TOKEN])
+      approvals.rotateConnectionKey.mockResolvedValueOnce({ ...TOKEN, signingKeyId: 'k_2', signingPublicKey: 'NEW KEY' })
+      render(<ApprovalActionsSection />)
+      fireEvent.click((await row('approval-conn-c9')).getByRole('button', { name: '公钥' }))
+      await screen.findByLabelText(KEY_FIELD)
+      expect(button('复制公钥')).toHaveFocus()
+      fireEvent.click(button('复制公钥'))
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(PUBLIC_KEY))
+      writeText.mockRejectedValueOnce(new Error('denied'))
+      fireEvent.click(button('复制公钥'))
+      await waitFor(() => expect(screen.getByLabelText(KEY_FIELD)).toHaveFocus())
+
+      fireEvent.click(button('更换密钥'))
+      const confirm = within(await screen.findByRole('alertdialog'))
+      expect(confirm.getByText(/旧密钥立即停用/)).toBeInTheDocument()
+      fireEvent.click(confirm.getByRole('button', { name: '取消' }))
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+      expect(approvals.rotateConnectionKey).not.toHaveBeenCalled()
+
+      fireEvent.click(button('更换密钥'))
+      fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '更换密钥' }))
+      await waitFor(() => expect(screen.getByLabelText(KEY_FIELD)).toHaveValue('NEW KEY'))
+      expect(screen.getByLabelText('密钥编号')).toHaveValue('k_2')
+      expect(approvals.rotateConnectionKey).toHaveBeenCalledWith('t1', 'c9')
+    })
   })
 })

@@ -118,6 +118,9 @@ pub struct RuntimeHandle {
     /// enqueue time — so queued prompts cannot overwrite an earlier turn.
     /// Cleared on Active→Idle.
     pub pending_reply_to_message_id: Option<String>,
+    /// More than one person's message is part of the in-flight turn, as the
+    /// backend reported it on a frame. Cleared with the field above.
+    pub turn_mixed_senders: bool,
     /// Gateway runtimes auto-allow ACP tool permissions; collab runtimes do not.
     pub is_gateway: bool,
     /// Fingerprint of the resolved personal/team/system snapshot used at spawn.
@@ -175,6 +178,7 @@ impl RuntimeHandle {
             instruction_delivery: InstructionDelivery::BufferedInject,
             last_processed_message_id: None,
             pending_reply_to_message_id: None,
+            turn_mixed_senders: false,
             available_models: Vec::new(),
             is_gateway: false,
             env_fingerprint: None,
@@ -447,6 +451,7 @@ impl RuntimeHandle {
             instruction_delivery: InstructionDelivery::BufferedInject,
             last_processed_message_id: None,
             pending_reply_to_message_id: None,
+            turn_mixed_senders: false,
             available_models: Vec::new(),
             is_gateway: false,
             env_fingerprint: None,

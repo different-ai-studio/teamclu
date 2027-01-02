@@ -40,6 +40,12 @@ export function approvalOutcomeReason(
       return t('approvals.outcome.requesterLost', '发起人已不能发起这个动作')
     case 'requester_action_unavailable':
       return t('approvals.outcome.actionOff', '审批动作已停用')
+    case 'approval_required_again':
+      return t('approvals.outcome.heldAgain', '批准后业务系统仍要求审批，没有修改') + http
+    case 'requester_email_missing':
+      return t('approvals.outcome.requesterNoEmail', '发起人没有已验证的邮箱，没有发出修改')
+    case 'approver_email_missing':
+      return t('approvals.outcome.approverNoEmail', '审批人没有已验证的邮箱，没有发出修改')
     case 'internal_error':
       return t('approvals.outcome.internal', '云端处理时出错')
     default:

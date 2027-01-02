@@ -144,6 +144,18 @@ pub fn resolve_initial_model(_agent_type: amux::AgentType, provider: &str, model
     }
 }
 
+/// A turn in flight that an `amuxd approval` command could belong to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalTrigger {
+    /// TeamClu session the turn runs in.
+    pub session_id: String,
+    /// The human message the turn is answering.
+    pub message_id: String,
+    /// More than one person's message is part of the turn, so no single
+    /// person asked for what it does.
+    pub mixed_senders: bool,
+}
+
 pub struct RuntimeManager {
     agents: HashMap<String, RuntimeHandle>,
     pub aggregators: std::collections::HashMap<String, TurnAggregator>,
@@ -240,6 +252,15 @@ impl RuntimeManager {
         service: Arc<super::context_service::RuntimeContextService>,
     ) {
         self.context_service = Some(service);
+    }
+
+    /// A checked-out turn never reaches `forward_agent_event`, so its caller
+    /// has to take the session's credits itself. Dropping them here keeps a
+    /// gateway turn from leaving a sum for the next desktop reply.
+    pub fn discard_session_credits(&self, teamclu_session_id: &str) {
+        if let Some(service) = self.context_service.as_ref() {
+            let _ = service.turn_credits().take(teamclu_session_id);
+        }
     }
 
     pub async fn wire_context_service_to_backend(&self) {
@@ -1479,8 +1500,8 @@ impl RuntimeManager {
 
     /// Sessions whose current turn still has the triggering human message.
     /// Deduplicated: two attachments of the same session count once.
-    pub fn active_approval_triggers(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
+    pub fn active_approval_triggers(&self) -> Vec<ApprovalTrigger> {
+        let mut out: Vec<ApprovalTrigger> = Vec::new();
         for handle in self.agents.values() {
             let Some(message_id) = handle.pending_reply_to_message_id.as_ref() else {
                 continue;
@@ -1488,9 +1509,16 @@ impl RuntimeManager {
             if handle.session_id.is_empty() || message_id.is_empty() {
                 continue;
             }
-            let pair = (handle.session_id.clone(), message_id.clone());
-            if !out.contains(&pair) {
-                out.push(pair);
+            match out
+                .iter_mut()
+                .find(|t| t.session_id == handle.session_id && &t.message_id == message_id)
+            {
+                Some(seen) => seen.mixed_senders |= handle.turn_mixed_senders,
+                None => out.push(ApprovalTrigger {
+                    session_id: handle.session_id.clone(),
+                    message_id: message_id.clone(),
+                    mixed_senders: handle.turn_mixed_senders,
+                }),
             }
         }
         out
@@ -2514,6 +2542,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_triggers_say_when_a_turn_has_two_senders() {
+        let mut mgr = RuntimeManager::new(RuntimeManager::test_launch_configs(), None);
+        // No human message behind it: not a turn an approval can belong to.
+        mgr.agents
+            .insert("rt-idle".into(), dummy_handle("rt-idle", "sess-idle"));
+        let mut one = dummy_handle("rt-1", "sess-1");
+        one.pending_reply_to_message_id = Some("msg-1".into());
+        mgr.agents.insert("rt-1".into(), one);
+        // Two attachments of one session; only one of them has seen the frame
+        // that reported the second sender. The session still counts as mixed.
+        let mut a = dummy_handle("rt-2a", "sess-2");
+        a.pending_reply_to_message_id = Some("msg-2".into());
+        mgr.agents.insert("rt-2a".into(), a);
+        let mut b = dummy_handle("rt-2b", "sess-2");
+        b.pending_reply_to_message_id = Some("msg-2".into());
+        b.turn_mixed_senders = true;
+        mgr.agents.insert("rt-2b".into(), b);
+
+        let mut triggers = mgr.active_approval_triggers();
+        triggers.sort_by(|x, y| x.session_id.cmp(&y.session_id));
+        assert_eq!(
+            triggers,
+            vec![
+                ApprovalTrigger {
+                    session_id: "sess-1".into(),
+                    message_id: "msg-1".into(),
+                    mixed_senders: false,
+                },
+                ApprovalTrigger {
+                    session_id: "sess-2".into(),
+                    message_id: "msg-2".into(),
+                    mixed_senders: true,
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn seed_cursor_from_prior_runtime_populates_handle() {
         let srv = MockServer::start().await;
         auth_mock(&srv).await;
@@ -3450,6 +3516,41 @@ mod tests {
         assert!(deadline <= now + 60 + 15 + 2);
     }
 
+    #[test]
+    fn poll_events_stamps_default_shell_deadline_when_timeout_omitted() {
+        let mut mgr = RuntimeManager::test_dummy_with_runtime("rt1");
+        let tx = mgr.get_handle_mut("rt1").unwrap().event_tx.clone();
+        tx.try_send(AcpEventFrame::new(
+            "acp-test",
+            amux::AcpEvent {
+                model: String::new(),
+                event: Some(amux::acp_event::Event::ToolUse(amux::AcpToolUse {
+                    tool_id: "1".into(),
+                    tool_name: "bash".into(),
+                    description: String::new(),
+                    params: Default::default(),
+                    tool_kind: "execute".into(),
+                    raw_input_json: r#"{"command":"ls"}"#.into(),
+                    raw_output_json: String::new(),
+                    content: vec![],
+                    locations: vec![],
+                    status: "in_progress".into(),
+                })),
+            },
+        ))
+        .expect("event channel ready");
+        mgr.poll_events();
+        let deadline = mgr
+            .get_handle("rt1")
+            .unwrap()
+            .in_flight_tool_deadline
+            .expect("undeclared bash stamps the default shell deadline");
+        let now = chrono::Utc::now().timestamp();
+        let default_secs = crate::runtime::turn_reply::DEFAULT_SHELL_TIMEOUT_SECS as i64;
+        assert!(deadline >= now + default_secs);
+        assert!(deadline <= now + default_secs + 15 + 2);
+    }
+
     #[tokio::test]
     async fn release_stuck_tool_turns_stops_active_runtime_past_deadline() {
         let mut mgr = RuntimeManager::test_dummy_with_runtime("rt-stuck");
@@ -3952,5 +4053,17 @@ mod tests {
             detach_seen,
             "backend session must be detached on validation failure"
         );
+    }
+
+    #[test]
+    fn discard_session_credits_clears_a_checked_out_turn() {
+        use super::super::context_service::RuntimeContextService;
+
+        let service = Arc::new(RuntimeContextService::new());
+        service.turn_credits().add("session-1", 9);
+        let mut mgr = RuntimeManager::new(RuntimeManager::test_launch_configs(), None);
+        mgr.attach_context_service(Arc::clone(&service));
+        mgr.discard_session_credits("session-1");
+        assert_eq!(service.turn_credits().take("session-1"), None);
     }
 }

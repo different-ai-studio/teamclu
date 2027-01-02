@@ -145,6 +145,16 @@ describe('ApprovalsColumn', () => {
     expect(screen.getByText('HTTP 503')).toBeInTheDocument()
   })
 
+  it('tells the approver a request now waits to be sent', async () => {
+    approve.mockResolvedValueOnce({ id: 'req-1', actionName: 'crm', status: 'approved', result: null })
+    render(<ApprovalsColumn />)
+    await screen.findByText('修改客户手机号')
+    fireEvent.click(screen.getByText('批准并执行'))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已批准，等待执行', { description: 'crm' }))
+    expect(toast.error).not.toHaveBeenCalled()
+    expect(toast.warning).not.toHaveBeenCalled()
+  })
+
   it('tells the approver when carrying it out failed, and why', async () => {
     approve.mockResolvedValueOnce({
       id: 'req-1', actionName: '修改客户手机号', status: 'failed', result: { reason: 'not_sent', httpStatus: null },

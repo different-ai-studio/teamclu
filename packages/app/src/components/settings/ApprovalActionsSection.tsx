@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { ClipboardCheck, Loader2, Pencil, Plus } from 'lucide-react'
+import { ClipboardCheck, KeyRound, Loader2, Pencil, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { getBackend } from '@/lib/backend'
 import type { ApprovalAction, ApprovalConnection } from '@/lib/backend/cloud-api/approvals'
@@ -27,8 +27,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { ApprovalActionWizard } from './ApprovalActionWizard'
+import { ApprovalActionWizard, RolePicker } from './ApprovalActionWizard'
 import { ApprovalRulesCard } from './ApprovalRulesCard'
+import { ApprovalTokenKeyDialog } from './ApprovalTokenKeyDialog'
 import { SectionHeader, SettingCard } from './shared'
 
 function Field({
@@ -47,6 +48,10 @@ function Field({
 }
 
 type Target = { kind: 'action'; item: ApprovalAction } | { kind: 'connection'; item: ApprovalConnection }
+type ConnectionMode = 'forward' | 'token'
+
+const isToken = (c: ApprovalConnection | null | undefined) => c?.mode === 'token'
+const sameRoles = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id))
 
 export function ApprovalActionsSection() {
   const { t } = useTranslation()
@@ -68,7 +73,15 @@ export function ApprovalActionsSection() {
   const [connOrigUrl, setConnOrigUrl] = React.useState('')
   const [connOrigHeader, setConnOrigHeader] = React.useState('Authorization')
   const [connDirect, setConnDirect] = React.useState(true)
+  const [connMode, setConnMode] = React.useState<ConnectionMode>('forward')
+  const [connApprovers, setConnApprovers] = React.useState<string[]>([])
   const [connStatus, setConnStatus] = React.useState<string | null>(null)
+
+  // Like `disabling`: the connection outlives the open flag while the dialog closes.
+  const [keyOf, setKeyOf] = React.useState<ApprovalConnection | null>(null)
+  const [keyOpen, setKeyOpen] = React.useState(false)
+  // A token connection made in the open dialog, even if a later step needed a second try.
+  const connMadeHere = React.useRef(false)
 
   // The target outlives the open flag so the text stays put while the dialog closes.
   const [disabling, setDisabling] = React.useState<Target | null>(null)
@@ -108,8 +121,51 @@ export function ApprovalActionsSection() {
     setConnOrigUrl(conn?.baseUrl ?? '')
     setConnOrigHeader(conn?.authHeader || 'Authorization')
     setConnDirect(conn ? conn.directCalls === true : true)
+    setConnMode(isToken(conn) ? 'token' : 'forward')
+    setConnApprovers(conn?.approverRoleIds ?? [])
+    connMadeHere.current = false
     setConnStatus(null)
     setConnDialogOpen(true)
+  }
+
+  const showKey = (conn: ApprovalConnection) => {
+    setKeyOf(conn)
+    setKeyOpen(true)
+  }
+
+  // No credential to keep: the cloud makes the key pair, and the approvers are saved after it.
+  const saveTokenConnection = async (name: string, baseUrl: string) => {
+    if (!teamId) return
+    setBusy(true)
+    setConnStatus(t('settings.approvalActions.saving', '正在保存…'))
+    try {
+      const api = getBackend().approvals
+      let saved: ApprovalConnection
+      if (editingConnId) {
+        const status = connections?.find((c) => c.id === editingConnId)?.status === 'inactive' ? 'inactive' : 'active'
+        saved = await api.updateConnection(teamId, editingConnId, { name, baseUrl, status })
+      } else {
+        saved = await api.createConnection(teamId, { mode: 'token', name, baseUrl })
+        // If the next step fails, saving again continues this connection instead of making a second.
+        setEditingConnId(saved.id)
+        connMadeHere.current = true
+      }
+      if (!sameRoles(saved.approverRoleIds ?? [], connApprovers)) {
+        saved = await api.putConnectionApprovers(teamId, saved.id, connApprovers)
+      }
+      toast.success(t('settings.approvalActions.connUpdated', '业务连接已保存'))
+      setConnDialogOpen(false)
+      await load()
+      // The admin's next step with a new connection is handing its public key over.
+      if (connMadeHere.current) showKey(saved)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      setConnStatus(message)
+      toast.error(message)
+      await load()
+    } finally {
+      setBusy(false)
+    }
   }
 
   const saveConnection = async () => {
@@ -125,6 +181,7 @@ export function ApprovalActionsSection() {
       setConnStatus(t('settings.approvalActions.connRequired', '请填写连接名称和 HTTPS 地址'))
       return
     }
+    if (connMode === 'token') return saveTokenConnection(name, baseUrl)
     const targetChanged = baseUrl !== connOrigUrl || authHeader !== connOrigHeader
     if (!editingConnId && !secret) {
       setConnStatus(t('settings.approvalActions.secretRequired', '请填写写凭据'))
@@ -174,7 +231,11 @@ export function ApprovalActionsSection() {
       } else {
         const c = (await api.listConnections(teamId)).find((x) => x.id === target.item.id)
         if (!c) throw new Error(t('settings.approvalActions.gone', '这一项已不存在，请刷新后再试'))
-        await api.updateConnection(teamId, c.id, { name: c.name, baseUrl: c.baseUrl, authHeader: c.authHeader, status })
+        await api.updateConnection(
+          teamId,
+          c.id,
+          isToken(c) ? { name: c.name, baseUrl: c.baseUrl, status } : { name: c.name, baseUrl: c.baseUrl, authHeader: c.authHeader, status },
+        )
       }
       toast.success(
         status === 'active'
@@ -201,13 +262,16 @@ export function ApprovalActionsSection() {
     )
   }
 
+  // Rules and field-level actions describe requests the cloud sends itself; a token connection has none.
+  const forwarding = connections?.filter((c) => !isToken(c)) ?? []
+
   if (wizard && canManageTeam && connections && actions) {
     return (
       <ApprovalActionWizard
         teamId={teamId}
         editing={wizard.action}
         actions={actions}
-        connections={connections}
+        connections={forwarding}
         roles={roles}
         onClose={() => {
           setWizard(null)
@@ -291,14 +355,23 @@ export function ApprovalActionsSection() {
                 <div className="min-w-0">
                   <p className="text-[13px] font-medium">{c.name}</p>
                   <p className="truncate font-mono text-[11px] text-faint">{c.baseUrl}</p>
-                  <p className="font-mono text-[11px] text-muted-foreground">{c.authHeader || 'Authorization'}</p>
+                  {isToken(c) ? null : (
+                    <p className="font-mono text-[11px] text-muted-foreground">{c.authHeader || 'Authorization'}</p>
+                  )}
                   <p className="text-[12px] text-muted-foreground">
-                    {[
-                      c.status === 'active' ? null : t('settings.approvalActions.inactive', '未启用'),
-                      c.directCalls
-                        ? t('settings.approvalActions.directOn', '允许直接调用')
-                        : t('settings.approvalActions.directOff', '仅限已配置的动作'),
-                    ]
+                    {(isToken(c)
+                      ? [
+                          c.status === 'active' ? null : t('settings.approvalActions.inactive', '未启用'),
+                          t('settings.approvalActions.modeToken', '签发身份凭证'),
+                          `${t('settings.approvalActions.approveRoles', '谁能审批')}: ${roleNames(c.approverRoleIds ?? [])}`,
+                        ]
+                      : [
+                          c.status === 'active' ? null : t('settings.approvalActions.inactive', '未启用'),
+                          c.directCalls
+                            ? t('settings.approvalActions.directOn', '允许直接调用')
+                            : t('settings.approvalActions.directOff', '仅限已配置的动作'),
+                        ]
+                    )
                       .filter(Boolean)
                       .join(' · ')}
                   </p>
@@ -306,6 +379,12 @@ export function ApprovalActionsSection() {
                 {canManageTeam ? (
                   <div className="flex shrink-0 items-center gap-1">
                     {statusButton({ kind: 'connection', item: c })}
+                    {isToken(c) ? (
+                      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => showKey(c)}>
+                        <KeyRound className="h-3.5 w-3.5" />
+                        {t('settings.approvalActions.showKey', '公钥')}
+                      </Button>
+                    ) : null}
                     <Button
                       type="button"
                       size="sm"
@@ -328,7 +407,7 @@ export function ApprovalActionsSection() {
         <ApprovalRulesCard
           teamId={teamId}
           rules={rules}
-          connections={connections}
+          connections={forwarding}
           roles={roles}
           canManage={canManageTeam}
           onChanged={load}
@@ -401,50 +480,106 @@ export function ApprovalActionsSection() {
                 : t('settings.approvalActions.newConnection', '新建业务连接')}
             </DialogTitle>
             <DialogDescription>
-              {t('settings.approvalActions.connDialogHint', '修改地址或请求头时，需要重新填写写凭据。凭据只保存在云端。')}
+              {!editingConnId
+                ? t('settings.approvalActions.connNewHint', '填写业务系统的地址，并选择写请求由谁发出。')
+                : connMode === 'token'
+                ? t(
+                    'settings.approvalActions.connTokenHint',
+                    '云端不保存业务系统的凭据。每个请求带上发起人的身份，由 agent 所在的机器发出，业务系统自己判断这个人能不能改。',
+                  )
+                : t('settings.approvalActions.connDialogHint', '修改地址或请求头时，需要重新填写写凭据。凭据只保存在云端。')}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-2">
+            {editingConnId ? null : (
+              <fieldset>
+                <legend className="text-[11.5px] text-muted-foreground">{t('settings.approvalActions.connMode', '连接方式')}</legend>
+                <div className="mt-1 grid gap-1.5">
+                  {(
+                    [
+                      ['forward', t('settings.approvalActions.modeForward', '云端代发'), t('settings.approvalActions.modeForwardHint', '云端保存业务系统的写凭据，请求由云端发出。')],
+                      ['token', t('settings.approvalActions.modeToken', '签发身份凭证'), t('settings.approvalActions.modeTokenHint', '云端不保存凭据。业务系统按发起人的权限决定执行、拒绝还是要求审批。')],
+                    ] as const
+                  ).map(([value, label, hint]) => (
+                    <label
+                      key={value}
+                      className="flex cursor-pointer items-start gap-2 rounded-lg border border-border px-2.5 py-1.5 text-[12.5px] has-[:checked]:border-foreground has-[:checked]:bg-selected"
+                    >
+                      <input
+                        type="radio"
+                        name="approval-connection-mode"
+                        className="mt-0.5 accent-foreground"
+                        checked={connMode === value}
+                        onChange={() => setConnMode(value)}
+                      />
+                      <span>
+                        {label}
+                        <span className="block text-muted-foreground">{hint}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
             <Field label={t('settings.approvalActions.connName', '连接名称')}>
               <Input aria-label={t('settings.approvalActions.connName', '连接名称')} value={connName} onChange={(e) => setConnName(e.target.value)} />
             </Field>
             <Field label={t('settings.approvalActions.connUrl', 'HTTPS 地址')}>
               <Input aria-label={t('settings.approvalActions.connUrl', 'HTTPS 地址')} value={connUrl} onChange={(e) => setConnUrl(e.target.value)} />
             </Field>
-            <Field label={t('settings.approvalActions.connHeader', '凭据请求头')}>
-              <Input
-                aria-label={t('settings.approvalActions.connHeader', '凭据请求头')}
-                className="font-mono text-[12px]"
-                value={connHeader}
-                onChange={(e) => setConnHeader(e.target.value)}
-              />
-            </Field>
-            <Field
-              label={editingConnId
-                ? t('settings.approvalActions.connSecretOptional', '写凭据（不改可留空）')
-                : t('settings.approvalActions.connSecret', '写凭据')}
-            >
-              <Input
-                aria-label={t('settings.approvalActions.connSecret', '写凭据')}
-                type="password"
-                value={connSecret}
-                onChange={(e) => setConnSecret(e.target.value)}
-              />
-            </Field>
-            <label className="flex items-start gap-2 text-[12.5px]">
-              <input
-                type="checkbox"
-                className="mt-0.5 accent-foreground"
-                checked={connDirect}
-                onChange={(e) => setConnDirect(e.target.checked)}
-              />
-              <span>
-                {t('settings.approvalActions.directCalls', '允许直接调用')}
-                <span className="block text-muted-foreground">
-                  {t('settings.approvalActions.directCallsHint', '团队成员可以通过 agent 使用这个凭据发送写请求；只有匹配接口规则的请求需要审批，其余直接执行。')}
-                </span>
-              </span>
-            </label>
+            {connMode === 'token' ? (
+              <div>
+                <RolePicker
+                  legend={t('settings.approvalActions.approveRoles', '谁能审批')}
+                  roles={roles}
+                  value={connApprovers}
+                  onChange={setConnApprovers}
+                />
+                <p className="mt-1.5 text-[12px] text-muted-foreground">
+                  {t(
+                    'settings.approvalActions.connApproversHint',
+                    '业务系统要求审批的请求，由这些角色批准。不选的话，这类请求没有人能批准，不会执行。',
+                  )}
+                </p>
+              </div>
+            ) : (
+              <>
+                <Field label={t('settings.approvalActions.connHeader', '凭据请求头')}>
+                  <Input
+                    aria-label={t('settings.approvalActions.connHeader', '凭据请求头')}
+                    className="font-mono text-[12px]"
+                    value={connHeader}
+                    onChange={(e) => setConnHeader(e.target.value)}
+                  />
+                </Field>
+                <Field
+                  label={editingConnId
+                    ? t('settings.approvalActions.connSecretOptional', '写凭据（不改可留空）')
+                    : t('settings.approvalActions.connSecret', '写凭据')}
+                >
+                  <Input
+                    aria-label={t('settings.approvalActions.connSecret', '写凭据')}
+                    type="password"
+                    value={connSecret}
+                    onChange={(e) => setConnSecret(e.target.value)}
+                  />
+                </Field>
+                <label className="flex items-start gap-2 text-[12.5px]">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 accent-foreground"
+                    checked={connDirect}
+                    onChange={(e) => setConnDirect(e.target.checked)}
+                  />
+                  <span>
+                    {t('settings.approvalActions.directCalls', '允许直接调用')}
+                    <span className="block text-muted-foreground">
+                      {t('settings.approvalActions.directCallsHint', '团队成员可以通过 agent 使用这个凭据发送写请求；只有匹配接口规则的请求需要审批，其余直接执行。')}
+                    </span>
+                  </span>
+                </label>
+              </>
+            )}
             {connStatus ? <p className="text-[12.5px] text-foreground">{connStatus}</p> : null}
           </div>
           <DialogFooter>
@@ -469,7 +604,9 @@ export function ApprovalActionsSection() {
               {t('settings.approvalActions.disableTitle', '停用“{{name}}”？', { name: disabling?.item.name ?? '' })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {disabling?.kind === 'connection'
+              {disabling?.kind === 'connection' && isToken(disabling.item)
+                ? t('settings.approvalActions.disableTokenConnHint', '停用后，agent 不能再通过这个连接向业务系统发请求。公钥和审批人保持不变，可以随时重新启用。')
+                : disabling?.kind === 'connection'
                 ? t('settings.approvalActions.disableConnHint', '使用这个连接的动作和直接调用都会停止。等待审批的申请即使批准也不会执行，会作废。可以随时重新启用。')
                 : t('settings.approvalActions.disableActionHint', '停用后不能再发起，等待审批的申请也不能批准，到期后自动过期。可以随时重新启用。')}
             </AlertDialogDescription>
@@ -487,6 +624,17 @@ export function ApprovalActionsSection() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <ApprovalTokenKeyDialog
+        teamId={teamId}
+        connection={keyOf}
+        open={keyOpen}
+        onOpenChange={setKeyOpen}
+        onRotated={(next) => {
+          setKeyOf(next)
+          void load()
+        }}
+      />
     </div>
   )
 }

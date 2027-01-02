@@ -6,6 +6,8 @@ import { Button } from '@/components/ui/button'
 import {
   CAPABILITY_PACK_LOGIN_MODES,
   isInteractiveLoginMode,
+  isOrgRequiredPack,
+  isPartnerManagedPack,
   type CapabilityPack,
   type CapabilityPackConnector,
   type CapabilityPackLoginMode,
@@ -267,6 +269,8 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
     }
   }, [catalogPack, packsLoaded, slug, skillRegistry, canManageTeam])
   const pendingCatalog = pack != null && isPendingBuiltinPack(pack)
+  const partnerManaged = isPartnerManagedPack(pack)
+  const orgRequired = isOrgRequiredPack(pack)
   const noteProbes = useCapabilityPackAuthStore((s) => s.noteProbes)
   const openAuth = useCapabilityPackAuthStore((s) => s.open)
   const probes = useCapabilityPackAuthStore((s) => s.probesByPack[slug] ?? EMPTY_PROBES)
@@ -352,7 +356,20 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
           <PackGlyph slug={pack.slug} name={pack.displayName} className="h-14 w-14 rounded-[14px] text-[22px]" />
           <div className="min-w-0 flex-1 space-y-3">
             <div>
-              <h1 className="text-[20px] font-bold leading-7 text-foreground">{pack.displayName}</h1>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-[20px] font-bold leading-7 text-foreground">{pack.displayName}</h1>
+                {partnerManaged ? (
+                  <span className="rounded-[4px] border border-border bg-panel px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                    {orgRequired
+                      ? t('teamShare.packsPartnerOrgRequired', 'Managed by {{partner}} · Auto-enabled for all members', {
+                          partner: pack.managedByPartner,
+                        })
+                      : t('teamShare.packsPartnerManaged', 'Managed by {{partner}}', {
+                          partner: pack.managedByPartner,
+                        })}
+                  </span>
+                ) : null}
+              </div>
               {pack.summary ? (
                 <p className="mt-1 text-[13px] leading-relaxed text-ink-2">{pack.summary}</p>
               ) : null}
@@ -464,7 +481,7 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                       ? t('teamShare.packsInstall', 'Install for me')
                       : t('teamShare.packsReinstall', 'Install again')}
                 </Button>
-                {pack.installed ? (
+                {pack.installed && !partnerManaged ? (
                   <Button
                     type="button"
                     size="sm"
@@ -481,7 +498,7 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
                     {t('teamShare.packsUninstall', 'Uninstall')}
                   </Button>
                 ) : null}
-                {canManageTeam ? (
+                {canManageTeam && !partnerManaged ? (
                   <Button
                     type="button"
                     size="sm"
@@ -575,7 +592,7 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
             slug={pack.slug}
             pinned={pack.skills}
             registry={skillRegistry}
-            canManage={canManageTeam && !pendingCatalog}
+            canManage={canManageTeam && !pendingCatalog && !partnerManaged}
             onSync={(skills) => {
               void update(slug, { skills })
                 .then(() => toast.success(t('teamShare.packsSkillsSynced', 'Pinned the registry skills that belong in this pack.')))

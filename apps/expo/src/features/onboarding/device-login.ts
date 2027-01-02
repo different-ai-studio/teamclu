@@ -13,20 +13,65 @@
  */
 
 import { CloudApiError } from "../../lib/cloud-api/client";
+import {
+  normalizeServerEndpoint,
+  probeServerEndpoint,
+  type ProbeOutcome,
+} from "../../lib/cloud-api/server-endpoint";
 
 /** The one-time code is 32 random bytes in base64url (FC `isDeviceLoginSecret`). */
 const CODE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /** The number-matching code the claim answers with: "10"–"99". */
 const MATCH_CODE_PATTERN = /^[1-9][0-9]$/;
 
+export type ParsedDeviceLoginPayload = {
+  code: string;
+  /** Canonical `http(s)` Cloud API base URL carried by the QR/link, or null. */
+  server: string | null;
+};
+
 /**
- * The `code` of a device-login QR payload or deep link, or null when `raw` is
- * anything else. Accepts any scheme (`teamclu://`, the dev client's
- * `com.teamclu://`, brand schemes) as long as host/path is `device-login`, and
- * the bare path expo-router hands `redirectSystemPath` (`device-login?code=…`
- * or `/device-login?code=…`).
+ * Normalizes a `server` URL carried by a device-login QR payload or deep link.
+ * Unlike interactive input in ServerSettingsSheet, an explicit `http://` or
+ * `https://` scheme is required and embedded credentials are rejected.
  */
-export function parseDeviceLoginCode(raw: string | null | undefined): string | null {
+export function normalizeDeviceLoginServer(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  return normalizeServerEndpoint(trimmed);
+}
+
+/** Human-readable host (plus optional port/path) for confirmation prompts. */
+export function displayDeviceLoginServer(server: string): string {
+  try {
+    const parsed = new URL(server);
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return path ? `${parsed.host}${path}` : parsed.host;
+  } catch {
+    return server.replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  }
+}
+
+/**
+ * Parses a device-login QR payload or deep link into `{ code, server }`, or
+ * null when `raw` is not a valid device-login link.
+ *
+ * Accepts any scheme (`teamclu://`, `com.teamclu://`, brand schemes) as long as
+ * host/path is `device-login`, `https://<origin>/device-login?…`, and the bare
+ * path expo-router hands `redirectSystemPath` (`device-login?code=…` or
+ * `/device-login?code=…`). When `server` is omitted on a web URL payload,
+ * falls back to that URL's origin.
+ */
+export function parseDeviceLoginPayload(
+  raw: string | null | undefined,
+): ParsedDeviceLoginPayload | null {
   const value = (raw ?? "").trim();
   if (!value) return null;
 
@@ -35,28 +80,67 @@ export function parseDeviceLoginCode(raw: string | null | undefined): string | n
   // `scheme://device-login?…`, `scheme:///device-login?…`, `scheme:device-login?…`
   // or a bare `device-login?…` / `/device-login?…`.
   const match =
-    /^(?:https?:\/\/[^/?#]+\/|[a-z][a-z0-9+.-]*:(?:\/\/)?)?\/*device-login\/?(\?[^#]*)?(?:#.*)?$/i.exec(value);
-  if (!match || !match[1]) return null;
+    /^(?:(https?:\/\/[^/?#]+)\/|[a-z][a-z0-9+.-]*:(?:\/\/)?)?\/*device-login\/?(\?[^#]*)?(?:#.*)?$/i.exec(
+      value,
+    );
+  if (!match || !match[2]) return null;
 
-  for (const pair of match[1].slice(1).split("&")) {
+  let code: string | null = null;
+  let explicitServer: string | null | undefined;
+
+  for (const pair of match[2].slice(1).split("&")) {
     const eq = pair.indexOf("=");
     const key = eq < 0 ? pair : pair.slice(0, eq);
-    if (key !== "code") continue;
-    let code: string;
+    if (key !== "code" && key !== "server") continue;
+    let decoded: string;
     try {
-      code = decodeURIComponent(eq < 0 ? "" : pair.slice(eq + 1));
+      decoded = decodeURIComponent(eq < 0 ? "" : pair.slice(eq + 1));
     } catch {
       return null;
     }
-    return CODE_PATTERN.test(code) ? code : null;
+    if (key === "code" && code === null) {
+      if (!CODE_PATTERN.test(decoded)) return null;
+      code = decoded;
+    } else if (key === "server" && explicitServer === undefined) {
+      const trimmed = decoded.trim();
+      if (!trimmed) {
+        explicitServer = null;
+      } else {
+        const normalized = normalizeDeviceLoginServer(trimmed);
+        if (!normalized) return null;
+        explicitServer = normalized;
+      }
+    }
   }
-  return null;
+
+  if (!code) return null;
+
+  if (explicitServer) {
+    return { code, server: explicitServer };
+  }
+  if (match[1]) {
+    const origin = normalizeDeviceLoginServer(match[1]);
+    if (!origin) return null;
+    return { code, server: origin };
+  }
+  return { code, server: null };
+}
+
+/**
+ * The `code` of a device-login QR payload or deep link, or null when `raw` is
+ * anything else.
+ */
+export function parseDeviceLoginCode(raw: string | null | undefined): string | null {
+  return parseDeviceLoginPayload(raw)?.code ?? null;
 }
 
 /** In-app route for a device-login link, for `+native-intent`; null otherwise. */
 export function deviceLoginRouteForLink(link: string | null | undefined): string | null {
-  const code = parseDeviceLoginCode(link);
-  return code ? `/device-login?code=${encodeURIComponent(code)}` : null;
+  const parsed = parseDeviceLoginPayload(link);
+  if (!parsed) return null;
+  const params = new URLSearchParams({ code: parsed.code });
+  if (parsed.server) params.set("server", parsed.server);
+  return `/device-login?${params.toString()}`;
 }
 
 // ── Cloud API ────────────────────────────────────────────────────────────────
@@ -259,14 +343,23 @@ export async function runDeviceLogin(args: {
 
 export type DeviceLoginEndedOutcome = Exclude<DeviceLoginOutcome, { kind: "signedIn" | "cancelled" }>;
 
+export type DeviceLoginServerProbeFailure = Exclude<ProbeOutcome, { kind: "reachable" }>;
+
+function defaultServerProbeError(outcome: DeviceLoginServerProbeFailure): string {
+  if (outcome.kind === "badStatus") {
+    return `That server answered with HTTP ${outcome.status} — it doesn't look like a TeamClu Cloud API.`;
+  }
+  return `Can't reach that server: ${outcome.reason}`;
+}
+
 export type DeviceLoginPhase =
   /**
    * Opened by a link rather than the in-app scanner. A link can be planted by
    * someone else (login CSRF: their desktop's code would sign this phone into
-   * *their* account), so nothing is claimed until the user says this is their
-   * own computer's code.
+   * *their* account, or point the app at another server), so nothing is claimed
+   * or switched until the user says this is their own computer's code.
    */
-  | { kind: "confirmLink"; code: string }
+  | { kind: "confirmLink"; code: string; server: string | null }
   | { kind: "scanning"; notice: "notDeviceLoginCode" | null }
   | { kind: "claiming" }
   | { kind: "waiting"; claim: DeviceLoginClaim }
@@ -289,18 +382,29 @@ export type DeviceLoginFlow = {
 /**
  * The scanner screen's state machine, kept free of React so it can be tested.
  * `initialCode` (from a deep link or the landing page's 打开 App button) starts
- * at `confirmLink`; a scanned code claims immediately.
+ * at `confirmLink`; a scanned code claims immediately. When a QR/link carries a
+ * `server` different from `currentServer()` and `adoptServer` is provided, the
+ * flow probes `/v1/config/public`, persists & rebuilds the server stack, then
+ * claims against that server.
  */
 export function createDeviceLoginFlow(args: {
   client: DeviceLoginClient;
   deviceLabel: string;
   adopt: (refreshToken: string) => Promise<void>;
   initialCode?: string | null;
+  initialServer?: string | null;
+  currentServer?: () => string | null;
+  probeServer?: (server: string) => Promise<ProbeOutcome>;
+  adoptServer?: (server: string) => Promise<void>;
+  createClient?: (baseUrl: string) => DeviceLoginClient;
+  formatServerError?: (outcome: DeviceLoginServerProbeFailure) => string;
   sleep?: (ms: number) => Promise<void>;
   intervalMs?: number;
 }): DeviceLoginFlow {
+  const initialServer = normalizeDeviceLoginServer(args.initialServer);
+  let activeClient = args.client;
   let phase: DeviceLoginPhase = args.initialCode
-    ? { kind: "confirmLink", code: args.initialCode }
+    ? { kind: "confirmLink", code: args.initialCode, server: initialServer }
     : { kind: "scanning", notice: null };
   // Bumped on every start, scan-again and dispose, so a superseded run goes quiet.
   let run = 0;
@@ -312,30 +416,57 @@ export function createDeviceLoginFlow(args: {
     for (const listener of listeners) listener();
   };
 
-  const start = (code: string) => {
+  const start = (code: string, server: string | null) => {
     const mine = ++run;
     const isCancelled = () => run !== mine;
     set({ kind: "claiming" });
-    void runDeviceLogin({
-      client: args.client,
-      code,
-      deviceLabel: args.deviceLabel,
-      isCancelled,
-      sleep: args.sleep,
-      intervalMs: args.intervalMs,
-      onClaimed: (claim) => {
-        if (!isCancelled()) set({ kind: "waiting", claim });
-      },
-      adopt: async (refreshToken) => {
-        if (!isCancelled()) set({ kind: "signingIn" });
-        // On success the onboarding route leaves `needsAuth` and the route
-        // file redirects away from the screen.
-        await args.adopt(refreshToken);
-      },
-    }).then((outcome) => {
+    void (async () => {
+      const targetServer = normalizeDeviceLoginServer(server);
+      const current = normalizeDeviceLoginServer(args.currentServer?.());
+      if (targetServer && args.adoptServer && targetServer !== current) {
+        const probe = await (args.probeServer ?? probeServerEndpoint)(targetServer);
+        if (isCancelled()) return;
+        if (probe.kind !== "reachable") {
+          const message = args.formatServerError
+            ? args.formatServerError(probe)
+            : defaultServerProbeError(probe);
+          set({ kind: "ended", outcome: { kind: "failed", message } });
+          return;
+        }
+        try {
+          await args.adoptServer(targetServer);
+        } catch (error) {
+          if (!isCancelled()) {
+            set({ kind: "ended", outcome: { kind: "failed", message: messageOf(error) } });
+          }
+          return;
+        }
+        if (isCancelled()) return;
+        activeClient = (
+          args.createClient ?? ((baseUrl: string) => createDeviceLoginClient({ baseUrl }))
+        )(targetServer);
+      }
+
+      const outcome = await runDeviceLogin({
+        client: activeClient,
+        code,
+        deviceLabel: args.deviceLabel,
+        isCancelled,
+        sleep: args.sleep,
+        intervalMs: args.intervalMs,
+        onClaimed: (claim) => {
+          if (!isCancelled()) set({ kind: "waiting", claim });
+        },
+        adopt: async (refreshToken) => {
+          if (!isCancelled()) set({ kind: "signingIn" });
+          // On success the onboarding route leaves `needsAuth` and the route
+          // file redirects away from the screen.
+          await args.adopt(refreshToken);
+        },
+      });
       if (isCancelled() || outcome.kind === "signedIn" || outcome.kind === "cancelled") return;
       set({ kind: "ended", outcome });
-    });
+    })();
   };
 
   return {
@@ -350,9 +481,9 @@ export function createDeviceLoginFlow(args: {
       // The scanner reports the same code many times a second; a one-time
       // code must be claimed once.
       if (phase.kind !== "scanning") return;
-      const code = parseDeviceLoginCode(data);
-      if (code) {
-        start(code);
+      const parsed = parseDeviceLoginPayload(data);
+      if (parsed) {
+        start(parsed.code, parsed.server);
         return;
       }
       if (lastRejected === data) return;
@@ -361,7 +492,7 @@ export function createDeviceLoginFlow(args: {
     },
     confirmLink() {
       if (phase.kind !== "confirmLink") return;
-      start(phase.code);
+      start(phase.code, phase.server);
     },
     scanAgain() {
       run += 1;

@@ -27,6 +27,8 @@ import { MessageStatusDot } from "./MessageStatusDot";
 import { ActorLabel } from "./ActorLabel";
 import { MessageTokenUsage } from "./MessageTokenUsage";
 import { MessageTokenSummary } from "./MessageTokenSummary";
+import { formatReplyPoints } from "@/lib/ui/credit-points";
+import { parseTeamGatewayTierId } from "@/lib/agent/team-model-label";
 import { MessageStarRating } from "./MessageStarRating";
 import { splitAssistantProcessAndFinalParts } from "@/lib/agent/agent-reply-transcript";
 import { agentReplyTextsEquivalent } from "@/lib/agent/agent-reply-text";
@@ -450,6 +452,26 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
     !latestMessage.isStreaming &&
     Boolean(textContent) &&
     !(tokenGroupInfo?.hideTokenUsage ?? false);
+
+  const replyPoints =
+    !isUser &&
+    !latestMessage.isStreaming &&
+    typeof latestMessage.credits === "number" &&
+    latestMessage.credits > 0 &&
+    parseTeamGatewayTierId(latestMessage.modelID ?? "")
+      ? formatReplyPoints(latestMessage.credits)
+      : null;
+  const replyCreditsMeta = replyPoints ? (
+    <span
+      className="ml-0.5 font-mono text-[11px] tabular-nums text-faint"
+      data-testid="reply-credits"
+      title={t("chat.replyCredits", "消耗 {{points}} 积分", {
+        points: replyPoints,
+      })}
+    >
+      {t("chat.replyCreditsShort", "{{points}} 积分", { points: replyPoints })}
+    </span>
+  ) : null;
 
   if (
     latestMessage.hidden ||
@@ -952,6 +974,7 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
           hideThread={suppressThreadBadge}
           allowStartThread={allowStartThread}
           actionsRevealed={copied || actionsAlwaysVisible}
+          metaSlot={replyCreditsMeta}
           copySlot={
             <>
               {shouldShowAssistantCopyAction ? (
@@ -999,6 +1022,22 @@ const ChatMessageBody = React.memo(function ChatMessageBody({
 
       {/* An agent created an app in this turn: offer to link the session (#1885) */}
       {!isUser && !latestMessage.isStreaming && <AppLinkPrompt message={latestMessage} />}
+
+      {!isUser &&
+      !latestMessage.isStreaming &&
+      replyCreditsMeta &&
+      !activeSessionId ? (
+        <div
+          className={cn(
+            "mt-1 flex items-center pl-1 transition-opacity",
+            actionsAlwaysVisible
+              ? "opacity-100"
+              : "opacity-0 group-hover/msg:opacity-100",
+          )}
+        >
+          {replyCreditsMeta}
+        </div>
+      ) : null}
 
       {/* Token usage summary for assistant messages */}
       {!isUser && !latestMessage.isStreaming && latestMessage.tokens && !tokenGroupInfo?.hideTokenUsage && (

@@ -15,6 +15,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::approval_token;
 use super::auth::{require_scope, Principal};
 use super::errors::{ErrorCode, HttpError};
 use super::state::HttpState;
@@ -517,26 +518,34 @@ pub async fn submit_approval(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
+/// Said when a command does not name the conversation it runs in.
+const NO_CALLER: &str = "cannot tell which running turn this belongs to; run amuxd approval from the agent's own shell";
+
+/// Said when the turn holds more than one person's messages.
+const MIXED_SENDERS: &str = "more than one person's messages are part of this turn, so it has no single requester; ask them to send their requests separately";
+
 /// The session and human message behind this command.
+///
+/// The command has to say which conversation it runs in. "The only turn
+/// running on this machine" is not an answer: it can be someone else's.
 async fn asking_turn(
     state: &HttpState,
     caller: Option<&ApprovalCaller>,
 ) -> Result<(String, String), HttpError> {
+    let caller = caller.ok_or_else(|| HttpError::new(ErrorCode::Conflict, NO_CALLER))?;
+    let session = caller_session(state, caller)?;
     let mut triggers = state.runtime.active_approval_triggers().await;
-    if let Some(caller) = caller {
-        let session = caller_session(state, caller)?;
-        triggers.retain(|(session_id, _)| *session_id == session);
-    }
+    triggers.retain(|trigger| trigger.session_id == session);
     match triggers.as_slice() {
         [] => Err(HttpError::new(
             ErrorCode::Conflict,
             "no active session turn; run amuxd approval from the skill while answering a person",
         )),
-        [one] => Ok(one.clone()),
-        _ => Err(HttpError::new(
-            ErrorCode::Conflict,
-            "cannot tell which running turn this belongs to; run amuxd approval from the agent's own shell",
-        )),
+        // Neither the first sender nor the latest would do: either way one
+        // person's instruction would run with another person's permissions.
+        [one] if one.mixed_senders => Err(HttpError::new(ErrorCode::Conflict, MIXED_SENDERS)),
+        [one] => Ok((one.session_id.clone(), one.message_id.clone())),
+        _ => Err(HttpError::new(ErrorCode::Conflict, NO_CALLER)),
     }
 }
 
@@ -558,8 +567,12 @@ pub struct ApprovalCallBody {
 pub(crate) const CALL_RESULT_UNKNOWN: &str = "the result is unknown and the change may have been made; check the business system, do not retry";
 
 /// `POST /v1/team/approval-calls` — one write request to a business system.
-/// The cloud sends it now or holds it for approval. A lost answer must not
-/// read as "unavailable, try again": the write may already have happened.
+///
+/// Who sends it depends on the connection. For a token connection the cloud
+/// signs who asked and this machine sends the request; the business system
+/// answers, refuses, or holds it for approval. For any other connection the
+/// cloud sends it now or holds it for approval. Either way a lost answer must
+/// not read as "unavailable, try again": the write may already have happened.
 pub async fn approval_call(
     principal: Principal,
     State(state): State<HttpState>,
@@ -569,6 +582,43 @@ pub async fn approval_call(
     let (backend, team_id) = backend_and_team(&state)?;
     let connection = non_empty(&body.connection, "connection")?;
     let (session_id, trigger_message_id) = asking_turn(&state, body.caller.as_ref()).await?;
+    let reason = body
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Ask for a token first. Only the digest of the body goes to the cloud.
+    let method = body.method.trim().to_ascii_uppercase();
+    let body_text = approval_token::body_text(&body.body)?;
+    let mut ask = json!({
+        "connection": connection,
+        "method": method,
+        "path": body.path,
+        "bodySha256": approval_token::body_digest(&body_text),
+        "sessionId": session_id,
+        "triggerMessageId": trigger_message_id,
+    });
+    if let Some(reason) = reason {
+        ask["reason"] = json!(reason);
+    }
+    let granted = backend
+        .cloud_request(
+            reqwest::Method::POST,
+            &format!("/v1/teams/{}/approval-tokens", enc(&team_id)),
+            Some(ask),
+        )
+        .await;
+    if !approval_token::cloud_sends_it(&granted) {
+        // Nothing has been sent yet, so a refusal here is an ordinary one.
+        let grant = approval_token::Grant::read(&reply(granted)?)?;
+        return approval_token::send_and_report(
+            backend, &team_id, &grant, &method, &body.path, &body_text,
+        )
+        .await
+        .map(Json);
+    }
+
     let mut payload = json!({
         "connection": connection,
         "method": body.method,
@@ -845,6 +895,46 @@ pub async fn get_approval(
             .await,
     )?;
     Ok(Json(body))
+}
+
+/// `POST /v1/team/approval-requests/:id/run` — send a request that was
+/// approved on a token connection.
+///
+/// The cloud hands back the request as it was stored, with a token that also
+/// names the approver. It does so once, and only to the agent that submitted
+/// the request, so nothing here names a session or a message, and the model
+/// does not put the request together again.
+pub async fn run_approved(
+    principal: Principal,
+    State(state): State<HttpState>,
+    Path(request_id): Path<String>,
+) -> Result<Json<Value>, HttpError> {
+    require_scope(&principal, "workspace:write")?;
+    let (backend, team_id) = backend_and_team(&state)?;
+    let id = enc(non_empty(&request_id, "request id")?);
+    let granted = reply(
+        backend
+            .cloud_request(
+                reqwest::Method::POST,
+                &format!("/v1/teams/{}/approval-requests/{id}/token", enc(&team_id)),
+                Some(json!({})),
+            )
+            .await,
+    )?;
+    let grant = approval_token::Grant::read(&granted)?;
+    let stored = &granted["request"];
+    let (Some(method), Some(path), Some(body_text)) = (
+        stored["method"].as_str(),
+        stored["path"].as_str(),
+        stored["bodyText"].as_str(),
+    ) else {
+        return Err(HttpError::runtime_unavailable(
+            "the Cloud API answered without the stored request; nothing was sent",
+        ));
+    };
+    approval_token::send_and_report(backend, &team_id, &grant, method, path, body_text)
+        .await
+        .map(Json)
 }
 
 /// `DELETE /v1/team/sessions/:id/participants/:actor_id`

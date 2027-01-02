@@ -1,4 +1,4 @@
-import { basenameOf, dirnameOf, isSamePath, joinPathLike } from '@/lib/fs-path';
+import { basenameOf, dirnameOf, isSamePath, joinPathLike, normalizePathForCompare } from '@/lib/fs-path';
 import { disambiguatedName } from '@/lib/knowledge/documents-add';
 import { isTauri } from '@/lib/utils';
 
@@ -11,7 +11,8 @@ export async function createNewFile(
   try {
     const { writeTextFile } = await import("@tauri-apps/plugin-fs");
     const fullPath = joinPathLike(dirPath, fileName);
-    await writeTextFile(fullPath, "");
+    // `createNew` fails on an existing file. A plain write would empty it.
+    await writeTextFile(fullPath, "", { createNew: true });
     return true;
   } catch (error) {
     console.error("[FileTree] Failed to create file:", error);
@@ -35,10 +36,39 @@ export async function createNewFolder(
   }
 }
 
+/** Whether something is already on disk at `path`. False when that cannot be checked. */
+export async function pathExists(path: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    const { exists } = await import("@tauri-apps/plugin-fs");
+    return await exists(path);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether renaming onto `newPath` would replace something else.
+ *
+ * `rename` silently replaces an existing file on every platform. A change of
+ * case only is the exception: Windows and macOS report the new spelling as
+ * existing because it is the same file, so the listing decides instead.
+ */
+async function renameWouldReplace(oldPath: string, newPath: string): Promise<boolean> {
+  const { exists, readDir } = await import("@tauri-apps/plugin-fs");
+  if (!(await exists(newPath))) return false;
+  const fold = (path: string) => normalizePathForCompare(path).normalize("NFC").toLowerCase();
+  if (fold(oldPath) !== fold(newPath)) return true;
+  const name = basenameOf(newPath);
+  return (await readDir(dirnameOf(newPath))).some((entry) => entry.name === name);
+}
+
+/** Rename in place. Refuses (false) when the new name is already taken. */
 export async function renameItem(oldPath: string, newPath: string): Promise<boolean> {
   if (!isTauri()) return false;
   try {
     const { rename } = await import("@tauri-apps/plugin-fs");
+    if (await renameWouldReplace(oldPath, newPath)) return false;
     await rename(oldPath, newPath);
     return true;
   } catch (error) {
@@ -102,13 +132,15 @@ export async function openInTerminal(dirPath: string): Promise<void> {
   }
 }
 
+/** Move into `toDir`. Refuses (false) when that name is already taken there. */
 export async function moveItem(fromPath: string, toDir: string): Promise<boolean> {
   if (!isTauri()) return false;
   try {
-    const { rename } = await import("@tauri-apps/plugin-fs");
+    const { exists, rename } = await import("@tauri-apps/plugin-fs");
     const fileName = basenameOf(fromPath);
     const newPath = joinPathLike(toDir, fileName);
     if (isSamePath(fromPath, newPath)) return false;
+    if (await exists(newPath)) return false;
     await rename(fromPath, newPath);
     return true;
   } catch (error) {
@@ -118,6 +150,9 @@ export async function moveItem(fromPath: string, toDir: string): Promise<boolean
 }
 
 export type CopyItemResult = { ok: true } | { ok: false; reason: string }
+export type CopyItemDestinationResult =
+  | { ok: true; destPath: string }
+  | { ok: false; reason: string }
 
 export type CopyItemOptions = {
   /**
@@ -131,6 +166,11 @@ export type CopyItemOptions = {
    * Applied to the children, not to the directory's own name.
    */
   reservedIn?: (dir: string) => ReadonlySet<string>
+  /**
+   * Optional preferred basename at the destination (still disambiguated if
+   * that name already exists on disk or in `reservedNames`).
+   */
+  destName?: string
 }
 
 async function pickCopyName(
@@ -158,24 +198,21 @@ function copyErrorReason(error: unknown): string {
 }
 
 /**
- * Recursively copy a file or directory into `targetDir`.
- *
- * The `reason` is the filesystem error the caller can show. It is not a new
- * format restriction — a path the copy cannot read (missing, not permitted)
- * says so, and everything else is copied.
+ * Recursively copy a file or directory into `targetDir` and return the created
+ * destination path on success.
  */
-export async function copyItemWithReason(
+export async function copyItemToDestination(
   sourcePath: string,
   targetDir: string,
   options?: CopyItemOptions,
-): Promise<CopyItemResult> {
+): Promise<CopyItemDestinationResult> {
   if (!isTauri()) return { ok: false, reason: 'not-desktop' }
   try {
     const { exists, readDir, readFile, writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
     // The name comes from the last segment under either separator: the file
     // dialog hands back `C:\…` on Windows, and cutting at `/` alone used the
     // whole path as the name, so the write failed on the colon.
-    const name = basenameOf(sourcePath);
+    const name = options?.destName?.trim() || basenameOf(sourcePath);
     // On-disk collisions and listed-but-not-downloaded names share one
     // spelling (" copy", then " copy N"). The listed name is never written.
     const destName = await pickCopyName(name, targetDir, options?.reservedNames, exists);
@@ -193,19 +230,35 @@ export async function copyItemWithReason(
         : undefined
       for (const entry of entries) {
         const childPath = joinPathLike(sourcePath, entry.name);
-        const child = await copyItemWithReason(childPath, destPath, childOptions);
+        const child = await copyItemToDestination(childPath, destPath, childOptions);
         if (!child.ok) return child;
       }
-      return { ok: true };
+      return { ok: true, destPath };
     } catch {
       const bytes = await readFile(sourcePath);
       await writeFile(destPath, bytes);
-      return { ok: true };
+      return { ok: true, destPath };
     }
   } catch (error) {
     console.error("[FileTree] Failed to copy item:", error);
     return { ok: false, reason: copyErrorReason(error) };
   }
+}
+
+/**
+ * Recursively copy a file or directory into `targetDir`.
+ *
+ * The `reason` is the filesystem error the caller can show. It is not a new
+ * format restriction — a path the copy cannot read (missing, not permitted)
+ * says so, and everything else is copied.
+ */
+export async function copyItemWithReason(
+  sourcePath: string,
+  targetDir: string,
+  options?: CopyItemOptions,
+): Promise<CopyItemResult> {
+  const result = await copyItemToDestination(sourcePath, targetDir, options);
+  return result.ok ? { ok: true } : result;
 }
 
 /** Recursively copy a file or directory to a target directory */

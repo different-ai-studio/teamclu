@@ -139,12 +139,18 @@ impl CoreSink {
         Self::report(channel, &external_id, result);
     }
 
-    /// Tell the chat its message is not being answered, and why.
-    async fn notify(driver: Arc<dyn ChannelDriver>, to: Conversation, text: String) {
+    /// Tell the chat what became of its message. `transient` is for a notice
+    /// that means nothing once the running turn ends.
+    async fn notify(
+        driver: Arc<dyn ChannelDriver>,
+        to: Conversation,
+        text: String,
+        transient: bool,
+    ) {
         let out = OutboundMessage {
             text,
-            attachments: Vec::new(),
-            question: None,
+            transient,
+            ..Default::default()
         };
         if let Err(e) = driver.deliver(&to, None, &out).await {
             tracing::warn!(error = %e, "gateway: queue notice could not be delivered");
@@ -282,7 +288,7 @@ impl InboundSink for CoreSink {
                                     return;
                                 }
                             }
-                            Self::notify(notify_driver, notify_conversation, text).await;
+                            Self::notify(notify_driver, notify_conversation, text, false).await;
                         })
                     })),
                 },
@@ -308,6 +314,7 @@ impl InboundSink for CoreSink {
                             queued_driver,
                             conversation,
                             i18n::t(MsgKey::QueuedBehind(position), i18n::locale()),
+                            true,
                         )
                         .await;
                     }

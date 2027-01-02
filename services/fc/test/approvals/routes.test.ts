@@ -13,6 +13,8 @@ function fakeRepo() {
     listApprovalConnections: rec("listApprovalConnections", []),
     createApprovalConnection: rec("createApprovalConnection", { id: "c-1" }),
     updateApprovalConnection: rec("updateApprovalConnection", { id: "c-1" }),
+    rotateApprovalConnectionKey: rec("rotateApprovalConnectionKey", { id: "c-1", signingKeyId: "k_new" }),
+    putApprovalConnectionApprovers: rec("putApprovalConnectionApprovers", { id: "c-1", approverRoleIds: ["r-1"] }),
     listApprovalActions: rec("listApprovalActions", []),
     testApprovalRead: rec("testApprovalRead", { values: {}, fields: {}, missing: [] }),
     putApprovalAction: rec("putApprovalAction", { code: "customer.update_phone" }),
@@ -23,6 +25,9 @@ function fakeRepo() {
     getApprovalRequest: rec("getApprovalRequest", { id: "r-1" }),
     approveApprovalRequest: rec("approveApprovalRequest", { id: "r-1", status: "succeeded" }),
     rejectApprovalRequest: rec("rejectApprovalRequest", { id: "r-1", status: "rejected" }),
+    issueApprovalToken: rec("issueApprovalToken", { callId: "k-1", token: "jwt", baseUrl: "https://crm.example.com" }),
+    reportApprovalTokenResult: rec("reportApprovalTokenResult", { recorded: true }),
+    takeApprovedRequestToken: rec("takeApprovedRequestToken", { callId: "k-2", token: "jwt" }),
   };
 }
 
@@ -93,4 +98,37 @@ test("config routes reach the repository", async () => {
     ["listApprovalConnections", "createApprovalConnection", "updateApprovalConnection", "putApprovalAction", "putApprovalActionRoles"],
   );
   assert.deepEqual(repo.calls[0].args, ["t-1", { sessionId: "s-1", triggerMessageId: "m-1" }]);
+});
+
+test("a token connection's key and approvers have their own routes", async () => {
+  const repo = fakeRepo();
+  const rotated = await call(repo, "POST", "/v1/teams/t-1/approval-connections/c-1/rotate-key");
+  assert.equal(rotated.statusCode, 200);
+  assert.equal(JSON.parse(rotated.body).signingKeyId, "k_new");
+  const approvers = await call(repo, "PUT", "/v1/teams/t-1/approval-connections/c-1/approvers", { roleIds: ["r-1"] });
+  assert.equal(approvers.statusCode, 200);
+  assert.deepEqual(repo.calls, [
+    { method: "rotateApprovalConnectionKey", args: ["t-1", "c-1"] },
+    { method: "putApprovalConnectionApprovers", args: ["t-1", "c-1", { roleIds: ["r-1"] }] },
+  ]);
+});
+
+test("the token routes hand the team, the ids and the body to the repository", async () => {
+  const repo = fakeRepo();
+  const ask = { connection: "crm", method: "PATCH", path: "/customers/C001", bodySha256: "0".repeat(64) };
+  const issued = await call(repo, "POST", "/v1/teams/t-1/approval-tokens", ask);
+  assert.equal(issued.statusCode, 201);
+  assert.equal(JSON.parse(issued.body).callId, "k-1");
+
+  const report = { outcome: "succeeded", httpStatus: 200 };
+  assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-tokens/k-1/result", report)).statusCode, 200);
+  assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-requests/r-1/token", {})).statusCode, 201);
+  assert.equal((await call(repo, "POST", "/v1/teams/t-1/approval-requests/r-1/token")).statusCode, 201);
+
+  assert.deepEqual(repo.calls, [
+    { method: "issueApprovalToken", args: ["t-1", ask] },
+    { method: "reportApprovalTokenResult", args: ["t-1", "k-1", report] },
+    { method: "takeApprovedRequestToken", args: ["t-1", "r-1"] },
+    { method: "takeApprovedRequestToken", args: ["t-1", "r-1"] },
+  ]);
 });

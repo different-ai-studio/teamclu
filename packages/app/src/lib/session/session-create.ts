@@ -280,8 +280,8 @@ export function prefetchLocalDaemonWorkspaceBinding(
   })
 }
 
-/** @internal Drop prefetched bindings between tests. */
-export function resetWorkspaceBindingPrefetchForTests(): void {
+/** Drop prefetched bindings: a workspace was archived or restored. */
+export function invalidateWorkspaceBindingPrefetch(): void {
   workspaceBindingPrefetch.clear()
 }
 

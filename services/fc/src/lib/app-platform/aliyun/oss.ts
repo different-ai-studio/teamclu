@@ -11,8 +11,10 @@ import {
   OSS_REGION,
 } from "../../oss.js";
 import { isZipArtifact, validArchiveSource, type ZipArtifact } from "../../app-environments/archive-evidence.js";
+import { ApiError } from "../../http-utils.js";
 import type { ReleaseArchiveDriver } from "../provider.js";
 import { appsRegion } from "../region.js";
+import { readDeployZip } from "./deploy-zip.js";
 
 /** OSS's server-calculated object CRC64 is outside the S3 output model. */
 export async function readOssArchiveChecksum(
@@ -28,6 +30,27 @@ export async function readOssArchiveChecksum(
     return undefined;
   }
   return headers.crc64();
+}
+
+/** Legacy deployments still use their reserved staging key directly. */
+export async function verifyStagedOssZip(
+  client: S3Client, bucket: string, key: string, signal?: AbortSignal,
+): Promise<string> {
+  const deadline = AbortSignal.timeout(60_000);
+  const abortSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const command = new GetObjectCommand({ Bucket: bucket, Key: key });
+    const headers = nativeHeaders(command);
+    const reply = await client.send(command, { abortSignal });
+    if (!reply.Body) throw Error();
+    await readDeployZip(reply.Body as Readable, reply.ContentLength, abortSignal);
+    const checksum = headers.crc64();
+    if (!checksum || !/^[0-9]{1,20}$/.test(checksum) || BigInt(checksum) > (1n << 64n) - 1n) throw Error();
+    return checksum;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(503, "archive_unverified", "The deployment archive could not be verified");
+  }
 }
 
 /**
@@ -264,7 +287,7 @@ async function singleVersion(client: S3Client, Bucket: string, Key: string) {
   if (!page.Versions?.length) return null;
   const [v] = page.Versions;
   if (page.Versions.length !== 1 || v.Key !== Key || !v.IsLatest || !validVersion(v.VersionId)
-    || !Number.isSafeInteger(v.Size) || v.Size <= 0) throw Error();
+    || !Number.isSafeInteger(v.Size) || v.Size < 0) throw Error();
   return { id: v.VersionId, size: v.Size };
 }
 
@@ -346,10 +369,10 @@ function nativeHeaders(command: Pick<S3Client, "middlewareStack">) {
 
 type Version = { id: string; size: number };
 
-async function getVersion(client: S3Client, Bucket: string, Key: string, version: Version) {
+async function getVersion(client: S3Client, Bucket: string, Key: string, version: Version, signal?: AbortSignal) {
   const command = new GetObjectCommand({ Bucket, Key, VersionId: version.id });
   const headers = nativeHeaders(command);
-  const reply = await client.send(command);
+  const reply = await client.send(command, { abortSignal: signal });
   const body = reply.Body as Readable;
   try {
     if (!body || headers.version(reply.VersionId) !== version.id || reply.ContentLength !== version.size) throw Error();
@@ -360,13 +383,21 @@ async function getVersion(client: S3Client, Bucket: string, Key: string, version
   }
 }
 
-async function verifyVersion(client: S3Client, bucket: string, key: string, version: Version, digest: string) {
+async function verifyVersion(client: S3Client, bucket: string, key: string, version: Version, digest: string,
+  checkZip = false) {
   const hash = createHash("sha256");
-  const { body, crc64 } = await getVersion(client, bucket, key, version);
+  const signal = checkZip ? AbortSignal.timeout(60_000) : undefined;
+  const { body, crc64 } = await getVersion(client, bucket, key, version, signal);
   let length = 0;
-  for await (const chunk of body) {
-    length += chunk.length;
-    hash.update(chunk);
+  if (checkZip) {
+    const bytes = await readDeployZip(body, version.size, signal);
+    length = bytes.length;
+    hash.update(bytes);
+  } else {
+    for await (const chunk of body) {
+      length += chunk.length;
+      hash.update(chunk);
+    }
   }
   if (length !== version.size || "sha256:" + hash.digest("hex") !== digest) throw Error();
   return crc64;
@@ -414,7 +445,7 @@ export async function sealOssArchive(client: S3Client, profile: AppsOssProfile, 
   await assertReleaseBucket(client, profile, account);
   const version = await singleVersion(client, bucket, stage);
   if (!version) throw Error();
-  await verifyVersion(client, bucket, stage, version, expectedDigest);
+  await verifyVersion(client, bucket, stage, version, expectedDigest, true);
   const id = createHash("sha256").update(JSON.stringify([bucket, stage, version.id])).digest("hex");
   const artifact = await publish(client, bucket, stage, version, prefix + id + "/code.zip", expectedDigest, async () => {
     await assertSingle(client, bucket, stage, version);
@@ -448,7 +479,7 @@ export async function resolveOssArchive(client: S3Client, profile: AppsOssProfil
   if (!validArchiveSource(bucket, key, artifact, { appId, attemptId })) throw Error();
   const version = { id: versionId, size };
   await assertReleaseBucket(client, profile, account);
-  if (await verifyVersion(client, bucket, key, version, digest) !== crc64) throw Error();
+  if (await verifyVersion(client, bucket, key, version, digest, true) !== crc64) throw Error();
   // HEAD only identifies which version FC would fetch. Trust the pinned GET.
   if (await currentVersion(client, bucket, key) === versionId) return artifact;
   const sibling = prefix + randomBytes(32).toString("hex") + "/code.zip";

@@ -5468,35 +5468,142 @@ test("upsertWorkspace without id reuses existing row by (teamId, path)", async (
   assert.equal(out.id, "ws-existing");
 });
 
-test("upsertWorkspace reuses archived row with the same name instead of inserting", async () => {
-  const calls: any[] = [];
-  const repo = appsRepo(appsSupabase({
-    calls,
-    seed: {
-      workspaces: [{
-        id: "ws-archived",
-        team_id: "team-b",
-        name: "legacy",
-        path: "/tmp/legacy",
-        agent_id: "agent-1",
-        archived: true,
-      }],
+// In-memory tables for the name-conflict tests below, which read the rows
+// afterwards. The double does not enforce the database's unique indexes, so
+// `assertWorkspacesUnique` checks them.
+function workspaceState(workspaces: any[], extra: any = {}): any {
+  return {
+    apps: [], actors: [], app_member_access: [], app_env_vars: [], app_secrets: [], app_cron_jobs: [],
+    teams: [{ id: "team-1", oid: "org-1" }], agents: [], agent_member_access: [], session_read_markers: [],
+    session_participants: [], sessions: [],
+    workspaces: workspaces.map((w) => ({
+      team_id: "team-b", agent_id: "agent-1", archived: false,
+      updated_at: "2026-12-01T00:00:00+00:00", path_key: w.path, ...w,
+    })),
+    ...extra,
+  };
+}
+
+function assertWorkspacesUnique(state: any) {
+  const names = state.workspaces.map((w: any) => `${w.team_id}|${w.agent_id}|${w.name}`);
+  assert.equal(new Set(names).size, names.length, `workspaces_team_id_agent_id_name_key: ${names.join(", ")}`);
+  const live = state.workspaces.filter((w: any) => !w.archived && w.path_key).map((w: any) => `${w.team_id}|${w.path_key}`);
+  assert.equal(new Set(live).size, live.length, `workspaces_team_path_unique: ${live.join(", ")}`);
+}
+
+// It used to take the archived row over: `/a/app`'s chats came back and ran in
+// `/b/app`.
+test("upsertWorkspace leaves an archived workspace of the same name at another path alone", async () => {
+  const archivedAt = "2026-12-01T00:00:00+00:00";
+  const state = workspaceState(
+    [{ id: "ws-archived", name: "app", path: "/a/app", archived: true, updated_at: archivedAt }],
+    {
+      session_participants: [{ session_id: "s-old", workspace_id: "ws-archived" }],
+      sessions: [{ id: "s-old", archived_at: archivedAt }],
     },
-  }));
+  );
+  const repo = appsRepo(appsSupabase({ sharedState: state }));
 
   const out = await repo.upsertWorkspace({
-    teamId: "team-b",
-    name: "legacy",
-    path: "/tmp/legacy-new",
-    agentId: "agent-1",
-    archived: false,
+    teamId: "team-b", name: "app", path: "/b/app", agentId: "agent-1", archived: false,
   });
 
-  const upsert = workspaceWrite(calls);
-  assert.equal(upsert?.row.id, "ws-archived");
-  assert.equal(upsert?.row.archived, false);
-  assert.equal(upsert?.row.path, "/tmp/legacy-new");
+  assert.notEqual(out.id, "ws-archived");
+  assert.equal(out.name, "app (2)", "the archived row still holds the name");
+  assert.equal(out.path, "/b/app");
+  const old = state.workspaces.find((w: any) => w.id === "ws-archived");
+  assert.equal(old.path, "/a/app");
+  assert.equal(old.archived, true);
+  assert.equal(state.sessions[0].archived_at, archivedAt, "its sessions stay archived");
+  assertWorkspacesUnique(state);
+});
+
+test("upsertWorkspace revives an archived workspace by name when neither has a folder", async () => {
+  const state = workspaceState([{ id: "ws-archived", name: "legacy", path: null, archived: true }]);
+  const repo = appsRepo(appsSupabase({ sharedState: state }));
+
+  const out = await repo.upsertWorkspace({ teamId: "team-b", name: "legacy", agentId: "agent-1" });
+
   assert.equal(out.id, "ws-archived");
+  assert.equal(state.workspaces.length, 1);
+  assert.equal(state.workspaces[0].archived, false);
+});
+
+// Clients send the folder's name, so re-adding `/b/app` asks for `app` again.
+for (const archived of [false, true]) {
+  test(`upsertWorkspace re-adding a disambiguated folder keeps its name (archived: ${archived})`, async () => {
+    const state = workspaceState([
+      { id: "ws-1", name: "app", path: "/a/app" },
+      { id: "ws-2", name: "app (2)", path: "/b/app", archived },
+    ]);
+    const repo = appsRepo(appsSupabase({ sharedState: state }));
+
+    const out = await repo.upsertWorkspace({
+      teamId: "team-b", name: "app", path: "/b/app", agentId: "agent-1",
+    });
+
+    assert.equal(out.id, "ws-2");
+    assert.equal(out.name, "app (2)");
+    assert.equal(state.workspaces.find((w: any) => w.id === "ws-2").archived, false);
+    assertWorkspacesUnique(state);
+  });
+}
+
+// The name must be free for the agent that owns the row, not for the caller.
+test("upsertWorkspace checks the name against the row's own agent", async () => {
+  const state = workspaceState([
+    { id: "ws-1", name: "app", path: "/a/app" },
+    { id: "ws-2", name: "app (2)", path: "/b/app" },
+  ]);
+  const repo = appsRepo(appsSupabase({ sharedState: state }));
+
+  const out = await repo.upsertWorkspace({
+    teamId: "team-b", name: "app", path: "/b/app", agentId: "agent-2",
+  });
+
+  assert.equal(out.id, "ws-2");
+  assert.equal(out.name, "app (2)");
+  assertWorkspacesUnique(state);
+});
+
+test("upsertWorkspace picks a folder's live row over its archived duplicates", async () => {
+  const state = workspaceState([
+    { id: "ws-dup", name: "app old", path: "/a/app", archived: true, updated_at: "2026-12-20T00:00:00+00:00" },
+    // Stored before path_key existed, so only its path matches.
+    { id: "ws-live", name: "app", path: "/a/app", path_key: null },
+  ]);
+  const repo = appsRepo(appsSupabase({ sharedState: state }));
+
+  const out = await repo.upsertWorkspace({
+    teamId: "team-b", name: "app", path: "/a/app", agentId: "agent-1",
+  });
+
+  assert.equal(out.id, "ws-live");
+  assert.equal(state.workspaces.find((w: any) => w.id === "ws-dup").archived, true);
+
+  // Now both rows carry the path_key, the archived one still listed first.
+  assert.equal(state.workspaces.find((w: any) => w.id === "ws-live").path_key, "/a/app");
+  const again = await repo.upsertWorkspace({
+    teamId: "team-b", name: "app", path: "/a/app", agentId: "agent-1",
+  });
+  assert.equal(again.id, "ws-live");
+  assertWorkspacesUnique(state);
+});
+
+test("upsertWorkspace revives the most recently archived row of a folder", async () => {
+  const state = workspaceState([
+    { id: "ws-older", name: "app old", path: "/a/app", archived: true, updated_at: "2026-11-01T00:00:00+00:00" },
+    { id: "ws-newer", name: "app", path: "/a/app", archived: true, updated_at: "2026-12-20T00:00:00+00:00" },
+  ]);
+  const repo = appsRepo(appsSupabase({ sharedState: state }));
+
+  const out = await repo.upsertWorkspace({
+    teamId: "team-b", name: "app", path: "/a/app", agentId: "agent-1",
+  });
+
+  assert.equal(out.id, "ws-newer");
+  assert.equal(state.workspaces.find((w: any) => w.id === "ws-older").archived, true);
+  assertWorkspacesUnique(state);
 });
 
 // Re-adding a folder (or a daemon registering its default) revives the
@@ -5697,6 +5804,31 @@ test("createSession stamps the agent's default_workspace_id on the agent seat, n
   const memberRow = rows.find((r) => r.actor_id === "actor-app-1");
   assert.equal(agentRow?.workspace_id, "ws-default");
   assert.equal(memberRow?.workspace_id, undefined);
+});
+
+// `default_workspace_id` outlives an archive of the workspace it names.
+test("sessions are not seated in an archived default workspace", async () => {
+  for (const [archived, expected] of [[true, undefined], [false, "ws-default"]] as const) {
+    const seed = {
+      agents: [{ id: "agent-1", default_workspace_id: "ws-default" }],
+      workspaces: [{ id: "ws-default", team_id: "team-1", agent_id: "agent-1", path: "/a/app", archived }],
+    };
+    const calls: any[] = [];
+    await appsRepo(appsSupabase({ actorRow: { id: "actor-app-1", actor_type: "member" }, calls, seed })).createSession({
+      id: "sess-ws-archived", teamId: "team-1", title: "Chat", additionalActorIds: ["agent-1"],
+    });
+    const seat = participantUpsertRows(calls).find((r) => r.actor_id === "agent-1");
+    assert.ok(seat, "the agent is still a participant");
+    assert.equal(seat.workspace_id, expected, `createSession, archived: ${archived}`);
+
+    const cronCalls: any[] = [];
+    await appsRepo(appsSupabase({ actorRow: { id: "actor-app-1", actor_type: "member" }, calls: cronCalls, seed })).createCronSession({
+      id: "sess-cron-archived", teamId: "team-1", title: "Cron", primaryAgentActorId: "agent-1",
+    });
+    const cronSeat = participantUpsertRows(cronCalls).find((r) => r.actor_id === "agent-1");
+    assert.ok(cronSeat);
+    assert.equal(cronSeat.workspace_id, expected, `createCronSession, archived: ${archived}`);
+  }
 });
 
 test("createSession honors workspaceByActorId over the agent default", async () => {

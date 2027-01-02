@@ -1,10 +1,11 @@
-import { fetchDocuments } from '@/lib/daemon/daemon-local-client'
+import i18n from '@/lib/i18n'
 import {
   distillFromDocument,
   documentFileKind,
 } from '@/lib/knowledge/document-knowledge-draft'
 import { extractDocumentText } from '@/lib/knowledge/document-extract'
 import { proposeKnowledgeCandidate } from '@/lib/knowledge/inbox-client'
+import { materializeDocument } from '@/lib/knowledge/materialize-document'
 import { distillDocumentWithTeamLlm } from '@/lib/knowledge/session-knowledge-llm'
 import { openKnowledgeReview } from '@/lib/tabs/knowledge-tabs'
 import { useKnowledgeInboxStore } from '@/stores/knowledge-inbox'
@@ -13,11 +14,10 @@ export type ProposeDocumentInput = {
   absPath: string
   /** Sync key, e.g. `documents/hr/合同.pdf`. */
   documentPath: string
-  workspacePath: string
   /** Listed in the manifest but not on this device — fetch first. */
   needsFetch?: boolean
   teamId?: string
-  readText: (workspacePath: string, absPath: string) => Promise<string | undefined>
+  readText: (absPath: string) => Promise<string | undefined>
 }
 
 export type ProposeDocumentProgress = {
@@ -40,7 +40,12 @@ export async function proposeDocumentToKnowledge(
       throw new Error('Cannot fetch this document without a current team')
     }
     onProgress?.({ stage: 'fetch', documentPath: input.documentPath })
-    await fetchDocuments(input.teamId, [input.documentPath])
+    // Going on without the file would propose an empty draft.
+    if (!(await materializeDocument(input.teamId, input.documentPath, input.absPath))) {
+      throw new Error(
+        i18n.t('fileExplorer.downloadFailedToast', 'Download failed — check your connection'),
+      )
+    }
   }
 
   const fileName = fileNameOf(input.documentPath, input.absPath)
@@ -54,7 +59,6 @@ export async function proposeDocumentToKnowledge(
     onProgress?.({ stage: 'extract', documentPath: input.documentPath })
     const extracted = await extractDocumentText({
       teamId: input.teamId,
-      workspacePath: input.workspacePath,
       absPath: input.absPath,
       documentPath: input.documentPath,
       ocr: true,
@@ -65,7 +69,7 @@ export async function proposeDocumentToKnowledge(
     content = extracted.ok && extracted.text.trim() ? extracted.text : null
     degradedReason = extracted.degradedReason || extracted.quality
   } else if (kind !== 'binary') {
-    const text = await input.readText(input.workspacePath, input.absPath)
+    const text = await input.readText(input.absPath)
     content = text ?? null
   }
 

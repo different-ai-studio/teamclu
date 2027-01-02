@@ -20,6 +20,7 @@ import { useCurrentTeamStore } from '@/stores/current-team'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { useTeamConflictsStore } from '@/stores/team-conflicts'
 import { teamSyncKeyForPath } from '@/lib/team/team-skill-paths'
+import { basenameOf } from '@/lib/fs-path'
 import { formatDateTime } from '@/lib/ui/date-format'
 
 /** One entry of a document's cloud history, as the daemon reports it. */
@@ -109,7 +110,7 @@ export function KnowledgeCloudVersion({ path }: { path: string }) {
     }
   }, [teamId, syncKey])
 
-  const name = path.slice(path.lastIndexOf('/') + 1)
+  const name = basenameOf(path)
 
   const restore = React.useCallback(async () => {
     if (!teamId || !syncKey || !current) return

@@ -80,6 +80,9 @@ export function ApprovalsColumn() {
     const description = [done.actionName, approvalOutcomeReason(t, done)].filter(Boolean).join(' · ')
     if (done.status === 'succeeded') {
       toast.success(t('approvals.outcome.succeeded', '已批准并执行成功'), { description })
+    } else if (done.status === 'approved') {
+      // Nothing has been sent yet: the agent's machine sends it next.
+      toast.success(t('approvals.outcome.approved', '已批准，等待执行'), { description })
     } else if (done.status === 'failed') {
       toast.error(t('approvals.outcome.failed', '已批准，但执行失败'), { description })
     } else if (done.status === 'stale') {

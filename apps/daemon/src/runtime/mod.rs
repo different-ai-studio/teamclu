@@ -29,6 +29,7 @@ pub mod pi_rpc;
 pub mod proc_tree;
 pub(crate) mod skills_bridge;
 pub mod spawn_path;
+pub mod team_capability_packs;
 pub(crate) use native_skill_fallback_guard::{
     apply_violations_to_emitted, ensure_turn_guard, event_may_open_implicit_turn, guard_enabled,
     prepare_guard_for_acp_event, snapshot_baseline, take_violations_for_turn_end,
@@ -47,6 +48,7 @@ pub mod team_skills;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod turn_aggregator;
+pub mod turn_credits;
 pub mod turn_reply;
 pub mod turn_trace;
 pub mod well_known_bin;
@@ -64,8 +66,8 @@ pub use local_agent::{
 };
 pub use manager::{
     catalog_probe_is_usable, is_gateway_workspace_id, restore_gateway_shape_for_resume,
-    team_catalog_requested, AgentLaunchConfig, CheckedOutTurn, RuntimeManager, SpawnRuntimeEnv,
-    WorkspaceOccupancy,
+    team_catalog_requested, AgentLaunchConfig, ApprovalTrigger, CheckedOutTurn, RuntimeManager,
+    SpawnRuntimeEnv, WorkspaceOccupancy,
 };
 pub use permission_policy::PermissionPolicy;
 pub use session_prompt::{SessionPromptResponse, SessionPromptService};

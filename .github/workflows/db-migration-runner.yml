@@ -36,3 +36,15 @@ jobs:
           docker run --rm -i --network none --read-only --tmpfs /tmp:rw,exec,mode=1777 \
             --entrypoint /bin/bash -e RUNNER_DIR=/opt/teamclu/db-migrate \
             runner:test -s < "$dir/tests/prod-role.sh"
+      - name: Test cross-owner routing on a disposable PG17 socket
+        run: |
+          set -euo pipefail
+          dir=deploy/db-migrate-psql
+          npm ci --prefix "$dir/unified" --ignore-scripts --no-audit --no-fund
+          node "$dir/tests/unified-compile.cjs"
+          fixture="$RUNNER_TEMP/unified-fixture"
+          bash "$dir/tests/stage-unified.sh" "$fixture"
+          docker run --rm -i --network none --read-only --tmpfs /tmp:rw,exec,mode=1777 \
+            --mount "type=bind,src=$fixture,dst=/fixture,readonly" \
+            --entrypoint /bin/bash -e FIXTURE_IMAGE=/fixture \
+            runner:test -s < "$dir/tests/unified.sh"

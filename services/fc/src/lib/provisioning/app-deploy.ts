@@ -422,6 +422,7 @@ export interface FinalizeDeps {
   provisionDb?: typeof provisionAppPostgres;
   /** Optional override of {@link runAppMigrations} for tests. */
   runMigrations?: typeof runAppMigrations;
+  verifyStagedZip?: (key: string, signal?: AbortSignal) => Promise<string>;
   /**
    * Whether a finalized image is one this app's own build could have pushed —
    * `imageBelongsToApp`, bound to this deployment's registry.
@@ -454,6 +455,7 @@ export interface FinalizeDeps {
         ossObjectName: string;
         ossBucketName?: string;
         archiveEvidence?: ZipArtifact;
+        verifiedStagingChecksum?: string;
         beforeCandidateWrite?: (expected: VersionConfig) => Promise<void>;
         physicalArchive?: Pick<ZipArtifact, "versionId" | "size">;
         checkScopedArchive?: NonNullable<FinalizeInput["b1Deployment"]>["checkedArchiveChecksum"];
@@ -744,6 +746,11 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
     throw new ApiError(409, "stage_one_deploy_image_digest_required", "An enrolled App requires an immutable container image digest");
   }
 
+  // Scoped ZIPs were already checked by the sealed release path.
+  const verifiedStagingChecksum = !scopedZip && input.declaration && !isContainerKind(input.declaration.build.kind)
+    ? await deps.verifyStagedZip?.(input.ossObjectName, verificationSignal)
+    : undefined;
+
   const scoped = input.b1Deployment ?? deps.scopedDeployment;
   if (scoped && !deps.fcOps.ensureScopedFunction) {
     throw new ApiError(409, "app_runtime_identity_unverified", "Scoped deployment guard unavailable");
@@ -886,6 +893,7 @@ async function applyDeployment(deps: FinalizeDeps, input: FinalizeInput, beforeW
         checkScopedArchive: input.b1Deployment.checkedArchiveChecksum,
       }),
       ...(scopedZip ? { ossBucketName: input.ossBucketName, archiveEvidence: input.archiveEvidence } : {}),
+      ...(verifiedStagingChecksum !== undefined && { verifiedStagingChecksum }),
       env,
       declaration: input.declaration,
       image: input.image,

@@ -13,6 +13,12 @@ import {
   type CapabilityPackConnectorInput,
   type CapabilityPackSkillInput,
 } from "../validation/capability-pack.js";
+import {
+  resolveTeamPartnerPacks,
+  type ProjectedPartnerPack,
+} from "./partner-packs.js";
+import { partnerKnowledgeObjectPath } from "../validation/marketplace-paths.js";
+import { partnerKnowledgeMountPath } from "../validation/partner-packs.js";
 
 type Caller = { id: string } | null;
 
@@ -21,6 +27,7 @@ interface Host {
     from: (table: string) => any;
     rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: any; error: any }>;
   };
+  serviceRoleClient?: (what: string) => Promise<any>;
   resolveCallerActorForTeam: (teamId: string) => Promise<Caller>;
 }
 
@@ -53,6 +60,8 @@ function mapConnector(row: any): Record<string, unknown> {
     minVersion: row.min_version,
     loginCheckArgs: row.login_check_args ?? [],
     loginArgs: row.login_args ?? [],
+    bootstrapLoginArgs: row.bootstrap_login_args ?? [],
+    runtimeEnv: row.runtime_env ?? {},
     loginMode: row.login_mode ?? deriveLoginMode(row.login_check_args ?? [], row.login_args ?? []),
     source: row.source,
     registryUrl: row.registry_url ?? null,
@@ -80,11 +89,24 @@ function mapPack(
       .map(mapConnector)
       .sort((a, b) => String(a.key).localeCompare(String(b.key))),
     installed,
+    managedByPartner: null,
+    installPolicy: "opt_in",
+    revision: null,
     createdBy: row.created_by ?? null,
     updatedBy: row.updated_by ?? null,
     createdAt: row.created_at ?? null,
     updatedAt: row.updated_at ?? null,
   };
+}
+
+async function loadProjectedPartnerPacks(
+  host: Host,
+  teamId: string,
+): Promise<ProjectedPartnerPack[]> {
+  if (!host.serviceRoleClient) return [];
+  const admin = await host.serviceRoleClient("project partner capability packs");
+  const { packs } = await resolveTeamPartnerPacks(admin, teamId);
+  return packs;
 }
 
 async function loadChildren(supabase: Host["supabase"], packIds: string[]) {
@@ -220,17 +242,40 @@ export function makeCapabilityPacksRepo(host: Host) {
         if (installs.error) throw installs.error;
         installed = new Set((installs.data ?? []).map((row: any) => row.pack_id));
       }
-      return rows.map((row: any) => mapPack(row, children.skills, children.connectors, installed.has(row.id)));
+      const teamPacks = rows.map((row: any) =>
+        mapPack(row, children.skills, children.connectors, installed.has(row.id)),
+      );
+      const partnerPacks = callerId ? await loadProjectedPartnerPacks(host, teamId) : [];
+      if (!partnerPacks.length) return teamPacks;
+      const partnerSlugs = new Set(partnerPacks.map((p) => p.slug));
+      const merged = [
+        ...teamPacks.filter((p) => !partnerSlugs.has(String(p.slug))),
+        ...partnerPacks,
+      ];
+      return merged.sort((a, b) => String(a.slug).localeCompare(String(b.slug)));
     },
 
     async getTeamCapabilityPack(teamId: string, slug: string) {
       const callerId = (await host.resolveCallerActorForTeam(teamId))?.id ?? null;
+      if (callerId) {
+        const partnerPacks = await loadProjectedPartnerPacks(host, teamId);
+        const match = partnerPacks.find((p) => p.slug === slug);
+        if (match) return match;
+      }
       return loadOne(host, teamId, slug, callerId);
     },
 
     async createTeamCapabilityPack(teamId: string, body: Record<string, unknown> = {}) {
       const actorId = await requireAdmin(host, teamId);
       const fields = readCapabilityPackWrite(body, { partial: false });
+      const partnerPacks = await loadProjectedPartnerPacks(host, teamId);
+      if (partnerPacks.some((p) => p.slug === fields.slug)) {
+        throw new ApiError(
+          409,
+          "conflict",
+          `capability pack ${fields.slug} is managed by a partner`,
+        );
+      }
       await assertSkillsExist(host.supabase, teamId, fields.skills ?? []);
       const { data, error } = await host.supabase
         .from("team_capability_packs")
@@ -261,6 +306,14 @@ export function makeCapabilityPacksRepo(host: Host) {
 
     async updateTeamCapabilityPack(teamId: string, slug: string, patch: Record<string, unknown> = {}) {
       const actorId = await requireAdmin(host, teamId);
+      const partnerPacks = await loadProjectedPartnerPacks(host, teamId);
+      if (partnerPacks.some((p) => p.slug === slug)) {
+        throw new ApiError(
+          403,
+          "forbidden",
+          `capability pack ${slug} is managed by a partner and cannot be modified`,
+        );
+      }
       const existing = await host.supabase
         .from("team_capability_packs")
         .select("*")
@@ -288,6 +341,14 @@ export function makeCapabilityPacksRepo(host: Host) {
 
     async deleteTeamCapabilityPack(teamId: string, slug: string) {
       await requireAdmin(host, teamId);
+      const partnerPacks = await loadProjectedPartnerPacks(host, teamId);
+      if (partnerPacks.some((p) => p.slug === slug)) {
+        throw new ApiError(
+          403,
+          "forbidden",
+          `capability pack ${slug} is managed by a partner and cannot be deleted`,
+        );
+      }
       const existing = await host.supabase
         .from("team_capability_packs")
         .select("id")
@@ -350,6 +411,155 @@ export function makeCapabilityPacksRepo(host: Host) {
         .eq("actor_id", actorId)
         .eq("pack_id", existing.data.id);
       if (error) throw error;
+    },
+
+    async getPartnerKnowledgeMountDownload(
+      teamId: string,
+      packSlug: string,
+      mountKey: string,
+    ) {
+      await requireMember(host, teamId);
+      const packs = await loadProjectedPartnerPacks(host, teamId);
+      const pack = packs.find((p) => p.slug === packSlug);
+      if (!pack) {
+        throw new ApiError(404, "not_found", `partner capability pack not found: ${packSlug}`);
+      }
+      const mount = (pack.knowledgeMounts as any[]).find((m) => m?.mountKey === mountKey);
+      if (!mount) {
+        throw new ApiError(
+          404,
+          "not_found",
+          `knowledge mount not found: ${packSlug}/${mountKey}`,
+        );
+      }
+      return {
+        provider: pack.managedByPartner,
+        packSlug: pack.slug,
+        mountKey: String(mount.mountKey),
+        mountPath:
+          typeof mount.mountPath === "string"
+            ? mount.mountPath
+            : partnerKnowledgeMountPath(pack.managedByPartner, String(mount.mountKey)),
+        contentHash: String(mount.contentHash),
+        size: Number(mount.size ?? 0),
+        objectPath: partnerKnowledgeObjectPath(pack.managedByPartner, String(mount.contentHash)),
+      };
+    },
+
+    async getPartnerKnowledgeSeedDownload(
+      teamId: string,
+      packSlug: string,
+      seedKey: string,
+    ) {
+      await requireMember(host, teamId);
+      const packs = await loadProjectedPartnerPacks(host, teamId);
+      const pack = packs.find((p) => p.slug === packSlug);
+      if (!pack) {
+        throw new ApiError(404, "not_found", `partner capability pack not found: ${packSlug}`);
+      }
+      const seed = (pack.knowledgeSeeds as any[]).find((s) => s?.seedKey === seedKey);
+      if (!seed) {
+        throw new ApiError(
+          404,
+          "not_found",
+          `knowledge seed not found: ${packSlug}/${seedKey}`,
+        );
+      }
+      return {
+        provider: pack.managedByPartner,
+        packSlug: pack.slug,
+        seedKey: String(seed.seedKey),
+        targetPrefix: String(seed.targetPrefix),
+        contentHash: String(seed.contentHash),
+        size: Number(seed.size ?? 0),
+        objectPath: partnerKnowledgeObjectPath(pack.managedByPartner, String(seed.contentHash)),
+      };
+    },
+
+    async listAppliedKnowledgeSeeds(teamId: string) {
+      await requireMember(host, teamId);
+      const { data, error } = await host.supabase
+        .from("team_applied_knowledge_seeds")
+        .select("*")
+        .eq("team_id", teamId)
+        .order("applied_at", { ascending: true });
+      if (error) throw error;
+      return (data ?? []).map((r: any) => ({
+        teamId: r.team_id,
+        provider: r.provider,
+        packSlug: r.pack_slug,
+        seedKey: r.seed_key,
+        contentHash: r.content_hash,
+        appliedAt: r.applied_at ? new Date(r.applied_at).toISOString() : null,
+      }));
+    },
+
+    async ackAppliedKnowledgeSeed(
+      teamId: string,
+      packSlug: string,
+      seedKey: string,
+      body: Record<string, unknown> = {},
+    ) {
+      await requireMember(host, teamId);
+      const packs = await loadProjectedPartnerPacks(host, teamId);
+      const pack = packs.find((p) => p.slug === packSlug);
+      if (!pack) {
+        throw new ApiError(404, "not_found", `partner capability pack not found: ${packSlug}`);
+      }
+      const seed = (pack.knowledgeSeeds as any[]).find((s) => s?.seedKey === seedKey);
+      if (!seed) {
+        throw new ApiError(
+          404,
+          "not_found",
+          `knowledge seed not found: ${packSlug}/${seedKey}`,
+        );
+      }
+      const contentHash =
+        typeof body.contentHash === "string" && /^[a-f0-9]{64}$/i.test(body.contentHash.trim())
+          ? body.contentHash.trim().toLowerCase()
+          : String(seed.contentHash);
+
+      const { data: existing, error: eErr } = await host.supabase
+        .from("team_applied_knowledge_seeds")
+        .select("*")
+        .eq("team_id", teamId)
+        .eq("provider", pack.managedByPartner)
+        .eq("seed_key", seedKey)
+        .maybeSingle();
+      if (eErr) throw eErr;
+      if (existing) {
+        return {
+          teamId: existing.team_id,
+          provider: existing.provider,
+          packSlug: existing.pack_slug,
+          seedKey: existing.seed_key,
+          contentHash: existing.content_hash,
+          appliedAt: existing.applied_at ? new Date(existing.applied_at).toISOString() : null,
+        };
+      }
+
+      const now = new Date().toISOString();
+      const { data, error } = await host.supabase
+        .from("team_applied_knowledge_seeds")
+        .insert({
+          team_id: teamId,
+          provider: pack.managedByPartner,
+          pack_slug: pack.slug,
+          seed_key: seedKey,
+          content_hash: contentHash,
+          applied_at: now,
+        })
+        .select("*")
+        .single();
+      if (error) throw error;
+      return {
+        teamId: data.team_id,
+        provider: data.provider,
+        packSlug: data.pack_slug,
+        seedKey: data.seed_key,
+        contentHash: data.content_hash,
+        appliedAt: data.applied_at ? new Date(data.applied_at).toISOString() : now,
+      };
     },
   };
 }

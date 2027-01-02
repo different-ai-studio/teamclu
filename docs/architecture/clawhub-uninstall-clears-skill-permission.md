@@ -1,5 +1,7 @@
 # ClawHub 卸载必须清掉 permission.skill
 
+> 现状：`permission.skill` 相关代码已删除，第 3、5 节不再适用。第 4、6、7 节与权限无关，因此保留本文。
+
 > 目标落位：`docs/architecture/clawhub-uninstall-clears-skill-permission.md`
 > 状态：**本 pass 落地 P0 + 相关 P1（zip 覆盖拒绝、Settings 权限 fail-closed、ClawHub 已安装集、auto-follow 401）。**
 > 前置阅读：`docs/architecture/team-skills-registry.md`（slug 即内容身份、lockfile / origin.json / `permission.skill` 管线）。

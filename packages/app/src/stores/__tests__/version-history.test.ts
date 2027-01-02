@@ -22,6 +22,17 @@ describe('version-history store', () => {
     expect(invoke).toHaveBeenCalledWith('team_file_versions', { teamId: 'team-1', path: 'skills/x.md' })
   })
 
+  it('ignores a slow list for a file that is no longer the one shown', async () => {
+    let answerFirst: (value: unknown) => void = () => {}
+    invoke.mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve }))
+    invoke.mockResolvedValueOnce({ versions: [{ ref: 'b1' }] })
+    const first = useVersionHistoryStore.getState().loadFileVersions('team-1', 'a.md')
+    await useVersionHistoryStore.getState().loadFileVersions('team-1', 'b.md')
+    answerFirst({ versions: [{ ref: 'a1' }] })
+    await first
+    expect(useVersionHistoryStore.getState().fileVersions.map((v) => v.ref)).toEqual(['b1'])
+  })
+
   it('fetches content lazily for a selected ref', async () => {
     invoke.mockResolvedValueOnce({ content: 'hello' })
     const content = await useVersionHistoryStore

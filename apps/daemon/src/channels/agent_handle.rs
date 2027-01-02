@@ -1383,6 +1383,10 @@ impl AmuxdAgentHandle {
                 agent_id: agent_id.clone(),
                 event_rx,
             });
+            // Gateway replies are stored without credit metadata. Taking the
+            // sum here still matters: the next desktop turn on this session
+            // must not inherit it.
+            mgr.discard_session_credits(&agent_id);
         }
         if let Some(desk) = &self.approvals {
             desk.clear(session);

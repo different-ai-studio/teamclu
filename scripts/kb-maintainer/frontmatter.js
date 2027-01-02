@@ -17,6 +17,11 @@ function parseScalar(raw) {
   }
   if (value.startsWith("[")) {
     try {
+      return JSON.parse(value);
+    } catch {
+      // Models also write YAML lists with single quotes.
+    }
+    try {
       return JSON.parse(value.replace(/'/g, '"'));
     } catch {
       return value;
@@ -41,7 +46,12 @@ function quoteYamlScalar(value) {
   return text;
 }
 
-function parseFrontmatter(text) {
+function toLf(text) {
+  return String(text || "").replace(/\r\n/g, "\n");
+}
+
+function parseFrontmatter(input) {
+  const text = toLf(input);
   if (!text.startsWith("---\n")) {
     throw new Error("missing frontmatter");
   }
@@ -156,34 +166,13 @@ function locatorsInRaw(rawMarkdown, locators) {
   );
 }
 
-function clipUtf8(text, maxBytes) {
-  const buf = Buffer.from(text);
-  if (buf.length <= maxBytes) return text;
-  let end = maxBytes;
-  while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
-  return buf.subarray(0, end).toString("utf8");
-}
-
 function fitPage(frontmatter, body, maxBytes) {
   const normalizedBody = body.endsWith("\n") ? body : `${body}\n`;
   const full = serializeFrontmatter(frontmatter, normalizedBody);
   if (Buffer.byteLength(full) <= maxBytes) return full;
-
-  const paragraphs = normalizedBody.split(/\n{2,}/).filter((part) => part.trim());
-  const kept = [];
-  for (const paragraph of paragraphs) {
-    const trialBody = `${[...kept, paragraph].join("\n\n")}\n`;
-    if (Buffer.byteLength(serializeFrontmatter(frontmatter, trialBody)) > maxBytes) break;
-    kept.push(paragraph);
-  }
-  let nextBody = kept.length > 0 ? `${kept.join("\n\n")}\n` : "\n";
-  let page = serializeFrontmatter(frontmatter, nextBody);
-  if (Buffer.byteLength(page) > maxBytes) {
-    const room = Math.max(0, maxBytes - Buffer.byteLength(serializeFrontmatter(frontmatter, "\n")));
-    nextBody = `${clipUtf8(normalizedBody.trim(), room).trim()}\n`;
-    page = serializeFrontmatter(frontmatter, nextBody);
-  }
-  return page;
+  // Silent truncation dropped later paragraphs while leaving their citations.
+  // The compile has to shorten or split the page itself.
+  throw new Error(`page exceeds ${maxBytes} bytes`);
 }
 
 /**
@@ -191,7 +180,8 @@ function fitPage(frontmatter, body, maxBytes) {
  * longer than the reader can load. Repair that here so a finished compile is
  * not thrown away.
  */
-function normalizeCompiledPage(text, defaults = {}) {
+function normalizeCompiledPage(input, defaults = {}) {
+  const text = toLf(input);
   const hint = PAGE_TYPES.has(defaults.pageType) ? defaults.pageType : "source-summary";
   let parsed;
   try {

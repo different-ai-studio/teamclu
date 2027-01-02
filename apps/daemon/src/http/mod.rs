@@ -29,6 +29,7 @@
 pub mod ai;
 pub mod app_op_jobs;
 pub mod app_ops;
+mod approval_token;
 pub mod apps;
 pub mod auth;
 pub mod config;

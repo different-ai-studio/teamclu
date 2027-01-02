@@ -209,6 +209,35 @@ impl RuntimeContextRegistry {
         });
     }
 
+    /// TeamClu session for a backend session id, when exactly one active
+    /// binding matches. Ambiguous or missing ids return `None` so a credit
+    /// total is never attributed to the wrong conversation.
+    pub fn teamclu_session_for_backend_session(&self, backend_session_id: &str) -> Option<String> {
+        let wanted = backend_session_id.trim();
+        if wanted.is_empty() {
+            return None;
+        }
+        let mut found: Option<String> = None;
+        for (key, binding) in &self.entries {
+            if key.backend_session_id != wanted {
+                continue;
+            }
+            if binding.lifecycle_state != LifecycleState::Active {
+                continue;
+            }
+            let session = binding.teamclu_session_id.trim();
+            if session.is_empty() {
+                continue;
+            }
+            match &found {
+                None => found = Some(session.to_string()),
+                Some(existing) if existing == session => {}
+                Some(_) => return None,
+            }
+        }
+        found
+    }
+
     pub fn clear_generation(&mut self, backend_kind: &str, host_generation_id: &str) {
         self.entries.retain(|key, _| {
             key.backend_kind != backend_kind || key.host_generation_id != host_generation_id
@@ -624,6 +653,34 @@ mod tests {
                 .unwrap()
                 .teamclu_session_id,
             SESSION_A
+        );
+    }
+
+    #[test]
+    fn credit_lookup_returns_the_unique_active_session() {
+        let mut registry = RuntimeContextRegistry::default();
+        registry.register_parent("pi", "gen1", "pi:/a.jsonl", SESSION_A, SESSION_A);
+        registry.register_child("pi", "gen1", "pi:/child.jsonl", "pi:/a.jsonl");
+        assert_eq!(
+            registry
+                .teamclu_session_for_backend_session("pi:/a.jsonl")
+                .as_deref(),
+            Some(SESSION_A)
+        );
+        assert_eq!(
+            registry
+                .teamclu_session_for_backend_session("pi:/child.jsonl")
+                .as_deref(),
+            Some(SESSION_A)
+        );
+        registry.register_parent("pi", "gen2", "pi:/a.jsonl", SESSION_B, SESSION_B);
+        assert_eq!(
+            registry.teamclu_session_for_backend_session("pi:/a.jsonl"),
+            None
+        );
+        assert_eq!(
+            registry.teamclu_session_for_backend_session("missing"),
+            None
         );
     }
 }
