@@ -408,7 +408,7 @@ services/fc/src/lib/pg-repo/oss-sync.ts
 
 **已停用 — 标准骨架**：一键生成 `00-home` / `30-decisions` / `40-runbooks` 等目录的 scaffold（按钮、daemon `/v1/knowledge/scaffold`、`knowledge_scaffold` 动作）已移除。知识库改为以 `knowledge/wiki/` 为主体，由「维护 Wiki」从资料库编译；`wiki/` 以外仍可手写页面。已经生成过骨架的团队原样保留，不做迁移。
 
-**新团队资料库模板（#2796）**：与上面停用的 knowledge 骨架是两件事。新团队首次全量同步时，daemon 在 `documents/` 下铺一套固定的资料库目录（公司介绍 / 岗位中心 / 人事制度 / 行政与财务制度 / 业务流程SOP / 培训与手册，每层带「填写说明」）。只在 manifest 里从未有过任何 `documents/` 行、本机资料库为空时写一次；不覆盖已有文件，老团队不动，模板文件删除后不会重建；`knowledge/` 仍由「维护 Wiki」编译，模板不写 `wiki/`。见 `docs/specs/2026-12-29-new-team-documents-template-design.md`。
+**新团队资料库模板（#2796）**：与上面停用的 knowledge 骨架是两件事。新团队首次全量同步时，daemon 在 `documents/` 下铺一套固定的资料库目录——9 个带序号的一级目录（00_入口与规则 / 01_公司资产与品牌 / 02_产品与服务 / 03_部门知识 / 04_技能库 / 05_工具与方法 / 06_市场与情报 / 07_公司制度 / 08_收件箱），共 155 篇：入口 AGENTS.md、各级 README、制度模板、表单模板、技能规范与收件箱说明。只在 manifest 里从未有过任何 `documents/` 行、本机资料库为空时写一次；不覆盖已有文件，老团队不动，模板文件删除后不会重建；`knowledge/` 仍由「维护 Wiki」编译，模板不写 `wiki/`。见 `docs/specs/2026-12-29-new-team-documents-template-design.md`。
 
 **P3 — 跨团队发现**：`knowledge.manifest.yaml` schema + FC catalog 端点；客户端「发现」页；跨 vault 链接解析。
 

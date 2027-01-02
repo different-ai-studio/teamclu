@@ -2541,12 +2541,12 @@ mod tests {
         let state = empty_state();
 
         // Live row.
-        let live = vec![manifest_item("documents/公司介绍/公司简介.md", false)];
+        let live = vec![manifest_item("documents/00_入口与规则/AGENTS.md", false)];
         assert!(!should_seed_documents_template(&state, 0, &live, dir.path()));
 
         // Tombstone only: the team deleted its documents on purpose and must
         // not have the template put back.
-        let gone = vec![manifest_item("documents/公司介绍/公司简介.md", true)];
+        let gone = vec![manifest_item("documents/00_入口与规则/AGENTS.md", true)];
         assert!(!should_seed_documents_template(&state, 0, &gone, dir.path()));
     }
 
