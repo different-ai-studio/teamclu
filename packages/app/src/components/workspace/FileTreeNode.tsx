@@ -269,6 +269,18 @@ export interface FileTreeItemProps {
    */
   agentOwned?: boolean;
   /**
+   * Partner read-only mount (`knowledge/_partner/<provider>/<mountKey>/`).
+   * Managed by a capability pack: no create / rename / delete / move / paste.
+   */
+  partnerOwned?: boolean;
+  /**
+   * True on partner root / provider / mount-root rows where a subtle neutral
+   * read-only managed badge should be drawn.
+   */
+  partnerManagedBadge?: boolean;
+  /** Copy a partner-managed file or folder into the team's editable `knowledge/` tree. */
+  onCopyToTeamKnowledge?: (path: string, isDirectory: boolean) => void;
+  /**
    * This folder carries a permission rule of its OWN.
    *
    * Not set for folders that merely sit under a restricted parent: they are
@@ -373,6 +385,9 @@ export const FileTreeItem = React.memo(function FileTreeItem({
   localizedName,
   disallowCreate,
   agentOwned = false,
+  partnerOwned = false,
+  partnerManagedBadge = false,
+  onCopyToTeamKnowledge,
   isPermissionRestricted,
   isWriteRestricted,
   onImportLocal,
@@ -411,6 +426,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
   // Only the manifest knows about this row. Anything that reads, moves or opens
   // the local file would just fail, so none of it is offered.
   const onDisk = !isNotDownloaded;
+  const readOnlyManaged = agentOwned || partnerOwned;
   // Every role gets the full context menu, team files included — file ops are
   // not role-gated in the tree.
   const isCutTarget = clipboardPaths?.includes(node.path) && isClipboardCut;
@@ -489,7 +505,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
 
   const rowContent = (
     <button
-      draggable={onDisk}
+      draggable={onDisk && !readOnlyManaged}
       onClick={handleClick}
       onDragStart={(e) => onDragStart(e, node.path)}
       onDragEnd={onDragEnd}
@@ -519,6 +535,11 @@ export const FileTreeItem = React.memo(function FileTreeItem({
       title={
         showLoadError
           ? t('fileExplorer.folderLoadFailed', "Couldn't load this folder: {{error}}", { error: loadError })
+          : partnerOwned
+          ? t(
+              'teamShare.partnerReadOnlyHint',
+              'Read-only partner-managed docs, updated automatically with the capability pack. Copy to team knowledge to edit.',
+            )
           : syncIgnored
           ? t('syncBadge.ignored', 'Not synced — excluded by the ignore rules')
           : syncStatus
@@ -630,6 +651,15 @@ export const FileTreeItem = React.memo(function FileTreeItem({
           {t('teamShare.wikiAiPill', 'AI')}
         </span>
       )}
+      {partnerManagedBadge && (
+        <span
+          data-testid="file-tree-partner-badge"
+          className="mr-1 shrink-0 rounded-[4px] border border-border bg-panel/70 px-1.5 font-mono text-[10px] leading-4 text-muted-foreground"
+          aria-label={t('teamShare.partnerReadOnlyBadge', 'Read-only')}
+        >
+          {t('teamShare.partnerReadOnlyBadge', 'Read-only')}
+        </span>
+      )}
 
       {needsConflictDecision && (
         // The row is already red; this is the part that says a HUMAN has to do
@@ -666,7 +696,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
     <ContextMenu>
       <ContextMenuTrigger asChild>{rowContent}</ContextMenuTrigger>
       <ContextMenuContent className="w-56">
-        {isDirectory && onDisk && !disallowCreate && !agentOwned && (
+        {isDirectory && onDisk && !disallowCreate && !readOnlyManaged && (
           <>
             <ContextMenuItem onSelect={guardedMenuAction(() => onNewFile(node.path))}>
               <FilePlus className="h-4 w-4" />
@@ -684,6 +714,14 @@ export const FileTreeItem = React.memo(function FileTreeItem({
           <ContextMenuItem onSelect={guardedMenuAction(() => onAddToAgent(node.path))}>
             <MessageSquarePlus className="h-4 w-4" />
             {t("fileExplorer.addToAgent", "Add to Agent")}
+          </ContextMenuItem>
+        )}
+        {onDisk && onCopyToTeamKnowledge && (
+          <ContextMenuItem
+            onSelect={guardedMenuAction(() => onCopyToTeamKnowledge(node.path, isDirectory))}
+          >
+            <CopyPlus className="h-4 w-4" />
+            {t("teamShare.copyToTeamKnowledge", "Copy to Team Knowledge")}
           </ContextMenuItem>
         )}
         {!isDirectory && onSaveToKnowledge && (
@@ -759,7 +797,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
           {t("fileExplorer.copyRelativePath", "Copy Relative Path")}
         </ContextMenuItem>
         <ContextMenuSeparator />
-        {onDisk && !agentOwned && (
+        {onDisk && !readOnlyManaged && (
           <>
             <ContextMenuItem onSelect={guardedMenuAction(() => onCopy([node.path]))}>
               <Copy className="h-4 w-4" />
@@ -787,6 +825,13 @@ export const FileTreeItem = React.memo(function FileTreeItem({
             </ContextMenuItem>
           </>
         )}
+        {onDisk && partnerOwned && (
+          <ContextMenuItem onSelect={guardedMenuAction(() => onCopy([node.path]))}>
+            <Copy className="h-4 w-4" />
+            {t("fileExplorer.copyFile", "Copy")}
+            <ContextMenuShortcut>{formatShortcut('mod+C')}</ContextMenuShortcut>
+          </ContextMenuItem>
+        )}
         {needsConflictDecision && (
           <ContextMenuItem
             onSelect={guardedMenuAction(() => openKnowledgeConflict(node.path, t('knowledgeConflict.tabLabel', 'Conflict')))}
@@ -803,7 +848,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
             {t('cloudVersion.menuItem', 'Show the cloud version')}
           </ContextMenuItem>
         )}
-        {!isDirectory && (
+        {!isDirectory && !partnerOwned && (
           <ContextMenuItem
             onSelect={guardedMenuAction(() => openVersionHistory(node.path, t("versionHistory.title", "Version history")))}
           >
@@ -811,7 +856,7 @@ export const FileTreeItem = React.memo(function FileTreeItem({
             {t("versionHistory.title", "Version history")}
           </ContextMenuItem>
         )}
-        {onDisk && !agentOwned && (
+        {onDisk && !readOnlyManaged && (
           <>
             <ContextMenuSeparator />
             <ContextMenuItem onSelect={guardedMenuAction(() => onRename(node.path))}>

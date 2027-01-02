@@ -19,18 +19,29 @@ import {
   ZoomOut,
   RotateCw,
   Files,
+  CopyPlus,
   Eye,
   History,
   AlertCircle,
 } from "lucide-react";
+import { toast } from "sonner";
 import { cn, isTauri } from "@/lib/utils";
+import { basenameOf } from "@/lib/fs-path";
 import { formatShortcut } from "@/lib/platform-shortcuts";
 import { withHtmlPreviewCsp } from "@/lib/ui/html-preview-csp";
 import {
   globalTeamKnowledgeShareDir,
+  globalTeamSyncShareRoot,
   teamSyncKeyForPath,
 } from "@/lib/team/team-skill-paths";
 import { isLlmWikiSyncKey } from "@/lib/knowledge/wiki-vault";
+import {
+  copyPartnerKnowledgeToTeam,
+  formatPartnerEditorDisplayPath,
+  isPartnerKnowledgeSyncKey,
+  resolvePartnerMountMeta,
+  usePartnerKnowledgeCatalog,
+} from "@/lib/knowledge/partner-mounts";
 import { getEditorType } from "@/components/editors/utils";
 import {
   getPreviewKind,
@@ -522,13 +533,79 @@ export function FileEditor({
   // files that do.
   const isTeamFile = !!teamSyncKey
   const wikiOwned = isLlmWikiSyncKey(teamSyncKey)
+  const partnerOwned = isPartnerKnowledgeSyncKey(teamSyncKey)
+  const readOnlyOwned = wikiOwned || partnerOwned
+  const currentTeamId = useCurrentTeamStore((s) => s.team?.id) ?? null
+  const partnerCatalog = usePartnerKnowledgeCatalog(partnerOwned ? currentTeamId : null)
+  const partnerMountMeta = useMemo(
+    () => (partnerOwned ? resolvePartnerMountMeta(teamSyncKey, partnerCatalog) : null),
+    [partnerOwned, teamSyncKey, partnerCatalog],
+  )
+  const effectiveDisplayPath = useMemo(
+    () =>
+      partnerOwned
+        ? (formatPartnerEditorDisplayPath(teamSyncKey, partnerCatalog) ?? displayPath)
+        : displayPath,
+    [partnerOwned, teamSyncKey, partnerCatalog, displayPath],
+  )
+  const [copyingPartnerDoc, setCopyingPartnerDoc] = useState(false)
+
+  const handleCopyPartnerDocToTeam = useCallback(async () => {
+    if (!filePath || copyingPartnerDoc) return
+    setCopyingPartnerDoc(true)
+    try {
+      const teamSyncRoot =
+        (await globalTeamSyncShareRoot()) ??
+        (syncRoot ? syncRoot.replace(/[/\\]knowledge$/i, '') : null)
+      if (!teamSyncRoot) {
+        toast.error(
+          t('teamShare.copyToTeamKnowledgeFailed', {
+            defaultValue: 'Could not copy to team knowledge: {{reason}}',
+            reason: 'sync-root-unavailable',
+          }),
+        )
+        return
+      }
+      const result = await copyPartnerKnowledgeToTeam({
+        sourcePath: filePath,
+        isDirectory: false,
+        syncRoot: teamSyncRoot,
+        workspacePath,
+        mountMeta: partnerMountMeta,
+      })
+      if (!result.ok) {
+        toast.error(
+          t('teamShare.copyToTeamKnowledgeFailed', {
+            defaultValue: 'Could not copy to team knowledge: {{reason}}',
+            reason: result.reason,
+          }),
+        )
+        return
+      }
+      const workspace = useWorkspaceStore.getState()
+      if (typeof workspace.refreshFileTree === 'function') {
+        await workspace.refreshFileTree()
+      }
+      if (typeof workspace.selectFile === 'function') {
+        await workspace.selectFile(result.destPath)
+      }
+      toast.success(
+        t('teamShare.copyToTeamKnowledgeSuccess', {
+          defaultValue: 'Copied to team knowledge: {{name}}',
+          name: basenameOf(result.destPath),
+        }),
+      )
+    } finally {
+      setCopyingPartnerDoc(false)
+    }
+  }, [filePath, copyingPartnerDoc, syncRoot, workspacePath, partnerMountMeta, t])
 
   // Auto-save hook (only active for markdown files)
   const { saveStatus, isSelfWrite, saveNow, cancelPendingSave } = useAutoSave({
     filePath,
     content: currentContent,
     isModified: isMarkdown ? isModified : false,
-    enabled: isMarkdown && !wikiOwned,
+    enabled: isMarkdown && !readOnlyOwned,
   });
 
   const historyProvider = useMemo(() => {
@@ -544,7 +621,7 @@ export function FileEditor({
   // resolves to the last-synced copy of the file.
   useEffect(() => {
     const teamId = useCurrentTeamStore.getState().team?.id;
-    if (!isTauri() || !teamSyncKey || !teamId) {
+    if (!isTauri() || !teamSyncKey || !teamId || partnerOwned) {
       setGitHeadContent(null);
       return;
     }
@@ -572,7 +649,7 @@ export function FileEditor({
     return () => {
       cancelled = true;
     };
-  }, [teamSyncKey]);
+  }, [teamSyncKey, partnerOwned]);
 
   // Check if this file supports preview
   const previewType = supportsPreview(filename);
@@ -818,8 +895,17 @@ export function FileEditor({
         {/* Full file path with status indicator */}
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <FileText className="h-4 w-4 text-muted-foreground shrink-0" />
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{displayPath}</span>
-          {isMarkdown && wikiOwned ? (
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            {effectiveDisplayPath}
+          </span>
+          {partnerOwned ? (
+            <span
+              data-testid="file-editor-partner-readonly"
+              className="shrink-0 rounded-[4px] border border-border bg-panel/70 px-1.5 font-mono text-[10.5px] leading-4 text-muted-foreground"
+            >
+              {t("teamShare.partnerReadOnlyBadge", "Read-only")}
+            </span>
+          ) : isMarkdown && wikiOwned ? (
             <span className="shrink-0 font-mono text-[11px] text-faint">
               {t("teamShare.wikiReadOnly", "Read-only")}
             </span>
@@ -838,7 +924,7 @@ export function FileEditor({
         {/* Actions */}
         <div className="flex items-center gap-1 ml-auto">
           {/* Save button - only for non-markdown files */}
-          {!isMarkdown && !wikiOwned && (
+          {!isMarkdown && !readOnlyOwned && (
             <button
               onClick={handleSave}
               disabled={!isModified || isSaving}
@@ -914,7 +1000,7 @@ export function FileEditor({
             </button>
           )}
 
-          {isTeamFile && isTauri() && (
+          {isTeamFile && !partnerOwned && isTauri() && (
             <button
               onClick={() => {
                 if (showHistory) {
@@ -988,6 +1074,41 @@ export function FileEditor({
           {t(
             "teamShare.wikiReadOnlyBanner",
             "Agent-managed wiki page. Read-only — correct the source in Documents or _schema.md.",
+          )}
+        </div>
+      )}
+
+      {partnerOwned && (
+        <div
+          data-testid="partner-readonly-banner"
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-border-soft bg-panel/40 px-3 py-1.5 text-[12px] text-muted-foreground"
+        >
+          <span className="min-w-0 truncate">
+            {partnerMountMeta?.title
+              ? t("teamShare.partnerReadOnlyBannerNamed", {
+                  defaultValue:
+                    'Managed read-only by "{{title}}" — updates automatically with the capability pack.',
+                  title: partnerMountMeta.title,
+                })
+              : t(
+                  "teamShare.partnerReadOnlyBanner",
+                  "Partner-managed read-only document — updates automatically with the capability pack.",
+                )}
+          </span>
+          {isTauri() && (
+            <button
+              type="button"
+              disabled={copyingPartnerDoc}
+              onClick={() => void handleCopyPartnerDocToTeam()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[7px] border border-border bg-paper px-2.5 py-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-selected disabled:opacity-50"
+            >
+              {copyingPartnerDoc ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CopyPlus className="h-3.5 w-3.5" />
+              )}
+              {t("teamShare.copyToTeamKnowledge", "Copy to Team Knowledge")}
+            </button>
           )}
         </div>
       )}
@@ -1076,7 +1197,7 @@ export function FileEditor({
                     isDark={isDark}
                     targetLine={targetLine}
                     targetHeading={targetHeading}
-                    readOnly={wikiOwned}
+                    readOnly={readOnlyOwned}
                   />
                 </Suspense>
               );
@@ -1134,7 +1255,7 @@ export function FileEditor({
                         isDark={isDark}
                         originalContent={gitHeadContent ?? null}
                         targetLine={targetLine}
-                        readOnly={wikiOwned}
+                        readOnly={readOnlyOwned}
                     />
                   </Suspense>
                 </div>

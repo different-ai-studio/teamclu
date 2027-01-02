@@ -76,6 +76,23 @@ describe('openKnowledgeSource', () => {
     expect(mocks.selectFile).not.toHaveBeenCalled()
     expect(mocks.fetchDocuments).not.toHaveBeenCalled()
   })
+  it('opens a partner read-only mount page at its cited heading', async () => {
+    const partnerPage = {
+      sourceRef: 'kb:v1:partner',
+      path: '_partner/betly/guide/metrics.md',
+      title: 'Betly 客流口径',
+      heading: '同城瞬移',
+      contentHash: HELLO,
+    }
+    await expect(openKnowledgeSource(partnerPage)).resolves.toBe('opened')
+    expect(mocks.openExternalRoot).toHaveBeenCalledWith('/sync/knowledge')
+    expect(mocks.selectFile).toHaveBeenCalledWith(
+      '/sync/knowledge/_partner/betly/guide/metrics.md',
+      undefined,
+      '同城瞬移',
+    )
+  })
+
   it('downloads a document that is only listed', async () => {
     mocks.exists.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     const doc = { ...page, sourceRef: 'doc:v1:a', path: 'documents/hr/合同.pdf', heading: null }

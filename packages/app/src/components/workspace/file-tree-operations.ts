@@ -150,6 +150,9 @@ export async function moveItem(fromPath: string, toDir: string): Promise<boolean
 }
 
 export type CopyItemResult = { ok: true } | { ok: false; reason: string }
+export type CopyItemDestinationResult =
+  | { ok: true; destPath: string }
+  | { ok: false; reason: string }
 
 export type CopyItemOptions = {
   /**
@@ -163,6 +166,11 @@ export type CopyItemOptions = {
    * Applied to the children, not to the directory's own name.
    */
   reservedIn?: (dir: string) => ReadonlySet<string>
+  /**
+   * Optional preferred basename at the destination (still disambiguated if
+   * that name already exists on disk or in `reservedNames`).
+   */
+  destName?: string
 }
 
 async function pickCopyName(
@@ -190,24 +198,21 @@ function copyErrorReason(error: unknown): string {
 }
 
 /**
- * Recursively copy a file or directory into `targetDir`.
- *
- * The `reason` is the filesystem error the caller can show. It is not a new
- * format restriction — a path the copy cannot read (missing, not permitted)
- * says so, and everything else is copied.
+ * Recursively copy a file or directory into `targetDir` and return the created
+ * destination path on success.
  */
-export async function copyItemWithReason(
+export async function copyItemToDestination(
   sourcePath: string,
   targetDir: string,
   options?: CopyItemOptions,
-): Promise<CopyItemResult> {
+): Promise<CopyItemDestinationResult> {
   if (!isTauri()) return { ok: false, reason: 'not-desktop' }
   try {
     const { exists, readDir, readFile, writeFile, mkdir } = await import("@tauri-apps/plugin-fs");
     // The name comes from the last segment under either separator: the file
     // dialog hands back `C:\…` on Windows, and cutting at `/` alone used the
     // whole path as the name, so the write failed on the colon.
-    const name = basenameOf(sourcePath);
+    const name = options?.destName?.trim() || basenameOf(sourcePath);
     // On-disk collisions and listed-but-not-downloaded names share one
     // spelling (" copy", then " copy N"). The listed name is never written.
     const destName = await pickCopyName(name, targetDir, options?.reservedNames, exists);
@@ -225,19 +230,35 @@ export async function copyItemWithReason(
         : undefined
       for (const entry of entries) {
         const childPath = joinPathLike(sourcePath, entry.name);
-        const child = await copyItemWithReason(childPath, destPath, childOptions);
+        const child = await copyItemToDestination(childPath, destPath, childOptions);
         if (!child.ok) return child;
       }
-      return { ok: true };
+      return { ok: true, destPath };
     } catch {
       const bytes = await readFile(sourcePath);
       await writeFile(destPath, bytes);
-      return { ok: true };
+      return { ok: true, destPath };
     }
   } catch (error) {
     console.error("[FileTree] Failed to copy item:", error);
     return { ok: false, reason: copyErrorReason(error) };
   }
+}
+
+/**
+ * Recursively copy a file or directory into `targetDir`.
+ *
+ * The `reason` is the filesystem error the caller can show. It is not a new
+ * format restriction — a path the copy cannot read (missing, not permitted)
+ * says so, and everything else is copied.
+ */
+export async function copyItemWithReason(
+  sourcePath: string,
+  targetDir: string,
+  options?: CopyItemOptions,
+): Promise<CopyItemResult> {
+  const result = await copyItemToDestination(sourcePath, targetDir, options);
+  return result.ok ? { ok: true } : result;
 }
 
 /** Recursively copy a file or directory to a target directory */
