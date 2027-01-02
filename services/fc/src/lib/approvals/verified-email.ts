@@ -1,8 +1,8 @@
 /**
  * Token connections — the verified email of a person.
  *
- * A token names people by email, so nothing is signed for someone without
- * one. The accounts are read through the auth admin API: a function the
+ * On a connection that names people by email, nothing is signed for someone
+ * without one. The accounts are read through the auth admin API: a function the
  * Hangzhou migration role creates has no privileges on auth.users.
  *
  * A real email is a confirmed one on a login account that is not deleted, not

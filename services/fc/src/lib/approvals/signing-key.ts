@@ -13,6 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { exportPKCS8, exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
 import { open, seal } from "../provisioning/app-secrets.js";
+import type { IdentityMode } from "./validation.js";
 
 export const APPROVAL_SIGNING_KEY_KIND = "approval_connection_signing_key";
 export const SIGNING_ALG = "ES256";
@@ -45,9 +46,11 @@ export type TokenClaims = {
   audience: string;
   /** Seconds since the epoch. */
   issuedAt: number;
-  /** Verified email of the person who asked. */
+  /** What `requester` and `approver` hold, so the receiver can refuse a kind it does not expect. */
+  identityType: IdentityMode;
+  /** Verified email or platform user id of the person who asked. */
   requester: string;
-  /** Verified email of the person who approved; only on a token signed after an approval. */
+  /** The same for the person who approved; only on a token signed after an approval. */
   approver?: string;
   /** Display name of the agent that sends the request. */
   agent: string;
@@ -65,6 +68,7 @@ export type TokenClaims = {
 export async function signApprovalToken(sealedPrivateKey: string, keyId: string, c: TokenClaims): Promise<string> {
   const key = await importPKCS8(open(APPROVAL_SIGNING_KEY_KIND, sealedPrivateKey), SIGNING_ALG);
   return new SignJWT({
+    identity_type: c.identityType,
     requester: c.requester,
     ...(c.approver ? { approver: c.approver } : {}),
     agent: c.agent,

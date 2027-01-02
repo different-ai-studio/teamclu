@@ -6,6 +6,9 @@
 
 import type { CloudApiClient } from "@/lib/backend/cloud-api/http";
 
+/** How a connection's tokens name the requester and the approver. */
+export type ApprovalIdentityMode = "email" | "user_id";
+
 /**
  * A business system agents write to. The cloud keeps no credential for it: it
  * signs who asked, and the agent's machine sends the request.
@@ -14,6 +17,8 @@ export interface ApprovalConnection {
   id: string;
   name: string;
   baseUrl: string;
+  /** Absent from a Cloud API older than the choice, which always uses email. */
+  identityMode?: ApprovalIdentityMode;
   status: "active" | "inactive" | string;
   updatedAt: string | null;
   signingKeyId: string;
@@ -27,6 +32,8 @@ export interface ApprovalConnectionWrite {
   name: string;
   baseUrl: string;
   status?: "active" | "inactive";
+  /** Omitted: email for a new connection, unchanged for an existing one. */
+  identityMode?: ApprovalIdentityMode;
 }
 
 export interface ApprovalRequest {

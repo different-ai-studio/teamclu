@@ -5755,11 +5755,15 @@ paths:
         the body, and the agent's machine sends exactly that request with the
         token in `X-TeamClu-Token`. The token is an ES256 JWT that lasts five
         minutes; `kid` is the connection's signing key id, `aud` its name and
-        `jti` the call id. Claims: `requester` (verified email of the person
-        whose message started the turn), `agent`, `method`, `path`,
+        `jti` the call id. Claims: `requester` (the person whose message
+        started the turn), `identity_type` (`email` or `user_id`, the
+        connection's `identityMode`, saying what `requester` and `approver`
+        hold), `agent`, `method`, `path`,
         `body_sha256`, and `approver` once a request was approved.
         409 requester_email_missing: the
         person who asked has no verified email, nothing is signed.
+        409 requester_identity_unavailable: on a `user_id` connection the
+        account is deleted or is the shared support account, nothing is signed.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5840,7 +5844,8 @@ paths:
         and a token that also names the approver. No session or message is
         named; who asked and who approved are on the request.
         409 approval_not_approved, approval_expired, approval_stale,
-        requester_email_missing, approver_email_missing.
+        requester_email_missing, approver_email_missing,
+        requester_identity_unavailable, approver_identity_unavailable.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5981,8 +5986,9 @@ paths:
       operationId: updateApprovalConnection
       summary: Update a connection
       description: >
-        Human owner or admin only. Changing `baseUrl` voids the requests
-        still waiting on this connection.
+        Human owner or admin only. Changing `baseUrl` or `identityMode`
+        voids the requests still waiting on this connection. Leaving
+        `identityMode` out keeps the current one.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -21517,6 +21523,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         baseUrl: { type: string }
+        identityMode: { $ref: "#/components/schemas/ApprovalIdentityMode" }
         signingKeyId: { type: string, description: "The `kid` in the header of every token this connection signs." }
         signingPublicKey: { type: string, description: "PEM (SPKI), ES256. Given to the business system to verify tokens." }
         approverRoleIds:
@@ -21532,6 +21539,16 @@ components:
         name: { type: string, maxLength: 80 }
         baseUrl: { type: string, description: "https only, no credentials, query or fragment" }
         status: { type: string, enum: [active, inactive] }
+        identityMode:
+          $ref: "#/components/schemas/ApprovalIdentityMode"
+          description: Omitted, a new connection uses `email` and an existing one keeps its mode.
+    ApprovalIdentityMode:
+      type: string
+      enum: [email, user_id]
+      description: >
+        How tokens name the requester and the approver. `email`: the verified
+        email. `user_id`: the platform user id, the value an app of the same
+        org receives in `X-Teamclu-User-Id`.
     MemoryItem:
       type: object
       required: [id, teamId, scope, category, content, status, pinned, validFrom, createdAt, updatedAt]

@@ -15,7 +15,8 @@ import {
 } from "./service.js";
 import { newSigningKey, signApprovalToken } from "./signing-key.js";
 import { findVerifiedEmail } from "./verified-email.js";
-import { readConnectionWrite } from "./validation.js";
+import { findPlatformUserId } from "./platform-user.js";
+import { identityModeOf, readConnectionWrite } from "./validation.js";
 
 type Host = {
   supabase: any;
@@ -77,6 +78,7 @@ function rows<T>(res: { data: T | null; error: any }): T {
 function mapConnection(r: any, approverRoleIds: string[] = []) {
   return {
     id: r.id, name: r.name, baseUrl: r.base_url, status: r.status, updatedAt: r.updated_at ?? null,
+    identityMode: identityModeOf(r),
     signingKeyId: r.signing_key_id, signingPublicKey: r.signing_public_key, approverRoleIds,
   };
 }
@@ -154,7 +156,7 @@ function buildApprovals(host: Host) {
     return out;
   }
 
-  /** Requests waiting on an action were made for the old target; a new version voids them. */
+  /** Requests waiting on an action were made for the old target or identity mode; a new version voids them. */
   async function bumpActionVersions(connectionId: string, actorId: string) {
     const c = await db();
     const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
@@ -304,6 +306,9 @@ function buildApprovals(host: Host) {
     async verifiedEmail(userId) {
       return findVerifiedEmail(await db(), userId);
     },
+    async platformUserId(userId) {
+      return findPlatformUserId(await db(), userId);
+    },
     async actorName(actorId) {
       const c = await db();
       const actor = rows<any>(await c.from("actors").select("display_name").eq("id", actorId).maybeSingle());
@@ -399,6 +404,7 @@ function buildApprovals(host: Host) {
       const row = rows<any>(
         await c.from("approval_connections").insert({
           team_id: teamId, name: w.name, base_url: w.baseUrl, mode: "token", status: w.status,
+          identity_mode: w.identityMode ?? "email",
           secret_ciphertext: key.sealedPrivateKey, signing_key_id: key.keyId, signing_public_key: key.publicKeyPem,
           created_by: actorId, updated_by: actorId,
         }).select("*").single(),
@@ -413,10 +419,12 @@ function buildApprovals(host: Host) {
       const w = readConnectionWrite(body);
       // Bump first: a failed bump leaves the old URL; a failed retarget after
       // the bump makes pending requests stale instead of executing the new URL.
-      if (existing.base_url !== w.baseUrl) await bumpActionVersions(connectionId, actorId);
+      const newMode = w.identityMode !== undefined && w.identityMode !== identityModeOf(existing);
+      if (existing.base_url !== w.baseUrl || newMode) await bumpActionVersions(connectionId, actorId);
       const row = rows<any>(
         await c.from("approval_connections").update({
           name: w.name, base_url: w.baseUrl, status: w.status, updated_by: actorId, updated_at: new Date().toISOString(),
+          ...(newMode ? { identity_mode: w.identityMode } : {}),
         }).eq("id", connectionId).select("*").single(),
       );
       return mapConnection(row, (await approversOf([connectionId])).get(connectionId));

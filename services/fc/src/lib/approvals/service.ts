@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { ApiError } from "../http-utils.js";
 import { TOKEN_TTL_SECONDS, type TokenClaims } from "./signing-key.js";
-import { readCallTarget, type ApiCall } from "./validation.js";
+import { identityModeOf, readCallTarget, type ApiCall, type IdentityMode } from "./validation.js";
 
 export type CallerIdentity = { userId: string | null; actorId: string | null; actorType: string | null };
 /** The one action a connection owns; its `approve` roles are the connection's approvers. */
@@ -24,12 +24,15 @@ export type ConnectionRow = {
   id: string; team_id: string; name: string; base_url: string;
   /** The sealed private signing key. */
   secret_ciphertext: string; signing_key_id: string; status: string;
+  identity_mode?: IdentityMode;
 };
 export type RequestRow = {
   id: string; team_id: string; action_id: string; action_version: number;
   requester_user_id: string; requester_actor_id: string | null; agent_actor_id: string | null;
   session_id: string | null; trigger_message_id: string | null;
   reason: string; api_request: ApiCall;
+  /** The mode of the token this request was held on. */
+  identity_mode?: IdentityMode;
   status: string; decided_by_actor_id: string | null; decided_at: string | null; decision_note: string | null;
   decided_by_user_id?: string | null;
   executed_at: string | null; result_summary: Record<string, unknown> | null;
@@ -41,6 +44,7 @@ export type TokenCallRow = {
   requester_user_id: string; requester_actor_id: string | null; approver_user_id: string | null;
   agent_actor_id: string | null; session_id: string | null; trigger_message_id: string | null;
   method: string; path: string; body_sha256: string; reason: string;
+  identity_mode?: IdentityMode;
   issued_at: string; expires_at: string;
   outcome: string | null; http_status: number | null; reported_at: string | null;
 };
@@ -49,6 +53,8 @@ export type TokenCallOutcome = "succeeded" | "failed" | "unknown" | "approval_re
 export interface TokenStore {
   /** The person's verified email, or null: nothing is signed for someone without one. */
   verifiedEmail(userId: string): Promise<string | null>;
+  /** The person's platform user id, or null for an account no token may name. */
+  platformUserId(userId: string): Promise<string | null>;
   actorName(actorId: string): Promise<string | null>;
   /** The action a connection owns; its `approve` roles are the connection's approvers. */
   builtinAction(connectionId: string): Promise<ActionRow | null>;
@@ -152,6 +158,9 @@ function claimError(outcome: string): ApiError {
   }
   return new ApiError(403, "approval_not_permitted", "you are not an approver for this connection", { details: { reason: outcome } });
 }
+
+const missingIdentity = (mode: IdentityMode, who: "requester" | "approver") =>
+  mode === "user_id" ? `${who}_identity_unavailable` : `${who}_email_missing`;
 
 export function makeApprovalService(deps: ServiceDeps) {
   const { store, tokens: t } = deps;
@@ -262,6 +271,11 @@ export function makeApprovalService(deps: ServiceDeps) {
     }
   }
 
+  /** How a token of this mode names the person; null when it cannot. */
+  function identify(mode: IdentityMode, userId: string) {
+    return mode === "user_id" ? t.store.platformUserId(userId) : t.store.verifiedEmail(userId);
+  }
+
   /** The person whose message started the agent's turn. */
   async function whoAsked(teamId: string, caller: CallerIdentity, b: Record<string, unknown>) {
     if (caller.actorType !== "agent" || !caller.actorId) {
@@ -331,10 +345,12 @@ export function makeApprovalService(deps: ServiceDeps) {
       if (conn.status !== "active") {
         throw new ApiError(409, "approval_connection_unavailable", "the business connection is not available");
       }
-      const requester = await t.store.verifiedEmail(asked.requester.userId);
+      const identityType = identityModeOf(conn);
+      const requester = await identify(identityType, asked.requester.userId);
       if (!requester) {
-        throw new ApiError(409, "requester_email_missing",
-          "the person who asked has no verified email, so the business system cannot tell who they are; they can add one in account settings");
+        throw new ApiError(409, missingIdentity(identityType, "requester"), identityType === "user_id"
+          ? "the account of the person who asked cannot be named to a business system: it is deleted or is the shared support account"
+          : "this connection identifies people by email and the person who asked has no verified email; a team admin can switch the connection to platform user IDs if the business system supports them");
       }
       const agent = (await t.store.actorName(asked.agentActorId)) ?? "";
       const issuedAt = Math.floor(now().getTime() / 1000);
@@ -342,11 +358,11 @@ export function makeApprovalService(deps: ServiceDeps) {
         team_id: teamId, connection_id: conn.id, request_id: null,
         requester_user_id: asked.requester.userId, requester_actor_id: asked.requester.actorId, approver_user_id: null,
         agent_actor_id: asked.agentActorId, session_id: asked.sessionId, trigger_message_id: asked.triggerMessageId,
-        method, path, body_sha256: b.bodySha256, reason,
+        method, path, body_sha256: b.bodySha256, reason, identity_mode: identityType,
         expires_at: new Date((issuedAt + TOKEN_TTL_SECONDS) * 1000).toISOString(),
       });
       const token = await t.sign(conn, {
-        callId: call.id, audience: conn.name, issuedAt, requester, agent, method, path, bodySha256: b.bodySha256,
+        callId: call.id, audience: conn.name, issuedAt, identityType, requester, agent, method, path, bodySha256: b.bodySha256,
       });
       return { callId: call.id, token, baseUrl: conn.base_url, expiresAt: call.expires_at };
     },
@@ -416,7 +432,7 @@ export function makeApprovalService(deps: ServiceDeps) {
         team_id: teamId, action_id: action.id, action_version: action.version,
         requester_user_id: call.requester_user_id, requester_actor_id: call.requester_actor_id,
         agent_actor_id: call.agent_actor_id, session_id: call.session_id, trigger_message_id: call.trigger_message_id,
-        api_request: held, reason: call.reason, status: "pending",
+        api_request: held, reason: call.reason, status: "pending", identity_mode: identityModeOf(call),
         expires_at: new Date(now().getTime() + TTL_MS).toISOString(),
       });
       await notifySession(row, false);
@@ -459,16 +475,20 @@ export function makeApprovalService(deps: ServiceDeps) {
         const held = req?.api_request;
         if (!req || !action || action.status !== "active" || action.version !== req.action_version
           || !conn || conn.status !== "active"
+          // A change of mode between signing and holding leaves the version alone.
+          || identityModeOf(conn) !== identityModeOf(req)
           || !held || typeof held.bodyText !== "string" || !req.decided_by_user_id) {
           return await stop("stale", "action_changed",
             new ApiError(409, "approval_stale", "the connection changed after this request was made; submit a new one"));
         }
-        const requester = await t.store.verifiedEmail(req.requester_user_id);
-        const approver = await t.store.verifiedEmail(req.decided_by_user_id);
+        const identityType = identityModeOf(conn);
+        const requester = await identify(identityType, req.requester_user_id);
+        const approver = await identify(identityType, req.decided_by_user_id);
         if (!requester || !approver) {
           const who = requester ? "approver" : "requester";
-          return await stop("failed", `${who}_email_missing`,
-            new ApiError(409, `${who}_email_missing`, `the ${who} has no verified email; nothing was sent`));
+          const why = missingIdentity(identityType, who);
+          const lacks = identityType === "user_id" ? "has no account that can be named" : "has no verified email";
+          return await stop("failed", why, new ApiError(409, why, `the ${who} ${lacks}; nothing was sent`));
         }
         const agent = (await t.store.actorName(caller.actorId)) ?? "";
         const issuedAt = Math.floor(now().getTime() / 1000);
@@ -479,10 +499,11 @@ export function makeApprovalService(deps: ServiceDeps) {
           approver_user_id: req.decided_by_user_id,
           agent_actor_id: caller.actorId, session_id: req.session_id, trigger_message_id: req.trigger_message_id,
           method: held.method, path: held.path, body_sha256: bodySha256, reason: req.reason,
+          identity_mode: identityType,
           expires_at: new Date((issuedAt + TOKEN_TTL_SECONDS) * 1000).toISOString(),
         });
         const token = await t.sign(conn, {
-          callId: call.id, audience: conn.name, issuedAt, requester, approver, agent,
+          callId: call.id, audience: conn.name, issuedAt, identityType, requester, approver, agent,
           method: held.method, path: held.path, bodySha256,
         });
         return {

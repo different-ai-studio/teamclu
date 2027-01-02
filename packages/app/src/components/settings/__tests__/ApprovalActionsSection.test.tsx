@@ -21,6 +21,7 @@ const CONNECTION: ApprovalConnection = {
   signingKeyId: 'k_1', signingPublicKey: PUBLIC_KEY, approverRoleIds: ['r2'],
 }
 const DISABLED = { ...CONNECTION, status: 'inactive' }
+const BY_ID: ApprovalConnection = { ...CONNECTION, identityMode: 'user_id' }
 const FRESH = { ...CONNECTION, approverRoleIds: [] }
 const call = <T,>(result: T) => vi.fn(async (..._args: unknown[]) => result)
 const approvals = {
@@ -82,11 +83,12 @@ describe('ApprovalActionsSection', () => {
     expect(screen.getByText('审批')).toBeInTheDocument()
   })
 
-  it('asks only for a name, a URL and approvers, then shows the public key', async () => {
+  it('asks for a name, a URL, an identity mode and approvers, then shows the public key', async () => {
     await openNew()
     const dialog = within(screen.getByRole('dialog'))
     expect(dialog.getAllByRole('textbox')).toHaveLength(2)
-    expect(dialog.queryByRole('radio')).toBeNull()
+    expect(dialog.getAllByRole('radio')).toHaveLength(2)
+    expect(dialog.getByRole('radio', { name: '邮箱' })).toBeChecked()
     expect(dialog.getAllByRole('checkbox')).toHaveLength(2)
     fireEvent.click(button('保存连接'))
     expect(screen.getByText('请填写连接名称和 HTTPS 地址')).toBeInTheDocument()
@@ -119,7 +121,7 @@ describe('ApprovalActionsSection', () => {
   it('shows the approvers and a way to the public key in the list', async () => {
     render(<ApprovalActionsSection />)
     const conn = await row()
-    expect(conn.getByText('谁能审批: 销售主管')).toBeInTheDocument()
+    expect(conn.getByText('认人方式: 邮箱 · 谁能审批: 销售主管')).toBeInTheDocument()
     fireEvent.click(conn.getByRole('button', { name: '公钥' }))
     expect(await screen.findByLabelText(KEY_FIELD)).toHaveValue(PUBLIC_KEY)
   })
@@ -136,6 +138,56 @@ describe('ApprovalActionsSection', () => {
     }))
     await waitFor(() => expect(screen.queryByRole('button', { name: '保存连接' })).toBeNull())
     expect(approvals.putConnectionApprovers).not.toHaveBeenCalled()
+    expect(screen.queryByLabelText(KEY_FIELD)).toBeNull()
+  })
+
+  it('creates a connection that identifies people by user id', async () => {
+    approvals.createConnection.mockResolvedValueOnce(BY_ID)
+    await openNew()
+    fireEvent.click(screen.getByRole('radio', { name: '平台用户 ID' }))
+    expect(screen.getByText(/没有邮箱的成员也能使用/)).toBeInTheDocument()
+    expect(screen.queryByText(/会作废/)).toBeNull()
+    fillNew()
+    await screen.findByLabelText(KEY_FIELD)
+    expect(approvals.createConnection).toHaveBeenCalledWith('t1', {
+      name: 'crm', baseUrl: 'https://crm.example.com', identityMode: 'user_id',
+    })
+  })
+
+  it('warns before switching how an existing connection identifies people', async () => {
+    approvals.listConnections.mockResolvedValueOnce([BY_ID])
+    render(<ApprovalActionsSection />)
+    const conn = await row()
+    expect(conn.getByText('认人方式: 平台用户 ID · 谁能审批: 销售主管')).toBeInTheDocument()
+    fireEvent.click(conn.getByRole('button', { name: '修改' }))
+    expect(screen.getByRole('radio', { name: '平台用户 ID' })).toBeChecked()
+    expect(screen.queryByText(/会作废/)).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: '邮箱' }))
+    expect(screen.getByText(/^保存后.*会作废/)).toBeInTheDocument()
+    fireEvent.click(button('保存连接'))
+    await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c9', {
+      name: 'crm', baseUrl: 'https://crm.example.com', status: 'active', identityMode: 'email',
+    }))
+  })
+
+  it('leaves an untouched identity mode to the server', async () => {
+    approvals.listConnections.mockResolvedValueOnce([BY_ID])
+    approvals.updateConnection.mockResolvedValueOnce(BY_ID)
+    render(<ApprovalActionsSection />)
+    fireEvent.click((await row()).getByRole('button', { name: '修改' }))
+    fireEvent.click(button('保存连接'))
+    await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c9', {
+      name: 'crm', baseUrl: 'https://crm.example.com', status: 'active',
+    }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '保存连接' })).toBeNull())
+  })
+
+  it('says so when an older server ignores the chosen identity mode', async () => {
+    await openNew()
+    fireEvent.click(screen.getByRole('radio', { name: '平台用户 ID' }))
+    fillNew()
+    expect(await screen.findByText(/还不支持这种认人方式/)).toBeInTheDocument()
+    expect(approvals.putConnectionApprovers).toHaveBeenCalledWith('t1', 'c9', ['r2'])
     expect(screen.queryByLabelText(KEY_FIELD)).toBeNull()
   })
 
@@ -184,7 +236,7 @@ describe('ApprovalActionsSection', () => {
     approvals.listConnections.mockResolvedValueOnce([DISABLED])
     render(<ApprovalActionsSection />)
     const conn = await row()
-    expect(conn.getByText('未启用 · 谁能审批: 销售主管')).toBeInTheDocument()
+    expect(conn.getByText('未启用 · 认人方式: 邮箱 · 谁能审批: 销售主管')).toBeInTheDocument()
     fireEvent.click(conn.getByRole('button', { name: '修改' }))
     fireEvent.click(button('保存连接'))
     await waitFor(() => expect(approvals.updateConnection).toHaveBeenCalledWith('t1', 'c9', expect.objectContaining({ status: 'inactive' })))

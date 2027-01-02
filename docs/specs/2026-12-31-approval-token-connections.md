@@ -15,7 +15,7 @@
 | 审批通过后 | agent 的机器再发一次，凭证里多一项审批人 |
 | 谁能配置 | 只能是人：团队所有者或管理员。agent 一律拒绝（`human_member_required`） |
 
-管理员在「设置 → 团队管理 → 审批」里新建业务连接，只填名称、HTTPS 地址和谁能审批。保存后把公钥交给业务系统。平台上不再配置接口规则或审批动作。
+管理员在「设置 → 团队管理 → 审批」里新建业务连接，只填名称、HTTPS 地址、认人方式和谁能审批。保存后把公钥交给业务系统。平台上不再配置接口规则或审批动作。
 
 技能用的命令：
 
@@ -34,13 +34,27 @@ amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "�
 | `aud` | 连接名称 |
 | `jti` | 这次调用的编号，同时作为 `Idempotency-Key` 请求头 |
 | `iat` / `exp` | 签发时间，有效 5 分钟 |
-| `requester` | 发起人的邮箱：这一轮对话是谁的消息触发的 |
-| `approver` | 审批人的邮箱，只在审批通过后的那次请求里有 |
+| `identity_type` | `email` 或 `user_id`，说明 `requester` 和 `approver` 里是什么 |
+| `requester` | 发起人：这一轮对话是谁的消息触发的 |
+| `approver` | 审批人，只在审批通过后的那次请求里有 |
 | `agent` | agent 的显示名，仅供记录 |
 | `method` / `path` | 这张凭证只对这一个方法和路径有效，`path` 含查询参数 |
 | `body_sha256` | 请求内容的 SHA-256（小写十六进制）；没有内容时是空字符串的摘要 |
 
-邮箱是平台上已验证的真实邮箱，是双方对应账号的唯一标识。发起人没有已验证邮箱时不签发，返回 `requester_email_missing`。
+### 2.1 认人方式
+
+每个连接选一种（接口字段 `identityMode`）。凭证里只带所选的这一种。
+
+| 方式 | `requester` / `approver` | 适用 | 取不到时 |
+|---|---|---|---|
+| `email`（默认） | 平台上已验证的真实邮箱 | 两边邮箱一致的业务系统 | `requester_email_missing` / `approver_email_missing` |
+| `user_id` | 平台用户 ID（`actors.user_id`，即成员在这个团队里使用的登录账号 ID） | 认识这个 ID 的系统，例如同一组织的平台应用 | `requester_identity_unavailable` / `approver_identity_unavailable` |
+
+- `user_id` 不需要邮箱，企业微信、手机号登录的成员都能用。应用登录会把访客换成他在应用所属组织里的账号（`apps-tenant-identity.ts`），所以同一组织的应用在 `X-Teamclu-User-Id` 里收到的通常就是这个值。跨组织的应用收到的是另一个 ID，对不上。
+- 已删除的账号和组织共用的支持账号（`teamclu.support`）不能用 `user_id` 签发。支持账号由多名平台运营共用，并且持有 owner 角色。
+- 凭证里的用户 ID 只证明这个人是团队的有效成员，不代表他通过了应用网关的准入和角色检查。接收方要自己检查权限。
+- 改认人方式和改地址一样，会作废还没执行的审批单。调用记录和审批单各自记下当时的方式，执行时和连接当前的方式不一致也作废。
+- 新建时不传 `identityMode` 按 `email` 处理，修改时不传则保持原值，旧客户端不会把它改回去。
 
 业务系统要做的事：用公钥验签，核对 `aud`、有效期、方法、路径和内容摘要，同一个 `jti` 只接受一次，然后按 `requester`（以及有的话 `approver`）自己的权限处理。细节和自测清单见[接入说明](2026-12-31-business-system-integration-guide.md)。
 
@@ -61,7 +75,7 @@ amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "�
 
 1. 技能执行 `amuxd approval call`。daemon 认出是哪一轮对话在调用，把请求内容序列化一次，算出摘要。
 2. daemon 向云端要凭证：`POST /v1/teams/{team}/approval-tokens`，只带连接名、方法、路径、摘要和原因，**不带内容**。
-3. 云端确认发起人、取邮箱、记一条调用记录、签发凭证，返回凭证、连接地址和调用编号。
+3. 云端确认发起人、按认人方式取邮箱或用户 ID、记一条调用记录、签发凭证，返回凭证、连接地址和调用编号。
 4. daemon 把请求发到 `连接地址 + 路径`：不跟随重定向，不重试，60 秒超时，只发到连接自己的主机。
 5. daemon 把结果报给云端：`POST /v1/teams/{team}/approval-tokens/{调用编号}/result`。
 
@@ -100,7 +114,7 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 - 发起人和审批人都必须是该团队的有效真人成员（`actors.actor_type = 'member'` 且 `members.status = 'active'`）。agent 账号会复制邀请人的角色，只查角色会把 agent 当成有资格的人。
 - 审批人要具备连接上配置的审批角色。发起人具备这个角色时，也可以批准自己的申请。
 - 批准时用数据库的原子更新，重复点击或多人同时批准只有一次生效。
-- 连接的地址改了，还没执行的审批单作废（`stale`）。
+- 连接的地址或认人方式改了，还没执行的审批单作废（`stale`）。
 - `executing` 超过时限的审批单标为 `unknown`。
 - 过期、执行超时和作废的结果，由云端后台任务约每 30 秒检查一次，发回原会话并唤醒 agent。批准和拒绝的结果当场发回，没发成功的由同一个任务从约两分钟后重试，超过一天放弃。同一结果的消息 id 固定，不会重复出现。
 
@@ -109,7 +123,7 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 所有表只允许云端服务直接读写。
 
 - `amux.approval_connections`：业务连接。签名私钥加密后存在 `secret_ciphertext`，依赖部署环境配置 `APP_SECRETS_ENCRYPTION_KEY`；公钥在 `signing_public_key`。`mode` 固定写 `token`。
-- `amux.approval_actions`：每个连接在新建时由数据库自动生成一条内置动作（`builtin`），名称跟随连接。审批单挂在它上面；改连接地址时它的版本加一。
+- `amux.approval_actions`：每个连接在新建时由数据库自动生成一条内置动作（`builtin`），名称跟随连接。审批单挂在它上面；改连接地址或认人方式时它的版本加一。
 - `amux.approval_action_roles`：内置动作的 `approve` 角色就是连接的审批人。角色必须属于该团队所在的组织，仍被引用的角色不能直接删除。
 - `amux.approval_requests`：审批单，同时是操作记录。
 
@@ -123,6 +137,8 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 这些都是新增的 SECURITY INVOKER 函数，只有 `service_role` 能调用，原有函数保持不变。原因是杭州的迁移角色不能新建 SECURITY DEFINER 函数，也不一定能替换旧属主的函数（见 `deploy/db-migrate-psql/README.md`）。
 
 邮箱由 Cloud API 通过认证服务的管理接口读取（`services/fc/src/lib/approvals/verified-email.ts`），因为迁移角色没有 `auth.users` 的权限。当前账号没有真实邮箱时，用 `amux.person_identities` 找同一个人的其他账号；恰好找到一个不同的真实邮箱才采用。认证服务出错时报错，不会当成「没有邮箱」。
+
+迁移 `20270102120000_approval_identity_modes.sql` 给连接、调用记录和审批单各加一列 `identity_mode`，默认 `email`。用户 ID 是否可用同样通过认证服务的管理接口检查（`platform-user.ts`）。
 
 需要审批时，请求内容原文存在审批单的 `api_request.bodyText` 里，审批通过后原样发出。
 
@@ -159,20 +175,22 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 1. 用一个真实的测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
 2. `redocly lint` 检查契约。
 
-部署顺序：先依次应用迁移 `20270102100000`、`20270102101000`、`20270102102000` 和 `20270102110000`，再发布 Cloud API，最后发布 daemon 和桌面端。不支持凭证的旧版 daemon 调用的接口已经删除，不会发出请求。
+部署顺序：先依次应用迁移 `20270102100000`、`20270102101000`、`20270102102000` 、`20270102110000` 和 `20270102120000`，再发布 Cloud API，最后发布 daemon 和桌面端。不支持凭证的旧版 daemon 调用的接口已经删除，不会发出请求。
 
 ### 还没有做的
 
 - iOS 和 Expo 客户端没有改动，也没有查过它们怎么显示 `approved` 状态。
 - 调用记录（`approval_token_calls`）还没有查看界面。
+- 平台应用的网关还不认审批凭证：受保护路径会把请求重定向到登录页，Kong 应用网关会清掉 `x-teamclu-` 开头的请求头，应用页面上触发的 `app_action` 也不能发起审批。
+- 给外部业务系统用的账号对照表（平台成员对应外部工号或账号）。
 
 ## 9. 上线前要满足的条件
 
-这类连接没有单独的功能开关。代码部署后，团队所有者或管理员就能新建。在一个环境里接入真实业务系统之前，要逐项确认：
+这类连接没有单独的功能开关。代码部署后，团队所有者或管理员就能新建。在一个环境里接入真实业务系统之前，要逐项确认。第 1 到 4 项针对用邮箱认人的连接；只要这个环境里有人能新建这种连接，第 1、2 项仍然要满足。
 
 | # | 条件 | 为什么 | 怎么确认 |
 |---|---|---|---|
-| 1 | **注册和修改邮箱都必须验证新邮箱**：认证服务的 `GOTRUE_MAILER_AUTOCONFIRM` 为 `false`（自部署模板里是 `ENABLE_EMAIL_AUTOCONFIRM`） | 凭证只靠邮箱认人。`PATCH /v1/auth/user` 把请求原样转给认证服务；自动确认打开时，成员可以把邮箱改成一个只在业务系统里存在的人，冒用他的身份。**这一项不满足就不能上线** | 查该环境认证服务的实际配置，再用测试账号改邮箱，确认必须通过新邮箱的验证。2026-09 的[一份设计文档](2026-09-08-apps-login-and-custom-domain-design.md)记录过线上是 `true`，现在的值还没有核实 |
+| 1 | **注册和修改邮箱都必须验证新邮箱**：认证服务的 `GOTRUE_MAILER_AUTOCONFIRM` 为 `false`（自部署模板里是 `ENABLE_EMAIL_AUTOCONFIRM`） | 用邮箱认人的连接只靠邮箱。`PATCH /v1/auth/user` 把请求原样转给认证服务；自动确认打开时，成员可以把邮箱改成一个只在业务系统里存在的人，冒用他的身份。**这一项不满足就不能上线** | 查该环境认证服务的实际配置，再用测试账号改邮箱，确认必须通过新邮箱的验证。2026-09 的[一份设计文档](2026-09-08-apps-login-and-custom-domain-design.md)记录过线上是 `true`，现在的值还没有核实 |
 | 2 | 平台生成的合成邮箱都不会被当成真邮箱 | Cloud API 排除已知的合成邮箱域名（`teamclu.wecom`、`teamclu.dingtalk`、`teamclu.feishu`、`teamclu.email`、`teamclu.mobile`、`teamclu.support`、`teamclu.betly`、`amuxd.run`）、该环境配置的 `PHONE_EMAIL_DOMAIN`，以及合作方免登账号自己的 `teamclu.<provider>`。名单之外、由别的途径生成的合成邮箱仍会被签进凭证 | 确认 Cloud API 配了该环境的 `PHONE_EMAIL_DOMAIN`，并核对没有其他来源的合成邮箱域名。有的话先补进 `verified-email.ts` 再使用 |
 | 3 | 会用到的成员（包括审批人）都绑定了公司邮箱 | 扫码和手机号登录的账号默认只有合成邮箱。发起人没有真邮箱时拿不到凭证；审批人没有真邮箱时仍能点批准，但执行时审批单会失败 | 逐个核对名单 |
 | 4 | 扫码登录后绑定邮箱的成员，平台能找到他的真邮箱 | 真邮箱在另一个登录账号上，靠 `amux.person_identities` 关联。关联到多个不同的真邮箱时同样取不到 | 在该环境里用一个已绑定邮箱的扫码成员发一次请求，确认拿到凭证 |

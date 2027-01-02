@@ -15,7 +15,18 @@ export type CallMethod = (typeof CALL_METHODS)[number];
  * sides arrive at the same digest.
  */
 export type ApiCall = { method: CallMethod; path: string; bodyText: string };
-export type ConnectionWrite = { name: string; baseUrl: string; status: "active" | "inactive" };
+/** What a token's `requester` and `approver` hold. */
+export const IDENTITY_MODES = ["email", "user_id"] as const;
+export type IdentityMode = (typeof IDENTITY_MODES)[number];
+/** A row without a mode predates the choice, when every token named an email. */
+export const identityModeOf = (row: { identity_mode?: string | null }): IdentityMode =>
+  row.identity_mode === "user_id" ? "user_id" : "email";
+
+export type ConnectionWrite = {
+  name: string; baseUrl: string; status: "active" | "inactive";
+  /** Absent: `email` for a new connection, unchanged for an existing one. */
+  identityMode?: IdentityMode;
+};
 
 const PATH_RE = /^\/(?:[A-Za-z0-9\-._~!$&'()*+,=:@/]|%[0-9A-Fa-f]{2})*$/;
 const QUERY_RE = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/?[\]]|%[0-9A-Fa-f]{2})*$/;
@@ -42,6 +53,11 @@ function readStatus(v: unknown): "active" | "inactive" {
   bad("status must be active or inactive");
 }
 
+function readIdentityMode(v: unknown): IdentityMode {
+  if ((IDENTITY_MODES as readonly unknown[]).includes(v)) return v as IdentityMode;
+  bad(`identityMode must be one of ${IDENTITY_MODES.join(", ")}`);
+}
+
 function readBaseUrl(raw: unknown): string {
   let url: URL;
   try {
@@ -66,7 +82,10 @@ export function readConnectionWrite(raw: unknown): ConnectionWrite {
   }
   if (raw.secret !== undefined) bad("a connection stores no secret");
   if (raw.directCalls === true) bad("a connection has no direct calls; the business system decides each request");
-  return { name: text(raw.name, "name", 80), baseUrl: readBaseUrl(raw.baseUrl), status: readStatus(raw.status) };
+  return {
+    name: text(raw.name, "name", 80), baseUrl: readBaseUrl(raw.baseUrl), status: readStatus(raw.status),
+    ...(raw.identityMode === undefined ? {} : { identityMode: readIdentityMode(raw.identityMode) }),
+  };
 }
 
 function checkPathSegments(path: string) {

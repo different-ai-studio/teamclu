@@ -35,6 +35,10 @@ export function approvalOutcomeReason(
       return t('approvals.outcome.requesterNoEmail', '发起人没有已验证的邮箱，没有发出修改')
     case 'approver_email_missing':
       return t('approvals.outcome.approverNoEmail', '审批人没有已验证的邮箱，没有发出修改')
+    case 'requester_identity_unavailable':
+      return t('approvals.outcome.requesterNoIdentity', '发起人的账号不能用于业务系统，没有发出修改')
+    case 'approver_identity_unavailable':
+      return t('approvals.outcome.approverNoIdentity', '审批人的账号不能用于业务系统，没有发出修改')
     case 'internal_error':
       return t('approvals.outcome.internal', '云端处理时出错')
     default:
