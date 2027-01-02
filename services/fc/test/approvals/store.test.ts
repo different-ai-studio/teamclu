@@ -439,9 +439,10 @@ test("a token connection is made with its own key pair and only the public half 
   const out: any = await repo.createApprovalConnection("t-1", { name: "crm", baseUrl: "https://crm.example.com/" });
   assert.deepEqual(
     Object.keys(out).sort(),
-    ["approverRoleIds", "baseUrl", "id", "name", "signingKeyId", "signingPublicKey", "status", "updatedAt"],
+    ["approverRoleIds", "baseUrl", "id", "identityMode", "name", "signingKeyId", "signingPublicKey", "status", "updatedAt"],
   );
   assert.deepEqual(out.approverRoleIds, []);
+  assert.equal(out.identityMode, "email");
   assert.match(out.signingKeyId, /^k_[0-9a-f]{16}$/);
   assert.match(out.signingPublicKey, /^-----BEGIN PUBLIC KEY-----/);
   assert.equal(JSON.stringify(out).includes("PRIVATE KEY"), false);
@@ -771,4 +772,45 @@ test("approving goes through the claim that knows token connections", async () =
   assert.equal(out.status, "approved");
   assert.deepEqual(called, ["settle", "claim"]);
   assert.match(messages[0].content, new RegExp(`amuxd approval run ${id}`));
+});
+
+test("a connection's identity mode is chosen, kept when left out, and voids waiting requests when changed", async () => {
+  const made = repoFor("member", "admin");
+  const out: any = await made.repo.createApprovalConnection("t-1", {
+    name: "crm", baseUrl: "https://crm.example.com", identityMode: "user_id",
+  });
+  assert.equal(out.identityMode, "user_id");
+  assert.equal(made.db.writes.find((w) => w.table === "approval_connections")!.row.identity_mode, "user_id");
+
+  const { repo, db } = tokenWorld();
+  const body = { name: "crm", baseUrl: "https://crm.example.com" };
+  const builtin = db.tables.approval_actions.find((a) => a.id === "act-tok")!;
+  await repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { ...body, identityMode: "email" });
+  assert.equal(builtin.version, 1, "the same mode leaves waiting requests valid");
+
+  const changed: any = await repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { ...body, identityMode: "user_id" });
+  assert.equal(changed.identityMode, "user_id");
+  assert.equal(builtin.version, 2);
+
+  const off: any = await repo.updateApprovalConnection("t-1", TOKEN_CONN_ID, { ...body, status: "inactive" });
+  assert.equal(off.identityMode, "user_id");
+  assert.equal(builtin.version, 2);
+});
+
+test("a user_id connection signs for members without an email, from request to approval", async () => {
+  const w = await signingWorld({});
+  w.tables.approval_connections[0].identity_mode = "user_id";
+  const bodyText = "{}";
+  const first = await w.ask(bodyText);
+  assert.equal((await w.verify(first.token)).payload.requester, "u-req");
+  const held: any = await w.repo.reportApprovalTokenResult("t-1", first.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText,
+  });
+  const row = w.tables.approval_requests[0];
+  assert.equal(row.identity_mode, "user_id");
+  Object.assign(row, { status: "approved", decided_by_user_id: "u-lead", decided_by_actor_id: "a-lead" });
+  const grant: any = await w.repo.takeApprovedRequestToken("t-1", held.request.id);
+  const { payload } = await w.verify(grant.token);
+  assert.deepEqual([payload.identity_type, payload.requester, payload.approver], ["user_id", "u-req", "u-lead"]);
+  assert.deepEqual(w.tables.approval_token_calls.map((c) => c.identity_mode), ["user_id", "user_id"]);
 });

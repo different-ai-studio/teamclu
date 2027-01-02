@@ -38,6 +38,8 @@ describe('approvalOutcomeReason', () => {
     'action_changed',
     'requester_email_missing',
     'approver_email_missing',
+    'requester_identity_unavailable',
+    'approver_identity_unavailable',
     'internal_error',
     'execution_timed_out',
     'requester_not_team_member',

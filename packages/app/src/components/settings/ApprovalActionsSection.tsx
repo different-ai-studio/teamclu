@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ClipboardCheck, KeyRound, Loader2, Pencil, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { getBackend } from '@/lib/backend'
-import type { ApprovalConnection } from '@/lib/backend/cloud-api/approvals'
+import type { ApprovalConnection, ApprovalIdentityMode } from '@/lib/backend/cloud-api/approvals'
 import type { OrgRole } from '@/lib/backend/cloud-api/org-roles'
 import { useTeamPermissions } from '@/lib/team/team-permissions'
 import { useCurrentTeamStore } from '@/stores/current-team'
@@ -79,6 +79,9 @@ function RolePicker({
   )
 }
 
+const IDENTITY_MODES: ApprovalIdentityMode[] = ['email', 'user_id']
+const identityOf = (conn: ApprovalConnection | null): ApprovalIdentityMode => conn?.identityMode ?? 'email'
+
 const sameRoles = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id))
 
 export function ApprovalActionsSection() {
@@ -95,6 +98,9 @@ export function ApprovalActionsSection() {
   const [editingConnId, setEditingConnId] = React.useState<string | null>(null)
   const [connName, setConnName] = React.useState('')
   const [connUrl, setConnUrl] = React.useState('https://')
+  const [connIdentity, setConnIdentity] = React.useState<ApprovalIdentityMode>('email')
+  // What the server holds, as far as this dialog knows.
+  const [storedIdentity, setStoredIdentity] = React.useState<ApprovalIdentityMode>('email')
   const [connApprovers, setConnApprovers] = React.useState<string[]>([])
   const [connStatus, setConnStatus] = React.useState<string | null>(null)
 
@@ -133,6 +139,8 @@ export function ApprovalActionsSection() {
     setEditingConnId(conn?.id ?? null)
     setConnName(conn?.name ?? '')
     setConnUrl(conn?.baseUrl ?? 'https://')
+    setConnIdentity(identityOf(conn))
+    setStoredIdentity(identityOf(conn))
     setConnApprovers(conn?.approverRoleIds ?? [])
     connMadeHere.current = false
     setConnStatus(null)
@@ -158,19 +166,25 @@ export function ApprovalActionsSection() {
     try {
       const api = getBackend().approvals
       let saved: ApprovalConnection
+      // Left out when untouched, so an edit here cannot undo a change made elsewhere.
+      const identity = connIdentity === storedIdentity ? {} : { identityMode: connIdentity }
       if (editingConnId) {
         // The Cloud API reads a missing status as active, which would turn a
         // disabled connection back on.
         const status = connections?.find((c) => c.id === editingConnId)?.status === 'inactive' ? 'inactive' : 'active'
-        saved = await api.updateConnection(teamId, editingConnId, { name, baseUrl, status })
+        saved = await api.updateConnection(teamId, editingConnId, { name, baseUrl, status, ...identity })
       } else {
-        saved = await api.createConnection(teamId, { name, baseUrl })
+        saved = await api.createConnection(teamId, { name, baseUrl, ...identity })
         // If the next step fails, saving again continues this connection instead of making a second.
         setEditingConnId(saved.id)
         connMadeHere.current = true
       }
+      setStoredIdentity(identityOf(saved))
       if (!sameRoles(saved.approverRoleIds, connApprovers)) {
         saved = await api.putConnectionApprovers(teamId, saved.id, connApprovers)
+      }
+      if (identity.identityMode && identityOf(saved) !== identity.identityMode) {
+        throw new Error(t('settings.approvalActions.identityUnsupported', '当前服务器还不支持这种认人方式，连接仍按邮箱认人。'))
       }
       toast.success(t('settings.approvalActions.connUpdated', '业务连接已保存'))
       setConnDialogOpen(false)
@@ -245,6 +259,10 @@ export function ApprovalActionsSection() {
   }
 
   const roleNames = (ids: string[]) => roles.filter((r) => ids.includes(r.id)).map((r) => r.name).join(', ') || '—'
+  const identityLabel = (mode: ApprovalIdentityMode) =>
+    mode === 'user_id'
+      ? t('settings.approvalActions.identityUserId', '平台用户 ID')
+      : t('settings.approvalActions.identityEmail', '邮箱')
 
   return (
     <div className="space-y-6">
@@ -279,6 +297,7 @@ export function ApprovalActionsSection() {
                   <p className="text-[12px] text-muted-foreground">
                     {[
                       c.status === 'active' ? null : t('settings.approvalActions.inactive', '未启用'),
+                      `${t('settings.approvalActions.identityMode', '认人方式')}: ${identityLabel(identityOf(c))}`,
                       `${t('settings.approvalActions.approveRoles', '谁能审批')}: ${roleNames(c.approverRoleIds)}`,
                     ]
                       .filter(Boolean)
@@ -344,6 +363,42 @@ export function ApprovalActionsSection() {
             <Field label={t('settings.approvalActions.connUrl', 'HTTPS 地址')}>
               <Input aria-label={t('settings.approvalActions.connUrl', 'HTTPS 地址')} value={connUrl} onChange={(e) => setConnUrl(e.target.value)} />
             </Field>
+            <fieldset className="mt-2">
+              <legend className="text-[13px] font-semibold">{t('settings.approvalActions.identityMode', '认人方式')}</legend>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {IDENTITY_MODES.map((mode) => (
+                  <label
+                    key={mode}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-border px-2.5 py-1 text-[12.5px] has-[:checked]:border-foreground has-[:checked]:bg-selected"
+                  >
+                    <input
+                      type="radio"
+                      name="approval-identity-mode"
+                      className="accent-foreground"
+                      checked={connIdentity === mode}
+                      onChange={() => setConnIdentity(mode)}
+                    />
+                    {identityLabel(mode)}
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1.5 text-[12px] text-muted-foreground">
+                {connIdentity === 'user_id'
+                  ? t(
+                      'settings.approvalActions.identityUserIdHint',
+                      '适用于认识平台用户 ID 的系统，例如同一组织的平台应用。用企业微信或手机号登录、没有邮箱的成员也能使用。',
+                    )
+                  : t('settings.approvalActions.identityEmailHint', '业务系统按邮箱找到对应的账号。发起人和审批人都要有已验证的邮箱。')}
+              </p>
+              {editingConnId && !connMadeHere.current && connIdentity !== storedIdentity ? (
+                <p className="mt-1.5 text-[12px] text-foreground">
+                  {t(
+                    'settings.approvalActions.identityChangeWarning',
+                    '保存后，这个连接上还没执行的审批申请会作废。业务系统也要改用同样的认人方式。',
+                  )}
+                </p>
+              ) : null}
+            </fieldset>
             <div>
               <RolePicker
                 legend={t('settings.approvalActions.approveRoles', '谁能审批')}

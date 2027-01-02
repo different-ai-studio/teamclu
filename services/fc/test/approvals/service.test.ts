@@ -23,6 +23,7 @@ type Opts = {
   connStatus?: string; approver?: boolean; active?: boolean;
   emails?: Record<string, string | null>; trigger?: { reason: string };
   claim?: string; finishThrowsOnce?: boolean;
+  identityMode?: "email" | "user_id"; unusable?: string[];
 };
 
 async function world(opts: Opts = {}) {
@@ -32,6 +33,7 @@ async function world(opts: Opts = {}) {
   const conn: ConnectionRow = {
     id: "c", team_id: "t", name: "crm", base_url: "https://crm.example.com",
     secret_ciphertext: key.sealedPrivateKey, status: opts.connStatus ?? "active", signing_key_id: key.keyId,
+    identity_mode: opts.identityMode,
   };
   const builtin: ActionRow = {
     id: "act", team_id: "t", code: "connection.token_c", name: "crm", connection_id: "c", version: 1, status: "active",
@@ -113,6 +115,7 @@ async function world(opts: Opts = {}) {
 
   const tokenStore: TokenStore = {
     verifiedEmail: async (userId) => emails[userId] ?? null,
+    platformUserId: async (userId) => (opts.unusable?.includes(userId) ? null : userId),
     actorName: async (actorId) => (actorId === "a-agent" ? "销售助手" : null),
     builtinAction: async (connectionId) => (connectionId === conn.id ? { ...builtin } : null),
     insertCall: async (row) => {
@@ -216,6 +219,7 @@ test("a token says who asked and which one request it is for", async () => {
   assert.deepEqual(protectedHeader, { alg: "ES256", kid: w.key.keyId, typ: "JWT" });
   assert.equal(payload.jti, grant.callId);
   assert.equal(payload.requester, "li@example.com");
+  assert.equal(payload.identity_type, "email");
   assert.equal(payload.agent, "销售助手");
   assert.equal(payload.method, "PATCH");
   assert.equal(payload.path, "/customers/C001?notify=1");
@@ -633,3 +637,57 @@ for (const [kind, status] of [["approve", "approved"], ["reject", "rejected"]] a
     });
   }
 }
+
+// ── identity by platform user id ────────────────────────────────────────────
+
+const NO_EMAILS = { "u-req": null, "u-lead": null };
+
+test("a user_id connection names both people by user id, with no email needed", async () => {
+  const w = await world({ identityMode: "user_id", emails: NO_EMAILS });
+  const grant = await w.ask();
+  const first = (await w.verify(grant.token)).payload;
+  assert.deepEqual([first.identity_type, first.requester], ["user_id", "u-req"]);
+  assert.equal(w.calls.get(grant.callId)!.identity_mode, "user_id");
+
+  const id = await w.approved();
+  assert.equal(w.rows.get(id)!.identity_mode, "user_id");
+  const taken = await w.service.takeApprovedToken("t", id);
+  const second = (await w.verify(taken.token)).payload;
+  assert.deepEqual([second.identity_type, second.requester, second.approver], ["user_id", "u-req", "u-lead"]);
+  assert.equal(w.calls.get(taken.callId)!.identity_mode, "user_id");
+});
+
+test("a user_id connection keeps the email of someone who has one to itself", async () => {
+  const w = await world({ identityMode: "user_id" });
+  const { payload } = await w.verify((await w.ask()).token);
+  assert.equal(JSON.stringify(payload).includes("@"), false);
+});
+
+test("an account that cannot be named gets no token on a user_id connection", async () => {
+  const w = await world({ identityMode: "user_id", unusable: ["u-req"] });
+  await assert.rejects(w.ask(), is(409, "requester_identity_unavailable"));
+  assert.equal(w.calls.size, 0);
+
+  const lead = await world({ identityMode: "user_id", unusable: ["u-lead"] });
+  const id = await lead.approved();
+  await assert.rejects(lead.service.takeApprovedToken("t", id), is(409, "approver_identity_unavailable"));
+  assert.equal(lead.rows.get(id)!.status, "failed");
+  assert.equal(lead.rows.get(id)!.result_summary!.reason, "approver_identity_unavailable");
+});
+
+test("a request held under one identity mode is not carried out under another", async () => {
+  const w = await world();
+  const bodyText = "{}";
+  const grant = await w.ask({ bodySha256: sha(bodyText) });
+  // Changed between signing and holding: the request gets the new version.
+  w.conn.identity_mode = "user_id";
+  w.builtin.version = 2;
+  const out: any = await w.service.reportTokenResult("t", grant.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText,
+  });
+  w.as(LEAD);
+  await w.service.approve("t", out.request.id, {});
+  w.as(AGENT);
+  await assert.rejects(w.service.takeApprovedToken("t", out.request.id), is(409, "approval_stale"));
+  assert.equal(w.rows.get(out.request.id)!.status, "stale");
+});

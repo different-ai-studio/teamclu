@@ -34,3 +34,13 @@ test("only writes are accepted, with the path as given", () => {
   assert.throws(() => call("GET", "/orders"), /method/);
   assert.deepEqual(call("post", "/orders/?notify=1"), { method: "POST", path: "/orders/?notify=1" });
 });
+
+test("an identity mode is one of the known ones, and stays absent when not given", () => {
+  const base = { name: "x", baseUrl: "https://a.example.com" };
+  assert.equal(readConnectionWrite({ ...base, identityMode: "user_id" }).identityMode, "user_id");
+  assert.equal(readConnectionWrite({ ...base, identityMode: "email" }).identityMode, "email");
+  assert.equal("identityMode" in readConnectionWrite(base), false);
+  for (const identityMode of ["phone", "", null, 1]) {
+    assert.throws(() => readConnectionWrite({ ...base, identityMode }), /identityMode/);
+  }
+});
