@@ -206,7 +206,7 @@ describe('Settings navigation', () => {
     const teamSubnav = screen.getByTestId('team-management-subnav')
     expect(
       within(teamSubnav).getAllByRole('button').map((button) => button.textContent),
-    ).toEqual(['Billing', 'Token Usage', 'Leaderboard', '组织角色', '审批动作'])
+    ).toEqual(['Billing', 'Token Usage', 'Leaderboard', '组织角色', '审批'])
 
     vi.doUnmock('@/stores/ui')
   })

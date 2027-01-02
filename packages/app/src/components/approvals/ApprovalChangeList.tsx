@@ -7,9 +7,7 @@ export function ApprovalChangeList({ rows }: { rows: ApprovalChangeRow[] }) {
       {rows.map((row) => (
         <React.Fragment key={row.key}>
           <dt className="text-muted-foreground">{row.label}</dt>
-          <dd className="whitespace-pre-wrap break-words font-mono text-[11px]">
-            {row.before === null ? row.after : `${row.before} → ${row.after}`}
-          </dd>
+          <dd className="whitespace-pre-wrap break-words font-mono text-[11px]">{row.value}</dd>
         </React.Fragment>
       ))}
     </dl>

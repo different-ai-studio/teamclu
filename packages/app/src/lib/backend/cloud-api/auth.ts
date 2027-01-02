@@ -97,9 +97,6 @@ export function createAuthModule(
     async signOut(): Promise<void> {
       await authClient.signOut();
     },
-    async updatePassword(password: string): Promise<void> {
-      await authClient.updateUser({ password });
-    },
     wecomLink: {
       status: () => client.get<WecomAccountLinkStatus>("/v1/auth/sso/wecom/link"),
       authorize: () => client.post<{ url: string }>("/v1/auth/sso/wecom/link/authorize", {}),

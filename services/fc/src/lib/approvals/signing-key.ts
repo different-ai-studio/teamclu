@@ -1,13 +1,13 @@
 /**
- * Token connections — the key pair a connection signs with.
+ * Approvals — the key pair a connection signs with.
  *
- * A token connection stores no credential for the business system. The cloud
+ * A connection stores no credential for the business system. The cloud
  * signs a short-lived token saying who asked, and the business system checks
  * it against the public half it was given. One pair per connection, so a
  * token signed for one business system does not verify at another.
  *
  * The private half is generated here and never leaves the cloud: it is sealed
- * under its own kind, so it cannot be opened as a connection credential.
+ * under its own kind, apart from every other sealed secret.
  */
 
 import { randomBytes } from "node:crypto";

@@ -7,7 +7,7 @@ use axum::{
     extract::{ConnectInfo, State},
     middleware,
     response::Html,
-    routing::{delete, get, patch, post, put, MethodRouter},
+    routing::{delete, get, post, put, MethodRouter},
     Json, Router,
 };
 use std::net::SocketAddr;
@@ -370,10 +370,6 @@ pub fn build(state: HttpState) -> Router {
             "/v1/team/sessions/:session_id/participants/:actor_id",
             delete(team_cloud::remove_participant),
         )
-        .route(
-            "/v1/team/approval-requests",
-            post(team_cloud::submit_approval),
-        )
         .route("/v1/team/approval-calls", post(team_cloud::approval_call))
         .route(
             "/v1/team/approval-requests/:request_id",
@@ -383,31 +379,6 @@ pub fn build(state: HttpState) -> Router {
             "/v1/team/approval-requests/:request_id/run",
             post(team_cloud::run_approved),
         )
-        .route(
-            "/v1/team/approval-connections",
-            get(team_cloud::list_approval_connections).post(team_cloud::create_approval_connection),
-        )
-        .route(
-            "/v1/team/approval-connections/:connection_id",
-            patch(team_cloud::update_approval_connection),
-        )
-        .route(
-            "/v1/team/approval-actions",
-            get(team_cloud::list_approval_actions),
-        )
-        .route(
-            "/v1/team/approval-actions/test-read",
-            post(team_cloud::test_approval_read),
-        )
-        .route(
-            "/v1/team/approval-actions/:code/roles",
-            put(team_cloud::put_approval_action_roles),
-        )
-        .route(
-            "/v1/team/approval-actions/:code",
-            put(team_cloud::put_approval_action),
-        )
-        .route("/v1/team/roles", get(team_cloud::list_org_roles))
         .route("/v1/team/sync", post(team_sync::sync_now))
         .route("/v1/team/sync/status", get(team_sync::sync_status))
         .route("/v1/team/documents/known", get(team_sync::list_known))

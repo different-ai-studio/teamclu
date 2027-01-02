@@ -136,11 +136,12 @@ pub enum Commands {
     ///
     /// Same JSON contract as `amuxd app`. Needs `amuxd start` running.
     Role(role::RoleArgs),
-    /// Send a write request, submit a change, or configure approval
-    /// connections, actions and roles.
+    /// Send a write request to a business system, run an approved one, or
+    /// read one approval request.
     ///
     /// Same JSON contract as `amuxd app`. There is no approve command: a
-    /// person decides on the desktop. Needs `amuxd start` running.
+    /// person decides on the desktop. Connections are managed by a team
+    /// admin in settings. Needs `amuxd start` running.
     Approval(approval::ApprovalArgs),
     /// The team's conversations: list, read, open, post, archive, seats.
     ///
