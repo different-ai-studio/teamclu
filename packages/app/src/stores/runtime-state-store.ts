@@ -2,6 +2,7 @@ import { create as createZustand } from 'zustand'
 import { create, fromBinary, toBinary } from '@bufbuild/protobuf'
 import {
   ActorPresenceSchema,
+  AgentStatus,
   RuntimeInfoSchema,
   type ActorPresence,
   type ModelInfo,
@@ -10,7 +11,6 @@ import {
 import { mqttSubscribe, listenForEnvelopes, type IncomingEnvelope } from '@/lib/mqtt/mqtt-bridge'
 import { parseActorStateTopic } from '@/lib/mqtt/actor-state-topic'
 import { sessionFlowLog } from '@/lib/session/session-flow-log'
-import { isTerminalAgentStatus } from '@/lib/stream/live-agent-stream'
 import { createSharedModuleLeaseManager, type SharedModuleLease } from '@/lib/shared-module-lease'
 
 /**
@@ -94,6 +94,14 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
+function isTerminalRuntimeStatus(status: AgentStatus): boolean {
+  return (
+    status === AgentStatus.IDLE ||
+    status === AgentStatus.ERROR ||
+    status === AgentStatus.STOPPED
+  )
+}
+
 function runtimeInfoEqual(a: RuntimeInfo, b: RuntimeInfo): boolean {
   return bytesEqual(toBinary(RuntimeInfoSchema, a), toBinary(RuntimeInfoSchema, b))
 }
@@ -123,7 +131,7 @@ function applyRuntimeStateUpdates(
     const statusTransitionedToTerminal =
       Boolean(prev) &&
       prev!.info.status !== merged.status &&
-      isTerminalAgentStatus(merged.status)
+      isTerminalRuntimeStatus(merged.status)
     const pendingQuestionCount =
       update.pendingQuestionCount ??
       (statusTransitionedToTerminal ? 0 : (prev?.pendingQuestionCount ?? 0))
