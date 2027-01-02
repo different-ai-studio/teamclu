@@ -15,13 +15,14 @@ vi.mock("@/hooks/use-actor-display-name", () => ({ useActorDisplayName: () => "�
 
 afterEach(cleanup);
 
+const BODY = '{\n  "phone": "13900000000"\n}';
+
 const REQUEST = {
   id: "req-1",
-  actionCode: "customer.update_phone",
-  actionName: "修改客户手机号",
+  actionCode: "connection.token_c1",
+  actionName: "crm",
   status: "unknown",
-  params: { customerId: "C001", phone: "13900000000" },
-  beforeValues: { phone: "13800000000" },
+  params: { request: "PATCH /customers/C001", body: BODY },
   reason: "客户来电要求更换",
 };
 
@@ -31,7 +32,7 @@ function approvalMessage(skillApproval: Record<string, unknown> | null) {
     sessionId: "s1",
     senderActorId: "",
     kind: MessageKind.TEXT,
-    content: "[审批] 修改客户手机号 · 结果未知 · 请到业务系统核对",
+    content: "[审批] crm · 结果未知 · 请到业务系统核对",
     metadataJson: JSON.stringify(skillApproval ? { skill_approval: skillApproval } : {}),
     createdAt: BigInt(1_700_000_000),
   });
@@ -48,18 +49,21 @@ describe("skill approvals in the message list", () => {
     expect(msg.skillApproval?.status).toBe("unknown");
   });
 
-  it("shows the admin's labels carried by the message", () => {
-    const [msg] = adaptTeamcluMessages([approvalMessage({ ...REQUEST, paramLabels: { phone: "手机号" } })]);
+  it("shows the labels carried by the message", () => {
+    const [msg] = adaptTeamcluMessages([approvalMessage({ ...REQUEST, paramLabels: { request: "请求", body: "内容" } })]);
     render(<SkillApprovalCard request={msg.skillApproval!} />);
-    expect(screen.getByText("手机号")).toBeInTheDocument();
+    expect(screen.getByText("请求")).toBeInTheDocument();
+    expect(screen.getByText("内容")).toBeInTheDocument();
   });
 
-  it("shows before and after, and tells the reader to check the business system", () => {
+  it("shows the request and its body, and tells the reader to check the business system", () => {
     render(<SkillApprovalCard request={REQUEST} />);
     expect(screen.getByTestId("skill-approval-card")).toBeInTheDocument();
-    expect(screen.getByText("修改客户手机号")).toBeInTheDocument();
-    expect(screen.getByText(/13800000000/)).toBeInTheDocument();
-    expect(screen.getByText(/13900000000/)).toBeInTheDocument();
+    expect(screen.getByText("crm")).toBeInTheDocument();
+    expect(screen.getByText("PATCH /customers/C001")).toBeInTheDocument();
+    const body = screen.getByText(/13900000000/);
+    expect(body.textContent).toBe(BODY);
+    expect(body).toHaveClass("whitespace-pre-wrap");
     expect(screen.getByText("请到业务系统核对")).toBeInTheDocument();
   });
 

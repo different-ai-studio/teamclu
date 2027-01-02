@@ -1516,19 +1516,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn approval_request_attaches_the_active_session_turn() {
+    async fn approval_call_attaches_the_active_session_turn() {
+        use crate::http::approval_token::stand_in::BusinessSystem;
         let home = tempfile::tempdir().unwrap();
         let team_id = "team-approval-route-test";
         let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
             team_id, "agent-me",
         ));
+        let system = BusinessSystem::answering(200, &[], "{}").await;
+        let tokens = format!("/v1/teams/{team_id}/approval-tokens");
         backend.state().cloud_replies.insert(
-            format!("POST /v1/teams/{team_id}/approval-requests"),
+            format!("POST {tokens}"),
             crate::backend::CloudReply {
                 status: 201,
                 body: serde_json::json!({
-                    "decision": "require_approval",
-                    "request": { "id": "req-1", "status": "pending" }
+                    "callId": "call-1", "token": "tok-1", "baseUrl": system.base_url
                 }),
             },
         );
@@ -1595,18 +1597,22 @@ mod tests {
             .unwrap();
         let token = exchanged["token"].as_str().unwrap();
 
-        let idle = client
-            .post(format!("{base}/v1/team/approval-requests"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "action": "customer.update_phone",
-                "params": { "customerId": "C001", "phone": "13900000000" },
-                "reason": "客户来电要求更换",
-                "caller": caller
+        let post = |body: serde_json::Value| {
+            client
+                .post(format!("{base}/v1/team/approval-calls"))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+        };
+        let call = || {
+            post(serde_json::json!({
+                "connection": "crm", "method": "POST", "path": "/orders",
+                "body": { "sku": "A" }, "reason": "客户下单",
+                "sessionId": "should-not-be-trusted", "caller": caller
             }))
-            .send()
-            .await
-            .unwrap();
+        };
+
+        let idle = call().await.unwrap();
         assert_eq!(idle.status(), 409);
 
         runtime.set_approval_triggers(vec![(
@@ -1616,114 +1622,65 @@ mod tests {
 
         // One turn is running and it is the only one, but a command that does
         // not say which conversation it runs in is still not that turn's.
-        let unnamed = client
-            .post(format!("{base}/v1/team/approval-requests"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "action": "customer.update_phone",
-                "params": { "customerId": "C001", "phone": "13900000000" }
-            }))
-            .send()
-            .await
-            .unwrap();
+        let unnamed = post(serde_json::json!({
+            "connection": "crm", "method": "POST", "path": "/orders", "body": {}
+        }))
+        .await
+        .unwrap();
         assert_eq!(unnamed.status(), 409);
-        let unnamed_call = client
-            .post(format!("{base}/v1/team/approval-calls"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "connection": "crm", "method": "POST", "path": "/orders", "body": {}
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(unnamed_call.status(), 409);
         assert!(
             backend.state().cloud_requests.is_empty(),
             "nothing reaches the cloud without a caller"
         );
 
-        let submitted = client
-            .post(format!("{base}/v1/team/approval-requests"))
-            .bearer_auth(token)
-            .json(&serde_json::json!({
-                "action": "customer.update_phone",
-                "params": { "customerId": "C001", "phone": "13900000000" },
-                "reason": "客户来电要求更换",
-                "sessionId": "should-not-be-trusted",
-                "caller": caller
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(submitted.status(), 201);
-        let sent = backend.state().cloud_requests.clone();
-        let (method, path, body) = sent.last().unwrap();
-        assert_eq!(method, "POST");
-        assert_eq!(path, &format!("/v1/teams/{team_id}/approval-requests"));
-        let body = body.as_ref().unwrap();
-        assert_eq!(body["sessionId"], "22222222-2222-4222-8222-222222222222");
-        assert_eq!(
-            body["triggerMessageId"],
-            "33333333-3333-4333-8333-333333333333"
-        );
-        assert_eq!(body["action"], "customer.update_phone");
-
-        let call = || {
-            client
-                .post(format!("{base}/v1/team/approval-calls"))
-                .bearer_auth(token)
-                .json(&serde_json::json!({
-                    "connection": "crm", "method": "POST", "path": "/orders",
-                    "body": { "sku": "A" }, "sessionId": "should-not-be-trusted",
-                    "caller": caller
-                }))
-                .send()
-        };
-        let calls = format!("POST /v1/teams/{team_id}/approval-calls");
-        // A token is asked for first. This connection is one the cloud sends
-        // for, so the cloud says so and the call goes to it.
-        backend.state().cloud_replies.insert(
-            format!("POST /v1/teams/{team_id}/approval-tokens"),
-            crate::backend::CloudReply {
-                status: 409,
-                body: serde_json::json!({
-                    "error": { "code": "approval_connection_forward_mode", "message": "the cloud sends it" }
-                }),
-            },
-        );
-        backend.state().cloud_replies.insert(
-            calls.clone(),
-            crate::backend::CloudReply {
-                status: 200,
-                body: serde_json::json!({ "decision": "allow", "result": { "httpStatus": 200 } }),
-            },
-        );
         let sent_now = call().await.unwrap();
         assert_eq!(sent_now.status(), 200);
         let sent = backend.state().cloud_requests.clone();
-        let (_, path, asked) = &sent[sent.len() - 2];
-        assert_eq!(path, &format!("/v1/teams/{team_id}/approval-tokens"));
+        let (method, path, asked) = &sent[0];
+        assert_eq!(method, "POST");
+        assert_eq!(path, &tokens);
         let asked = asked.as_ref().unwrap();
         assert_eq!(asked["sessionId"], "22222222-2222-4222-8222-222222222222");
+        assert_eq!(
+            asked["triggerMessageId"],
+            "33333333-3333-4333-8333-333333333333"
+        );
+        assert_eq!(asked["connection"], "crm");
         assert_eq!(asked["bodySha256"].as_str().unwrap().len(), 64);
-        assert!(asked.get("body").is_none(), "only the digest of the body is sent when asking for a token");
-        let (_, path, body) = sent.last().unwrap();
-        assert_eq!(path, &format!("/v1/teams/{team_id}/approval-calls"));
-        let body = body.as_ref().unwrap();
-        assert_eq!(body["sessionId"], "22222222-2222-4222-8222-222222222222");
-        assert_eq!(body["body"]["sku"], "A");
+        assert!(
+            asked.get("body").is_none(),
+            "only the digest of the body is sent when asking for a token"
+        );
+        assert_eq!(system.seen()[0].body, r#"{"sku":"A"}"#);
 
         // A gateway error says nothing about whether the write happened.
-        backend.state().cloud_replies.insert(
-            calls,
-            crate::backend::CloudReply {
-                status: 504,
-                body: serde_json::Value::Null,
-            },
-        );
+        system.answer_with(504, &[], "");
         let lost = call().await.unwrap();
         assert_eq!(lost.status(), 409);
         assert!(lost.text().await.unwrap().contains("do not retry"));
+
+        // Without a token nothing is sent and no other cloud route is tried.
+        let sent_so_far = system.seen().len();
+        for (cloud_status, status) in [(404, 404), (409, 409), (501, 503)] {
+            backend.state().cloud_replies.insert(
+                format!("POST {tokens}"),
+                crate::backend::CloudReply {
+                    status: cloud_status,
+                    body: serde_json::json!({
+                        "error": { "code": "refused", "message": "no token for this call" }
+                    }),
+                },
+            );
+            let before = backend.state().cloud_requests.len();
+            let refused = call().await.unwrap();
+            assert_eq!(refused.status(), status);
+            let said = refused.text().await.unwrap();
+            assert!(said.contains("no token for this call"), "{said}");
+            let sent = backend.state().cloud_requests.clone();
+            assert_eq!(sent.len(), before + 1, "only a token is asked for");
+            assert_eq!(sent[before].1, tokens);
+        }
+        assert_eq!(system.seen().len(), sent_so_far);
 
         // A second person's message joined the turn: it no longer has one
         // requester, so it may not ask for a write under either name.
@@ -1731,11 +1688,7 @@ mod tests {
         let before = backend.state().cloud_requests.len();
         let mixed = call().await.unwrap();
         assert_eq!(mixed.status(), 409);
-        assert!(mixed
-            .text()
-            .await
-            .unwrap()
-            .contains("more than one person"));
+        assert!(mixed.text().await.unwrap().contains("more than one person"));
         assert_eq!(
             backend.state().cloud_requests.len(),
             before,
@@ -1901,10 +1854,24 @@ mod tests {
             cloud.last().unwrap().2.clone().unwrap(),
             json!({ "outcome": "approval_required", "httpStatus": 403, "bodyText": ORDER })
         );
-        assert!(
-            cloud.iter().all(|(_, path, _)| !path.ends_with("/approval-calls")),
-            "the cloud is never asked to send it"
+
+        // The request can be read back.
+        backend.state().cloud_replies.insert(
+            format!("GET /v1/teams/{team_id}/approval-requests/req-9"),
+            crate::backend::CloudReply {
+                status: 200,
+                body: json!({ "id": "req-9", "status": "pending" }),
+            },
         );
+        let shown = client
+            .get(format!("{base}/v1/team/approval-requests/req-9"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(shown.status(), 200);
+        let answer: Value = shown.json().await.unwrap();
+        assert_eq!(answer["id"], "req-9");
 
         // Approved: the turn that asked is over, and the run names only the request.
         runtime.set_approval_triggers(vec![]);
@@ -1996,7 +1963,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_approval_requests_go_to_the_callers_own_session() {
+    async fn concurrent_approval_calls_go_to_the_callers_own_session() {
+        use crate::http::approval_token::stand_in::BusinessSystem;
         const SESSION_A: &str = "22222222-2222-4222-8222-222222222222";
         const SESSION_B: &str = "44444444-4444-4444-8444-444444444444";
         const MESSAGE_A: &str = "33333333-3333-4333-8333-333333333333";
@@ -2006,11 +1974,15 @@ mod tests {
         let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
             team_id, "agent-me",
         ));
+        let system = BusinessSystem::answering(200, &[], "{}").await;
+        let tokens = format!("/v1/teams/{team_id}/approval-tokens");
         backend.state().cloud_replies.insert(
-            format!("POST /v1/teams/{team_id}/approval-requests"),
+            format!("POST {tokens}"),
             crate::backend::CloudReply {
                 status: 201,
-                body: serde_json::json!({ "request": { "id": "req-1" } }),
+                body: serde_json::json!({
+                    "callId": "call-1", "token": "tok-1", "baseUrl": system.base_url
+                }),
             },
         );
         let backend_dyn: Arc<dyn Backend> = backend.clone();
@@ -2070,8 +2042,10 @@ mod tests {
             .await
             .unwrap();
         let token = exchanged["token"].as_str().unwrap().to_string();
-        let submit = |caller: Option<(&str, &str)>| {
-            let mut body = serde_json::json!({ "action": "customer.update_phone", "params": {} });
+        let call = |caller: Option<(&str, &str)>| {
+            let mut body = serde_json::json!({
+                "connection": "crm", "method": "POST", "path": "/orders", "body": {}
+            });
             if let Some((session, host_token)) = caller {
                 body["caller"] = serde_json::json!({
                     "backendSessionId": session,
@@ -2081,7 +2055,7 @@ mod tests {
                 });
             }
             client
-                .post(format!("{base}/v1/team/approval-requests"))
+                .post(format!("{base}/v1/team/approval-calls"))
                 .bearer_auth(&token)
                 .json(&body)
                 .send()
@@ -2091,187 +2065,28 @@ mod tests {
             ("pi:/a.jsonl", SESSION_A, MESSAGE_A),
             ("pi:/b.jsonl", SESSION_B, MESSAGE_B),
         ] {
-            let sent = submit(Some((session, &host_token))).await.unwrap();
-            assert_eq!(sent.status(), 201);
+            let sent = call(Some((session, &host_token))).await.unwrap();
+            assert_eq!(sent.status(), 200);
             let requests = backend.state().cloud_requests.clone();
-            let body = requests.last().unwrap().2.clone().unwrap();
+            let (_, path, body) = &requests[requests.len() - 2];
+            assert_eq!(path, &tokens);
+            let body = body.clone().unwrap();
             assert_eq!(body["sessionId"], want_session);
             assert_eq!(body["triggerMessageId"], want_message);
             assert!(body.get("caller").is_none(), "the host token stays here");
         }
 
-        let forged = submit(Some(("pi:/a.jsonl", "wrong"))).await.unwrap();
+        let forged = call(Some(("pi:/a.jsonl", "wrong"))).await.unwrap();
         assert_eq!(forged.status(), 403);
-        let unknown = submit(Some(("pi:/none.jsonl", &host_token))).await.unwrap();
+        let unknown = call(Some(("pi:/none.jsonl", &host_token))).await.unwrap();
         assert_eq!(unknown.status(), 403);
-        let idle = submit(Some(("pi:/idle.jsonl", &host_token))).await.unwrap();
+        let idle = call(Some(("pi:/idle.jsonl", &host_token))).await.unwrap();
         assert_eq!(idle.status(), 409);
-        let unnamed = submit(None).await.unwrap();
+        let unnamed = call(None).await.unwrap();
         assert_eq!(unnamed.status(), 409);
-        assert_eq!(backend.state().cloud_requests.len(), 2);
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn approval_config_forwards_the_asking_turn_and_strips_caller() {
-        const SESSION_A: &str = "22222222-2222-4222-8222-222222222222";
-        const SESSION_B: &str = "44444444-4444-4444-8444-444444444444";
-        const MESSAGE_A: &str = "33333333-3333-4333-8333-333333333333";
-        const MESSAGE_B: &str = "55555555-5555-4555-8555-555555555555";
-        let home = tempfile::tempdir().unwrap();
-        let team_id = "team-approval-config-test";
-        let backend = Arc::new(crate::backend::mock::MockBackend::with_identity(
-            team_id, "agent-me",
-        ));
-        backend.state().cloud_replies.insert(
-            format!("GET /v1/teams/{team_id}/approval-connections?sessionId={SESSION_A}&triggerMessageId={MESSAGE_A}"),
-            crate::backend::CloudReply {
-                status: 200,
-                body: serde_json::json!({ "items": [{ "id": "c-1", "hasSecret": true }] }),
-            },
-        );
-        backend.state().cloud_replies.insert(
-            format!("POST /v1/teams/{team_id}/approval-connections"),
-            crate::backend::CloudReply {
-                status: 201,
-                body: serde_json::json!({ "id": "c-1", "hasSecret": true }),
-            },
-        );
-        backend.state().cloud_replies.insert(
-            format!("GET /v1/teams/{team_id}/approval-actions"),
-            crate::backend::CloudReply {
-                status: 200,
-                body: serde_json::json!({ "items": [] }),
-            },
-        );
-        backend.state().cloud_replies.insert(
-            format!("GET /v1/teams/{team_id}/roles"),
-            crate::backend::CloudReply {
-                status: 200,
-                body: serde_json::json!({ "items": [{ "code": "admin" }] }),
-            },
-        );
-        let backend_dyn: Arc<dyn Backend> = backend.clone();
-        let context = Arc::new(crate::runtime::context_service::RuntimeContextService::new());
-        let pi = crate::proto::amux::AgentType::Pi;
-        let env = context.env_for_generation(pi, "gen-1");
-        let host_token = env["TEAMCLU_RUNTIME_CONTEXT_TOKEN"].clone();
-        context.register_attached_session(pi, "gen-1", "pi:/a.jsonl", SESSION_A, "rt-a");
-        context.register_attached_session(pi, "gen-1", "pi:/b.jsonl", SESSION_B, "rt-b");
-        let token_path = home.path().join("http-token");
-        let cfg = HttpConfig {
-            bind: "127.0.0.1:0".into(),
-            token_file: Some(token_path.clone()),
-            port_file: Some(home.path().join("http-port")),
-            cloud_token_socket: Some(home.path().join("rtctx.sock")),
-            ..HttpConfig::default()
-        };
-        let runtime = crate::http::runtime_adapter::StubRuntimeAdapter::new(32);
-        runtime.set_approval_triggers(vec![
-            (SESSION_A.into(), MESSAGE_A.into()),
-            (SESSION_B.into(), MESSAGE_B.into()),
-        ]);
-        let handle = spawn(
-            cfg,
-            metadata("agent-me".into(), "test"),
-            runtime,
-            None,
-            None,
-            test_dispatcher(),
-            None,
-            Some(backend_dyn),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(context),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-        let base = format!("http://{}", handle.local_addr);
-        let root = std::fs::read_to_string(&token_path).unwrap();
-        let client = reqwest::Client::new();
-        let exchanged: serde_json::Value = client
-            .post(format!("{base}/v1/auth/exchange"))
-            .bearer_auth(root.trim())
-            .json(&serde_json::json!({ "scopes": ["workspace:read", "workspace:write"] }))
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let token = exchanged["token"].as_str().unwrap().to_string();
-
-        let listed = client
-            .get(format!(
-                "{base}/v1/team/approval-connections?backendSessionId=pi:/a.jsonl&hostGenerationId=gen-1&backendKind=pi&token={host_token}"
-            ))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(listed.status(), 200);
-        let listed_body: serde_json::Value = listed.json().await.unwrap();
-        assert_eq!(listed_body["items"][0]["hasSecret"], true);
-        assert!(listed_body["items"][0].get("secret").is_none());
-
-        let created = client
-            .post(format!("{base}/v1/team/approval-connections"))
-            .bearer_auth(&token)
-            .json(&serde_json::json!({
-                "name": "crm",
-                "baseUrl": "https://crm.example.com",
-                "secret": "plain-token",
-                "sessionId": "should-not-be-trusted",
-                "caller": {
-                    "backendSessionId": "pi:/a.jsonl",
-                    "hostGenerationId": "gen-1",
-                    "backendKind": "pi",
-                    "token": host_token,
-                }
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(created.status(), 201);
-        let sent = backend.state().cloud_requests.clone();
-        let create = sent
-            .iter()
-            .find(|(m, p, _)| m == "POST" && p.ends_with("/approval-connections"))
-            .unwrap();
-        let body = create.2.as_ref().unwrap();
-        assert_eq!(body["sessionId"], SESSION_A);
-        assert_eq!(body["triggerMessageId"], MESSAGE_A);
-        assert!(body.get("caller").is_none(), "the host token stays here");
-        assert_eq!(body["secret"], "plain-token");
-
-        let unnamed = client
-            .get(format!("{base}/v1/team/approval-connections"))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(unnamed.status(), 409);
-
-        let actions = client
-            .get(format!("{base}/v1/team/approval-actions"))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(actions.status(), 200);
-        let roles = client
-            .get(format!("{base}/v1/team/roles"))
-            .bearer_auth(&token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(roles.status(), 200);
+        // A token and a result for each of the two calls that went through.
+        assert_eq!(backend.state().cloud_requests.len(), 4);
+        assert_eq!(system.seen().len(), 2);
         handle.shutdown().await;
     }
 

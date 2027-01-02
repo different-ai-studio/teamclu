@@ -6195,7 +6195,7 @@ export function createSupabaseBusinessRepository(options) {
     }),
 
     // ─── Skill approvals ─────────────────────────────────────────────────────
-    // docs/specs/2026-12-24-skill-approval-phase1-design.md
+    // docs/specs/2026-12-31-approval-token-connections.md
     ...makeApprovalsRepo({
       supabase,
       serviceRoleClient,

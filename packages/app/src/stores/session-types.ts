@@ -144,7 +144,6 @@ export interface SkillApprovalView {
   status: string;
   params: Record<string, string | number>;
   paramLabels?: Record<string, string>;
-  beforeValues: Record<string, unknown>;
   reason: string;
   decidedByActorId?: string;
   decisionNote?: string;

@@ -172,7 +172,7 @@ pub trait RuntimeAdapter: Send + Sync {
         limit: usize,
     ) -> Result<ReplayPage, HttpError>;
 
-    /// In-flight turns that can own an `amuxd approval request`: the TeamClu
+    /// In-flight turns that can own an `amuxd approval call`: the TeamClu
     /// session id, the human message that started the turn, and whether a
     /// second person's message has joined it. Empty when nothing is running.
     /// The HTTP adapter looks this up so a skill never names the session or

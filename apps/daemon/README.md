@@ -190,22 +190,17 @@ amuxd system-prompt set --file prompt.md
 ## Writing to a business system
 
 `amuxd approval call` sends one write request on behalf of the person whose
-message started the turn. The team admin decides, per connection, who sends it:
+message started the turn. A team admin sets up the connection in settings.
 
-- **The cloud sends it**, with a credential kept in the cloud. If the request
-  matches one of the team's API rules it waits for a person; otherwise it is
-  sent at once. After an approval the cloud sends it and the result comes back
-  to the conversation.
-- **This machine sends it**, with a token the cloud signs for that one request
-  (who asked, method, path, digest of the body; five minutes). The business
-  system decides from that person's own permissions: carry out, refuse, or
-  answer 403 with `X-TeamClu-Approval: required`, which makes it wait for a
-  person. After an approval the conversation is told to run
-  `amuxd approval run <request-id>`, which sends the stored request once with
-  a token that also names the approver.
+This machine sends the request, with a token the cloud signs for that one
+request (who asked, method, path, digest of the body; five minutes). The
+business system decides from that person's own permissions: carry out,
+refuse, or answer 403 with `X-TeamClu-Approval: required`, which makes it
+wait for a person. After an approval the conversation is told to run
+`amuxd approval run <request-id>`, which sends the stored request once with
+a token that also names the approver.
 
-The command is the same either way. Exit 8 means it may have been sent: check
-the business system, do not retry.
+Exit 8 means it may have been sent: check the business system, do not retry.
 
 ```bash
 amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"

@@ -1,16 +1,20 @@
 import { expect, it } from 'vitest'
 import { approvalChangeRows } from '../change-rows'
 
-it('labels rows, and has no before value for a field that is not compared', () => {
+it('labels the request line and keeps the line breaks of the body', () => {
+  const body = '{\n  "phone": "139"\n}'
   expect(
     approvalChangeRows({
-      params: { customerId: 'C001', phone: '139', remark: '' },
-      beforeValues: { phone: '138', remark: null },
-      paramLabels: { customerId: '客户编号', phone: '手机号' },
+      params: { request: 'PATCH /customers/C001', body },
+      paramLabels: { request: '请求', body: '内容' },
     }),
   ).toEqual([
-    { key: 'customerId', label: '客户编号', before: null, after: 'C001' },
-    { key: 'phone', label: '手机号', before: '138', after: '139' },
-    { key: 'remark', label: 'remark', before: '—', after: '—' },
+    { key: 'request', label: '请求', value: 'PATCH /customers/C001' },
+    { key: 'body', label: '内容', value: body },
   ])
+})
+
+it('falls back to the key and marks an empty value', () => {
+  expect(approvalChangeRows({ params: { body: '' } })).toEqual([{ key: 'body', label: 'body', value: '—' }])
+  expect(approvalChangeRows({})).toEqual([])
 })
