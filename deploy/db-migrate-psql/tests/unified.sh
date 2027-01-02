@@ -185,6 +185,8 @@ SQL
     [[ $(sql -c "set role $reader; select extra from amux.example") == ok ]]
   done
   assert "has_function_privilege('service_role','amux.call_helper(int)','EXECUTE')"
+  assert "has_function_privilege('service_role','amux.idempotent_helper(int)','EXECUTE') and amux.idempotent_helper(5)=15"
+  assert "(select proowner='teamclu_migration_owner'::regrole and not prosecdef from pg_proc where oid='amux.idempotent_helper(int)'::regprocedure)"
   sql <<'SQL'
 set role service_role;
 select amux.call_helper(1);
