@@ -43,7 +43,6 @@ import { appStoragePrefix, buildConfig } from '@/lib/config/build-config'
 import { getFeatures } from '@/lib/config/remote-features'
 import { NOTIFICATION_LEVEL_KEY } from '@/lib/ui/notification-service'
 import { LanguageSettingCard } from './LanguageSettingCard'
-import { PasswordCard } from './PasswordCard'
 import { WecomAccountLinkCard } from './WecomAccountLinkCard'
 import { getEffectiveServerConfig, type ServerConfig } from '@/lib/config/server-config'
 import { fetchAndApplyBootstrap } from '@/lib/config/bootstrap'
@@ -275,7 +274,6 @@ export const GeneralSection = React.memo(function GeneralSection() {
         </SettingCard>
       ) : null}
 
-      <PasswordCard />
       {isTauri() && <WecomAccountLinkCard />}
 
       {currentTeamId ? (
