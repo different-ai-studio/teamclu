@@ -12,6 +12,7 @@ use axum::{
 };
 use std::net::SocketAddr;
 
+use super::acp_status;
 use super::ai;
 use super::app_ops;
 use super::apps;
@@ -239,6 +240,7 @@ pub fn build(state: HttpState) -> Router {
             "/v1/pi/transcripts/:session_id",
             get(pi_transcript::get_transcript),
         )
+        .route("/v1/acp/status", get(acp_status::get_status))
         .route("/v1/pi/providers", get(pi_auth::list_providers))
         .route("/v1/pi/providers/refresh", post(pi_auth::refresh_providers))
         .route(

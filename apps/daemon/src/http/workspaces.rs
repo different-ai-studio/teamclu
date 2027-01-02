@@ -826,8 +826,8 @@ pub async fn get_model_catalog(
                     finish_catalog_probe(&workspace_id, false, probed, persisted, &mut probe_error)
                 }
                 CatalogProbeRoute::Ready(context) => {
-                    let team_requested =
-                        crate::runtime::team_catalog_requested(&context.spawn_env.extra_env);
+                    let team_requested = supervisor.supports_team_gateway().await
+                        && crate::runtime::team_catalog_requested(&context.spawn_env.extra_env);
                     let probed = supervisor.probe_catalog_models_with_context(context).await;
                     let persisted = persisted_catalog_unless_usable(
                         supervisor.as_ref(),

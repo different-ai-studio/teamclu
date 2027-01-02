@@ -244,9 +244,53 @@ pub trait AgentBackend: Send {
     fn completed_turn_leaf_id(&self, _acp_session_id: &str) -> Option<String> {
         None
     }
+
+    /// Whether this backend registers the TeamClu shared AI gateway (`team/*`).
+    ///
+    /// Returns `true` for pi (which registers `TEAMCLU_TEAM_PROVIDER`) and
+    /// `false` for external ACP runtimes whose models come from the user's own
+    /// CLI credentials/subscription.
+    fn supports_team_gateway(&self) -> bool {
+        true
+    }
+
+    /// Partition key used in `DeviceModelCatalog` so switching between `pi` and
+    /// different ACP providers never mixes cached model lists.
+    fn catalog_key(&self) -> String {
+        "pi".to_string()
+    }
+
+    /// Whether this backend's executable/runtime is present on this machine.
+    fn is_launchable(&self, _launch: &AgentLaunchConfig) -> bool {
+        crate::pi_install::installed_version().is_some()
+            && crate::node_install::node_binary().exists()
+    }
+
+    /// Structured runtime status for `/v1/acp/status` (used by the Settings UI
+    /// to show active runtime, preset, binary check, agentInfo, capabilities,
+    /// auth methods, and subscription tier).
+    async fn acp_status(
+        &mut self,
+        _workspace_path: Option<&Path>,
+        _refresh: bool,
+    ) -> crate::error::Result<serde_json::Value> {
+        Ok(super::acp_stdio::pi_status_json())
+    }
 }
 
-/// Build the local agent backend. pi is the only runtime (#1247).
+/// Build the local agent backend from an explicit `[agents]` config.
+pub fn create_backend_for_agents(agents: &crate::config::AgentsConfig) -> Box<dyn AgentBackend> {
+    match agents.active_runtime() {
+        crate::config::ActiveLocalRuntime::Pi => Box::new(super::pi_rpc::PiRpcBackend::new()),
+        crate::config::ActiveLocalRuntime::Acp => {
+            let acp_cfg = agents.acp.clone().unwrap_or_default();
+            Box::new(super::acp_stdio::AcpStdioBackend::new(acp_cfg))
+        }
+    }
+}
+
+/// Build the local agent backend using `[agents]` from the active `daemon.toml`
+/// (or `AMUXD_AGENT_BACKEND` override).
 pub fn create_backend() -> Box<dyn AgentBackend> {
-    Box::new(super::pi_rpc::PiRpcBackend::new())
+    create_backend_for_agents(&crate::config::AgentsConfig::load_default())
 }

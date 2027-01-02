@@ -7,7 +7,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::agent_runtime_state::PerAgentRuntimeState;
-use super::backend::{create_backend, AcpCommand, AcpStartupMetadata, AgentBackend};
+use super::backend::{
+    create_backend, create_backend_for_agents, AcpCommand, AcpStartupMetadata, AgentBackend,
+};
 use super::execution_context::{ExecutionContext, IsolationDomainKey, ProcessEnvRevision};
 use super::handle::RuntimeHandle;
 use super::refresh::RuntimeRefreshCoordinator;
@@ -173,6 +175,10 @@ pub struct RuntimeManager {
     /// Daemon-side mirror of per-agent ACP state (current model + last-announced
     /// slash commands) used to populate `RuntimeInfo`. See `agent_runtime_state`.
     agent_state: PerAgentRuntimeState,
+    /// Partition key in `DeviceModelCatalog` (e.g. `"pi"` or `"acp:antigravity"`).
+    catalog_key: String,
+    /// Whether the active backend supports the TeamClu shared AI gateway.
+    supports_team_gateway: bool,
     /// Last-known model catalog per (backend, worktree) for this device. The
     /// catalog belongs to the pi host child,
     /// not to any single binding — see `config::model_catalog` for why storing
@@ -281,25 +287,48 @@ impl RuntimeManager {
         launch_configs: HashMap<amux::AgentType, AgentLaunchConfig>,
         backend: Option<Arc<dyn Backend>>,
     ) -> Self {
+        Self::new_with_backend(launch_configs, backend, create_backend())
+    }
+
+    pub fn new_with_agents_config(
+        launch_configs: HashMap<amux::AgentType, AgentLaunchConfig>,
+        backend: Option<Arc<dyn Backend>>,
+        agents_cfg: &crate::config::AgentsConfig,
+    ) -> Self {
+        Self::new_with_backend(
+            launch_configs,
+            backend,
+            create_backend_for_agents(agents_cfg),
+        )
+    }
+
+    fn new_with_backend(
+        launch_configs: HashMap<amux::AgentType, AgentLaunchConfig>,
+        backend: Option<Arc<dyn Backend>>,
+        agent_backend: Box<dyn AgentBackend>,
+    ) -> Self {
         // Tests must never write into the developer's real `~/.amuxd`, but
         // should still exercise the record-and-save path, so give each manager
         // its own throwaway file instead of stubbing the store out.
-        #[cfg(test)]
         #[cfg(test)]
         let model_catalog_path = std::env::temp_dir()
             .join("amuxd-test-model-catalog")
             .join(format!("{}.toml", Uuid::new_v4()));
         #[cfg(not(test))]
         let model_catalog_path = DeviceModelCatalog::default_path();
+        let catalog_key = agent_backend.catalog_key();
+        let supports_team_gateway = agent_backend.supports_team_gateway();
         Self {
             agents: HashMap::new(),
             aggregators: std::collections::HashMap::new(),
             launch_configs,
-            agent_backend: Arc::new(AsyncMutex::new(create_backend())),
+            agent_backend: Arc::new(AsyncMutex::new(agent_backend)),
             // pi is the only runtime (#1247); `daemon::runtime_resolution` says
             // the same, but `runtime/` must not reach into `daemon/`.
             default_agent_type: amux::AgentType::Pi,
             agent_state: PerAgentRuntimeState::new(),
+            catalog_key,
+            supports_team_gateway,
             model_catalog: DeviceModelCatalog::load(&model_catalog_path),
             model_catalog_path,
             backend,
@@ -1080,13 +1109,34 @@ impl RuntimeManager {
             .await
     }
 
+    pub fn supports_team_gateway(&self) -> bool {
+        self.supports_team_gateway
+    }
+
+    pub async fn acp_status(
+        &mut self,
+        workspace_path: Option<&std::path::Path>,
+        refresh: bool,
+    ) -> crate::error::Result<serde_json::Value> {
+        self.agent_backend
+            .lock()
+            .await
+            .acp_status(workspace_path, refresh)
+            .await
+    }
+
+    pub async fn is_backend_launchable(&self, launch: &AgentLaunchConfig) -> bool {
+        self.agent_backend.lock().await.is_launchable(launch)
+    }
+
     pub async fn probe_catalog_models_with_context(
         &mut self,
         context: crate::runtime::execution_context::ExecutionContext,
     ) -> crate::error::Result<Vec<amux::ModelInfo>> {
         let workspace_path = context.working_directory;
         let revision = ProcessEnvRevision::from_bindings(&context.spawn_env.extra_env);
-        let team_requested = team_catalog_requested(&context.spawn_env.extra_env);
+        let team_requested =
+            self.supports_team_gateway && team_catalog_requested(&context.spawn_env.extra_env);
         let models = self
             .agent_backend
             .lock()
@@ -1193,8 +1243,7 @@ impl RuntimeManager {
     /// the explicit probe). Empty lists are ignored by
     /// [`DeviceModelCatalog::record`], so a failed probe cannot erase a good one.
     fn record_catalog(&mut self, worktree: &str, models: &[amux::ModelInfo]) {
-        let backend = self.local_backend_type();
-        if !self.model_catalog.record(backend, worktree, models) {
+        if !self.model_catalog.record(&self.catalog_key, worktree, models) {
             return;
         }
         if let Err(e) = self.model_catalog.save(&self.model_catalog_path) {
@@ -1208,7 +1257,7 @@ impl RuntimeManager {
     /// an attach of their own.
     pub fn catalog_for_worktree(&self, worktree: &str) -> Vec<amux::ModelInfo> {
         self.model_catalog
-            .models_for_or_any(self.local_backend_type(), worktree)
+            .models_for_or_any(&self.catalog_key, worktree)
     }
 
     /// Fill `info.available_models` from the device catalog when the binding

@@ -804,7 +804,7 @@ impl RuntimeSupervisor {
         let mut manager = self.agents.lock().await;
         let agent_type = manager.default_agent_type();
         let launch = manager.launch_config_for(agent_type);
-        if !backend_launchable(agent_type, &launch) {
+        if !manager.is_backend_launchable(&launch).await {
             return Err(format!(
                 "{} binary not available",
                 backend_label(agent_type)
@@ -827,7 +827,7 @@ impl RuntimeSupervisor {
         let mut manager = self.agents.lock().await;
         let agent_type = manager.default_agent_type();
         let launch = manager.launch_config_for(agent_type);
-        if !backend_launchable(agent_type, &launch) {
+        if !manager.is_backend_launchable(&launch).await {
             return Err(format!(
                 "{} binary not available",
                 backend_label(agent_type)
@@ -835,6 +835,23 @@ impl RuntimeSupervisor {
         }
         manager
             .probe_catalog_models_with_context(context)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn supports_team_gateway(&self) -> bool {
+        self.agents.lock().await.supports_team_gateway()
+    }
+
+    pub async fn acp_status(
+        &self,
+        workspace_path: Option<&Path>,
+        refresh: bool,
+    ) -> Result<serde_json::Value, String> {
+        self.agents
+            .lock()
+            .await
+            .acp_status(workspace_path, refresh)
             .await
             .map_err(|e| e.to_string())
     }

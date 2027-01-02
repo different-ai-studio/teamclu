@@ -4910,6 +4910,34 @@
       "personalHint": "This is a personal agent, so only you can use it. Share it with the team first to let others use it.",
       "saved": "Saved",
       "menuEntry": "Access"
+    },
+    "acp": {
+      "title": "ACP agent status",
+      "desc": "Connected to an external CLI over the Agent Client Protocol, using the account and model quota that CLI is signed in with.",
+      "refresh": "Refresh status & models",
+      "modelsUnit": "models",
+      "executable": "Executable",
+      "binaryMissing": "{{cmd}} not found on PATH",
+      "capabilities": "Capabilities",
+      "authNote": "Accounts and subscriptions are managed by the external CLI. If you are signed out or your quota changed, sign in from a terminal and refresh."
+    },
+    "runtime": {
+      "title": "Local runtime",
+      "desc": "Use the built-in managed Pi, or connect a signed-in external agent over the standard ACP protocol (requires restarting the local service).",
+      "engineLabel": "Mode",
+      "piLabel": "Pi (default, managed)",
+      "acpLabel": "ACP (external agent)",
+      "acpProviderLabel": "ACP agent",
+      "customCmdHint": "Custom command",
+      "noCommand": "(no command set)",
+      "advanced": "Custom command",
+      "commandLabel": "Executable (blank = preset)",
+      "argsLabel": "Arguments (blank = preset)",
+      "commandRequired": "Enter the executable for the custom ACP agent first",
+      "pendingRestart": "The config already points at the new runtime. Restart the local service to apply it.",
+      "restartNotice": "Switching runtime restarts the local amuxd service and refreshes the model list.",
+      "applyAndRestart": "Save and restart service",
+      "restarting": "Saving and restarting…"
     }
   },
   "knowledgeStale": {

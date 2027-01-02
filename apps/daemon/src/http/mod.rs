@@ -26,6 +26,7 @@
 //! - [`events`] — typed event schema + ring buffer + replay (PR5/7)
 //! - [`limit`] — rate limiting + body limits (PR8)
 
+pub mod acp_status;
 pub mod ai;
 pub mod app_op_jobs;
 pub mod app_ops;
