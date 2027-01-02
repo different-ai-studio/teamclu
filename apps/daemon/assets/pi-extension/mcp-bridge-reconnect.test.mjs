@@ -15,6 +15,7 @@
 // than ~/.amuxd/cache/pi/node_modules.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -239,6 +240,166 @@ test(
         if (name.endsWith("crash")) await call(name).catch(() => {});
       }
       await closeAllBridges();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+/** A minimal OAuth-protected streamable HTTP MCP server. */
+async function startOAuthMcpServer() {
+  const state = { valid: new Set(), grants: new Map(), n: 0, refreshes: 0, allowAnonymousInit: false };
+  let base;
+  const server = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const json = (status, value, headers = {}) => {
+      res.writeHead(status, { "content-type": "application/json", ...headers });
+      res.end(JSON.stringify(value));
+    };
+    const { pathname } = new URL(req.url, base);
+    if (pathname.startsWith("/.well-known/oauth-protected-resource")) {
+      return json(200, { resource: `${base}/mcp`, authorization_servers: [base] });
+    }
+    if (pathname.startsWith("/.well-known/oauth-authorization-server")) {
+      return json(200, {
+        issuer: base,
+        authorization_endpoint: `${base}/authorize`,
+        token_endpoint: `${base}/token`,
+        registration_endpoint: `${base}/register`,
+        response_types_supported: ["code"],
+        code_challenge_methods_supported: ["S256"],
+      });
+    }
+    if (pathname === "/register") return json(201, { ...JSON.parse(body), client_id: `client-${++state.n}` });
+    if (pathname === "/token") {
+      const form = new URLSearchParams(body);
+      const clientId = form.get("client_id");
+      if (form.get("grant_type") === "refresh_token") {
+        state.refreshes++;
+        if (state.grants.get(form.get("refresh_token")) !== clientId) return json(400, { error: "invalid_grant" });
+        state.grants.delete(form.get("refresh_token"));
+      }
+      const n = ++state.n;
+      state.valid.add(`access-${n}`);
+      state.grants.set(`refresh-${n}`, clientId);
+      return json(200, { access_token: `access-${n}`, refresh_token: `refresh-${n}`, token_type: "bearer" });
+    }
+    const rpc = body ? JSON.parse(body) : {};
+    const token = (req.headers.authorization ?? "").replace("Bearer ", "");
+    const anonymous = state.allowAnonymousInit && /initialize/.test(rpc.method ?? "");
+    if (!anonymous && !state.valid.has(token)) {
+      return json(401, {}, { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` });
+    }
+    if (req.method === "GET") return json(405, {});
+    if (rpc.id === undefined) {
+      res.writeHead(202);
+      return res.end();
+    }
+    const result =
+      rpc.method === "initialize"
+        ? { protocolVersion: rpc.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "o", version: "1" } }
+        : rpc.method === "tools/list"
+          ? { tools: [{ name: "whoami", inputSchema: { type: "object", properties: {} } }] }
+          : { content: [{ type: "text", text: token }] };
+    json(200, { jsonrpc: "2.0", id: rpc.id, result });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  return {
+    state,
+    url: `${base}/mcp`,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
+test(
+  "an OAuth MCP server signs in only on request and refreshes silently",
+  { skip: jitiModule ? false : `pi node_modules not found at ${nodeModules}` },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teamclu-mcp-oauth-bridge-"));
+    fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), SYMLINK_TYPE);
+    copyExtension(dir);
+    const oauthDir = path.join(dir, "oauth");
+    const remote = await startOAuthMcpServer();
+    process.env.TEAMCLU_MCP_SERVERS = JSON.stringify({ notes: { type: "remote", url: remote.url } });
+    process.env.TEAMCLU_MCP_OAUTH_DIR = oauthDir;
+    process.env.TEAMCLU_MCP_OAUTH_NO_BROWSER = "1";
+    process.env.TEAMCLU_MCP_TOOL_CACHE_DIR = dir;
+    delete process.env.TEAMCLU_MCP_CONFIG_PATH;
+
+    const lockFiles = () => (fs.existsSync(oauthDir) ? fs.readdirSync(oauthDir).filter((f) => f.endsWith(".signin.lock")) : []);
+    const approve = async () => {
+      for (let i = 0; i < 100; i++) {
+        const [lock] = lockFiles();
+        const href = lock && JSON.parse(fs.readFileSync(path.join(oauthDir, lock), "utf8")).url;
+        if (href) {
+          const q = new URL(href).searchParams;
+          const cb = new URL(q.get("redirect_uri"));
+          cb.search = new URLSearchParams({ code: "c", state: q.get("state") }).toString();
+          assert.equal((await fetch(cb)).status, 200);
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.fail("no sign-in started");
+    };
+    const start = async () => {
+      await closeAllBridges();
+      for (const k of ["__teamcluMcpBridges", "__teamcluMcpSdk", "__teamcluMcpToolOwners", "__teamcluMcpWatchState"]) {
+        delete globalThis[k];
+      }
+      const extension = await jitiModule.createJiti(import.meta.url, { moduleCache: false }).import(path.join(dir, "teamclu.ts"));
+      const tools = new Map();
+      await extension.default(
+        new Proxy({ registerTool: (tool) => tools.set(tool.name, tool) }, { get: (t, k) => t[k] ?? (() => {}) }),
+      );
+      const call = (name) => tools.get(name).execute("call", {}, undefined, undefined, { ui: {} });
+      return { tools, call };
+    };
+
+    try {
+      // Refused at `tools/list`, after the handshake itself went through.
+      remote.state.allowAnonymousInit = true;
+      let host = await start();
+      assert.ok(host.tools.has("notes_sign_in"), `sign-in tool offered (have: ${[...host.tools.keys()]})`);
+      assert.equal(lockFiles().length, 0, "connecting in the background starts no sign-in");
+      remote.state.allowAnonymousInit = false;
+
+      const [signedIn] = await Promise.all([host.call("notes_sign_in"), approve()]);
+      assert.notEqual(signedIn.isError, true, JSON.stringify(signedIn.content));
+      const first = (await host.call("whoami")).content[0].text;
+
+      remote.state.valid.clear();
+      const second = (await host.call("whoami")).content[0].text;
+      assert.notEqual(second, first);
+      assert.equal(remote.state.refreshes, 1);
+
+      // Revoked: the next host keeps the cached tools and signs in when one is used.
+      remote.state.valid.clear();
+      remote.state.grants.clear();
+      host = await start();
+      assert.ok(host.tools.has("whoami"));
+      await globalThis.__teamcluMcpBridges.get("notes").ready.catch(() => {});
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(host.tools.has("notes_sign_in"));
+      assert.equal(lockFiles().length, 0);
+      const [again] = await Promise.all([host.call("whoami"), approve()]);
+      assert.match(again.content[0].text, /^access-/);
+
+      // Revoked mid-session.
+      remote.state.valid.clear();
+      remote.state.grants.clear();
+      const [third] = await Promise.all([host.call("whoami"), approve()]);
+      assert.notEqual(third.content[0].text, again.content[0].text);
+    } finally {
+      await closeAllBridges();
+      remote.close();
+      for (const k of ["TEAMCLU_MCP_OAUTH_DIR", "TEAMCLU_MCP_OAUTH_NO_BROWSER", "TEAMCLU_MCP_TOOL_CACHE_DIR"]) {
+        delete process.env[k];
+      }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   },
