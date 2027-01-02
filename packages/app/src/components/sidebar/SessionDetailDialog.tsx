@@ -27,6 +27,10 @@ import {
   type SessionRuntimeDetail,
 } from '@/lib/session/session-detail'
 import type { SessionListActivity } from '@/lib/session/session-list-activity'
+import {
+  adaptActivityTranslator,
+  formatSessionActivitySummary,
+} from '@/components/sidebar/session-activity-ui'
 import { cn, isTauri } from '@/lib/utils'
 import { revealAcpLogLabel } from '@/lib/platform-labels'
 import {
@@ -125,12 +129,11 @@ function RuntimeCard({ runtime }: { runtime: SessionRuntimeDetail }) {
 
 function activityLabel(
   activity: SessionListActivity | undefined,
-  t: (key: string, fallback: string) => string,
+  t: (key: string, fallback: string, options?: Record<string, unknown>) => string,
+  participants?: readonly SessionParticipantInfo[],
 ) {
   if (!activity) return null
-  if (activity.state === 'running') return t('sidebar.sessionRunning', 'Running')
-  if (activity.kind === 'question') return t('sessions.detail.awaitingQuestion', 'Awaiting answer')
-  return t('sessions.detail.waiting', 'Waiting')
+  return formatSessionActivitySummary(activity, t, participants)
 }
 
 export function SessionDetailDialog({
@@ -209,7 +212,9 @@ export function SessionDetailDialog({
   const title = detail?.title || hints?.title || t('chat.newChat', 'New Chat')
   const mode = detail?.mode ?? hints?.mode
   const lastMessageAt = detail?.lastMessageAt ?? hints?.lastMessageAt
-  const activityText = activityLabel(activity, t)
+  const activityText = activity
+    ? activityLabel(activity, adaptActivityTranslator(t), participants)
+    : null
   const acpLineCount = acpLines.filter((line) => line.sessionId === displaySessionId).length
   const showOpenSession = activeSessionId !== displaySessionId
 
