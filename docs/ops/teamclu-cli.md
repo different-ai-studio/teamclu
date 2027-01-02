@@ -49,24 +49,24 @@ node packages/cli/bin/teamclu.js marketplace publish …
 
 Workflow: [`.github/workflows/publish-cli.yml`](../../.github/workflows/publish-cli.yml).
 
-### One-time: repo secret `NPM_TOKEN`
+### Auth: npm Trusted Publishing (OIDC)
 
-1. npm → Access Tokens → **Granular Access Token**
-2. Packages: **Read and write** (limit to `@teamclu` / `@teamclu/cli`)
-3. Enable **Bypass two-factor authentication** (required if the account only has a Security Key, not TOTP)
-4. GitHub repo → Settings → Secrets and variables → Actions → New secret  
-   Name: **`NPM_TOKEN`**  
-   Value: the token (`npm_…`)
+Publishing uses **npm Trusted Publishing** via GitHub Actions OIDC (`permissions.id-token: write`) with automatic cryptographic provenance (`--provenance`) — no long-lived `NPM_TOKEN` secret is needed.
 
-Do not put the token in git, chat, or `packages/cli`.
+One-time setup on npmjs.com (`https://www.npmjs.com/package/@teamclu/cli/access` → **Trusted Publisher** → **GitHub Actions**):
+
+- **Organization or user**: `different-ai-studio`
+- **Repository**: `teamclu`
+- **Workflow filename**: `publish-cli.yml`
+- **Allowed actions**: `Allow npm publish`, `Allow npm dist-tag`
 
 ### How to cut a release
 
 1. Bump `packages/cli/package.json` `"version"` (semver; npm forbids republishing the same version).
-2. Commit and merge to the branch you ship from (usually `main`).
+2. Commit and merge to the branch you ship from (`dev` or `main`).
 3. Either:
-   - **Actions → publish-cli → Run workflow**, or  
-   - Tag and push: `git tag cli-v0.1.1 && git push origin cli-v0.1.1`  
+   - **Actions → publish-cli → Run workflow** (or `gh workflow run publish-cli.yml --ref dev`), or  
+   - Tag and push: `git tag cli-v0.2.0 && git push origin cli-v0.2.0`  
      (tag must equal `cli-v` + `package.json` version)
 
 Dry-run (pack only): workflow_dispatch with **dry_run** checked.
