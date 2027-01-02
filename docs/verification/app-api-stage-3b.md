@@ -2,6 +2,8 @@
 
 ## 决策
 
+**Stage 3B 已正式结项。** 本次验收范围为调用方单次验证示例、Agent 操作指引及平台代调关闭检查。开放平台代调须另行评审。
+
 保留管理员只读诊断和 [调用方单次验证示例](../../examples/internal-api/README.md#由调用方人工验证一次杭州-dev)。[路由注册](../../services/fc/src/lib/routes/app-api-diagnostics.ts) 不注册 POST /invoke。诊断继续报告 invokeEnabled=false。没有新增凭据接收端、业务请求代理、审批表或后台消费任务。
 
 ## 为什么不能证明当前部署
@@ -37,3 +39,22 @@
 | Node 示例 | 9 项通过，超时为 unknown，服务端仅收到一次请求 |
 
 本阶段未增加数据库迁移。未验证受信执行器、实际业务端计数、跨部署抢占或故障恢复。上述结果不能作为开放平台代调的依据。
+
+## 杭州 dev 发布核对
+
+[Stage 3B PR #2748](https://github.com/different-ai-studio/teamclu/pull/2748) 的 11 项 CI 检查通过，iOS 构建按变更范围跳过。测试提交 `0a33be935` 与合并提交 `757d8c02f` 文件树一致。只部署杭州 dev。
+
+| 实际组件 | 证据 |
+| --- | --- |
+| amuxd | [3B 发布](https://github.com/different-ai-studio/teamclu/actions/runs/52107689455/job/161135196547) 更新 [GitOps #654](https://github.com/different-ai-studio/teamclu-k8s/pull/654)，源 `757d8c02f`，镜像摘要前缀 `d4003c0fc394` |
+| Cloud API 和 heartbeat | [A1 发布](https://github.com/different-ai-studio/teamclu/actions/runs/52110024196/job/161131656047) 先完成 [GitOps #653](https://github.com/different-ai-studio/teamclu-k8s/pull/653)，源 `1353a73b8` 包含 3B，镜像摘要前缀 `05be434038b4`。3B 流程识别到较新版本并保留它 |
+| 数据库 | A1 预检及执行将账本从 272 更新至 286。3B 未执行迁移 |
+
+两个服务各 1 个 Ready Pod，实际镜像匹配，Argo CD 同步及健康检查通过。健康检查 200，匿名访问提案确认列表和诊断均为 401。按实际 Cloud API 源码复核，POST /invoke 未注册。在同一提交补跑诊断、调用边界、接口契约和 Kong 运行时测试，17 项通过。
+
+### 原 D/E 只读验收
+
+- 2026-12-27 12:59:57 UTC，管理员诊断请求 `9cbec2f2b0864af69fa049380cfc3518` 返回 200。目标代 184、回执代 190，desired 和 effective 均为 false，no_match、publicationState=confirmed、dataPlaneState=unknown、invokeEnabled=false，业务观察字段为空。
+- 原同团队 D/E 未启用多环境。代码仍为 `e9b22425` 和 `46e51e47`，身份 v22 和 v32 均停用，未绑定部署。D 无路由，E 两条路由均禁用且零调用方。测试提交本地构建的 Web 和 dev API 均读到 E v7。
+- QA 独立复核本地示例 9 项、FC 边界 2 项、daemon 提示词专项 1 项。未访问真实 invoke 或业务路径，未部署或变更 D/E，未验证平台代调或实际业务请求。未部署香蕉或生产。
+- 两条 QA 会话均定向注销，刷新复查 401。临时页面、服务和文件已清理。台账 hz-dev-3b-readback-f477 共 7 项，6 项核销，保留 1 份已校验脱敏证据，夹具退役或 2027-01-27 复核。
