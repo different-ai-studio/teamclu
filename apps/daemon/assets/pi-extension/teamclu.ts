@@ -142,6 +142,13 @@ type ExtensionAPI = {
       ctx: ExtensionContext,
     ) => Promise<{ systemPrompt?: string } | undefined>,
   ): void;
+  on(
+    event: "before_provider_headers",
+    handler: (
+      event: { headers: Record<string, string | null> },
+      ctx: ExtensionContext,
+    ) => void,
+  ): void;
   registerTool(tool: {
     name: string;
     label: string;
@@ -2283,6 +2290,18 @@ async function applySessionTitle(job: SessionTitleJob): Promise<void> {
 export default async function (pi: ExtensionAPI) {
   // Team shared LLM — register before startup finishes so its models appear.
   registerTeamProvider(pi);
+  // Lets the local AI proxy attribute this call to the TeamClu session. The
+  // daemon strips the header before forwarding, so the gateway never sees it.
+  pi.on("before_provider_headers", (event, ctx) => {
+    const provider =
+      ctx.model && typeof ctx.model === "object"
+        ? String((ctx.model as { provider?: unknown }).provider ?? "")
+        : "";
+    if (provider !== "team") return;
+    const backendSessionId = backendSessionIdFromContext(ctx);
+    if (!backendSessionId) return;
+    event.headers["x-teamclu-backend-session"] = backendSessionId;
+  });
 
   // Tools this extension registered itself (MCP bridge proxies). They are
   // daemon-provided, already trusted — skip the permission gate for them.

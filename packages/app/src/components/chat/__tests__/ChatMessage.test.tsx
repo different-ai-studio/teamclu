@@ -454,6 +454,69 @@ describe('ChatMessage', () => {
     expect(container.textContent).toContain('.opencode/skills');
   });
 
+  it('shows billed points on a settled builtin-model reply', () => {
+    const { container } = render(
+      <ChatMessage
+        message={makeMessage({
+          id: 'msg-credits',
+          role: 'assistant',
+          content: 'done',
+          isStreaming: false,
+          senderActorId: 'actor-1',
+          modelID: 'team/pro',
+          credits: 124_000,
+        })}
+        activeSessionId="sess-1"
+      />,
+    );
+    const credits = container.querySelector('[data-testid="reply-credits"]');
+    expect(credits).toBeTruthy();
+    expect(credits?.textContent).toContain('积分');
+    const actionRow = screen.getByLabelText('Copy').closest('div');
+    expect(actionRow?.contains(credits)).toBe(true);
+    expect(actionRow?.className).toContain('opacity-0');
+    expect(actionRow?.className).toContain('group-hover/msg:opacity-100');
+  });
+
+  it('keeps billed points visible with the latest reply actions', () => {
+    const { container } = render(
+      <ChatMessage
+        message={makeMessage({
+          id: 'msg-credits-latest',
+          role: 'assistant',
+          content: 'done',
+          isStreaming: false,
+          senderActorId: 'actor-1',
+          modelID: 'team/default',
+          credits: 1_250_000,
+        })}
+        activeSessionId="sess-1"
+        actionsAlwaysVisible
+      />,
+    );
+    const credits = container.querySelector('[data-testid="reply-credits"]');
+    const actionRow = screen.getByLabelText('Copy').closest('div');
+    expect(actionRow?.contains(credits)).toBe(true);
+    expect(actionRow?.className).not.toContain('opacity-0');
+  });
+
+  it('hides reply credits for a custom model', () => {
+    const { container } = render(
+      <ChatMessage
+        message={makeMessage({
+          id: 'msg-credits-custom',
+          role: 'assistant',
+          content: 'done',
+          isStreaming: false,
+          senderActorId: 'actor-1',
+          modelID: 'anthropic/claude',
+          credits: 124_000,
+        })}
+      />,
+    );
+    expect(container.querySelector('[data-testid="reply-credits"]')).toBeNull();
+  });
+
   it('does not render hidden synthetic messages', () => {
     const message = makeMessage({
       id: 'msg-hidden',

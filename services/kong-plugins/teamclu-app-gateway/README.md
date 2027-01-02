@@ -18,3 +18,21 @@ test/integration.sh "$K8S_ROOT/drafts/apps-gateway-dev/kong.yaml" teamclu-app-ga
 ```
 
 集成测试覆盖受信 CA 但主机名不匹配的 FC 证书。Dev 验收还要覆盖长上传、慢客户端、SSE 首字节、重复写入、回调消费和实际 FC 签名。离线测试不替代这些验证。
+
+## 杭州 Dev 企业版镜像发布
+
+PR 在隔离网络中测试本地镜像。合入受保护的 `dev` 后，只有插件目录根部的 Lua、Dockerfile 或 .dockerignore 变化才触发推送流程。发布任务重新对合并 SHA 执行同一套构建和测试，随后直接推送通过测试的镜像。此流程不修改 GitOps、网络或流量。
+
+首次启用前，在杭州企业版 ACR 准备独立私有仓库 `teamclu-apps-kong`，启用标签不可变。确认 Dev ACK 可以使用只读身份拉取该仓库。创建仅允许受保护 dev 分支的 GitHub Environment `hangzhou-dev-apps-kong-publish`，绑定专用 Dev OIDC 角色。角色只需目标实例的 GetInstance、GetAuthorizationToken 和目标仓库的 GetRepository、PullRepository、PushRepository。不得复用生产发布身份。
+
+| Environment 变量 | 值 |
+|---|---|
+| `HANGZHOU_DEV_ACR_INSTANCE_ID` | 经确认的企业版实例 ID |
+| `HANGZHOU_DEV_ACR_REGISTRY` | 该实例的杭州企业版 Registry 公网主机名，不带协议或路径 |
+| `HANGZHOU_DEV_ACR_NAMESPACE` | 目标命名空间 |
+| `HANGZHOU_DEV_APPS_KONG_ROLE_ARN` | 包含 dev- 标识的专用发布角色 ARN |
+| `HANGZHOU_DEV_ACR_OIDC_PROVIDER_ARN` | GitHub OIDC 提供方 ARN |
+
+最后将仓库变量 `HANGZHOU_DEV_APPS_KONG_PUBLISH_ENABLED` 设为 `true`。未启用时发布任务跳过。首次发布使用符合路径条件的 dev 合并。手动触发仅在默认分支已注册该工作流后可用，选 dev 分支。若需暂停，将仓库开关关闭。
+
+发布成功后从对应运行下载 `dev-release-teamclu-apps-kong-<SHA>-attempt-<序号>` 内的 `image.json`。核对 source_commit、linux/amd64 和 VPC image_ref。工作流以临时身份从 Registry 按 digest 下载镜像及所有层。Dev ACK 冷拉取和应用部署单独验收。相同标签指向不同配置时停止，保留原标签和上一版可用 digest。

@@ -316,6 +316,31 @@ test("max fails over when the primary 200 has usage but no usable content", asyn
   assert.equal(sql.usageValues.includes("mx5-gpt-5.6-terra"), false);
 });
 
+test("a finished stream carries the billed credits as an SSE comment", async () => {
+  const up = sseFetch([TEXT_STOP]);
+  const { app, sql } = build(up.impl);
+  const r = await chatStream(app, "default");
+  assert.equal(r.status, 200);
+  const text = await r.text();
+  assert.match(text, /"content":"hello"/);
+  const comment = text.match(/: teamclu-credits (\d+)/);
+  assert.ok(comment, "daemon reads the billed amount off this comment");
+  // TEXT_STOP reports 10 prompt + 2 completion tokens on the default tier.
+  assert.equal(comment[1], String(10 * 1 + 2 * 4));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sql.usageValues?.[8], Number(comment[1]));
+});
+
+test("a non-stream completion returns the billed credits in a header", async () => {
+  const { app } = build(upstream(OK).impl);
+  const r = await chat(app, "default");
+  assert.equal(r.status, 200);
+  // COMPLETION reports 10 prompt + 2 completion tokens on the default tier.
+  assert.equal(r.headers.get("x-teamclu-credits"), "18");
+  const body = await r.json() as { choices: unknown };
+  assert.ok(body.choices, "the JSON body stays the upstream completion");
+});
+
 test("max does not fail over a 200 that streams text", async () => {
   const up = sseFetch([TEXT_STOP, EMPTY_STOP]);
   const r = await chatStream(build(up.impl).app, "max");

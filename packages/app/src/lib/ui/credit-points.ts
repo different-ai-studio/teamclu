@@ -28,3 +28,11 @@ export function isLowBalance(
 export function formatPoints(credits: number): string {
   return creditsToPoints(credits).toLocaleString(undefined, { maximumFractionDigits: 0 })
 }
+
+/** Per-reply points. A single turn is often well under one point, so this
+ *  keeps up to two decimals; wallet totals still use `formatPoints`. */
+export function formatReplyPoints(credits: number): string {
+  const points = creditsToPoints(credits)
+  if (points > 0 && points < 0.01) return '<0.01'
+  return points.toLocaleString(undefined, { maximumFractionDigits: 2 })
+}
