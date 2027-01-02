@@ -463,7 +463,22 @@ describe('immutable development session', () => {
   it('refuses missing work choice even with one visible item', async () => {
     const { createAppSessionShell } = await import('../app-session')
     mocks.listAppEnvironments.mockResolvedValueOnce({ defaultWorkEnvironmentId: null, items: [{ ...target, lifecycle: 'active' }] })
-    await expect(createAppSessionShell(multi as never)).rejects.toThrow()
+    await expect(createAppSessionShell(multi as never)).rejects.toMatchObject({ reason: 'noEnvironment' })
+    expect(mocks.createSessionShell).not.toHaveBeenCalled()
+  })
+
+  it('says why no session was created', async () => {
+    const { createAppSessionShell } = await import('../app-session')
+    mocks.listAppEnvironments.mockResolvedValueOnce({
+      defaultWorkEnvironmentId: 'test', items: [{ ...target, branch: null, lifecycle: 'active' }],
+    })
+    await expect(createAppSessionShell(multi as never)).rejects.toMatchObject({ reason: 'branchUnbound' })
+    await expect(createAppSessionShell(multi as never, { workTarget: { ...target, bindingRevision: '16' } }))
+      .rejects.toMatchObject({ reason: 'environmentChanged' })
+    await expect(createAppSessionShell({ ...app, environmentMode: 'unknown' } as never))
+      .rejects.toMatchObject({ reason: 'upgradeRequired' })
+    await expect(createAppSessionShell({ ...app, teamId: 'other' } as never))
+      .rejects.toMatchObject({ reason: 'teamChanged' })
     expect(mocks.createSessionShell).not.toHaveBeenCalled()
   })
 

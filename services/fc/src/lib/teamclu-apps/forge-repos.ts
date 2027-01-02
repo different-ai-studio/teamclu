@@ -66,6 +66,8 @@ export type EnvironmentBranchPage = {
 export interface EnvironmentBranches {
   list?(cursor?: string): Promise<EnvironmentBranchPage>;
   repositoryId?(): Promise<string>;
+  /** Present only for a repository the platform hosts. */
+  defaultBranch?(): Promise<string | null>;
   tree?(commitSha: string): Promise<string>;
   head(branch: string): Promise<string | null>;
   create(branch: string, sha: string): Promise<void>;

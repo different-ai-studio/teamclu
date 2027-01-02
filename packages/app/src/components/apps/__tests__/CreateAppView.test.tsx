@@ -21,6 +21,15 @@ const bindWorkdirMock = vi.fn()
 const pickDirMock = vi.fn()
 const closeCreateAppMock = vi.fn()
 const listActorsMock = vi.fn()
+const first = vi.hoisted(() => ({
+  start: vi.fn(), notify: vi.fn(), load: vi.fn(), select: vi.fn(), filter: vi.fn(), switchTo: vi.fn(),
+  items: [] as unknown[],
+}))
+vi.mock('@/lib/apps/app-session', () => ({ startAppFirstSession: first.start }))
+vi.mock('@/lib/apps/app-session-notice', () => ({ notifyAppSessionFailure: first.notify }))
+vi.mock('@/stores/ui', () => ({
+  useUIStore: { getState: () => ({ setSidebarFilter: first.filter, switchToSession: first.switchTo }) },
+}))
 
 vi.mock('@/lib/backend', () => ({
   getBackend: () => ({ actors: { listTeamActorsForAppAccess: (...args: unknown[]) => listActorsMock(...args) } }),
@@ -28,7 +37,10 @@ vi.mock('@/lib/backend', () => ({
 
 vi.mock('@/stores/apps-store', () => ({
   useAppsStore: {
-    getState: () => ({ create: createMock, refreshLocalApps: refreshLocalAppsMock }),
+    getState: () => ({
+      create: createMock, refreshLocalApps: refreshLocalAppsMock, load: first.load, selectApp: first.select,
+      recordAppSession: vi.fn(), items: first.items,
+    }),
   },
 }))
 
@@ -80,6 +92,24 @@ const chooseLocalSource = () =>
   fireEvent.click(screen.getByRole('radio', { name: /用本机已有的目录/ }))
 
 describe('CreateAppView', () => {
+  it('opens the new app and explains why its first session failed', async () => {
+    const listed = { id: 'app-1', name: 'My app', environmentMode: 'pilot' }
+    const failure = new Error('no branch')
+    first.items = [listed]
+    first.start.mockRejectedValueOnce(failure)
+    createMock.mockResolvedValue({ id: 'app-1', name: 'My app', provisionStatus: 'ready' })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    render(<CreateAppView />)
+    fireEvent.change(nameField(), { target: { value: 'My app' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(first.notify).toHaveBeenCalledWith(listed, failure))
+    log.mockRestore()
+    expect(first.load).toHaveBeenCalledWith('team-1', { force: true })
+    expect(first.select).toHaveBeenCalledWith('app-1')
+    expect(first.filter).toHaveBeenCalledWith({ kind: 'apps' })
+    expect(first.switchTo).not.toHaveBeenCalled()
+  })
+
   it('applies a preset type from the library empty state, once', async () => {
     useCreateAppPresetStore.getState().request({ source: 'new', type: 'data_app' })
     const { unmount } = render(<CreateAppView />)

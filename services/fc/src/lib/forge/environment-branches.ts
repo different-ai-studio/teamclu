@@ -88,6 +88,12 @@ export function environmentBranches(
       if (!isEnvironmentRepositoryId(id)) environmentUnavailable();
       return id;
     },
+    ...(hosted && { async defaultBranch() {
+      const repo = await (await get("")).json() as {full_name?:string; default_branch?:string; empty?:boolean};
+      if (repo?.full_name !== fullName) environmentUnavailable();
+      const branch = repo.default_branch;
+      return !repo.empty && typeof branch === "string" && validEnvironmentBranch(branch) ? branch : null;
+    } }),
     async tree(commitSha) {
       if (!/^[a-f0-9]{40}$/.test(commitSha)) environmentUnavailable();
       type Tree = {tree?:{sha?:string}};

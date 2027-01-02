@@ -248,13 +248,34 @@ export function CreateAppView() {
       // read AGENTS.md is useless if the template was never written.
       if (app.provisionStatus === 'ready') {
         const { startAppFirstSession } = await import('@/lib/apps/app-session')
-        const sessionId = await startAppFirstSession(app)
+        let sessionId: string | null = null
+        let failure: unknown
+        try {
+          sessionId = await startAppFirstSession(app)
+        } catch (e) {
+          console.error('[CreateAppView] failed to start the first session', e)
+          failure = e
+        }
         if (sessionId) {
           useAppsStore.getState().recordAppSession(app.id, sessionId)
-          useAppsStore.getState().selectApp(app.id)
-          const { useUIStore } = await import('@/stores/ui')
-          useUIStore.getState().setSidebarFilter({ kind: 'apps' })
+        } else {
+          // The create response has no environment mode or capabilities, and
+          // the session list needs both to offer a fix.
+          await useAppsStore.getState().load(teamId, { force: true })
+        }
+        // The form is already closed, so a failure is reported from the list.
+        useAppsStore.getState().selectApp(app.id)
+        const { useUIStore } = await import('@/stores/ui')
+        useUIStore.getState().setSidebarFilter({ kind: 'apps' })
+        if (sessionId) {
           await useUIStore.getState().switchToSession(sessionId, { keepSidebarFilter: true })
+        } else {
+          const { AppSessionError } = await import('@/lib/apps/app-session-error')
+          const { notifyAppSessionFailure } = await import('@/lib/apps/app-session-notice')
+          notifyAppSessionFailure(
+            useAppsStore.getState().items.find(item => item.id === app.id) ?? app,
+            failure ?? new AppSessionError('noActor', 'No current actor'),
+          )
         }
       }
     } catch (e) {

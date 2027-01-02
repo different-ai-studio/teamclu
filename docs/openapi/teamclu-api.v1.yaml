@@ -14640,6 +14640,11 @@ paths:
       operationId: listAppEnvironments
       tags: [Apps]
       summary: List visible active environments for a pilot app
+      description: >-
+        When the initial environment has no branch and the platform-hosted
+        repository has a default branch with a commit, that branch is bound
+        once before the list is returned. An existing binding is never changed.
+        If binding is not possible the branch stays null.
       responses:
         "404": { description: App or environment unavailable. }
         "200":
