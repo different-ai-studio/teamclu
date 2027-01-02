@@ -38,6 +38,11 @@ export type RuntimeStateEntry = {
    * make an old Idle look newer than a turn that opened after it.
    */
   statusChangedAt: number // ms epoch
+  /**
+   * Number of unanswered `question` tool calls reported in `ActorPresence.liveSessions`.
+   * Lets the session list show "awaiting answer" even for sessions never opened.
+   */
+  pendingQuestionCount?: number
 }
 
 export type ActorDefaultCatalogEntry = {
@@ -51,6 +56,7 @@ type RuntimeStateUpdate = {
   runtimeId: string
   daemonActorId: string
   info: RuntimeInfo
+  pendingQuestionCount?: number
 }
 
 interface RuntimeStateState {
@@ -108,15 +114,25 @@ function applyRuntimeStateUpdates(
       merged = { ...info, availableModels: prev.info.availableModels }
     }
 
+    const pendingQuestionCount =
+      update.pendingQuestionCount ?? prev?.pendingQuestionCount ?? 0
+    const prevPendingQuestionCount = prev?.pendingQuestionCount ?? 0
     const prevMatches =
       Boolean(prev) &&
       prev.daemonActorId === daemonActorId &&
+      prevPendingQuestionCount === pendingQuestionCount &&
       runtimeInfoEqual(prev!.info, merged)
     const statusChangedAt =
       prev && prev.info.status === merged.status ? prev.statusChangedAt : receivedAt
     const entry: RuntimeStateEntry = prevMatches
       ? { ...prev!, lastUpdated: receivedAt }
-      : { info: merged, daemonActorId, lastUpdated: receivedAt, statusChangedAt }
+      : {
+          info: merged,
+          daemonActorId,
+          lastUpdated: receivedAt,
+          statusChangedAt,
+          pendingQuestionCount,
+        }
 
     const shouldSetRuntime = !prevMatches || entry !== prev
     if (!shouldSetRuntime) continue
@@ -406,7 +422,12 @@ export function projectActorPresence(
     //
     // `info.runtimeId` stays the bare session id: that is the command address,
     // and commands are addressed by (actor, session) at the wire level too.
-    return { runtimeId: `${daemonActorId}::${live.sessionId}`, daemonActorId, info }
+    return {
+      runtimeId: `${daemonActorId}::${live.sessionId}`,
+      daemonActorId,
+      info,
+      pendingQuestionCount: live.pendingQuestions?.length ?? 0,
+    }
   })
 }
 

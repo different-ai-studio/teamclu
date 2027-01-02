@@ -481,4 +481,56 @@ describe('runtime-state-store', () => {
       useRuntimeStateStore.getState().byRuntimeId['agent-uuid::session-1']?.info.availableModels,
     ).toHaveLength(1)
   })
+
+  it('tracks and clears pendingQuestionCount from ActorPresence liveSessions', async () => {
+    const { useRuntimeStateStore } = await import('../runtime-state-store')
+    await acquireRuntimeStateStoreForTest('team-1')
+
+    envelopeHandler!({
+      topic: 'amux/team-1/dev-a/state',
+      bytes: Array.from(
+        toBinary(
+          ActorPresenceSchema,
+          create(ActorPresenceSchema, {
+            online: true,
+            liveSessions: [
+              create(LiveSessionSchema, {
+                sessionId: 'session-q',
+                status: AgentStatus.ACTIVE,
+                pendingQuestions: [
+                  { requestId: 'q-1', payloadJson: '{}' },
+                  { requestId: 'q-2', payloadJson: '{}' },
+                ],
+              }),
+            ],
+          }),
+        ),
+      ),
+    })
+    await flushRuntimeStateBatch()
+
+    expect(useRuntimeStateStore.getState().byRuntimeId['dev-a::session-q']?.pendingQuestionCount).toBe(2)
+
+    envelopeHandler!({
+      topic: 'amux/team-1/dev-a/state',
+      bytes: Array.from(
+        toBinary(
+          ActorPresenceSchema,
+          create(ActorPresenceSchema, {
+            online: true,
+            liveSessions: [
+              create(LiveSessionSchema, {
+                sessionId: 'session-q',
+                status: AgentStatus.ACTIVE,
+                pendingQuestions: [],
+              }),
+            ],
+          }),
+        ),
+      ),
+    })
+    await flushRuntimeStateBatch()
+
+    expect(useRuntimeStateStore.getState().byRuntimeId['dev-a::session-q']?.pendingQuestionCount).toBe(0)
+  })
 })

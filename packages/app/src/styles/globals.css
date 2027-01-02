@@ -678,6 +678,15 @@ html *::-webkit-scrollbar-corner {
     animation: shimmer-sweep 2.5s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+    .shimmer-text {
+        animation: none;
+        background: none;
+        -webkit-text-fill-color: currentColor;
+        color: var(--ink-2);
+    }
+}
+
 /* First-run install bar with no measurable size — an npm install, an unpack.
    A sweep says "still working" where a 0%-wide fill would say "stalled". */
 @keyframes setup-progress-sweep {
