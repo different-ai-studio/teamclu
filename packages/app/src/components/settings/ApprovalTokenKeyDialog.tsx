@@ -26,7 +26,7 @@ import {
 } from '@/components/ui/alert-dialog'
 
 /**
- * The public key of a token connection: shown for the admin to hand to the
+ * The public key of a business connection: shown for the admin to hand to the
  * business system, and replaced from here. The private half never reaches a
  * client.
  */

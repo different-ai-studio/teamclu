@@ -3,21 +3,21 @@
 - **Date**: 2026-12-31
 - **Status**: 代码已完成，随 #2889 合入 `dev`；验证情况见第 8 节。正式使用前要满足第 9 节的条件
 - **一句话**: 业务系统自己按「是谁在操作」决定执行、拒绝或要求审批；云端只负责证明是谁，不保存业务系统的凭据，也不替它发请求。
-- **Related**: `2026-12-26-approval-api-rules-design.md`（云端代发的连接，继续可用）、`2026-12-24-skill-approval-phase1-design.md`、[给业务系统开发的接入说明](2026-12-31-business-system-integration-guide.md)
+- **Related**: [给业务系统开发的接入说明](2026-12-31-business-system-integration-guide.md)
 
-## 1. 两种连接
+## 1. 业务连接
 
-管理员新建业务连接时选一种，建好后不能改。
+| | |
+|---|---|
+| 凭据 | 不存。云端只有一把签名私钥，业务系统拿公钥验签 |
+| 谁发请求 | agent 所在的机器 |
+| 谁决定要不要审批 | 业务系统，按发起人自己的权限 |
+| 审批通过后 | agent 的机器再发一次，凭证里多一项审批人 |
+| 谁能配置 | 只能是人：团队所有者或管理员。agent 一律拒绝（`human_member_required`） |
 
-| | 云端代发（原有） | 签发身份凭证（新增） |
-|---|---|---|
-| 凭据 | 存在云端 | 不存。云端只有一把签名私钥，业务系统拿公钥验签 |
-| 谁发请求 | 云端 | agent 所在的机器 |
-| 谁决定要不要审批 | 平台上的接口规则 | 业务系统，按发起人自己的权限 |
-| 审批通过后 | 云端执行 | agent 的机器再发一次，凭证里多一项审批人 |
-| 谁能配置 | 管理员（含受管理员委托的 agent） | 只能是人：团队所有者或管理员 |
+管理员在「设置 → 团队管理 → 审批」里新建业务连接，只填名称、HTTPS 地址和谁能审批。保存后把公钥交给业务系统。平台上不再配置接口规则或审批动作。
 
-技能用的命令不变：
+技能用的命令：
 
 ```bash
 amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "客户来电要求更换"
@@ -65,7 +65,7 @@ amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "�
 4. daemon 把请求发到 `连接地址 + 路径`：不跟随重定向，不重试，60 秒超时，只发到连接自己的主机。
 5. daemon 把结果报给云端：`POST /v1/teams/{team}/approval-tokens/{调用编号}/result`。
 
-云端回答「这个连接由云端代发」（409 `approval_connection_forward_mode`）时，daemon 改走原来的 `approval-calls`。所以同一条命令对两种连接都能用。
+云端拒绝签发时，请求不会发出，错误原样返回。
 
 ### 4.2 需要审批
 
@@ -90,11 +90,28 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
    └─ rejected       └─ 到期未执行 ──▶ expired
 ```
 
-`approved` 只出现在签发身份凭证的连接上。云端代发的连接仍然是 `pending → executing → …`。审批单的有效期从提交时算起 24 小时，批准不会延长：到期时还没有执行的会过期，需要重新提交。
+审批单的有效期从提交时算起 24 小时，批准不会延长：到期时还没有执行的会过期，需要重新提交。
 
 审批通过后的那次请求如果又被业务系统要求审批，按失败处理，不会再生成一张审批单。
 
+### 5.1 规则
+
+- 角色沿用组织级；业务连接、审批角色的授权和审批单都归属团队，不跨团队生效。
+- 发起人和审批人都必须是该团队的有效真人成员（`actors.actor_type = 'member'` 且 `members.status = 'active'`）。agent 账号会复制邀请人的角色，只查角色会把 agent 当成有资格的人。
+- 审批人要具备连接上配置的审批角色。发起人具备这个角色时，也可以批准自己的申请。
+- 批准时用数据库的原子更新，重复点击或多人同时批准只有一次生效。
+- 连接的地址改了，还没执行的审批单作废（`stale`）。
+- `executing` 超过时限的审批单标为 `unknown`。
+- 过期、执行超时和作废的结果，由云端后台任务约每 30 秒检查一次，发回原会话并唤醒 agent。批准和拒绝的结果当场发回，没发成功的由同一个任务从约两分钟后重试，超过一天放弃。同一结果的消息 id 固定，不会重复出现。
+
 ## 6. 数据
+
+所有表只允许云端服务直接读写。
+
+- `amux.approval_connections`：业务连接。签名私钥加密后存在 `secret_ciphertext`，依赖部署环境配置 `APP_SECRETS_ENCRYPTION_KEY`；公钥在 `signing_public_key`。`mode` 固定写 `token`。
+- `amux.approval_actions`：每个连接在新建时由数据库自动生成一条内置动作（`builtin`），名称跟随连接。审批单挂在它上面；改连接地址时它的版本加一。
+- `amux.approval_action_roles`：内置动作的 `approve` 角色就是连接的审批人。角色必须属于该团队所在的组织，仍被引用的角色不能直接删除。
+- `amux.approval_requests`：审批单，同时是操作记录。
 
 迁移 `20270102102000_approval_token_calls.sql`：
 
@@ -119,11 +136,13 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 
 契约见 `docs/openapi/teamclu-api.v1.yaml`。daemon 本地新增 `POST /v1/team/approval-requests/{id}/run`，对应命令 `amuxd approval run`。
 
-连接的新建、改地址、换密钥、设置审批人在上一步已经完成（迁移 `20270102101000`，设置页「审批动作」）。
+连接的新建、改地址、换密钥、设置审批人见 `/v1/teams/{team}/approval-connections*`（迁移 `20270102101000`）。daemon 提供三条命令：`amuxd approval call`、`amuxd approval run`、`amuxd approval show`。CLI 不提供批准命令，也不提供配置命令。
 
 ## 8. 现状和上线前要做的事
 
 ### 已经验证的
+
+以下是 #2889 合入时的记录，其中的测试数量包含后来删除的云端代发部分。
 
 - **Cloud API**（`services/fc`）：`tsc -p tsconfig.test.json` 和 `test/approvals/*.test.ts` 共 174 条在 2027-01-02 全部通过。新增的覆盖：
   - `token.test.ts`：三个接口在服务层的行为。签出的凭证用连接的公钥验签，核对每一项声明；调用记录只有摘要没有 body；结果只能由签出凭证的 agent 上报一次；被要求审批时生成审批单；摘要对不上时拒绝且可以重报；批准后只交给提交它的 agent 一次；过期、连接改动、审批人没有邮箱；六种结果对应的终态和原因。
@@ -140,14 +159,12 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 1. 用一个真实的测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
 2. `redocly lint` 检查契约。
 
-部署顺序：先依次应用迁移 `20270102100000`、`20270102101000` 和 `20270102102000`，再发布 Cloud API，最后发布 daemon。旧版 daemon 遇到这类连接会被云端拒绝（`approval_connection_token_mode`），不会发出请求。新版 daemon 遇到还没有新接口的旧云端，会退回原来的 `approval-calls`。
+部署顺序：先依次应用迁移 `20270102100000`、`20270102101000`、`20270102102000` 和 `20270102110000`，再发布 Cloud API，最后发布 daemon 和桌面端。不支持凭证的旧版 daemon 调用的接口已经删除，不会发出请求。
 
 ### 还没有做的
 
 - iOS 和 Expo 客户端没有改动，也没有查过它们怎么显示 `approved` 状态。
 - 调用记录（`approval_token_calls`）还没有查看界面。
-- 网页端审批按钮的文字仍是「批准并执行」，对令牌连接来说批准后是由 agent 所在的机器执行。
-- 云端代发的连接和接口规则的配置权限没有改动，仍然可以由受管理员委托的 agent 配置。
 
 ## 9. 上线前要满足的条件
 
@@ -165,3 +182,11 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 | 8 | 业务方知道平台允许自己批准自己的申请 | 审批角色里的成员可以批准自己发起的请求，凭证里 `approver` 和 `requester` 相同。不允许这样做的接口要由业务系统拒绝 | 和业务方逐个确认允许审批的接口 |
 
 另外两点限制：业务系统地址必须是 https；涉及资金的接口上线前要单独评估。
+
+## 10. 已删除的云端代发方式
+
+2027-01-02 删除了原来由云端保存写凭据、替 agent 发请求的方式，包括字段级审批动作、接口级审批规则、`amuxd approval request` 和 CLI 配置命令。当时没有团队在使用。
+
+- 迁移 `20270102110000_remove_forward_approval_connections.sql` 删除遗留的 `forward` 连接及其凭据、动作、授权和审批单。
+- 表结构和旧函数保留，因为现在的连接沿用它们，杭州环境里的旧函数也可能归早先的属主所有。`auth_header`、`direct_calls`、`params_schema`、`read_request`、`params`、`before_values` 这些列不再使用。
+- 旧客户端提交 `mode: forward`、`secret` 或 `directCalls: true` 时返回 400。

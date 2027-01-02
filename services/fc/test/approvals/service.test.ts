@@ -1,439 +1,635 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeApprovalService, type ApprovalStore, type RequestRow, type SessionApprovalEvent } from "../../src/lib/approvals/service.js";
-import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
+import { createHash, randomUUID } from "node:crypto";
+import { importSPKI, jwtVerify } from "jose";
+import {
+  makeApprovalService, type ActionRow, type ApprovalStore, type ConnectionRow, type RequestRow,
+  type SessionApprovalEvent, type TokenCallRow, type TokenStore,
+} from "../../src/lib/approvals/service.js";
+import { newSigningKey, signApprovalToken } from "../../src/lib/approvals/signing-key.js";
 
-const TEAM = "team-a";
+process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+
+const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 const SESSION = "22222222-2222-4222-8222-222222222222";
 const MESSAGE = "33333333-3333-4333-8333-333333333333";
+const AGENT = { userId: "u-agent", actorId: "a-agent", actorType: "agent" };
+const OTHER_AGENT = { userId: "u-agent-2", actorId: "a-agent-2", actorType: "agent" };
+const LEAD = { userId: "u-lead", actorId: "a-lead", actorType: "member" };
+const NOW = new Date("2026-12-31T08:00:00Z");
+const is = (status: number, code: string) => (e: any) => e.statusCode === status && e.code === code;
 
-const action = {
-  id: "act-1", team_id: TEAM, code: "customer.update_phone", name: "修改客户手机号",
-  params_schema: [
-    { name: "customerId", label: "客户编号", type: "string" as const, required: true },
-    { name: "phone", label: "新手机号", type: "string" as const, required: true },
-  ],
-  connection_id: "conn-1",
-  read_request: { method: "GET" as const, path: "/customers/{customerId}", fields: { phone: "phone" } },
-  write_request: { method: "PATCH" as const, path: "/customers/{customerId}", body: { phone: "{phone}" } },
-  version: 1, status: "active",
-};
-const connection = {
-  id: "conn-1", team_id: TEAM, name: "客户系统", base_url: "https://crm.example.com",
-  auth_header: "Authorization", secret_ciphertext: "sealed", status: "active",
+type Opts = {
+  connStatus?: string; approver?: boolean; active?: boolean;
+  emails?: Record<string, string | null>; trigger?: { reason: string };
+  claim?: string; finishThrowsOnce?: boolean;
 };
 
-type Who = { userId: string; actorId: string; actorType: string };
-const people: Record<string, Who> = {
-  agent: { userId: "u-agent", actorId: "a-agent", actorType: "agent" },
-  requester: { userId: "u-req", actorId: "a-req", actorType: "member" },
-  lead: { userId: "u-lead", actorId: "a-lead", actorType: "member" },
-};
-
-function world(opts: { currentPhone?: string; writeStatus?: number; noOtherApprover?: boolean; finishThrowsOnce?: boolean; requesterCanApprove?: boolean } = {}) {
-  let caller: Who = people.agent;
-  let phone = opts.currentPhone ?? "13800000000";
+async function world(opts: Opts = {}) {
+  const key = await newSigningKey();
+  let caller = AGENT;
+  let now = NOW;
+  const conn: ConnectionRow = {
+    id: "c", team_id: "t", name: "crm", base_url: "https://crm.example.com",
+    secret_ciphertext: key.sealedPrivateKey, status: opts.connStatus ?? "active", signing_key_id: key.keyId,
+  };
+  const builtin: ActionRow = {
+    id: "act", team_id: "t", code: "connection.token_c", name: "crm", connection_id: "c", version: 1, status: "active",
+  };
+  const emails: Record<string, string | null> = {
+    "u-req": "li@example.com", "u-lead": "chen@example.com", ...(opts.emails ?? {}),
+  };
   const rows = new Map<string, RequestRow>();
-  const writes: OutboundRequest[] = [];
-  const rejectCalls: string[] = [];
-  const sessionEvents: SessionApprovalEvent[] = [];
-  let failSessionPost = false;
-  let failDelivery = false;
-  let finishCalls = 0;
+  const calls = new Map<string, TokenCallRow>();
+  const events: Array<SessionApprovalEvent & { status: string }> = [];
+  const acked: string[] = [];
   const due = new Set<string>();
+  const fail = { post: false, delivery: false, finish: opts.finishThrowsOnce ?? false };
+
   const store: ApprovalStore = {
     callerIdentity: async () => caller,
     isTeamAdmin: async () => false,
-    getActionByCode: async (_t, code) => (code === action.code ? { ...action } : null),
-    getAction: async () => ({ ...action }),
-    getConnection: async () => ({ ...connection }),
-    getConnectionByName: async () => null,
-    listActiveActions: async () => [],
-    isActiveMember: async () => true,
-    memberReason: async (_t, userId, actionId, ability) =>
-      actionId === action.id &&
-      ((ability === "submit" && userId === "u-req") ||
-        (ability === "approve" && (userId === "u-lead" || (opts.requesterCanApprove && userId === "u-req"))))
-        ? null
-        : "role_missing",
-    hasOtherApprover: async () => !opts.noOtherApprover,
-    resolveTrigger: async () => ({ userId: "u-req", actorId: "a-req" }),
+    getAction: async (id) => (id === builtin.id ? { ...builtin } : null),
+    getConnection: async () => ({ ...conn }),
+    getConnectionByName: async (_t, name) => (name === conn.name ? { ...conn } : null),
+    isActiveMember: async () => opts.active ?? true,
+    approverReason: async (_t, userId) => (userId === LEAD.userId ? null : "role_missing"),
+    hasOtherApprover: async () => opts.approver ?? true,
+    resolveTrigger: async () => opts.trigger ?? { userId: "u-req", actorId: "a-req" },
     insertRequest: async (row) => {
       const full = {
-        ...row, id: `req-${rows.size + 1}`, created_at: "2026-12-24T00:00:00Z",
-        decided_by_actor_id: null, decided_at: null, decision_note: null,
-        executed_at: null, result_summary: null,
+        ...row, id: randomUUID(), created_at: "", decided_by_actor_id: null, decided_at: null,
+        decision_note: null, executed_at: null, result_summary: null,
       } as RequestRow;
       rows.set(full.id, full);
       return full;
     },
-    getRequest: async (teamId, id) => {
-      const row = rows.get(id);
-      return row && row.team_id === teamId ? row : null;
-    },
-    listRequests: async (teamId, opts) => {
-      let list = [...rows.values()];
-      if (opts.statuses) list = list.filter((r) => opts.statuses!.includes(r.status));
-      if (opts.requesterUserId || opts.agentActorId) {
-        list = list.filter(
-          (r) =>
-            (opts.agentActorId && r.agent_actor_id === opts.agentActorId) ||
-            (opts.requesterUserId && r.requester_user_id === opts.requesterUserId),
-        );
-      }
-      if (opts.excludeRequesterUserId) {
-        list = list.filter((r) => r.requester_user_id !== opts.excludeRequesterUserId);
-      }
-      if (opts.approverUserId) {
-        const kept: RequestRow[] = [];
-        for (const r of list) {
-          if ((await store.memberReason(teamId, opts.approverUserId, r.action_id, "approve")) === null) kept.push(r);
+    getRequest: async (teamId, id) => (rows.get(id)?.team_id === teamId ? rows.get(id)! : null),
+    listRequests: async (_t, o) => [...rows.values()].filter((r) => !o.statuses || o.statuses.includes(r.status)),
+    settle: async () => {
+      for (const [id, r] of rows) {
+        if ((r.status === "pending" || r.status === "approved") && new Date(r.expires_at) <= now) {
+          rows.set(id, { ...r, status: "expired" });
         }
-        list = kept;
       }
-      return list.slice(0, opts.limit);
     },
-    settle: async () => {},
-    claim: async (id, userId, actorId) => {
+    // What the database does for a token connection: approved, not executing.
+    claim: async (id, userId, actorId, note) => {
       const r = rows.get(id);
       if (!r) return "not_found";
       if (r.status !== "pending") return "not_pending";
-      if (userId !== "u-lead" && !(opts.requesterCanApprove && userId === "u-req")) return "approver_role_missing";
-      rows.set(id, { ...r, status: "executing", decided_by_actor_id: actorId });
-      return "claimed";
+      if (opts.claim) return opts.claim;
+      due.add(id);
+      rows.set(id, {
+        ...r, status: "approved", decided_by_user_id: userId, decided_by_actor_id: actorId,
+        decided_at: now.toISOString(), decision_note: note,
+      });
+      return "approved";
     },
-    reject: async (id) => {
-      rejectCalls.push(id);
-      const r = rows.get(id)!;
-      rows.set(id, { ...r, status: "rejected" });
-      if (r.session_id) due.add(id);
+    reject: async (id, userId, actorId, note) => {
+      const r = rows.get(id);
+      if (!r) return "not_found";
+      if (r.status !== "pending") return "not_pending";
+      due.add(id);
+      rows.set(id, { ...r, status: "rejected", decided_by_user_id: userId, decided_by_actor_id: actorId, decision_note: note });
       return "rejected";
     },
     finish: async (id, status, result) => {
-      finishCalls += 1;
-      if (opts.finishThrowsOnce && finishCalls === 1) throw new Error("finish failed");
-      const r = rows.get(id)!;
-      if (r.status !== "executing") return false;
+      if (fail.finish) {
+        fail.finish = false;
+        throw new Error("db down");
+      }
+      const r = rows.get(id);
+      if (!r || r.status !== "executing") return false;
       rows.set(id, { ...r, status, result_summary: result });
-      // The database owes the session every outcome until it is acknowledged.
-      if (r.session_id) due.add(id);
       return true;
     },
     takeDueNotices: async () => [...due].map((id) => rows.get(id)!),
-    ackNotice: async (id) => void due.delete(id),
+    ackNotice: async (id) => {
+      due.delete(id);
+      acked.push(id);
+    },
   };
-  const send = async (req: OutboundRequest) => {
-    if (req.method === "GET") return { status: 200, body: JSON.stringify({ phone }), truncated: false };
-    writes.push(req);
-    return { status: opts.writeStatus ?? 200, body: "{}", truncated: false };
+
+  const tokenStore: TokenStore = {
+    verifiedEmail: async (userId) => emails[userId] ?? null,
+    actorName: async (actorId) => (actorId === "a-agent" ? "销售助手" : null),
+    builtinAction: async (connectionId) => (connectionId === conn.id ? { ...builtin } : null),
+    insertCall: async (row) => {
+      const full: TokenCallRow = {
+        ...row, id: randomUUID(), issued_at: now.toISOString(), outcome: null, http_status: null, reported_at: null,
+      };
+      calls.set(full.id, full);
+      return full;
+    },
+    getCall: async (teamId, id) => {
+      const c = calls.get(id);
+      return c && c.team_id === teamId ? c : null;
+    },
+    reportCall: async (id, outcome, httpStatus) => {
+      const c = calls.get(id);
+      if (!c || c.outcome !== null) return null;
+      const done = { ...c, outcome, http_status: httpStatus, reported_at: now.toISOString() };
+      calls.set(id, done);
+      return done;
+    },
+    takeForAgent: async (requestId, agentActorId) => {
+      const r = rows.get(requestId);
+      if (!r || r.agent_actor_id !== agentActorId) return "not_found";
+      if (r.status !== "approved") return "not_approved";
+      if (new Date(r.expires_at) <= now) {
+        rows.set(requestId, { ...r, status: "expired" });
+        return "expired";
+      }
+      rows.set(requestId, { ...r, status: "executing" });
+      return "taken";
+    },
   };
+
   const service = makeApprovalService({
-    store, send, openSecret: () => "Bearer s", now: () => new Date("2026-12-24T00:00:00Z"),
-    postSessionEvent: async (event) => {
-      if (failSessionPost) {
-        failSessionPost = false;
-        throw new Error("session post failed");
+    store,
+    now: () => now,
+    postSessionEvent: async (e) => {
+      if (fail.post) {
+        fail.post = false;
+        throw new Error("post failed");
       }
-      sessionEvents.push(event);
-      if (failDelivery) {
-        failDelivery = false;
-        const delivered = Promise.reject(new Error("agent not reached"));
-        delivered.catch(() => {});
-        return { delivered };
+      if (fail.delivery) {
+        fail.delivery = false;
+        return { delivered: Promise.reject(new Error("agent not reached")) };
       }
+      events.push({ ...e, status: (e as any).request?.status ?? "" });
+      return { delivered: Promise.resolve() };
+    },
+    tokens: {
+      store: tokenStore,
+      sign: (c, claims) => signApprovalToken(c.secret_ciphertext, c.signing_key_id, claims),
     },
   });
+
+  const ask = (over: Record<string, unknown> = {}) =>
+    service.issueToken("t", {
+      connection: "crm", method: "PATCH", path: "/customers/C001?notify=1", bodySha256: sha('{"phone":"139"}'),
+      reason: "客户来电要求更换", sessionId: SESSION, triggerMessageId: MESSAGE, ...over,
+    });
+  const verify = async (token: string) =>
+    jwtVerify(token, await importSPKI(key.publicKeyPem, "ES256"), {
+      issuer: "teamclu", audience: "crm", currentDate: now,
+    });
+  /** Ask and be held by the business system. */
+  const held = async (bodyText = '{"phone":"139"}') => {
+    const grant = await ask({ bodySha256: sha(bodyText) });
+    const out: any = await service.reportTokenResult("t", grant.callId, {
+      outcome: "approval_required", httpStatus: 403, bodyText,
+    });
+    return out.request.id as string;
+  };
+  /** The same, approved by the lead. */
+  const approved = async (bodyText?: string) => {
+    const id = await held(bodyText);
+    caller = LEAD;
+    await service.approve("t", id, { note: "同意" });
+    caller = AGENT;
+    return id;
+  };
+  const expire = (id: string) => {
+    rows.set(id, { ...rows.get(id)!, status: "expired" });
+    due.add(id);
+  };
+
   return {
-    service, rows, writes, rejectCalls, sessionEvents,
-    due,
-    expire: (id: string) => {
-      rows.set(id, { ...rows.get(id)!, status: "expired" });
-      due.add(id);
-    },
-    failNextSessionPost: () => { failSessionPost = true; },
-    failNextDelivery: () => { failDelivery = true; },
-    as: (who: keyof typeof people) => (caller = people[who]),
-    changePhone: (p: string) => (phone = p),
-    seedUnrelated: (n: number, actionId = action.id) => {
-      for (let i = 0; i < n; i++) {
-        const id = `other-${i + 1}`;
-        rows.set(id, {
-          id, team_id: TEAM, action_id: actionId, action_version: 1,
-          requester_user_id: "u-other", requester_actor_id: "a-other", agent_actor_id: null,
-          session_id: null, trigger_message_id: null,
-          params: { customerId: "C999", phone: "13700000000" }, before_values: { phone: "13600000000" },
-          reason: "other", status: "pending", decided_by_actor_id: null, decided_at: null, decision_note: null,
-          executed_at: null, result_summary: null, expires_at: "2026-12-25T00:00:00.000Z",
-          created_at: "2026-12-24T00:00:00Z",
-        });
-      }
-    },
+    service, conn, builtin, key, rows, calls, events, acked, due, fail, ask, verify, held, approved, expire,
+    as: (who: typeof AGENT) => (caller = who),
+    at: (when: Date) => (now = when),
   };
 }
 
-const submitBody = {
-  action: "customer.update_phone",
-  params: { customerId: "C001", phone: "13900000000" },
-  reason: "客户来电要求更换",
-  sessionId: SESSION,
-  triggerMessageId: MESSAGE,
-};
+// ── issuing ─────────────────────────────────────────────────────────────────
 
-test("an agent submits on behalf of the person who asked it", async () => {
-  const w = world();
-  const out = await w.service.submit(TEAM, submitBody);
+test("a token says who asked and which one request it is for", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  assert.equal(grant.baseUrl, "https://crm.example.com");
+  assert.equal(grant.expiresAt, "2026-12-31T08:05:00.000Z");
+
+  const { payload, protectedHeader } = await w.verify(grant.token);
+  assert.deepEqual(protectedHeader, { alg: "ES256", kid: w.key.keyId, typ: "JWT" });
+  assert.equal(payload.jti, grant.callId);
+  assert.equal(payload.requester, "li@example.com");
+  assert.equal(payload.agent, "销售助手");
+  assert.equal(payload.method, "PATCH");
+  assert.equal(payload.path, "/customers/C001?notify=1");
+  assert.equal(payload.body_sha256, sha('{"phone":"139"}'));
+  assert.equal(payload.exp! - payload.iat!, 300);
+  assert.equal("approver" in payload, false);
+});
+
+test("the record of a token has the digest and no body", async () => {
+  const w = await world();
+  const grant = await w.ask({ body: { phone: "139" } });
+  const call = w.calls.get(grant.callId)!;
+  assert.equal(call.body_sha256, sha('{"phone":"139"}'));
+  assert.equal(call.requester_user_id, "u-req");
+  assert.equal(call.agent_actor_id, "a-agent");
+  assert.equal(call.session_id, SESSION);
+  assert.equal(call.trigger_message_id, MESSAGE);
+  assert.equal(call.request_id, null);
+  assert.equal(call.outcome, null);
+  assert.equal(JSON.stringify(call).includes("139"), false);
+});
+
+test("a token lasts five minutes", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  w.at(new Date(NOW.getTime() + 301_000));
+  await assert.rejects(w.verify(grant.token), /exp/);
+});
+
+test("nothing is signed for a request that is not well formed", async () => {
+  const w = await world();
+  const bad = is(400, "validation_failed");
+  await assert.rejects(w.ask({ method: "GET" }), bad);
+  await assert.rejects(w.ask({ path: "https://evil.example.com/x" }), bad);
+  await assert.rejects(w.ask({ path: "/a/../b" }), bad);
+  await assert.rejects(w.ask({ bodySha256: "abc" }), bad);
+  await assert.rejects(w.ask({ bodySha256: sha("x").toUpperCase() }), bad);
+  await assert.rejects(w.ask({ connection: "" }), bad);
+  await assert.rejects(w.ask({ sessionId: undefined }), bad);
+  assert.equal(w.calls.size, 0);
+});
+
+test("only an agent answering a person gets a token", async () => {
+  const w = await world();
+  w.as(LEAD);
+  await assert.rejects(w.ask(), is(403, "forbidden"));
+
+  const unknown = await world({ trigger: { reason: "not_a_human_message" } });
+  await assert.rejects(unknown.ask(), is(403, "requester_unresolved"));
+
+  const left = await world({ active: false });
+  await assert.rejects(left.ask(), is(403, "approval_not_permitted"));
+});
+
+test("a missing or disabled connection signs nothing", async () => {
+  const w = await world();
+  await assert.rejects(w.ask({ connection: "erp" }), is(404, "not_found"));
+  const off = await world({ connStatus: "disabled" });
+  await assert.rejects(off.ask(), is(409, "approval_connection_unavailable"));
+});
+
+test("a requester without a verified email gets no token", async () => {
+  const w = await world({ emails: { "u-req": null } });
+  await assert.rejects(w.ask(), is(409, "requester_email_missing"));
+  assert.equal(w.calls.size, 0);
+});
+
+// ── reporting ───────────────────────────────────────────────────────────────
+
+test("a plain outcome is recorded and makes no request", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  const out = await w.service.reportTokenResult("t", grant.callId, { outcome: "succeeded", httpStatus: 200 });
+  assert.deepEqual(out, { recorded: true });
+  assert.equal(w.calls.get(grant.callId)!.outcome, "succeeded");
+  assert.equal(w.calls.get(grant.callId)!.http_status, 200);
+  assert.equal(w.rows.size, 0);
+  assert.equal(w.events.length, 0);
+});
+
+test("an outcome is recorded once", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  await w.service.reportTokenResult("t", grant.callId, { outcome: "unknown", httpStatus: null });
+  await assert.rejects(
+    w.service.reportTokenResult("t", grant.callId, { outcome: "succeeded", httpStatus: 200 }),
+    is(409, "approval_token_already_reported"),
+  );
+  assert.equal(w.calls.get(grant.callId)!.outcome, "unknown");
+});
+
+test("only the agent the token was signed for may report", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  const gone = is(404, "not_found");
+  w.as(OTHER_AGENT);
+  await assert.rejects(w.service.reportTokenResult("t", grant.callId, { outcome: "succeeded", httpStatus: 200 }), gone);
+  w.as(LEAD);
+  await assert.rejects(w.service.reportTokenResult("t", grant.callId, { outcome: "succeeded", httpStatus: 200 }), gone);
+  w.as(AGENT);
+  await assert.rejects(w.service.reportTokenResult("t2", grant.callId, { outcome: "succeeded", httpStatus: 200 }), gone);
+  await assert.rejects(w.service.reportTokenResult("t", "not-a-uuid", { outcome: "succeeded", httpStatus: 200 }), gone);
+  assert.equal(w.calls.get(grant.callId)!.outcome, null);
+});
+
+test("a report has to be well formed", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  const bad = is(400, "validation_failed");
+  await assert.rejects(w.service.reportTokenResult("t", grant.callId, { outcome: "done" }), bad);
+  await assert.rejects(w.service.reportTokenResult("t", grant.callId, { outcome: "failed", httpStatus: 42 }), bad);
+  await assert.rejects(w.service.reportTokenResult("t", grant.callId, { outcome: "failed", httpStatus: "403" }), bad);
+  assert.equal(w.calls.get(grant.callId)!.outcome, null);
+});
+
+test("a held request becomes a pending approval with the body as it was sent", async () => {
+  const w = await world();
+  const bodyText = '{"phone":"139","note":"换号"}';
+  const grant = await w.ask({ bodySha256: sha(bodyText) });
+  const out: any = await w.service.reportTokenResult("t", grant.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText,
+  });
   assert.equal(out.decision, "require_approval");
   assert.equal(out.request.status, "pending");
-  assert.deepEqual(out.request.beforeValues, { phone: "13800000000" });
-  assert.equal(w.rows.get(out.request.id)!.requester_user_id, "u-req");
-  assert.equal(w.rows.get(out.request.id)!.expires_at, "2026-12-25T00:00:00.000Z");
-  assert.equal(w.writes.length, 0);
+  assert.equal(out.request.params.request, "PATCH /customers/C001?notify=1");
+  assert.deepEqual(JSON.parse(out.request.params.body), { phone: "139", note: "换号" });
+  assert.equal(out.request.reason, "客户来电要求更换");
+
+  const row = w.rows.get(out.request.id)!;
+  assert.equal(row.action_id, "act");
+  assert.equal(row.requester_user_id, "u-req");
+  assert.equal(row.agent_actor_id, "a-agent");
+  assert.equal(row.session_id, SESSION);
+  assert.equal(row.api_request!.bodyText, bodyText);
+  assert.equal(w.calls.get(grant.callId)!.outcome, "approval_required");
+  assert.equal(w.events.length, 1);
+  assert.equal(w.events[0].wake, false);
 });
 
-test("an agent submission needs the triggering message", async () => {
-  const w = world();
-  await assert.rejects(w.service.submit(TEAM, { ...submitBody, triggerMessageId: undefined }), /triggerMessageId/);
+test("a held request without a body is kept without one", async () => {
+  const w = await world();
+  const grant = await w.ask({ method: "DELETE", path: "/customers/C001", bodySha256: sha("") });
+  const out: any = await w.service.reportTokenResult("t", grant.callId, { outcome: "approval_required", httpStatus: 403 });
+  assert.equal(out.request.params.request, "DELETE /customers/C001");
+  assert.equal("body" in out.request.params, false);
+  assert.equal(w.rows.get(out.request.id)!.api_request!.bodyText, "");
 });
 
-test("a person without the submit role is refused", async () => {
-  const w = world();
-  w.as("lead");
-  await assert.rejects(w.service.submit(TEAM, submitBody), (e: any) => e.code === "approval_not_permitted");
+test("the body shown to the approver has to be the one the token was signed for", async () => {
+  const w = await world();
+  const grant = await w.ask({ bodySha256: sha('{"phone":"139"}') });
+  await assert.rejects(
+    w.service.reportTokenResult("t", grant.callId, { outcome: "approval_required", httpStatus: 403, bodyText: '{"phone":"138"}' }),
+    is(400, "validation_failed"),
+  );
+  assert.equal(w.rows.size, 0);
+  // Refused before it was recorded, so the right body can still be reported.
+  const out: any = await w.service.reportTokenResult("t", grant.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText: '{"phone":"139"}',
+  });
+  assert.equal(out.decision, "require_approval");
 });
 
-test("no eligible approver means no request", async () => {
-  const w = world({ noOtherApprover: true });
-  await assert.rejects(w.service.submit(TEAM, submitBody), (e: any) => e.code === "no_eligible_approver");
+test("nothing waits for an approval nobody can give", async () => {
+  const w = await world({ approver: false });
+  const grant = await w.ask();
+  await assert.rejects(
+    w.service.reportTokenResult("t", grant.callId, { outcome: "approval_required", httpStatus: 403, bodyText: '{"phone":"139"}' }),
+    is(409, "no_eligible_approver"),
+  );
   assert.equal(w.rows.size, 0);
 });
 
-test("the lead approves and the cloud writes exactly once", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  const done = await w.service.approve(TEAM, request.id, { note: "ok" });
-  assert.equal(done.status, "succeeded");
-  assert.equal(w.writes.length, 1);
-  assert.equal(w.writes[0].headers["Idempotency-Key"], request.id);
-  await assert.rejects(w.service.approve(TEAM, request.id, {}), (e: any) => e.code === "approval_not_pending");
-  assert.equal(w.writes.length, 1);
+// ── after an approval ───────────────────────────────────────────────────────
+
+test("approving a held request leaves it for the agent and wakes the agent", async () => {
+  const w = await world();
+  const id = await w.approved();
+  const row = w.rows.get(id)!;
+  assert.equal(row.status, "approved");
+  assert.equal(row.decided_by_user_id, "u-lead");
+  const last = w.events.at(-1)!;
+  assert.equal(last.wake, true);
+  assert.equal(last.status, "approved");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(w.acked, [id]);
 });
 
-test("an agent token cannot approve", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  await assert.rejects(w.service.approve(TEAM, request.id, {}), (e: any) => e.code === "human_member_required");
+test("the agent takes an approved request once, with a token that names the approver", async () => {
+  const w = await world();
+  const bodyText = '{"phone":"139"}';
+  const id = await w.approved(bodyText);
+  w.at(new Date(NOW.getTime() + 3_600_000));
+
+  const grant = await w.service.takeApprovedToken("t", id);
+  assert.deepEqual(grant.request, { method: "PATCH", path: "/customers/C001?notify=1", bodyText });
+  assert.equal(grant.baseUrl, "https://crm.example.com");
+  const { payload } = await w.verify(grant.token);
+  assert.equal(payload.jti, grant.callId);
+  assert.equal(payload.requester, "li@example.com");
+  assert.equal(payload.approver, "chen@example.com");
+  assert.equal(payload.method, "PATCH");
+  assert.equal(payload.path, "/customers/C001?notify=1");
+  assert.equal(payload.body_sha256, sha(bodyText));
+
+  assert.equal(w.rows.get(id)!.status, "executing");
+  const call = w.calls.get(grant.callId)!;
+  assert.equal(call.request_id, id);
+  assert.equal(call.approver_user_id, "u-lead");
+
+  await assert.rejects(w.service.takeApprovedToken("t", id), is(409, "approval_not_approved"));
 });
 
-test("the requester without the approve role cannot approve their own request", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("requester");
-  await assert.rejects(w.service.approve(TEAM, request.id, {}), (e: any) => e.code === "approval_not_permitted");
+test("only the agent that submitted a request may take it", async () => {
+  const w = await world();
+  const id = await w.approved();
+  const gone = is(404, "not_found");
+  w.as(OTHER_AGENT);
+  await assert.rejects(w.service.takeApprovedToken("t", id), gone);
+  w.as(LEAD);
+  await assert.rejects(w.service.takeApprovedToken("t", id), gone);
+  w.as(AGENT);
+  await assert.rejects(w.service.takeApprovedToken("t", "not-a-uuid"), gone);
+  assert.equal(w.rows.get(id)!.status, "approved");
 });
 
-test("the requester with the approve role can approve their own request", async () => {
-  const w = world({ requesterCanApprove: true });
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("requester");
-  const queue = await w.service.list(TEAM, "to_approve");
-  assert.equal(queue.some((r) => r.id === request.id), true);
-  const done = await w.service.approve(TEAM, request.id, { note: "ok" });
-  assert.equal(done.status, "succeeded");
-  assert.equal(w.writes.length, 1);
-});
-
-test("a value changed during review makes the request stale without writing", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.changePhone("13700000000");
-  w.as("lead");
-  const done = await w.service.approve(TEAM, request.id, {});
-  assert.equal(done.status, "stale");
-  assert.equal(w.writes.length, 0);
-});
-
-test("a 5xx answer is recorded as unknown", async () => {
-  const w = world({ writeStatus: 502 });
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  assert.equal((await w.service.approve(TEAM, request.id, {})).status, "unknown");
-});
-
-test("rejecting a request that getRequest does not return for this team is 404", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  await assert.rejects(
-    w.service.reject("team-other", request.id, { note: "no" }),
-    (e: any) => e.statusCode === 404 && e.code === "not_found",
-  );
-  assert.deepEqual(w.rejectCalls, []);
-  assert.equal(w.rows.get(request.id)!.status, "pending");
-});
-
-test("a finish error after a successful write does not record the request as failed", async () => {
-  const w = world({ finishThrowsOnce: true });
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  const done = await w.service.approve(TEAM, request.id, {});
-  assert.equal(w.writes.length, 1);
-  assert.equal(done.status, "succeeded");
-  assert.equal(w.rows.get(request.id)!.status, "succeeded");
-});
-
-test("list mine still returns the caller's request when 200 unrelated rows fill the team cap", async () => {
-  const w = world();
-  w.seedUnrelated(200);
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("requester");
-  const mine = await w.service.list(TEAM, "mine");
-  assert.equal(mine.some((r) => r.id === request.id), true);
-});
-
-test("list to_approve still returns a request the caller can approve when 200 other pending rows fill the team cap", async () => {
-  const w = world();
-  w.seedUnrelated(200, "act-other");
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  const queue = await w.service.list(TEAM, "to_approve");
-  assert.equal(queue.some((r) => r.id === request.id), true);
-});
-
-test("submitting from a session posts a pending card without waking the agent", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  assert.equal(w.sessionEvents.length, 1);
-  assert.equal(w.sessionEvents[0].sessionId, SESSION);
-  assert.equal(w.sessionEvents[0].triggerMessageId, MESSAGE);
-  assert.equal(w.sessionEvents[0].wake, false);
-  assert.equal(w.sessionEvents[0].request.id, request.id);
-  assert.equal(w.sessionEvents[0].request.status, "pending");
-});
-
-test("approving posts the result into the original session and wakes the agent", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  const done = await w.service.approve(TEAM, request.id, { note: "ok" });
-  assert.equal(done.status, "succeeded");
-  assert.equal(w.sessionEvents.length, 2);
-  assert.equal(w.sessionEvents[1].wake, true);
-  assert.equal(w.sessionEvents[1].sessionId, SESSION);
-  assert.equal(w.sessionEvents[1].agentActorId, "a-agent");
-  assert.equal(w.sessionEvents[1].request.status, "succeeded");
-});
-
-test("rejecting posts the result into the original session and wakes the agent", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  await w.service.reject(TEAM, request.id, { note: "no" });
-  assert.equal(w.sessionEvents.length, 2);
-  assert.equal(w.sessionEvents[1].wake, true);
-  assert.equal(w.sessionEvents[1].request.status, "rejected");
-});
-
-test("a human submit without a session does not post a session card", async () => {
-  const w = world();
-  w.as("requester");
-  await w.service.submit(TEAM, {
-    action: "customer.update_phone",
-    params: { customerId: "C001", phone: "13900000000" },
-    reason: "客户来电要求更换",
+test("a request that is not approved cannot be taken", async () => {
+  const w = await world();
+  const grant = await w.ask();
+  const held: any = await w.service.reportTokenResult("t", grant.callId, {
+    outcome: "approval_required", httpStatus: 403, bodyText: '{"phone":"139"}',
   });
-  assert.equal(w.sessionEvents.length, 0);
+  await assert.rejects(w.service.takeApprovedToken("t", held.request.id), is(409, "approval_not_approved"));
+  assert.equal(w.rows.get(held.request.id)!.status, "pending");
 });
 
-test("a session post failure does not undo the approval", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.as("lead");
-  w.failNextSessionPost();
-  const done = await w.service.approve(TEAM, request.id, {});
-  assert.equal(done.status, "succeeded");
-  assert.equal(w.writes.length, 1);
+test("an approval that was never used expires", async () => {
+  const w = await world();
+  const id = await w.approved();
+  w.at(new Date(NOW.getTime() + 25 * 3_600_000));
+  await assert.rejects(w.service.takeApprovedToken("t", id), is(409, "approval_expired"));
+  assert.equal(w.rows.get(id)!.status, "expired");
+  assert.equal(w.calls.size, 1, "no second token was signed");
 });
 
-test("a finish error after a stale re-read does not record the request as failed", async () => {
-  const w = world({ finishThrowsOnce: true });
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.changePhone("13700000000");
-  w.as("lead");
-  const done = await w.service.approve(TEAM, request.id, {});
-  assert.equal(w.writes.length, 0);
-  assert.notEqual(done.status, "failed");
-  assert.notEqual(w.rows.get(request.id)!.status, "failed");
+test("a connection that changed after the approval makes the request stale", async () => {
+  const w = await world();
+  const id = await w.approved();
+  w.builtin.version = 2;
+  await assert.rejects(w.service.takeApprovedToken("t", id), is(409, "approval_stale"));
+  assert.equal(w.rows.get(id)!.status, "stale");
+  assert.equal(w.calls.size, 1, "no second token was signed");
 });
 
-test("a request that expired unattended is announced once and wakes the agent", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.expire(request.id);
-  await w.service.deliverDueNotices();
-  await w.service.deliverDueNotices();
-  assert.equal(w.sessionEvents.length, 2);
-  assert.equal(w.sessionEvents[1].request.status, "expired");
-  assert.equal(w.sessionEvents[1].wake, true);
+test("an approver without a verified email ends the request without sending", async () => {
+  const w = await world({ emails: { "u-lead": null } });
+  const id = await w.approved();
+  await assert.rejects(w.service.takeApprovedToken("t", id), is(409, "approver_email_missing"));
+  const row = w.rows.get(id)!;
+  assert.equal(row.status, "failed");
+  assert.equal(row.result_summary!.reason, "approver_email_missing");
 });
 
-test("a notice that cannot be posted stays due and does not hold up the others", async () => {
-  const w = world();
-  const first = (await w.service.submit(TEAM, submitBody)).request.id;
-  const second = (await w.service.submit(TEAM, submitBody)).request.id;
-  w.expire(first);
-  w.expire(second);
-  w.failNextSessionPost();
-  await w.service.deliverDueNotices();
-  assert.deepEqual([...w.due], [first]);
-  await w.service.deliverDueNotices();
-  assert.equal(w.due.size, 0);
-  assert.equal(w.sessionEvents.length, 4);
+for (const [outcome, httpStatus, status, reason] of [
+  ["succeeded", 200, "succeeded", "ok"],
+  ["failed", 422, "failed", "rejected_by_business_system"],
+  ["failed", null, "failed", "not_sent"],
+  ["unknown", 502, "unknown", "business_system_error"],
+  ["unknown", null, "unknown", "no_response"],
+  ["approval_required", 403, "failed", "approval_required_again"],
+] as const) {
+  test(`an approved run reported as ${outcome} (${httpStatus}) ends the request as ${status}`, async () => {
+    const w = await world();
+    const id = await w.approved();
+    const grant = await w.service.takeApprovedToken("t", id);
+    const before = w.events.length;
+    const out: any = await w.service.reportTokenResult("t", grant.callId, { outcome, httpStatus });
+    assert.equal(out.recorded, true);
+    assert.equal(out.request.status, status);
+    assert.equal("decision" in out, false, "no second approval request");
+    const row = w.rows.get(id)!;
+    assert.equal(row.status, status);
+    assert.deepEqual(row.result_summary, { status, httpStatus, reason, callId: grant.callId });
+    assert.equal(w.rows.size, 1);
+    // The agent has the answer already: the card is updated, the agent is not woken.
+    assert.equal(w.events.length, before + 1);
+    assert.equal(w.events.at(-1)!.wake, false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(w.acked.filter((x) => x === id).length, 2);
+  });
+}
+
+test("a finish that fails once is tried again", async () => {
+  const w = await world({ finishThrowsOnce: true });
+  const id = await w.approved();
+  const grant = await w.service.takeApprovedToken("t", id);
+  await w.service.reportTokenResult("t", grant.callId, { outcome: "succeeded", httpStatus: 200 });
+  assert.equal(w.rows.get(id)!.status, "succeeded");
 });
+
+// ── deciding and reading ────────────────────────────────────────────────────
+
+test("an agent cannot approve or reject", async () => {
+  const w = await world();
+  const id = await w.held();
+  await assert.rejects(w.service.approve("t", id, {}), is(403, "human_member_required"));
+  await assert.rejects(w.service.reject("t", id, { note: "no" }), is(403, "human_member_required"));
+});
+
+for (const [claim, status, code] of [
+  ["role_missing", 403, "approval_not_permitted"],
+  ["not_pending", 409, "approval_not_pending"],
+  ["expired", 409, "approval_expired"],
+  ["requester_not_team_member", 409, "approval_stale"],
+] as const) {
+  test(`a refused approval (${claim}) answers ${code}`, async () => {
+    const w = await world({ claim });
+    const id = await w.held();
+    w.as(LEAD);
+    await assert.rejects(w.service.approve("t", id, {}), is(status, code));
+    assert.equal(w.events.length, 1);
+  });
+}
+
+test("rejecting needs a note and a request of this team, and wakes the agent", async () => {
+  const w = await world();
+  const id = await w.held();
+  w.as(LEAD);
+  await assert.rejects(w.service.reject("t", id, {}), is(400, "validation_failed"));
+  await assert.rejects(w.service.reject("t2", id, { note: "no" }), is(404, "not_found"));
+  assert.equal(w.rows.get(id)!.status, "pending");
+  assert.equal((await w.service.reject("t", id, { note: "no" })).status, "rejected");
+  assert.equal(w.events.at(-1)!.wake, true);
+  assert.equal(w.events.at(-1)!.status, "rejected");
+});
+
+test("a request is seen by its agent, its requester and its approvers", async () => {
+  const w = await world();
+  const id = await w.held();
+  const ids = async (view: "mine" | "to_approve") => (await w.service.list("t", view)).map((r) => r.id);
+  assert.equal((await w.service.get("t", id)).actionName, "crm");
+  assert.deepEqual(await ids("mine"), [id]);
+  assert.deepEqual(await ids("to_approve"), []);
+  w.as({ userId: "u-req", actorId: "a-req", actorType: "member" });
+  assert.equal((await w.service.get("t", id)).id, id);
+  assert.deepEqual(await ids("mine"), [id]);
+  assert.deepEqual(await ids("to_approve"), []);
+  w.as(LEAD);
+  assert.deepEqual(await ids("mine"), []);
+  assert.deepEqual(await ids("to_approve"), [id]);
+  w.as(OTHER_AGENT);
+  await assert.rejects(w.service.get("t", id), is(404, "not_found"));
+  w.as({ userId: "u-x", actorId: "a-x", actorType: "member" });
+  await assert.rejects(w.service.get("t", id), is(404, "not_found"));
+});
+
+// ── notices ─────────────────────────────────────────────────────────────────
 
 /** The approver's call does not wait for the acknowledgement. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
-for (const [kind, status] of [["approve", "succeeded"], ["reject", "rejected"]] as const) {
+test("a request that expired unattended is announced once and wakes the agent", async () => {
+  const w = await world();
+  w.expire(await w.held());
+  await w.service.deliverDueNotices();
+  await w.service.deliverDueNotices();
+  assert.equal(w.events.length, 2);
+  assert.equal(w.events[1].status, "expired");
+  assert.equal(w.events[1].wake, true);
+});
+
+test("a notice that cannot be posted stays due and does not hold up the others", async () => {
+  const w = await world();
+  const first = await w.held();
+  const second = await w.held();
+  w.expire(first);
+  w.expire(second);
+  w.fail.post = true;
+  await w.service.deliverDueNotices();
+  assert.deepEqual([...w.due], [first]);
+  w.fail.delivery = true;
+  await w.service.deliverDueNotices();
+  assert.deepEqual([...w.due], [first]);
+  await w.service.deliverDueNotices();
+  assert.equal(w.due.size, 0);
+  assert.equal(w.events.length, 4);
+});
+
+for (const [kind, status] of [["approve", "approved"], ["reject", "rejected"]] as const) {
   test(`${kind}: an announced result is acknowledged and not sent again`, async () => {
-    const w = world();
-    const { request } = await w.service.submit(TEAM, submitBody);
-    w.as("lead");
-    await w.service[kind](TEAM, request.id, { note: "x" });
+    const w = await world();
+    const id = await w.held();
+    w.as(LEAD);
+    await w.service[kind]("t", id, { note: "x" });
     await settled();
     assert.equal(w.due.size, 0);
     await w.service.deliverDueNotices();
-    assert.equal(w.sessionEvents.length, 2);
+    assert.equal(w.events.length, 2);
   });
 
-  for (const how of ["failNextSessionPost", "failNextDelivery"] as const) {
-    test(`${kind}: the result is retried after ${how}`, async () => {
-      const w = world();
-      const { request } = await w.service.submit(TEAM, submitBody);
-      w.as("lead");
-      w[how]();
-      const done = await w.service[kind](TEAM, request.id, { note: "x" });
+  for (const how of ["post", "delivery"] as const) {
+    test(`${kind}: the decision stands and its notice is retried when ${how} fails`, async () => {
+      const w = await world();
+      const id = await w.held();
+      w.as(LEAD);
+      w.fail[how] = true;
+      const done = await w.service[kind]("t", id, { note: "x" });
       await settled();
       assert.equal(done.status, status);
-      assert.deepEqual([...w.due], [request.id]);
-
-      const writes = w.writes.length;
+      assert.deepEqual([...w.due], [id]);
       await w.service.deliverDueNotices();
       assert.equal(w.due.size, 0);
-      assert.equal(w.sessionEvents.at(-1)!.request.status, status);
-      assert.equal(w.sessionEvents.at(-1)!.wake, true);
-      assert.equal(w.writes.length, writes, "retrying the notice must not repeat the business write");
+      assert.equal(w.events.at(-1)!.status, status);
+      assert.equal(w.events.at(-1)!.wake, true);
     });
   }
 }
-
-test("a retry that does not reach the agent stays owed", async () => {
-  const w = world();
-  const { request } = await w.service.submit(TEAM, submitBody);
-  w.expire(request.id);
-  w.failNextDelivery();
-  await w.service.deliverDueNotices();
-  assert.deepEqual([...w.due], [request.id]);
-  await w.service.deliverDueNotices();
-  assert.equal(w.due.size, 0);
-});

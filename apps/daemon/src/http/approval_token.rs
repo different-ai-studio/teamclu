@@ -1,7 +1,7 @@
-//! Token connections: this machine sends the write request itself, carrying a
-//! token the cloud signed for it.
+//! This machine sends the write request itself, carrying a token the cloud
+//! signed for it.
 //!
-//! The cloud keeps no credential for such a business system. For one request
+//! The cloud keeps no credential for the business system. For one request
 //! it signs who asked, the method, the path and the SHA-256 of the body. The
 //! daemon sends exactly that request and tells the cloud what happened. The
 //! business system decides from the requester's own permissions: carry out,
@@ -78,21 +78,6 @@ impl Grant {
     }
 }
 
-/// Whether the cloud's refusal to sign means "this connection is not mine to
-/// sign for": the cloud sends it itself, or it does not know token connections.
-/// The caller then takes the path where the cloud sends the request.
-pub(crate) fn cloud_sends_it(answer: &BackendResult<CloudReply>) -> bool {
-    match answer {
-        Ok(reply) => {
-            reply.status == 404
-                || reply.status == 501
-                || (reply.status == 409
-                    && reply.body["error"]["code"] == "approval_connection_forward_mode")
-        }
-        Err(_) => false,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outcome {
     /// 2xx.
@@ -165,7 +150,8 @@ pub(crate) fn target_url(base_url: &str, path: &str) -> Option<reqwest::Url> {
     if !scheme_allowed(&base) || !path.starts_with('/') {
         return None;
     }
-    let url = reqwest::Url::parse(&format!("{}{path}", base_url.trim().trim_end_matches('/'))).ok()?;
+    let url =
+        reqwest::Url::parse(&format!("{}{path}", base_url.trim().trim_end_matches('/'))).ok()?;
     let same_place = url.scheme() == base.scheme()
         && url.host_str() == base.host_str()
         && url.port_or_known_default() == base.port_or_known_default()
@@ -267,7 +253,7 @@ fn cloud_refusal(reply: &CloudReply) -> String {
 }
 
 /// Sends one request with its token, tells the cloud what happened, and
-/// answers the skill in the shape of a call the cloud sent itself:
+/// answers the skill with
 /// `{decision: "allow", result}` or `{decision: "require_approval", request}`.
 pub(crate) async fn send_and_report(
     backend: &Arc<dyn Backend>,
@@ -598,8 +584,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refusal_is_repeated_and_reported_as_failed() {
-        let system =
-            BusinessSystem::answering(422, &[], r#"{"error":"phone is not valid"}"#).await;
+        let system = BusinessSystem::answering(422, &[], r#"{"error":"phone is not valid"}"#).await;
         let (mock, backend) = cloud();
         let refused = send_and_report(&backend, TEAM, &grant_for(&system), "PATCH", "/c", BODY)
             .await
@@ -718,7 +703,10 @@ mod tests {
     #[test]
     fn a_grant_needs_its_three_parts() {
         let full = json!({ "callId": "c", "token": "t", "baseUrl": "https://crm.example.com" });
-        assert_eq!(Grant::read(&full).unwrap().base_url, "https://crm.example.com");
+        assert_eq!(
+            Grant::read(&full).unwrap().base_url,
+            "https://crm.example.com"
+        );
         for missing in ["callId", "token", "baseUrl"] {
             let mut partial = full.clone();
             partial[missing] = json!("  ");
@@ -767,21 +755,5 @@ mod tests {
         assert!(target_url("https://crm.example.com", "/x#frag").is_none());
         assert!(target_url("http://crm.example.com", "/x").is_none());
         assert!(target_url("not a url", "/x").is_none());
-    }
-
-    #[test]
-    fn a_refusal_to_sign_falls_back_only_when_the_cloud_sends_it() {
-        let reply = |status: u16, code: &str| -> BackendResult<CloudReply> {
-            Ok(CloudReply {
-                status,
-                body: json!({ "error": { "code": code, "message": "x" } }),
-            })
-        };
-        assert!(cloud_sends_it(&reply(409, "approval_connection_forward_mode")));
-        assert!(cloud_sends_it(&reply(404, "not_found")));
-        assert!(cloud_sends_it(&reply(501, "not_supported")));
-        assert!(!cloud_sends_it(&reply(409, "requester_email_missing")));
-        assert!(!cloud_sends_it(&reply(403, "requester_unresolved")));
-        assert!(!cloud_sends_it(&reply(201, "")));
     }
 }
