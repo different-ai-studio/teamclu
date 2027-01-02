@@ -1,6 +1,6 @@
 # Stage 4A 提供方入口证据核对
 
-本地基线 `0411ca9fe`，候选代码 `07f46c186`。杭州 dev 发布及 D/E 验收待执行。平台 invoke 保持关闭，不部署生产或香蕉。
+本地基线 `0411ca9fe`，候选代码 `07f46c186`。[PR #2751](https://github.com/different-ai-studio/teamclu/pull/2751) 合入 dev 后的代码树与本地候选一致。平台 invoke 保持关闭，不部署生产或香蕉。
 
 ## 能证明什么
 
@@ -21,11 +21,27 @@
 
 ZIP 状态缺失与报告投影分别测试，未端到端复现历史接管。跳过项不计入通过。以上结果不代表杭州线上账本、真实 FC 配置或公网与内网连通性。
 
-## 杭州 dev 验收清单
+## 杭州 dev 发布回执
 
-- [ ] 核对迁移 `20261227143000_app_api_entry_evidence.sql`、RPC 执行权限、Cloud API 版本及实际运行镜像。
-- [ ] 只读复核原 D/E。以 3B 的两只样例均停用、零调用方为历史参照，发现偏差先记录，不改样例。
-- [ ] 管理员无需建立聊天即可读取报告，记录 E 历史前缀、源站状态和当前回执。停用样例不得借旧回执判通过。普通成员可读已发布文档，报告返回 403。
-- [ ] 核对无新增任务、有效授权或业务请求，invoke 关闭。仅注销本次测试会话并验证无法刷新。2C 两次历史激活的过期或定向清理仍缺独立证据。
+2026-12-27，[发布任务 52117749036](https://github.com/different-ai-studio/teamclu/actions/runs/52117749036/job/161155788393) 成功。两份制品的来源均为 `1c5dcb881c35fea8804e9368ad3a71abd71bdfc9`。
 
-本轮不恢复运行样例、不新增域名、不测试其他团队或真实业务请求。未核实的入口保留未知状态。
+| 目标 | 验证结果 |
+| --- | --- |
+| Platform DB | [预检 #656](https://github.com/different-ai-studio/teamclu-k8s/pull/656)、[执行 #657](https://github.com/different-ai-studio/teamclu-k8s/pull/657) 通过。迁移镜像 `sha256:5f5e70728231132ff1a27a19879aad2d68527b1d9ae2e814aad705628f33da9b`。runner 校验账本 286 → 287，新增目标迁移一次，MD5 `d91b81756542a53659f601aee5276604` |
+| RPC | Dev Ops MCP 查询实际函数权限，SECURITY DEFINER，service_role 可执行，anon 和 authenticated 不可执行 |
+| Cloud API | [GitOps #658](https://github.com/different-ai-studio/teamclu-k8s/pull/658) 的 `4e2c4b05` 已 Synced/Healthy。发布回执中就绪 Pod 和 heartbeat Job `cloud-api-app-heartbeat-29972999` 的 imageID 均匹配 `sha256:66cffb449277b8645c117d7d791667e48b295c91547307e71084e3bec48f09a3` |
+| 匿名检查 | 健康检查 200，确认列表、诊断和入口报告均为 401。未调用业务接口 |
+
+## 杭州 dev 只读验收通过
+
+2026-12-27 13:59:53–14:07:52 UTC，原同团队 D/E。Chrome 使用与合并提交同树的本地 Web v0.2.3，经隔离的只读代理连接杭州 dev Cloud API。未发布独立 Web 或桌面安装包。
+
+| 角色或核查项 | 实测 |
+| --- | --- |
+| 管理员 | 应用库直接打开 E 的内部 API，无须创建聊天。E 报告 200，保留公网代理内部路径前缀。D 报告 200，前缀未保留。二者源站配置均为 protected，均无当前部署验签回执 |
+| 同团队普通成员 | E 已发布 GET v7 文档 200，页面可查看参数及响应结构。E 管理报告 403，D/E 应用详情均 404 |
+| 授权与路由 | 验收前后 D/E 身份暂停，E 两条路由禁用且调用方为空，D 到 E 无有效授权。诊断 invokeEnabled=false，数据面未知 |
+| 发布任务 | Dev Ops MCP 按原网关及 D/E 的 app_id 查询 app_api_jobs。13:58:02 和 14:08:57 UTC 均为 97 条，最大代 190，排队或运行中 0 条 |
+| 清理 | 首次成员组织切换被本地代理拦截，定向注销并调整代理后重试通过。6 个会话注销均 200，刷新均 401。关闭 5 个标签，清理站点缓存和临时服务。脱敏记录 hz-dev-4a-readback-f477 的 events.jsonl 和 summary.txt 通过 SHA-256 校验，样例退役或 2027-01-27 复核留存 |
+
+QA 未执行平台代调、业务调用、部署或授权写入。未独立统计整个网关的业务流量。停用样例不能证明活跃部署的验签或实际网络隔离。本轮未核验其他团队及额外域名，未处理 2C 两次历史激活的会话。
