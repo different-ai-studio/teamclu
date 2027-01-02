@@ -1,11 +1,16 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { crc32 } from "node:zlib";
 import { handleBusinessApiRequest } from "../src/lib/business-api.js";
+import { clearPartnerZipManifestCache } from "../src/lib/partner-knowledge-zip.js";
 import {
   makeTeamDocumentsRepo,
   parseDocumentRoot,
   TEAM_DOCUMENTS_LIST_LIMIT,
 } from "../src/lib/supabase-repo/team-documents.js";
+import type { ProjectedPartnerPack } from "../src/lib/supabase-repo/partner-packs.js";
+import { partnerKnowledgeObjectPath } from "../src/lib/validation/marketplace-paths.js";
 import type { AclView } from "../src/lib/sync-acl.js";
 
 const TEAM = "11111111-1111-1111-1111-111111111111";
@@ -262,4 +267,180 @@ describe("team document routes are registered", () => {
       assert.deepEqual(seen[0], [method, ...args]);
     });
   }
+});
+
+/** Build a valid uncompressed (STORED) ZIP archive in memory for tests. */
+function makeStoredZip(
+  entries: { name: string; content: string | Buffer; unixMode?: number }[],
+): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const e of entries) {
+    const nameBuf = Buffer.from(e.name, "utf8");
+    const dataBuf = Buffer.isBuffer(e.content) ? e.content : Buffer.from(e.content, "utf8");
+    const crc = crc32(dataBuf);
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8
+    local.writeUInt16LE(0, 8); // STORED
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(dataBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+
+    const extAttrs = ((e.unixMode ?? 0o100644) << 16) >>> 0;
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4); // version made by UNIX
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(dataBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(extAttrs, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localParts.push(local, dataBuf);
+    centralParts.push(central);
+    offset += local.length + dataBuf.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+describe("partner knowledge read-only browse projection (Web / iOS)", () => {
+  test("listTeamDocuments projects _partner/ entries into knowledge only, skipping hidden/symlinks", async () => {
+    clearPartnerZipManifestCache();
+    const zipBytes = makeStoredZip([
+      { name: "index.md", content: "# Betly Guide\n" },
+      { name: "metrics/kpi.md", content: "# KPI Definitions\n" },
+      { name: ".DS_Store", content: "junk" },
+      { name: "evil-link.md", content: "/etc/passwd", unixMode: 0o120777 },
+    ]);
+    const contentHash = createHash("sha256").update(zipBytes).digest("hex");
+    const objectPath = partnerKnowledgeObjectPath("betly", contentHash);
+
+    const pack: ProjectedPartnerPack = {
+      id: "pack-1",
+      teamId: TEAM,
+      slug: "betly-core",
+      displayName: "Betly",
+      summary: "",
+      skills: [],
+      connectors: [],
+      installed: true,
+      managedByPartner: "betly",
+      installPolicy: "org_required",
+      revision: 4,
+      uiTemplates: [],
+      knowledgeMounts: [
+        {
+          mountKey: "guide",
+          title: "Betly 官方手册",
+          contentHash,
+          size: zipBytes.length,
+          fileCount: 2,
+          mountPath: "knowledge/_partner/betly/guide",
+        },
+      ],
+      knowledgeSeeds: [],
+      createdBy: null,
+      updatedBy: null,
+      createdAt: "2027-01-01T00:00:00Z",
+      updatedAt: "2027-01-02T00:00:00Z",
+    };
+
+    let readZipCalls = 0;
+    const objects = new Map<string, Buffer>([[objectPath, zipBytes]]);
+    const r = makeTeamDocumentsRepo({
+      serviceRoleClient: async () =>
+        fakeAdmin({
+          amuxc_files: [file("documents/doc.md"), file("knowledge/team-note.md")],
+          amuxc_blobs: [],
+        }),
+      resolveCallerActorForTeam: async () => ({ id: ACTOR }),
+      aclViewFor: async () => OPEN,
+      resolvePartnerPacks: async () => ({ packs: [pack] }),
+      skillsStorage: () =>
+        ({
+          stat: async (k: string) => (objects.has(k) ? { size: objects.get(k)!.length } : null),
+          readBytes: async (k: string) => {
+            if (k === objectPath) readZipCalls++;
+            return objects.get(k) ?? null;
+          },
+          writeBytes: async (k: string, b: Buffer) => {
+            objects.set(k, b);
+          },
+          createDownloadUrl: async (k: string, ttl: number) => `https://skills.test/${k}?ttl=${ttl}`,
+        }) as any,
+    });
+
+    // Does not leak into documents/
+    const docsOut = await r.listTeamDocuments(TEAM, "documents");
+    assert.deepEqual(
+      docsOut.items.map((i) => i.path),
+      ["documents/doc.md"],
+    );
+
+    // Projects into knowledge/ alongside team files, excluding hidden & symlink entries
+    const kbOut = await r.listTeamDocuments(TEAM, "knowledge");
+    assert.deepEqual(
+      kbOut.items.map((i) => i.path),
+      [
+        "knowledge/_partner/betly/guide/index.md",
+        "knowledge/_partner/betly/guide/metrics/kpi.md",
+        "knowledge/team-note.md",
+      ],
+    );
+    assert.equal(kbOut.items[0].version, 4);
+    assert.equal(kbOut.items[0].updatedBy, null);
+    assert.equal(readZipCalls, 1);
+
+    // Second list hits manifest cache without re-reading zip
+    await r.listTeamDocuments(TEAM, "knowledge");
+    assert.equal(readZipCalls, 1);
+
+    // First download extracts file from zip, caches it, and returns signed URL
+    const dl1 = await r.getTeamDocumentDownload(TEAM, "knowledge/_partner/betly/guide/metrics/kpi.md");
+    assert.equal(dl1.path, "knowledge/_partner/betly/guide/metrics/kpi.md");
+    assert.equal(dl1.size, Buffer.byteLength("# KPI Definitions\n"));
+    assert.equal(dl1.version, 4);
+    assert.match(dl1.downloadUrl, /^https:\/\/skills\.test\/partner-knowledge-files\/betly\//);
+    assert.equal(readZipCalls, 2);
+
+    // Second download serves directly from immutable cache without reading zip again
+    const dl2 = await r.getTeamDocumentDownload(TEAM, "knowledge/_partner/betly/guide/metrics/kpi.md");
+    assert.equal(dl2.downloadUrl, dl1.downloadUrl);
+    assert.equal(readZipCalls, 2);
+
+    // Missing file, symlink, or unknown mount return 404
+    for (const missing of [
+      "knowledge/_partner/betly/guide/nope.md",
+      "knowledge/_partner/betly/guide/evil-link.md",
+      "knowledge/_partner/betly/other/index.md",
+      "knowledge/_partner/other/guide/index.md",
+    ]) {
+      await assert.rejects(
+        r.getTeamDocumentDownload(TEAM, missing),
+        (e: any) => e.statusCode === 404,
+        missing,
+      );
+    }
+  });
 });

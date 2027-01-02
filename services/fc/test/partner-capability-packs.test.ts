@@ -18,6 +18,8 @@ import { assertPartnerPublishAuthorized, readPartnerPublishSecrets } from "../sr
 import {
   assertAllowedNpmPackage,
   readConnectorBootstrap,
+  readPartnerKnowledgeMount,
+  readPartnerKnowledgeSeed,
   readPartnerPackUiTemplate,
   readRuntimeEnv,
 } from "../src/lib/validation/partner-packs.js";
@@ -69,6 +71,7 @@ function createMemorySupabase() {
     team_capability_pack_installs: [],
     team_skills: [],
     ui_templates: [],
+    team_applied_knowledge_seeds: [],
   };
 
   let seq = 1;
@@ -863,4 +866,172 @@ test("partner uiTemplates: all-teams projection, non-partner isolation, local ov
   const afterRollback = await uiRepo.listUiTemplates("team-betly-2");
   assert.equal(afterRollback[0].version, 3);
   assert.equal((afterRollback[0].specTemplate as any).elements.main.props.title, "Betly 门店日报 v1");
+});
+
+// ── 9. Phase B2-a: Partner Knowledge Mounts & Seeds (#2940) ─────────────────
+
+test("validation: knowledgeMounts & knowledgeSeeds enforce safe keys, prefixes, and size limits", () => {
+  const hash = "f".repeat(64);
+  const m = readPartnerKnowledgeMount({
+    mountKey: "betly-guide",
+    title: "Betly 官方手册",
+    contentHash: hash,
+    size: 4096,
+    fileCount: 12,
+  });
+  assert.equal(m.mountKey, "betly-guide");
+  assert.equal(m.fileCount, 12);
+
+  assert.throws(
+    () =>
+      readPartnerKnowledgeMount({
+        mountKey: "../escape",
+        title: "Bad",
+        contentHash: hash,
+        size: 10,
+      }),
+    (e: any) => e.statusCode === 400,
+  );
+  assert.throws(
+    () =>
+      readPartnerKnowledgeMount({
+        mountKey: "too-big",
+        title: "Huge",
+        contentHash: hash,
+        size: 25 * 1024 * 1024,
+      }),
+    (e: any) => e.statusCode === 400,
+  );
+
+  const s = readPartnerKnowledgeSeed({
+    seedKey: "climbing-gym-sop",
+    title: "门店 SOP 模板",
+    targetPrefix: "knowledge/门店SOP/",
+    contentHash: hash,
+    size: 2048,
+  });
+  assert.equal(s.targetPrefix, "knowledge/门店SOP");
+
+  // Seed cannot target reserved knowledge/_partner/ or escape knowledge/
+  for (const badPrefix of ["documents/sop", "knowledge/_partner/betly", "knowledge/../etc", "knowledge/.hidden"]) {
+    assert.throws(
+      () =>
+        readPartnerKnowledgeSeed({
+          seedKey: "bad-seed",
+          title: "Bad",
+          targetPrefix: badPrefix,
+          contentHash: hash,
+          size: 100,
+        }),
+      (e: any) => e.statusCode === 400,
+      `expected ${badPrefix} to be rejected`,
+    );
+  }
+});
+
+test("partner knowledge: blob prepare, publish, mountPath projection, authorized download, seed ack idempotency, and rollback", async () => {
+  const db = createMemorySupabase();
+  const mountHashV1 = "1".repeat(64);
+  const mountHashV2 = "2".repeat(64);
+  const seedHash = "3".repeat(64);
+  const blobs = new Map<string, number>([
+    [`partner-knowledge/betly/blobs/sha256/11/11/${mountHashV1}`, 1024],
+    [`partner-knowledge/betly/blobs/sha256/22/22/${mountHashV2}`, 2048],
+    [`partner-knowledge/betly/blobs/sha256/33/33/${seedHash}`, 512],
+  ]);
+
+  const partnerRepo = makePartnerPacksRepo({
+    serviceRoleClient: async () => db.client,
+    statSkillObject: async (objectPath) =>
+      blobs.has(objectPath) ? { size: blobs.get(objectPath)! } : null,
+  });
+
+  // 1. Blob prepare dedups existing blob and requests upload for missing blob
+  const existingPrep = await partnerRepo.preparePartnerKnowledgeBlob("betly", {
+    contentHash: mountHashV1,
+    size: 1024,
+  });
+  assert.equal(existingPrep.requiresUpload, false);
+  assert.equal(existingPrep.objectPath, `partner-knowledge/betly/blobs/sha256/11/11/${mountHashV1}`);
+
+  const missingPrep = await partnerRepo.preparePartnerKnowledgeBlob("betly", {
+    contentHash: "9".repeat(64),
+    size: 100,
+  });
+  assert.equal(missingPrep.requiresUpload, true);
+
+  // 2. Publishing pack referencing an un-uploaded blob fails with 422
+  await assert.rejects(
+    () =>
+      partnerRepo.upsertPartnerPack("betly", "betly-kb", {
+        displayName: "Betly 知识包",
+        knowledgeMounts: [
+          { mountKey: "guide", title: "手册", contentHash: "9".repeat(64), size: 100, fileCount: 1 },
+        ],
+      }),
+    (e: any) => e.statusCode === 422 && e.code === "blob_missing",
+  );
+
+  // 3. Publish v1 pack with mount + seed
+  const p1: any = await partnerRepo.upsertPartnerPack("betly", "betly-kb", {
+    displayName: "Betly 知识包",
+    changelog: "kb v1",
+    knowledgeMounts: [
+      { mountKey: "guide", title: "Betly 官方手册", contentHash: mountHashV1, size: 1024, fileCount: 4 },
+    ],
+    knowledgeSeeds: [
+      { seedKey: "gym-sop", title: "门店 SOP", targetPrefix: "knowledge/门店SOP", contentHash: seedHash, size: 512 },
+    ],
+  });
+  assert.equal(p1.revision, 1);
+  assert.equal(p1.knowledgeMounts[0].mountPath, "knowledge/_partner/betly/guide");
+
+  const teamPacksRepo = makeCapabilityPacksRepo({
+    supabase: db.client,
+    serviceRoleClient: async () => db.client,
+    resolveCallerActorForTeam: async () => ({ id: "actor-1" }),
+  });
+
+  // 4. Non-partner team cannot download Betly knowledge mount/seed
+  await assert.rejects(
+    () => teamPacksRepo.getPartnerKnowledgeMountDownload("team-other-1", "betly-kb", "guide"),
+    (e: any) => e.statusCode === 404,
+  );
+
+  // 5. Betly team can resolve mount & seed downloads with fixed mountPath
+  const dlMount = await teamPacksRepo.getPartnerKnowledgeMountDownload("team-betly-1", "betly-kb", "guide");
+  assert.equal(dlMount.mountPath, "knowledge/_partner/betly/guide");
+  assert.equal(dlMount.contentHash, mountHashV1);
+  assert.equal(dlMount.objectPath, `partner-knowledge/betly/blobs/sha256/11/11/${mountHashV1}`);
+
+  const dlSeed = await teamPacksRepo.getPartnerKnowledgeSeedDownload("team-betly-1", "betly-kb", "gym-sop");
+  assert.equal(dlSeed.targetPrefix, "knowledge/门店SOP");
+  assert.equal(dlSeed.contentHash, seedHash);
+
+  // 6. Seed ack is idempotent and persisted per team
+  assert.deepEqual(await teamPacksRepo.listAppliedKnowledgeSeeds("team-betly-1"), []);
+  const ack1 = await teamPacksRepo.ackAppliedKnowledgeSeed("team-betly-1", "betly-kb", "gym-sop", {});
+  const ack2 = await teamPacksRepo.ackAppliedKnowledgeSeed("team-betly-1", "betly-kb", "gym-sop", {});
+  assert.equal(ack1.seedKey, "gym-sop");
+  assert.equal(ack1.appliedAt, ack2.appliedAt);
+  const applied = await teamPacksRepo.listAppliedKnowledgeSeeds("team-betly-1");
+  assert.equal(applied.length, 1);
+
+  // 7. Upgrade mount to v2 then rollback to revision 1 -> mountHashV1 restored
+  await partnerRepo.upsertPartnerPack("betly", "betly-kb", {
+    displayName: "Betly 知识包",
+    changelog: "kb v2",
+    knowledgeMounts: [
+      { mountKey: "guide", title: "Betly 官方手册 v2", contentHash: mountHashV2, size: 2048, fileCount: 6 },
+    ],
+    knowledgeSeeds: [
+      { seedKey: "gym-sop", title: "门店 SOP", targetPrefix: "knowledge/门店SOP", contentHash: seedHash, size: 512 },
+    ],
+  });
+  const dlV2 = await teamPacksRepo.getPartnerKnowledgeMountDownload("team-betly-2", "betly-kb", "guide");
+  assert.equal(dlV2.contentHash, mountHashV2);
+
+  await partnerRepo.rollbackPartnerPack("betly", "betly-kb", { revision: 1, changelog: "revert kb" });
+  const dlRolled = await teamPacksRepo.getPartnerKnowledgeMountDownload("team-betly-2", "betly-kb", "guide");
+  assert.equal(dlRolled.contentHash, mountHashV1);
 });

@@ -355,14 +355,15 @@ uiTemplates:
     sourceFile: ui-templates/feedback-board.yaml
   - slug: betly/ticket-draft
     sourceFile: ui-templates/ticket-draft.yaml
-# Phase B2 预留
+# Phase B2（#2940 / #2941 / #2942）：知识库只读挂载与一次性 SOP 模板
+# 注：knowledgeMounts 底层挂载路径固定由协议派生为 knowledge/_partner/<provider>/<mountKey>/，UI 展示 title
 knowledgeMounts:
   - mountKey: betly-guide
     title: Betly 官方手册
-    targetPrefix: knowledge/_betly
     sourceDir: knowledge/managed
 knowledgeSeeds:
   - seedKey: climbing-gym-sop
+    title: 门店 SOP 模板
     targetPrefix: knowledge/门店SOP
     sourceDir: knowledge/seeds
 ```
@@ -373,19 +374,39 @@ knowledgeSeeds:
 |---|---|---|
 | **只改了 Skill**（最常见，如改 `schema.md` / 提示词） | 合 PR → CI 跑安全扫描 → `teamclu partner skill publish` 仅上传变动 Skill → 刷新 `pack` revision | 全网订阅自动跟随新版，**不动 CLI** |
 | **只改了 Dynamic UI 模板**（Phase B1） | 合 PR → CI 校验 `slug` 命名空间与 `json-render` schema → `teamclu partner pack publish` 刷新 `pack` revision | 全网 `GET /v1/teams/:teamId/ui-templates` 立即投影新版卡片，**不动 CLI** |
-| **只改了知识文档**（Phase B2） | 合 PR → CI 将 `knowledge/managed/` 打包算 SHA-256 → `teamclu partner knowledge publish` → 刷新 `pack` revision | 全网只读目录 `knowledge/_betly/` 自动更新，**零冲突** |
+| **只改了知识文档**（Phase B2） | 合 PR → `teamclu partner pack publish` 自动打包 `sourceDir`、校验扩展名并经 `knowledge-blobs/prepare` 去重上传 → 刷新 `pack` revision | 全网 `amuxd` 后台拉取并原子切换 `knowledge/_partner/<provider>/<mountKey>/`，**零冲突** |
 | **改了 CLI** | ① 先跑 CLI 发布流把 `@betly/cli@x.y.z` 推上公共 npm；② PR 改 `pack.yaml` 的 `lockedVersion`（可与配套 Skill 同 PR）→ CI 先校验 npm 已可拉取该精确版本，再 `teamclu partner pack publish` | 全网本地 + 共享 `amuxd` 后台静默装好新版本并原子切软链（旧版保留） |
-| **任意改动出问题回滚** | 执行 `teamclu partner pack rollback --pack betly-core --to-revision <N>` | Skills、Dynamic UI 模板、文档哈希、CLI `lockedVersion` **作为整体快照一键回退** |
+| **任意改动出问题回滚** | 执行 `teamclu partner pack rollback --pack betly-core --to-revision <N>` | Skills、Dynamic UI 模板、知识挂载哈希、CLI `lockedVersion` **作为整体快照一键回退** |
 
-### 4.7 知识库内容扩展（Phase B 预留，目标 6）
+### 4.7 知识库内容扩展（Phase B2，#2940 / #2941 / #2942，目标 6）
 
 在 `partner_capability_packs` 中已预留 `knowledge_mounts` 与 `knowledge_seeds` 两个 JSONB 字段，严格区分三类知识：
 
 | 知识类别 | 载体 | 存储与同步机制 | 上游更新行为 |
 |---|---|---|---|
 | **1. 工具参考说明**（如 `schema.md`、SQL 规则） | Skill 内的 `references/*.md` | **Phase A 即可用**，随 Skill 包同步 | 随 Skill 自动跟随 |
-| **2. 官方常青知识**（如 Betly 手册、指标百科、FAQ） | `knowledge_mounts`: `[{ mountKey, title, targetPrefix, bundleHash, version }]` | Phase B：服务端托管只读知识包，挂载到团队知识树指定只读路径（如 `knowledge/_partner/betly/`）；`amuxd` 同步层对该前缀**只 pull 不 push**，前端标记只读并支持「复制到团队知识库」再编辑 | **自动跟随上游更新，零冲突** |
-| **3. 行业 SOP 模板**（如交接班表、客诉流程骨架） | `knowledge_seeds`: `[{ seedKey, targetPrefix, bundleHash }]` | Phase B：组织首次开通时一次性拷贝写入团队 `amuxc_files`（记录 `applied_seeds` 防重复写入） | **不再覆盖**，所有权归客户团队 |
+| **2. 官方常青知识**（如 Betly 手册、指标百科、FAQ） | `knowledge_mounts`: `[{ mountKey, title, contentHash, size, fileCount }]` | Phase B2：独立知识 Blob（`partner-knowledge/blobs/sha256/...`），`amuxd` 自动原子解压到固定只读目录 `knowledge/_partner/<provider>/<mountKey>/`；同步引擎忽略 `_partner/`、服务端 `/v1/sync/*` 拒写、Agent MCP 拒写，前端展示 `title` 只读态并支持「复制到团队知识库」 | **自动跟随上游更新与回滚，零冲突** |
+| **3. 行业 SOP 模板**（如交接班表、客诉流程骨架） | `knowledge_seeds`: `[{ seedKey, title, targetPrefix, contentHash, size }]` | Phase B2：由 `amux.team_applied_knowledge_seeds (team_id, provider, seed_key)` 保证幂等；`amuxd` 首次以 `create_new` 语义解压到 `knowledge/<targetPrefix>/`（跳过已有客户文件），随后随正常团队同步进入 `amuxc_files` | **不再覆盖**，所有权归客户团队 |
+
+#### 4.7.1 Phase B2 详细协议与三层防冲突护栏（已拍板）
+
+1. **统一底层挂载路径 + UI 友好别名**：
+   - `knowledgeMounts` 的底层路径强制由协议固定派生为 `<team>/shared/team-sync/knowledge/_partner/<provider>/<mountKey>/`（不允许合作方自填任意路径），Desktop 知识树节点显示友好标题 `title`（如「Betly 官方手册」）。
+   - 因为 `amuxd` 的 `knowledge_search` / `knowledge_read`（`apps/daemon/src/daemon/server/knowledge.rs`）直接扫描 `knowledge/`，**本地与共享 `amuxd` 的 Agent 天然可检索、阅读并在回复中附带 `metadata.knowledge.sources` 引用**，无需额外部署 RAG 索引。
+2. **三道防冲突 / 防误写护栏**：
+   - **客户端同步忽略**：`apps/daemon/src/sync/oss/ignore_rules.rs` 的 `BUILTIN_RULES` 加入 `_partner/`，`scanner.rs` / `engine.rs` / `watch.rs` 永不上传挂载文件，永不生成 `knowledge/.conflicts/*`，也不因忽略触发误删 tombstone；
+   - **服务端同步拒写**：FC `/v1/sync/*` 写入路径拒绝 `knowledge/_partner/...`，兜底拦截旧版客户端；
+   - **Agent & Wiki 拒写**：`knowledge.rs` 的写操作（`create`/`write`/`salvage`/`publish`/`manifest_set`）与 Wiki Maintainer 对 `_partner/` 返回 `errorCode: "read_only_mount"`。
+3. **发布、下载与安全校验**：
+   - 新增 `POST /v1/partners/:provider/knowledge-blobs/prepare`（复用 `PARTNER_CATALOG_PUBLISH_SECRETS` 鉴权与 SHA-256 去重）；
+   - 严格包校验：单包 ≤ 20 MB、最多 500 文件、白名单扩展名（`.md/.txt/.json/.yaml/.png/.jpg/.webp/.svg/.pdf`），排除隐藏文件并禁止软链、`..` 与可执行文件；
+   - 新增团队侧授权下载与种子确认接口：
+     - `GET /v1/teams/:teamId/capability-packs/:packSlug/knowledge-mounts/:mountKey/download`
+     - `GET /v1/teams/:teamId/capability-packs/:packSlug/knowledge-seeds/:seedKey/download`
+     - `GET /v1/teams/:teamId/capability-packs/applied-knowledge-seeds` 与 `POST /v1/teams/:teamId/capability-packs/:packSlug/knowledge-seeds/:seedKey/ack`
+4. **一次性种子（`knowledgeSeeds`）幂等表**：
+   - 新增 `amux.team_applied_knowledge_seeds (team_id, provider, pack_slug, seed_key, content_hash, applied_at)`（主键 `(team_id, provider, seed_key)`）；
+   - `amuxd` 仅对未记录的 `seedKey` 下载并以 `create_new` 语义解压到 `knowledge/<targetPrefix>/`（不覆盖已有同名文件），完成后调用 `ack`。
 
 ### 4.8 声明式 Dynamic UI 模板扩展（Phase B1，#2933）
 
@@ -469,4 +490,6 @@ TeamClu 已具备基于 `json-render` 0.24 的团队声明式 UI 模板体系（
 | **Phase A2（Desktop + `amuxd`）** | `amuxd` 内置 `TeamCapabilityPackReconciler`（覆盖本地 + 共享 `amuxd` 自动安装与锁版本静默升级、旧版本保留、`BETLY_HOME` 隔离）、`POST /v1/tools/connectors/bootstrap-login`（stdin 传 grant + `runtime_env` 白名单）、Handoff 兑换后自动触发引导登录与降级 UI | `amuxd` Rust 实现与测试 + Desktop 对账与登录逻辑 |
 | **Phase A3（Betly 集成 + 联调）** | `@betly/cli` 发 npm + 开放 `tickets:write` 受控写权限 + 支持 `BETLY_API_KEY`（共享 `amuxd`）与 `--from-grant-stdin`（本地 `amuxd`）、`teamclu-handoff.ts` 透传 `grant`、新版 Skills 通过 Publish API 发到杭州 Prod、试点组织端到端验收 | `betlysaas/betly#18018` + 迁移脚本老 Skill 退场逻辑 |
 | **Phase B1（声明式 Dynamic UI 模板，#2933）** | 合作方能力包支持 `uiTemplates`（`pack.yaml` + `@teamclu/cli` 校验发布 + `partner_capability_packs` 快照与回滚 + `GET /v1/teams/:teamId/ui-templates` 投影与 `<provider>/*` 命名空间护栏） | Migration + OpenAPI + FC 投影与校验 + `@teamclu/cli` + Betly 首批业务卡片模板 |
-| **Phase B2（知识库赋能）** | `knowledgeMounts` 只读挂载目录（服务端投影 + `amuxd` 只 pull 不 push + 前端只读与复制）、`knowledgeSeeds` 开通一次性模板写入 | 知识库只读挂载协议与客户端支持 |
+| **Phase B2-a（知识库服务端 + CLI，#2940）** | `team_applied_knowledge_seeds` 表、`knowledge-blobs/prepare`、知识包校验与授权下载接口、`/v1/sync/*` 拒绝写 `knowledge/_partner/`、`@teamclu/cli` 自动打包上传 `knowledgeMounts`/`knowledgeSeeds` | Migration + pgTAP + OpenAPI + FC 路由与单测 + `@teamclu/cli` |
+| **Phase B2-b（`amuxd` 只读挂载与种子解压，#2941）** | `BUILTIN_RULES` 忽略 `_partner/`、`TeamCapabilityPackReconciler` 拉取校验并原子切换 `knowledge/_partner/<provider>/<mountKey>/`、一次性 `create_new` 解压 `knowledgeSeeds`、`knowledge.rs` 拦写不拦读 | `apps/daemon` Rust 实现与单测 |
+| **Phase B2-c（Desktop 只读 UI + 一键复制，#2942）** | 知识树按 `title` 展示只读挂载目录、只读编辑器与「复制到团队知识库」、引用跳转验证，以及可选的 `team-documents.ts` 无 daemon 移动端浏览投影 | `packages/app` UI 与单测（+ 可选 FC 移动端投影） |

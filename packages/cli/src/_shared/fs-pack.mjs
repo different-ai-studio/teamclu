@@ -1,5 +1,22 @@
-import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { readFileSync, existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
+
+export const MAX_KNOWLEDGE_FILES = 500;
+export const MAX_KNOWLEDGE_ZIP_BYTES = 20 * 1024 * 1024;
+export const ALLOWED_KNOWLEDGE_EXTENSIONS = new Set([
+  ".md",
+  ".txt",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".svg",
+  ".pdf",
+]);
 
 /** Minimal key: value parser — enough for catalog.yaml, no nested structures. */
 export function loadYamlish(path) {
@@ -48,6 +65,67 @@ export function zipDir(root, { excludeHidden = false } = {}) {
   walk("");
   files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
+  return buildStoreZip(files);
+}
+
+/**
+ * Package a partner knowledge directory (`knowledgeMounts` or `knowledgeSeeds`, #2940)
+ * into a deterministic store-only ZIP with strict guardrails:
+ *  - rejects symlinks (no path escape)
+ *  - skips hidden dot-prefixed entries (`.DS_Store`, `.git`, `.obsidian`, `.env`)
+ *  - enforces allowed document/asset extensions
+ *  - enforces max file count (500) and max total ZIP size (20 MiB)
+ */
+export function zipKnowledgeDir(
+  root,
+  { maxFiles = MAX_KNOWLEDGE_FILES, maxBytes = MAX_KNOWLEDGE_ZIP_BYTES } = {},
+) {
+  const files = [];
+  function walk(rel) {
+    const abs = join(root, rel);
+    for (const name of readdirSync(abs).sort()) {
+      if (name === "." || name === "..") continue;
+      if (name.startsWith(".")) continue;
+      const child = rel ? `${rel}/${name}` : name;
+      const full = join(root, child);
+      const lst = lstatSync(full);
+      if (lst.isSymbolicLink()) {
+        throw new Error(`knowledge bundle may not contain symlinks: ${child}`);
+      }
+      if (lst.isDirectory()) {
+        walk(child);
+        continue;
+      }
+      if (!lst.isFile()) {
+        throw new Error(`knowledge bundle contains unsupported entry: ${child}`);
+      }
+      const ext = extname(name).toLowerCase();
+      if (!ALLOWED_KNOWLEDGE_EXTENSIONS.has(ext)) {
+        throw new Error(
+          `knowledge bundle file has disallowed extension (${ext || "none"}): ${child}`,
+        );
+      }
+      files.push({ name: child, data: readFileSync(full) });
+      if (files.length > maxFiles) {
+        throw new Error(`knowledge bundle exceeds max file count (${maxFiles})`);
+      }
+    }
+  }
+  walk("");
+  if (files.length === 0) {
+    throw new Error(`knowledge bundle directory contains no allowed files: ${root}`);
+  }
+  files.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  const zip = buildStoreZip(files);
+  if (zip.length > maxBytes) {
+    throw new Error(`knowledge bundle exceeds max size (${maxBytes} bytes): ${zip.length}`);
+  }
+  const contentHash = createHash("sha256").update(zip).digest("hex");
+  return { zip, contentHash, size: zip.length, fileCount: files.length };
+}
+
+function buildStoreZip(files) {
   const parts = [];
   const central = [];
   let offset = 0;

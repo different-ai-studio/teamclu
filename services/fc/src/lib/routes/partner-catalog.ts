@@ -35,6 +35,28 @@ export function registerPartnerCatalog(router) {
     },
   );
 
+  router.post(
+    "/v1/partners/:provider/knowledge-blobs/prepare",
+    { auth: "partner-publisher", noStore: true },
+    async (ctx) => {
+      const provider = decodeURIComponent(ctx.params.provider);
+      const prepared = await ctx.repository.preparePartnerKnowledgeBlob(provider, ctx.json ?? {});
+      let presignedPut: string | null = null;
+      if (prepared.requiresUpload) {
+        presignedPut = await createSkillUploadUrl(prepared.objectPath);
+      }
+      return {
+        body: {
+          contentHash: prepared.contentHash,
+          size: prepared.size,
+          objectPath: prepared.objectPath,
+          requiresUpload: prepared.requiresUpload,
+          presignedPut,
+        },
+      };
+    },
+  );
+
   router.put(
     "/v1/partners/:provider/skills/:slug/versions",
     { auth: "partner-publisher", noStore: true },
