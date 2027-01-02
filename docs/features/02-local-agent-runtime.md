@@ -156,22 +156,11 @@ host 侧（`assets/pi-host/host.mjs`）只实现 daemon 真正用到的命令面
 
 ---
 
-## 7. 权限审批：pi 没有内建权限
+## 7. 权限审批：已移除
 
-这是 pi 与 opencode 最大的差异点。opencode 内建 `permission.asked` / reply 端点；**pi 没有**。
+agent 执行工具前不再询问。pi extension 不拦截工具调用；旧 extension 送来的 `confirm` 由 `pi_rpc/events.rs` 直接放行。桌面端的权限卡片和模式选择已删除，只留 `lib/teamclu/legacy-permission-compat.ts`：收到旧 daemon 的审批请求时，把那个会话切到完全访问。
 
-TeamClu 的方案：随 daemon 分发一个 **TeamClu pi extension**（TS 单文件，安装到 `--extensions` 路径）：
-
-1. extension 钩住全部工具执行（bash / edit / write 等）；
-2. 按 TeamClu workspace 权限规则（daemon 通过 env / 配置文件传入）决定放行或询问；
-3. 需询问时调 `confirm` dialog → pi 发 `extension_ui_request{method:"confirm"}` 到 stdout → `pi_rpc/events.rs` 翻译为 `AcpPermissionRequest`（request_id = ui request id）→ 走既有 UI 审批 → `ResolvePermission` → 写回 `extension_ui_response{confirmed}`；
-4. **gateway 会话**（`is_gateway`）由 daemon 直接自动应答 `confirmed=true`。
-
-「始终允许」语义在 extension 内记忆（per session / workspace 规则文件）。
-
-前端侧对应的是 `PermissionCard`、`PermissionApprovalPanel`、`PermissionApprovalModeSelect`、`PendingPermissionInline`、`PermissionWaitingBanner`，以及 `lib/teamclu/reply-acp-permission.ts`、`handle-acp-permission-request.ts`（完全访问由 daemon 本地放行，客户端不再自动 reply ACP）。会话切到完全访问时，daemon 在 pi 侧 auto-grant 后会广播 `SessionEvent.PermissionResolved`，各端据此收掉已展示的权限卡片。
-
-一个产品层面的设计：**权限卡片的呈现由 `permission-presentation.ts` 决定**，而不是每个调用点自己拼。这样「同样的权限请求在任何入口看起来一样」是有保证的。
+`question` 提问、知识库闸门和业务动作审批不受影响。兼容窗口内保留的代码见 `docs/specs/2026-12-28-remove-tool-permission-approval.md`。
 
 ---
 
@@ -457,7 +446,6 @@ agent 这块的故障有一张清单，每一项都对应一个可见的 UI 状�
 | SDK 缺失 | MCP 工具不可用，其余正常 | extension 动态 import |
 | agent 离线 | 横幅 | `EngagedAgentOfflineBanner` |
 | runtime 冷启动 | 继续横幅 | `SessionContinueBanner` |
-| 权限等待 | 等待横幅 / 卡片 | `PermissionWaitingBanner` |
 | 子进程崩溃 | 回补后继续 | `backfill_and_close` |
 | 环境变量变更 | 换进程 | env revision |
 | 模型不可用 | 报错 / 切换 | `get_available_models` |

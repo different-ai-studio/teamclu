@@ -252,11 +252,7 @@ UI 是聊天列里的右侧 380px `ThreadPanel`，双 composer（主会话 + 线
 
 ### 9.1 权限
 
-agent 执行工具前可能需要批准。这条链路：pi extension 拦阻 → `confirm` dialog → daemon → 前端 `AcpPermissionRequest` → 用户选择 → `ResolvePermission` → daemon → extension。
-
-前端组件：`PermissionCard`、`PermissionApprovalPanel`、`PendingPermissionInline`、`PermissionWaitingBanner`、`PermissionApprovalModeSelect`。队列逻辑在 `permission-queue.ts` 与 `use-pending-permissions-queue.ts`，呈现统一在 `permission-presentation.ts`。
-
-**gateway 会话自动批准**（`is_gateway`），因为无人值守。
+工具执行前的批准已移除，前端的权限卡片和队列都已删除。桌面端只留 `lib/teamclu/legacy-permission-compat.ts`，用来放行旧 daemon 上还在等待的请求。详见 `docs/specs/2026-12-28-remove-tool-permission-approval.md`。
 
 ### 9.2 提问（question）
 
@@ -342,7 +338,7 @@ packages/app/src/
     StreamingAgentBubble.tsx           流式展示
     ToolCallCard.tsx                   工具调用
     ThreadPanel.tsx / ThreadListPanel.tsx
-    PermissionCard.tsx / QuestionCard.tsx
+    QuestionCard.tsx
     MessageList.tsx
   components/chat/tool-calls/          工具调用解析
   MqttLiveWiring.tsx                   实时接线
@@ -391,7 +387,7 @@ packages/app/src/
 
 **对话。** 消息双向流动：用户消息写入云端并广播到 `session/live`；agent 事件从 daemon 流出，一路进 MQTT，一路回给发起请求的客户端。
 
-**工具与权限。** 需要权限时出现卡片，`permission-queue` 管理排队。多个人同时在一个会话里时，权限请求归属到发起该 turn 的人（remote-tools 的 `remote_context_id` 机制同一套逻辑）。
+**工具与权限。** 工具执行前不再出现批准卡片（见 §9.1）。多个人同时在一个会话里时，remote-tools 用 `remote_context_id` 把调用归属到发起该 turn 的人。
 
 **结束。** 会话不会「结束」，但会进入不活跃。列表按活跃度排序，`session-list-activity.ts` 决定活动时间。
 

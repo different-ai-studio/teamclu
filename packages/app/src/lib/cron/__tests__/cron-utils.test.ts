@@ -58,7 +58,8 @@ describe('cron-utils permission mode', () => {
   }
 
   it('drops a legacy permission mode when the job is saved again', () => {
-    const form = jobToFormState(legacyJob({ message: 'ask me', permissionMode: 'default' }))
+    const legacy = { message: 'ask me', permissionMode: 'default' }
+    const form = jobToFormState(legacyJob(legacy))
     expect('permissionMode' in form).toBe(false)
     expect('permissionMode' in formStateToPayload(form)).toBe(false)
   })
