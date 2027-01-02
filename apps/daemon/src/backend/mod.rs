@@ -198,6 +198,83 @@ impl TeamCapabilityPackConnectorRow {
     }
 }
 
+/// One read-only knowledge mount entry inside `TeamCapabilityPackRow` (#2941).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCapabilityPackKnowledgeMountRow {
+    #[serde(default)]
+    pub mount_key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub file_count: i64,
+    #[serde(default)]
+    pub mount_path: Option<String>,
+}
+
+/// One one-time knowledge seed entry inside `TeamCapabilityPackRow` (#2941).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamCapabilityPackKnowledgeSeedRow {
+    #[serde(default)]
+    pub seed_key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub target_prefix: String,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub size: i64,
+}
+
+/// Short-lived signed download URL + metadata for a partner knowledge bundle (#2941).
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartnerKnowledgeDownload {
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub pack_slug: String,
+    #[serde(default)]
+    pub mount_key: Option<String>,
+    #[serde(default)]
+    pub seed_key: Option<String>,
+    #[serde(default)]
+    pub mount_path: Option<String>,
+    #[serde(default)]
+    pub target_prefix: Option<String>,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub download_url: String,
+}
+
+/// One applied knowledge seed ack record returned by
+/// `GET /v1/teams/:id/capability-packs/applied-knowledge-seeds`.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedKnowledgeSeedRow {
+    #[serde(default)]
+    pub team_id: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub pack_slug: String,
+    #[serde(default)]
+    pub seed_key: String,
+    #[serde(default)]
+    pub content_hash: String,
+    #[serde(default)]
+    pub applied_at: Option<String>,
+}
+
 /// One capability pack entry returned by `GET /v1/teams/:id/capability-packs`.
 #[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +295,10 @@ pub struct TeamCapabilityPackRow {
     pub revision: Option<i64>,
     #[serde(default)]
     pub connectors: Vec<TeamCapabilityPackConnectorRow>,
+    #[serde(default)]
+    pub knowledge_mounts: Vec<TeamCapabilityPackKnowledgeMountRow>,
+    #[serde(default)]
+    pub knowledge_seeds: Vec<TeamCapabilityPackKnowledgeSeedRow>,
 }
 
 /// One team skill from `GET /v1/teams/:id/skills`.
@@ -568,6 +649,47 @@ pub trait Backend: Send + Sync {
     ) -> BackendResult<Vec<TeamCapabilityPackRow>> {
         Err(BackendError::NotFound(
             "team capability packs unavailable on this backend".to_string(),
+        ))
+    }
+
+    async fn partner_knowledge_mount_download(
+        &self,
+        _team_id: &str,
+        _pack_slug: &str,
+        _mount_key: &str,
+    ) -> BackendResult<PartnerKnowledgeDownload> {
+        Err(BackendError::NotFound(
+            "partner knowledge mount download unavailable on this backend".to_string(),
+        ))
+    }
+
+    async fn partner_knowledge_seed_download(
+        &self,
+        _team_id: &str,
+        _pack_slug: &str,
+        _seed_key: &str,
+    ) -> BackendResult<PartnerKnowledgeDownload> {
+        Err(BackendError::NotFound(
+            "partner knowledge seed download unavailable on this backend".to_string(),
+        ))
+    }
+
+    async fn applied_knowledge_seeds(
+        &self,
+        _team_id: &str,
+    ) -> BackendResult<Vec<AppliedKnowledgeSeedRow>> {
+        Ok(Vec::new())
+    }
+
+    async fn ack_applied_knowledge_seed(
+        &self,
+        _team_id: &str,
+        _pack_slug: &str,
+        _seed_key: &str,
+        _content_hash: &str,
+    ) -> BackendResult<AppliedKnowledgeSeedRow> {
+        Err(BackendError::NotFound(
+            "partner knowledge seed ack unavailable on this backend".to_string(),
         ))
     }
 

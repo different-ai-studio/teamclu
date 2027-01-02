@@ -131,8 +131,14 @@ pub(super) fn resolve_in_vault(root: &Path, rel: &str) -> Result<PathBuf, String
 /// other write makes the next publish refuse the vault as externally modified.
 const WIKI_DIR: &str = "wiki";
 
-/// Refuse a write whose vault-relative path falls inside [`WIKI_DIR`]. Compared
-/// case-insensitively because macOS and Windows file systems are.
+/// Partner-managed read-only knowledge mounts (`knowledge/_partner/<provider>/<mountKey>/`).
+/// Reconciled locally by `TeamCapabilityPackReconciler` and never writable by
+/// agents or teammates (#2941).
+const PARTNER_MOUNT_DIR: &str = "_partner";
+
+/// Refuse a write whose vault-relative path falls inside [`WIKI_DIR`] or
+/// [`PARTNER_MOUNT_DIR`]. Compared case-insensitively because macOS and Windows
+/// file systems are.
 pub(super) fn refuse_wiki_write(rel: &str) -> Result<(), String> {
     let first = Path::new(rel.trim())
         .components()
@@ -144,6 +150,10 @@ pub(super) fn refuse_wiki_write(rel: &str) -> Result<(), String> {
         Some(part) if part.eq_ignore_ascii_case(WIKI_DIR) => Err(err(
             "wiki_read_only",
             "wiki/ is compiled from Documents by the Wiki maintainer and cannot be written directly. Put the content into a Documents folder that feeds the Wiki instead.",
+        )),
+        Some(part) if part.eq_ignore_ascii_case(PARTNER_MOUNT_DIR) => Err(err(
+            "read_only_mount",
+            "_partner/ is a read-only partner-managed knowledge mount and cannot be modified directly. Copy the page into an editable knowledge/ folder first.",
         )),
         _ => Ok(()),
     }
@@ -1408,5 +1418,65 @@ mod tests {
         assert_eq!(coverage["hasSchema"], true, "{v}");
         assert!(coverage.get("hasHome").is_none(), "{v}");
         assert!(coverage.get("domainsDir").is_none(), "{v}");
+    }
+
+    #[test]
+    fn partner_read_only_mount_is_searchable_and_readable_but_refuses_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mount_dir = root.join("_partner/betly/guide");
+        std::fs::create_dir_all(&mount_dir).unwrap();
+        std::fs::write(
+            mount_dir.join("metrics.md"),
+            "# Betly 客流口径\n\n同城瞬移按闸机刷卡时间窗口统计。\n",
+        )
+        .unwrap();
+
+        // Search finds pages inside _partner/betly/guide
+        let search_reply = search::search(
+            root,
+            &root.join(".no-stale"),
+            &json!({ "query": "同城瞬移" }),
+        );
+        let sv: Value = serde_json::from_str(&search_reply).unwrap();
+        assert_eq!(sv["ok"], true, "{sv}");
+        let hits = sv["result"]["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{sv}");
+        assert_eq!(hits[0]["path"], "_partner/betly/guide/metrics.md");
+        let source_ref = hits[0]["sourceRef"].as_str().unwrap().to_string();
+
+        // Read returns content from _partner/betly/guide
+        let read_reply = read::read(root, &json!({ "sourceRefs": [source_ref] }));
+        let rv: Value = serde_json::from_str(&read_reply).unwrap();
+        assert_eq!(rv["ok"], true, "{rv}");
+        let chunks = rv["result"]["chunks"].as_array().unwrap();
+        assert_eq!(chunks.len(), 1, "{rv}");
+        assert!(chunks[0]["content"].as_str().unwrap().contains("同城瞬移"));
+
+        // Write and create inside _partner/ are rejected with read_only_mount
+        let blocked = ForbiddenPaths::default();
+        let write_reply = knowledge_write(
+            root,
+            &json!({
+                "path": "_partner/betly/guide/metrics.md",
+                "content": "tampered"
+            }),
+            &blocked,
+        );
+        let wv: Value = serde_json::from_str(&write_reply).unwrap();
+        assert_eq!(wv["ok"], false);
+        assert_eq!(wv["errorCode"], "read_only_mount");
+
+        let create_reply = knowledge_create(
+            root,
+            &json!({
+                "path": "_partner/betly/guide/new.md",
+                "title": "New"
+            }),
+            &blocked,
+        );
+        let cv: Value = serde_json::from_str(&create_reply).unwrap();
+        assert_eq!(cv["ok"], false);
+        assert_eq!(cv["errorCode"], "read_only_mount");
     }
 }
