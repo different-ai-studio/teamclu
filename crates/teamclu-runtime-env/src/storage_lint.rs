@@ -42,7 +42,6 @@ const DEBT: &[&str] = &[
     "apps/daemon/src/config/team_skill_draft.rs",
     "apps/daemon/src/provider_config.rs",
     "apps/daemon/src/runtime/env_assembly.rs",
-    "apps/daemon/src/runtime/prompt_attachments.rs",
     "apps/daemon/src/runtime/refresh_watch.rs",
     "apps/daemon/src/runtime/supervisor.rs",
     "apps/daemon/src/sync/oss/state.rs",
