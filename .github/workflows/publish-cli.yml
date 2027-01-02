@@ -4,10 +4,10 @@
 #   - workflow_dispatch (Actions UI) — publishes packages/cli/package.json version
 #   - push tag cli-v* — tag must match package.json version (e.g. cli-v0.1.1)
 #
-# Secret (repo → Settings → Secrets → Actions):
-#   NPM_TOKEN  Granular Access Token for @teamclu with Packages Read and write
-#              + Bypass two-factor authentication (Security Key accounts need this).
-#              Do not use a session login cookie; Automation / GAT only.
+# Auth:
+#   Uses npm Trusted Publishing (GitHub Actions OIDC, no long-lived NPM_TOKEN).
+#   Configured on npmjs.com → @teamclu/cli → Settings → Trusted Publisher:
+#     Owner: different-ai-studio / Repo: teamclu / Workflow: publish-cli.yml
 #
 # Docs: docs/ops/teamclu-cli.md
 
@@ -26,6 +26,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: publish-cli
@@ -44,9 +45,21 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
-          registry-url: https://registry.npmjs.org
-          scope: "@teamclu"
+          node-version: "24"
+
+      - name: Ensure npm supports Trusted Publishing (>= 11.5.1)
+        run: |
+          npm --version
+          node -e '
+            const [maj, min, pat] = require("node:child_process")
+              .execSync("npm --version", { encoding: "utf8" })
+              .trim()
+              .split(".")
+              .map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            process.exit(ok ? 0 : 1);
+          ' || npm install -g npm@latest
+          npm --version
 
       - name: Read package version
         id: pkg
@@ -90,15 +103,7 @@ jobs:
         if: >
           steps.exists.outputs.exists != 'true' &&
           !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "::error::Missing secret NPM_TOKEN. See docs/ops/teamclu-cli.md"
-            exit 1
-          fi
-          # Token-only auth — avoids interactive 2FA / Security Key prompts.
-          npm publish --access public
+        run: npm publish --provenance --access public
 
       - name: Verify
         if: >
