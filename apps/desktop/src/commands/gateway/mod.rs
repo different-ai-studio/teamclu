@@ -103,6 +103,14 @@ pub struct WeComBotStatus {
     pub served_by_this_device: bool,
     #[serde(default)]
     pub last_frame_at: Option<String>,
+    #[serde(default)]
+    pub disconnected_secs: Option<u64>,
+    #[serde(default)]
+    pub outbox_pending: u64,
+    #[serde(default)]
+    pub outbox_dropped_full: u64,
+    #[serde(default)]
+    pub outbox_dropped_retries: u64,
 }
 
 /// List per-bot WeCom connection status. Mirrors `list_channels`' socket

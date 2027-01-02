@@ -59,6 +59,9 @@ describe("amuxd-channels", () => {
             encoding_aes_key: "aes",
           },
         ],
+        allow_from: [],
+        group_allow_from: [],
+        approval_from: [],
       }),
       force: false,
     });
@@ -231,6 +234,9 @@ describe("amuxd-channels", () => {
           encodingAesKey: "aes",
         },
       ],
+      allowFrom: [],
+      groupAllowFrom: [],
+      approvalFrom: [],
     });
   });
 
@@ -252,6 +258,9 @@ describe("amuxd-channels", () => {
           encodingAesKey: "aes",
         },
       ],
+      allowFrom: [],
+      groupAllowFrom: [],
+      approvalFrom: [],
     });
   });
 

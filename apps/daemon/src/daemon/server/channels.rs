@@ -614,18 +614,24 @@ impl DaemonServer {
         let device_id = crate::device_id::daemon_device_id();
         let json: Vec<serde_json::Value> = rows
             .into_iter()
-            .map(|(bot_id, connected, error, last_frame_at)| {
-                let lease = leases.iter().find(|row| row.bot_id == bot_id && row.live);
+            .map(|row| {
+                let lease = leases
+                    .iter()
+                    .find(|lease| lease.bot_id == row.bot_id && lease.live);
                 serde_json::json!({
-                    "botId": bot_id,
-                    "connected": connected,
-                    "error": error,
-                    "lastFrameAt": last_frame_at,
+                    "botId": row.bot_id,
+                    "connected": row.connected,
+                    "error": row.error,
+                    "lastFrameAt": row.last_frame_at,
+                    "disconnectedSecs": row.disconnected_secs,
+                    "outboxPending": row.outbox_pending,
+                    "outboxDroppedFull": row.outbox_dropped_full,
+                    "outboxDroppedRetries": row.outbox_dropped_retries,
                     "servedByAgentId": lease.and_then(|row| row.agent_actor_id.clone()),
                     "servedByAgentName": lease.and_then(|row| row.agent_display_name.clone()),
                     "servedByDeviceId": lease.and_then(|row| row.device_id.clone()),
                     "servedByThisDevice": lease
-                        .map(|row| row.device_id.as_deref() == Some(device_id.as_str()))
+                        .map(|lease| lease.device_id.as_deref() == Some(device_id.as_str()))
                         .unwrap_or(false),
                 })
             })
@@ -903,20 +909,25 @@ impl DaemonServer {
             }
             _ => false,
         };
+        let mut delivery = "sent";
         if !noted {
-            mgr.dispatch_send(channel, target, message, media).await?;
+            let outcome = mgr
+                .dispatch_send_outcome(channel, target, message, media)
+                .await?;
+            delivery = outcome.delivery;
         }
 
-        // `dispatch_send` returned Ok, so the channel adapter confirmed the
-        // send. Echo the resolved binding/target so the caller's ACK can be
-        // matched against the originating chat rather than trusting a bare
-        // success flag (issue #549).
+        // Echo the resolved binding/target so the caller's ACK can be matched
+        // against the originating chat rather than trusting a bare success
+        // flag (issue #549). `delivery` distinguishes a WeCom ack from a
+        // message parked in the outbox.
         Ok(serde_json::json!({
             "channel": channel,
             "target": target,
             "binding": binding,
             "message_sent": message.map(|s| !s.is_empty()).unwrap_or(false),
             "file_sent": file_path.is_some(),
+            "delivery": delivery,
         }))
     }
 

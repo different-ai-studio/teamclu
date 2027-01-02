@@ -541,6 +541,15 @@ pub struct WeComChannel {
     /// How many times a failed proactive send is retried from the outbox.
     #[serde(default = "default_wecom_final_max_retries")]
     pub final_max_retries: u32,
+    /// Sender userids allowed to talk to the bots. Empty means everyone.
+    #[serde(default)]
+    pub allow_from: Vec<String>,
+    /// Group chat ids the bots answer in. Empty means any group.
+    #[serde(default)]
+    pub group_allow_from: Vec<String>,
+    /// Extra people who may approve a tool action in a group chat.
+    #[serde(default)]
+    pub approval_from: Vec<String>,
 }
 
 impl WeComChannel {
