@@ -1,6 +1,6 @@
 # `@teamclu/cli` — install & publish
 
-Ops CLI for TeamClu Cloud API (`marketplace` ready; `mcp` / `env` / `knowledge` reserved).
+Ops CLI for TeamClu Cloud API (`marketplace` & `partner` ready; `mcp` / `env` / `knowledge` reserved).
 
 Package source: `packages/cli/`.  
 npm name: [`@teamclu/cli`](https://www.npmjs.com/package/@teamclu/cli).
@@ -37,6 +37,13 @@ node packages/cli/bin/teamclu.js marketplace publish …
 |----------|------|
 | `MARKETPLACE_ADMIN_SECRET` or `TEAMCLU_ADMIN_SECRET` | Required (`x-webhook-secret`) |
 | `MARKETPLACE_API_BASE` or `TEAMCLU_API_BASE` | Optional; default `https://api.teamclu.cn` |
+
+### Partner env
+
+| Variable | Role |
+|----------|------|
+| `TEAMCLU_PARTNER_PUBLISH_SECRET` | Required (`Authorization: Bearer`, independent of `MARKETPLACE_ADMIN_SECRET`) |
+| `TEAMCLU_PARTNER_API_BASE` or `TEAMCLU_API_BASE` | Optional; default `https://api.teamclu.cn` |
 
 ## Publish to npm (GitHub Actions)
 
@@ -78,5 +85,6 @@ Prefer a **token-only** `.npmrc` / `NODE_AUTH_TOKEN` over `npm login` when the a
 
 | Domain | Status |
 |--------|--------|
-| `marketplace publish` | ready |
+| `marketplace` | ready (`publish`) |
+| `partner` | ready (`skill publish`, `pack publish/status/rollback`) |
 | `mcp` / `env` / `knowledge` | reserved stubs |
