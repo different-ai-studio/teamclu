@@ -31,7 +31,7 @@ vi.mock('@/lib/i18n', () => ({
 vi.mock('@/lib/config/build-config', () => ({
   appShortName: 'teamclu',
   appStoragePrefix: 'teamclu',
-  TEAMCLU_DIR: '.teamclu',
+  TEAMCLU_DIR: '.fixture-home',
   buildConfig: {
     app: { shortName: 'teamclu' },
     defaults: { theme: 'system' },
