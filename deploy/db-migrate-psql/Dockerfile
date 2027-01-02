@@ -4,6 +4,7 @@ WORKDIR /opt/teamclu/db-migrate
 COPY --chmod=0444 image-entrypoint.sh runner.sh ./
 COPY migrations/ ./migrations/
 COPY prod/ ./prod/
+COPY unified/ ./unified/
 
 USER 70:70
 ENTRYPOINT ["/bin/sh", "/opt/teamclu/db-migrate/image-entrypoint.sh"]
