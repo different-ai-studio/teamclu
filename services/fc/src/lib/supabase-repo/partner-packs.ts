@@ -51,6 +51,10 @@ export interface PartnerPacksHost {
   statSkillObject?: typeof defaultStatSkillObject;
 }
 
+export interface ProjectedPartnerKnowledgeMount extends PartnerKnowledgeMountInput {
+  mountPath: string;
+}
+
 export interface ProjectedPartnerPack {
   id: string;
   teamId: string;
@@ -64,8 +68,8 @@ export interface ProjectedPartnerPack {
   installPolicy: PartnerInstallPolicy;
   revision: number;
   uiTemplates: PartnerPackUiTemplateInput[];
-  knowledgeMounts: unknown[];
-  knowledgeSeeds: unknown[];
+  knowledgeMounts: ProjectedPartnerKnowledgeMount[];
+  knowledgeSeeds: PartnerKnowledgeSeedInput[];
   createdBy: null;
   updatedBy: null;
   createdAt: string | null;

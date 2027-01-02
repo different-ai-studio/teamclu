@@ -154,6 +154,8 @@ export interface BlobStorage {
   hashSha256(objectPath: string): Promise<string | null>;
   /** Complete object bytes, bounded by the caller before this is used. */
   readBytes(objectPath: string): Promise<Buffer | null>;
+  /** Write a small server-generated object (e.g. extracted partner doc cache). */
+  writeBytes?(objectPath: string, bytes: Buffer): Promise<void>;
   /**
    * Remove the bytes. Idempotent: an object that is already gone is a success,
    * because the only caller is a collector and "not there" is the outcome it
@@ -244,6 +246,15 @@ export function supabaseBlobStorage(bucket: () => string): BlobStorage {
         .download(objectPath);
       if (error || !data) return null;
       return Buffer.from(await data.arrayBuffer());
+    },
+
+    async writeBytes(objectPath, bytes) {
+      const { error } = await createServiceRoleClient()
+        .storage.from(bucket())
+        .upload(objectPath, bytes, { upsert: true });
+      if (error) {
+        throw new Error(`failed to write blob: ${error.message}`);
+      }
     },
 
     async remove(objectPath) {
@@ -346,6 +357,17 @@ export function s3BlobStorage(bucket: () => string, prefix: () => string): BlobS
         if (isMissingObject(e)) return null;
         throw e;
       }
+    },
+
+    async writeBytes(objectPath, bytes) {
+      await getS3Client().send(
+        new PutObjectCommand({
+          Bucket: bucket(),
+          Key: key(objectPath),
+          Body: bytes,
+          ContentLength: bytes.length,
+        }),
+      );
     },
 
     async remove(objectPath) {
