@@ -1,9 +1,9 @@
 # 签发身份凭证的业务连接
 
 - **Date**: 2026-12-31
-- **Status**: 代码已写完。云端、数据库和网页端的测试已跑通；**daemon 的代码和测试没有编译运行过，整体没有部署**（见第 8 节）
+- **Status**: 代码已写完，云端、数据库、网页端和 daemon 的测试已在 CI 跑通；**整体没有部署**（见第 8 节）。正式使用前要满足第 9 节的条件
 - **一句话**: 业务系统自己按「是谁在操作」决定执行、拒绝或要求审批；云端只负责证明是谁，不保存业务系统的凭据，也不替它发请求。
-- **Related**: `2026-12-26-approval-api-rules-design.md`（云端代发的连接，继续可用）、`2026-12-24-skill-approval-phase1-design.md`
+- **Related**: `2026-12-26-approval-api-rules-design.md`（云端代发的连接，继续可用）、`2026-12-24-skill-approval-phase1-design.md`、[给业务系统开发的接入说明](2026-12-31-business-system-integration-guide.md)
 
 ## 1. 两种连接
 
@@ -42,7 +42,7 @@ amuxd approval call crm PATCH /customers/C001 --body-file body.json --reason "�
 
 邮箱是平台上已验证的真实邮箱，是双方对应账号的唯一标识。发起人没有已验证邮箱时不签发，返回 `requester_email_missing`。
 
-业务系统要做的事：用公钥验签，核对 `aud`、有效期、方法、路径和内容摘要，同一个 `jti` 只接受一次，然后按 `requester`（以及有的话 `approver`）自己的权限处理。
+业务系统要做的事：用公钥验签，核对 `aud`、有效期、方法、路径和内容摘要，同一个 `jti` 只接受一次，然后按 `requester`（以及有的话 `approver`）自己的权限处理。细节和自测清单见[接入说明](2026-12-31-business-system-integration-guide.md)。
 
 ## 3. 业务系统的三种回答
 
@@ -128,16 +128,14 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 - **数据库**：全部迁移在 CI 使用的 Postgres 镜像上应用成功（`20261231160000` 是第一次应用）。新增 `tests/080_approval_token_calls.sql`，46 条断言全部通过：调用记录表的约束和权限、`approval_requester_email` 的取值规则、令牌连接批准后变成 `approved`、`approval_take_for_agent` 只交一次且只交给提交的 agent、批准后没人执行会过期并通知会话。全量 238 个测试文件跑了一遍，237 个通过；`app_promotion_requests.test.sql` 因为拿不到表锁失败一次，单独重跑通过，和审批无关。
 - **桌面和网页端**（`packages/app`）：审批相关 10 个测试文件 73 条全部通过，改动的文件 ESLint 通过。这一轮补了两处：审批人批准令牌连接的申请后提示「已批准，等待执行」；三种新的失败原因（批准后业务系统仍要求审批、发起人或审批人没有已验证的邮箱）有了中英文说明。全量 `tsc` 只剩 `src/lib/dynamic-ui/streaming.ts` 的两条报错，是开发机上依赖目录缺 `@json-render` 包，和这批改动无关。
 
+- **CI**（#2889，提交 `535293f3a`，2027-01-01）：全部检查通过，包括 Daemon Unit Tests (Linux)、Daemon (Windows)、Rust Format & Clippy、Database Tests (pgTAP)、Cloud API 和前端检查。
+
 ### 还没有验证的
 
-1. **daemon 没有编译通过过，它的测试一条都没有运行过。** 在 Docker 里启动过一次测试构建，21 分钟内没有出现编译错误，但没有等到链接和运行就停了；那一次构建不包含后来加进 `http/server.rs` 的路由测试。上线前要跑 `pnpm rust:check` 和 `pnpm daemon:test`，重点是：
-   - `http/approval_token.rs`：除原有 4 条外新增 10 条，用本机的一个假业务系统验证带凭证发送一次、请求头和 body 原样、五种结果的上报、不跟随重定向、路径不能离开连接的主机、成功后上报丢失仍算成功、回显里的凭证被遮盖。为了连本机的假业务系统，`target_url` 只在 `cfg(test)` 下接受 `http://127.0.0.1`，正式构建仍然只接受 https。
-   - `http/server.rs`：`a_token_connection_request_is_sent_from_this_machine`，从 `approval-calls` 和 `approval-requests/:id/run` 两条路由走完整流程。
-   - `cli/approval.rs` 的 `run_takes_only_the_request_id`，`daemon/server/messaging.rs` 的 `an_approved_request_tells_the_agent_the_one_command_to_run`。
-2. 用一个真实的测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
-3. `redocly lint` 检查契约。
+1. 用一个真实的测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
+2. `redocly lint` 检查契约。
 
-部署顺序：先应用迁移 `20261231150000` 和 `20261231160000`，再发布 Cloud API，最后发布 daemon。旧版 daemon 遇到这类连接会被云端拒绝（`approval_connection_token_mode`），不会发出请求。新版 daemon 遇到还没有新接口的旧云端，会退回原来的 `approval-calls`。
+部署顺序：先依次应用迁移 `20261231140000`、`20261231150000` 和 `20261231160000`，再发布 Cloud API，最后发布 daemon。旧版 daemon 遇到这类连接会被云端拒绝（`approval_connection_token_mode`），不会发出请求。新版 daemon 遇到还没有新接口的旧云端，会退回原来的 `approval-calls`。
 
 ### 还没有做的
 
@@ -145,3 +143,20 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 - 调用记录（`approval_token_calls`）还没有查看界面。
 - 网页端审批按钮的文字仍是「批准并执行」，对令牌连接来说批准后是由 agent 所在的机器执行。
 - 云端代发的连接和接口规则的配置权限没有改动，仍然可以由受管理员委托的 agent 配置。
+
+## 9. 上线前要满足的条件
+
+这类连接没有单独的功能开关。代码部署后，团队所有者或管理员就能新建。在一个环境里接入真实业务系统之前，要逐项确认：
+
+| # | 条件 | 为什么 | 怎么确认 |
+|---|---|---|---|
+| 1 | **注册和修改邮箱都必须验证新邮箱**：认证服务的 `GOTRUE_MAILER_AUTOCONFIRM` 为 `false`（自部署模板里是 `ENABLE_EMAIL_AUTOCONFIRM`） | 凭证只靠邮箱认人。`PATCH /v1/auth/user` 把请求原样转给认证服务；自动确认打开时，成员可以把邮箱改成一个只在业务系统里存在的人，冒用他的身份。**这一项不满足就不能上线** | 查该环境认证服务的实际配置，再用测试账号改邮箱，确认必须通过新邮箱的验证。2026-09 的[一份设计文档](2026-09-08-apps-login-and-custom-domain-design.md)记录过线上是 `true`，现在的值还没有核实 |
+| 2 | 平台生成的合成邮箱都不会被当成真邮箱 | `amux.approval_requester_email` 只排除 `teamclu.wecom`、`teamclu.dingtalk`、`teamclu.feishu`、`teamclu.email`、`teamclu.mobile`、`teamclu.support`。`PHONE_EMAIL_DOMAIN` 配成别的域名，或合作方免登用了别的 `provider` 名时，合成邮箱会被签进凭证 | 核对 `PHONE_EMAIL_DOMAIN` 和已启用的免登 `provider`。有不在名单里的，先补上再使用 |
+| 3 | 会用到的成员（包括审批人）都绑定了公司邮箱 | 扫码和手机号登录的账号默认只有合成邮箱。发起人没有真邮箱时拿不到凭证；审批人没有真邮箱时仍能点批准，但执行时审批单会失败 | 逐个核对名单 |
+| 4 | 扫码登录后绑定邮箱的成员，平台能找到他的真邮箱 | 真邮箱在另一个登录账号上，靠 `amux.person_identities` 关联。关联到多个不同的真邮箱时同样取不到 | 在该环境里用一个已绑定邮箱的扫码成员发一次请求，确认拿到凭证 |
+| 5 | 给多人用的 agent 跑在专用的机器或专用的系统用户下，审批人不要在那台机器上登录桌面端 | 审批人和 agent 分开，批准这一步才是独立的 | 检查 agent 的部署位置 |
+| 6 | 业务系统已经停掉 agent 旧凭据的写权限 | 否则可以绕开凭证直接写 | 用旧凭据调写接口，确认被拒绝 |
+| 7 | 审批角色里的人在业务系统里有相应权限 | 否则批准了也会被业务系统拒绝 | 和业务方核对名单，走一遍审批流程 |
+| 8 | 业务方知道平台允许自己批准自己的申请 | 审批角色里的成员可以批准自己发起的请求，凭证里 `approver` 和 `requester` 相同。不允许这样做的接口要由业务系统拒绝 | 和业务方逐个确认允许审批的接口 |
+
+另外两点限制：业务系统地址必须是 https；涉及资金的接口上线前要单独评估。
