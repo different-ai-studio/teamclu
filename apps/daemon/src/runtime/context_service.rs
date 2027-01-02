@@ -11,11 +11,13 @@ use super::context_registry::{
     HostProcessRegistry, ResolveError, ResolveRuntimeContextRequest, ResolveRuntimeContextResponse,
     RuntimeContextRegistry,
 };
+use super::turn_credits::TurnCreditLedger;
 use crate::proto::amux;
 
 #[derive(Clone)]
 pub struct RuntimeContextService {
     inner: Arc<RwLock<RuntimeContextServiceInner>>,
+    turn_credits: TurnCreditLedger,
 }
 
 struct RuntimeContextServiceInner {
@@ -48,6 +50,7 @@ impl RuntimeContextService {
                 base_url: None,
                 socket_path: None,
             })),
+            turn_credits: TurnCreditLedger::new(),
         }
     }
 
@@ -239,6 +242,17 @@ impl RuntimeContextService {
             .hosts
             .revoke_generation(backend_kind, host_generation_id);
         inner.host_worktrees.remove(host_generation_id);
+    }
+
+    pub fn turn_credits(&self) -> &TurnCreditLedger {
+        &self.turn_credits
+    }
+
+    pub fn teamclu_session_for_backend_session(&self, backend_session_id: &str) -> Option<String> {
+        self.inner
+            .read()
+            .registry
+            .teamclu_session_for_backend_session(backend_session_id)
     }
 
     pub fn resolve_with_token(

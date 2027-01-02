@@ -1621,6 +1621,8 @@
       "statusLabel": "no final reply",
       "description": "没有额外的文字回复。"
     },
+    "replyCredits": "消耗 {{points}} 积分",
+    "replyCreditsShort": "{{points}} 积分",
     "turnFailed": {
       "failedTitle": "本轮失败",
       "statusLabel": "provider error",
