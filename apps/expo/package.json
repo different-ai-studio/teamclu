@@ -16,7 +16,7 @@
     "@json-render/core": "^0.24.0",
     "@json-render/react-native": "^0.24.0",
     "@react-native-async-storage/async-storage": "2.2.0",
-    "@sentry/cli": "3.8.2",
+    "@sentry/cli": "4.9.0",
     "@sentry/react-native": "~8.37.0",
     "@shopify/flash-list": "2.3.3",
     "@teamclu/app": "workspace:*",
