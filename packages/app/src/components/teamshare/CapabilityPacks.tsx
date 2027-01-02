@@ -671,7 +671,7 @@ export function CapabilityPackDetail({ slug }: { slug: string }) {
               <p className="text-[12.5px] leading-relaxed text-ink-2">
                 {t(
                   'teamShare.packsRemoteOauthMcpNote',
-                  'Install adds the official remote MCP for this machine’s agent. The first connection opens the vendor’s browser sign-in. Tokens stay on this machine.',
+                  'Install adds the official remote MCP for this machine’s agent. Ask the agent in a chat to connect it, and the vendor’s browser sign-in opens. Tokens stay on this machine.',
                 )}
               </p>
             ) : (

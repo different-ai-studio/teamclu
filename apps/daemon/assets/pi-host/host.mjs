@@ -467,6 +467,7 @@ async function adoptSession(sessionManager) {
   });
 
   sessions.set(sessionId, { session, unsubscribe });
+  shareToolRefresh(session);
   return { sessionId, session };
 }
 
@@ -491,6 +492,25 @@ function scopeRunnerInvalidation(session) {
   }
   invalidateRunnerOnly.keepsSharedRuntime = true;
   runner.invalidate = invalidateRunnerOnly;
+}
+
+/**
+ * Each bind points the shared runtime's `refreshTools` at the newest session,
+ * so a tool registered later (an MCP server after sign-in) would reach only
+ * that one. Refresh every open session instead.
+ */
+function shareToolRefresh(session) {
+  const runtime = session?.extensionRunner?.runtime;
+  if (!runtime || typeof session._refreshToolRegistry !== "function") return;
+  runtime.refreshTools = () => {
+    for (const entry of sessions.values()) {
+      try {
+        entry.session._refreshToolRegistry();
+      } catch (e) {
+        log(`tool refresh failed: ${e}`);
+      }
+    }
+  };
 }
 
 async function closeSession(sessionId) {

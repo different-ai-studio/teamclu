@@ -37,8 +37,9 @@
  * official `@modelcontextprotocol/sdk`, which `amuxd pi install` installs into
  * this file's directory (`pi_install::mcp_sdk`). Local (stdio) and remote
  * (streamable HTTP, falling back to SSE) servers are both supported.
- * A remote server that answers 401 starts browser OAuth on a loopback
- * callback; tokens stay in `~/.amuxd/mcp-oauth/`.
+ * A remote server that answers 401 gets a `<server>_sign_in` tool; browser
+ * OAuth on a loopback callback starts only when a tool is used. Tokens stay
+ * in `~/.amuxd/mcp-oauth/`.
  *
  * ## Tool calls
  *
@@ -56,11 +57,7 @@ import {
   withoutKnowledgeMark,
 } from "./knowledge-gate.mjs";
 import { withShellSession } from "./shell-session.mjs";
-import {
-  headersHaveAuthorization,
-  isMcpUnauthorized,
-  startMcpOAuth,
-} from "./mcp-oauth.mjs";
+import { createMcpOAuth, headersHaveAuthorization, mcpOAuthErrorCode } from "./mcp-oauth.mjs";
 
 // Loose ExtensionAPI typing: the real types live in
 // @earendil-works/pi-coding-agent, which is not a dependency of this directory
@@ -740,6 +737,7 @@ type Sdk = {
   StreamableHTTPClientTransport: any;
   SSEClientTransport: any;
   ToolListChangedNotificationSchema: any;
+  auth: any;
 };
 
 const SDK_STATE: { promise: Promise<Sdk | null> | null } = ((globalThis as any).__teamcluMcpSdk ??= {
@@ -749,12 +747,13 @@ const SDK_STATE: { promise: Promise<Sdk | null> | null } = ((globalThis as any).
 function loadSdk(): Promise<Sdk | null> {
   SDK_STATE.promise ??= (async () => {
     try {
-      const [client, stdio, streamable, sse, types] = await Promise.all([
+      const [client, stdio, streamable, sse, types, auth] = await Promise.all([
         import("@modelcontextprotocol/sdk/client/index.js"),
         import("@modelcontextprotocol/sdk/client/stdio.js"),
         import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
         import("@modelcontextprotocol/sdk/client/sse.js"),
         import("@modelcontextprotocol/sdk/types.js"),
+        import("@modelcontextprotocol/sdk/client/auth.js"),
       ]);
       return {
         Client: (client as any).Client,
@@ -762,6 +761,7 @@ function loadSdk(): Promise<Sdk | null> {
         StreamableHTTPClientTransport: (streamable as any).StreamableHTTPClientTransport,
         SSEClientTransport: (sse as any).SSEClientTransport,
         ToolListChangedNotificationSchema: (types as any).ToolListChangedNotificationSchema,
+        auth,
       };
     } catch (e) {
       console.error(
@@ -847,12 +847,26 @@ const MAX_TOOL_PAGES = 50;
 /** Upper bound on one MCP tool call that keeps reporting progress. */
 const MCP_CALL_MAX_TOTAL_MS = 60 * 60_000;
 
+type McpOAuth = ReturnType<typeof createMcpOAuth>;
+
+function oauthFor(label: string, spec: McpServerSpec, sdk: Sdk): McpOAuth | null {
+  if (!isRemote(spec)) return null;
+  const headers = resolveVars(spec.headers);
+  return headersHaveAuthorization(headers) ? null : createMcpOAuth(label, spec.url, sdk.auth, { headers });
+}
+
 /** One connected MCP server. */
 class McpBridge {
   private constructor(
     readonly client: any,
     readonly label: string,
+    private readonly oauth: McpOAuth | null = null,
   ) {}
+
+  /** `e`, or the OAuth outcome behind it. */
+  explain(e: unknown): unknown {
+    return this.oauth ? this.oauth.explain(e) : e;
+  }
 
   static async connect(label: string, spec: McpServerSpec, sdk: Sdk): Promise<McpBridge> {
     const make = () =>
@@ -861,39 +875,30 @@ class McpBridge {
       const url = new URL(spec.url);
       const headers = resolveVars(spec.headers);
       const requestInit = { headers };
-      const oauth = headersHaveAuthorization(headers) ? null : await startMcpOAuth(label, spec.url);
-      const transportOpts = oauth ? { requestInit, authProvider: oauth.provider } : { requestInit };
+      // OAuth lives in `fetch`, so the transport never starts a flow itself.
+      const oauth = oauthFor(label, spec, sdk);
+      const transportOpts = oauth ? { requestInit, fetch: oauth.fetch } : { requestInit };
       const connectRemote = async (Transport: any) => {
         const client = make();
-        const transport = new Transport(url, transportOpts);
         try {
-          await client.connect(transport);
-          return client;
+          await client.connect(new Transport(url, transportOpts));
+          return new McpBridge(client, label, oauth);
         } catch (e) {
-          if (!oauth || !isMcpUnauthorized(e)) throw e;
-          const code = await oauth.waitForCode();
-          await transport.finishAuth(code);
-          const retry = make();
-          await retry.connect(new Transport(url, transportOpts));
-          return retry;
+          throw oauth ? oauth.explain(e) : e;
         }
       };
       try {
-        try {
-          return new McpBridge(await connectRemote(sdk.StreamableHTTPClientTransport), label);
-        } catch (e) {
-          // A 401 is an OAuth challenge, not a transport mismatch. Falling
-          // through to SSE would hide the sign-in the member still needs.
-          if (oauth && isMcpUnauthorized(e)) throw e;
-          // Servers that only speak the older HTTP+SSE transport reject the
-          // streamable POST. A fresh Client per attempt: one whose connect threw
-          // already holds a dead transport.
-          const client = await connectRemote(sdk.SSEClientTransport);
-          console.error(`[teamclu] MCP ${label}: streamable HTTP failed, using SSE (${e})`);
-          return new McpBridge(client, label);
-        }
-      } finally {
-        oauth?.close();
+        return await connectRemote(sdk.StreamableHTTPClientTransport);
+      } catch (e) {
+        // A 401 is an auth challenge, not a transport mismatch. Falling
+        // through to SSE would hide it.
+        if (mcpOAuthErrorCode(e) || (oauth && (e as any)?.code === 401)) throw e;
+        // Servers that only speak the older HTTP+SSE transport reject the
+        // streamable POST. A fresh Client per attempt: one whose connect threw
+        // already holds a dead transport.
+        const bridge = await connectRemote(sdk.SSEClientTransport);
+        console.error(`[teamclu] MCP ${label}: streamable HTTP failed, using SSE (${e})`);
+        return bridge;
       }
     }
     const [command, ...args] = spec.command;
@@ -1134,6 +1139,11 @@ type BridgeEntry = {
   disposed?: boolean;
   /** A fresh handshake that replaces `ready`; concurrent callers share one. */
   reconnect?: () => Promise<McpBridge>;
+  /** Set while the server waits for an interactive OAuth sign-in. The entry
+   *  stays registered, offering its cached tools and a sign-in tool. */
+  needsAuth?: { cause: unknown };
+  /** Runs the interactive sign-in and connects. Only tool calls use it. */
+  signIn?: (explicit: boolean, signal?: AbortSignal) => Promise<McpBridge>;
 };
 
 const BRIDGE_REGISTRY: Map<string, BridgeEntry> = ((globalThis as any).__teamcluMcpBridges ??=
@@ -1238,6 +1248,9 @@ function mcpTiming(label: string, what: string): void {
   console.error(`[teamclu] MCP ${label}: ${what} (host pid=${process.pid})`);
 }
 
+/** How long one tool call waits for the user to finish a browser sign-in. */
+const MCP_SIGN_IN_WAIT_MS = 2 * 60_000;
+
 /**
  * How long a session start waits for a server it has never listed before.
  * Long enough for a local binary (teamclu-introspect: ~100ms), far short of an
@@ -1259,7 +1272,7 @@ async function handshake(
     return { bridge, tools };
   } catch (e) {
     void bridge.close(); // never leak a connection whose listing failed
-    throw e;
+    throw bridge.explain(e);
   }
 }
 
@@ -1278,7 +1291,13 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
   const signature = bridgeSignature(spec);
   const existing = BRIDGE_REGISTRY.get(label);
   if (existing) {
-    if (existing.signature === signature) return existing;
+    if (existing.signature === signature) {
+      // Another host may have signed in since this one was refused.
+      if (existing.needsAuth && existing.reconnect && oauthFor(label, spec, sdk)?.hasTokens()) {
+        existing.reconnect().catch(() => {});
+      }
+      return existing;
+    }
     disposeEntry(existing);
     BRIDGE_REGISTRY.delete(label);
   }
@@ -1314,12 +1333,93 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
     });
   };
 
+  const oauth = oauthFor(label, spec, sdk);
+
+  /** Parks the entry until someone signs in. False for any other failure. */
+  const awaitSignIn = (entry: BridgeEntry, e: unknown): boolean => {
+    if (!oauth || mcpOAuthErrorCode(e) !== "required") return false;
+    entry.needsAuth = { cause: e };
+    entry.stale = true;
+    mcpTiming(label, "sign-in required; waiting for the user to ask for it");
+    const target = WATCH_STATE.target;
+    if (target && !entry.disposed) {
+      try {
+        registerBridgeTools(target.pi, target.ownTools, label, entry);
+      } catch (err) {
+        console.error(`[teamclu] MCP ${label}: cannot register the sign-in tool (${err})`);
+      }
+    }
+    return true;
+  };
+
+  let inFlight: Promise<McpBridge> | undefined;
+
+  const armSignIn = (entry: BridgeEntry) => {
+    if (!oauth) return;
+    entry.signIn = async (explicit, signal) => {
+      if (entry.disposed) throw new Error(`MCP server ${label} is no longer configured`);
+      const tool = signInToolName(label);
+      if (!explicit && oauth.coolingDown()) {
+        throw new Error(
+          `${label} needs the user to sign in, and the last attempt did not finish. ` +
+            `Do not retry on your own. When the user wants to sign in, call ${tool}.`,
+        );
+      }
+      if (explicit && !entry.needsAuth) {
+        try {
+          return await (entry.stale ? entry.reconnect!() : entry.ready);
+        } catch (e) {
+          if (!(entry as BridgeEntry).needsAuth) throw e;
+        }
+      }
+      const flow = oauth.signIn((entry as BridgeEntry).needsAuth?.cause);
+      // Keeps going if this call stops waiting, so a late approval still lands.
+      const connected = flow.done.then(async () => {
+        // A handshake that began before the tokens landed may still be failing.
+        if (inFlight) await inFlight.catch(() => {});
+        return entry.reconnect!();
+      });
+      connected.catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      const gaveUp = new Promise<"wait">((resolve, reject) => {
+        timer = setTimeout(() => resolve("wait"), MCP_SIGN_IN_WAIT_MS);
+        onAbort = () => reject(new Error(`Stopped waiting for the ${label} sign-in.`));
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      try {
+        const outcome = await Promise.race([connected, gaveUp]);
+        if (outcome !== "wait") return outcome;
+      } catch (e) {
+        if (!mcpOAuthErrorCode(e)) throw e;
+        throw new Error(`${(e as Error).message}. Do not retry on your own. When the user wants to try again, call ${tool}.`);
+      } finally {
+        clearTimeout(timer);
+        if (onAbort) signal?.removeEventListener("abort", onAbort);
+      }
+      const link = await Promise.race([flow.url, Promise.resolve("")]);
+      throw new Error(
+        `The ${label} sign-in is still waiting for the user. ` +
+          (link ? `Give them this link to open in a browser on the computer running this agent: ${link}\n` : "") +
+          `End your turn and ask them to tell you when they are done.`,
+      );
+    };
+  };
+
   const armReconnect = (entry: BridgeEntry) => {
-    let inFlight: Promise<McpBridge> | undefined;
+    armSignIn(entry);
     entry.reconnect = () =>
       (inFlight ??= (async () => {
         try {
-          const { bridge, tools } = await handshake(label, spec, sdk);
+          let result: Awaited<ReturnType<typeof handshake>>;
+          try {
+            result = await handshake(label, spec, sdk);
+          } catch (e) {
+            awaitSignIn(entry, e);
+            throw e;
+          }
+          const { bridge, tools } = result;
           if (entry.disposed) {
             void bridge.close();
             throw new Error(`MCP server ${label} is no longer configured`);
@@ -1328,6 +1428,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
           entry.provisional = false;
           entry.ready = Promise.resolve(bridge);
           entry.stale = false;
+          entry.needsAuth = undefined;
           writeToolCache(label, signature, tools);
           adopt(entry, bridge);
           // The restarted server may offer tools the old one did not.
@@ -1343,6 +1444,31 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
 
   const cached = readToolCache(label, signature);
   mcpTiming(label, cached ? "tool cache hit; connecting in the background" : "no tool cache; waiting for the handshake");
+
+  const parked = (cause: unknown): BridgeEntry => {
+    const ready: Promise<McpBridge> = Promise.reject(cause);
+    ready.catch(() => {});
+    const entry: BridgeEntry = {
+      ready,
+      signature,
+      tools: cached ?? [],
+      provisional: true,
+      stale: true,
+      needsAuth: { cause },
+    };
+    BRIDGE_REGISTRY.set(label, entry);
+    armReconnect(entry);
+    return entry;
+  };
+  if (oauth?.needsSignIn()) {
+    // Offer the sign-in tool in the first prompt; the probe still notices a
+    // server that has stopped asking.
+    mcpTiming(label, "sign-in required; waiting for the user to ask for it");
+    const entry = parked({ oauthCode: "required" });
+    entry.reconnect!().catch(() => {});
+    return entry;
+  }
+
   if (cached) {
     const pending = handshake(label, spec, sdk);
     const entry: BridgeEntry = {
@@ -1351,6 +1477,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
       tools: cached,
       provisional: true,
     };
+    entry.ready.catch(() => {});
     BRIDGE_REGISTRY.set(label, entry);
     armReconnect(entry);
     // Derived chain, so `entry.ready` keeps its own rejection for awaiting
@@ -1363,6 +1490,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
         adopt(entry, bridge);
       },
       (e) => {
+        if (awaitSignIn(entry, e)) return;
         // Drop the entry so the next session retries rather than inheriting a
         // bridge that will never answer.
         if (BRIDGE_REGISTRY.get(label) === entry) BRIDGE_REGISTRY.delete(label);
@@ -1385,7 +1513,14 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
     graceTimer = setTimeout(() => resolve(null), MCP_COLD_START_GRACE_MS);
   });
   // A handshake that fails within the grace period still throws to the caller.
-  const settled = await Promise.race([pending, grace]).finally(() => clearTimeout(graceTimer));
+  let settled: Awaited<typeof pending> | null;
+  try {
+    settled = await Promise.race([pending, grace]).finally(() => clearTimeout(graceTimer));
+  } catch (e) {
+    if (!oauth || mcpOAuthErrorCode(e) !== "required") throw e;
+    mcpTiming(label, "sign-in required; waiting for the user to ask for it");
+    return parked(e);
+  }
 
   if (settled) {
     const { bridge, tools } = settled;
@@ -1432,6 +1567,7 @@ async function ensureBridge(label: string, spec: McpServerSpec, sdk: Sdk): Promi
       mcpTiming(label, `connected after the session started; registered ${tools.length} tool(s)`);
     },
     (e) => {
+      if (awaitSignIn(entry, e)) return;
       // Drop the entry so the next session retries.
       if (BRIDGE_REGISTRY.get(label) === entry) BRIDGE_REGISTRY.delete(label);
       console.error(`[teamclu] MCP bridge failed in the background (${label}): ${e}`);
@@ -1619,18 +1755,84 @@ async function callBridgeTool(
   name: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  unattended = false,
 ): Promise<any> {
   const canReconnect = () => !entry.disposed && entry.reconnect !== undefined;
-  // On a cached start the connection may still be opening; this is the only
-  // place that waits for it, and only when a tool is actually used.
-  const bridge = entry.stale && canReconnect() ? await entry.reconnect!() : await entry.ready;
+  const connect = async (): Promise<McpBridge> => {
+    try {
+      // On a cached start the connection may still be opening; this is the only
+      // place that waits for it, and only when a tool is actually used.
+      return entry.stale && canReconnect() ? await entry.reconnect!() : await entry.ready;
+    } catch (e) {
+      if (!entry.needsAuth || !entry.signIn || !canReconnect()) throw e;
+      if (unattended) throw unattendedSignInError(e);
+      return entry.signIn(false, signal);
+    }
+  };
+  const bridge = await connect();
   try {
     return await bridge.callTool(name, args, signal);
   } catch (e) {
-    if (!isNotConnected(e) || !canReconnect()) throw e;
+    if (!canReconnect()) throw e;
+    const cause = bridge.explain(e);
+    if (entry.signIn && mcpOAuthErrorCode(cause) === "required") {
+      // Refused before the tool ran, so retrying after sign-in is safe.
+      entry.needsAuth = { cause };
+      entry.stale = true;
+      void bridge.close();
+      if (unattended) throw unattendedSignInError(cause);
+      return (await entry.signIn(false, signal)).callTool(name, args, signal);
+    }
+    if (!isNotConnected(e)) throw cause;
     entry.stale = true;
-    return (await entry.reconnect!()).callTool(name, args, signal);
+    return (await connect()).callTool(name, args, signal);
   }
+}
+
+/** Sessions running a cron job: nobody is there to finish a browser sign-in. */
+const UNATTENDED_SESSIONS: Set<string> = ((globalThis as any).__teamcluUnattendedSessions ??= new Set());
+
+function isUnattended(ctx?: ExtensionContext): boolean {
+  const id = backendSessionIdFromContext(ctx);
+  return id !== undefined && UNATTENDED_SESSIONS.has(id);
+}
+
+function unattendedSignInError(cause: unknown): Error {
+  const what = (cause as Error)?.message ?? "This MCP server needs the user to sign in";
+  return new Error(`${what}. Sign-in is unavailable in a scheduled run; the user has to do it from a chat.`);
+}
+
+function signInToolName(label: string): string {
+  return registeredName(label, `${sanitizeToolName(label).slice(0, 48)}_sign_in`);
+}
+
+function registerSignInTool(pi: ExtensionAPI, ownTools: Set<string>, label: string, entry: BridgeEntry): void {
+  const name = signInToolName(label);
+  ownTools.add(name);
+  pi.registerTool({
+    name,
+    label: name,
+    description:
+      `Sign in to the ${label} MCP server. Its tools are unavailable until the user signs in. ` +
+      `Calling this opens a browser sign-in page on the computer running this agent and waits for approval. ` +
+      `Call it only when the user asks to use or connect ${label}, and never retry it on your own.`,
+    parameters: { type: "object", properties: {} },
+    async execute(_toolCallId, _params, signal, _onUpdate, ctx) {
+      try {
+        if (isUnattended(ctx) && entry.needsAuth) throw unattendedSignInError(entry.needsAuth.cause);
+        await entry.signIn!(true, signal);
+        registerBridgeTools(pi, ownTools, label, entry);
+        const names = entry.tools.map((t) => registeredName(label, t.name)).join(", ");
+        return { content: [{ type: "text" as const, text: `Signed in to ${label}. Available tools: ${names}` }] };
+      } catch (e) {
+        return toolErrorResult(e);
+      }
+    },
+  });
+}
+
+function toolErrorResult(e: unknown) {
+  return { content: [{ type: "text" as const, text: String((e as Error)?.message ?? e) }], isError: true };
 }
 
 /** Register (or re-register) every tool a bridge currently exposes. Safe to
@@ -1641,6 +1843,7 @@ function registerBridgeTools(
   label: string,
   entry: BridgeEntry,
 ): void {
+  if (entry.needsAuth && entry.signIn) registerSignInTool(pi, ownTools, label, entry);
   for (const tool of entry.tools) {
     const name = registeredName(label, tool.name);
     ownTools.add(name);
@@ -1671,7 +1874,17 @@ function registerBridgeTools(
         } catch {
           return sessionContextUnavailableResult();
         }
-        const result = await callBridgeTool(entry, tool.name, callParams, signal);
+        let result: any;
+        try {
+          result = await callBridgeTool(entry, tool.name, callParams, signal, isUnattended(ctx));
+        } catch (e) {
+          if (entry.needsAuth && entry.signIn && !entry.disposed) {
+            try {
+              registerSignInTool(pi, ownTools, label, entry);
+            } catch {}
+          }
+          throw e;
+        }
         return { content: toPiContent(result), isError: result?.isError === true };
       },
     });
@@ -2336,6 +2549,10 @@ export default async function (pi: ExtensionAPI) {
         : undefined;
 
       knowledgeGate.onUserMessage(backendSessionId, event.prompt);
+      if (backendSessionId && typeof event.prompt === "string") {
+        if (isCronJobPrompt(event.prompt)) UNATTENDED_SESSIONS.add(backendSessionId);
+        else UNATTENDED_SESSIONS.delete(backendSessionId);
+      }
       const extra = [
         append,
         KNOWLEDGE_VAULT_PROMPT,

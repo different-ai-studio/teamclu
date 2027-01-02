@@ -108,6 +108,10 @@ MCP support」），所以 **TeamClu extension 本身就是 MCP 客户端**，�
   的那个 npx server。config 文件有 watcher，改 `mcp` 表无需重启 pi。
 - **工具名**：默认原样注册（`browser_click` 还是 `browser_click`），只有真撞名
   才给后来者加 `<server>_` 前缀，先到先得，与注册顺序无关。
+- **远程 OAuth**（`mcp-oauth.mjs`）：令牌和签发它的 `client_id` 成对存在
+  `~/.amuxd/mcp-oauth/`，多个 host 通过文件锁串行刷新。后台连接只静默刷新，
+  刷新不了就注册 `<server>_sign_in` 工具；只有用户在对话里用到该 server 的工具时
+  才打开浏览器授权，同一 server 跨进程只跑一个授权流程，定时任务里不发起授权（#2818）。
 
 **安装**：SDK 不是可选项——没有它就没有 remote-tools、没有任何团队工具。
 `pi_install::mcp_sdk` 把 `@modelcontextprotocol/sdk` 装进 extension 物化目录
