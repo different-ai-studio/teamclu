@@ -48,6 +48,7 @@ pub mod team_skills;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod turn_aggregator;
+pub mod turn_credits;
 pub mod turn_reply;
 pub mod turn_trace;
 pub mod well_known_bin;

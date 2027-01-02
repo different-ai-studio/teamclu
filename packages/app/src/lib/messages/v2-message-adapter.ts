@@ -196,6 +196,7 @@ function adaptTeamcluMessageToSdk(m: TeamcluMessage): SdkMessage {
                 : undefined,
     nativeSkillViolations,
     turnFailureReason: failed ? turnFailureReasonFromReplies([m]) : undefined,
+    credits: m.kind === MessageKind.AGENT_REPLY ? creditsFromReplies([m]) : undefined,
     parts: displayContent
       ? [
           {
@@ -267,11 +268,13 @@ function withTurnReplyExtras(
   }
   const memoryCitations = Array.from(citationsById.values());
   const memoryProposedCandidateIds = Array.from(candidateIds);
+  const credits = creditsFromReplies(uniqueReplies);
   if (
     !replyAttachments?.length &&
     knowledgeSources.length === 0 &&
     memoryCitations.length === 0 &&
-    memoryProposedCandidateIds.length === 0
+    memoryProposedCandidateIds.length === 0 &&
+    credits === undefined
   ) {
     return msg;
   }
@@ -281,7 +284,17 @@ function withTurnReplyExtras(
     ...(knowledgeSources.length > 0 ? { knowledgeSources } : {}),
     ...(memoryCitations.length ? { memoryCitations } : {}),
     ...(memoryProposedCandidateIds.length ? { memoryProposedCandidateIds } : {}),
+    ...(credits !== undefined ? { credits } : {}),
   };
+}
+
+function creditsFromReplies(replies: TeamcluMessage[]): number | undefined {
+  for (let i = replies.length - 1; i >= 0; i--) {
+    const raw = parseMetadata(replies[i]).credits;
+    const credits = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+    if (Number.isFinite(credits) && credits > 0) return credits;
+  }
+  return undefined;
 }
 
 function parseMetadata(m: TeamcluMessage): Record<string, unknown> {

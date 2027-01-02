@@ -793,6 +793,15 @@ impl DaemonServer {
                                     );
                             }
                         }
+                        // Only team-gateway calls land in this ledger, so a
+                        // recorded sum belongs on this turn's reply. Custom
+                        // models never add to it.
+                        if let Some(credits) = self.runtime_context.turn_credits().take(agent_id) {
+                            metadata_json = crate::runtime::turn_credits::stamp_credits(
+                                &metadata_json,
+                                credits,
+                            );
+                        }
                     }
                     let mut cloud_ok = true;
                     let mut trace_targets = Vec::new();
@@ -909,6 +918,9 @@ impl DaemonServer {
             )
         {
             self.turn_traces.discard(agent_id);
+            // Persist already took the sum. Anything left belongs to a turn
+            // that never wrote a reply, and must not land on the next one.
+            let _ = self.runtime_context.turn_credits().take(agent_id);
         }
 
         if defer_idle_status_update {
