@@ -2,40 +2,51 @@ import * as React from "react";
 import { useActorPresenceStore } from "@/stores/actor-presence-store";
 import { useRuntimeStateStore } from "@/stores/runtime-state-store";
 import { useSessionStore } from "@/stores/session-store";
-import { useV2StreamingStore } from "@/stores/v2-streaming-store";
+import {
+  isStreamInterruptible,
+  useV2StreamingStore,
+} from "@/stores/v2-streaming-store";
 import { selectSessionParentLinks } from "@/lib/session/session-parent-links";
 import {
   actorPresenceFingerprint,
   buildSessionListActivityMap,
+  isLiveStreamStaleForSessionList,
   runtimeActivityFingerprint,
   streamingActivityFingerprint,
 } from "@/lib/session/session-list-activity";
-import { findStaleLiveStreams } from "@/lib/stream/stale-stream-recovery";
 
 const STALE_SWEEP_INTERVAL_MS = 10_000;
 
-function computeStaleStreamKey(now: number): string {
+function evaluateStaleStreams(now: number): {
+  staleKey: string;
+  hasUnexpiredStream: boolean;
+} {
   const byKey = useV2StreamingStore.getState().byKey;
-  if (Object.keys(byKey).length === 0) return "";
+  const entries = Object.entries(byKey);
+  if (entries.length === 0) {
+    return { staleKey: "", hasUnexpiredStream: false };
+  }
   const byRuntimeId = useRuntimeStateStore.getState().byRuntimeId;
   const byActorId = useActorPresenceStore.getState().byActorId;
-  const stale = findStaleLiveStreams({
-    byKey,
-    byRuntimeId,
-    now,
-    presenceOf: (actorId) => {
-      const entry = byActorId[actorId];
-      if (!entry) return { presence: "unknown", offlineSince: null };
-      return entry.online
-        ? { presence: "online", offlineSince: null }
-        : { presence: "offline", offlineSince: entry.lastUpdated };
-    },
-  });
-  if (stale.length === 0) return "";
-  return stale
-    .map((s) => `${s.sessionId}::${s.actorId}`)
-    .sort()
-    .join("|");
+  const stale: string[] = [];
+  let hasUnexpiredStream = false;
+
+  for (const [key, entry] of entries) {
+    if (entry.offlineInterruptedAt != null || !isStreamInterruptible(entry)) {
+      continue;
+    }
+    const presence = byActorId[entry.actorId];
+    if (presence && !presence.online) continue;
+
+    if (isLiveStreamStaleForSessionList(entry, byRuntimeId, now)) {
+      stale.push(key);
+    } else {
+      hasUnexpiredStream = true;
+    }
+  }
+
+  stale.sort();
+  return { staleKey: stale.join("|"), hasUnexpiredStream };
 }
 
 export function useSessionListActivityMap(activeSessionId: string | null) {
@@ -63,21 +74,27 @@ export function useSessionListActivityMap(activeSessionId: string | null) {
     actorPresenceFingerprint(s.byActorId),
   );
 
-  // Re-evaluate stale-stream detection periodically only while a stream is live.
+  // Re-evaluate stale-stream detection periodically only while an unexpired
+  // live stream exists; stop ticking once all streams settle or expire.
   const [staleKey, setStaleKey] = React.useState(() =>
-    streamingKey ? computeStaleStreamKey(Date.now()) : "",
+    streamingKey ? evaluateStaleStreams(Date.now()).staleKey : "",
   );
   React.useEffect(() => {
     if (!streamingKey) {
       setStaleKey((prev) => (prev === "" ? prev : ""));
       return;
     }
-    const sync = () => {
-      const next = computeStaleStreamKey(Date.now());
-      setStaleKey((prev) => (prev === next ? prev : next));
-    };
-    sync();
-    const timer = window.setInterval(sync, STALE_SWEEP_INTERVAL_MS);
+    const initial = evaluateStaleStreams(Date.now());
+    setStaleKey((prev) => (prev === initial.staleKey ? prev : initial.staleKey));
+    if (!initial.hasUnexpiredStream) return;
+
+    const timer = window.setInterval(() => {
+      const next = evaluateStaleStreams(Date.now());
+      setStaleKey((prev) => (prev === next.staleKey ? prev : next.staleKey));
+      if (!next.hasUnexpiredStream) {
+        window.clearInterval(timer);
+      }
+    }, STALE_SWEEP_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [streamingKey, runtimeKey, presenceKey]);
 

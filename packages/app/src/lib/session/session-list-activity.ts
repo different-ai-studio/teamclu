@@ -3,11 +3,12 @@ import {
   classifySessionListKind,
   type SessionListKind,
 } from "@/lib/session/session-list-kind";
+import { isTerminalAgentStatus } from "@/lib/stream/live-agent-stream";
+import { STREAM_SILENCE_RECOVERY_MS } from "@/lib/stream/stale-stream-recovery";
 import {
-  findStaleLiveStreams,
-  type AgentPresenceProbe,
-} from "@/lib/stream/stale-stream-recovery";
-import type { RuntimeStateEntry } from "@/stores/runtime-state-store";
+  resolveSessionAttachmentEntry,
+  type RuntimeStateEntry,
+} from "@/stores/runtime-state-store";
 import type {
   PendingQuestionState,
   Session,
@@ -42,7 +43,8 @@ export interface SessionListActivity {
 
 export type KindActivityCounts = {
   running: number;
-  waiting: number;
+  question: number;
+  retry: number;
 };
 
 export type ActivityByKind = Record<SessionListKind, KindActivityCounts>;
@@ -97,20 +99,24 @@ const KIND_FALLBACK_LABELS: Record<string, string> = {
   think: "Think",
 };
 
+function stripToolPrefix(rawName: string): string {
+  const trimmed = rawName.trim();
+  if (trimmed.startsWith("mcp__")) {
+    const parts = trimmed.split("__").filter(Boolean);
+    if (parts.length >= 3) {
+      return parts.slice(2).join("__");
+    }
+  } else if (trimmed.includes("/")) {
+    const tail = trimmed.split("/").pop()?.trim();
+    if (tail) return tail;
+  }
+  return trimmed;
+}
+
 export function formatActivityToolName(
   call: Pick<ToolCall, "name" | "toolKind">,
 ): string {
-  let raw = (call.name || "").trim();
-  if (raw.startsWith("mcp__")) {
-    const parts = raw.split("__").filter(Boolean);
-    if (parts.length >= 3) {
-      raw = parts.slice(2).join("__");
-    }
-  } else if (raw.includes("/")) {
-    const tail = raw.split("/").pop()?.trim();
-    if (tail) raw = tail;
-  }
-
+  const raw = stripToolPrefix(call.name || "");
   const lower = raw.toLowerCase();
   if (lower && KNOWN_TOOL_LABELS[lower]) {
     return KNOWN_TOOL_LABELS[lower];
@@ -130,8 +136,8 @@ function findActiveToolCall(entry: AgentStreamEntry): ToolCall | undefined {
   for (let i = calls.length - 1; i >= 0; i -= 1) {
     const call = calls[i];
     if (call.status !== "calling" && call.status !== "waiting") continue;
-    const nameLower = (call.name || "").trim().toLowerCase();
-    if (nameLower === "question") continue;
+    const shortLower = stripToolPrefix(call.name || "").toLowerCase();
+    if (shortLower === "question") continue;
     return call;
   }
   return undefined;
@@ -148,10 +154,47 @@ export function extractStreamActivityDetail(entry: AgentStreamEntry): {
       toolName: formatActivityToolName(activeTool),
     };
   }
-  if (entry.outputText.trim().length > 0 || entry.turnPhase === "awaiting_reply") {
+  if (/\S/.test(entry.outputText) || entry.turnPhase === "awaiting_reply") {
     return { phase: "responding" };
   }
   return { phase: "thinking" };
+}
+
+function hasToolCallInFlight(entry: AgentStreamEntry): boolean {
+  return (entry.toolCalls ?? []).some(
+    (call) => call.status === "calling" || call.status === "waiting",
+  );
+}
+
+/**
+ * Determine whether an interruptible stream entry is stale for session-list
+ * display. Unlike `findStaleLiveStreams` (which gates `active: true` for chat
+ * recovery), this also checks `active: false` entries left behind by
+ * `finalize()` so an orphaned finalized turn can never spin forever.
+ */
+export function isLiveStreamStaleForSessionList(
+  entry: AgentStreamEntry,
+  runtimeById: Record<string, RuntimeStateEntry>,
+  now: number,
+  silenceMs = STREAM_SILENCE_RECOVERY_MS,
+): boolean {
+  const runtime = resolveSessionAttachmentEntry(
+    entry.actorId,
+    entry.sessionId,
+    runtimeById,
+  );
+
+  if (
+    runtime &&
+    isTerminalAgentStatus(runtime.info.status) &&
+    runtime.statusChangedAt > entry.lastUpdate
+  ) {
+    return true;
+  }
+
+  if (runtime?.info.status === AgentStatus.ACTIVE) return false;
+  if (entry.active && hasToolCallInFlight(entry)) return false;
+  return now - entry.lastUpdate > silenceMs;
 }
 
 function mergeActorIds(
@@ -174,15 +217,14 @@ function mergeActorIds(
   return [...set].sort();
 }
 
-export function resolveSessionActivityOwner(
+function resolveSessionActivityOwnerFromMap(
   sessionId: string | undefined | null,
-  sessions: Pick<Session, "id" | "parentID">[],
+  byId: ReadonlyMap<string, Pick<Session, "id" | "parentID">>,
   fallbackSessionId?: string | null,
 ): string | null {
   const startingId = sessionId || fallbackSessionId || null;
   if (!startingId) return null;
 
-  const byId = new Map(sessions.map((session) => [session.id, session]));
   let currentId: string | null = startingId;
   const seen = new Set<string>();
 
@@ -196,6 +238,18 @@ export function resolveSessionActivityOwner(
   }
 
   return fallbackSessionId || startingId;
+}
+
+export function resolveSessionActivityOwner(
+  sessionId: string | undefined | null,
+  sessions: Pick<Session, "id" | "parentID">[],
+  fallbackSessionId?: string | null,
+): string | null {
+  return resolveSessionActivityOwnerFromMap(
+    sessionId,
+    new Map(sessions.map((session) => [session.id, session])),
+    fallbackSessionId,
+  );
 }
 
 function pickHigherPriority(
@@ -256,18 +310,6 @@ function runtimeEntrySessionId(
   return sep > 0 ? compositeKey.slice(sep + 2).trim() : "";
 }
 
-function makePresenceProbe(
-  actorPresenceById: ActorPresenceMap,
-): AgentPresenceProbe {
-  return (actorId: string) => {
-    const entry = actorPresenceById[actorId];
-    if (!entry) return { presence: "unknown", offlineSince: null };
-    return entry.online
-      ? { presence: "online", offlineSince: null }
-      : { presence: "offline", offlineSince: entry.lastUpdated };
-  };
-}
-
 export function buildSessionListActivityMap({
   sessions,
   activeSessionId,
@@ -294,14 +336,15 @@ export function buildSessionListActivityMap({
   now?: number;
 }): Map<string, SessionListActivity> {
   const result = new Map<string, SessionListActivity>();
+  const sessionsById = new Map(sessions.map((session) => [session.id, session]));
 
   const mark = (
     sessionId: string | undefined | null,
     activity: SessionListActivity,
   ) => {
-    const owner = resolveSessionActivityOwner(
+    const owner = resolveSessionActivityOwnerFromMap(
       sessionId,
-      sessions,
+      sessionsById,
       activeSessionId,
     );
     if (!owner) return;
@@ -347,24 +390,12 @@ export function buildSessionListActivityMap({
 
   // 2. Live streaming store (adds fine-grained phase & tool details for active
   //    and subscribed background sessions, while excluding stale/offline turns).
-  const hasStreams = Object.keys(streamingByKey).length > 0;
-  const staleKeys = hasStreams
-    ? new Set(
-        findStaleLiveStreams({
-          byKey: streamingByKey,
-          byRuntimeId: runtimeById,
-          now,
-          presenceOf: makePresenceProbe(actorPresenceById),
-        }).map((s) => `${s.sessionId}::${s.actorId}`),
-      )
-    : null;
-
-  for (const [key, entry] of Object.entries(streamingByKey)) {
+  for (const entry of Object.values(streamingByKey)) {
     if (entry.offlineInterruptedAt != null) continue;
     if (!isStreamInterruptible(entry)) continue;
-    if (staleKeys?.has(key)) continue;
     const presence = actorPresenceById[entry.actorId];
     if (presence && !presence.online) continue;
+    if (isLiveStreamStaleForSessionList(entry, runtimeById, now)) continue;
 
     const detail = extractStreamActivityDetail(entry);
     mark(entry.sessionId, {
@@ -418,27 +449,53 @@ export function buildSessionListActivityMap({
 
 export function emptyActivityByKind(): ActivityByKind {
   return {
-    regular: { running: 0, waiting: 0 },
-    channel: { running: 0, waiting: 0 },
-    app: { running: 0, waiting: 0 },
-    cron: { running: 0, waiting: 0 },
+    regular: { running: 0, question: 0, retry: 0 },
+    channel: { running: 0, question: 0, retry: 0 },
+    app: { running: 0, question: 0, retry: 0 },
+    cron: { running: 0, question: 0, retry: 0 },
   };
 }
 
-/** Aggregate live running/waiting counts per session-list kind bucket. */
+/**
+ * Aggregate live running/question/retry counts per session-list kind bucket.
+ * Resolves each active session's kind from loaded `rows`, the cross-kind
+ * `sessionKindById` index (covering unvisited buckets), or `attentionBySessionId`.
+ */
 export function aggregateActivityByKind(
   rows: readonly { id: string; source?: string | null; app_id?: string | null }[],
   activityMap: ReadonlyMap<string, SessionListActivity>,
+  options?: {
+    sessionKindById?: Readonly<Record<string, SessionListKind>>;
+    attentionBySessionId?: Readonly<Record<string, { kind: SessionListKind }>>;
+  },
 ): ActivityByKind {
   const out = emptyActivityByKind();
   if (activityMap.size === 0) return out;
+
+  const kindFromRows = new Map<string, SessionListKind>();
   for (const row of rows) {
-    const activity = activityMap.get(row.id);
-    if (!activity) continue;
+    if (!activityMap.has(row.id)) continue;
     const kind = classifySessionListKind(row);
+    if (kind) kindFromRows.set(row.id, kind);
+  }
+
+  const sessionKindById = options?.sessionKindById;
+  const attentionBySessionId = options?.attentionBySessionId;
+
+  for (const [sessionId, activity] of activityMap.entries()) {
+    const kind =
+      kindFromRows.get(sessionId) ??
+      sessionKindById?.[sessionId] ??
+      attentionBySessionId?.[sessionId]?.kind ??
+      null;
     if (!kind) continue;
-    if (activity.state === "waiting") out[kind].waiting += 1;
-    else out[kind].running += 1;
+    if (activity.state === "running") {
+      out[kind].running += 1;
+    } else if (activity.kind === "question") {
+      out[kind].question += 1;
+    } else {
+      out[kind].retry += 1;
+    }
   }
   return out;
 }
@@ -462,13 +519,18 @@ export function streamingActivityFingerprint(
     }
     const detail = extractStreamActivityDetail(entry);
     parts.push(
-      `${key}:${entry.turnPhase ?? (entry.active ? "a" : "i")}:${detail.phase}:${detail.toolName ?? ""}`,
+      `${key}:${entry.active ? "1" : "0"}:${entry.turnPhase ?? ""}:${detail.phase}:${detail.toolName ?? ""}`,
     );
   }
   return parts.join("|");
 }
 
-/** Compact selector fingerprint for `useRuntimeStateStore.byRuntimeId`. */
+/**
+ * Compact selector fingerprint for `useRuntimeStateStore.byRuntimeId`.
+ * Includes terminal statuses with `statusChangedAt` (which does not move on
+ * identical retained replays) so stale-stream convergence reacts immediately
+ * without waiting for the periodic sweep.
+ */
 export function runtimeActivityFingerprint(
   byRuntimeId: Record<string, RuntimeStateEntry>,
 ): string {
@@ -483,13 +545,15 @@ export function runtimeActivityFingerprint(
     const qCount = entry.pendingQuestionCount ?? 0;
     const isActiveStatus =
       status === AgentStatus.ACTIVE || status === AgentStatus.STARTING;
-    // Include statusChangedAt only on terminal statuses? No: keeping status +
-    // pendingQuestionCount covers transitions while ignoring re-delivered
-    // identical retains.
-    if (!isActiveStatus && qCount === 0) continue;
-    parts.push(
-      `${key}:${entry.daemonActorId}:${entry.info.runtimeId}:${status}:${qCount}`,
-    );
+    if (isActiveStatus || qCount > 0) {
+      parts.push(
+        `${key}:${entry.daemonActorId}:${entry.info.runtimeId}:${status}:${qCount}`,
+      );
+    } else if (isTerminalAgentStatus(status)) {
+      parts.push(
+        `${key}:${entry.daemonActorId}:${entry.info.runtimeId}:${status}:${entry.statusChangedAt}`,
+      );
+    }
   }
   return parts.join("|");
 }

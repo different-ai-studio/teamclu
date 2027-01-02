@@ -30,10 +30,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { TrafficLights } from "@/components/ui/traffic-lights"
-import { useSessionListActivityMap } from "@/hooks/use-session-list-activity-map"
 import { SessionSearchDialog } from "@/components/sidebar/session-search-dialog"
 import { DeviceLoginDialog } from "@/components/sidebar/DeviceLoginDialog"
-import { SessionDetailDialog, type SessionDetailListHints } from "@/components/sidebar/SessionDetailDialog"
 import { NavRail } from "@/components/sidebar/NavRail"
 import { LocalDaemonCard } from "@/components/sidebar/LocalDaemonCard"
 import { RailLocalDaemonEntry } from "@/components/sidebar/RailLocalDaemonEntry"
@@ -456,10 +454,7 @@ export function AppSidebar({
   onPickSection?: () => void
 }) {
   const { t } = useTranslation()
-  const activeSessionId = useSessionStore(s => s.activeSessionId)
   useCloseDrawerOnNavigate(onPickSection)
-  const sessionActivityMap = useSessionListActivityMap(activeSessionId)
-  const teamId = useCurrentTeamStore((s) => s.team?.id ?? null)
   const { open, isMobile, toggleSidebar } = useSidebar()
   // Pinning open is a wide-window affordance: on a medium window the full list
   // would leave the chat too little room, so it stays a rail there.
@@ -470,14 +465,7 @@ export function AppSidebar({
   const mode: NavRailMode = rail ? "rail" : "list"
   const pinLabel = t("navigation.pinSidebar", "Keep sidebar open")
 
-  const [detailSessionId, setDetailSessionId] = React.useState<string | null>(null)
-  const [detailHints, setDetailHints] = React.useState<SessionDetailListHints | null>(null)
-
   const openSettings = useUIStore(s => s.openSettings)
-
-  const handleSelectSession = (id: string) => {
-    useUIStore.getState().switchToSession(id)
-  }
 
   const settingsLabel = t('common.settings', 'Settings')
   // Only macOS Tauri windows overlay traffic lights into the top-left of the
@@ -498,20 +486,6 @@ export function AppSidebar({
       data-nav-mode={mode}
       {...props}
     >
-      <SessionDetailDialog
-        sessionId={detailSessionId}
-        teamId={teamId}
-        hints={detailHints}
-        activity={detailSessionId ? sessionActivityMap.get(detailSessionId) : undefined}
-        activeSessionId={activeSessionId}
-        onOpenChange={(open) => {
-          if (!open) {
-            setDetailSessionId(null)
-            setDetailHints(null)
-          }
-        }}
-        onOpenSession={handleSelectSession}
-      />
       <NavRailModeContext.Provider value={mode}>
       <div className="flex h-full flex-col overflow-hidden">
         {/* Header: custom traffic lights (macOS Tauri) or collapse toggle (expanded) */}

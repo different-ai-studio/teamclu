@@ -182,6 +182,8 @@ describe('SessionListColumn', () => {
       regularNextCursor: null,
       cronHasMore: false,
       cronNextCursor: null,
+      attentionBySessionId: {},
+      sessionKindById: {},
     })
   })
 
@@ -620,8 +622,13 @@ describe('SessionListColumn', () => {
       rows: [
         mkSessionRow({ id: 's1', title: 'Alpha', has_unread: false }),
         mkSessionRow({ id: 's2', title: 'Beta', has_unread: false }),
-        mkSessionRow({ id: 's3', title: 'CronJob', source: 'cron' }),
       ],
+      // Unvisited foreign kind tracked via sessionKindById (not present in `rows`).
+      sessionKindById: {
+        s1: 'regular',
+        s2: 'regular',
+        's-cron-bg': 'cron',
+      },
     })
     useSessionParticipantStore.setState({
       participantsBySession: {
@@ -643,9 +650,9 @@ describe('SessionListColumn', () => {
       create(RuntimeInfoSchema, { runtimeId: 's1', status: AgentStatus.ACTIVE }),
     )
     useRuntimeStateStore.getState().upsert(
-      'agent-1::s3',
+      'agent-1::s-cron-bg',
       'agent-1',
-      create(RuntimeInfoSchema, { runtimeId: 's3', status: AgentStatus.ACTIVE }),
+      create(RuntimeInfoSchema, { runtimeId: 's-cron-bg', status: AgentStatus.ACTIVE }),
     )
     useV2StreamingStore.getState().pushToolUse('s1', 'agent-1', {
       toolId: 'tc-1',
@@ -695,6 +702,41 @@ describe('SessionListColumn', () => {
       expect(screen.queryByTestId('v2-session-active-filter')).not.toBeInTheDocument()
       expect(screen.getByText('Beta')).toBeInTheDocument()
     })
+  })
+
+  it('uses question variant in the filter bar and does not mark waiting agent avatars as working', () => {
+    useSessionListStore.setState({
+      listKind: 'regular',
+      rows: [
+        mkSessionRow({ id: 's1', title: 'Alpha', has_unread: false }),
+        mkSessionRow({ id: 's2', title: 'Beta', has_unread: false }),
+      ],
+      sessionKindById: { s1: 'regular', s2: 'regular' },
+    })
+    useSessionParticipantStore.setState({
+      participantsBySession: {
+        s1: [
+          { actorId: 'member-1', displayName: 'Me', isAgent: false },
+          { actorId: 'agent-1', displayName: 'Coder', isAgent: true },
+          { actorId: 'member-2', displayName: 'Teammate', isAgent: false },
+        ],
+      },
+    })
+    useRuntimeStateStore.getState().upsert(
+      'agent-1::s1',
+      'agent-1',
+      create(RuntimeInfoSchema, { runtimeId: 's1', status: AgentStatus.ACTIVE }),
+      1,
+    )
+
+    render(<SessionListColumn />)
+
+    const filterBtn = screen.getByTestId('v2-session-active-filter')
+    expect(filterBtn).toHaveAttribute('data-variant', 'question')
+
+    const alphaRow = screen.getAllByTestId('v2-session-row').find((el) => el.getAttribute('data-session-id') === 's1')!
+    expect(alphaRow).toHaveAttribute('data-activity-state', 'waiting')
+    expect(alphaRow.querySelector('[data-working="true"]')).toBeNull()
   })
 
   it('renders without SidebarProvider (uses safe sidebar defaults)', async () => {

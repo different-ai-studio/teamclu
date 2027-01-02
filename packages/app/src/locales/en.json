@@ -1953,6 +1953,8 @@
     "closeActions": "Close actions",
     "activeSessionsCount": "{{count}} running",
     "waitingSessionsCount": "{{count}} awaiting answer",
+    "retryingSessionsCount": "{{count}} waiting to retry",
+    "mixedActiveSessionsCount": "{{running}} running · {{waiting}} waiting",
     "filterActiveSessions": "Filter",
     "showAllSessionsShort": "Show all",
     "activityStarting": "Starting…",

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { Search, Loader2, MessageSquare, Pin, Archive, Pencil, Ellipsis, Info, SquarePen, SlidersHorizontal, X, ListChecks, Check, Clock, ChevronDown, Waypoints, LayoutGrid } from 'lucide-react'
+import { Search, Loader2, MessageSquare, Pin, Archive, Pencil, Ellipsis, Info, SquarePen, SlidersHorizontal, X, ListChecks, Check, Clock, ChevronDown, Waypoints, LayoutGrid, HelpCircle } from 'lucide-react'
 import { useSessionStore } from '@/stores/session-store'
 import { useUIStore } from '@/stores/ui'
 import { useSessionListStore, type SessionListEntry } from '@/stores/session-list-store'
@@ -46,10 +46,15 @@ import {
 } from '@/lib/session/session-list-activity'
 import { useSessionListActivityMap } from '@/hooks/use-session-list-activity-map'
 import {
+  adaptActivityTranslator,
   formatSessionActivitySummary,
   KindActiveDot,
+  KindActivityBadge,
   SessionActivityBadge,
   SessionActivityPulseDot,
+  sessionActivityRowTintClass,
+  sessionActivitySummaryClass,
+  type ActiveDotVariant,
 } from '@/components/sidebar/session-activity-ui'
 import { loadSessionIdsForActor } from '@/lib/session/session-by-actor'
 import { actorAvatarColor } from '@/lib/actor/actor-color'
@@ -199,7 +204,7 @@ export function SessionListColumn({
   const listLoading = useSessionListStore((s) => s.loading)
   const loadMoreSessions = useSessionListStore((s) => s.loadMore)
 
-  // Activity badges: useSessionListActivityMap (legacy + v2 ACP permissions).
+  // Activity badges: team-wide ActorPresence + live v2 streams + pending questions.
   const activeSessionId = useSessionSelectionStore((s) => s.activeSessionId)
   const pinnedSessionIds = useSessionListStore((s) => s.pinnedSessionIds)
   const highlightedSessionIds = useSessionListStore((s) => s.highlightedSessionIds)
@@ -210,6 +215,7 @@ export function SessionListColumn({
   const listKind = useSessionListStore((s) => s.listKind)
   const listHasMore = useSessionListStore((s) => s.hasMore)
   const attentionBySessionId = useSessionListStore((s) => s.attentionBySessionId)
+  const sessionKindById = useSessionListStore((s) => s.sessionKindById)
   const attentionByKind = React.useMemo(
     () => aggregateAttentionByKind(attentionBySessionId),
     [attentionBySessionId],
@@ -335,34 +341,55 @@ export function SessionListColumn({
   const sessionActivityMap = useSessionListActivityMap(activeSessionId)
 
   const activityByKind = React.useMemo(
-    () => aggregateActivityByKind(listRows, sessionActivityMap),
-    [listRows, sessionActivityMap],
-  )
-  const otherKindsActive = React.useMemo(
     () =>
-      SESSION_LIST_KINDS.some(
-        (k) =>
-          k !== listKind &&
-          (activityByKind[k].running > 0 || activityByKind[k].waiting > 0),
-      ),
-    [activityByKind, listKind],
+      aggregateActivityByKind(listRows, sessionActivityMap, {
+        sessionKindById,
+        attentionBySessionId,
+      }),
+    [attentionBySessionId, listRows, sessionActivityMap, sessionKindById],
   )
+  const otherKindsActiveVariant = React.useMemo<ActiveDotVariant | null>(() => {
+    let hasRunning = false
+    let hasRetry = false
+    for (const k of SESSION_LIST_KINDS) {
+      if (k === listKind) continue
+      const counts = activityByKind[k]
+      if (counts.question > 0) return 'question'
+      if (counts.running > 0) hasRunning = true
+      if (counts.retry > 0) hasRetry = true
+    }
+    if (hasRunning) return 'running'
+    if (hasRetry) return 'retry'
+    return null
+  }, [activityByKind, listKind])
 
-  const { activeVisibleCount, runningVisibleCount, waitingVisibleCount } = React.useMemo(() => {
+  const {
+    activeVisibleCount,
+    runningVisibleCount,
+    questionVisibleCount,
+    retryVisibleCount,
+  } = React.useMemo(() => {
     let running = 0
-    let waiting = 0
+    let question = 0
+    let retry = 0
     for (const row of filteredRows) {
       const activity = sessionActivityMap.get(row.id)
       if (!activity) continue
-      if (activity.state === 'waiting') waiting += 1
-      else running += 1
+      if (activity.state === 'running') running += 1
+      else if (activity.kind === 'question') question += 1
+      else retry += 1
     }
     return {
-      activeVisibleCount: running + waiting,
+      activeVisibleCount: running + question + retry,
       runningVisibleCount: running,
-      waitingVisibleCount: waiting,
+      questionVisibleCount: question,
+      retryVisibleCount: retry,
     }
   }, [filteredRows, sessionActivityMap])
+
+  // Derive render-time effective state so the list never flashes an empty frame
+  // when the last active session finishes before the effect resets the toggle.
+  const effectiveActiveOnly = activeOnlyFilter && activeVisibleCount > 0
 
   React.useEffect(() => {
     if (activeOnlyFilter && activeVisibleCount === 0) {
@@ -372,36 +399,36 @@ export function SessionListColumn({
 
   const displayedRows = React.useMemo(
     () =>
-      activeOnlyFilter
+      effectiveActiveOnly
         ? filteredRows.filter((row) => sessionActivityMap.has(row.id))
         : filteredRows,
-    [activeOnlyFilter, filteredRows, sessionActivityMap],
+    [effectiveActiveOnly, filteredRows, sessionActivityMap],
   )
 
   const { pinnedRows, regularRows } = React.useMemo(() => {
-    if (filter.kind !== 'all' || activeOnlyFilter) {
+    if (filter.kind !== 'all' || effectiveActiveOnly) {
       return { pinnedRows: [] as ListRow[], regularRows: displayedRows }
     }
     return {
       pinnedRows: displayedRows.filter((r) => r.isPinned),
       regularRows: displayedRows.filter((r) => !r.isPinned),
     }
-  }, [activeOnlyFilter, displayedRows, filter.kind])
+  }, [effectiveActiveOnly, displayedRows, filter.kind])
 
   // Flatten the pinned-header / pinned rows / divider / regular rows into a
   // single sequence so the virtualizer can window over one index space. Mirrors
   // exactly what the non-virtual JSX renders below.
   const virtualRows = React.useMemo<VirtualRow[]>(() => {
     const items: VirtualRow[] = []
-    if (filter.kind === 'all' && !activeOnlyFilter && pinnedRows.length > 0) {
+    if (filter.kind === 'all' && !effectiveActiveOnly && pinnedRows.length > 0) {
       items.push({ key: '__pinned-header', kind: 'pinned-header' })
       for (const row of pinnedRows) items.push({ key: row.id, kind: 'session', row })
       if (regularRows.length > 0) items.push({ key: '__pinned-divider', kind: 'divider' })
     }
-    const tail = filter.kind === 'all' && !activeOnlyFilter ? regularRows : displayedRows
+    const tail = filter.kind === 'all' && !effectiveActiveOnly ? regularRows : displayedRows
     for (const row of tail) items.push({ key: row.id, kind: 'session', row })
     return items
-  }, [activeOnlyFilter, filter.kind, pinnedRows, regularRows, displayedRows])
+  }, [effectiveActiveOnly, filter.kind, pinnedRows, regularRows, displayedRows])
 
   const shouldVirtualize = virtualRows.length > VIRTUAL_SESSION_THRESHOLD
   const scrollRef = React.useRef<HTMLDivElement>(null)
@@ -706,13 +733,12 @@ export function SessionListColumn({
     const activity = sessionActivityMap.get(row.id)
     const parts = participantsBySession[row.id] ?? []
     const activitySummary = activity
-      ? formatSessionActivitySummary(
-          activity,
-          (key, fallback, options) => (options ? t(key, fallback, options) : t(key, fallback)),
-          parts,
-        )
+      ? formatSessionActivitySummary(activity, adaptActivityTranslator(t), parts)
       : null
-    const workingActorIds = activity?.actorIds ? new Set(activity.actorIds) : null
+    const workingActorIds =
+      activity?.state === 'running' && activity.actorIds
+        ? new Set(activity.actorIds)
+        : null
     // Hide the participants row for solo sessions — only me and/or my own local
     // agent. Once anyone else joins (a teammate or a remote agent) it shows again.
     const localAgentId = getKnownLocalDaemonActorId()
@@ -775,12 +801,7 @@ export function SessionListColumn({
             compactHeader && 'px-2',
             // Selection chrome is the shared liquid-glass pill — keep the row transparent when active.
             !isActive && !batchSelecting && !activity && 'hover:bg-black/[0.035]',
-            !isActive && !batchSelecting && !isHighlighted && activity?.state === 'running' &&
-              'bg-[#2eb872]/[0.045] hover:bg-[#2eb872]/[0.08] dark:bg-emerald-400/[0.06] dark:hover:bg-emerald-400/[0.1]',
-            !isActive && !batchSelecting && !isHighlighted && activity?.state === 'waiting' &&
-              (activity.kind === 'question'
-                ? 'bg-indigo-500/[0.045] hover:bg-indigo-500/[0.08] dark:bg-indigo-400/[0.07] dark:hover:bg-indigo-400/[0.11]'
-                : 'bg-amber-500/[0.045] hover:bg-amber-500/[0.08] dark:bg-amber-400/[0.07] dark:hover:bg-amber-400/[0.11]'),
+            !isActive && !batchSelecting && !isHighlighted && sessionActivityRowTintClass(activity),
             isHighlighted && !isActive && !batchSelecting && 'bg-emerald-500/15 ring-1 ring-emerald-500/30',
             batchSelecting && isBatchChecked && 'bg-selected',
           )}
@@ -853,7 +874,7 @@ export function SessionListColumn({
                           {t('chat.newSessionBadge', 'NEW')}
                         </span>
                       )}
-                      {activity ? <SessionActivityBadge activity={activity} participants={parts} /> : null}
+                      {activity ? <SessionActivityBadge activity={activity} participants={parts} decorative /> : null}
                       {row.lastMessageAt && (
                         <span className="shrink-0 px-0.5 text-[11px] leading-[22px] tabular-nums text-faint">
                           {formatRelativeTime(row.lastMessageAt)}
@@ -925,21 +946,19 @@ export function SessionListColumn({
                 </span>
               )}
               {!isRenaming && activitySummary ? (
-                <span
-                  className={cn(
-                    'w-full truncate text-[12px] font-medium leading-snug transition-opacity duration-150',
-                    activity?.state === 'waiting'
-                      ? activity.kind === 'question'
-                        ? 'text-indigo-600 dark:text-indigo-400'
-                        : 'text-amber-700 dark:text-amber-400'
-                      : 'shimmer-text',
-                    actionsOpen && 'opacity-50',
-                  )}
-                  data-testid="v2-session-row-activity-summary"
-                  title={activitySummary}
-                >
-                  {activitySummary}
-                </span>
+                <div className="w-full min-w-0">
+                  <span
+                    className={cn(
+                      'inline-block max-w-full truncate align-top text-[12px] font-medium leading-snug transition-opacity duration-150',
+                      sessionActivitySummaryClass(activity),
+                      actionsOpen && 'opacity-50',
+                    )}
+                    data-testid="v2-session-row-activity-summary"
+                    title={activitySummary}
+                  >
+                    {activitySummary}
+                  </span>
+                </div>
               ) : !isRenaming && row.lastMessagePreview ? (
                 <span
                   className={cn(
@@ -964,7 +983,7 @@ export function SessionListColumn({
                           className={cn(
                             'h-4 w-4',
                             isWorkingActor
-                              ? 'ring-[1.5px] ring-[#2eb872] dark:ring-emerald-400'
+                              ? 'relative z-10 ring-[1.5px] ring-[#2eb872] dark:ring-emerald-400'
                               : 'ring-1 ring-paper',
                             p.isAgent ? 'rounded-[3px]' : 'rounded-full',
                           )}
@@ -1145,8 +1164,11 @@ export function SessionListColumn({
                       <TitleKindIcon className="h-3.5 w-3.5" strokeWidth={1.75} />
                       {otherKindsHot ? (
                         <KindHotDot data-testid="v2-session-kind-other-hot" />
-                      ) : otherKindsActive ? (
-                        <KindActiveDot data-testid="v2-session-kind-other-active" />
+                      ) : otherKindsActiveVariant ? (
+                        <KindActiveDot
+                          variant={otherKindsActiveVariant}
+                          data-testid="v2-session-kind-other-active"
+                        />
                       ) : null}
                     </span>
                   </KindHotHost>
@@ -1160,7 +1182,6 @@ export function SessionListColumn({
                   const active = listKind === kind
                   const counts = attentionByKind[kind]
                   const kindActivity = activityByKind[kind]
-                  const kindActiveTotal = kindActivity.running + kindActivity.waiting
                   return (
                     <DropdownMenuItem
                       key={kind}
@@ -1175,16 +1196,10 @@ export function SessionListColumn({
                         {kindLabel(kind)}
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-1.5">
-                        {kindActiveTotal > 0 ? (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-full bg-[#2eb872]/12 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-none text-[#1e8e55] dark:bg-emerald-400/15 dark:text-emerald-300"
-                            data-testid={`v2-session-kind-${kind}-active`}
-                            aria-label={t('sidebar.activeSessionsCount', '{{count}} running', { count: kindActiveTotal })}
-                          >
-                            <SessionActivityPulseDot size="sm" />
-                            <span>{kindActiveTotal}</span>
-                          </span>
-                        ) : null}
+                        <KindActivityBadge
+                          counts={kindActivity}
+                          data-testid={`v2-session-kind-${kind}-active`}
+                        />
                         {counts.mention > 0 ? (
                           <MentionSignal
                             aria-label={t('sidebar.mentioned', 'Mentioned')}
@@ -1333,50 +1348,89 @@ export function SessionListColumn({
         </div>
       ) : null}
 
-      {!batchSelecting && activeVisibleCount > 0 ? (
-        <div
-          className={cn(
-            'pb-1.5',
-            compactHeader ? 'px-2' : 'px-2.5',
-          )}
-        >
-          <button
-            type="button"
-            data-testid="v2-session-active-filter"
-            aria-pressed={activeOnlyFilter}
-            onClick={() => setActiveOnlyFilter((prev) => !prev)}
+      {!batchSelecting && activeVisibleCount > 0 ? (() => {
+        const waitingTotal = questionVisibleCount + retryVisibleCount
+        const filterVariant: ActiveDotVariant =
+          runningVisibleCount > 0
+            ? 'running'
+            : questionVisibleCount > 0
+              ? 'question'
+              : 'retry'
+        const filterLabel =
+          runningVisibleCount > 0 && waitingTotal > 0
+            ? t('sidebar.mixedActiveSessionsCount', '{{running}} running · {{waiting}} waiting', {
+                running: runningVisibleCount,
+                waiting: waitingTotal,
+              })
+            : runningVisibleCount > 0
+              ? t('sidebar.activeSessionsCount', '{{count}} running', {
+                  count: runningVisibleCount,
+                })
+              : questionVisibleCount > 0
+                ? t('sidebar.waitingSessionsCount', '{{count}} awaiting answer', {
+                    count: questionVisibleCount,
+                  })
+                : t('sidebar.retryingSessionsCount', '{{count}} waiting to retry', {
+                    count: retryVisibleCount,
+                  })
+        const activeBorderClass =
+          filterVariant === 'question'
+            ? 'border-indigo-500/35 dark:border-indigo-400/35'
+            : filterVariant === 'retry'
+              ? 'border-amber-500/35 dark:border-amber-400/35'
+              : 'border-[#2eb872]/35 dark:border-emerald-400/35'
+        return (
+          <div
             className={cn(
-              'flex w-full items-center justify-between gap-2 rounded-[9px] border px-2.5 py-1.5 text-left text-[12px] transition-colors',
-              activeOnlyFilter
-                ? 'border-[#2eb872]/35 bg-paper font-medium text-foreground shadow-[0_1px_2px_rgba(26,26,20,0.04)] dark:border-emerald-400/35'
-                : 'border-black/[0.06] bg-paper/75 text-ink-2 hover:bg-paper dark:border-border dark:bg-paper/60 dark:hover:bg-paper',
+              'pb-1.5',
+              compactHeader ? 'px-2' : 'px-2.5',
             )}
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <SessionActivityPulseDot size="sm" />
-              <span className="truncate">
-                {runningVisibleCount === 0 && waitingVisibleCount > 0
-                  ? t('sidebar.waitingSessionsCount', '{{count}} awaiting answer', {
-                      count: waitingVisibleCount,
-                    })
-                  : t('sidebar.activeSessionsCount', '{{count}} running', {
-                      count: activeVisibleCount,
-                    })}
-              </span>
-            </span>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-normal text-faint">
-              {activeOnlyFilter ? (
-                <>
-                  <span>{t('sidebar.showAllSessionsShort', 'Show all')}</span>
-                  <X className="h-3 w-3" />
-                </>
-              ) : (
-                <span>{t('sidebar.filterActiveSessions', 'Filter')}</span>
+            <button
+              type="button"
+              data-testid="v2-session-active-filter"
+              data-variant={filterVariant}
+              aria-pressed={effectiveActiveOnly}
+              onClick={() => setActiveOnlyFilter((prev) => !prev)}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-[9px] border px-2.5 py-1.5 text-left text-[12px] transition-colors',
+                effectiveActiveOnly
+                  ? cn(activeBorderClass, 'bg-paper font-medium text-foreground shadow-[0_1px_2px_rgba(26,26,20,0.04)]')
+                  : 'border-black/[0.06] bg-paper/75 text-ink-2 hover:bg-paper dark:border-border dark:bg-paper/60 dark:hover:bg-paper',
               )}
-            </span>
-          </button>
-        </div>
-      ) : null}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                {filterVariant === 'running' ? (
+                  <SessionActivityPulseDot size="sm" />
+                ) : filterVariant === 'question' ? (
+                  <HelpCircle
+                    className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400"
+                    strokeWidth={2.25}
+                    aria-hidden
+                  />
+                ) : (
+                  <Clock
+                    className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-400"
+                    strokeWidth={2.25}
+                    aria-hidden
+                  />
+                )}
+                <span className="truncate">{filterLabel}</span>
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-normal text-faint">
+                {effectiveActiveOnly ? (
+                  <>
+                    <span>{t('sidebar.showAllSessionsShort', 'Show all')}</span>
+                    <X className="h-3 w-3" />
+                  </>
+                ) : (
+                  <span>{t('sidebar.filterActiveSessions', 'Filter')}</span>
+                )}
+              </span>
+            </button>
+          </div>
+        )
+      })() : null}
 
       <ScrollArea
         key={listKind}
@@ -1435,19 +1489,19 @@ export function SessionListColumn({
               </div>
             ) : (
               <SidebarMenu className="gap-0">
-                {filter.kind === 'all' && !activeOnlyFilter && pinnedRows.length > 0 && (
+                {filter.kind === 'all' && !effectiveActiveOnly && pinnedRows.length > 0 && (
                   <>
                     {renderPinnedHeader()}
                     {pinnedRows.map(renderSessionItem)}
                     {regularRows.length > 0 && renderPinnedDivider()}
                   </>
                 )}
-                {(filter.kind === 'all' && !activeOnlyFilter ? regularRows : displayedRows).map(renderSessionItem)}
+                {(filter.kind === 'all' && !effectiveActiveOnly ? regularRows : displayedRows).map(renderSessionItem)}
               </SidebarMenu>
             )}
           </div>
         )}
-        {listHasMore && (
+        {listHasMore && !effectiveActiveOnly && (
           <div className="px-4 py-3">
             <Button
               type="button"

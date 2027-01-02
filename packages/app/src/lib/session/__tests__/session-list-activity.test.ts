@@ -8,6 +8,7 @@ import {
   buildSessionListActivityMap,
   formatActivityToolName,
   resolveSessionActivityOwner,
+  runtimeActivityFingerprint,
   streamingActivityFingerprint,
 } from "@/lib/session/session-list-activity";
 
@@ -261,27 +262,118 @@ describe("session-list-activity", () => {
     expect(withTool).not.toBe(second);
   });
 
-  it("aggregates active counts per session list kind", () => {
+  it("drops finalized (active: false) streams when runtime turns terminal or goes silent", () => {
+    const finalizedTerminal = buildSessionListActivityMap({
+      sessions,
+      activeSessionId: "s-fin",
+      runtimeById: {
+        "agent-a::s-fin": mkRuntime("agent-a", "s-fin", AgentStatus.IDLE, {
+          statusChangedAt: 12_000,
+        }),
+      },
+      streamingByKey: {
+        "s-fin::agent-a": mkStream("s-fin", "agent-a", {
+          active: false,
+          turnPhase: "streaming",
+          outputText: "Done",
+          lastUpdate: 10_000,
+        }),
+      },
+      now: 12_500,
+    });
+    expect(finalizedTerminal.get("s-fin")).toBeUndefined();
+
+    const finalizedSilent = buildSessionListActivityMap({
+      sessions,
+      activeSessionId: "s-fin-silent",
+      streamingByKey: {
+        "s-fin-silent::agent-a": mkStream("s-fin-silent", "agent-a", {
+          active: false,
+          turnPhase: "streaming",
+          outputText: "Done",
+          lastUpdate: 1_000,
+        }),
+      },
+      now: 200_000,
+    });
+    expect(finalizedSilent.get("s-fin-silent")).toBeUndefined();
+  });
+
+  it("ignores MCP-prefixed question tool calls when extracting active tool phase", () => {
+    const map = buildSessionListActivityMap({
+      sessions,
+      activeSessionId: "s-qtool",
+      streamingByKey: {
+        "s-qtool::agent-a": mkStream("s-qtool", "agent-a", {
+          toolCalls: [
+            {
+              id: "tc-q",
+              name: "mcp__teamclu__question",
+              status: "calling",
+              arguments: {},
+            },
+          ],
+        }),
+      },
+      now: 10_500,
+    });
+
+    expect(map.get("s-qtool")?.phase).toBe("thinking");
+    expect(map.get("s-qtool")?.toolName).toBeUndefined();
+  });
+
+  it("includes terminal runtime statuses in runtimeActivityFingerprint without moving on identical replays", () => {
+    const idle1 = runtimeActivityFingerprint({
+      "agent-a::s-1": mkRuntime("agent-a", "s-1", AgentStatus.IDLE, {
+        lastUpdated: 10_000,
+        statusChangedAt: 10_000,
+      }),
+    });
+    const idleReplay = runtimeActivityFingerprint({
+      "agent-a::s-1": mkRuntime("agent-a", "s-1", AgentStatus.IDLE, {
+        lastUpdated: 50_000,
+        statusChangedAt: 10_000,
+      }),
+    });
+    const errorNext = runtimeActivityFingerprint({
+      "agent-a::s-1": mkRuntime("agent-a", "s-1", AgentStatus.ERROR, {
+        lastUpdated: 60_000,
+        statusChangedAt: 60_000,
+      }),
+    });
+
+    expect(idle1).not.toBe("");
+    expect(idle1).toBe(idleReplay);
+    expect(errorNext).not.toBe(idle1);
+  });
+
+  it("aggregates active counts per session list kind including unvisited kinds via sessionKindById", () => {
     const activityMap = new Map([
       ["s-reg", { state: "running" as const, kind: "streaming" as const }],
-      ["s-cron", { state: "running" as const, kind: "streaming" as const }],
-      ["s-app", { state: "waiting" as const, kind: "question" as const }],
+      ["s-cron-unvisited", { state: "running" as const, kind: "streaming" as const }],
+      ["s-app-unvisited", { state: "waiting" as const, kind: "question" as const }],
+      ["s-ch-retry", { state: "waiting" as const, kind: "retry" as const }],
     ]);
     const counts = aggregateActivityByKind(
-      [
-        { id: "s-reg", source: "user", app_id: null },
-        { id: "s-cron", source: "cron", app_id: null },
-        { id: "s-app", source: "user", app_id: "app-1" },
-        { id: "s-idle", source: "gateway", app_id: null },
-      ],
+      // Only regular rows are loaded in `rows`; foreign kinds live in sessionKindById / attention.
+      [{ id: "s-reg", source: "user", app_id: null }],
       activityMap,
+      {
+        sessionKindById: {
+          "s-cron-unvisited": "cron",
+          "s-app-unvisited": "app",
+        },
+        attentionBySessionId: {
+          "s-ch-retry": { kind: "channel" },
+        },
+      },
     );
 
     expect(counts).toEqual({
-      regular: { running: 1, waiting: 0 },
-      channel: { running: 0, waiting: 0 },
-      app: { running: 0, waiting: 1 },
-      cron: { running: 1, waiting: 0 },
+      regular: { running: 1, question: 0, retry: 0 },
+      channel: { running: 0, question: 0, retry: 1 },
+      app: { running: 0, question: 1, retry: 0 },
+      cron: { running: 1, question: 0, retry: 0 },
     });
   });
 });

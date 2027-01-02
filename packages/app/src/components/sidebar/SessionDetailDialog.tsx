@@ -27,7 +27,10 @@ import {
   type SessionRuntimeDetail,
 } from '@/lib/session/session-detail'
 import type { SessionListActivity } from '@/lib/session/session-list-activity'
-import { formatSessionActivitySummary } from '@/components/sidebar/session-activity-ui'
+import {
+  adaptActivityTranslator,
+  formatSessionActivitySummary,
+} from '@/components/sidebar/session-activity-ui'
 import { cn, isTauri } from '@/lib/utils'
 import { revealAcpLogLabel } from '@/lib/platform-labels'
 import {
@@ -210,11 +213,7 @@ export function SessionDetailDialog({
   const mode = detail?.mode ?? hints?.mode
   const lastMessageAt = detail?.lastMessageAt ?? hints?.lastMessageAt
   const activityText = activity
-    ? activityLabel(
-        activity,
-        (key, fallback, options) => (options ? t(key, fallback, options) : t(key, fallback)),
-        participants,
-      )
+    ? activityLabel(activity, adaptActivityTranslator(t), participants)
     : null
   const acpLineCount = acpLines.filter((line) => line.sessionId === displaySessionId).length
   const showOpenSession = activeSessionId !== displaySessionId

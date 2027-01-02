@@ -118,4 +118,33 @@ describe("useSessionListActivityMap", () => {
       expect.objectContaining({ state: "running", phase: "tool", toolName: "Bash" }),
     );
   });
+
+  it("clears a finalized stream immediately when runtime reports IDLE without waiting for sweep", () => {
+    const { result } = renderHook(() => useSessionListActivityMap("sess-a"));
+
+    act(() => {
+      useV2StreamingStore.getState().appendOutput("sess-a", "agent-1", "Draft");
+      useV2StreamingStore.getState().finalize("sess-a", "agent-1", "Final");
+    });
+    expect(result.current.get("sess-a")).toEqual(
+      expect.objectContaining({ state: "running", phase: "responding" }),
+    );
+
+    // Runtime jumps directly from absent -> IDLE (statusChangedAt > lastUpdate).
+    const prevNow = Date.now;
+    Date.now = () => prevNow() + 50;
+    try {
+      act(() => {
+        useRuntimeStateStore.getState().upsert(
+          "agent-1::sess-a",
+          "agent-1",
+          create(RuntimeInfoSchema, { runtimeId: "sess-a", status: AgentStatus.IDLE }),
+        );
+      });
+    } finally {
+      Date.now = prevNow;
+    }
+
+    expect(result.current.get("sess-a")).toBeUndefined();
+  });
 });

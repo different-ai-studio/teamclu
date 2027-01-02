@@ -207,6 +207,36 @@ function syncAttentionFromRows(
   return next;
 }
 
+function mergeSessionKindForRows(
+  prev: Record<string, SessionListKind>,
+  kind: SessionListKind,
+  rows: readonly { id: string }[],
+): Record<string, SessionListKind> {
+  if (rows.length === 0) return prev;
+  let next = prev;
+  for (const row of rows) {
+    if (next[row.id] === kind) continue;
+    if (next === prev) next = { ...prev };
+    next[row.id] = kind;
+  }
+  return next;
+}
+
+function mergeClassifiedSessionKinds(
+  prev: Record<string, SessionListKind>,
+  rows: readonly SessionListEntry[],
+): Record<string, SessionListKind> {
+  if (rows.length === 0) return prev;
+  let next = prev;
+  for (const row of rows) {
+    const kind = classifySessionListKind(row);
+    if (!kind || next[row.id] === kind) continue;
+    if (next === prev) next = { ...prev };
+    next[row.id] = kind;
+  }
+  return next;
+}
+
 function sortEntries(entries: SessionListEntry[]): SessionListEntry[] {
   return sortSessionListRows(entries);
 }
@@ -329,6 +359,12 @@ interface State {
    * mark-viewed / read ping. Menu + Nav badges aggregate this map.
    */
   attentionBySessionId: Record<string, SessionAttentionEntry>;
+  /**
+   * Known sessionId → kind index across ALL kinds (including unvisited buckets
+   * prefetched by `softFetchAttentionKind`). Keeps cross-kind live activity
+   * badges accurate even before the user opens those buckets.
+   */
+  sessionKindById: Record<string, SessionListKind>;
   noteInboxMessage: (input: {
     sessionId: string;
     kind: SessionListKind;
@@ -538,6 +574,11 @@ async function refillAfterArchive(
       kind,
       mergedIncoming,
     ),
+    sessionKindById: mergeSessionKindForRows(
+      get().sessionKindById,
+      kind,
+      mergedIncoming,
+    ),
     ...paginationPatch(kind, nextCursor),
   });
 }
@@ -620,6 +661,7 @@ async function loadFirstPageForTeam(
       // Do not wait for resetClientChatState — keep off-page attention from
       // bleeding into the team being entered.
       attentionBySessionId: {},
+      sessionKindById: {},
     });
   }
   set({ loading: true, error: null, scopeTeamId: teamId });
@@ -653,11 +695,17 @@ async function loadFirstPageForTeam(
         kind,
       );
       if (currentActorRows.length > 0) {
+        const hydrated = filterArchivedEntries(sortEntries(currentActorRows));
         set({
           rows: replaceKindRows(
             get().rows,
-            filterArchivedEntries(sortEntries(currentActorRows)),
+            hydrated,
             kind,
+          ),
+          sessionKindById: mergeSessionKindForRows(
+            get().sessionKindById,
+            kind,
+            hydrated,
           ),
         });
         markStartup("session-list:local-cache");
@@ -771,6 +819,7 @@ async function loadFirstPageForTeam(
   set({
     rows: replaceKindRows(get().rows, archivedRows, kind),
     attentionBySessionId: syncAttentionFromRows(get().attentionBySessionId, kind, archivedRows),
+    sessionKindById: mergeSessionKindForRows(get().sessionKindById, kind, archivedRows),
     loading: false,
     ...paginationPatch(kind, nextCursor),
     // Re-asserted, not assumed: resetClientChatState nulls the scope on the
@@ -855,6 +904,11 @@ async function softFetchAttentionKind(
         kind,
         rows,
       ),
+      sessionKindById: mergeSessionKindForRows(
+        get().sessionKindById,
+        kind,
+        rows,
+      ),
     });
     attentionPrefetchAtByKey.set(key, Date.now());
   } catch {
@@ -899,6 +953,7 @@ export const useSessionListStore = create<State>((set, get) => ({
   scopeTeamId: null,
   loadedTeamId: null,
   attentionBySessionId: {},
+  sessionKindById: {},
   noteInboxMessage: ({ sessionId, kind, mentioned }) => {
     // A fresh message lifts mark-viewed suppress so the badge can return.
     liftAttentionSuppress(sessionId);
@@ -912,6 +967,10 @@ export const useSessionListStore = create<State>((set, get) => ({
         ...state.attentionBySessionId,
         [sessionId]: nextEntry,
       };
+      const sessionKindById =
+        state.sessionKindById[sessionId] === kind
+          ? state.sessionKindById
+          : { ...state.sessionKindById, [sessionId]: kind };
       const rows = state.rows.map((row) =>
         row.id === sessionId
           ? {
@@ -921,7 +980,7 @@ export const useSessionListStore = create<State>((set, get) => ({
             }
           : row,
       );
-      return { attentionBySessionId, rows };
+      return { attentionBySessionId, sessionKindById, rows };
     });
   },
   clearSessionAttention: (sessionId) => {
@@ -1012,6 +1071,7 @@ export const useSessionListStore = create<State>((set, get) => ({
         kindLoadedAt: {},
         kindStale: {},
         attentionBySessionId: {},
+        sessionKindById: {},
         // Signing out re-arms the empty-response guard: the next account's
         // first page has proven nothing yet, in any team.
         serverConfirmedTeams: [],
@@ -1104,6 +1164,11 @@ export const useSessionListStore = create<State>((set, get) => ({
         kind,
         pageRows,
       ),
+      sessionKindById: mergeSessionKindForRows(
+        get().sessionKindById,
+        kind,
+        pageRows,
+      ),
       loading: false,
       ...paginationPatch(kind, nextCursor),
     });
@@ -1121,7 +1186,10 @@ export const useSessionListStore = create<State>((set, get) => ({
       const scoped = filterToScope(rows, state.scopeTeamId).filter(
         (row) => classifySessionListKind(row) != null,
       );
-      return { rows: mergeRows(state.rows, scoped) };
+      return {
+        rows: mergeRows(state.rows, scoped),
+        sessionKindById: mergeClassifiedSessionKinds(state.sessionKindById, scoped),
+      };
     }),
   patchRow: (sessionId, patch) => set((state) => ({
     rows: state.rows.map((row) =>
@@ -1157,9 +1225,11 @@ export const useSessionListStore = create<State>((set, get) => ({
     }),
   removeRow: (sessionId) => set((state) => {
     const { [sessionId]: _removed, ...attentionBySessionId } = state.attentionBySessionId;
+    const { [sessionId]: _removedKind, ...sessionKindById } = state.sessionKindById;
     return {
       rows: state.rows.filter((row) => row.id !== sessionId),
       attentionBySessionId,
+      sessionKindById,
     };
   }),
   markSessionViewed: async (sessionId, lastReadMessageId = null) => {

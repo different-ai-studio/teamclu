@@ -10,6 +10,7 @@ import {
 import { mqttSubscribe, listenForEnvelopes, type IncomingEnvelope } from '@/lib/mqtt/mqtt-bridge'
 import { parseActorStateTopic } from '@/lib/mqtt/actor-state-topic'
 import { sessionFlowLog } from '@/lib/session/session-flow-log'
+import { isTerminalAgentStatus } from '@/lib/stream/live-agent-stream'
 import { createSharedModuleLeaseManager, type SharedModuleLease } from '@/lib/shared-module-lease'
 
 /**
@@ -62,7 +63,12 @@ type RuntimeStateUpdate = {
 interface RuntimeStateState {
   byRuntimeId: Record<string, RuntimeStateEntry>
   defaultCatalogByActorId: Record<string, ActorDefaultCatalogEntry>
-  upsert: (runtimeId: string, daemonActorId: string, info: RuntimeInfo) => void
+  upsert: (
+    runtimeId: string,
+    daemonActorId: string,
+    info: RuntimeInfo,
+    pendingQuestionCount?: number,
+  ) => void
   upsertBatch: (updates: RuntimeStateUpdate[]) => void
   syncActorPresenceBatch: (
     syncs: {
@@ -114,8 +120,13 @@ function applyRuntimeStateUpdates(
       merged = { ...info, availableModels: prev.info.availableModels }
     }
 
+    const statusTransitionedToTerminal =
+      Boolean(prev) &&
+      prev!.info.status !== merged.status &&
+      isTerminalAgentStatus(merged.status)
     const pendingQuestionCount =
-      update.pendingQuestionCount ?? prev?.pendingQuestionCount ?? 0
+      update.pendingQuestionCount ??
+      (statusTransitionedToTerminal ? 0 : (prev?.pendingQuestionCount ?? 0))
     const prevPendingQuestionCount = prev?.pendingQuestionCount ?? 0
     const prevMatches =
       Boolean(prev) &&
@@ -254,9 +265,11 @@ function scheduleDetachedTurnRelease(keys: string[]): void {
 export const useRuntimeStateStore = createZustand<RuntimeStateState>((set, get) => ({
   byRuntimeId: {},
   defaultCatalogByActorId: {},
-  upsert: (runtimeId, daemonActorId, info) => {
+  upsert: (runtimeId, daemonActorId, info, pendingQuestionCount) => {
     const current = get().byRuntimeId
-    const next = applyRuntimeStateUpdates(current, [{ runtimeId, daemonActorId, info }])
+    const next = applyRuntimeStateUpdates(current, [
+      { runtimeId, daemonActorId, info, pendingQuestionCount },
+    ])
     if (next !== current) set({ byRuntimeId: next })
   },
   upsertBatch: (updates) => {

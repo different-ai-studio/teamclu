@@ -29,8 +29,11 @@ import { appTypeIcon } from '@/lib/apps/app-type-icon'
 import { formatRelativeTime } from '@/lib/ui/date-format'
 import { SessionDetailDialog, type SessionDetailListHints } from '@/components/sidebar/SessionDetailDialog'
 import {
+  adaptActivityTranslator,
   formatSessionActivitySummary,
   SessionActivityBadge,
+  sessionActivityRowTintClass,
+  sessionActivitySummaryClass,
 } from '@/components/sidebar/session-activity-ui'
 import { useSessionListActivityMap } from '@/hooks/use-session-list-activity-map'
 import type { SessionListActivity } from '@/lib/session/session-list-activity'
@@ -128,10 +131,7 @@ function SessionRow({
   const when = session.lastMessageAt ?? session.createdAt
   const rel = when ? formatRelativeTime(new Date(when)) : ''
   const activitySummary = activity
-    ? formatSessionActivitySummary(
-        activity,
-        (key, fallback, options) => (options ? t(key, fallback, options) : t(key, fallback)),
-      )
+    ? formatSessionActivitySummary(activity, adaptActivityTranslator(t))
     : null
   const body = (
     <>
@@ -148,22 +148,21 @@ function SessionRow({
           <span className="flex min-w-0 items-center gap-1">
             {pinned && <Pin className="h-3 w-3 shrink-0 fill-amber-500/20 text-amber-500" />}
             <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{session.title}</span>
-            {activity ? <SessionActivityBadge activity={activity} className="mr-0" /> : null}
+            {activity ? <SessionActivityBadge activity={activity} decorative className="mr-0" /> : null}
           </span>
         )}
         {!renaming && activitySummary ? (
-          <span
-            className={cn(
-              'truncate text-[11.5px] font-medium',
-              activity?.state === 'waiting'
-                ? activity.kind === 'question'
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-amber-700 dark:text-amber-400'
-                : 'shimmer-text',
-            )}
-            data-testid="app-session-row-activity-summary"
-          >
-            {activitySummary}
+          <span className="min-w-0">
+            <span
+              className={cn(
+                'inline-block max-w-full truncate align-top text-[11.5px] font-medium',
+                sessionActivitySummaryClass(activity),
+              )}
+              data-testid="app-session-row-activity-summary"
+              title={activitySummary}
+            >
+              {activitySummary}
+            </span>
           </span>
         ) : rel ? (
           <span className="font-mono text-[11px] text-faint">{rel}</span>
@@ -176,10 +175,10 @@ function SessionRow({
     <div
       data-activity-state={activity?.state ?? 'idle'}
       className={cn(
-        'group flex w-full items-start border-l-2 border-transparent transition-colors hover:bg-selected/40',
+        'group flex w-full items-start border-l-2 border-transparent transition-colors',
+        !active && !activity && 'hover:bg-selected/40',
         active && 'border-coral bg-paper',
-        !active && activity?.state === 'running' && 'bg-[#2eb872]/[0.045] hover:bg-[#2eb872]/[0.08] dark:bg-emerald-400/[0.06]',
-        !active && activity?.state === 'waiting' && 'bg-indigo-500/[0.045] hover:bg-indigo-500/[0.08] dark:bg-indigo-400/[0.07]',
+        !active && sessionActivityRowTintClass(activity),
       )}
     >
       {renaming ? (
