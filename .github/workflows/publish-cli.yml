@@ -55,6 +55,9 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Package version: $VERSION"
 
+      - name: Run tests
+        run: npm test
+
       - name: Check tag matches package.json (tag builds only)
         if: github.event_name == 'push'
         run: |

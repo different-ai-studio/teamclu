@@ -1,6 +1,6 @@
 # `@teamclu/cli`
 
-Ops CLI for TeamClu Cloud API. **Marketplace publish is ready**; `mcp` / `env` / `knowledge` domains are reserved stubs.
+Ops CLI for TeamClu Cloud API. **Marketplace & Partner catalog publish are ready**; `mcp` / `env` / `knowledge` domains are reserved stubs.
 
 ## Install
 
@@ -82,7 +82,7 @@ teamclu partner skill publish ./skills/dynamic-query \
   --provider betly \
   --changelog "切换到 betly-cli"
 
-# 2. Publish or update a capability pack manifest (verifies exact npm versions and declarative uiTemplates first)
+# 2. Publish or update a capability pack manifest (verifies exact npm versions, declarative uiTemplates, and bundles knowledgeMounts/knowledgeSeeds)
 teamclu partner pack publish ./pack.yaml \
   --provider betly \
   --changelog "升级 @betly/cli 到 0.2.0 并新增门店日报卡片模板"
