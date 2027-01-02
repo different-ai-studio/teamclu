@@ -1,8 +1,10 @@
 # Stage 1B 设计 · 同团队 App 自助接入与密钥热加载
 
+> Stage 1B 已于 2026-12-27 在杭州 dev 单应用环境[正式结项](../../verification/app-api-default-access-hangzhou.md)。
+
 > **最新决策** 参见[默认开放与按需身份设计](../specs/2026-12-27-app-api-default-access-design.md)。下文保留原灰度实施与历史验收范围。后续不再要求申请开通、团队或 App 名单。密钥投射按 180 秒超时，路由传播仍按 60 秒验收。
 
-**状态　待评审，2026-12-27。** [1A 已结项](../../verification/2026-12-27-app-api-stage-1a-closeout.md) · [实施计划](../plans/2026-12-27-app-api-stage-1b.md)。使用 A 表示调用方，B 表示提供方。第一站仅杭州 dev。以下新增组件、参数和阈值为设计建议。
+**历史草案　2026-12-27。** [1A 已结项](../../verification/2026-12-27-app-api-stage-1a-closeout.md) · [实施计划](../plans/2026-12-27-app-api-stage-1b.md)。使用 A 表示调用方，B 表示提供方。第一站仅杭州 dev。以下新增组件、参数和阈值为设计建议。
 
 ## 目标与边界
 
