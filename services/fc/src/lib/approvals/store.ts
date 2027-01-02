@@ -20,6 +20,7 @@ import {
   type SessionApprovalEvent, type TokenCallRow, type TokenStore,
 } from "./service.js";
 import { newSigningKey, signApprovalToken } from "./signing-key.js";
+import { findVerifiedEmail } from "./verified-email.js";
 import {
   readActionCode, readActionWrite, readConnectionMode, readConnectionWrite, readReadTest, readRuleWrite,
   readTokenConnectionWrite, stableJson,
@@ -330,7 +331,7 @@ function buildApprovals(host: Host) {
     async resolveTrigger(teamId, agentActorId, sessionId, messageId) {
       const c = await db();
       const out = rows<any[]>(
-        await c.rpc("approval_resolve_trigger", {
+        await c.rpc("approval_resolve_current_turn", {
           p_team_id: teamId, p_agent_actor_id: agentActorId, p_session_id: sessionId, p_message_id: messageId,
         }),
       );
@@ -380,11 +381,11 @@ function buildApprovals(host: Host) {
     },
     async settle(teamId) {
       const c = await db();
-      rows(await c.rpc("approval_settle", { p_team_id: teamId }));
+      rows(await c.rpc("approval_settle_requests", { p_team_id: teamId }));
     },
     async claim(id, userId, actorId, note) {
       const c = await db();
-      return rows<string>(await c.rpc("approval_claim_execution", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
+      return rows<string>(await c.rpc("approval_claim_request", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
     },
     async reject(id, userId, actorId, note) {
       const c = await db();
@@ -396,7 +397,7 @@ function buildApprovals(host: Host) {
     },
     async takeDueNotices(limit) {
       const c = await db();
-      return rows<RequestRow[]>(await c.rpc("approval_take_due_notices", { p_limit: limit })) ?? [];
+      return rows<RequestRow[]>(await c.rpc("approval_take_due_request_notices", { p_limit: limit })) ?? [];
     },
     async ackNotice(id) {
       const c = await db();
@@ -406,8 +407,7 @@ function buildApprovals(host: Host) {
 
   const tokenStore: TokenStore = {
     async verifiedEmail(userId) {
-      const c = await db();
-      return rows<string | null>(await c.rpc("approval_requester_email", { p_user_id: userId })) || null;
+      return findVerifiedEmail(await db(), userId);
     },
     async actorName(actorId) {
       const c = await db();

@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import type { OutboundRequest } from "../../src/lib/approvals/outbound.js";
 import { importPKCS8, importSPKI, jwtVerify, SignJWT } from "jose";
 import { createHash, randomUUID } from "node:crypto";
-import { APPROVAL_SIGNING_KEY_KIND, builtinActionCode, newSigningKey } from "../../src/lib/approvals/signing-key.js";
+import { APPROVAL_SIGNING_KEY_KIND, newSigningKey } from "../../src/lib/approvals/signing-key.js";
 import { APPROVAL_CONNECTION_SECRET_KIND, approvalMessageId, deliverDueApprovalNotices, makeApprovalsRepo, skillApprovalContent } from "../../src/lib/approvals/store.js";
 import { open, seal } from "../../src/lib/provisioning/app-secrets.js";
 
 process.env.APP_SECRETS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString("base64");
+
+// What the database trigger names a token connection's built-in action.
+const builtinActionCode = (id: string) => `connection.token_${id.replace(/-/g, "")}`;
 
 // Minimal fake of the supabase query builder: records writes, answers selects
 // from in-memory tables. Extended so insert().select().single(), update, rpc,
@@ -156,7 +159,7 @@ function repoFor(
       approval_requests: [],
       ...extraTables,
     },
-    { current_team_role: () => role, approval_settle: () => null, ...extraRpc },
+    { current_team_role: () => role, approval_settle_requests: () => null, ...extraRpc },
     fakeOpts,
   );
   const sent: OutboundRequest[] = [];
@@ -194,7 +197,7 @@ function agentAdminWorld(opts: {
       team_members: [{ team_id: "t-1", member_id: "a-admin", role: triggerRole }],
     },
     {
-      approval_resolve_trigger: () => [
+      approval_resolve_current_turn: () => [
         opts.resolve ?? { user_id: "u-admin", actor_id: "a-admin", reason: null },
       ],
     },
@@ -670,7 +673,7 @@ test("an agent with an admin trigger may test-read a saved connection", async ()
       members: [{ id: "a-admin", status: "active" }],
       team_members: [{ team_id: "t-1", member_id: "a-admin", role: "owner" }],
     },
-    { approval_resolve_trigger: () => [{ user_id: "u-admin", actor_id: "a-admin", reason: null }] },
+    { approval_resolve_current_turn: () => [{ user_id: "u-admin", actor_id: "a-admin", reason: null }] },
   );
   const out = await repo.testApprovalRead("t-1", readTest({
     connectionId: SAVED,
@@ -729,7 +732,7 @@ function noticeWorld(fanouts: Array<() => Promise<unknown>>, messages: any[] = [
   const db = fakeDb(
     { messages, approval_actions: [{ id: "act-1", code: "customer.update_phone", name: "修改客户手机号", params_schema: [] }] },
     {
-      approval_take_due_notices: () => (acked.length ? [] : [row]),
+      approval_take_due_request_notices: () => (acked.length ? [] : [row]),
       approval_ack_notice: ({ p_request_id }) => void acked.push(p_request_id),
     },
   );
@@ -828,7 +831,7 @@ const agentWithAdminTrigger = () =>
       members: [{ id: "a-admin", status: "active" }],
       team_members: [{ team_id: "t-1", member_id: "a-admin", role: "admin" }],
     },
-    { approval_resolve_trigger: () => [{ user_id: "u-admin", actor_id: "a-admin", reason: null }] },
+    { approval_resolve_current_turn: () => [{ user_id: "u-admin", actor_id: "a-admin", reason: null }] },
   );
 const ASKED_BY_ADMIN = { sessionId: SESSION, triggerMessageId: MESSAGE };
 
@@ -1034,7 +1037,9 @@ test("the cloud never calls a token connection", async () => {
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 /** The agent a-1 answering u-req, on a token connection with a real key. */
-async function signingWorld(rpc: Record<string, (args: any) => any> = {}) {
+async function signingWorld(
+  emails: Record<string, string> = { "u-req": "li@example.com", "u-lead": "chen@example.com" },
+) {
   const key = await newSigningKey();
   const tables: Record<string, any[]> = {
     ...tokenTables(),
@@ -1056,9 +1061,7 @@ async function signingWorld(rpc: Record<string, (args: any) => any> = {}) {
     return answer(args);
   };
   const w = repoFor("agent", "member", tables, {
-    approval_resolve_trigger: () => [{ user_id: "u-req", actor_id: "a-req", reason: null }],
-    approval_requester_email: seen("approval_requester_email", (a) =>
-      ({ "u-req": "li@example.com", "u-lead": "chen@example.com" } as Record<string, string>)[a.p_user_id] ?? null),
+    approval_resolve_current_turn: () => [{ user_id: "u-req", actor_id: "a-req", reason: null }],
     approval_has_other_approver: () => true,
     approval_take_for_agent: seen("approval_take_for_agent", (a) => {
       const r = tables.approval_requests.find((x) => x.id === a.p_request_id && x.agent_actor_id === a.p_agent_actor_id);
@@ -1074,8 +1077,11 @@ async function signingWorld(rpc: Record<string, (args: any) => any> = {}) {
       return true;
     }),
     approval_ack_notice: seen("approval_ack_notice", () => null),
-    ...rpc,
   }, { newId: () => randomUUID() });
+  (w.db.client as any).auth = { admin: { getUserById: async (id: string) => ({
+    data: { user: { id, email: emails[id] ?? `${id}@teamclu.wecom`, email_confirmed_at: "2026-12-01T00:00:00Z" } },
+    error: null,
+  }) } };
   const ask = (bodyText: string, over: Record<string, unknown> = {}) =>
     w.repo.issueApprovalToken("t-1", {
       connection: "crm", method: "PATCH", path: "/customers/C001", bodySha256: sha256(bodyText),
@@ -1114,7 +1120,7 @@ test("no token for a connection the cloud sends for, or for a requester without 
     w.ask("{}", { connection: "客户系统" }),
     (e: any) => e.statusCode === 409 && e.code === "approval_connection_forward_mode",
   );
-  const anonymous = await signingWorld({ approval_requester_email: () => null });
+  const anonymous = await signingWorld({});
   await assert.rejects(anonymous.ask("{}"), (e: any) => e.statusCode === 409 && e.code === "requester_email_missing");
   assert.equal(w.tables.approval_token_calls.length + anonymous.tables.approval_token_calls.length, 0);
 });
@@ -1192,4 +1198,28 @@ test("an approved request is handed to its agent once and ends with what the age
   assert.equal(last.metadata.mention_actor_ids, undefined, "the agent already has the answer");
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(w.rpcCalls.filter((c) => c.fn === "approval_ack_notice").map((c) => c.args.p_request_id), [held.request.id]);
+});
+
+test("approving goes through the claim that knows token connections", async () => {
+  const id = "55555555-5555-4555-8555-555555555555";
+  const row: any = {
+    id, team_id: "t-1", action_id: "act-tok", action_version: 1, requester_user_id: "u-req",
+    agent_actor_id: "a-agent", session_id: SESSION, params: {}, before_values: {}, status: "pending",
+    api_request: { method: "PATCH", path: "/customers/C001", body: {}, bodyText: "{}" },
+  };
+  const called: string[] = [];
+  const messages: any[] = [];
+  const { repo, sent } = repoFor("member", "admin", { ...tokenTables(), approval_requests: [row], messages }, {
+    approval_settle_requests: () => void called.push("settle"),
+    approval_claim_request: () => {
+      called.push("claim");
+      row.status = "approved";
+      return "approved";
+    },
+  });
+  const out: any = await repo.approveApprovalRequest("t-1", id, {});
+  assert.equal(out.status, "approved");
+  assert.deepEqual(called, ["settle", "claim"]);
+  assert.equal(sent.length, 0);
+  assert.match(messages[0].content, new RegExp(`amuxd approval run ${id}`));
 });

@@ -38,11 +38,6 @@ export async function newSigningKey(): Promise<SigningKey> {
   };
 }
 
-/** The code of the action a token connection owns. The database trigger builds the same string. */
-export function builtinActionCode(connectionId: string): string {
-  return `connection.token_${connectionId.replace(/-/g, "")}`;
-}
-
 export type TokenClaims = {
   /** The id of the call record; the business system can use it to refuse a repeat. */
   callId: string;

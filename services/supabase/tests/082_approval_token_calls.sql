@@ -1,15 +1,14 @@
--- 080_approval_token_calls.sql
+-- 082_approval_token_calls.sql
 --
--- Token connections after the token is signed: the record of each token, the
--- email a token names, and a request that waits for the agent's machine once
--- it is approved.
+-- Token connections after the token is signed: the record of each token and a
+-- request that waits for the agent's machine once it is approved.
 --
 -- Run via:
---   cd services/supabase/tests && ./run.sh 080_approval_token_calls.sql
+--   cd services/supabase/tests && ./run.sh 082_approval_token_calls.sql
 
 begin;
 
-select plan(46);
+select plan(36);
 
 create or replace function pg_temp.as_user(p_user uuid)
 returns void language plpgsql as $$
@@ -160,47 +159,9 @@ select ok(
   and not has_table_privilege('authenticated', 'amux.approval_token_calls', 'insert'),
   'only the service role reaches the records');
 
--- ── The email a token names ─────────────────────────────────────────────────
-select is(amux.approval_requester_email((select requester from fx)),
-  'token-call-' || (select requester from fx)::text || '@amux.test',
-  'a confirmed email is the answer');
-
-update auth.users set email = '  Li.Wei@Example.COM ' where id = (select requester from fx);
-select is(amux.approval_requester_email((select requester from fx)), 'li.wei@example.com',
-  'it is trimmed and lowercased');
-
-update auth.users set email_confirmed_at = null where id = (select requester from fx);
-select is(amux.approval_requester_email((select requester from fx)), null,
-  'an email nobody confirmed is no answer');
-update auth.users set email_confirmed_at = now(), deleted_at = now() where id = (select requester from fx);
-select is(amux.approval_requester_email((select requester from fx)), null,
-  'a deleted account has none');
-update auth.users set deleted_at = null, is_sso_user = true where id = (select requester from fx);
-select is(amux.approval_requester_email((select requester from fx)), null,
-  'an SSO account has none');
-update auth.users set is_sso_user = false, email = 'wx_abc@teamclu.wecom' where id = (select requester from fx);
-select is(amux.approval_requester_email((select requester from fx)), null,
-  'an address the platform made up is not an email');
-select is(amux.approval_requester_email(gen_random_uuid()), null, 'an unknown account has none');
-select is(amux.approval_requester_email(null), null, 'no account has none');
-
--- A scan-to-login account linked to the same person's email account.
-insert into public.users (id, auth_user_id, org_id, nickname)
-values ((select requester from fx), (select requester from fx), (select org_id from fx), 'Requester'),
-       ((select lead from fx), (select lead from fx), (select org_id from fx), 'Lead')
-on conflict (id) do nothing;
-update auth.users set email = 'chen@example.com' where id = (select lead from fx);
-insert into public.email_users_links (email, user_id) values
-  ('chen@example.com', (select requester from fx)),
-  ('chen@example.com', (select lead from fx));
-select is(amux.approval_requester_email((select requester from fx)), 'chen@example.com',
-  'an account without an email uses the one linked account that has one');
-update auth.users set email = 'li@example.com' where id = (select requester from fx);
-select is(amux.approval_requester_email((select requester from fx)), 'li@example.com',
-  'an account with its own email uses its own');
-delete from public.email_users_links where user_id in ((select requester from fx), (select lead from fx));
-
 -- ── Approving on a token connection ─────────────────────────────────────────
+-- As the caller the Cloud API uses: these functions run with its privileges.
+select set_config('role', 'service_role', true);
 insert into amux.approval_requests
   (id, team_id, action_id, action_version, requester_user_id, requester_actor_id, agent_actor_id, session_id,
    params, before_values, api_request, expires_at)
@@ -215,10 +176,10 @@ values
    (select session_id from fx), '{}', '{}', '{"method":"POST","path":"/orders","body":{}}',
    now() + interval '24 hours');
 
-select is(amux.approval_claim_execution('00000000-0000-4000-8000-0000000000a1',
+select is(amux.approval_claim_request('00000000-0000-4000-8000-0000000000a1',
   (select requester from fx), (select requester_actor from fx), null),
   'approver_role_missing', 'someone without the connection''s approver role cannot approve');
-select is(amux.approval_claim_execution('00000000-0000-4000-8000-0000000000a1',
+select is(amux.approval_claim_request('00000000-0000-4000-8000-0000000000a1',
   (select lead from fx), (select lead_actor from fx), '同意'),
   'approved', 'approving on a token connection answers approved');
 select is(
@@ -231,7 +192,7 @@ select ok(
   (select notify_due_at > now() + interval '1 minute' from amux.approval_requests
     where id = '00000000-0000-4000-8000-0000000000a1'),
   'the session is owed the news of the approval');
-select is(amux.approval_claim_execution('00000000-0000-4000-8000-0000000000a1',
+select is(amux.approval_claim_request('00000000-0000-4000-8000-0000000000a1',
   (select lead from fx), (select lead_actor from fx), null),
   'not_pending', 'it cannot be approved twice');
 select is(amux.approval_reject('00000000-0000-4000-8000-0000000000a1',
@@ -240,7 +201,7 @@ select is(amux.approval_reject('00000000-0000-4000-8000-0000000000a1',
 select ok(not amux.approval_finish('00000000-0000-4000-8000-0000000000a1', 'succeeded', '{}'),
   'an approved request that nobody took cannot be finished');
 
-select is(amux.approval_claim_execution('00000000-0000-4000-8000-0000000000a2',
+select is(amux.approval_claim_request('00000000-0000-4000-8000-0000000000a2',
   (select lead from fx), (select lead_actor from fx), null),
   'claimed', 'approving on a forwarding connection still starts it');
 select is((select status from amux.approval_requests where id = '00000000-0000-4000-8000-0000000000a2'),
@@ -291,7 +252,7 @@ select is(
      from amux.approval_requests where id = '00000000-0000-4000-8000-0000000000a3'),
   array['expired', 'true'], 'it expires, and the session is owed that at once');
 
-select amux.approval_settle((select team_id from fx));
+select amux.approval_settle_requests((select team_id from fx));
 select is((select status from amux.approval_requests where id = '00000000-0000-4000-8000-0000000000a4'),
   'expired', 'settling expires an approved request nobody took');
 
@@ -305,20 +266,25 @@ values
    (select session_id from fx), '{}', '{}', '{"method":"DELETE","path":"/customers/C004","body":null,"bodyText":""}',
    'approved', (select lead from fx), now() - interval '1 minute');
 select ok(
-  '00000000-0000-4000-8000-0000000000a5' in (select id from amux.approval_take_due_notices(50)),
+  '00000000-0000-4000-8000-0000000000a5' in (select id from amux.approval_take_due_request_notices(50)),
   'the sweep hands out the notice of an approval that expired unused');
 select is((select status from amux.approval_requests where id = '00000000-0000-4000-8000-0000000000a5'),
   'expired', 'having expired it first');
 
 -- ── Who may call ────────────────────────────────────────────────────────────
+select pg_temp.as_admin();
 select ok(
-  has_function_privilege('service_role', 'amux.approval_take_for_agent(uuid,uuid)', 'execute')
-  and not has_function_privilege('anon', 'amux.approval_take_for_agent(uuid,uuid)', 'execute')
-  and not has_function_privilege('authenticated', 'amux.approval_take_for_agent(uuid,uuid)', 'execute')
-  and has_function_privilege('service_role', 'amux.approval_requester_email(uuid)', 'execute')
-  and not has_function_privilege('anon', 'amux.approval_requester_email(uuid)', 'execute')
-  and not has_function_privilege('authenticated', 'amux.approval_requester_email(uuid)', 'execute'),
-  'taking a request and reading an email are for the service role only');
+  (select bool_and(has_function_privilege('service_role', f, 'execute')
+                   and not has_function_privilege('anon', f, 'execute')
+                   and not has_function_privilege('authenticated', f, 'execute'))
+     from unnest(array[
+       'amux.approval_resolve_current_turn(uuid,uuid,uuid,uuid)',
+       'amux.approval_claim_request(uuid,uuid,uuid,text)',
+       'amux.approval_take_for_agent(uuid,uuid)',
+       'amux.approval_expire_approved(uuid)',
+       'amux.approval_settle_requests(uuid)',
+       'amux.approval_take_due_request_notices(integer)']) f),
+  'the functions for token connections are for the service role only');
 
 select * from finish();
 rollback;

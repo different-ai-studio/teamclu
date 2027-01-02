@@ -1,10 +1,10 @@
--- 079_approval_token_connections.sql
+-- 081_approval_token_connections.sql
 --
 -- Approval connections that sign a request instead of sending it: what the
 -- tables allow, and the built-in action a token connection owns.
 --
 -- Run via:
---   cd services/supabase/tests && ./run.sh 079_approval_token_connections.sql
+--   cd services/supabase/tests && ./run.sh 081_approval_token_connections.sql
 
 begin;
 

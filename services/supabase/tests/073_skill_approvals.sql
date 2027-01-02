@@ -244,7 +244,7 @@ select is(amux.approval_reject('00000000-0000-4000-8000-000000000004',
 
 -- ── Trigger resolution ──────────────────────────────────────────────────────
 -- A message names the requester only while the agent can still be working on
--- it (migration 20261231140000_approval_trigger_current_turn.sql).
+-- it (migration 20270102100000_approval_trigger_current_turn.sql).
 insert into amux.sessions (id, team_id, created_by_actor_id, primary_agent_id, mode, title)
 values
   ('00000000-0000-4000-8000-0000000000a1', (select team_a from fx), (select requester_actor from fx),
@@ -316,57 +316,57 @@ values
    'text', 'other team', pg_temp.mentions((select agent_actor from fx)), now());
 
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select requester_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c1')),
   'agent_not_in_session', 'a member caller is not an agent in the session');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a2', '00000000-0000-4000-8000-0000000000c2')),
   'agent_not_in_session', 'an agent that is not in the session cannot resolve a trigger');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c2')),
   'message_not_found', 'a message from another session is not a trigger');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c3')),
   'message_not_found', 'a message from another team is not a trigger');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c4')),
   'message_not_found', 'a non-text message is not a trigger');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c5')),
   'message_too_old', 'a message older than 30 minutes is not a trigger');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c6')),
   'sender_not_member', 'an agent sender is not a requester');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c7')),
   'agent_not_mentioned', 'a message that mentions nobody did not start a turn');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c8')),
   'agent_not_mentioned', 'a message addressed to someone else did not start a turn');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000ca')),
   'agent_not_mentioned', 'a mention list that is not a list mentions nobody');
 select is(
-  (select user_id from amux.approval_resolve_trigger(
+  (select user_id from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-0000000000c1')),
   (select requester from fx),
@@ -386,12 +386,12 @@ values
    'text', 'and delete the order', pg_temp.mentions((select agent_actor from fx)),
    now() - interval '2 minutes');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a3', '00000000-0000-4000-8000-0000000000d1')),
   'message_superseded', 'an earlier message is not the turn once someone else has asked');
 select is(
-  (select user_id from amux.approval_resolve_trigger(
+  (select user_id from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a3', '00000000-0000-4000-8000-0000000000d2')),
   (select lead from fx), 'the later message resolves its own sender');
@@ -408,7 +408,7 @@ values
    '00000000-0000-4000-8000-0000000000a4', (select agent_actor from fx),
    'agent_reply', 'done', '{}', now() - interval '2 minutes');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a4', '00000000-0000-4000-8000-0000000000e1')),
   'already_answered', 'a message the agent has replied to is no longer a trigger');
@@ -420,12 +420,12 @@ values
    'text', 'one more thing', pg_temp.mentions((select agent_actor from fx)),
    now() - interval '1 minute');
 select is(
-  (select user_id from amux.approval_resolve_trigger(
+  (select user_id from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a4', '00000000-0000-4000-8000-0000000000e3')),
   (select requester from fx), 'the next message after a reply starts a new turn');
 select is(
-  (select reason from amux.approval_resolve_trigger(
+  (select reason from amux.approval_resolve_current_turn(
     (select team_a from fx), (select agent_actor from fx),
     '00000000-0000-4000-8000-0000000000a4', '00000000-0000-4000-8000-0000000000e1')),
   'message_superseded', 'and the answered one stays refused');
@@ -435,8 +435,8 @@ select ok(
   and not has_function_privilege('authenticated', 'amux.approval_member_reason(uuid,uuid,uuid,text)', 'execute')
   and not has_function_privilege('anon', 'amux.approval_has_other_approver(uuid,uuid,uuid)', 'execute')
   and not has_function_privilege('authenticated', 'amux.approval_has_other_approver(uuid,uuid,uuid)', 'execute')
-  and not has_function_privilege('anon', 'amux.approval_resolve_trigger(uuid,uuid,uuid,uuid)', 'execute')
-  and not has_function_privilege('authenticated', 'amux.approval_resolve_trigger(uuid,uuid,uuid,uuid)', 'execute')
+  and not has_function_privilege('anon', 'amux.approval_resolve_current_turn(uuid,uuid,uuid,uuid)', 'execute')
+  and not has_function_privilege('authenticated', 'amux.approval_resolve_current_turn(uuid,uuid,uuid,uuid)', 'execute')
   and not has_function_privilege('anon', 'amux.approval_claim_execution(uuid,uuid,uuid,text)', 'execute')
   and not has_function_privilege('authenticated', 'amux.approval_claim_execution(uuid,uuid,uuid,text)', 'execute')
   and not has_function_privilege('anon', 'amux.approval_reject(uuid,uuid,uuid,text)', 'execute')

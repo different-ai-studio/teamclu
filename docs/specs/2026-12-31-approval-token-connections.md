@@ -1,7 +1,7 @@
 # 签发身份凭证的业务连接
 
 - **Date**: 2026-12-31
-- **Status**: 代码已写完，云端、数据库、网页端和 daemon 的测试已在 CI 跑通；**整体没有部署**（见第 8 节）。正式使用前要满足第 9 节的条件
+- **Status**: 代码已完成，随 #2889 合入 `dev`；验证情况见第 8 节。正式使用前要满足第 9 节的条件
 - **一句话**: 业务系统自己按「是谁在操作」决定执行、拒绝或要求审批；云端只负责证明是谁，不保存业务系统的凭据，也不替它发请求。
 - **Related**: `2026-12-26-approval-api-rules-design.md`（云端代发的连接，继续可用）、`2026-12-24-skill-approval-phase1-design.md`、[给业务系统开发的接入说明](2026-12-31-business-system-integration-guide.md)
 
@@ -96,12 +96,16 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 
 ## 6. 数据
 
-迁移 `20261231160000_approval_token_calls.sql`：
+迁移 `20270102102000_approval_token_calls.sql`：
 
 - 表 `amux.approval_token_calls`：每签发一张凭证一行。记录连接、发起人、审批人、agent、会话、方法、路径、内容摘要、原因、签发和到期时间，以及上报的结果和 HTTP 状态。**不存请求内容，也不存凭证本身。** 只有服务端能读写。
-- 函数 `amux.approval_requester_email`：取一个人已验证的真实邮箱。
-- 审批单状态增加 `approved`；`approval_claim_execution` 对这类连接返回 `approved`；新增 `approval_take_for_agent`，把「已批准」交给提交它的 agent 一次。
-- 过期清理和通知补发都覆盖 `approved`。
+- 审批单状态增加 `approved`。`approval_claim_request` 先调用原来的 `approval_claim_execution` 判断能不能批准，再在同一个事务里把这类连接的审批单改成 `approved` 并返回 `approved`。`approval_take_for_agent` 把「已批准」交给提交它的 agent 一次。
+- 过期清理和通知补发改走 `approval_settle_requests` 和 `approval_take_due_request_notices`，都覆盖 `approved`。
+- 判断「这一轮是谁触发的」改用 `approval_resolve_current_turn`（迁移 `20270102100000`）：消息必须 @ 了这个 agent、之后没有新的消息 @ 它、agent 还没有回复，并且不超过 30 分钟。
+
+这些都是新增的 SECURITY INVOKER 函数，只有 `service_role` 能调用，原有函数保持不变。原因是杭州的迁移角色不能新建 SECURITY DEFINER 函数，也不一定能替换旧属主的函数（见 `deploy/db-migrate-psql/README.md`）。
+
+邮箱由 Cloud API 通过认证服务的管理接口读取（`services/fc/src/lib/approvals/verified-email.ts`），因为迁移角色没有 `auth.users` 的权限。当前账号没有真实邮箱时，用 `amux.person_identities` 找同一个人的其他账号；恰好找到一个不同的真实邮箱才采用。认证服务出错时报错，不会当成「没有邮箱」。
 
 需要审批时，请求内容原文存在审批单的 `api_request.bodyText` 里，审批通过后原样发出。
 
@@ -115,27 +119,28 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 
 契约见 `docs/openapi/teamclu-api.v1.yaml`。daemon 本地新增 `POST /v1/team/approval-requests/{id}/run`，对应命令 `amuxd approval run`。
 
-连接的新建、改地址、换密钥、设置审批人在上一步已经完成（迁移 `20261231150000`，设置页「审批动作」）。
+连接的新建、改地址、换密钥、设置审批人在上一步已经完成（迁移 `20270102101000`，设置页「审批动作」）。
 
 ## 8. 现状和上线前要做的事
 
-### 已经验证的（2026-12-31，开发机）
+### 已经验证的
 
-- **Cloud API**（`services/fc`）：`tsc -p tsconfig.test.json` 通过；`test/approvals/*.test.ts` 共 169 条全部通过，其中新增 36 条：
+- **Cloud API**（`services/fc`）：`tsc -p tsconfig.test.json` 和 `test/approvals/*.test.ts` 共 174 条在 2027-01-02 全部通过。新增的覆盖：
   - `token.test.ts`：三个接口在服务层的行为。签出的凭证用连接的公钥验签，核对每一项声明；调用记录只有摘要没有 body；结果只能由签出凭证的 agent 上报一次；被要求审批时生成审批单；摘要对不上时拒绝且可以重报；批准后只交给提交它的 agent 一次；过期、连接改动、审批人没有邮箱；六种结果对应的终态和原因。
   - `store.test.ts`：同一流程经过仓库层，核对写进 `approval_token_calls`、`approval_requests` 和会话消息的内容。
   - `routes.test.ts`：三条路由的路径、参数和状态码。
-- **数据库**：全部迁移在 CI 使用的 Postgres 镜像上应用成功（`20261231160000` 是第一次应用）。新增 `tests/080_approval_token_calls.sql`，46 条断言全部通过：调用记录表的约束和权限、`approval_requester_email` 的取值规则、令牌连接批准后变成 `approved`、`approval_take_for_agent` 只交一次且只交给提交的 agent、批准后没人执行会过期并通知会话。全量 238 个测试文件跑了一遍，237 个通过；`app_promotion_requests.test.sql` 因为拿不到表锁失败一次，单独重跑通过，和审批无关。
-- **桌面和网页端**（`packages/app`）：审批相关 10 个测试文件 73 条全部通过，改动的文件 ESLint 通过。这一轮补了两处：审批人批准令牌连接的申请后提示「已批准，等待执行」；三种新的失败原因（批准后业务系统仍要求审批、发起人或审批人没有已验证的邮箱）有了中英文说明。全量 `tsc` 只剩 `src/lib/dynamic-ui/streaming.ts` 的两条报错，是开发机上依赖目录缺 `@json-render` 包，和这批改动无关。
+  - `verified-email.test.ts`：真实邮箱的取值规则，包括合成邮箱、关联账号和认证服务出错。
+- **数据库**：三个迁移都通过了 `deploy/db-migrate-psql/stage-image.sh` 的编译检查。`tests/081_approval_token_connections.sql` 和 `tests/082_approval_token_calls.sql`（36 条断言）覆盖连接类型、调用记录表的约束和权限、令牌连接批准后变成 `approved`、`approval_take_for_agent` 只交一次且只交给提交的 agent、批准后没人执行会过期并通知会话。全量迁移和 pgTAP 由 #2889 的 Database Tests (pgTAP) 检查执行。
+- **桌面和网页端**（`packages/app`，2026-12-31，开发机）：审批相关 10 个测试文件 73 条全部通过，改动的文件 ESLint 通过。这一轮补了两处：审批人批准令牌连接的申请后提示「已批准，等待执行」；三种新的失败原因（批准后业务系统仍要求审批、发起人或审批人没有已验证的邮箱）有了中英文说明。全量 `tsc` 只剩 `src/lib/dynamic-ui/streaming.ts` 的两条报错，是开发机上依赖目录缺 `@json-render` 包，和这批改动无关。
 
-- **CI**（#2889，提交 `535293f3a`，2027-01-01）：全部检查通过，包括 Daemon Unit Tests (Linux)、Daemon (Windows)、Rust Format & Clippy、Database Tests (pgTAP)、Cloud API 和前端检查。
+- **CI**（#2889，迁移改写前的提交 `535293f3a`，2027-01-01）：全部检查通过，包括 Daemon Unit Tests (Linux)、Daemon (Windows)、Rust Format & Clippy、Database Tests (pgTAP)、Cloud API 和前端检查。
 
 ### 还没有验证的
 
 1. 用一个真实的测试业务系统把第 4 节的两条流程各走一遍，包括结果未知和重复上报。
 2. `redocly lint` 检查契约。
 
-部署顺序：先依次应用迁移 `20261231140000`、`20261231150000` 和 `20261231160000`，再发布 Cloud API，最后发布 daemon。旧版 daemon 遇到这类连接会被云端拒绝（`approval_connection_token_mode`），不会发出请求。新版 daemon 遇到还没有新接口的旧云端，会退回原来的 `approval-calls`。
+部署顺序：先依次应用迁移 `20270102100000`、`20270102101000` 和 `20270102102000`，再发布 Cloud API，最后发布 daemon。旧版 daemon 遇到这类连接会被云端拒绝（`approval_connection_token_mode`），不会发出请求。新版 daemon 遇到还没有新接口的旧云端，会退回原来的 `approval-calls`。
 
 ### 还没有做的
 
@@ -151,7 +156,7 @@ pending ──批准──▶ approved ──取走──▶ executing ──▶
 | # | 条件 | 为什么 | 怎么确认 |
 |---|---|---|---|
 | 1 | **注册和修改邮箱都必须验证新邮箱**：认证服务的 `GOTRUE_MAILER_AUTOCONFIRM` 为 `false`（自部署模板里是 `ENABLE_EMAIL_AUTOCONFIRM`） | 凭证只靠邮箱认人。`PATCH /v1/auth/user` 把请求原样转给认证服务；自动确认打开时，成员可以把邮箱改成一个只在业务系统里存在的人，冒用他的身份。**这一项不满足就不能上线** | 查该环境认证服务的实际配置，再用测试账号改邮箱，确认必须通过新邮箱的验证。2026-09 的[一份设计文档](2026-09-08-apps-login-and-custom-domain-design.md)记录过线上是 `true`，现在的值还没有核实 |
-| 2 | 平台生成的合成邮箱都不会被当成真邮箱 | `amux.approval_requester_email` 只排除 `teamclu.wecom`、`teamclu.dingtalk`、`teamclu.feishu`、`teamclu.email`、`teamclu.mobile`、`teamclu.support`。`PHONE_EMAIL_DOMAIN` 配成别的域名，或合作方免登用了别的 `provider` 名时，合成邮箱会被签进凭证 | 核对 `PHONE_EMAIL_DOMAIN` 和已启用的免登 `provider`。有不在名单里的，先补上再使用 |
+| 2 | 平台生成的合成邮箱都不会被当成真邮箱 | Cloud API 排除已知的合成邮箱域名（`teamclu.wecom`、`teamclu.dingtalk`、`teamclu.feishu`、`teamclu.email`、`teamclu.mobile`、`teamclu.support`、`teamclu.betly`、`amuxd.run`）、该环境配置的 `PHONE_EMAIL_DOMAIN`，以及合作方免登账号自己的 `teamclu.<provider>`。名单之外、由别的途径生成的合成邮箱仍会被签进凭证 | 确认 Cloud API 配了该环境的 `PHONE_EMAIL_DOMAIN`，并核对没有其他来源的合成邮箱域名。有的话先补进 `verified-email.ts` 再使用 |
 | 3 | 会用到的成员（包括审批人）都绑定了公司邮箱 | 扫码和手机号登录的账号默认只有合成邮箱。发起人没有真邮箱时拿不到凭证；审批人没有真邮箱时仍能点批准，但执行时审批单会失败 | 逐个核对名单 |
 | 4 | 扫码登录后绑定邮箱的成员，平台能找到他的真邮箱 | 真邮箱在另一个登录账号上，靠 `amux.person_identities` 关联。关联到多个不同的真邮箱时同样取不到 | 在该环境里用一个已绑定邮箱的扫码成员发一次请求，确认拿到凭证 |
 | 5 | 给多人用的 agent 跑在专用的机器或专用的系统用户下，审批人不要在那台机器上登录桌面端 | 审批人和 agent 分开，批准这一步才是独立的 | 检查 agent 的部署位置 |

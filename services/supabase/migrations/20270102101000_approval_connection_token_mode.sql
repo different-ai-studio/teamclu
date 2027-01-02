@@ -7,7 +7,7 @@
 -- business system checks the token against the connection's public key and
 -- decides for itself whether that person may do it.
 --
--- This file adds what a token connection stores. Issuing tokens comes later.
+-- This file adds what a token connection stores; the next one adds the calls.
 --
 --   * One key pair per connection. The private key is sealed into the existing
 --     secret_ciphertext column (under its own kind, so it cannot be opened as a
@@ -16,6 +16,9 @@
 --     must point at an action, and approver roles hang off actions. The
 --     built-in action gives a token connection both without changing either
 --     table: the roles set on the connection are that action's `approve` roles.
+--
+-- The trigger functions run as the writer (SECURITY INVOKER). Only
+-- service_role writes these tables, and it holds every privilege they use.
 --
 -- No BEGIN/COMMIT: the Hangzhou psql runner wraps each file in its own
 -- transaction and executes the file with plpgsql EXECUTE, which rejects
@@ -58,7 +61,7 @@ create unique index if not exists approval_actions_builtin_connection_idx
 
 -- The stored secret means different things in the two modes, so a connection
 -- is one or the other for life.
-create or replace function amux.approval_connections_mode_fixed()
+create function amux.approval_connections_mode_fixed()
 returns trigger language plpgsql
 set search_path to 'public', 'amux' as $$
 begin
@@ -75,8 +78,8 @@ create trigger approval_connections_mode_fixed
 
 -- A token connection always has its built-in action, and the action is named
 -- after it: that name is what an approver sees on the request.
-create or replace function amux.approval_connections_builtin_action()
-returns trigger language plpgsql security definer
+create function amux.approval_connections_builtin_action()
+returns trigger language plpgsql
 set search_path to 'public', 'amux' as $$
 begin
   if new.mode <> 'token' then
@@ -105,8 +108,8 @@ create trigger approval_connections_builtin_action
 -- Rules and field-level actions describe requests the cloud sends with a
 -- stored credential. A token connection has none, so it takes neither; and
 -- only a token connection has a built-in action.
-create or replace function amux.approval_actions_fit_connection_mode()
-returns trigger language plpgsql security definer
+create function amux.approval_actions_fit_connection_mode()
+returns trigger language plpgsql
 set search_path to 'public', 'amux' as $$
 declare
   v_mode text;

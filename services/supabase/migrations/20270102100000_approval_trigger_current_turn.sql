@@ -1,8 +1,11 @@
 -- Approval requests: the trigger message has to be the turn the agent is in.
 --
--- amux.approval_resolve_trigger answers "who asked for this write". The agent
+-- amux.approval_resolve_current_turn answers "who asked for this write". The agent
 -- names a message; the sender of that message becomes the requester, and the
 -- requester's permissions decide what happens.
+--
+-- It succeeds amux.approval_resolve_trigger, which an older Cloud API keeps
+-- calling until it is replaced.
 --
 -- A message counts only while the agent can still be working on it. Checks 1
 -- and 2 are unchanged (the agent is in the session; the message is a member's
@@ -17,17 +20,22 @@
 --   6. it is at most 30 minutes old (was 2 hours). This also bounds a turn
 --      that ended without a reply, which leaves no `agent_reply` behind.
 --
--- Same signature, same grants. New reasons: agent_not_mentioned,
+-- Same arguments and answer. New reasons: agent_not_mentioned,
 -- message_superseded, already_answered.
+--
+-- A new SECURITY INVOKER function, and the older ones stay as they are: on
+-- Hangzhou those may still belong to an earlier owner, which the migration
+-- role cannot replace (deploy/db-migrate-psql/README.md). service_role, the
+-- only caller, already holds every privilege used here.
 --
 -- No BEGIN/COMMIT: the Hangzhou psql runner wraps each file in its own
 -- transaction and executes the file with plpgsql EXECUTE, which rejects
 -- transaction commands.
 
-create or replace function amux.approval_resolve_trigger(
+create function amux.approval_resolve_current_turn(
   p_team_id uuid, p_agent_actor_id uuid, p_session_id uuid, p_message_id uuid
 ) returns table (user_id uuid, actor_id uuid, reason text)
-language plpgsql stable security definer
+language plpgsql stable
 set search_path to 'public', 'amux' as $$
 declare
   v_msg record;
@@ -105,7 +113,5 @@ begin
 end;
 $$;
 
-revoke all on function amux.approval_resolve_trigger(uuid, uuid, uuid, uuid)
-  from public, anon, authenticated;
-grant execute on function amux.approval_resolve_trigger(uuid, uuid, uuid, uuid)
-  to service_role;
+revoke all on function amux.approval_resolve_current_turn(uuid, uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function amux.approval_resolve_current_turn(uuid, uuid, uuid, uuid) to service_role;
