@@ -9,6 +9,7 @@ import type { SkillApprovalView } from "@/stores/session-types";
 
 const STATUS_KEY: Record<string, string> = {
   pending: "chat.skillApproval.pending",
+  approved: "chat.skillApproval.approved",
   rejected: "chat.skillApproval.rejected",
   expired: "chat.skillApproval.expired",
   stale: "chat.skillApproval.stale",

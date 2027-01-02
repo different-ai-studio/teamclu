@@ -51,15 +51,6 @@ export interface SessionErrorEvent {
   error?: SessionErrorEventDetail;
 }
 
-export interface ToolCallPermission {
-  id: string;
-  permission: string;
-  patterns: string[];
-  metadata?: Record<string, unknown>;
-  always?: string[];
-  decision: "pending" | "approved" | "denied" | "allowlisted";
-}
-
 export interface ToolCall {
   id: string;
   name: string;
@@ -78,7 +69,6 @@ export interface ToolCall {
   locations?: Array<{ path: string; line?: number }>;
   rawInput?: unknown;
   rawOutput?: unknown;
-  permission?: ToolCallPermission;
   // For question tool
   questions?: Question[];
   // For task tool (subagent) metadata

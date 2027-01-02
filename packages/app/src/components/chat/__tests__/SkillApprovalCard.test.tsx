@@ -79,6 +79,25 @@ describe("skill approvals in the message list", () => {
     expect(screen.getByText("业务系统拒绝了这次修改 (HTTP 422)")).toBeInTheDocument();
   });
 
+  it("shows who approved a request that still waits to be sent", () => {
+    show({ status: "approved", decidedByActorId: "a-lead", decisionNote: "同意", result: null });
+    expect(screen.getByText("王主管")).toBeInTheDocument();
+    expect(screen.getByText(/审批说明/)).toHaveTextContent("审批说明: 同意");
+    expect(screen.queryByText("请到业务系统核对")).not.toBeInTheDocument();
+    expect(screen.queryByText(/拒绝原因/)).not.toBeInTheDocument();
+  });
+
+  it("has a label for every status in both languages", async () => {
+    const statuses = ["pending", "approved", "rejected", "expired", "stale", "executing", "succeeded", "failed", "unknown"];
+    const zh = (await import("@/locales/zh-CN.json")).default.chat.skillApproval as Record<string, string>;
+    const en = (await import("@/locales/en.json")).default.chat.skillApproval as Record<string, string>;
+    for (const status of statuses) {
+      expect(zh[status], status).toBeTruthy();
+      expect(en[status], status).toBeTruthy();
+    }
+    expect(zh.approved).toBe("已批准，待执行");
+  });
+
   it("shows no decision lines while it is pending", () => {
     show({ status: "pending", decidedByActorId: null, decisionNote: null, result: null });
     expect(screen.queryByText(/审批人|审批说明|拒绝原因/)).not.toBeInTheDocument();

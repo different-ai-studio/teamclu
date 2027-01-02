@@ -380,6 +380,10 @@ pub fn build(state: HttpState) -> Router {
             get(team_cloud::get_approval),
         )
         .route(
+            "/v1/team/approval-requests/:request_id/run",
+            post(team_cloud::run_approved),
+        )
+        .route(
             "/v1/team/approval-connections",
             get(team_cloud::list_approval_connections).post(team_cloud::create_approval_connection),
         )

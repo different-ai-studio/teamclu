@@ -26,10 +26,23 @@ export interface ApprovalConnection {
   id: string;
   name: string;
   baseUrl: string;
+  /**
+   * `forward`: the cloud keeps the business system's credential and sends the
+   * request. `token`: it keeps none, signs who asked, and the agent's machine
+   * sends. Absent from an older Cloud API, where every connection forwards.
+   */
+  mode?: "forward" | "token";
+  /** Empty for a token connection. */
   authHeader: string;
   hasSecret: boolean;
   /** Agents may send write requests here; api rules decide which ones wait. */
   directCalls?: boolean;
+  /** Token connections only. */
+  signingKeyId?: string;
+  /** Token connections only: PEM, handed to the business system. */
+  signingPublicKey?: string;
+  /** Token connections only: roles that approve what the business system holds back. */
+  approverRoleIds?: string[];
   status: "active" | "inactive" | string;
   updatedAt: string | null;
 }
@@ -37,6 +50,8 @@ export interface ApprovalConnection {
 export interface ApprovalConnectionWrite {
   name: string;
   baseUrl: string;
+  /** Set when creating; it cannot change afterwards. */
+  mode?: "forward" | "token";
   authHeader?: string;
   secret?: string;
   directCalls?: boolean;
@@ -126,6 +141,10 @@ export interface ApprovalsBackend {
   listConnections(teamId: string): Promise<ApprovalConnection[]>;
   createConnection(teamId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
   updateConnection(teamId: string, connectionId: string, input: ApprovalConnectionWrite): Promise<ApprovalConnection>;
+  /** Token connections: a new key pair. The old public key stops verifying at once. */
+  rotateConnectionKey(teamId: string, connectionId: string): Promise<ApprovalConnection>;
+  /** Token connections: replaces the roles that may approve. */
+  putConnectionApprovers(teamId: string, connectionId: string, roleIds: string[]): Promise<ApprovalConnection>;
   listActions(teamId: string): Promise<ApprovalAction[]>;
   testRead(teamId: string, input: ApprovalReadTest): Promise<ApprovalReadTestResult>;
   putAction(teamId: string, code: string, input: ApprovalActionWrite | ApprovalRuleWrite): Promise<ApprovalAction>;
@@ -151,6 +170,18 @@ export function createApprovalsModule(client: CloudApiClient): ApprovalsBackend 
       return client.patch<ApprovalConnection>(
         `${team(teamId)}/approval-connections/${encodeURIComponent(connectionId)}`,
         input,
+      );
+    },
+    async rotateConnectionKey(teamId, connectionId) {
+      return client.post<ApprovalConnection>(
+        `${team(teamId)}/approval-connections/${encodeURIComponent(connectionId)}/rotate-key`,
+        {},
+      );
+    },
+    async putConnectionApprovers(teamId, connectionId, roleIds) {
+      return client.put<ApprovalConnection>(
+        `${team(teamId)}/approval-connections/${encodeURIComponent(connectionId)}/approvers`,
+        { roleIds },
       );
     },
     async listActions(teamId) {

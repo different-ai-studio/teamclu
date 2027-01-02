@@ -15,8 +15,15 @@ import type { ConnectionTarget, WriteOutcome } from "./executor.js";
 export const CALL_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 export type CallMethod = (typeof CALL_METHODS)[number];
 
-/** `path` keeps its query string: this is exactly what gets sent. */
-export type ApiCall = { method: CallMethod; path: string; body: unknown };
+/**
+ * `path` keeps its query string: this is exactly what gets sent.
+ *
+ * `bodyText` is set only for a request the agent's machine sends (a token
+ * connection): the body as the exact text that was hashed and will be sent
+ * again, so both sides arrive at the same digest. `body` is then only for
+ * showing the request to the approver.
+ */
+export type ApiCall = { method: CallMethod; path: string; body: unknown; bodyText?: string };
 export type ApiMatch = { method: CallMethod | "*"; path: string };
 
 const MAX_BODY = 32_768;

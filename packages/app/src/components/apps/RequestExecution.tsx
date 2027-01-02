@@ -140,7 +140,7 @@ function Dispatch(props: Props & { teamId: string; userId: string }) {
       await getBackend().messages.insertOutgoingMessage({
         id: crypto.randomUUID(), teamId, sessionId, senderActorId: actorId, kind: 'text', model: model.id,
         content: `申请 ${item.id}，目标 ${target.appId}/${target.appEnvironmentId}，Release ${item.releaseId}。仅运行 amuxd app promotion execute 并报告结果。失败时停止。`,
-        metadata: { mention_actor_ids: [selected], permission_mode: 'default' },
+        metadata: { mention_actor_ids: [selected] },
       })
       setSent({ sessionId, expiresAt: receipt.expiresAt })
     } catch {

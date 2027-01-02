@@ -32,7 +32,7 @@ use tracing::{debug, info, warn};
 
 use self::translate::status_change;
 use crate::proto::amux;
-use crate::runtime::acp_event_frame::AcpEventFrame;
+use crate::runtime::acp_event_frame::{AcpEventFrame, TurnStamp};
 use crate::runtime::backend::{AcpCommand, AcpStartupMetadata, AgentBackend, ForkSpec};
 use crate::runtime::execution_context::{IsolationDomainKey, ProcessEnvRevision};
 use crate::runtime::manager::AgentLaunchConfig;
@@ -69,11 +69,49 @@ pub(crate) struct Route {
     /// reports `stopReason: "error"` or leaves the turn on `"toolUse"`.
     pub(crate) user_cancel_requested: bool,
     pub(crate) turn_reply_to: Option<String>,
-    pub(crate) turn_requester: Option<String>,
+    /// Everyone whose message is part of the turn in flight, in arrival
+    /// order. A follow-up that lands mid-turn is folded into the same run, so
+    /// this can hold more than one person; see [`Route::turn_stamp`].
+    pub(crate) turn_senders: Vec<String>,
     pub(crate) translate: TranslateState,
     /// Leaf entry id after the last completed turn — the `get_entries since`
     /// cursor for crash backfill (see `events::backfill_and_close`).
     pub(crate) last_entry_id: Option<String>,
+}
+
+impl Route {
+    /// What every frame of the turn in flight carries about that turn.
+    pub(crate) fn turn_stamp(&self) -> TurnStamp {
+        TurnStamp {
+            reply_to_message_id: self.turn_reply_to.clone(),
+            mixed_senders: self.turn_senders.len() > 1,
+        }
+    }
+
+    /// Record a prompt that starts a turn or joins the one in flight. A prompt
+    /// that finds no turn running starts one, and the people from the last
+    /// turn are not part of it.
+    pub(crate) fn admit_prompt(&mut self, sender: Option<String>, reply_to: Option<String>) {
+        if !self.turn_active {
+            self.turn_senders.clear();
+        }
+        if let Some(sender) = sender.filter(|id| !id.is_empty()) {
+            if !self.turn_senders.contains(&sender) {
+                self.turn_senders.push(sender);
+            }
+        }
+        self.turn_active = true;
+        self.turn_reply_to = reply_to;
+    }
+
+    /// Close the turn in flight; the returned stamp is for its last frames.
+    pub(crate) fn end_turn(&mut self) -> TurnStamp {
+        let stamp = self.turn_stamp();
+        self.turn_active = false;
+        self.turn_reply_to = None;
+        self.turn_senders.clear();
+        stamp
+    }
 }
 
 /// Bookkeeping for a pending `extension_ui_request(confirm)`: enough to route
@@ -706,7 +744,7 @@ async fn attach(shared: &Arc<Shared>, args: AttachArgs) -> Result<AcpStartupMeta
             turn_active: false,
             user_cancel_requested: false,
             turn_reply_to: None,
-            turn_requester: None,
+            turn_senders: Vec::new(),
             translate: TranslateState::default(),
             last_entry_id: established.leaf_id,
         },
@@ -742,7 +780,8 @@ async fn attach(shared: &Arc<Shared>, args: AttachArgs) -> Result<AcpStartupMeta
                 )),
                 model: String::new(),
             },
-            None,
+            // Sent on attach, outside any turn.
+            TurnStamp::default(),
         )
         .await;
     }
@@ -1136,11 +1175,11 @@ async fn emit_frame(
     event_tx: &event_sink::EventSink,
     session_id: &str,
     event: amux::AcpEvent,
-    reply_to: Option<String>,
+    turn: TurnStamp,
 ) {
     crate::runtime::agent_trace::log_acp_event(session_id, &event);
     let _ = event_tx
-        .send(AcpEventFrame::new(session_id, event).with_reply_to(reply_to))
+        .send(AcpEventFrame::new(session_id, event).with_turn(turn))
         .await;
 }
 
@@ -1180,16 +1219,14 @@ async fn do_prompt(
     };
     let plan = pi_mid_turn_prompt_plan(was_turn_active);
 
-    let event_tx = {
+    let (event_tx, turn) = {
         let mut routes = shared.routes.lock();
         let Some(route) = routes.get_mut(session_id) else {
             warn!(session_id, "prompt for unknown pi session");
             return;
         };
-        route.turn_active = true;
-        route.turn_reply_to = reply_to.clone();
-        route.turn_requester = requester_actor_id.filter(|id| !id.is_empty());
-        route.event_tx.clone()
+        route.admit_prompt(requester_actor_id, reply_to);
+        (route.event_tx.clone(), route.turn_stamp())
     };
 
     crate::runtime::agent_trace::log_prompt_begin(session_id, &text, attachment_urls.len());
@@ -1198,7 +1235,7 @@ async fn do_prompt(
             &event_tx,
             session_id,
             status_change(amux::AgentStatus::Idle, amux::AgentStatus::Active),
-            reply_to.clone(),
+            turn.clone(),
         )
         .await;
     } else {
@@ -1247,16 +1284,14 @@ async fn do_prompt(
                 })),
                 model: String::new(),
             },
-            reply_to.clone(),
+            turn.clone(),
         )
         .await;
         // Close the turn — no turn_end/agent_settled arrives for a failed submit.
         let settled_key = {
             let mut routes = shared.routes.lock();
             routes.get_mut(session_id).map(|route| {
-                route.turn_active = false;
-                route.turn_reply_to = None;
-                route.turn_requester = None;
+                route.end_turn();
                 route.pool_key.clone()
             })
         };
@@ -1267,7 +1302,7 @@ async fn do_prompt(
             &event_tx,
             session_id,
             status_change(amux::AgentStatus::Active, amux::AgentStatus::Idle),
-            reply_to,
+            turn,
         )
         .await;
     }
@@ -1431,13 +1466,13 @@ pub(crate) async fn emit_question_settled(
     answered_by: &str,
     reject: bool,
 ) {
-    let (event_tx, reply_to) = {
+    let (event_tx, turn) = {
         let routes = shared.routes.lock();
         let Some(route) = routes.get(session_id) else {
             warn!(session_id, request_id, "question settled: session unrouted");
             return;
         };
-        (route.event_tx.clone(), route.turn_reply_to.clone())
+        (route.event_tx.clone(), route.turn_stamp())
     };
     let ev = translate::question_settled_event(
         request_id,
@@ -1448,7 +1483,7 @@ pub(crate) async fn emit_question_settled(
     );
     crate::runtime::agent_trace::log_acp_event(session_id, &ev);
     if let Err(e) = event_tx
-        .send(AcpEventFrame::new(session_id, ev).with_reply_to(reply_to))
+        .send(AcpEventFrame::new(session_id, ev).with_turn(turn))
         .await
     {
         warn!(request_id, session_id, error = %e, "question settled event dropped");

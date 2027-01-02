@@ -52,4 +52,22 @@ describe("approvals Cloud API client", () => {
       { method: "POST", path: "/v1/teams/t1/approval-requests/r1/reject", body: { note: "no" } },
     ]);
   });
+
+  it("creates a token connection, then sets its approvers and replaces its key on their own endpoints", async () => {
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    const api = createApprovalsModule(
+      fakeClient((method, path, body) => {
+        calls.push({ method, path, body });
+        return { id: "c 1", mode: "token", signingKeyId: "k_1" };
+      }),
+    );
+    expect((await api.createConnection("t1", { mode: "token", name: "crm", baseUrl: "https://crm.example.com" })).mode).toBe("token");
+    await api.putConnectionApprovers("t1", "c 1", ["r1"]);
+    await api.rotateConnectionKey("t1", "c 1");
+    expect(calls).toEqual([
+      { method: "POST", path: "/v1/teams/t1/approval-connections", body: { mode: "token", name: "crm", baseUrl: "https://crm.example.com" } },
+      { method: "PUT", path: "/v1/teams/t1/approval-connections/c%201/approvers", body: { roleIds: ["r1"] } },
+      { method: "POST", path: "/v1/teams/t1/approval-connections/c%201/rotate-key", body: {} },
+    ]);
+  });
 });

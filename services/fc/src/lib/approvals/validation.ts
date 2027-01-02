@@ -506,17 +506,46 @@ export function readReadTest(raw: unknown): ReadTest {
   };
 }
 
-export function readConnectionWrite(raw: unknown, opts: { requireSecret: boolean }): ConnectionWrite {
-  if (!isObject(raw)) bad("body must be an object");
+function readBaseUrl(raw: unknown): string {
   let url: URL;
   try {
-    url = new URL(String(raw.baseUrl ?? ""));
+    url = new URL(String(raw ?? ""));
   } catch {
     bad("baseUrl must be an https URL");
   }
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
     bad("baseUrl must be an https URL without credentials, query or fragment");
   }
+  return `${url.origin}${url.pathname}`.replace(/\/+$/, "");
+}
+
+export type ConnectionMode = "forward" | "token";
+
+/** Null when the body does not say: a new connection forwards, an existing one keeps its mode. */
+export function readConnectionMode(raw: unknown): ConnectionMode | null {
+  const mode = isObject(raw) ? raw.mode : undefined;
+  if (mode === undefined || mode === null) return null;
+  if (mode !== "forward" && mode !== "token") bad("mode must be forward or token");
+  return mode;
+}
+
+export type TokenConnectionWrite = { name: string; baseUrl: string; status: "active" | "inactive" };
+
+/**
+ * A token connection holds no credential and is never called by the cloud.
+ * A body that brings one was written for the other mode; refusing it beats
+ * leaving the admin to think a credential was stored.
+ */
+export function readTokenConnectionWrite(raw: unknown): TokenConnectionWrite {
+  if (!isObject(raw)) bad("body must be an object");
+  if (raw.secret !== undefined) bad("a token connection stores no secret");
+  if (raw.directCalls === true) bad("a token connection has no direct calls; the business system decides each request");
+  return { name: text(raw.name, "name", 80), baseUrl: readBaseUrl(raw.baseUrl), status: readStatus(raw.status) };
+}
+
+export function readConnectionWrite(raw: unknown, opts: { requireSecret: boolean }): ConnectionWrite {
+  if (!isObject(raw)) bad("body must be an object");
+  const baseUrl = readBaseUrl(raw.baseUrl);
   const authHeader = typeof raw.authHeader === "string" ? raw.authHeader : "Authorization";
   if (!HEADER_RE.test(authHeader) || FORBIDDEN_HEADERS.has(authHeader.toLowerCase())) {
     bad("authHeader is not an allowed header name");
@@ -531,7 +560,7 @@ export function readConnectionWrite(raw: unknown, opts: { requireSecret: boolean
   if (raw.directCalls !== undefined && typeof raw.directCalls !== "boolean") bad("directCalls must be a boolean");
   return {
     name: text(raw.name, "name", 80),
-    baseUrl: `${url.origin}${url.pathname}`.replace(/\/+$/, ""),
+    baseUrl,
     authHeader,
     secret,
     status: readStatus(raw.status),

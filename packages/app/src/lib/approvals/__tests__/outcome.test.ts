@@ -18,6 +18,16 @@ describe('approvalOutcomeReason', () => {
     expect(reason('failed', { reason: 'something_new' })).toBe('something_new')
   })
 
+  it('has words for what a token connection reports', () => {
+    expect(reason('failed', { reason: 'approval_required_again', httpStatus: 403 }))
+      .toBe('批准后业务系统仍要求审批，没有修改 (HTTP 403)')
+    expect(reason('failed', { reason: 'requester_email_missing' })).toBe('发起人没有已验证的邮箱，没有发出修改')
+    expect(reason('failed', { reason: 'approver_email_missing' })).toBe('审批人没有已验证的邮箱，没有发出修改')
+    expect(reason('unknown', { reason: 'no_response', httpStatus: null })).toBe('业务系统没有返回结果，修改可能已经生效')
+    // Approved and not yet sent: there is nothing to explain.
+    expect(reason('approved', null)).toBeNull()
+  })
+
   it('has words for every reason the Cloud API writes', () => {
     const dir = resolve(process.cwd(), '../../services/fc/src/lib/approvals')
     const executor = readFileSync(resolve(dir, 'executor.ts'), 'utf8')

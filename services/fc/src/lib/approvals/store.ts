@@ -15,8 +15,16 @@ import { ApiError } from "../http-utils.js";
 import { open, seal } from "../provisioning/app-secrets.js";
 import { testRead } from "./executor.js";
 import { readAllowedHosts, sendHttps, type Send } from "./outbound.js";
-import { makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow, type SessionApprovalEvent } from "./service.js";
-import { readActionCode, readActionWrite, readConnectionWrite, readReadTest, readRuleWrite, stableJson } from "./validation.js";
+import {
+  makeApprovalService, type ApprovalRequestView, type ApprovalStore, type CallerIdentity, type RequestRow,
+  type SessionApprovalEvent, type TokenCallRow, type TokenStore,
+} from "./service.js";
+import { newSigningKey, signApprovalToken } from "./signing-key.js";
+import { findVerifiedEmail } from "./verified-email.js";
+import {
+  readActionCode, readActionWrite, readConnectionMode, readConnectionWrite, readReadTest, readRuleWrite,
+  readTokenConnectionWrite, stableJson,
+} from "./validation.js";
 
 export const APPROVAL_CONNECTION_SECRET_KIND = "approval_connection_secret";
 
@@ -34,6 +42,7 @@ type AdminTrigger = { sessionId?: unknown; triggerMessageId?: unknown };
 
 const STATUS_LABEL: Record<string, string> = {
   pending: "待审批",
+  approved: "已批准，待执行",
   rejected: "已拒绝",
   expired: "已过期",
   stale: "已作废",
@@ -46,6 +55,8 @@ const STATUS_LABEL: Record<string, string> = {
 export function skillApprovalContent(request: ApprovalRequestView): string {
   const label = STATUS_LABEL[request.status] ?? request.status;
   const base = `[审批] ${request.actionName || request.actionCode} · ${label}`;
+  // Approved on a token connection: the agent's machine sends it, with this command.
+  if (request.status === "approved") return `${base} · amuxd approval run ${request.id}`;
   return request.status === "unknown" ? `${base} · 请到业务系统核对` : base;
 }
 
@@ -79,12 +90,25 @@ function rows<T>(res: { data: T | null; error: any }): T {
   return res.data as T;
 }
 
-function mapConnection(r: any) {
+/**
+ * A token connection has no credential and no direct calls; those fields stay
+ * in its view, empty, so a client written before the mode existed still reads it.
+ */
+function mapConnection(r: any, approverRoleIds: string[] = []) {
+  const shared = { id: r.id, name: r.name, baseUrl: r.base_url, status: r.status, updatedAt: r.updated_at ?? null };
+  if (r.mode === "token") {
+    return {
+      ...shared, mode: "token" as const, authHeader: "", hasSecret: false, directCalls: false,
+      signingKeyId: r.signing_key_id, signingPublicKey: r.signing_public_key, approverRoleIds,
+    };
+  }
   return {
-    id: r.id, name: r.name, baseUrl: r.base_url, authHeader: r.auth_header,
-    hasSecret: true, status: r.status, directCalls: r.direct_calls === true, updatedAt: r.updated_at ?? null,
+    ...shared, mode: "forward" as const, authHeader: r.auth_header, hasSecret: true,
+    directCalls: r.direct_calls === true,
   };
 }
+
+const TOKEN_MODE = "this connection signs requests for the agent's machine to send; the cloud does not call it";
 
 function mapAction(r: any, grants: any[]) {
   const mine = grants.filter((g) => g.action_id === r.id);
@@ -168,6 +192,93 @@ function buildApprovals(host: Host) {
     return resolved.actorId;
   }
 
+  /**
+   * Token connections decide who may write to a business system, so only a
+   * person signed in as themselves sets them up. An agent is refused, whoever
+   * asked it.
+   */
+  async function requireHumanAdmin(teamId: string): Promise<string> {
+    const caller = await callerIdentity(teamId);
+    if (caller.actorType !== "member" || !caller.actorId) {
+      throw new ApiError(403, "human_member_required", "only a human member of this team can do this");
+    }
+    if (!(await isTeamAdmin(teamId))) throw new ApiError(403, "forbidden", "team owner or admin access required");
+    return caller.actorId;
+  }
+
+  async function getConnectionRow(teamId: string, connectionId: string) {
+    const c = await db();
+    const row = rows<any>(
+      await c.from("approval_connections").select("*").eq("team_id", teamId).eq("id", connectionId).maybeSingle(),
+    );
+    if (!row) throw new ApiError(404, "not_found", "connection not found");
+    return row;
+  }
+
+  async function getTokenConnectionRow(teamId: string, connectionId: string) {
+    const row = await getConnectionRow(teamId, connectionId);
+    if (row.mode !== "token") throw new ApiError(400, "validation_failed", "only a token connection has a signing key and approvers");
+    return row;
+  }
+
+  async function builtinActions(connectionIds: string[]) {
+    if (!connectionIds.length) return [];
+    const c = await db();
+    return rows<any[]>(
+      await c.from("approval_actions").select("id, connection_id").in("connection_id", connectionIds).eq("builtin", true),
+    ) ?? [];
+  }
+
+  /** Approver roles per token connection: the `approve` roles of its built-in action. */
+  async function approversOf(connectionIds: string[]): Promise<Map<string, string[]>> {
+    const out = new Map<string, string[]>();
+    const actions = await builtinActions(connectionIds);
+    if (!actions.length) return out;
+    const c = await db();
+    const grants = rows<any[]>(
+      await c.from("approval_action_roles").select("action_id, role_id, ability")
+        .in("action_id", actions.map((a) => a.id)).eq("ability", "approve"),
+    ) ?? [];
+    for (const a of actions) {
+      out.set(a.connection_id, grants.filter((g) => g.action_id === a.id).map((g) => g.role_id));
+    }
+    return out;
+  }
+
+  /** Requests waiting on an action were made for the old target; a new version voids them. */
+  async function bumpActionVersions(connectionId: string, actorId: string) {
+    const c = await db();
+    const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
+    for (const a of actions) {
+      rows(await c.from("approval_actions").update({ version: a.version + 1, updated_by: actorId }).eq("id", a.id).select("id").maybeSingle());
+    }
+  }
+
+  async function replaceRoles(actionId: string, submit: string[], approve: string[], actorId: string) {
+    const c = await db();
+    const res = await c.rpc("approval_replace_action_roles", {
+      p_action_id: actionId,
+      p_submit: submit,
+      p_approve: approve,
+      p_granted_by: actorId,
+    });
+    if (res.error) {
+      const code = res.error.code;
+      if (code === "23514" || code === "23503" || code === "22P02") {
+        throw new ApiError(400, "validation_failed", "a role is not in this team's org");
+      }
+      throw res.error;
+    }
+  }
+
+  function readRoleIds(body: any, key: string): string[] {
+    const v = body?.[key];
+    if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+      throw new ApiError(400, "validation_failed", `${key} must be an array of role ids`);
+    }
+    return [...new Set(v as string[])];
+  }
+
   async function getActionRow(teamId: string, code: string) {
     const c = await db();
     return rows<any>(await c.from("approval_actions").select("*").eq("team_id", teamId).eq("code", code).maybeSingle());
@@ -220,7 +331,7 @@ function buildApprovals(host: Host) {
     async resolveTrigger(teamId, agentActorId, sessionId, messageId) {
       const c = await db();
       const out = rows<any[]>(
-        await c.rpc("approval_resolve_trigger", {
+        await c.rpc("approval_resolve_current_turn", {
           p_team_id: teamId, p_agent_actor_id: agentActorId, p_session_id: sessionId, p_message_id: messageId,
         }),
       );
@@ -270,11 +381,11 @@ function buildApprovals(host: Host) {
     },
     async settle(teamId) {
       const c = await db();
-      rows(await c.rpc("approval_settle", { p_team_id: teamId }));
+      rows(await c.rpc("approval_settle_requests", { p_team_id: teamId }));
     },
     async claim(id, userId, actorId, note) {
       const c = await db();
-      return rows<string>(await c.rpc("approval_claim_execution", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
+      return rows<string>(await c.rpc("approval_claim_request", { p_request_id: id, p_user_id: userId, p_actor_id: actorId, p_note: note }));
     },
     async reject(id, userId, actorId, note) {
       const c = await db();
@@ -286,11 +397,53 @@ function buildApprovals(host: Host) {
     },
     async takeDueNotices(limit) {
       const c = await db();
-      return rows<RequestRow[]>(await c.rpc("approval_take_due_notices", { p_limit: limit })) ?? [];
+      return rows<RequestRow[]>(await c.rpc("approval_take_due_request_notices", { p_limit: limit })) ?? [];
     },
     async ackNotice(id) {
       const c = await db();
       rows(await c.rpc("approval_ack_notice", { p_request_id: id }));
+    },
+  };
+
+  const tokenStore: TokenStore = {
+    async verifiedEmail(userId) {
+      return findVerifiedEmail(await db(), userId);
+    },
+    async actorName(actorId) {
+      const c = await db();
+      const actor = rows<any>(await c.from("actors").select("display_name").eq("id", actorId).maybeSingle());
+      return typeof actor?.display_name === "string" ? actor.display_name : null;
+    },
+    async builtinAction(connectionId) {
+      const c = await db();
+      return rows<any>(
+        await c.from("approval_actions").select("*").eq("connection_id", connectionId).eq("builtin", true).maybeSingle(),
+      );
+    },
+    async insertCall(row) {
+      const c = await db();
+      return rows<TokenCallRow>(await c.from("approval_token_calls").insert(row).select("*").single());
+    },
+    async getCall(teamId, id) {
+      const c = await db();
+      return rows<TokenCallRow | null>(
+        await c.from("approval_token_calls").select("*").eq("team_id", teamId).eq("id", id).maybeSingle(),
+      );
+    },
+    async reportCall(id, outcome, httpStatus) {
+      const c = await db();
+      // The filter on `outcome` is what makes a second report change nothing.
+      return rows<TokenCallRow | null>(
+        await c.from("approval_token_calls")
+          .update({ outcome, http_status: httpStatus, reported_at: new Date().toISOString() })
+          .eq("id", id).is("outcome", null).select("*").maybeSingle(),
+      );
+    },
+    async takeForAgent(requestId, agentActorId) {
+      const c = await db();
+      return rows<string>(
+        await c.rpc("approval_take_for_agent", { p_request_id: requestId, p_agent_actor_id: agentActorId }),
+      );
     },
   };
 
@@ -330,16 +483,37 @@ function buildApprovals(host: Host) {
     send,
     openSecret: (ct) => open(APPROVAL_CONNECTION_SECRET_KIND, ct),
     postSessionEvent,
+    tokens: {
+      store: tokenStore,
+      sign: (conn, claims) => signApprovalToken(conn.secret_ciphertext, conn.signing_key_id ?? "", claims),
+    },
   });
 
   const repo = {
     async listApprovalConnections(teamId: string, trigger: AdminTrigger = {}) {
       await requireAdmin(teamId, trigger);
       const c = await db();
-      return (rows<any[]>(await c.from("approval_connections").select("*").eq("team_id", teamId)) ?? []).map(mapConnection);
+      const list = rows<any[]>(await c.from("approval_connections").select("*").eq("team_id", teamId)) ?? [];
+      const approvers = await approversOf(list.filter((r) => r.mode === "token").map((r) => r.id));
+      return list.map((r) => mapConnection(r, approvers.get(r.id)));
     },
 
     async createApprovalConnection(teamId: string, body: unknown) {
+      if (readConnectionMode(body) === "token") {
+        const actorId = await requireHumanAdmin(teamId);
+        const w = readTokenConnectionWrite(body);
+        const key = await newSigningKey();
+        const c = await db();
+        // The database adds the connection's built-in action in the same insert.
+        const row = rows<any>(
+          await c.from("approval_connections").insert({
+            team_id: teamId, name: w.name, base_url: w.baseUrl, mode: "token", status: w.status,
+            secret_ciphertext: key.sealedPrivateKey, signing_key_id: key.keyId, signing_public_key: key.publicKeyPem,
+            direct_calls: false, created_by: actorId, updated_by: actorId,
+          }).select("*").single(),
+        );
+        return mapConnection(row);
+      }
       const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const w = readConnectionWrite(body, { requireSecret: true });
       const c = await db();
@@ -355,12 +529,24 @@ function buildApprovals(host: Host) {
 
     async updateApprovalConnection(teamId: string, connectionId: string, body: unknown) {
       const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
-      const w = readConnectionWrite(body, { requireSecret: false });
       const c = await db();
-      const existing = rows<any>(
-        await c.from("approval_connections").select("*").eq("team_id", teamId).eq("id", connectionId).maybeSingle(),
-      );
-      if (!existing) throw new ApiError(404, "not_found", "connection not found");
+      const existing = await getConnectionRow(teamId, connectionId);
+      const mode = readConnectionMode(body);
+      if (mode && mode !== (existing.mode ?? "forward")) {
+        throw new ApiError(400, "validation_failed", "a connection cannot change its mode; create a new one");
+      }
+      if (existing.mode === "token") {
+        await requireHumanAdmin(teamId);
+        const w = readTokenConnectionWrite(body);
+        if (existing.base_url !== w.baseUrl) await bumpActionVersions(connectionId, actorId);
+        const row = rows<any>(
+          await c.from("approval_connections").update({
+            name: w.name, base_url: w.baseUrl, status: w.status, updated_by: actorId, updated_at: new Date().toISOString(),
+          }).eq("id", connectionId).select("*").single(),
+        );
+        return mapConnection(row, (await approversOf([connectionId])).get(connectionId));
+      }
+      const w = readConnectionWrite(body, { requireSecret: false });
       const targetChanged = existing.base_url !== w.baseUrl || existing.auth_header !== w.authHeader;
       if (targetChanged && !w.secret) {
         throw new ApiError(400, "validation_failed", "secret is required when baseUrl or authHeader changes");
@@ -373,21 +559,47 @@ function buildApprovals(host: Host) {
       if (w.secret) patch.secret_ciphertext = seal(APPROVAL_CONNECTION_SECRET_KIND, w.secret);
       // Bump first: a failed bump leaves the old URL; a failed retarget after
       // the bump makes pending requests stale instead of executing the new URL.
-      if (targetChanged) {
-        const actions = rows<any[]>(await c.from("approval_actions").select("id, version").eq("connection_id", connectionId)) ?? [];
-        for (const a of actions) {
-          rows(await c.from("approval_actions").update({ version: a.version + 1, updated_by: actorId }).eq("id", a.id).select("id").maybeSingle());
-        }
-      }
+      if (targetChanged) await bumpActionVersions(connectionId, actorId);
       const row = rows<any>(await c.from("approval_connections").update(patch).eq("id", connectionId).select("*").single());
       return mapConnection(row);
+    },
+
+    /**
+     * A new pair replaces the old one at once: tokens signed from here on do
+     * not verify until the business system has the new public key.
+     */
+    async rotateApprovalConnectionKey(teamId: string, connectionId: string) {
+      const actorId = await requireHumanAdmin(teamId);
+      await getTokenConnectionRow(teamId, connectionId);
+      const key = await newSigningKey();
+      const c = await db();
+      const row = rows<any>(
+        await c.from("approval_connections").update({
+          secret_ciphertext: key.sealedPrivateKey, signing_key_id: key.keyId, signing_public_key: key.publicKeyPem,
+          updated_by: actorId, updated_at: new Date().toISOString(),
+        }).eq("id", connectionId).select("*").single(),
+      );
+      return mapConnection(row, (await approversOf([connectionId])).get(connectionId));
+    },
+
+    /** Who may approve a request the business system holds back. */
+    async putApprovalConnectionApprovers(teamId: string, connectionId: string, body: unknown) {
+      const actorId = await requireHumanAdmin(teamId);
+      const conn = await getTokenConnectionRow(teamId, connectionId);
+      const roleIds = readRoleIds(body, "roleIds");
+      const action = (await builtinActions([connectionId]))[0];
+      if (!action) throw new ApiError(409, "approval_connection_unavailable", "this connection is missing its approval action");
+      await replaceRoles(action.id, [], roleIds, actorId);
+      return mapConnection(conn, roleIds);
     },
 
     async listApprovalActions(teamId: string) {
       const caller = await callerIdentity(teamId);
       if (!caller.actorId) throw new ApiError(403, "forbidden", "not a member of this team");
       const c = await db();
-      const actions = rows<any[]>(await c.from("approval_actions").select("*").eq("team_id", teamId)) ?? [];
+      // A token connection's built-in action is part of the connection, not a rule to list.
+      const actions = (rows<any[]>(await c.from("approval_actions").select("*").eq("team_id", teamId)) ?? [])
+        .filter((a) => a.builtin !== true);
       const grants = actions.length
         ? rows<any[]>(await c.from("approval_action_roles").select("*").in("action_id", actions.map((a) => a.id))) ?? []
         : [];
@@ -406,6 +618,7 @@ function buildApprovals(host: Host) {
       if (conn.status !== "active") {
         throw new ApiError(409, "approval_connection_unavailable", "the business connection is not available");
       }
+      if (conn.mode === "token") throw new ApiError(409, "approval_connection_token_mode", TOKEN_MODE);
       return testRead(
         send,
         { baseUrl: conn.base_url, authHeader: conn.auth_header, secret: open(APPROVAL_CONNECTION_SECRET_KIND, conn.secret_ciphertext) },
@@ -428,8 +641,16 @@ function buildApprovals(host: Host) {
         read_request: w.readRequest, write_request: w.writeRequest, status: w.status, updated_by: actorId,
       };
       const existing = await getActionRow(teamId, code);
+      if (existing?.builtin) {
+        throw new ApiError(400, "validation_failed", "this action belongs to a token connection; change the connection instead");
+      }
       if (existing && (existing.kind ?? "change") !== kind) {
         throw new ApiError(400, "validation_failed", "an action cannot change its kind");
+      }
+      const conn = await store.getConnection(w.connectionId);
+      if (conn?.team_id === teamId && conn.mode === "token") {
+        throw new ApiError(400, "validation_failed",
+          "a token connection takes no actions or rules; the business system decides which requests need approval");
       }
       let row;
       if (!existing) {
@@ -455,33 +676,16 @@ function buildApprovals(host: Host) {
       const actorId = await requireAdmin(teamId, (body ?? {}) as AdminTrigger);
       const action = await getActionRow(teamId, readActionCode(rawCode));
       if (!action) throw new ApiError(404, "not_found", "approval action not found");
-      const read = (k: string): string[] => {
-        const v = body?.[k];
-        if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
-          throw new ApiError(400, "validation_failed", `${k} must be an array of role ids`);
-        }
-        return [...new Set(v as string[])];
-      };
-      const submit = read("submit");
-      const approve = read("approve");
-      const c = await db();
+      if (action.builtin) {
+        throw new ApiError(400, "validation_failed", "this action belongs to a token connection; set the approvers on the connection");
+      }
+      const submit = readRoleIds(body, "submit");
+      const approve = readRoleIds(body, "approve");
       const grants = [
         ...submit.map((role_id) => ({ action_id: action.id, role_id, ability: "submit", granted_by: actorId })),
         ...approve.map((role_id) => ({ action_id: action.id, role_id, ability: "approve", granted_by: actorId })),
       ];
-      const res = await c.rpc("approval_replace_action_roles", {
-        p_action_id: action.id,
-        p_submit: submit,
-        p_approve: approve,
-        p_granted_by: actorId,
-      });
-      if (res.error) {
-        const code = res.error.code;
-        if (code === "23514" || code === "23503" || code === "22P02") {
-          throw new ApiError(400, "validation_failed", "a role is not in this team's org");
-        }
-        throw res.error;
-      }
+      await replaceRoles(action.id, submit, approve, actorId);
       return mapAction(action, grants);
     },
 
@@ -491,6 +695,10 @@ function buildApprovals(host: Host) {
     getApprovalRequest: (teamId: string, id: string) => service.get(teamId, id),
     approveApprovalRequest: (teamId: string, id: string, body: unknown) => service.approve(teamId, id, body),
     rejectApprovalRequest: (teamId: string, id: string, body: unknown) => service.reject(teamId, id, body),
+    issueApprovalToken: (teamId: string, body: unknown) => service.issueToken(teamId, body),
+    reportApprovalTokenResult: (teamId: string, callId: string, body: unknown) =>
+      service.reportTokenResult(teamId, callId, body),
+    takeApprovedRequestToken: (teamId: string, id: string) => service.takeApprovedToken(teamId, id),
   };
   return { service, repo };
 }

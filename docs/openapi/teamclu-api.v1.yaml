@@ -5744,6 +5744,128 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "422": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-tokens:
+    post:
+      operationId: issueApprovalToken
+      summary: Sign a token for one write request to a token connection
+      description: >
+        Agent callers only. The cloud never sends the request and never sees
+        its body: it signs who asked, the method, the path and the SHA-256 of
+        the body, and the agent's machine sends exactly that request with the
+        token in `X-TeamClu-Token`. The token is an ES256 JWT that lasts five
+        minutes; `kid` is the connection's signing key id, `aud` its name and
+        `jti` the call id. Claims: `requester` (verified email of the person
+        whose message started the turn), `agent`, `method`, `path`,
+        `body_sha256`, and `approver` once a request was approved.
+        409 approval_connection_forward_mode: the cloud sends the requests of
+        this connection, use approval-calls. 409 requester_email_missing: the
+        person who asked has no verified email, nothing is signed.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [connection, method, path, bodySha256, sessionId, triggerMessageId]
+              properties:
+                connection: { type: string, description: Connection name }
+                method: { type: string, enum: [POST, PUT, PATCH, DELETE] }
+                path: { type: string, maxLength: 2000, description: "URL-encoded path under baseUrl; may carry a query" }
+                bodySha256: { type: string, pattern: "^[0-9a-f]{64}$", description: "Of the exact bytes that will be sent; of the empty string when there is no body" }
+                reason: { type: string, maxLength: 500 }
+                sessionId: { type: string, format: uuid }
+                triggerMessageId: { type: string, format: uuid }
+      responses:
+        "201":
+          description: The token and where to send the request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalTokenGrant" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-tokens/{callId}/result:
+    post:
+      operationId: reportApprovalTokenResult
+      summary: Say what happened to a request sent with a token
+      description: >
+        Only the agent the token was signed for, and once per call. With
+        `approval_required` (the business system answered 403 with
+        `X-TeamClu-Approval: required`) the body is sent here for the first
+        time, must match the digest the token was signed for, and becomes a
+        pending approval request for the connection's approvers. For a call
+        that ran an approved request, the outcome ends that request.
+        409 no_eligible_approver: nobody can approve requests of this
+        connection. 409 approval_token_already_reported.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: callId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome]
+              properties:
+                outcome: { type: string, enum: [succeeded, failed, unknown, approval_required] }
+                httpStatus: { type: [integer, "null"], description: What the business system answered, when it answered }
+                bodyText: { type: string, maxLength: 32768, description: "With approval_required: the body exactly as it was sent" }
+      responses:
+        "200":
+          description: Recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recorded: { type: boolean }
+                  decision: { type: string, enum: [require_approval], description: Present when an approval request was made }
+                  request: { $ref: "#/components/schemas/ApprovalRequest" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-requests/{requestId}/token:
+    post:
+      operationId: takeApprovedRequestToken
+      summary: Take an approved request to send it
+      description: >
+        Only the agent that submitted the request, and only once: the request
+        moves from approved to executing. Answers the request as it was stored
+        and a token that also names the approver. No session or message is
+        named; who asked and who approved are on the request.
+        409 approval_not_approved, approval_expired, approval_stale,
+        requester_email_missing, approver_email_missing.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "201":
+          description: The token and the stored request.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ApprovalTokenGrant"
+                  - type: object
+                    properties:
+                      request:
+                        type: object
+                        properties:
+                          method: { type: string }
+                          path: { type: string }
+                          bodyText: { type: string, description: The body exactly as it was first sent }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "501": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/approval-requests/{requestId}:
     get:
       operationId: getApprovalRequest
@@ -5763,7 +5885,10 @@ paths:
     post:
       operationId: approveApprovalRequest
       summary: Approve and execute
-      description: Human members only. Executes in the cloud before answering.
+      description: >
+        Human members only. Executes in the cloud before answering. On a token
+        connection the cloud has nothing to send with: the request becomes
+        `approved`, and the agent that submitted it is told to send it.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5777,7 +5902,7 @@ paths:
                 note: { type: string, maxLength: 500 }
       responses:
         "200":
-          description: Final state (succeeded, failed, unknown or stale).
+          description: Final state (succeeded, failed, unknown or stale), or approved on a token connection.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ApprovalRequest" }
@@ -5844,6 +5969,12 @@ paths:
         Team owner or admin. Desktop human login is unchanged. An agent
         includes `sessionId` and `triggerMessageId` for the admin who asked;
         see GET on this path.
+
+        With `mode: token` the connection stores no credential. The cloud
+        makes a key pair, keeps the private half and returns the public half
+        for the business system. A token connection is set up only by a
+        human owner or admin signed in as themselves: an agent is refused
+        with `human_member_required`, whoever asked it.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5868,6 +5999,9 @@ paths:
         Changing baseUrl or authHeader requires a new secret. Team owner or
         admin. Desktop human login is unchanged. An agent includes `sessionId`
         and `triggerMessageId` for the admin who asked.
+
+        A token connection takes `name`, `baseUrl` and `status` only, and only
+        from a human owner or admin. `mode` cannot change.
       tags: [Approvals]
       parameters:
         - $ref: "#/components/parameters/TeamId"
@@ -5886,6 +6020,59 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-connections/{connectionId}/rotate-key:
+    post:
+      operationId: rotateApprovalConnectionKey
+      summary: Replace a token connection's signing key
+      description: >
+        Human owner or admin only. Makes a new key pair and returns the new
+        public key. The old key stops being used at once, so requests fail
+        at the business system until it has the new public key.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The connection with its new key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalConnection" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/teams/{teamId}/approval-connections/{connectionId}/approvers:
+    put:
+      operationId: putApprovalConnectionApprovers
+      summary: Set who approves requests a token connection's business system holds back
+      description: >
+        Human owner or admin only. Replaces the whole list. Roles must belong
+        to the org of this team.
+      tags: [Approvals]
+      parameters:
+        - $ref: "#/components/parameters/TeamId"
+        - { name: connectionId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roleIds]
+              properties:
+                roleIds:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The connection with its approver roles.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApprovalConnection" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/teams/{teamId}/approval-actions:
     get:
       operationId: listApprovalActions
@@ -21387,7 +21574,12 @@ components:
         teamId: { type: string, format: uuid }
         actionCode: { type: string }
         actionName: { type: string }
-        status: { type: string, enum: [pending, rejected, expired, stale, executing, succeeded, failed, unknown] }
+        status:
+          type: string
+          enum: [pending, approved, rejected, expired, stale, executing, succeeded, failed, unknown]
+          description: >
+            `approved` exists on token connections only: approved, waiting for
+            the agent's machine to send it. It expires like a pending request.
         params: { type: object }
         paramLabels:
           type: object
@@ -21405,15 +21597,35 @@ components:
         result: { type: [object, "null"] }
         expiresAt: { type: string, format: date-time }
         createdAt: { type: string, format: date-time }
+    ApprovalTokenGrant:
+      type: object
+      properties:
+        callId: { type: string, format: uuid, description: "Also the token's jti; sent to the business system as Idempotency-Key" }
+        token: { type: string, description: ES256 JWT for the X-TeamClu-Token header }
+        baseUrl: { type: string, description: The request goes to baseUrl + path and nowhere else }
+        expiresAt: { type: string, format: date-time }
     ApprovalConnection:
       type: object
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         baseUrl: { type: string }
-        authHeader: { type: string }
-        hasSecret: { type: boolean }
-        directCalls: { type: boolean }
+        mode:
+          type: string
+          enum: [forward, token]
+          description: >
+            forward: the cloud keeps the business system's credential and
+            sends the request. token: the cloud keeps none; it signs who asked
+            and the agent's machine sends the request.
+        authHeader: { type: string, description: Empty for a token connection }
+        hasSecret: { type: boolean, description: False for a token connection }
+        directCalls: { type: boolean, description: False for a token connection }
+        signingKeyId: { type: string, description: "Token connections only. The `kid` in the header of every token this connection signs." }
+        signingPublicKey: { type: string, description: "Token connections only. PEM (SPKI), ES256. Given to the business system to verify tokens." }
+        approverRoleIds:
+          type: array
+          items: { type: string, format: uuid }
+          description: Token connections only. Roles that may approve a request the business system holds back.
         status: { type: string, enum: [active, inactive] }
         updatedAt: { type: [string, "null"], format: date-time }
     ApprovalAdminTrigger:
@@ -21427,9 +21639,10 @@ components:
       properties:
         name: { type: string, maxLength: 80 }
         baseUrl: { type: string, description: "https only, no credentials, query or fragment" }
-        authHeader: { type: string, default: Authorization }
-        secret: { type: string, maxLength: 4096, writeOnly: true }
-        directCalls: { type: boolean, description: "Allow write requests through approval-calls. Off when created; unchanged when omitted on update." }
+        mode: { type: string, enum: [forward, token], description: "Set when creating; forward when omitted. Cannot change afterwards." }
+        authHeader: { type: string, default: Authorization, description: Forward connections only }
+        secret: { type: string, maxLength: 4096, writeOnly: true, description: "Forward connections only; refused on a token connection" }
+        directCalls: { type: boolean, description: "Forward connections only. Allow write requests through approval-calls. Off when created; unchanged when omitted on update." }
         status: { type: string, enum: [active, inactive] }
         sessionId: { type: string, format: uuid, description: Required when the caller is an agent }
         triggerMessageId: { type: string, format: uuid, description: Required when the caller is an agent }

@@ -4,7 +4,7 @@
 - **Status**: DRAFT（待团队评审）
 - **Issue**: [#2801](https://github.com/different-ai-studio/teamclu/issues/2801)
 - **Scope**: 团队记忆产品定位与边界、行业调研结论、自研架构（Supabase `amux` + FC Cloud API + `amuxd` / `pi-extension` + Desktop UI）、纠偏自动提炼机制、Phase 2 库内整理（Dreaming）规划与 MVP 切片。
-- **Non-scope（MVP 不做）**: 外置独立记忆引擎（如 Hindsight / Zep / OpenViking）、每晚全量扫描所有聊天记录的夜间打捞、向量数据库独立部署、跨团队记忆共享、细粒度角色 ACL 矩阵（预留字段，待 [#2684](https://github.com/different-ai-studio/teamclu/issues/2684) 权限中心落地后接入）、iOS / Expo 记忆管理面板。
+- **Non-scope（MVP 不做）**: 外置独立记忆引擎（如 Hindsight / Zep / OpenViking）、每晚全量扫描所有聊天记录的夜间打捞、向量数据库独立部署、跨团队记忆共享、细粒度角色 ACL 矩阵（预留字段，以后按需接入）、iOS / Expo 记忆管理面板。
 - **Related**:
   - `docs/specs/2026-09-11-session-knowledge-review-design.md`（Knowledge Inbox 审稿写入）
   - `docs/specs/2026-09-17-knowledge-retrieval-p0-design.md`（工具式知识检索与来源卡片）
@@ -85,7 +85,7 @@ CREATE TABLE amux.team_memories (
   id                     uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   team_id                uuid NOT NULL REFERENCES amux.teams(id) ON DELETE CASCADE,
   scope                  text NOT NULL CHECK (scope IN ('team', 'personal', 'role')),
-  -- team: NULL; personal: owner actor_id; role: org role_id (预留对齐 #2684)
+  -- team: NULL; personal: owner actor_id; role: org role_id (预留)
   scope_target_id        uuid NULL,
   category               text NOT NULL CHECK (category IN ('rule', 'glossary', 'context', 'pitfall', 'preference')),
   content                text NOT NULL CHECK (char_length(content) BETWEEN 6 AND 500),
